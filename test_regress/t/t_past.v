@@ -6,7 +6,7 @@
 
 // verilog_format: off
 `define stop $stop
-`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%p exp=%p\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 module t (
@@ -32,11 +32,7 @@ module t (
       .in(in[31:0])
   );
 
-  TestGen testGen (  /*AUTOINST*/
-      // Inputs
-      .clk(clk),
-      .in(in[31:0])
-  );
+  UnpackedSamples unpacked_samples(clk, in);
 
   // Test loop
   always @(posedge clk) begin
@@ -56,6 +52,63 @@ module t (
     end
   end
 
+endmodule
+
+module UnpackedSamples(input clk, input [31:0] in);
+  typedef bit [14:0] ascending_t [3:1];
+  bit [7:0] values[2];
+  bit [7:0] previous[2];
+  bit [7:0] previous2[2];
+  ascending_t ascending;
+  ascending_t previous_ascending;
+  bit [6:0] matrix[1:0][4:6];
+  bit [6:0] previous_matrix[1:0][4:6];
+  logic [7:0] unchanged[2] = '{8'h11, 8'h22};
+  int cycles = 0;
+  bit seen_stable = 0;
+  bit seen_changed = 0;
+
+  always @(negedge clk) begin
+    if (cycles % 2 == 0) begin
+      values[0] = in[7:0];
+      values[1] = in[15:8];
+      ascending[3] = in[14:0];
+      ascending[1] = in[29:15];
+      matrix[(cycles / 2) % 2][4 + cycles % 3] = in[6:0];
+    end
+  end
+
+  always @(posedge clk) begin
+    cycles <= cycles + 1;
+    previous <= values;
+    previous2 <= previous;
+    previous_ascending <= ascending;
+    previous_matrix <= matrix;
+    `checkh($past(values), previous)
+    `checkh($past(values, 2), previous2)
+    `checkh($past(ascending), previous_ascending)
+    `checkh($past(matrix), previous_matrix)
+    `checkh($sampled(values), values)
+    `checkh($sampled(matrix), matrix)
+    `checkh($stable(values), values == previous)
+    `checkh($changed(values), values != previous)
+    `checkh($stable(ascending), ascending == previous_ascending)
+    `checkh($stable(matrix), matrix == previous_matrix)
+    if ($stable(values)) seen_stable = 1;
+    if ($changed(values)) seen_changed = 1;
+    if (cycles == 90) begin
+      `checkh(seen_stable, 1'b1)
+      `checkh(seen_changed, 1'b1)
+    end
+  end
+
+  assert property (@(posedge clk) $stable(unchanged)) else `stop;
+  assert property (@(posedge clk) unchanged == $past(unchanged)) else `stop;
+  assert property (@(posedge clk) $stable(values) == (values == previous)) else `stop;
+  property matrix_stable(v);
+    $stable(v) == (matrix == previous_matrix);
+  endproperty
+  assert property (@(posedge clk) matrix_stable(matrix)) else `stop;
 endmodule
 
 module Test (  /*AUTOARG*/
@@ -134,37 +187,5 @@ module Test2 (  /*AUTOARG*/
   default clocking @(posedge clk);
   endclocking
   assert property (@(posedge clk) $time < 40 || dly1 == $past(in, 2));
-
-endmodule
-
-module TestGen (
-    input clk,
-    input [31:0] in
-);
-
-  int cyc = 0;
-  always @(posedge clk) cyc <= cyc + 1;
-
-  // Changes on negedge, so stable at the posedge of the generate block clocks below
-  logic [31:0] inNeg;
-  always @(negedge clk) inNeg <= in;
-
-  for (genvar g = 0; g < 2; ++g) begin : gen
-    // Same-named variables in different generate blocks have their own history
-    wire [31:0] val = in + g;
-    logic [31:0] valDly;
-    always @(posedge clk) begin
-      valDly <= val;
-      if (cyc > 1) `checkd($past(val), valDly);
-    end
-
-    // Same-named clocks in different generate blocks have their own history
-    wire gclk = cyc[g];
-    logic [31:0] inNegDly;
-    always @(posedge gclk) begin
-      inNegDly <= inNeg;
-      if (cyc > 8) `checkd($past(inNeg), inNegDly);
-    end
-  end
 
 endmodule

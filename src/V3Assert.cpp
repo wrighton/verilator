@@ -276,12 +276,14 @@ class DefaultSampledValueVisitor final : public VNVisitor {
     bool m_defaulted = false;  // A reference below was replaced by its default
 
     // METHODS
-    AstConst* newTypeDefault(AstNodeExpr* nodep) {
-        m_defaulted = true;
-        AstConst* const constp
-            = new AstConst{nodep->fileline(), AstConst::DTyped{}, nodep->dtypep()};
-        if (nodep->dtypep()->isFourstate()) constp->num().setAllBitsX();
-        constp->dtypeFrom(nodep);
+    static AstNodeExpr* newTypeDefault(FileLine* const flp, AstNodeDType* const dtypep) {
+        if (const AstUnpackArrayDType* const arrayp
+            = VN_CAST(dtypep->skipRefp(), UnpackArrayDType)) {
+            return new AstConsArray{flp, dtypep, newTypeDefault(flp, arrayp->subDTypep())};
+        }
+        AstConst* const constp = new AstConst{flp, AstConst::DTyped{}, dtypep};
+        if (dtypep->isFourstate()) constp->num().setAllBitsX();
+        constp->dtypep(dtypep);
         return constp;
     }
 
@@ -296,7 +298,7 @@ class DefaultSampledValueVisitor final : public VNVisitor {
         }
         if (setDefaulted) {
             m_defaulted = true;  // Propagate up that replacement was made
-            nodep->replaceWith(newTypeDefault(nodep));
+            nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
@@ -317,7 +319,8 @@ class DefaultSampledValueVisitor final : public VNVisitor {
             || (!varp->isNet() && varp->lifetime().isStatic() && varp->hasUserInit())) {
             return;
         }
-        nodep->replaceWith(newTypeDefault(nodep));
+        m_defaulted = true;
+        nodep->replaceWith(newTypeDefault(nodep->fileline(), nodep->dtypep()));
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstArraySel* nodep) override { visitSelect(nodep); }
