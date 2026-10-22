@@ -79,11 +79,13 @@
 #include "V3ConstPool.h"
 #include "V3Error.h"
 #include "V3Global.h"
+#include "V3Hasher.h"
 #include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3Number.h"
 #include "V3PreShell.h"
 #include "V3Randomize.h"
+#include "V3Stats.h"
 #include "V3String.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
@@ -374,6 +376,18 @@ class WidthVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, std::unordered_map<string, AstNodeFuncCovItem*>>
         m_coverItems;  // Coverpoints and crosses of each covergroup, by name
     V3TaskConnectState m_taskConnectState;  // State to cache V3Task::taskConnects
+    // Property whose untyped formal arguments must be typed with the actual arguments, see
+    // needsTypedFormals; false while computing
+    std::unordered_map<const AstNodeSchema*, bool> m_needsTypedFormals;
+    // Copies of such a property with typed formal arguments, by a hash of the actual argument
+    // types, then by the types
+    using TypedFormalCopy = std::pair<std::vector<AstNodeDType*>, AstNodeSchema*>;
+    std::unordered_map<const AstNodeSchema*,
+                       std::unordered_map<V3Hash, std::vector<TypedFormalCopy>>>
+        m_typedFormalCopies;
+    VDouble0 m_statTypedCopies;  // Statistic tracking copies typed by actual arguments
+    VDouble0 m_statTypedCopyCompares;  // Statistic tracking comparisons with such copies
+    std::vector<AstNodeSchema*> m_untypedFormalDecls;  // Such declarations, deleted at the end
     WidthVP* m_vup = nullptr;  // Current node state
     bool m_underFork = false;  // Visiting under a fork
     bool m_underCast = false;  // Visiting the expression of a size or integral type cast
@@ -8800,6 +8814,7 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstProperty* nodep) override {
         if (nodep->didWidth()) return;
+        if (skipUntypedFormalDecl(nodep)) return;
         if (nodep->doingWidth()) {
             UINFO(5, "Recursive property call: " << nodep);
             nodep->v3warn(E_UNSUPPORTED,
@@ -8839,6 +8854,7 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstSchemaRef* nodep) override {
         if (nodep->didWidth()) return;
+        if (needsTypedFormals(nodep->schemap())) typeUntypedFormals(nodep);
         userIterate(nodep->schemap(), nullptr);
         bool illegalActual = false;
         for (const auto& tconnect : V3Task::taskConnects(nodep)) {
@@ -8949,6 +8965,84 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    static bool isUntypedFormal(const AstVar* varp) {
+        const AstBasicDType* const basicp = VN_CAST(varp->subDTypep(), BasicDType);
+        return basicp && basicp->untyped();
+    }
+    static bool refsUntypedFormal(const AstNode* nodep) {
+        return nodep->exists([](const AstVarRef* refp) { return isUntypedFormal(refp->varp()); });
+    }
+    // True if a property selects from or takes an edge of an untyped formal argument
+    bool needsTypedFormals(const AstNodeSchema* taskp) {
+        // Also through another property. Such a formal can only be typed with the actual argument
+        // (IEEE 1800-2023 16.8, 16.12).
+        if (!VN_IS(taskp, Property)) return false;
+        const auto pair = m_needsTypedFormals.emplace(taskp, false);
+        if (!pair.second) return pair.first->second;
+        const bool needs = taskp->exists([&](const AstNode* np) {
+            if (const AstNodePreSel* const selp = VN_CAST(np, NodePreSel)) {
+                return refsUntypedFormal(selp->fromp());
+            }
+            if (VN_IS(np, SenItem)) return refsUntypedFormal(np);
+            if (const AstSchemaRef* const refp = VN_CAST(np, SchemaRef)) {
+                return refsUntypedFormal(refp) && needsTypedFormals(refp->schemap());
+            }
+            return false;
+        });
+        m_needsTypedFormals[taskp] = needs;
+        return needs;
+    }
+    // Such a declaration is only widthed through its copies, see typeUntypedFormals
+    bool skipUntypedFormalDecl(AstNodeSchema* nodep) {
+        if (!needsTypedFormals(nodep)) return false;
+        m_untypedFormalDecls.push_back(nodep);
+        nodep->didWidth(true);
+        return true;
+    }
+    static bool sameDTypes(const std::vector<AstNodeDType*>& aps,
+                           const std::vector<AstNodeDType*>& bps) {
+        // Exact, as a select depends on the range direction and offset of its operand
+        for (size_t i = 0; i < aps.size(); ++i) {
+            if (!aps[i]->skipRefp()->sameTree(bps[i]->skipRefp())) return false;
+        }
+        return true;
+    }
+    // Retarget a property instance to a copy typed by the actual arguments
+    void typeUntypedFormals(AstSchemaRef* nodep) {
+        // The copy's untyped formal arguments have the types of the actual arguments.
+        AstNodeSchema* const origp = nodep->schemap();
+        std::vector<AstVar*> portps;  // Untyped formal arguments
+        std::vector<AstNodeDType*> dtypeps;  // Their actual argument types
+        for (const auto& tconnect : V3Task::taskConnects(nodep)) {
+            if (!isUntypedFormal(tconnect.first)) continue;
+            userIterateAndNext(tconnect.second->exprp(), WidthVP{SELF, BOTH}.p());
+            portps.push_back(tconnect.first);
+            dtypeps.push_back(tconnect.second->exprp()->dtypep()->skipRefp());
+        }
+        // Compare only with the copies whose actual argument types have the same hash
+        V3Hash hash;
+        for (const AstNodeDType* const dtypep : dtypeps) hash += V3Hasher::uncachedHash(dtypep);
+        std::vector<TypedFormalCopy>& copies = m_typedFormalCopies[origp][hash];
+        for (const TypedFormalCopy& copy : copies) {
+            ++m_statTypedCopyCompares;
+            if (sameDTypes(dtypeps, copy.first)) {
+                nodep->schemap(copy.second);
+                return;
+            }
+        }
+        AstNodeSchema* const copyp = origp->cloneTree(false);
+        copyp->didWidth(false);  // As skipUntypedFormalDecl may have set it on the original
+        for (size_t i = 0; i < portps.size(); ++i) {
+            AstVar* const varp = portps[i]->clonep();
+            pushDeletep(varp->childDTypep()->unlinkFrBack());
+            varp->dtypep(dtypeps[i]);
+        }
+        origp->addNextHere(copyp);
+        copies.emplace_back(dtypeps, copyp);
+        ++m_statTypedCopies;
+        nodep->schemap(copyp);
+    }
+
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -12487,7 +12581,14 @@ public:
             }
         }
     }
-    ~WidthVisitor() override = default;
+    ~WidthVisitor() override {
+        for (AstNodeSchema* const declp : m_untypedFormalDecls) {
+            VL_DO_DANGLING(pushDeletep(declp->unlinkFrBack()), declp);
+        }
+        V3Stats::addStatSum("Width, Typed formal argument copies", m_statTypedCopies);
+        V3Stats::addStatSum("Width, Typed formal argument copy comparisons",
+                            m_statTypedCopyCompares);
+    }
 };
 
 //######################################################################
