@@ -58,6 +58,7 @@ for s in [
         'Unsupported: implication inside another property',  # Not yet reached by a test
         'Unsupported: Only one PSL clock allowed per assertion',  # Earlier error or dead code
         'Unsupported: [] dimensions',  # Earlier error or dead code
+        'Unsupported: ranged consecutive repetition in this context',  # Earlier error or dead code
         'Unsupported: don\'t know how to deal with',  # Earlier error or dead code
         'dynamic new() not expected in this context (expected under an assign)',  # Instead get syntax error
         'exited with',  # Is hit; driver.py filters out

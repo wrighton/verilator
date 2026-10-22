@@ -64,16 +64,16 @@
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:75:37: Unsupported: property 'or' with an operand ending in a ranged delay
    75 |   assert property (@(posedge clk) a or (b ##[1:2] c));
       |                                     ^~
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:83:50: Unsupported: property 'iff' with a multi-cycle operand (IEEE 1800-2023 16.12.8)
+                                                       : ... note: In instance 't'
+   83 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
+      |                                                  ^~~
 %Error: t/t_property_nfa_msgs_unsup.v:49:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
    49 |   assert property (a [* 2]);
       |   ^~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:83:43: Unsupported: ranged consecutive repetition in this context
-                                                       : ... note: In instance 't'
-   83 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
-      |                                           ^~
 %Error: t/t_property_nfa_msgs_unsup.v:85:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
