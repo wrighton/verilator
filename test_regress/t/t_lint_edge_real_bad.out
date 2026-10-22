@@ -7,4 +7,8 @@
                                       : ... note: In instance 't'
    20 |   always @ (posedge ebad) $stop;
       |                     ^~~~
+%Error: t/t_lint_edge_real_bad.v:23:21: Edge event control not legal on non-integral type (IEEE 1800-2023 9.4.2)
+                                      : ... note: In instance 't'
+   23 |   always @ (posedge uabad) $stop;
+      |                     ^~~~~
 %Error: Exiting due to
