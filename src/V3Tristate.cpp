@@ -479,6 +479,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         bool cellOutput = false;  // Written by a cell's port connection, so may carry a z the
                                   // cell's module did not recognise as tristate
+        bool elemZ = false;  // An element or member procedurally written with z, stored as x
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -680,9 +681,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool mayBeZ(const AstNodeVarRef* refp) {
         // A port or a cross-hierarchy reference may carry a z from another module, which this
         // module's graph does not show, and an undriven net is z.
-        const AstVar* const varp = refp->varp();
+        // An element or member written with z reads back two-state, see visitAssign.
+        AstVar* const varp = refp->varp();
         return VN_IS(refp, VarXRef) || varp->isIO() || m_tgraph.isTristate(varp)
-               || (varp->isNet() && !m_tgraph.isDriven(varp));
+               || (varp->isNet() && !m_tgraph.isDriven(varp)) || m_varAux(varp).elemZ;
     }
     AstNodeExpr* getEnExprBasedOnOriginalp(AstNodeExpr* const nodep) {
         if (AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
@@ -1984,6 +1986,31 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (!assignWp->timingControlp()) addToAssignmentList(assignWp);
             }
 
+            // A procedurally written element of an unpacked array, queue or structure, or member
+            // of an object, has no enable to hold z, so a z written to it is stored as two-state
+            // like x bits, as in functions and tasks. A z compared with ===, !==, ==? or !=? is
+            // not written, but a test of an enable.
+            const auto writesZ = [](const AstConst* constp) {
+                const AstNode* const backp = constp->backp();
+                return constp->num().hasZ()
+                       && !(VN_IS(backp, EqCase) || VN_IS(backp, NeqCase) || VN_IS(backp, EqWild)
+                            || VN_IS(backp, NeqWild));
+            };
+            const AstNodeExpr* lhsBasep = nodep->lhsp();
+            while (const AstSel* const selp = VN_CAST(lhsBasep, Sel)) lhsBasep = selp->fromp();
+            if (m_procedurep
+                && (VN_IS(lhsBasep, ArraySel) || VN_IS(lhsBasep, AssocSel)
+                    || VN_IS(lhsBasep, DynArraySel) || VN_IS(lhsBasep, QueueSel)
+                    || VN_IS(lhsBasep, WildcardSel) || VN_IS(lhsBasep, CMethodHard)
+                    || VN_IS(lhsBasep, StructSel) || VN_IS(lhsBasep, MemberRef))
+                && nodep->rhsp()->exists(writesZ)) {
+                for (const AstNode* basep = lhsBasep; basep; basep = basep->op1p()) {
+                    if (const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef)) {
+                        m_varAux(refp->varp()).elemZ = true;  // Its base variable
+                    }
+                }
+                return;
+            }
             if (nodep->user2() & U2_GRAPHING) return;
             VL_RESTORER(m_logicp);
             m_logicp = nodep;
