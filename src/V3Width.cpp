@@ -4517,9 +4517,17 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER(m_valueOutsideFTaskp);
             m_valueOutsideFTaskp
                 = nodep->isIO() || nodep->lifetime().isStatic() ? m_ftaskp : nullptr;
-            // AstPattern requires assignments to pass datatype on PRELIM
-            userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
-            iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL, nodep->dtypep());
+            if (nodep->basicp() && nodep->basicp()->untyped()) {
+                // Default of an untyped sequence or property formal argument, which keeps its
+                // self-determined type (IEEE 1800-2023 16.8)
+                iterateCheckSelf(nodep, "Initial value", nodep->valuep(), SELF, BOTH);
+            } else {
+                // UINFOTREE(1, nodep, "", "final");
+                // AstPattern requires assignments to pass datatype on PRELIM
+                userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
+                iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL,
+                                   nodep->dtypep());
+            }
         }
         userIterateAndNext(nodep->delayp(), WidthVP{nodep->dtypep(), PRELIM}.p());
         UINFO(4, "varWidthed " << nodep);
