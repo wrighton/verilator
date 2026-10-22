@@ -14,9 +14,6 @@ module t (
   assert property (@(posedge clk) (e or c) and (not (##2 c)));
   assert property (@(posedge clk) (not (##1 e)) and (not (##2 c)));
 
-  // A procedural assertion clocked by its always block
-  always @(posedge clk) assert property (e |-> ##1 c);
-
   sub_default_clocking u_sub (
       .clk,
       .c,
