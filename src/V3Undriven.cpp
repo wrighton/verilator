@@ -528,6 +528,9 @@ class UndrivenVisitor final : public VNVisitorConst {
     const AstNodeFTask* m_taskp = nullptr;  // Current task
     const AstAlways* m_alwaysp = nullptr;  // Current always of either type
     const AstAlways* m_alwaysCombp = nullptr;  // Current always if combo, otherwise nullptr
+    // Current always if always_comb or always_latch, which have the same driver rules
+    // (IEEE 1800-2023 9.2.2.3), otherwise nullptr
+    const AstAlways* m_alwaysCombLatchp = nullptr;
     const AstAlways* m_alwaysFFp = nullptr;  // Current always if ff, otherwise nullptr
     const AstAlways* m_alwaysPlainp = nullptr;  // Current always if plain (not comb/ff/latch)
     const AstClocking* m_clockingp = nullptr;  // Current clocking block, otherwise nullptr
@@ -628,7 +631,7 @@ class UndrivenVisitor final : public VNVisitorConst {
                && m_clockingp != driver.getClockingp();
     }
     bool otherDrivesClocking(const UndrivenDriver& driver) const {
-        return !m_clockingp && !m_alwaysCombp && !m_alwaysFFp && !m_inInitialStatic
+        return !m_clockingp && !m_alwaysCombLatchp && !m_alwaysFFp && !m_inInitialStatic
                && driver.isDrivenClockingWhole();
     }
     // A continuous assignment contending with a clocking block 'output' is an
@@ -719,27 +722,37 @@ class UndrivenVisitor final : public VNVisitorConst {
         const bool otherWriteIsStaticInit
             = nodep->varp()->hasUserInit() && otherWritep == driver.initStaticp();
         if (multidrivenCommon && !nodep->varp()->fileline()->warnIsOff(V3ErrorCode::MULTIDRIVEN)) {
-            if (m_alwaysCombp
+            // A latch, like a flop, may take its initial state from the declaration
+            const bool isLatch
+                = m_alwaysCombLatchp && m_alwaysCombLatchp->keyword() == VAlwaysKwd::ALWAYS_LATCH;
+            if (m_alwaysCombLatchp && !(isLatch && otherWriteIsStaticInit)
                 && (!driver.isDrivenAlwaysCombWhole()
-                    || (m_alwaysCombp != driver.getAlwCombp()
-                        && m_alwaysCombp->fileline() != driver.getAlwCombp()->fileline()))) {
+                    || (m_alwaysCombLatchp != driver.getAlwCombp()
+                        && m_alwaysCombLatchp->fileline() != driver.getAlwCombp()->fileline()))) {
                 nodep->v3warn(MULTIDRIVEN,
-                              "Variable written to in always_comb also written by other process"
-                                  << " (IEEE 1800-2023 9.2.2.2): " << nodep->prettyNameQ() << '\n'
+                              "Variable written to in "
+                                  << m_alwaysCombLatchp->keyword().ascii()
+                                  << " also written by other process"
+                                  << " (IEEE 1800-2023 " << (isLatch ? "9.2.2.3" : "9.2.2.2")
+                                  << "): " << nodep->prettyNameQ() << '\n'
                                   << nodep->warnOther() << '\n'
                                   << nodep->warnContextPrimary() << '\n'
                                   << otherWritep->warnOther() << "... Location of other write\n"
                                   << otherWritep->warnContextSecondary());
                 warned = true;
             }
-            if (!m_alwaysCombp && driver.isDrivenAlwaysCombWhole()) {
+            if (!m_alwaysCombLatchp && driver.isDrivenAlwaysCombWhole()) {
+                const VAlwaysKwd kwd = driver.getAlwCombp()->keyword();
+                const char* const kwdp = kwd.ascii();
                 nodep->v3warn(MULTIDRIVEN,
-                              "Variable also written to in always_comb"
-                                  << " (IEEE 1800-2023 9.2.2.2): " << nodep->prettyNameQ() << '\n'
+                              "Variable also written to in "
+                                  << kwdp << " (IEEE 1800-2023 "
+                                  << (kwd == VAlwaysKwd::ALWAYS_LATCH ? "9.2.2.3" : "9.2.2.2")
+                                  << "): " << nodep->prettyNameQ() << '\n'
                                   << nodep->warnOther() << '\n'
                                   << nodep->warnContextPrimary() << '\n'
-                                  << otherWritep->warnOther()
-                                  << "... Location of always_comb write\n"
+                                  << otherWritep->warnOther() << "... Location of " << kwdp
+                                  << " write\n"
                                   << otherWritep->warnContextSecondary());
                 warned = true;
             }
@@ -802,11 +815,11 @@ class UndrivenVisitor final : public VNVisitorConst {
             driver.drivenWhole(nodep, ftaskDef);
             if (!m_inSelLhs && !ftaskDef && !m_inBBox) driver.wholeWritep(nodep);
         }
-        if (m_alwaysCombp && driver.isDrivenAlwaysCombWhole()
-            && m_alwaysCombp != driver.getAlwCombp()
-            && m_alwaysCombp->fileline() == driver.getAlwCombp()->fileline())
+        if (m_alwaysCombLatchp && driver.isDrivenAlwaysCombWhole()
+            && m_alwaysCombLatchp != driver.getAlwCombp()
+            && m_alwaysCombLatchp->fileline() == driver.getAlwCombp()->fileline())
             driver.underGenerate();
-        if (m_alwaysCombp) driver.drivenAlwaysCombWhole(m_alwaysCombp);
+        if (m_alwaysCombLatchp) driver.drivenAlwaysCombWhole(m_alwaysCombLatchp);
         if (m_alwaysFFp) driver.drivenAlwaysFFWhole(m_alwaysFFp);
         if (m_alwaysPlainp) driver.drivenAlwaysPlainWhole(m_alwaysPlainp);
         if (m_clockingp) driver.drivenClockingWhole(m_clockingp);
@@ -823,7 +836,7 @@ class UndrivenVisitor final : public VNVisitorConst {
 
     void drivenViaCall(const AstNodeFTaskRef* const nodep, UndrivenDriver& driver) {
         driver.drivenViaCall(nodep);
-        if (m_alwaysCombp) driver.drivenAlwaysCombWhole(m_alwaysCombp);
+        if (m_alwaysCombLatchp) driver.drivenAlwaysCombWhole(m_alwaysCombLatchp);
         if (m_alwaysFFp) driver.drivenAlwaysFFWhole(m_alwaysFFp);
     }
 
@@ -1158,6 +1171,7 @@ class UndrivenVisitor final : public VNVisitorConst {
     void visit(AstAlways* nodep) override {
         VL_RESTORER(m_alwaysp);
         VL_RESTORER(m_alwaysCombp);
+        VL_RESTORER(m_alwaysCombLatchp);
         VL_RESTORER(m_alwaysFFp);
         VL_RESTORER(m_alwaysPlainp);
         AstNode::user2ClearTree();
@@ -1168,6 +1182,10 @@ class UndrivenVisitor final : public VNVisitorConst {
         } else {
             m_alwaysCombp = nullptr;
         }
+        m_alwaysCombLatchp = nodep->keyword() == VAlwaysKwd::ALWAYS_COMB
+                                     || nodep->keyword() == VAlwaysKwd::ALWAYS_LATCH
+                                 ? nodep
+                                 : nullptr;
         m_alwaysFFp = nodep->keyword() == VAlwaysKwd::ALWAYS_FF ? nodep : nullptr;
         m_alwaysPlainp
             = nodep->keyword() == VAlwaysKwd::ALWAYS || nodep->keyword() == VAlwaysKwd::ALWAYS_STAR
