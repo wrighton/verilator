@@ -1,0 +1,81 @@
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:15:13: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                             : ... note: In instance 't'
+   15 |     if (en) assert property (a |-> ##1 b);
+      |             ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:18:13: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                             : ... note: In instance 't'
+   18 |     if (en) assert property (a |=> b);
+      |             ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:21:33: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                             : ... note: In instance 't'
+   21 |     for (int i = 0; i < 2; i++) assert property (a [-> 2] |-> b);
+      |                                 ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:24:33: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                             : ... note: In instance 't'
+   24 |     for (int i = 0; i < 2; i++) assert property (a |-> ##1 b);
+      |                                 ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:28:13: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                             : ... note: In instance 't'
+   28 |       1'b1: assert property (a ##1 b);
+      |             ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:36:5: Unsupported: multi-cycle procedural concurrent assertion in an always procedure with several events (IEEE 1800-2023 16.14.6).
+                                                            : ... note: In instance 't'
+   36 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:41:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   41 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_assert_procedural_delay_unsup.v:45:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   45 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:48:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   48 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:54:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   54 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:58:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   58 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:62:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   62 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:69:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   69 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:75:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   75 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:87:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   87 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error: t/t_assert_procedural_delay_unsup.v:91:5: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                                : ... note: In instance 't'
+                                                : ... Suggest provide a clocking event, a default clocking, or a clocked always procedure (IEEE 1800-2023 16.14.6)
+   91 |     assert property (a |-> ##1 b);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_delay_unsup.v:96:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                            : ... note: In instance 't'
+   96 |     assert property (@(negedge clk) a |-> ##1 b);
+      |     ^~~~~~
+%Error: Exiting due to
