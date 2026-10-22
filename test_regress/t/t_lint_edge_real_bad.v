@@ -19,4 +19,7 @@ module t (/*AUTOARG*/
   always @ (posedge rbad) $stop;
   always @ (posedge ebad) $stop;
 
+  logic uabad[2];
+  always @ (posedge uabad) $stop;
+
 endmodule
