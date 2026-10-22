@@ -245,57 +245,6 @@ class AssertElabVisitor final : public VNVisitor {
             }
         }
     }
-    // Return whether an array index, or an operand in it, is signed (IEEE 1800-2023 11.8.1), also
-    // if V3Width extended its operands as unsigned, adding these extensions to 'extendps', and
-    // raise 'widthr' to its own width
-    static bool signedIndex(AstNodeExpr* nodep, std::vector<AstExtend*>& extendps, int& widthr) {
-        if (AstExtend* const extendp = VN_CAST(nodep, Extend)) {
-            extendps.push_back(extendp);
-            return signedIndex(extendp->lhsp(), extendps, widthr);
-        }
-        if (AstNegate* const negatep = VN_CAST(nodep, Negate)) {
-            return signedIndex(negatep->lhsp(), extendps, widthr);
-        }
-        if (VN_IS(nodep, Add) || VN_IS(nodep, Sub) || VN_IS(nodep, Mul)) {
-            AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
-            const bool lhsSigned = signedIndex(biopp->lhsp(), extendps, widthr);
-            return signedIndex(biopp->rhsp(), extendps, widthr) && lhsSigned;
-        }
-        widthr = std::max(widthr, nodep->width());
-        return nodep->isSigned();
-    }
-    // V3Width zero extended an untyped formal argument in an array index, as it had no type before
-    // its actual argument replaced it. Sign extend it in a signed index, and truncate a wider one.
-    void fixIndexExtends(AstArraySel* nodep) {
-        AstNodeExpr* indexp = nodep->bitp();
-        // Below the offset by the low bound, which V3Width added
-        if (VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)->lo()) {
-            if (!VN_IS(indexp, Add) && !VN_IS(indexp, Sub)) return;
-            indexp = VN_AS(indexp, NodeBiop)->lhsp();
-        }
-        std::vector<AstExtend*> extendps;
-        int selfWidth = 0;
-        const bool isSigned = signedIndex(indexp, extendps, selfWidth);
-        for (AstExtend* const extendp : extendps) {
-            const int width = extendp->width();
-            const int lhsWidth = extendp->lhsp()->width();
-            if (lhsWidth == width || (lhsWidth < width && !isSigned)) continue;
-            FileLine* const flp = extendp->fileline();
-            AstNodeExpr* const lhsp = extendp->lhsp()->unlinkFrBack();
-            extendp->replaceWith(lhsWidth < width
-                                     ? static_cast<AstNodeExpr*>(new AstExtendS{flp, lhsp, width})
-                                     : new AstSel{flp, lhsp, 0, width});
-            VL_DO_DANGLING(pushDeletep(extendp), extendp);
-        }
-        if (VN_IS(indexp, Extend) || selfWidth >= indexp->width()) return;
-        // An operator was widened too, but works at its own width (IEEE 1800-2023 11.5.1)
-        FileLine* const flp = indexp->fileline();
-        const int width = indexp->width();
-        VNRelinker relinker;
-        AstNodeExpr* const selp = new AstSel{flp, indexp->unlinkFrBack(&relinker), 0, selfWidth};
-        relinker.relink(isSigned ? static_cast<AstNodeExpr*>(new AstExtendS{flp, selp, width})
-                                 : new AstExtend{flp, selp, width});
-    }
     // Replace formal argument references under bodyp with the actual arguments of schemaRefp,
     // and retarget property-local variable references per localVarMap
     void substituteArgs(AstNode* bodyp, AstSchemaRef* schemaRefp,
@@ -322,7 +271,6 @@ class AssertElabVisitor final : public VNVisitor {
             const auto localIt = localVarMap.find(refp->varp());
             if (localIt != localVarMap.end()) refp->varp(localIt->second);
         });  // LCOV_EXCL_LINE -- gcov attributes lambda's implicit return to `})`
-        bodyp->foreach([this](AstArraySel* nodep) { fixIndexExtends(nodep); });
         V3AssertCommon::removeActualReductions(actualps);
         // Constants with a formal argument are checked once it is substituted
         checkInstanceConstants(bodyp, schemaRefp);

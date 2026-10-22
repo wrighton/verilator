@@ -234,13 +234,6 @@ class WidthSelVisitor final : public VNVisitor {
     // of an array's low bound from it must not widen its own arithmetic.
     static AstNodeExpr* newSelfDeterminedIndex(AstNodeExpr* indexp) {
         if (!isOperator(indexp) || indexp->width() >= VL_IDATASIZE) return indexp;
-        // An untyped formal argument in it has no width before its actual argument replaces it
-        if (indexp->exists([](const AstNodeVarRef* refp) {
-                const AstBasicDType* const basicp = refp->varp()->dtypep()->basicp();
-                return basicp && basicp->untyped();
-            })) {
-            return indexp;
-        }
         return newWidenedIndex(indexp, VL_IDATASIZE, indexp->isSigned());
     }
 
