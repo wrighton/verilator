@@ -191,11 +191,37 @@ static void checkRandTypeEligibility(AstNode* contextp, AstNodeDType* dtypep, bo
     }
 }
 
+// True if handle opp depends on the value of a rand variable through what selects it, as an
+// element at a random index
+static bool handleRandDependent(const AstNode* opp) {
+    const AstNode* curp = opp;
+    while (true) {
+        if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
+            if (selp->bitp()->user1()) return true;
+            curp = selp->fromp();
+        } else if (const AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+            curp = memberp->fromp();
+        } else if (const AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+            curp = structSelp->fromp();
+        } else {
+            return !VN_IS(curp, NodeVarRef) && curp->user1();
+        }
+    }
+}
+
+// True if opp depends on the value of a rand variable
+static bool dependsOnRandValue(const AstNode* opp) {
+    // A class handle is not a solver variable, only its rand members are (see
+    // visit(AstMemberRef)), so e.g. a 'handle != null' guard is evaluated as state. But a
+    // handle that a rand variable selects depends on it.
+    if (!opp || !opp->user1()) return false;
+    return !opp->isClassHandleValue() || handleRandDependent(opp);
+}
+
 // True if any operand is marked as random-dependent
 static bool anyOpRandDependent(const AstNode* nodep) {
-    return (nodep->op1p() && nodep->op1p()->user1()) || (nodep->op2p() && nodep->op2p()->user1())
-           || (nodep->op3p() && nodep->op3p()->user1())
-           || (nodep->op4p() && nodep->op4p()->user1());
+    return dependsOnRandValue(nodep->op1p()) || dependsOnRandValue(nodep->op2p())
+           || dependsOnRandValue(nodep->op3p()) || dependsOnRandValue(nodep->op4p());
 }
 
 // For a static member of a class that is neither a base nor a derived class of classp,
@@ -896,7 +922,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstArg* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(nodep->exprp() && nodep->exprp()->user1());
+        nodep->user1(dependsOnRandValue(nodep->exprp()));
     }
     void visit(AstDistItem* nodep) override {
         iterateChildrenConst(nodep);
