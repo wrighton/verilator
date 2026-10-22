@@ -1954,6 +1954,8 @@ const char* AstExecGraph::broken() const {
     return nullptr;
 }
 AstExecGraph::~AstExecGraph() { VL_DO_DANGLING(delete m_depGraphp, m_depGraphp); }
+void AstExprStmt::dump(std::ostream& str) const { Super::dump(str); }
+void AstExprStmt::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 bool AstExprStmt::isPure() {
     if (AstNode::afterCommentp(stmtsp())) return false;
     return resultp()->isPure();
@@ -3750,6 +3752,14 @@ string AstParamTypeDType::prettyDTypeName(bool full) const {
     // Named as the type it stands for, as is a reference to it, or if not yet resolved, by name
     if (!skipRefToEnumOrNullp()) return prettyName();
     return subDTypep()->prettyDTypeName(full);
+}
+void AstParseRef::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (keyword()) str << " [KEYWORD]";
+}
+void AstParseRef::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, keyword);
+    dumpJsonGen(str);
 }
 void AstParseTypeDType::dump(std::ostream& str) const {
     Super::dump(str);
