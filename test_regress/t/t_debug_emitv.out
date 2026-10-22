@@ -2097,15 +2097,15 @@ module seq_event;
         begin
 
             ???? // EVENTCONTROL
-            @([event] __VseqEvent_h9d9f741d__0)end
+            @([event] __VseqEvent_hfea32072__0)end
     end
-    event __VseqEvent_h9d9f741d__0;
+    event __VseqEvent_hfea32072__0;
     cover property (@() @(posedge clk) a##1 b##1 c
 
     ) begin
 
         ???? // FIREEVENT
-        __VseqEvent_h9d9f741d__0end
+        __VseqEvent_hfea32072__0end
 endmodule
 program pgm_reactive;
 initial begin
