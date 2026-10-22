@@ -14,4 +14,11 @@
    15 |   rand Cls cls;
       |            ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:42:33: Unsupported: randomizing this expression, treating as state
+   42 |   constraint c_ignored { soft q.unique()[0].y == 4'h5; }
+      |                                 ^~~~~~
+%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:48:14: Unsupported: random member variable with the type of the containing class
+                                                            : ... note: In instance 't'
+   48 |   rand SList next;
+      |              ^~~~
 %Error: Exiting due to
