@@ -4177,6 +4177,58 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstConstraintBefore* nodep) override {
         userIterateAndNext(nodep->lhssp(), WidthVP{SELF, BOTH}.p());
         userIterateAndNext(nodep->rhssp(), WidthVP{SELF, BOTH}.p());
+        for (const AstNodeExpr* const itemp : nodep->lhsspList()) checkPrimaryRoot(itemp);
+        for (const AstNodeExpr* const itemp : nodep->rhsspList()) checkPrimaryRoot(itemp);
+        // Not checked in 'randomize() with', where arguments can make other variables random
+        if (!m_constraintp) return;
+        checkSolveBeforeRand(nodep->lhssp());
+        checkSolveBeforeRand(nodep->rhssp());
+    }
+    // After width, an operand must be a path of selects and members of a variable, optionally
+    // under the size of an array.
+    static void checkPrimaryRoot(const AstNodeExpr* const itemp) {
+        const AstNodeExpr* exprp = itemp;
+        if (const AstCMethodHard* const sizep = VN_CAST(exprp, CMethodHard)) {
+            if (sizep->method() == VCMethod::DYN_SIZE || sizep->method() == VCMethod::ASSOC_SIZE) {
+                exprp = sizep->fromp();
+            }
+        }
+        while (true) {
+            if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                exprp = selp->fromp();
+            } else if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                exprp = refp->fromp();
+            } else {
+                break;
+            }
+        }
+        // The object randomize() with randomizes is a LambdaArgRef.
+        if (VN_IS(exprp, NodeVarRef) || VN_IS(exprp, LambdaArgRef)) return;
+        // E.g. another method written without parentheses, which width resolved.
+        exprp->v3error("Expected a variable or an array's size() in solve...before"
+                       " (IEEE 1800-2023 18.5.9).");
+    }
+    // Report each variable in a solve before list that is not declared rand
+    void checkSolveBeforeRand(const AstNode* const itemsp) {
+        for (const AstNode* itemp = itemsp; itemp; itemp = itemp->nextp()) {
+            const AstNode* basep = itemp;
+            while (const AstNodeSel* const selp = VN_CAST(basep, NodeSel)) basep = selp->fromp();
+            const AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef)) {
+                varp = refp->varp();
+            } else if (const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
+                varp = memberRefp->varp();
+            }
+            if (varp && !varp->isRand()) {
+                itemp->v3error("Non-random variable " << varp->prettyNameQ()
+                                                      << " not allowed in 'solve before'"
+                                                         " (IEEE 1800-2023 18.5.9)");
+            }
+        }
     }
     void visit(AstConstraintExpr* nodep) override {
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());

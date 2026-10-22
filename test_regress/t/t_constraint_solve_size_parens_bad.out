@@ -1,0 +1,10 @@
+%Error: t/t_constraint_solve_size_parens_bad.v:10:26: Expected a variable or an array's size() in solve...before (IEEE 1800-2023 18.5.9).
+                                                    : ... note: In instance 't'
+   10 |   constraint c1 {solve d.max before n;}
+      |                          ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_solve_size_parens_bad.v:11:35: Expected a variable or an array's size() in solve...before (IEEE 1800-2023 18.5.9).
+                                                    : ... note: In instance 't'
+   11 |   constraint c2 {solve n before d.max;}
+      |                                   ^~~
+%Error: Exiting due to
