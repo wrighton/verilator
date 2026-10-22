@@ -548,6 +548,8 @@ class ActiveVisitor final : public VNVisitor {
         // list, unless the grains read never change. Only then does a combinational process run
         // on every change that matters.
         const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(nodep->stmtsp());
+        // A process that may never finish is not combinational
+        if (cfgp->infiniteLoop()) return false;
         size_t nLiveSenVscps = 0;
         for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
             if (pair.first->user1()) {

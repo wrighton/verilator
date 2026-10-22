@@ -248,8 +248,17 @@ std::unordered_set<const AstVarScope*> computeImplicitSensitivities(AstNodeProce
     } else {
         // The variables live on entry, as the process might read them before assigning them
         const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(procp->stmtsp());
-        for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
-            implicitSensitivities.emplace(pair.first);
+        if (cfgp->infiniteLoop()) {
+            // Liveness is not computed for an infinite loop, so any variable read might be live
+            const V3StaticPrefix prefixes{procp};
+            for (const auto& pair : prefixes.varRefs()) {
+                if (pair.second.m_mayRd.empty() && pair.second.m_mayRw.empty()) continue;
+                implicitSensitivities.emplace(pair.first);
+            }
+        } else {
+            for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
+                implicitSensitivities.emplace(pair.first);
+            }
         }
     }
     // Reads through forced values the process computes itself do not trigger it either
