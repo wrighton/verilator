@@ -213,13 +213,33 @@ class AssertElabVisitor final : public VNVisitor {
     void coverageOff(AstNode* nodep) {
         nodep->foreach([&](AstNode* np) { np->fileline(noCoverFileLine(np->fileline())); });
     }
-    // Check the cycle delays of a sequence or property instance, after its formal arguments are
-    // replaced with the actual arguments (IEEE 1800-2023 16.8), reporting errors on instp
-    static void checkInstanceDelays(AstNode* nodep, AstNode* instp) {
-        // Collect first, as checking edits the delays
+    // Check the cycle delays, repetition counts and $past tick counts of a sequence or property
+    // instance, after its formal arguments are replaced with the actual arguments
+    // (IEEE 1800-2023 16.8), reporting errors on instp
+    static void checkInstanceConstants(AstNode* nodep, AstNode* instp) {
+        // Collect first, as checking edits them
         std::vector<AstDelay*> delayps;
         nodep->foreach([&](AstDelay* delayp) { delayps.push_back(delayp); });
         for (AstDelay* const delayp : delayps) V3AssertCommon::checkSvaCycleDelay(delayp, instp);
+        std::vector<AstNodeExpr*> exprps;
+        nodep->foreach([&](AstNodeExpr* exprp) {
+            const AstPast* const pastp = VN_CAST(exprp, Past);
+            if (VN_IS(exprp, SConsRep) || VN_IS(exprp, SGotoRep) || VN_IS(exprp, SNonConsRep)
+                || (pastp && pastp->ticksp())) {
+                exprps.push_back(exprp);
+            }
+        });
+        for (AstNodeExpr* const exprp : exprps) {
+            if (AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+                V3AssertCommon::checkSvaRepetition(repp, instp);
+            } else if (AstSGotoRep* const repp = VN_CAST(exprp, SGotoRep)) {
+                V3AssertCommon::checkSvaRepetition(repp, instp);
+            } else if (AstSNonConsRep* const repp = VN_CAST(exprp, SNonConsRep)) {
+                V3AssertCommon::checkSvaRepetition(repp, instp);
+            } else {
+                V3AssertCommon::checkSvaPastTicks(VN_AS(exprp, Past), instp);
+            }
+        }
     }
     // Return whether an array index, or an operand in it, is signed (IEEE 1800-2023 11.8.1), also
     // if V3Width extended its operands as unsigned, adding these extensions to 'extendps', and
@@ -297,8 +317,8 @@ class AssertElabVisitor final : public VNVisitor {
             if (localIt != localVarMap.end()) refp->varp(localIt->second);
         });  // LCOV_EXCL_LINE -- gcov attributes lambda's implicit return to `})`
         bodyp->foreach([this](AstArraySel* nodep) { fixIndexExtends(nodep); });
-        // Cycle delays with a formal argument are checked once it is substituted
-        checkInstanceDelays(bodyp, schemaRefp);
+        // Constants with a formal argument are checked once it is substituted
+        checkInstanceConstants(bodyp, schemaRefp);
     }
     // Promote the local variables of an instance of a property or sequence to module-level
     // temps, returning each declared variable's temp (IEEE 1800-2023 16.10)
