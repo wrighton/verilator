@@ -5170,6 +5170,18 @@ class AssertNfaVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // True if V3AssertPre lowers a chain of property instances with one fail per attempt
+    static bool isPreChain(const AstPropSpec* specp) {
+        bool repetition = false;
+        const bool unsupported = specp->exists([&](const AstNode* np) {
+            if (VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep)) repetition = true;
+            const AstVarRef* const refp = VN_CAST(np, VarRef);
+            const AstDelay* const delayp = VN_CAST(np, Delay);
+            return (refp && refp->varp()->isAssertLocal()) || (delayp && delayp->isRangeDelay());
+        });
+        return repetition && !unsupported;
+    }
+
     // Reject unsupported shapes.
     // Returns the PropSpec to lower, or nullptr when fully handled here.
     AstPropSpec* prepareAssertionProp(AstNodeCoverOrAssert* assertp) {
@@ -5182,23 +5194,11 @@ class AssertNfaVisitor final : public VNVisitor {
                 ep->replaceWith(new AstConst{ep->fileline(), AstConst::BitTrue{}});
                 VL_DO_DANGLING(pushDeletep(ep), ep);
             });
-            // Leave a chain of property instances to V3AssertPre: the NFA lowering
-            // reports one fail for attempts failing in the same cycle, e.g. after a goto
-            // repetition antecedent, but each attempt fails (IEEE 1800-2023 16.14.1).
-            if (specp->fromInstanceChain()) {
-                // V3AssertPre keeps no per-attempt storage for a local variable
-                const AstVarRef* localp = nullptr;
-                specp->exists([&](const AstVarRef* refp) {
-                    if (refp->varp()->isAssertLocal()) localp = refp;
-                    return localp != nullptr;
-                });
-                if (localp) {
-                    localp->v3warn(E_UNSUPPORTED, "Unsupported: local variable in a chain of"
-                                                  " property instances (IEEE 1800-2023 16.10).");
-                    replaceBodyOnBuildError(specp->fileline(), specp, /*errorEmitted=*/true);
-                }
-                return nullptr;
-            }
+            // Leave a chain of property instances with a goto or nonconsecutive repetition to
+            // V3AssertPre: the NFA lowering reports one fail for attempts failing in the same
+            // cycle, but each attempt fails (IEEE 1800-2023 16.14.1). V3AssertPre keeps no
+            // per-attempt storage for a local variable, and does not lower a range delay.
+            if (specp->fromInstanceChain() && isPreChain(specp)) return nullptr;
             if (hoistClockedSeq(specp)) return nullptr;
         }
 
