@@ -4820,6 +4820,7 @@ class AssertNfaVisitor final : public VNVisitor {
     AstDefaultDisable* m_defaultDisablep = nullptr;  // Default disable iff
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
+    AstAlways* m_alwaysp = nullptr;  // Enclosing always, for a procedural assertion
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_localValueNames{"__VnfaLocalValue"};  // Local variable value temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
@@ -5244,6 +5245,26 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // Clock inferred from an always procedure with one event (IEEE 1800-2023 16.14.6)
+    static AstSenItem* inferredClock(const AstAlways* alwaysp) {
+        // An edge event none of whose variables is used in the procedure body
+        AstSenItem* const itemp = alwaysp->sentreep() ? alwaysp->sentreep()->sensesp() : nullptr;
+        if (!itemp || !itemp->edgeType().anEdge()) return nullptr;
+        const bool usedInBody = itemp->sensp()->exists([&](const AstVarRef* clkRefp) {
+            return alwaysp->stmtsp()->existsAndNext(
+                [&](const AstVarRef* refp) { return refp->varp() == clkRefp->varp(); });
+        });
+        return usedInBody ? nullptr : itemp;
+    }
+    // True if a statement in an always procedure is under a condition or loop
+    static bool isUnderProceduralCondition(const AstNode* nodep) {
+        for (const AstNode* abovep = nodep->aboveLoopp(); !VN_IS(abovep, Always);
+             abovep = abovep->aboveLoopp()) {
+            if (!VN_IS(abovep, Begin)) return true;
+        }
+        return false;
+    }
+
     // A sequence 'and', 'intersect' or 'within' of booleans is the logical 'and', and an 'or'
     // of booleans the logical 'or' where its two matches are one, as in an operand of a boolean
     // operator like 'not' (IEEE 1800-2023 16.9.5-16.9.7, 16.9.10), which the lowering of a
@@ -5427,9 +5448,36 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!propp->disablep() && m_defaultDisablep && !isSeqEvent) {
             propp->disablep(m_defaultDisablep->condp()->cloneTreePure(true));
         }
-        if (!propp->sensesp()) return;
-        AstSenTree* senTreep
-            = new AstSenTree{propp->fileline(), propp->sensesp()->cloneTree(true)};
+        AstSenItem* sensesp = propp->sensesp();
+        if (!sensesp && m_alwaysp && !isSeqEvent) {
+            // The NFA starts an attempt on every clock, not only when the procedure reaches the
+            // assertion, and the assertion reports each time the procedure runs
+            if (isUnderProceduralCondition(assertp)) {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: multi-cycle procedural concurrent assertion"
+                                " under a condition or loop (IEEE 1800-2023 16.14.6)");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+            if (m_alwaysp->sentreep() && m_alwaysp->sentreep()->sensesp()->nextp()) {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: multi-cycle procedural concurrent assertion in an"
+                                " always procedure with several events (IEEE 1800-2023 16.14.6)");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+            sensesp = inferredClock(m_alwaysp);
+            if (!sensesp) {
+                assertp->v3error("Concurrent assertion has no clock (IEEE 1800-2023 16.16)\n"
+                                 << assertp->warnMore()
+                                 << "... Suggest provide a clocking event, a default clocking,"
+                                    " or a clocked always procedure (IEEE 1800-2023 16.14.6)");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+        }
+        if (!sensesp) return;
+        AstSenTree* senTreep = new AstSenTree{propp->fileline(), sensesp->cloneTree(true)};
         AstNodeExpr* const disableExprp = propp->disablep();
 
         // NFA lowering clones repeated operands and may hoist them into an
@@ -5447,7 +5495,12 @@ class AssertNfaVisitor final : public VNVisitor {
         // repetition, not at each failing match, but does not support it with a cycle delay or
         // in an abort operator. Left after the module defaults are inherited, which
         // V3AssertPre relies on.
-        if (propp->exists([](const AstSNonConsRep*) { return true; })
+        // Likewise it runs the pass action of a procedural assertion once per match of an antecedent
+        // that is a goto repetition, not at each tick, but does not support a range of counts
+        const AstSGotoRep* const gotoAntep
+            = parts.hasImplication ? VN_CAST(parts.triggerExprp, SGotoRep) : nullptr;
+        const bool procGotoAnte = !propp->sensesp() && gotoAntep && !gotoAntep->maxCountp();
+        if ((procGotoAnte || propp->exists([](const AstSNonConsRep*) { return true; }))
             && !propp->exists([](const AstSExpr*) { return true; })
             && !propp->exists([](const AstAbortOn*) { return true; })) {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
@@ -5540,6 +5593,16 @@ class AssertNfaVisitor final : public VNVisitor {
         m_defaultDisablep = nodep->defaultDisablep();
         SvaNfaLowering lowering{nodep};
         m_loweringp = &lowering;
+        iterateChildren(nodep);
+    }
+    void visit(AstAlways* nodep) override {
+        // The process of a concurrent assertion item is not a procedural context
+        if (nodep->keyword() == VAlwaysKwd::ASSERT_COVER) {
+            iterateChildren(nodep);
+            return;
+        }
+        VL_RESTORER(m_alwaysp);
+        m_alwaysp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstClocking* nodep) override {

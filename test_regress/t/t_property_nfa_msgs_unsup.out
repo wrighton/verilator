@@ -75,22 +75,6 @@
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
    49 |   assert property (a [* 2]);
       |   ^~~~~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:78:49: Unsupported: ranged consecutive repetition in this context
-                                                       : ... note: In instance 't'
-   78 |   always @(posedge clk) assert property (a |-> b[*1:2]);
-      |                                                 ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:79:43: Unsupported: ranged consecutive repetition in this context
-                                                       : ... note: In instance 't'
-   79 |   always @(posedge clk) assert property (b[+]);
-      |                                           ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:80:49: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
-                                                       : ... note: In instance 't'
-   80 |   always @(posedge clk) assert property (a |-> b[->1:2]);
-      |                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:81:51: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
-                                                       : ... note: In instance 't'
-   81 |   always @(posedge clk) assert property (b[->1:2] |-> c);
-      |                                                   ^~~
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:83:43: Unsupported: ranged consecutive repetition in this context
                                                        : ... note: In instance 't'
    83 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
