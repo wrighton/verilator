@@ -7,10 +7,18 @@
                                                           : ... note: In instance 't'
    50 |     s16 = s16_t'({<<8{que}});   
       |                ^
+%Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:51:23: Unsupported: Streaming concatenation with multiple operands, of which one is dynamically sized: 'byte$[]'
+                                                          : ... note: In instance 't'
+   51 |     s16 = s16_t'({<<8{dyn, s16}});   
+      |                       ^~~
 %Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:51:16: Unsupported: bit-stream cast to 'struct t.s16_t' from a streaming concatenation of a value of type 'byte$[]'.
                                                           : ... note: In instance 't'
    51 |     s16 = s16_t'({<<8{dyn, s16}});   
       |                ^
+%Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:52:22: Unsupported: Streaming concatenation with multiple operands, of which one is dynamically sized: 'byte$[]'
+                                                          : ... note: In instance 't'
+   52 |     word = int'({<<8{dyn, s16}});   
+      |                      ^~~
 %Error-UNSUPPORTED: t/t_cast_unpacked_struct_unsup.v:52:15: Unsupported: bit-stream cast to 'int' from a streaming concatenation of a value of type 'byte$[]'.
                                                           : ... note: In instance 't'
    52 |     word = int'({<<8{dyn, s16}});   
