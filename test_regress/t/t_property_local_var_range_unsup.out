@@ -127,10 +127,6 @@
                                                                : ... note: In instance 't'
   248 |     (1'b1, a = cyc) ##[1:2] (1'b1, b = cyc) ##[1:2] (1'b1, c = cyc) ##[1:2]
       |                                                                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:256:9: Unsupported: local variable in a chain of property instances (IEEE 1800-2023 16.10).
-                                                              : ... note: In instance 't'
-  256 |     (1, t = cyc) ##2 (cyc == t + 2);
-      |         ^
 %Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:269:64: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
   269 |     @(posedge clk) valid |-> ((1, t = cyc) [* 1:$]) ##1 (cyc > t);
