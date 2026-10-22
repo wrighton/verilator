@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -191,11 +192,61 @@ static void checkRandTypeEligibility(AstNode* contextp, AstNodeDType* dtypep, bo
     }
 }
 
+// Finds whether handles are of classes having them as members, counting its lookups
+class OwnClassHandles final {
+    VMemberMap& m_memberMap;  // Members of classes, mapped once per class
+    std::unordered_map<const AstVar*, bool> m_owns;  // Whether each handle checked is own-type
+    size_t m_lookups = 0;  // Statistic: member lookups
+
+public:
+    explicit OwnClassHandles(VMemberMap& memberMap)
+        : m_memberMap{memberMap} {}
+    ~OwnClassHandles() {
+        if (m_lookups) {
+            V3Stats::addStatSum("Randomize, Own-type handle member lookups", m_lookups);
+        }
+    }
+    // True if opp is a handle of a class having it as a member, declared or inherited, as
+    // 'rand SList next' of SList (IEEE 1800-2023 18.5.12), which stays a solver variable, so
+    // randomize() still fails for it
+    bool isOwnClassHandle(const AstNode* opp) {
+        const AstVar* varp = nullptr;
+        if (const AstNodeVarRef* const refp = VN_CAST(opp, NodeVarRef)) {
+            varp = refp->varp();
+        } else if (const AstMemberRef* const refp = VN_CAST(opp, MemberRef)) {
+            varp = refp->varp();
+        }
+        if (!varp) return false;
+        const AstClassRefDType* const dtypep = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+        if (!dtypep) return false;
+        const auto pair = m_owns.emplace(varp, false);
+        if (!pair.second) return pair.first->second;
+        for (const AstClass* classp = dtypep->classp(); classp;
+             classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
+            ++m_lookups;
+            if (m_memberMap.findMember(classp, varp->name()) == varp) {
+                pair.first->second = true;
+                break;
+            }
+        }
+        return pair.first->second;
+    }
+};
+
+// True if opp depends on the value of a rand variable
+static bool dependsOnRandValue(const AstNode* opp, OwnClassHandles& ownClassHandles) {
+    // A class handle is not a solver variable, only its rand members are (see
+    // visit(AstMemberRef)), so e.g. a 'handle != null' guard is evaluated as state.
+    return opp && opp->user1()
+           && (!opp->isClassHandleValue() || ownClassHandles.isOwnClassHandle(opp));
+}
+
 // True if any operand is marked as random-dependent
-static bool anyOpRandDependent(const AstNode* nodep) {
-    return (nodep->op1p() && nodep->op1p()->user1()) || (nodep->op2p() && nodep->op2p()->user1())
-           || (nodep->op3p() && nodep->op3p()->user1())
-           || (nodep->op4p() && nodep->op4p()->user1());
+static bool anyOpRandDependent(const AstNode* nodep, OwnClassHandles& ownClassHandles) {
+    return dependsOnRandValue(nodep->op1p(), ownClassHandles)
+           || dependsOnRandValue(nodep->op2p(), ownClassHandles)
+           || dependsOnRandValue(nodep->op3p(), ownClassHandles)
+           || dependsOnRandValue(nodep->op4p(), ownClassHandles);
 }
 
 // For a static member of a class that is neither a base nor a derived class of classp,
@@ -250,6 +301,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
     AstClass* m_classp = nullptr;  // Current class
+    VMemberMap m_memberMap;  // Member names cached for fast lookup
+    OwnClassHandles m_ownClassHandles{m_memberMap};  // Of handles compared in constraints
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
     AstNodeStmt* m_stmtp = nullptr;  // Current statement
@@ -891,12 +944,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstNodeExpr* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(anyOpRandDependent(nodep));
+        nodep->user1(anyOpRandDependent(nodep, m_ownClassHandles));
     }
     void visit(AstArg* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(nodep->exprp() && nodep->exprp()->user1());
+        nodep->user1(dependsOnRandValue(nodep->exprp(), m_ownClassHandles));
     }
     void visit(AstDistItem* nodep) override {
         iterateChildrenConst(nodep);
@@ -949,7 +1002,9 @@ class CaptureVisitor final : public VNVisitor {
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
+    bool m_staticContext = false;  // True when capturing from a static function context
     const bool m_randomizesThis;  // True for randomize() in class method
+    OwnClassHandles& m_ownClassHandles;  // Of handles compared in constraints
 
     // METHODS
 
@@ -1021,9 +1076,10 @@ class CaptureVisitor final : public VNVisitor {
         if (varIsParam) return CaptureMode::CAP_VALUE;
         // Static var in function (will not be inlined, because it's in class)
         if (callerIsClass && varIsFuncLocal) return CaptureMode::CAP_VALUE;
-        // Static class members don't need 'this' capture;
+        // Static class members in static context don't need 'this' capture;
         // V3Class will move both the function and the member to __Vclpkg
-        if (varIsFieldOfCaller && varRefp->varp()->lifetime().isStatic())
+        if (m_staticContext && callerIsClass && varIsFieldOfCaller
+            && varRefp->varp()->lifetime().isStatic())
             return CaptureMode::CAP_NO;
         if (callerIsClass && varIsFieldOfCaller) return CaptureMode::CAP_THIS;
         // Static member of a different class: V3Width replaces AstMemberRef with a bare
@@ -1162,16 +1218,19 @@ class CaptureVisitor final : public VNVisitor {
     void visit(AstNodeExpr* nodep) override {
         iterateChildren(nodep);
         // Recompute random-dependence, as capturing may have changed the children's marking
-        nodep->user1(anyOpRandDependent(nodep));
+        nodep->user1(anyOpRandDependent(nodep, m_ownClassHandles));
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
-    explicit CaptureVisitor(AstNode* const nodep, AstNodeModule* callerp, AstClass* const targetp,
-                            bool randomizesThis = false)
+    explicit CaptureVisitor(OwnClassHandles& ownClassHandles, AstNode* const nodep,
+                            AstNodeModule* callerp, AstClass* const targetp,
+                            bool staticContext = false, bool randomizesThis = false)
         : m_callerp{callerp}
         , m_targetp{targetp}
-        , m_randomizesThis{randomizesThis} {
+        , m_staticContext{staticContext}
+        , m_randomizesThis{randomizesThis}
+        , m_ownClassHandles{ownClassHandles} {
         iterateAndNextNull(nodep);
     }
 
@@ -1225,6 +1284,7 @@ class RandomizeVisitor final : public VNVisitor {
     V3UniqueNames m_inlineUniqueStdName{"__VStdrand"};
     V3UniqueNames m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     VMemberMap m_memberMap;  // Member names cached for fast lookup
+    OwnClassHandles m_ownClassHandles{m_memberMap};  // Of handles compared in with clauses
     AstNodeModule* m_modp = nullptr;  // Current module
     std::unordered_map<AstNodeModule*, AstVar*> m_stdMap;  // Map from module/class to AST Var
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
@@ -2716,7 +2776,8 @@ class RandomizeVisitor final : public VNVisitor {
             if (basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
                 FileLine* const fl = nodep->fileline();
-                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr);
+                withCapturep = std::make_unique<CaptureVisitor>(m_ownClassHandles, withp->exprp(),
+                                                                m_modp, nullptr, inStaticContext);
                 withCapturep->addFunctionArguments(randomizeFuncp);
                 AstNodeExpr* const solverCallp = m_solverp->lowerStdRandomizeWith(
                     nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp);
@@ -2803,7 +2864,8 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
-        const CaptureVisitor captured{withp->exprp(), m_modp, classp, !VN_IS(nodep, MethodCall)};
+        const CaptureVisitor captured{
+            m_ownClassHandles, withp->exprp(), m_modp, classp, false, !VN_IS(nodep, MethodCall)};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
 
