@@ -1,0 +1,6 @@
+%Error: t/t_mod_recurse_hier_deep_bad.v:28:57: Can't find definition of 'g_node'
+                                             : ... note: In instance 't'
+   28 |     $display("%0d", r.g_node.u.g_node.u.g_node.u.g_node.d);   
+      |                                                         ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to

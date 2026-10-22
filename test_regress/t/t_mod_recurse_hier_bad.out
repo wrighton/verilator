@@ -1,0 +1,17 @@
+%Error: t/t_mod_recurse_hier_bad.v:28:48: Can't find definition of 'nonexist' in dotted variable/method: 'r.g_node.u.g_node.u.g_node.nonexist'
+   28 |     $display("%0d", r.g_node.u.g_node.u.g_node.nonexist);   
+      |                                                ^~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_mod_recurse_hier_bad.v:29:41: Can't find definition of 'g_nonode' in dotted scope/variable: 'r.g_node.u.g_node.u.g_nonode'
+   29 |     $display("%0d", r.g_node.u.g_node.u.g_nonode.depth);   
+      |                                         ^~~~~~~~
+        ... Known scopes under 'r.g_node.u.g_node.u': <no instances found>
+%Error: t/t_mod_recurse_hier_bad.v:30:32: Can't find definition of 'notask' in dotted task/function: 'r.g_node.u.g_node.u.g_node.notask'
+   30 |     r.g_node.u.g_node.u.g_node.notask();   
+      |                                ^~~~~~
+        ... Known scopes under 'notask': <no instances found>
+%Error: t/t_mod_recurse_hier_bad.v:31:48: Can't find definition of 'nofunc' in dotted task/function: 'r.g_node.u.g_node.u.g_node.nofunc'
+   31 |     $display("%0d", r.g_node.u.g_node.u.g_node.nofunc(1));   
+      |                                                ^~~~~~
+        ... Known scopes under 'nofunc': <no instances found>
+%Error: Exiting due to
