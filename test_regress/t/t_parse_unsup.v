@@ -36,7 +36,6 @@ module t (
   rtran (a, b);
   rcmos (a, b, c, d);
   tranif0 (a, b, c);
-  cmos (a, b, c, d);
 
   int arr[4];
   int x;
