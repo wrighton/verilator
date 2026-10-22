@@ -254,6 +254,30 @@ class CfgBuilder final : public VNVisitorConst {
                 VL_DO_DANGLING(vtxp->unlinkDelete(m_cfgp.get()), vtxp);
             }
         }
+        // A block reachable from the entry that cannot reach the exit is in an infinite loop
+        {
+            for (V3GraphVertex& vtx : m_cfgp->vertices()) vtx.user(0);
+            std::vector<V3GraphVertex*> stack{m_cfgp->m_exitp};
+            m_cfgp->m_exitp->user(1);
+            while (!stack.empty()) {
+                V3GraphVertex* const vtxp = stack.back();
+                stack.pop_back();
+                for (V3GraphEdge& edge : vtxp->inEdges()) {
+                    V3GraphVertex* const predp = edge.fromp();
+                    if (predp->user()) continue;
+                    predp->user(1);
+                    stack.push_back(predp);
+                }
+            }
+            for (const V3GraphVertex& vtx : m_cfgp->vertices()) {
+                if (!vtx.user()) {
+                    m_cfgp->m_infiniteLoop = true;
+                    break;
+                }
+            }
+        }
+        // An infinite loop is neither ordered nor minimized, as minimizing it might not terminate
+        if (m_cfgp->m_infiniteLoop) return;
         // Dump the initial graph
         if (dumpGraphLevel() >= 9) {
             m_cfgp->rpoBlocks();

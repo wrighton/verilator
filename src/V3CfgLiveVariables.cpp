@@ -179,6 +179,7 @@ class CfgLiveVariables final : VNVisitorConst {
     void visit(AstCStmt* nodep) override { references(nodep); }
     void visit(AstCStmtUser* nodep) override { references(nodep); }
     void visit(AstCoverInc* nodep) override { references(nodep); }
+    void visit(AstDeferredAssertFlush* nodep) override { references(nodep); }
     void visit(AstDisableFork* nodep) override { references(nodep); }
     void visit(AstDisplay* nodep) override { references(nodep); }
     void visit(AstDumpCtl* nodep) override { references(nodep); }
@@ -274,5 +275,6 @@ public:
 
 std::vector<std::pair<AstVarScope*, VIntervalSet<uint64_t>>>
 V3Cfg::liveVarScopes(const CfgGraph& cfg) {
+    UASSERT(!cfg.infiniteLoop(), "Liveness of a CFG with an infinite loop");
     return CfgLiveVariables::apply(cfg);
 }
