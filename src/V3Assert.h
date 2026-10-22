@@ -38,6 +38,22 @@ public:
     static void checkSvaCycleDelay(AstDelay* nodep, AstNode* errp) VL_MT_DISABLED;
     // True if the expression references a formal argument of a sequence or property
     static bool refsSvaFormal(const AstNode* nodep) VL_MT_DISABLED;
+    // Whether calling each task blocks, found once per task (see inferenceBlockerp)
+    class TaskBlocks final {
+        friend class AssertInferBlockVisitor;
+        std::unordered_map<const AstNodeFTask*, bool> m_blocks;  // Found for each task
+        uint64_t m_walks = 0;  // Task bodies walked
+        uint64_t m_stackOps = 0;  // Tasks pushed on or popped off the analysis stack
+
+    public:
+        uint64_t walks() const { return m_walks; }
+        uint64_t stackOps() const { return m_stackOps; }
+    };
+    // Statement of an always procedure that prevents inferring a clock for it, a blocking
+    // timing control or an event control, or nullptr (IEEE 1800-2023 16.14.6 a), b)).
+    // 'taskBlocks' caches whether calling each task blocks.
+    static const AstNode* inferenceBlockerp(const AstAlways* alwaysp,
+                                            TaskBlocks& taskBlocks) VL_MT_DISABLED;
     // Reduce a whole property 'always p' to p, removing the pass statements of its assertion
     static void reducePlainAlways(AstPropSpec* specp) VL_MT_DISABLED;
 };

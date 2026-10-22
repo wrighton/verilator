@@ -2950,6 +2950,10 @@ class AssertNfaVisitor final : public VNVisitor {
     AstDefaultDisable* m_defaultDisablep = nullptr;  // Default disable iff
     SvaNfaLowering* m_loweringp = nullptr;  // NFA-to-hardware lowering engine
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
+    AstAlways* m_alwaysp = nullptr;  // Enclosing always, for a procedural assertion
+    AstSenItem* m_alwaysInferredp = nullptr;  // Clock inferred from m_alwaysp, if known
+    bool m_alwaysClockKnown = false;  // m_alwaysInferredp is known
+    V3AssertCommon::TaskBlocks m_taskBlocks;  // Whether calling each task blocks
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
 
@@ -3391,6 +3395,48 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
+    // Clock inferred from an always procedure with one event (IEEE 1800-2023 16.14.6)
+    AstSenItem* inferredClock(const AstAlways* alwaysp) {
+        // An edge event none of whose variables is used in the procedure body
+        AstSenItem* const itemp = alwaysp->sentreep() ? alwaysp->sentreep()->sensesp() : nullptr;
+        if (!itemp || !itemp->edgeType().anEdge()) return nullptr;
+        const bool usedInBody = itemp->sensp()->exists([&](const AstVarRef* clkRefp) {
+            return alwaysp->stmtsp()->existsAndNext(
+                [&](const AstVarRef* refp) { return refp->varp() == clkRefp->varp(); });
+        });
+        if (usedInBody) return nullptr;
+        // Nor with a blocking timing control or another event control in the procedure
+        if (V3AssertCommon::inferenceBlockerp(alwaysp, m_taskBlocks)) return nullptr;
+        return itemp;
+    }
+    // Clock inferred from m_alwaysp, found once per procedure
+    AstSenItem* alwaysClock() {
+        if (!m_alwaysClockKnown) {
+            m_alwaysInferredp = inferredClock(m_alwaysp);
+            m_alwaysClockKnown = true;
+        }
+        return m_alwaysInferredp;
+    }
+    // True if a statement in an always procedure is under a condition
+    static bool isUnderProceduralCondition(const AstNode* nodep) {
+        for (const AstNode* abovep = nodep->aboveLoopp(); !VN_IS(abovep, Always);
+             abovep = abovep->aboveLoopp()) {
+            if (!VN_IS(abovep, Begin) && !isProceduralLoop(abovep)) return true;
+        }
+        return false;
+    }
+    static bool isProceduralLoop(const AstNode* nodep) {
+        return VN_IS(nodep, Loop) || VN_IS(nodep, Foreach) || VN_IS(nodep, Repeat);
+    }
+    // True if a statement in an always procedure is in a loop
+    static bool isUnderProceduralLoop(const AstNode* nodep) {
+        for (const AstNode* abovep = nodep->aboveLoopp(); !VN_IS(abovep, Always);
+             abovep = abovep->aboveLoopp()) {
+            if (isProceduralLoop(abovep)) return true;
+        }
+        return false;
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
         // V3Assert counts the attempts of a whole property 'always p' only with p of one tick;
@@ -3454,9 +3500,53 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!propp->disablep() && m_defaultDisablep && !isSeqEvent) {
             propp->disablep(m_defaultDisablep->condp()->cloneTreePure(true));
         }
-        if (!propp->sensesp()) return;
-        AstSenTree* senTreep
-            = new AstSenTree{propp->fileline(), propp->sensesp()->cloneTree(true)};
+        AstSenItem* sensesp = propp->sensesp();
+        if (!sensesp && m_alwaysp && !isSeqEvent) {
+            // The NFA starts an attempt on every clock, not only when the procedure reaches the
+            // assertion, and the assertion reports each time the procedure runs
+            if (isUnderProceduralCondition(assertp)) {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: multi-cycle procedural concurrent assertion"
+                                " under a condition or loop (IEEE 1800-2023 16.14.6).");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+            const bool severalEvents
+                = m_alwaysp->sentreep() && m_alwaysp->sentreep()->sensesp()->nextp();
+            sensesp = severalEvents ? nullptr : alwaysClock();
+            // V3AssertPre lowers a property with no cycle delay or goto or nonconsecutive
+            // repetition in a loop, in a procedure with several events or with no inferred clock
+            if ((isUnderProceduralLoop(assertp) || !sensesp)
+                && !propp->exists([](const AstNode* np) {
+                       return VN_IS(np, Delay) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep);
+                   })) {
+                return;
+            }
+            if (isUnderProceduralLoop(assertp)) {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: multi-cycle procedural concurrent assertion"
+                                " under a condition or loop (IEEE 1800-2023 16.14.6).");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+            if (severalEvents) {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: multi-cycle procedural concurrent assertion in an"
+                                " always procedure with several events (IEEE 1800-2023 16.14.6).");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+            if (!sensesp) {
+                assertp->v3error("Concurrent assertion has no clock (IEEE 1800-2023 16.16)\n"
+                                 << assertp->warnMore()
+                                 << "... Suggest provide a clocking event, a default clocking,"
+                                    " or a clocked always procedure (IEEE 1800-2023 16.14.6)");
+                replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                return;
+            }
+        }
+        if (!sensesp) return;
+        AstSenTree* senTreep = new AstSenTree{propp->fileline(), sensesp->cloneTree(true)};
         AstNodeExpr* const disableExprp = propp->disablep();
 
         // NFA lowering clones repeated operands and may hoist them into an
@@ -3565,6 +3655,16 @@ class AssertNfaVisitor final : public VNVisitor {
         m_loweringp = &lowering;
         iterateChildren(nodep);
     }
+    void visit(AstAlways* nodep) override {
+        VL_RESTORER(m_alwaysp);
+        VL_RESTORER(m_alwaysInferredp);
+        VL_RESTORER(m_alwaysClockKnown);
+        // The process of a concurrent assertion item is not a procedure (IEEE 1800-2023 16.14.6)
+        m_alwaysp = nodep->keyword() == VAlwaysKwd::ASSERT_COVER ? nullptr : nodep;
+        m_alwaysInferredp = nullptr;
+        m_alwaysClockKnown = false;
+        iterateChildren(nodep);
+    }
     void visit(AstClocking* nodep) override {
         if (nodep->isDefault() && !m_defaultClockingp) m_defaultClockingp = nodep;
         iterateChildren(nodep);
@@ -3591,6 +3691,12 @@ class AssertNfaVisitor final : public VNVisitor {
 
 public:
     explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~AssertNfaVisitor() override {
+        V3Stats::addStat("Assertions, NFA procedure task walks",
+                         static_cast<double>(m_taskBlocks.walks()));
+        V3Stats::addStat("Assertions, NFA procedure task stack operations",
+                         static_cast<double>(m_taskBlocks.stackOps()));
+    }
 };
 
 //######################################################################
