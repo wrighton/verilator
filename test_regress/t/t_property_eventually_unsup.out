@@ -35,6 +35,18 @@
                                                          : ... note: In instance 't'
    54 |   assert property (@(posedge clk) not (if (cyc == 1) s_eventually (cyc >= 2) else 1'b1));
       |                                        ^~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:64:58: Unsupported: 's_eventually' in complex property expression.
+                                                         : ... note: In instance 't'
+   64 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> (s_eventually cyc[2]) or cyc[3]);
+      |                                                          ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:65:36: Unsupported: 's_eventually' in complex property expression.
+                                                         : ... note: In instance 't'
+   65 |   assert property (@(posedge clk) (s_eventually cyc[2]) and cyc[0] ##1 cyc[1]);
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:68:57: Unsupported: property operand of 's_eventually'.
+                                                         : ... note: In instance 't'
+   68 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] |-> cyc[3]));
+      |                                                         ^~~~~~~~~~~~
 %Error-UNSUPPORTED: t/t_property_eventually_unsup.v:36:35: Unsupported: property/sequence operator inside s_eventually
                                                          : ... note: In instance 't'
    36 |   assert property (@(posedge clk) s_eventually delayed);
@@ -55,4 +67,24 @@
                                                          : ... note: In instance 't'
    42 |   assert property (@(posedge clk) s_eventually (not (clk ##1 clk)));
       |                                   ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:66:57: Unsupported: property/sequence operator inside s_eventually
+                                                         : ... note: In instance 't'
+   66 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] ##1 cyc[3]));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:67:57: Unsupported: property/sequence operator inside s_eventually
+                                                         : ... note: In instance 't'
+   67 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] until cyc[3]));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:69:57: Unsupported: property/sequence operator inside s_eventually
+                                                         : ... note: In instance 't'
+   69 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (accept_on (cyc[2]) cyc[3]));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:70:57: Unsupported: property/sequence operator inside s_eventually
+                                                         : ... note: In instance 't'
+   70 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (s_always [1:2] cyc[2]));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_unsup.v:71:57: Unsupported: property/sequence operator inside s_eventually
+                                                         : ... note: In instance 't'
+   71 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] or s_eventually cyc[3]));
+      |                                                         ^~~~~~~~~~~~
 %Error: Exiting due to
