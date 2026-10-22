@@ -351,9 +351,12 @@ private:
         iterateChildren(nodep);
     }
 
-    static void checkSamplingFuncDType(AstNodeExpr* nodep, const AstNode* exprp) {
+    static void checkSamplingFuncDType(AstNodeExpr* nodep, const AstNode* exprp,
+                                       bool allowUnpacked = false) {
         const AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
-        if (!dtypep->isIntegralOrPacked() && !dtypep->isDouble()) {
+        if (!dtypep->isDouble()
+            && !(allowUnpacked ? V3AssertCommon::isSampledType(dtypep)
+                               : dtypep->isIntegralOrPacked())) {
             nodep->v3error("Expected numeric type, but got a " << dtypep->prettyDTypeNameQ()
                                                                << " data type");
         }
@@ -419,7 +422,7 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void lowerStable(AstStable* nodep) {
-        checkSamplingFuncDType(nodep, nodep->exprp());
+        checkSamplingFuncDType(nodep, nodep->exprp(), /* allowUnpacked */ true);
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* exprp = nodep->exprp()->unlinkFrBack();
         AstSenTree* sentreep = nodep->sentreep();
@@ -1041,7 +1044,7 @@ private:
         nodep->sentreep(newSenTree(nodep));
     }
     void visit(AstPast* nodep) override {
-        checkSamplingFuncDType(nodep, nodep->exprp());
+        checkSamplingFuncDType(nodep, nodep->exprp(), /* allowUnpacked */ true);
         {
             VL_RESTORER(m_inSampled);
             m_inSampled = true;
@@ -1325,7 +1328,9 @@ private:
     }
     void visit(AstSampled* nodep) override {
         iterateSampled(nodep);
-        if (!nodep->internal()) checkSamplingFuncDType(nodep, nodep->exprp());
+        if (!nodep->internal()) {
+            checkSamplingFuncDType(nodep, nodep->exprp(), /* allowUnpacked */ true);
+        }
     }
 
     // Validate repetition count: must be a non-negative elaboration-time constant.
