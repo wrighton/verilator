@@ -387,6 +387,7 @@ class SvaNfaBuilder final {
     bool m_inEmptyMatchConsequent = false;
     // Building an operand of an 'or' that keeps its merge vertex, whose own 'or's keep theirs
     bool m_inMergeFallback = false;
+    bool m_passAction = false;  // The assertion has a pass action (see presetPassAction)
 
     struct RangeDelayRejectInfo final {
         SvaStateVertex* startp = nullptr;
@@ -1611,6 +1612,20 @@ class SvaNfaBuilder final {
         return addDelayChain(matchVtxp, ticks, flp);
     }
 
+    // Build `b and p` at the end of a property, with b boolean
+    BuildResult buildBoolAndProp(AstNodeExpr* boolp, AstNodeExpr* propp, SvaStateVertex* entryVtxp,
+                                 FileLine* flp) {
+        // It fails at once when b fails and otherwise exactly when p does (IEEE 1800-2023
+        // 16.12.5).
+        SvaStateVertex* const propEntryp = scopedCreateVertex();
+        SvaTransEdge* const edgep
+            = guardedLink(entryVtxp, propEntryp, sampled(boolp->cloneTreePure(false)), flp);
+        edgep->m_rejectOnFail = true;
+        VL_RESTORER(m_wantBoolLeaf);
+        m_wantBoolLeaf = true;
+        return buildExpr(propp, propEntryp, /*isTopLevelStep=*/true);
+    }
+
     // Build combiner for SAnd/SIntersect (IEEE 1800-2023 16.9.5), with done-latches for
     // operands of variable length.
     BuildResult buildAndCombiner(AstNodeExpr* lhsExprp, AstNodeExpr* rhsExprp,
@@ -1842,11 +1857,11 @@ class SvaNfaBuilder final {
         return condp;
     }
 
-    // Conjoin two equal-length fixed sequences into one: at each clock offset
-    // AND the boolean checks of both operands (IEEE 1800-2023 16.9.6 -- both
-    // operands match the same window). Returns null if either operand is not a
-    // plain fixed sequence of boolean leaves.
+    // Conjoin two fixed-length sequences starting together into one sequence, or null
     static AstNodeExpr* conjoinFixedSeqs(AstNodeExpr* lhsp, AstNodeExpr* rhsp, FileLine* flp) {
+        // At each clock offset AND the boolean checks of both operands. The result ends with the
+        // longer operand, which is exact for 'and' (IEEE 1800-2023 16.9.5), and for 'intersect'
+        // of equal lengths (16.9.6). Null if an operand is not a fixed sequence of boolean leaves.
         std::map<int, std::vector<AstNodeExpr*>> checks;
         if (!flattenFixedSeq(lhsp, 0, checks) || !flattenFixedSeq(rhsp, 0, checks)) return nullptr;
         if (checks.empty()) return nullptr;
@@ -2342,6 +2357,11 @@ class SvaNfaBuilder final {
     }
 
 public:
+    // The conjunction of the fixed-length operands of an 'and', or nullptr (see conjoinFixedSeqs)
+    static AstNodeExpr* conjoinFixedAnd(AstSAnd* andp) {
+        if (andp->propertyControl()) return nullptr;
+        return conjoinFixedSeqs(andp->lhsp(), andp->rhsp(), andp->fileline());
+    }
     // Whether an 'and' combines its operands' matches, whose threads of one attempt can each
     // fail
     bool hasAndLatch() const { return m_hasAndLatch; }
@@ -2392,6 +2412,8 @@ public:
     // Lower the property with the earlier lowering of its ranges of counts, before anything is
     // built (see needsRangeFallback)
     void presetRangeFallback() { m_rangeFallback = true; }
+    // The assertion has a pass action, so every success of an attempt must be seen
+    void presetPassAction() { m_passAction = true; }
     // True if sexprp follows a goto repetition range with a later element
     static bool isGotoRangeTail(const AstSExpr* sexprp) {
         const AstNodeExpr* const prep = sexprp->preExprp();
@@ -2477,6 +2499,35 @@ public:
                                 wantBoolLeaf);
         }
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            // Both operands start together (IEEE 1800-2023 16.9.5): with fixed lengths the
+            // 'and' holds exactly when every check of both operands holds
+            if (!andp->propertyControl()) {
+                if (AstNodeExpr* const conjp
+                    = conjoinFixedSeqs(andp->lhsp(), andp->rhsp(), andp->fileline())) {
+                    return buildFromLoweringTree(conjp, entryVtxp, isTopLevelStep);
+                }
+                // Where the attempt can fail, as in buildOrMerge; a cover records one match per
+                // attempt, which the combiner gives
+                const bool canFail
+                    = !m_noEosFailure && !m_isSeqEvent && !m_inAntecedent && !m_inMergeFallback;
+                // The vacuous success of an implication in p is no match of p, so with a pass
+                // action its attempts would not pass
+                const auto vacuousPass = [this](const AstNodeExpr* propp) {
+                    return m_passAction && propp->exists([](const AstImplication* implp) {
+                        return !implp->isFollowedBy();
+                    });
+                };
+                if (wantBoolLeaf && canFail) {
+                    if (isPlainBoolean(andp->lhsp()) && !vacuousPass(andp->rhsp())) {
+                        return buildBoolAndProp(andp->lhsp(), andp->rhsp(), entryVtxp,
+                                                andp->fileline());
+                    }
+                    if (isPlainBoolean(andp->rhsp()) && !vacuousPass(andp->lhsp())) {
+                        return buildBoolAndProp(andp->rhsp(), andp->lhsp(), entryVtxp,
+                                                andp->fileline());
+                    }
+                }
+            }
             return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline());
         }
         if (AstSIntersect* const intp = VN_CAST(nodep, SIntersect)) {
@@ -4230,6 +4281,22 @@ class AssertNfaVisitor final : public VNVisitor {
         bool isFollowedBy = false;  // True for #-# / #=# (non-vacuous-fail on antecedent miss)
     };
 
+    // An 'and' of fixed-length operands in an antecedent is their conjunction, so that the ends
+    // of the antecedent are those of one sequence, as the NFA builds it
+    static void conjoinAntecedentAnds(AstNode* propp) {
+        std::vector<AstSAnd*> andps;
+        propp->foreach([&andps](AstImplication* implp) {
+            implp->lhsp()->foreach([&andps](AstSAnd* andp) { andps.push_back(andp); });
+        });
+        // Inner first, so an 'and' over a conjoined one can be conjoined too, and no 'and'
+        // left is inside a replaced one
+        for (auto it = andps.rbegin(); it != andps.rend(); ++it) {
+            if (AstNodeExpr* const conjp = SvaNfaBuilder::conjoinFixedAnd(*it)) {
+                (*it)->replaceWith(conjp);
+                VL_DO_DANGLING((*it)->deleteTree(), *it);
+            }
+        }
+    }
     static PropertyParts decomposeProperty(AstNode* propp) {
         PropertyParts parts;
         if (AstPropSpec* const specp = VN_CAST(propp, PropSpec)) { propp = specp->propp(); }
@@ -4237,6 +4304,7 @@ class AssertNfaVisitor final : public VNVisitor {
             parts.hasImplication = true;
             parts.isOverlapped = implp->isOverlapped();
             parts.isFollowedBy = implp->isFollowedBy();
+            conjoinAntecedentAnds(implp);
             parts.triggerExprp = implp->lhsp();
             parts.seqExprp = implp->rhsp();
         } else if (AstNodeExpr* const exprp = VN_CAST(propp, NodeExpr)) {
@@ -5046,6 +5114,9 @@ class AssertNfaVisitor final : public VNVisitor {
                                               parts.hasImplication ? parts.triggerExprp : nullptr,
                                               coverp != nullptr)) {
             builder.presetRangeFallback();
+        }
+        if (const AstAssert* const passAssertp = VN_CAST(assertp, Assert)) {
+            if (passAssertp->passsp()) builder.presetPassAction();
         }
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
