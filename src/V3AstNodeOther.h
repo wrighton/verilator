@@ -2444,6 +2444,8 @@ class AstVar final : public AstNode {
     int m_pinNum = 0;  // For JSON, if non-zero the connection pin number
     int m_libInoutId = 0;  // Identifies the three ports of a lowered library inout
     bool m_libInoutEnable : 1;  // Port is the lowered library inout's enable
+    bool m_ansiNoDirVar : 1;  // ANSI first port declared 'var' with no direction, so an inout
+    bool m_ansiKindInherited : 1;  // ANSI port of its own data type, of the kind before taken
     bool m_ansi : 1;  // Params or pins declared in the module header, rather than the body
     bool m_declTyped : 1;  // Declared as type (for dedup check)
     bool m_tristate : 1;  // Inout or triwire or trireg
@@ -2514,6 +2516,8 @@ class AstVar final : public AstNode {
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
     void init() {
         m_libInoutEnable = false;
+        m_ansiNoDirVar = false;
+        m_ansiKindInherited = false;
         m_ansi = false;
         m_declTyped = false;
         m_tristate = false;
@@ -2654,6 +2658,10 @@ public:
     int libInoutId() const { return m_libInoutId; }
     void libInoutId(int id) { m_libInoutId = id; }
     bool libInoutEnable() const { return m_libInoutEnable; }
+    bool ansiNoDirVar() const { return m_ansiNoDirVar; }
+    void ansiNoDirVar(bool flag) { m_ansiNoDirVar = flag; }
+    bool ansiKindInherited() const { return m_ansiKindInherited; }
+    void ansiKindInherited(bool flag) { m_ansiKindInherited = flag; }
     void libInoutEnable(bool flag) { m_libInoutEnable = flag; }
     void varType(VVarType type) { m_varType = type; }
     void varType2Out() {

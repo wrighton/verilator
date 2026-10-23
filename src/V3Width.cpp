@@ -377,6 +377,9 @@ class WidthVisitor final : public VNVisitor {
     using DTypeMap = std::map<const std::string, AstPatternItem*>;
 
     // STATE
+    // Of each item of a list walked, whether the list is a module's (see isModulePort)
+    std::unordered_map<const AstNode*, bool> m_inModuleList;
+    std::unordered_set<const FileLine*> m_notNetWarned;  // Inout ports reported, by site
     V3UniqueNames m_enumTempNames;  // Captured enum expressions
     V3UniqueNames m_insideTempNames;  // For generating unique temporary variable names for
                                       // `inside` expressions
@@ -4241,6 +4244,51 @@ class WidthVisitor final : public VNVisitor {
             userIterate(nodep->weightp(), WidthVP{SELF, BOTH}.p());
         }
     }
+    // Of a data type not one of a net, the type that makes it not: of a 2-state integral or packed
+    // type, a packed aggregate taken whole, or of no integral type, or an unpacked array,
+    // structure or union of an element or member of one (IEEE 1800-2023 6.7.1)
+    static const AstNodeDType* notNetDTypep(const AstNodeDType* dtypep) {
+        const AstNodeDType* const dtp = dtypep->skipRefp();
+        if (const AstBasicDType* const basicp = VN_CAST(dtp, BasicDType)) {
+            return basicp->keyword().isFourstate() ? nullptr : dtp;
+        }
+        if (dtp->isIntegralOrPacked()) return dtp->isFourstate() ? nullptr : dtp;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtp, UnpackArrayDType)) {
+            return notNetDTypep(arrayp->subDTypep());
+        }
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtp, NodeUOrStructDType)) {
+            for (const AstMemberDType* const memberp : structp->memberspList()) {
+                if (const AstNodeDType* const badp = notNetDTypep(memberp->dtypep())) {
+                    return badp;
+                }
+            }
+            return nullptr;
+        }
+        return dtp;
+    }
+    // Whether a variable is a port of a module, interface or program, not an argument of a task,
+    // function or production: whether the list it is in is a module's, found once per list
+    bool isModulePort(const AstVar* nodep) {
+        std::vector<const AstNode*> walked;
+        const AstNode* itemp = nodep;
+        bool result = false;
+        while (true) {
+            const auto it = m_inModuleList.find(itemp);
+            if (it != m_inModuleList.end()) {
+                result = it->second;
+                break;
+            }
+            walked.push_back(itemp);
+            const AstNode* const backp = itemp->backp();
+            if (!backp || backp->nextp() != itemp) {
+                result = VN_IS(backp, NodeModule);
+                break;
+            }
+            itemp = backp;
+        }
+        for (const AstNode* const walkedp : walked) m_inModuleList.emplace(walkedp, result);
+        return result;
+    }
     void visit(AstVar* nodep) override {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // A referenced declaration is outside the cast expression.
@@ -4280,6 +4328,18 @@ class WidthVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(attrp->unlinkFrBack()), attrp);
                 }
             });
+        }
+        // An inout port of no kind written is a net, whose data type is 4-state (IEEE 1800-2023
+        // 6.7.1, 23.2.2.3); a net type written is checked as any net's is
+        if (nodep->isInout() && nodep->varType() == VVarType::PORT) {
+            const AstNodeDType* const badDtp = notNetDTypep(nodep->dtypep());
+            // Once of a port of a module specialized more than once
+            if (badDtp && isModulePort(nodep) && m_notNetWarned.insert(nodep->fileline()).second) {
+                nodep->v3warn(NONSTD, "Inout port "
+                                          << nodep->prettyNameQ() << " is a net of data type "
+                                          << badDtp->prettyDTypeNameQ()
+                                          << ", which a net cannot be (IEEE 1800-2023 6.7.1)");
+            }
         }
         if (m_ftaskp && m_ftaskp->dpiImport()) {
             AstNodeDType* dtp = nodep->dtypep();
@@ -8663,6 +8723,45 @@ class WidthVisitor final : public VNVisitor {
                 nodep->exprp()->v3error("Streaming concatenation cannot be connected to '"
                                         << pinDirection.prettyName()
                                         << "' port (IEEE 1800-2023 11.4.14)");
+            }
+            if (pinDirection == VDirection::INOUT) {
+                const AstNode* const exprp = nodep->exprp();
+                exprp->foreach([nodep, exprp](const AstNodeVarRef* refp) {
+                    if (!refp->access().isWriteOrRW()
+                        || refp->varp()->varType() != VVarType::VAR) {
+                        return;
+                    }
+                    // A variable the port connects, not one an operator reads: of selects, of
+                    // the braces of a concatenation, and of items of one
+                    for (const AstNode* abovep = refp; abovep != exprp;) {
+                        const AstNode* const upp = abovep->backp();
+                        const AstNode* fromp = abovep;
+                        if (const AstNodeSel* const selp = VN_CAST(upp, NodeSel)) {
+                            fromp = selp->fromp();
+                        } else if (const AstSel* const selp = VN_CAST(upp, Sel)) {
+                            fromp = selp->fromp();
+                        } else if (const AstNodePreSel* const selp = VN_CAST(upp, NodePreSel)) {
+                            fromp = selp->fromp();
+                        } else if (const AstReplicate* const repp = VN_CAST(upp, Replicate)) {
+                            // Braces, one copy; copies are not a destination
+                            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+                            if (!countp || countp->toUInt() != 1) return;
+                            fromp = repp->srcp();
+                        } else if (const AstMemberRef* const memberp = VN_CAST(upp, MemberRef)) {
+                            fromp = memberp->fromp();  // A member of the variable
+                        } else if (!VN_IS(upp, Concat) && !VN_IS(upp, StructSel)
+                                   && (!upp || upp->nextp() != abovep)) {
+                            return;  // Of an operator; a list's next item points to the one before
+                        }
+                        if (fromp != abovep) return;
+                        abovep = upp;
+                    }
+                    refp->v3warn(NONSTD, "Inout port " << nodep->modVarp()->prettyNameQ()
+                                                       << " is connected to variable "
+                                                       << refp->varp()->prettyNameQ()
+                                                       << ", but should be connected to a net"
+                                                          " (IEEE 1800-2023 23.3.3.2)");
+                });
             }
             userIterateAndNext(nodep->exprp(),
                                WidthVP{nodep->modVarp()->dtypep(), PRELIM, STREAM_USE_NONE,

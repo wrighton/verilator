@@ -254,6 +254,10 @@ AstVar* V3ParseGrammar::createVariable(FileLine* fileline, const string& name,
     AstVar* const nodep = new AstVar{fileline, type, name, VFlagChildDType(), arrayDTypep};
     nodep->addAttrsp(attrsp);
     nodep->ansi(m_pinAnsi);
+    nodep->ansiNoDirVar(m_varNoDirVar);
+    nodep->ansiKindInherited(m_varKindInherited);
+    m_varNoDirVar = false;
+    m_varKindInherited = false;
     nodep->declTyped(m_varDeclTyped);
     nodep->lifetime(m_varLifetime);
     if (m_netDelayp) nodep->delayp(m_netDelayp->cloneTree(false));

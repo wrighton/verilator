@@ -40,6 +40,8 @@ public:
     string m_instModule;  // Name of module referenced for instantiations
     VVarType m_varDecl = VVarType::UNKNOWN;  // Type for next signal declaration (reg/wire/etc)
     VDirection m_varIO = VDirection::NONE;  // Direction for next signal declaration (reg/wire/etc)
+    bool m_varNoDirVar = false;  // Next ANSI port is 'var' with no direction (see AstVar)
+    bool m_varKindInherited = false;  // Next ANSI port takes the kind before (see AstVar)
     VLifetime m_varLifetime;  // Static/Automatic for next signal
     // Kind of Verilator control file variable spec
     V3Control::VarSpecKind m_vltVarSpecKind = V3Control::VarSpecKind::VAR;

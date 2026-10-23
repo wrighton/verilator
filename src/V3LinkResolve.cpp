@@ -98,6 +98,20 @@ class LinkResolveVisitor final : public VNVisitor {
     void visit(AstVar* nodep) override {
         iterateChildren(nodep);
         if (m_ftaskp) nodep->funcLocal(true);
+        if (nodep->ansiNoDirVar()) {
+            nodep->v3warn(NONSTD, "Port " << nodep->prettyNameQ()
+                                          << " has no direction, so is an inout port (IEEE"
+                                             " 1800-2023 23.2.2.3), but is declared as a"
+                                             " variable, which an inout port cannot be (IEEE"
+                                             " 1800-2023 23.3.3.2)");
+        } else if (!m_ftaskp && nodep->isInout() && nodep->varType() == VVarType::VAR
+                   && !nodep->ansiKindInherited()) {
+            // A port taking the variable kind of the port before, giving its own data type,
+            // is a net, so is not reported, though Verilator keeps its kind
+            nodep->v3warn(NONSTD, "Inout port " << nodep->prettyNameQ()
+                                                << " is declared as a variable, but should be a"
+                                                   " net (IEEE 1800-2023 23.3.3.2)");
+        }
         if (nodep->isSigModPublic()) {
             nodep->sigModPublic(false);  // We're done with this attribute
             m_modp->modPublic(true);  // Avoid flattening if signals are exposed
