@@ -4083,6 +4083,7 @@ void AstPin::dump(std::ostream& str) const {
     }
     if (param()) str << " [PAR]";
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
+    if (defparamGenAlt()) str << " [GENALT]";
     if (svDotName()) str << " [.n]";
     if (svImplicit()) str << " [.SV]";
     if (returnWrittenInput()) str << " [RETURNWRITTENINPUT]";
@@ -4090,6 +4091,7 @@ void AstPin::dump(std::ostream& str) const {
 }
 void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, param);
+    dumpJsonBoolFuncIf(str, defparamGenAlt);
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);
     dumpJsonBoolFuncIf(str, returnWrittenInput);
