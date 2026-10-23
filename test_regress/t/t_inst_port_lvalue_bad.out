@@ -1,0 +1,82 @@
+%Error: t/t_inst_port_lvalue_bad.v:44:19: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   44 |   sub u_and (.y(a & b));   
+      |                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_inst_port_lvalue_bad.v:45:17: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   45 |   sub u_not (.y(~a));   
+      |                 ^
+%Error: t/t_inst_port_lvalue_bad.v:46:23: Output port connection 'y' cannot be a conditional expression, it must be a variable or net (IEEE 1800-2023 23.3.3.2, 23.3.3.3).
+                                        : ... note: In instance 't'
+   46 |   sub u_cond (.y(a[0] ? a : b));   
+      |                       ^
+%Error: t/t_inst_port_lvalue_bad.v:47:21: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   47 |   sub u_cat_bad (.y({a[0], a[1] | b[1]}));   
+      |                     ^
+%Error: t/t_inst_port_lvalue_bad.v:48:22: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   48 |   sub u_cat_bad2 (.y({~a[0], a[1]}));   
+      |                      ^
+%Error: t/t_inst_port_lvalue_bad.v:49:19: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   49 |   sub u_rep (.y({2{a[0]}}));   
+      |                   ^
+%Error: t/t_inst_port_lvalue_bad.v:50:21: Inout port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   50 |   sub_io u_io (.y(c & d));   
+      |                     ^
+%Error: t/t_inst_port_lvalue_bad.v:51:23: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   51 |   sub u_cat_const (.y({a[0], 1'b0}));   
+      |                       ^
+%Error: t/t_inst_port_lvalue_bad.v:52:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   52 |   sub_arr u_pat_bad (.y('{a & b, a}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:53:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   53 |   sub_arr u_pat_key (.y('{0: a, 1: b}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:54:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   54 |   sub_arr u_pat_rep (.y('{2{a}}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:55:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   55 |   sub_arr u_pat_def (.y('{default: a}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:56:26: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   56 |   sub u_pat_def_bits (.y('{default: a[0]}));   
+      |                          ^~
+%Error: t/t_inst_port_lvalue_bad.v:57:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   57 |   sub u_pat_def_idx (.y('{default: b[a[0]]}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:58:22: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   58 |   sub u_nest_bad (.y({a[0], {~a[1]}}));   
+      |                      ^
+%Error: t/t_inst_port_lvalue_bad.v:59:25: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   59 |   sub u_stream_bad (.y({<<{a & b}}));   
+      |                         ^~
+%Error: t/t_inst_port_lvalue_bad.v:60:34: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   60 |   sub u_call_member (.y(get_us().f));   
+      |                                  ^
+%Error: t/t_inst_port_lvalue_bad.v:61:30: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   61 |   sub u_call_sel (.y(twice(a)[1:0]));   
+      |                              ^
+%Error: t/t_inst_port_lvalue_bad.v:62:40: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   62 |   sub u_and_sel (.y({b[a[0]], b[a[1]]} & a));   
+      |                                        ^
+%Error: t/t_inst_port_lvalue_bad.v:63:24: Inout port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+                                        : ... note: In instance 't'
+   63 |   sub_io u_io_enum (.y(E1));   
+      |                        ^~
+%Error: Exiting due to
