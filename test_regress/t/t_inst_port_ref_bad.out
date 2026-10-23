@@ -1,0 +1,54 @@
+%Error: t/t_inst_port_ref_bad.v:25:16: Ref port 'r' is connected to net 'x', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't.u_io_pass'
+   25 |   sub u_io (.r(x));   
+      |                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_inst_port_ref_bad.v:31:17: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   31 |   sub u_net (.r(w));   
+      |                 ^
+%Error: t/t_inst_port_ref_bad.v:32:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   32 |   sub u_expr (.r(a & b));   
+      |                    ^
+%Error: t/t_inst_port_ref_bad.v:33:19: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   33 |   sub u_const (.r(2'b01));   
+      |                   ^~~~~
+%Error: t/t_inst_port_ref_bad.v:33:17: Ref connection 'r' requires matching types; ref requires 'logic[1:0]' data type but connection is 'bit[1:0]' data type.
+                                     : ... note: In instance 't'
+   33 |   sub u_const (.r(2'b01));   
+      |                 ^
+%Error: t/t_inst_port_ref_bad.v:34:21: Streaming concatenation cannot be connected to 'ref' port (IEEE 1800-2023 11.4.14)
+                                     : ... note: In instance 't'
+   34 |   sub u_stream (.r({<<{a}}));   
+      |                     ^~
+%Error: t/t_inst_port_ref_bad.v:35:20: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   35 |   sub u_concat (.r({a[0], b[1]}));   
+      |                    ^
+%Error: t/t_inst_port_ref_bad.v:36:27: Ref port 'r' is connected to an expression, but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   36 |   sub u_arr_concat[2] (.r({a[0], b[1]}));   
+      |                           ^
+%Error: t/t_inst_port_ref_bad.v:38:17: Ref port 'r' is connected to net 'tw', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                     : ... note: In instance 't'
+   38 |   sub u_tri (.r(tw));   
+      |                 ^~
+%Error: t/t_inst_port_ref_bad.v:40:17: Ref connection 'r' requires matching types; ref requires 'logic[1:0]' data type but connection is 'class C' data type.
+                                     : ... note: In instance 't'
+   40 |   sub u_class (.r(C));   
+      |                 ^
+%Error: t/t_inst_port_ref_bad.v:40:19: Ref port connection 'r' expected non-datatype pin connection but 'C' is a datatype.
+                                     : ... note: In instance 't'
+   40 |   sub u_class (.r(C));   
+      |                   ^
+%Error: t/t_inst_port_ref_bad.v:41:20: Ref connection 'r' requires matching types; ref requires 'logic[1:0]' data type but connection is 'class C' data type.
+                                     : ... note: In instance 't'
+   41 |   sub u_pk_class (.r(pk::C));   
+      |                    ^
+%Error: t/t_inst_port_ref_bad.v:41:26: Ref port connection 'r' expected non-datatype pin connection but 'C' is a datatype.
+                                     : ... note: In instance 't'
+   41 |   sub u_pk_class (.r(pk::C));   
+      |                          ^
+%Error: Exiting due to

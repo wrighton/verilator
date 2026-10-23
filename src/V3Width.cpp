@@ -8596,6 +8596,29 @@ class WidthVisitor final : public VNVisitor {
                     return;
                 }
             }
+            // A data type connected is reported below
+            const AstNodeExpr* const exprp = VN_CAST(nodep->exprp(), NodeExpr);
+            if (pinDirection == VDirection::REF && exprp && !VN_IS(exprp, NodeStream)) {
+                if (!exprp->getVAccessTargetRecurse()) {
+                    exprp->v3error("Ref port " << nodep->modVarp()->prettyNameQ()
+                                               << " is connected to an expression, but must be"
+                                                  " connected to a variable"
+                                                  " (IEEE 1800-2023 23.3.3.2)");
+                }
+                exprp->foreach([nodep](const AstNodeVarRef* refp) {
+                    // An inout port without a kind is a net (IEEE 1800-2023 23.2.2.3)
+                    const AstVar* const varp = refp->varp();
+                    const bool isNet
+                        = varp->isNet() || (varp->isInout() && varp->varType() == VVarType::PORT);
+                    if (refp->access().isWriteOrRW() && isNet) {
+                        refp->v3error("Ref port " << nodep->modVarp()->prettyNameQ()
+                                                  << " is connected to net "
+                                                  << refp->varp()->prettyNameQ()
+                                                  << ", but must be connected to a variable"
+                                                     " (IEEE 1800-2023 23.3.3.2)");
+                    }
+                });
+            }
             AstNodeDType* modDTypep = nodep->modVarp()->dtypep();
             AstNodeDType* conDTypep = nodep->exprp()->dtypep();
             UASSERT_OBJ(modDTypep, nodep, "Unlinked pin data type");
