@@ -91,10 +91,8 @@ module t (
         for (int t = 0; t <= END; ++t) begin
           // Known limit: the attempts passing on one tick, started on different ticks, run
           // the pass action once there, where IEEE 1800-2023 16.14.1 runs it p[t] times
-          `checkd(int'(passes[i][t] > 0), int'(p[t] > 0));
-          // Interim: also for the fail action only that it ran is checked, as neither count is
-          // exact yet for attempts that end on one tick
-          `checkd(int'(fails[i][t] > 0), int'(f[t] > 0));
+          `checkd(passes[i][t], int'(p[t] > 0));
+          `checkd(fails[i][t], f[t]);
         end
       end
       $write("*-* All Finished *-*\n");
