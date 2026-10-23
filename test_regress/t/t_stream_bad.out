@@ -98,44 +98,60 @@
                                : ... note: In instance 't'
   104 |     event_dyn_dest = {>>{source_q}};
       |                    ^
-%Error-UNSUPPORTED: t/t_stream_bad.v:121:35: Unsupported: Stream operation on a variable of a type 'string'
+%Error: t/t_stream_bad.v:117:12: Target fixed size variable (4 bits) is narrower than each element of the stream (8 bits) (IEEE 1800-2023 11.4.14)
+                               : ... note: In instance 't'
+  117 |     narrow = {>>{byte_q}};
+      |            ^
+%Error: t/t_stream_bad.v:118:14: Target fixed size variable (8 bits) is narrower than each element of the stream (32 bits) (IEEE 1800-2023 11.4.14)
+                               : ... note: In instance 't'
+  118 |     one_byte = {>>{int_q}};
+      |              ^
+%Error: t/t_stream_bad.v:119:12: Target fixed size variable (4 bits) is narrower than each element of the stream (8 bits) (IEEE 1800-2023 11.4.14)
+                               : ... note: In instance 't'
+  119 |     narrow = {<<4{byte_d}};
+      |            ^
+%Error: t/t_stream_bad.v:120:14: Target fixed size variable (16 bits) is narrower than each element of the stream (32 bits) (IEEE 1800-2023 11.4.14)
+                               : ... note: In instance 't'
+  120 |     narrow16 = {>>{byte4_q}};
+      |              ^
+%Error-UNSUPPORTED: t/t_stream_bad.v:137:35: Unsupported: Stream operation on a variable of a type 'string'
                                            : ... note: In instance 't'
-  121 |     int_q = string_q.map() with ({<<8{item}});
+  137 |     int_q = string_q.map() with ({<<8{item}});
       |                                   ^~
-%Error: t/t_stream_bad.v:121:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:137:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  121 |     int_q = string_q.map() with ({<<8{item}});
+  137 |     int_q = string_q.map() with ({<<8{item}});
       |                                   ^~
-%Error: t/t_stream_bad.v:122:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:138:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  122 |     bit_qq = byte_qq.map() with ({<<8{item}});
+  138 |     bit_qq = byte_qq.map() with ({<<8{item}});
       |                                   ^~
-%Error: t/t_stream_bad.v:123:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:139:35: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  123 |     bit_qq = byte_qd.map() with ({>>{item}});
+  139 |     bit_qq = byte_qd.map() with ({>>{item}});
       |                                   ^~
-%Error: t/t_stream_bad.v:124:37: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:140:37: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  124 |     bit_qq = ustruct_q.map() with ({<<{item}});
+  140 |     bit_qq = ustruct_q.map() with ({<<{item}});
       |                                     ^~
-%Error: t/t_stream_bad.v:125:32: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:141:32: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  125 |     sum = byte_qq.sum() with ({<<8{item}});
+  141 |     sum = byte_qq.sum() with ({<<8{item}});
       |                                ^~
-%Warning-WIDTHEXPAND: t/t_stream_bad.v:125:9: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
+%Warning-WIDTHEXPAND: t/t_stream_bad.v:141:9: Operator ASSIGN expects 32 bits on the Assign RHS, but Assign RHS's 'r_sum' generates 1 bits.
                                             : ... note: In instance 't'
-  125 |     sum = byte_qq.sum() with ({<<8{item}});
+  141 |     sum = byte_qq.sum() with ({<<8{item}});
       |         ^
                       ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
                       ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
-%Error: t/t_stream_bad.v:126:27: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:142:27: Streaming concatenation cannot be used as a 'with' expression without a cast (IEEE 1800-2023 11.4.14)
                                : ... note: In instance 't'
                                : ... Suggest use a cast
-  126 |     byte_qq.sort() with ({<<8{item}});
+  142 |     byte_qq.sort() with ({<<8{item}});
       |                           ^~
 %Error: Exiting due to
