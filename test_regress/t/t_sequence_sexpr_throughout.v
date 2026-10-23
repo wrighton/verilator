@@ -217,10 +217,7 @@ module t (
       `checkd(count_fail2, 33);
       `checkd(count_fail3, 31);
       `checkd(count_fail4, 35);
-      // count_fail5: NFA undercounts by 12; throughout+temporal-and first-step
-      // rejection is a known limitation of the SAnd combiner architecture
-      // (propagating isTopLevelStep causes double-counting; fix is future work).
-      `checkd(count_fail5, 25);  // All other sims: 36
+      `checkd(count_fail5, 36);
       `checkd(count_fail6, 33);
       `checkd(count_fail7, 8);
       `checkd(count_fail7_ref, 8);
@@ -242,8 +239,8 @@ module t (
       `checkd(count_fail15_ref, 7);
       `checkd(count_fail16, 6);
       `checkd(count_fail16_ref, 6);
-      `checkd(count_fail17, 49);
-      `checkd(count_fail17_ref, 49);
+      `checkd(count_fail17, 64);
+      `checkd(count_fail17_ref, 64);
       `checkd(count_fail18, 51);
       `checkd(count_fail18_ref, 51);
       `checkd(count_fail19, 45);
