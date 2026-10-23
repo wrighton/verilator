@@ -417,7 +417,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1b6, SUB_B, 2'h1);
+                               32'sh1b7, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -2269,6 +2269,10 @@ module dump_value_input;
     input logic p;
     input logic value;
 endmodule
+module defparam_gen__pie9c2606d;
+    /* generate */ begin : dpg
+    end : dpg
+endmodule
 module param_mod__Tzc7cce3e0_P3;
     parameter int PW = 32'sh3;
     input byte pin;
@@ -2514,6 +2518,9 @@ package Pkg;
         killQueue(__VprocessQueue_named__0);
     endtask
 endpackage
+module defparam_leaf;
+    parameter bit signed [31:0]  P = 32'sh1;
+endmodule
 module \esc.sub ;
     \esc.ifc  \port.p  (????);
     logic \sub.sig ;
@@ -2525,6 +2532,9 @@ module dump_value_driver;
     output logic p;
     input logic value;
     assign p = value;
+endmodule
+module defparam_leaf__P2;
+    parameter bit signed [31:0]  P = 32'sh2;
 endmodule
 interface \esc.ifc ;
     logic \sig.i ;
