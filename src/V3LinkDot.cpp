@@ -2063,6 +2063,14 @@ class LinkDotFindVisitor final : public VNVisitor {
                         findvarp->combineType(nodep);
                         findvarp->fileline()->modifyStateInherit(nodep->fileline());
                     } else {
+                        // A net declared before its ref port's direction, which combining
+                        // would lose (IEEE 1800-2023 23.2.2.2)
+                        if (nodep->isRef() && findvarp->isNet()) {
+                            nodep->v3error("Ref port "
+                                           << nodep->prettyNameQ()
+                                           << " is declared as a net, but must be a variable"
+                                              " (IEEE 1800-2023 23.2.2.2)");
+                        }
                         findvarp->combineType(nodep);
                         findvarp->fileline()->modifyStateInherit(nodep->fileline());
                         findvarp->gotNansiType(true);
