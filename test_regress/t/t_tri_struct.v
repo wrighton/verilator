@@ -6,20 +6,20 @@
 
 typedef struct {bit x;} u_struct_t;
 
-module u_mh (
+module u_mh (  // verilator lint_off NONSTD
     inout u_struct_t u_i,
     inout u_struct_t u_o
-);
+);  // verilator lint_on NONSTD
   assign u_o.x = u_i.x;
 endmodule
 
 module t;
   u_struct_t u_i, u_o;
 
-  u_mh u_mh (
+  u_mh u_mh (  // verilator lint_off NONSTD
       u_i,
       u_o
-  );
+  );  // verilator lint_on NONSTD
 
   initial begin
     u_i.x = 1;
