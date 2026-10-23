@@ -1743,6 +1743,11 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns on an initializer on an output port that is a net,
+   such as ``output wire y = 1'b1``, which IEEE 1800-2023 23.2.2.2 does not
+   allow. Verilator uses it as the initial value of the net. Instead use a
+   continuous assignment, or declare the port as a variable.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
