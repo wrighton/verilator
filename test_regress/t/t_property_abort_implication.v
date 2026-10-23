@@ -181,7 +181,7 @@ module t;
     `checkd(fail_delay, 12);
     `checkd(fail_fby, 16);
     `checkd(fail_and, 16);
-    `checkd(fail_unb, 3);  // One other sim: 19
+    `checkd(fail_unb, 19);  // As one other sim
     $write("*-* All Finished *-*\n");
     $finish;
   end
