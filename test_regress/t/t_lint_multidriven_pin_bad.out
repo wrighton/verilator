@@ -1,3 +1,13 @@
+%Warning-MULTIDRIVEN: t/t_lint_multidriven_pin_bad.v:144:21: Variable driven by multiple continuous assignments or output ports (IEEE 1800-2023 6.5): 'logic_pin'
+                                                           : ... note: In instance 't_lint_multidriven_pin_bad'
+                      t/t_lint_multidriven_pin_bad.v:144:21: 
+  144 |   t_pin_sub i24 (.o(logic_pin));
+      |                     ^~~~~~~~~
+                      t/t_lint_multidriven_pin_bad.v:120:10: ... Location of other driver
+  120 |   assign logic_pin = a;
+      |          ^~~~~~~~~
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
 %Warning-MULTIDRIVEN: t/t_lint_multidriven_pin_bad.v:55:15: Variable with initial value also driven by module output port: 'init_pin'
                                                           : ... note: In instance 't_lint_multidriven_pin_bad'
                       t/t_lint_multidriven_pin_bad.v:55:15: ... Location of variable initialization
@@ -6,8 +16,6 @@
                       t/t_lint_multidriven_pin_bad.v:121:20: ... Location of output port connection
   121 |   t_pin_sub i1 (.o(init_pin));
       |                    ^~~~~~~~
-                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
-                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
 %Warning-MULTIDRIVEN: t/t_lint_multidriven_pin_bad.v:59:15: Variable driven by continuous assignment also driven by module output port: 'cont_pin'
                                                           : ... note: In instance 't_lint_multidriven_pin_bad'
                       t/t_lint_multidriven_pin_bad.v:109:10: ... Location of continuous assignment

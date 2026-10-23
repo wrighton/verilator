@@ -80,6 +80,8 @@ class UndrivenDriver final {
     const AstNode* m_initStaticp = nullptr;  // varref if in InitialStatic driven
     const AstNode* m_initialp = nullptr;  // varref if driven in an explicit initial block
     const AstNode* m_contAssignp = nullptr;  // varref if in continuous assignment driven
+    const AstNode* m_outPinp = nullptr;  // varref if driven by an instance output port
+    const AstNode* m_plainProcp = nullptr;  // varref if procedurally assigned in initial/always
     const AstNode* m_procWritep = nullptr;  // varref if written in process
     const AstNodeFTaskRef* m_callNodep = nullptr;  // Call node if driven via writeSummary
     bool m_driven = false;  // Has been written/driven
@@ -114,6 +116,10 @@ public:
     void initialp(const AstNode* nodep) { m_initialp = nodep; }
     const AstNode* contAssignp() const { return m_contAssignp; }
     void contAssignp(const AstNode* nodep) { m_contAssignp = nodep; }
+    const AstNode* outPinp() const { return m_outPinp; }
+    void outPinp(const AstNode* nodep) { m_outPinp = nodep; }
+    const AstNode* plainProcp() const { return m_plainProcp; }
+    void plainProcp(const AstNode* nodep) { m_plainProcp = nodep; }
     const AstNode* procWritep() const { return m_procWritep; }
     void procWritep(const AstNode* nodep) { m_procWritep = nodep; }
     void underGenerate() { m_underGen = true; }
@@ -925,6 +931,7 @@ class UndrivenVisitor final : public VNVisitorConst {
                 warned = true;
             }
             warned |= warnClockingDriven(nodep, driver, otherWritep, otherWriteIsStaticInit);
+            warned |= warnContinuousDriven(nodep, driver);
         }
         // Several plain always blocks commonly write an unpacked array, e.g. a multi-port memory.
         if (multidrivenCommon && !m_inSelLhs && !nodep->varp()->isUsedLoopIdx()
@@ -974,6 +981,8 @@ class UndrivenVisitor final : public VNVisitorConst {
             if (m_inInitialStatic && !driver.initStaticp()) driver.initStaticp(nodep);
             if (m_inInitial && !driver.initialp()) driver.initialp(nodep);
             if (m_inContAssign && !driver.contAssignp()) driver.contAssignp(nodep);
+            if (m_drivingPinp && !driver.outPinp()) driver.outPinp(nodep);
+            if (inPlainProcAssign() && !driver.plainProcp()) driver.plainProcp(nodep);
             if (m_alwaysp && m_inProcAssign && !driver.procWritep()) driver.procWritep(nodep);
         }
     }
@@ -1010,6 +1019,54 @@ class UndrivenVisitor final : public VNVisitorConst {
                 "is valid on the left hand side of a procedural assignment"
                     << " (IEEE 1800-2023 13.5): " << nodep->prettyNameQ());
         }
+    }
+    // In a procedural assignment in an initial or plain always block
+    bool inPlainProcAssign() const { return m_inProcAssign && (m_inInitial || m_alwaysPlainp); }
+    // Warn on another driver of a variable written as a whole by a continuous driver
+    bool warnContinuousDriven(const AstNodeVarRef* const nodep, const UndrivenDriver& driver) {
+        // A continuous driver is a continuous assignment or an output port connection.
+        // Such a variable must have no other driver (IEEE 1800-2023 6.5, 23.3.3.2). Drivers from
+        // always_comb/always_ff are reported above.
+        // An output port with a data type and no net type is a variable (IEEE 1800-2023
+        // 23.2.2.3).
+        const AstVar* const varp = nodep->varp();
+        const bool isVariable = varp->varType() == VVarType::VAR
+                                || (varp->varType() == VVarType::PORT && varp->isDeclTyped()
+                                    && varp->direction().isOutput());
+        if (!isVariable || !nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+        const AstNode* const otherContp
+            = driver.contAssignp() ? driver.contAssignp() : driver.outPinp();
+        if ((m_inContAssign || m_drivingPinp) && otherContp) {
+            nodep->v3warn(MULTIDRIVEN,
+                          "Variable driven by multiple continuous assignments or output ports"
+                              << " (IEEE 1800-2023 6.5): " << nodep->prettyNameQ() << '\n'
+                              << nodep->warnOther() << '\n'
+                              << nodep->warnContextPrimary() << '\n'
+                              << otherContp->warnOther() << "... Location of other driver\n"
+                              << otherContp->warnContextSecondary());
+            return true;
+        } else if (m_drivingPinp && driver.plainProcp()) {
+            nodep->v3warn(MULTIDRIVEN,
+                          "Variable driven by output port also written by procedural assignment"
+                              << " (IEEE 1800-2023 23.3.3.2): " << nodep->prettyNameQ() << '\n'
+                              << nodep->warnOther() << '\n'
+                              << nodep->warnContextPrimary() << '\n'
+                              << driver.plainProcp()->warnOther()
+                              << "... Location of other write\n"
+                              << driver.plainProcp()->warnContextSecondary());
+            return true;
+        } else if (inPlainProcAssign() && driver.outPinp()) {
+            nodep->v3warn(MULTIDRIVEN,
+                          "Variable written by procedural assignment also driven by output port"
+                              << " (IEEE 1800-2023 23.3.3.2): " << nodep->prettyNameQ() << '\n'
+                              << nodep->warnOther() << '\n'
+                              << nodep->warnContextPrimary() << '\n'
+                              << driver.outPinp()->warnOther()
+                              << "... Location of output port connection\n"
+                              << driver.outPinp()->warnContextSecondary());
+            return true;
+        }
+        return false;
     }
 
     // VISITORS
