@@ -1,0 +1,31 @@
+%Warning-IMPLICIT: t/t_inst_port_ref_conn_forms_bad.v:45:17: Signal definition not found, creating implicitly: 'imp'
+   45 |   drv u_drv (.o(imp));
+      |                 ^~~
+                   ... For warning description see https://verilator.org/warn/IMPLICIT?v=latest
+                   ... Use "/* verilator lint_off IMPLICIT */" and lint_on around source to disable this message.
+%Error: t/t_inst_port_ref_conn_forms_bad.v:35:16: Ref port 'r' is connected to net 'r', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't.u_t_name'
+   35 |   sub u_name (.r);   
+      |                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_inst_port_ref_conn_forms_bad.v:30:15: Ref port 'r' is connected to net 'r', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't.u_t_star'
+   30 |   sub u_star (.*);   
+      |               ^~
+%Error: t/t_inst_port_ref_conn_forms_bad.v:40:16: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't'
+   40 |   sub u_order (w);   
+      |                ^
+%Error: t/t_inst_port_ref_conn_forms_bad.v:42:24: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't'
+   42 |   sub u_hier (.r(u_src.w));   
+      |                        ^
+%Error: t/t_inst_port_ref_conn_forms_bad.v:44:27: Ref port 'r' is connected to net 'w', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't'
+   44 |   sub u_ifc_net (.r(u_ifc.w));   
+      |                           ^
+%Error: t/t_inst_port_ref_conn_forms_bad.v:46:22: Ref port 'r' is connected to net 'imp', but must be connected to a variable (IEEE 1800-2023 23.3.3.2)
+                                                : ... note: In instance 't'
+   46 |   sub u_implicit (.r(imp));   
+      |                      ^~~
+%Error: Exiting due to
