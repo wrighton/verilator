@@ -2069,6 +2069,14 @@ class WidthVisitor final : public VNVisitor {
                     pushDeletep(nodep->maxCountp()->unlinkFrBack());
                 }
             }
+            // b[*1] is b (IEEE 1800-2023 16.9.2)
+            const AstConst* const countp = VN_CAST(nodep->countp(), Const);
+            if (countp && countp->toUInt() == 1 && !nodep->maxCountp() && !nodep->unbounded()
+                && nodep->exprp()->width() == 1) {
+                nodep->replaceWith(nodep->exprp()->unlinkFrBack());
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
             nodep->dtypeSetBit();
         }
     }

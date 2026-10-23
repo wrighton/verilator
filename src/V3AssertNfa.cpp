@@ -340,6 +340,11 @@ static AstAlways* newAssertAlways(FileLine* flp, VAlwaysKwd kwd, AstSenTree* sen
 //######################################################################
 // NFA Builder
 
+// True if a node has a multi-cycle sequence or property expression in it
+static bool hasMultiCycleExpr(const AstNode* nodep) {
+    return nodep->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); });
+}
+
 class SvaNfaBuilder final {
     SvaGraph& m_graph;  // NFA graph being built
     AstNodeModule* const m_modp;  // Module to receive hoisted sampled-prop temps
@@ -1095,11 +1100,12 @@ class SvaNfaBuilder final {
             [](const AstSConsRep* repp) { return getConstUInt(repp->countp()) == 0; });
     }
 
-    // True if a leaf's condition has no implication or multi-cycle sequence in it
+    // True if a leaf's condition has no implication, s_eventually or multi-cycle sequence in it
     // (a leaf can be e.g. 'not (x |-> y)')
     static bool isPlainBoolean(const AstNodeExpr* condp) {
-        return !condp->exists(
-            [](const AstNodeExpr* np) { return np->isMultiCycleSva() || VN_IS(np, Implication); });
+        return !condp->exists([](const AstNodeExpr* np) {
+            return np->isMultiCycleSva() || VN_IS(np, Implication) || VN_IS(np, Eventually);
+        });
     }
 
     // Build merge vertex for SOr / LogOr: both branches feed into one vertex.
@@ -1155,6 +1161,20 @@ class SvaNfaBuilder final {
         freeUnlinkedCondp(lhs.finalCondp);
         freeUnlinkedCondp(rhs.finalCondp);
         return {mergeVtxp, nullptr, {}};
+    }
+
+    // Build `b and p` at the end of a property, with b boolean
+    BuildResult buildBoolAndProp(AstNodeExpr* boolp, AstNodeExpr* propp, SvaStateVertex* entryVtxp,
+                                 FileLine* flp) {
+        // It fails at once when b fails and otherwise exactly when p does (IEEE 1800-2023
+        // 16.12.5).
+        SvaStateVertex* const propEntryp = scopedCreateVertex();
+        SvaTransEdge* const edgep
+            = guardedLink(entryVtxp, propEntryp, sampled(boolp->cloneTreePure(false)));
+        edgep->m_rejectOnFail = true;
+        VL_RESTORER(m_wantBoolLeaf);
+        m_wantBoolLeaf = true;
+        return buildExpr(propp, propEntryp, /*isTopLevelStep=*/true);
     }
 
     // Build done-latch combiner for SAnd/SIntersect (IEEE 1800-2023 16.9.5).
@@ -1320,16 +1340,16 @@ class SvaNfaBuilder final {
             }
             return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out);
         }
-        if (nodep->isMultiCycleSva()) return false;
+        if (!isPlainBoolean(nodep)) return false;
         out[baseOffset].push_back(nodep);
         return true;
     }
 
-    // Conjoin two equal-length fixed sequences into one: at each clock offset
-    // AND the boolean checks of both operands (IEEE 1800-2023 16.9.6 -- both
-    // operands match the same window). Returns null if either operand is not a
-    // plain fixed sequence of boolean leaves.
+    // Conjoin two fixed-length sequences starting together into one sequence, or null
     static AstNodeExpr* conjoinFixedSeqs(AstNodeExpr* lhsp, AstNodeExpr* rhsp, FileLine* flp) {
+        // At each clock offset AND the boolean checks of both operands. The result ends with the
+        // longer operand, which is exact for 'and' (IEEE 1800-2023 16.9.5), and for 'intersect'
+        // of equal lengths (16.9.6). Null if an operand is not a fixed sequence of boolean leaves.
         std::map<int, std::vector<AstNodeExpr*>> checks;
         if (!flattenFixedSeq(lhsp, 0, checks) || !flattenFixedSeq(rhsp, 0, checks)) return nullptr;
         if (checks.empty()) return nullptr;
@@ -1829,6 +1849,24 @@ public:
                                 wantBoolLeaf);
         }
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            // Both operands start together (IEEE 1800-2023 16.9.5): with fixed lengths the
+            // 'and' holds exactly when every check of both operands holds
+            if (!andp->propertyControl()) {
+                if (AstNodeExpr* const conjp
+                    = conjoinFixedSeqs(andp->lhsp(), andp->rhsp(), andp->fileline())) {
+                    return buildFromLoweringTree(conjp, entryVtxp, isTopLevelStep);
+                }
+                if (wantBoolLeaf) {
+                    if (isPlainBoolean(andp->lhsp())) {
+                        return buildBoolAndProp(andp->lhsp(), andp->rhsp(), entryVtxp,
+                                                andp->fileline());
+                    }
+                    if (isPlainBoolean(andp->rhsp())) {
+                        return buildBoolAndProp(andp->rhsp(), andp->lhsp(), entryVtxp,
+                                                andp->fileline());
+                    }
+                }
+            }
             return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline(),
                                     wantBoolLeaf);
         }
@@ -1874,6 +1912,12 @@ public:
         }
         if (AstEventually* const evp = VN_CAST(nodep, Eventually)) {
             return buildSEventually(evp, entryVtxp, isTopLevelStep);
+        }
+        // A 'not' of a multi-cycle operand is no boolean leaf; at the top it is unwrapped
+        if (VN_IS(nodep, LogNot) && hasMultiCycleExpr(nodep)) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'not' of a multi-cycle operand inside "
+                                         "another property operator");
+            return BuildResult::failWithError();
         }
         // Boolean leaf (including LogAnd): return as finalCond
         return {entryVtxp, nodep, {}};
@@ -3121,13 +3165,6 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
-    static bool hasMultiCycleExpr(const AstNode* nodep) {
-        return nodep->exists([](const AstNode* np) {
-            if (const auto* const ep = VN_CAST(np, NodeExpr)) return ep->isMultiCycleSva();
-            return false;
-        });
-    }
-
     static VPropStrength effectiveAssertPropStrength(const AstPropSpec* const propSpecp) {
         if (propSpecp->propStrength() != VPropStrength::DEFAULT) return propSpecp->propStrength();
         return propSpecp->fileline()->language() <= V3LangCode::L1800_2005 ? VPropStrength::STRONG
@@ -3488,8 +3525,143 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
+    // A sequence 'and', 'intersect' or 'within' of booleans is the logical 'and', and an 'or'
+    // of booleans the logical 'or' where its two matches are one, as in an operand of a boolean
+    // operator like 'not' (IEEE 1800-2023 16.9.5-16.9.7, 16.9.10), which the lowering of a
+    // boolean can emit
+    struct BoolSeqInfo final {
+        bool oneTick = true;  // Of booleans and sequence operators of booleans
+        bool matchItem = false;  // Has a match item, which runs on each match of its operand
+    };
+    using BoolSeqInfos = std::unordered_map<const AstNode*, BoolSeqInfo>;
+    static bool isBoolSeqOp(const AstNode* nodep) {
+        return VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect) || VN_IS(nodep, SOr)
+               || VN_IS(nodep, SWithin);
+    }
+    // The information of nodep and of each node under it, once for each node
+    static BoolSeqInfo boolSeqInfo(const AstNode* nodep, BoolSeqInfos& infos, size_t& visits) {
+        ++visits;
+        BoolSeqInfo info;
+        const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
+        if (exprp
+            && ((exprp->isMultiCycleSva() && !isBoolSeqOp(exprp)) || VN_IS(exprp, Implication))) {
+            info.oneTick = false;
+        }
+        if (VN_IS(nodep, ExprStmt)) info.matchItem = true;
+        for (const AstNode* const opp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* childp = opp; childp; childp = childp->nextp()) {
+                const BoolSeqInfo childInfo = boolSeqInfo(childp, infos, visits);
+                info.oneTick &= childInfo.oneTick;
+                info.matchItem |= childInfo.matchItem;
+            }
+        }
+        infos.emplace(nodep, info);
+        return info;
+    }
+    // The logical operator a sequence operator of booleans is lowered to, if any
+    enum class BoolSeqLowering : uint8_t { NONE, AND, OR };
+    // The logical operator nodep is lowered to under backp, or under an operator lowered to a
+    // logical operator if underLogical
+    static BoolSeqLowering boolSeqLowering(const AstNode* nodep, const AstNode* backp,
+                                           bool underLogical, bool countMatches,
+                                           const BoolSeqInfos& infos) {
+        if (!isBoolSeqOp(nodep)) return BoolSeqLowering::NONE;
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        const AstSAnd* const andp = VN_CAST(biopp, SAnd);
+        if (andp && andp->propertyControl()) return BoolSeqLowering::NONE;
+        // Only below a sequence 'or', so a property with only booleans is still built here
+        if (!underLogical && !VN_IS(backp, SOr) && !VN_IS(backp, LogAnd) && !VN_IS(backp, LogOr)) {
+            return BoolSeqLowering::NONE;
+        }
+        // An 'or' of booleans that both hold is two matches of a sequence, which only count
+        // where the matches are counted, in an element of a sequence or an operand of
+        // 'within', 'intersect' or 'throughout'
+        const bool underBoolean
+            = underLogical || VN_IS(backp, LogNot) || VN_IS(backp, LogAnd) || VN_IS(backp, LogOr);
+        if (VN_IS(biopp, SOr) && !underBoolean
+            && (countMatches
+                || !(VN_IS(backp, SExpr) || VN_IS(backp, SWithin) || VN_IS(backp, SIntersect)
+                     || VN_IS(backp, SThroughout)))) {
+            return BoolSeqLowering::NONE;
+        }
+        if (infos.at(biopp).matchItem || !infos.at(biopp->lhsp()).oneTick
+            || !infos.at(biopp->rhsp()).oneTick) {
+            return BoolSeqLowering::NONE;
+        }
+        return VN_IS(biopp, SOr) ? BoolSeqLowering::OR : BoolSeqLowering::AND;
+    }
+    // The operands of the operators lowered with nodep to the same logical operator, in order
+    static void boolSeqChain(AstNode* nodep, BoolSeqLowering lowering, bool countMatches,
+                             const BoolSeqInfos& infos, std::vector<AstNodeExpr*>& leaves,
+                             size_t& lowered) {
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        ++lowered;
+        for (AstNodeExpr* const operandp : {biopp->lhsp(), biopp->rhsp()}) {
+            if (boolSeqLowering(operandp, nodep, true, countMatches, infos) == lowering) {
+                boolSeqChain(operandp, lowering, countMatches, infos, leaves, lowered);
+            } else {
+                leaves.push_back(operandp);
+            }
+        }
+    }
+    // The logical operator of leaves[lo, hi), balanced so its depth grows with the logarithm
+    // of the number of its operands
+    static AstNodeExpr* balancedLogical(const std::vector<AstNodeExpr*>& leaves, size_t lo,
+                                        size_t hi, BoolSeqLowering lowering,
+                                        const AstNode* dtypeFromp) {
+        if (hi - lo == 1) return leaves[lo];
+        const size_t mid = lo + (hi - lo) / 2;
+        AstNodeExpr* const lhsp = balancedLogical(leaves, lo, mid, lowering, dtypeFromp);
+        AstNodeExpr* const rhsp = balancedLogical(leaves, mid, hi, lowering, dtypeFromp);
+        FileLine* const flp = lhsp->fileline();
+        AstNodeExpr* const logp = lowering == BoolSeqLowering::OR
+                                      ? static_cast<AstNodeExpr*>(new AstLogOr{flp, lhsp, rhsp})
+                                      : new AstLogAnd{flp, lhsp, rhsp};
+        logp->dtypeFrom(dtypeFromp);
+        return logp;
+    }
+    // Lower the operators of nodep and of the nodes under it, from the top, so the boolean
+    // operator an operator is lowered to is known to its operands. A chain of operators
+    // lowered to one logical operator is balanced, as a long chain of one is costly to
+    // optimize later.
+    static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfos& infos,
+                                size_t& lowered) {
+        const BoolSeqLowering lowering
+            = boolSeqLowering(nodep, nodep->backp(), false, countMatches, infos);
+        if (lowering != BoolSeqLowering::NONE) {
+            std::vector<AstNodeExpr*> leaves;
+            boolSeqChain(nodep, lowering, countMatches, infos, leaves, lowered);
+            for (AstNodeExpr* const leafp : leaves) leafp->unlinkFrBack();
+            AstNodeExpr* const logp = balancedLogical(leaves, 0, leaves.size(), lowering, nodep);
+            nodep->replaceWith(logp);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            for (AstNodeExpr* const leafp : leaves) {
+                lowerBoolSeqOps(leafp, countMatches, infos, lowered);
+            }
+            return;
+        }
+        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode *childp = opp, *nextp; childp; childp = nextp) {
+                nextp = childp->nextp();
+                lowerBoolSeqOps(childp, countMatches, infos, lowered);
+            }
+        }
+    }
+    static void lowerBooleanSeqOps(AstNode* propp, bool countMatches) {
+        BoolSeqInfos infos;
+        size_t visits = 0;
+        size_t lowered = 0;
+        boolSeqInfo(propp, infos, visits);
+        lowerBoolSeqOps(propp, countMatches, infos, lowered);
+        V3Stats::addStatSum("Assertions, NFA boolean sequence operators lowered", lowered);
+        V3Stats::addStatSum("Assertions, NFA boolean sequence operator visits", visits);
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
+
+        lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp) return;
