@@ -189,6 +189,7 @@ class UnrollGenVisitor final : public VNDeleter {
                 V3Number res{nodep};
                 if (!simulateTree(condp, &loopValue, nullptr, res)) {
                     nodep->v3error("Loop unrolling failed.");
+                    if (newbodysp) VL_DO_DANGLING(newbodysp->deleteTree(), newbodysp);
                     return false;
                 }
                 if (!res.isEqOne()) {
@@ -198,6 +199,8 @@ class UnrollGenVisitor final : public VNDeleter {
                         nodep->v3error("Unrolling generate loop took too long; probably this is "
                                        "an infinite loop, otherwise set '--unroll-limit' above "
                                        << iterLimit);
+                        // The blocks so far would only add duplicate declaration errors
+                        if (newbodysp) VL_DO_CLEAR(newbodysp->deleteTree(), newbodysp = nullptr);
                         break;
                     }
 
@@ -225,6 +228,7 @@ class UnrollGenVisitor final : public VNDeleter {
                     V3Number newLoopValue{nodep};
                     if (!simulateTree(incpassp->rhsp(), &loopValue, incpassp, newLoopValue)) {
                         nodep->v3error("Loop unrolling failed");
+                        if (newbodysp) VL_DO_DANGLING(newbodysp->deleteTree(), newbodysp);
                         return false;
                     }
                     loopValue.opAssign(newLoopValue);
