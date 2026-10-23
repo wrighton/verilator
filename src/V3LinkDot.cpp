@@ -2812,6 +2812,12 @@ class LinkDotParamVisitor final : public VNVisitor {
                           "Unsupported: defparam to "
                               << varPathQ
                               << " in the instance containing the defparam or above it");
+        } else if (VN_IS(defSymp->nodep(), GenBlock) && !isAboveSym(defSymp, cellSymp)) {
+            // The defparam's symbol is its innermost generate block, else its module
+            nodep->v3error("In defparam under generate block "
+                           << defSymp->nodep()->prettyNameQ() << ", instance "
+                           << AstNode::prettyNameQ(cellPath)
+                           << " is outside that generate block (IEEE 1800-2023 23.10.1)");
         } else if (nonCellAlt) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: defparam of instance that another generate "
                                          "alternative declares as other than an instance: "
