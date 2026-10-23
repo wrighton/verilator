@@ -10113,6 +10113,38 @@ class WidthVisitor final : public VNVisitor {
         return dtypep->skipRefToEnump();
     }
 
+    // True if a pin connection is a net or variable lvalue the instance can drive
+    static bool isPinLvalue(const AstNodeExpr* nodep) {
+        // Checked before its PRELIM visit (IEEE 1800-2023 10.3.2).
+        if (VN_IS(nodep, NodeVarRef)) return true;
+        if (const AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
+            return isPinLvalue(selp->fromp());
+        }
+        if (const AstMemberRef* const memberRefp = VN_CAST(nodep, MemberRef)) {
+            return isPinLvalue(memberRefp->fromp());
+        }
+        if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+            return isPinLvalue(streamp->lhsp());
+        }
+        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            return isPinLvalue(concatp->lhsp()) && isPinLvalue(concatp->rhsp());
+        }
+        if (const AstPattern* const patp = VN_CAST(nodep, Pattern)) {
+            // Only positional items, as in an assignment_pattern_variable_lvalue (A.8.5)
+            for (const AstPatternItem* const itemp : patp->itemspList()) {
+                if (itemp->keyp() || itemp->repp() || !isPinLvalue(itemp->lhssp())) {
+                    return false;
+                }
+            }
+            return true;
+        }
+        // A concatenation of one item, e.g. '{a}', is a replication by one
+        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return repp->countp()->isOne() && isPinLvalue(repp->srcp());
+        }
+        return false;
+    }
+
     // Select the part of a pin connection that belongs to an element of an instance array,
     // one dimension at a time, starting with 'rangep'. 'idx' is the row-major position of the
     // element in the dimensions from 'rangep' inwards, each counted from the left. The
@@ -10298,6 +10330,26 @@ class WidthVisitor final : public VNVisitor {
                     }
                 });
             }
+            // A constant, or a concatenation starting with one, is reported later as PORTSHORT
+            const AstNodeExpr* exprp = VN_AS(nodep->exprp(), NodeExpr);
+            const AstReplicate* const repp = VN_CAST(exprp, Replicate);
+            if (repp && repp->countp()->isOne()) exprp = repp->srcp();  // A '{...}'
+            const AstConcat* const concatp = VN_CAST(exprp, Concat);
+            const bool isShort = VN_IS(exprp, Const) || (concatp && VN_IS(concatp->lhsp(), Const));
+            // Decided before its PRELIM visit, reported after the destination checks below
+            const bool notLvalue
+                = (pinDirection == VDirection::OUTPUT || pinDirection == VDirection::INOUT)
+                  && !isShort && !isPinLvalue(exprp);
+            // A pattern is not the variable a ref port requires (IEEE 1800-2023 23.3.3.2)
+            if (pinDirection.isRef() && VN_IS(nodep->exprp(), Pattern)) {
+                nodep->exprp()->v3error("Ref port " << nodep->modVarp()->prettyNameQ()
+                                                    << " is connected to an expression, but must"
+                                                       " be connected to a variable"
+                                                       " (IEEE 1800-2023 23.3.3.2)");
+                AstNode* const patp = nodep->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(patp), patp);
+                return;
+            }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
             if (pinDirection.isOutput() || pinDirection.isInout()) {
@@ -10306,6 +10358,13 @@ class WidthVisitor final : public VNVisitor {
                     VL_DO_DANGLING(pushDeletep(exprp), exprp);
                     return;
                 }
+            }
+            // One error per connection: an invalid destination in it was reported above
+            if (notLvalue) {
+                nodep->exprp()->v3error(ucfirst(pinDirection.prettyName())
+                                        << " port " << nodep->modVarp()->prettyNameQ()
+                                        << " is connected to an expression that cannot be"
+                                           " assigned (IEEE 1800-2023 23.3.3)");
             }
             if (pinDirection == VDirection::REF && !VN_IS(nodep->exprp(), NodeStream)) {
                 const AstNodeExpr* const exprp = VN_AS(nodep->exprp(), NodeExpr);
