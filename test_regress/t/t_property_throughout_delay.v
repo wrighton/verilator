@@ -74,11 +74,49 @@ module t (
     return n;
   endfunction
 
+  // Each failing attempt runs the fail action (IEEE 1800-2023 16.14.1)
+  int fail_range_dense = 0;
+  assert property (@(posedge clk) dd |-> ##2 (f throughout ##[0:2] (f && g)))
+  else fail_range_dense++;
+  function automatic int refRangeDense();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) begin
+      automatic int failAt = s + 4;
+      for (int k = 0; k <= 2; k++) begin
+        if (!fh[s+2+k]) begin
+          failAt = s + 2 + k;
+          break;
+        end
+        if (gh[s+2+k]) begin
+          failAt = -1;
+          break;
+        end
+      end
+      n += int'(ddh[s] && failAt >= 0);
+    end
+    return n;
+  endfunction
+
+  int fail_fixed_dense = 0;
+  assert property (@(posedge clk) dd |-> ##3 (f throughout (1'b1 ##2 g)))
+  else fail_fixed_dense++;
+  function automatic int refFixedDense();
+    int n = 0;
+    for (int s = 0; s < CYCLES; s++) begin
+      automatic int failAt = gh[s+5] ? -1 : s + 5;
+      for (int k = 2; k >= 0; k--) if (!fh[s+3+k]) failAt = s + 3 + k;
+      n += int'(ddh[s] && failAt >= 0);
+    end
+    return n;
+  endfunction
+
   always @(negedge clk) begin
     if (cyc == CYCLES + 8) begin
       `checkd(fail_range, refRange());
       `checkd(fail_fixed, refFixed());
       `checkd(fail_nested, refNested());
+      `checkd(fail_range_dense, refRangeDense());
+      `checkd(fail_fixed_dense, refFixedDense());
       $write("*-* All Finished *-*\n");
       $finish;
     end
