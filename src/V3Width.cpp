@@ -4239,6 +4239,19 @@ class WidthVisitor final : public VNVisitor {
                 }
             });
         }
+        // An inout port is a net, whose data type is 4-state (IEEE 1800-2023 6.7.1, 23.2.2.3)
+        if (!m_ftaskp && !nodep->isFuncLocal() && nodep->isInout()
+            && nodep->varType() != VVarType::VAR) {
+            const AstNodeDType* dtp = nodep->dtypep()->skipRefp();
+            while (const AstUnpackArrayDType* const arrayp = VN_CAST(dtp, UnpackArrayDType)) {
+                dtp = arrayp->subDTypep()->skipRefp();
+            }
+            if (dtp->isIntegralOrPacked() && !dtp->isFourstate()) {
+                nodep->v3warn(NONSTD, "Inout port " << nodep->prettyNameQ()
+                                                    << " is a net of a 2-state data type, which a"
+                                                       " net cannot be (IEEE 1800-2023 6.7.1)");
+            }
+        }
         if (m_ftaskp && m_ftaskp->dpiImport()) {
             AstNodeDType* dtp = nodep->dtypep();
             AstNodeDType* np = nullptr;
@@ -8575,6 +8588,17 @@ class WidthVisitor final : public VNVisitor {
                 nodep->exprp()->v3error("Streaming concatenation cannot be connected to '"
                                         << pinDirection.prettyName()
                                         << "' port (IEEE 1800-2023 11.4.14)");
+            }
+            if (pinDirection == VDirection::INOUT) {
+                nodep->exprp()->foreach([nodep](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW() && refp->varp()->varType() == VVarType::VAR) {
+                        refp->v3warn(NONSTD, "Inout port " << nodep->modVarp()->prettyNameQ()
+                                                           << " is connected to variable "
+                                                           << refp->varp()->prettyNameQ()
+                                                           << ", but should be connected to a net"
+                                                              " (IEEE 1800-2023 23.3.3.2)");
+                    }
+                });
             }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).

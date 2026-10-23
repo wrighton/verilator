@@ -1,0 +1,45 @@
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:82:15: Port 'y' has no direction, so is an inout port (IEEE 1800-2023 23.2.2.3), but is declared as a variable, which an inout port cannot be (IEEE 1800-2023 23.3.3.2)
+   82 |     var logic y   
+      |               ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:13:27: Inout port 'y' is declared as a variable, but should be a net (IEEE 1800-2023 23.3.3.2)
+   13 |     inout var logic [1:0] y   
+      |                           ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:20:9: Inout port 'y' is declared as a variable, but should be a net (IEEE 1800-2023 23.3.3.2)
+   20 |   inout y;
+      |         ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:88:15: Inout port 'b' is a net of a 2-state data type, which a net cannot be (IEEE 1800-2023 6.7.1)
+                                               : ... note: In instance 't.u_2state'
+   88 |     inout bit b,   
+      |               ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:89:15: Inout port 'i' is a net of a 2-state data type, which a net cannot be (IEEE 1800-2023 6.7.1)
+                                               : ... note: In instance 't.u_2state'
+   89 |     inout int i,   
+      |               ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:90:15: Inout port 'a' is a net of a 2-state data type, which a net cannot be (IEEE 1800-2023 6.7.1)
+                                               : ... note: In instance 't.u_2state'
+   90 |     inout bit a[2],   
+      |               ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:37:17: Inout port 'y' is connected to variable 'v', but should be connected to a net (IEEE 1800-2023 23.3.3.2)
+                                               : ... note: In instance 't'
+   37 |   sub u_var (.y(v));   
+      |                 ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:42:17: Inout port 'y' is connected to variable 'arr', but should be connected to a net (IEEE 1800-2023 23.3.3.2)
+                                               : ... note: In instance 't'
+   42 |   sub u_sel (.y(arr[idx+:2]));   
+      |                 ^~~
+%Error: t/t_lint_inout_var_bad.v:42:21: Inout port connection 'y' requires constant selection indices (IEEE 1800-2023 23.3.3, 10.2, A.8.5).
+                                      : ... note: In instance 't'
+   42 |   sub u_sel (.y(arr[idx+:2]));   
+      |                     ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:43:24: Inout port 'y' is connected to variable 'v', but should be connected to a net (IEEE 1800-2023 23.3.3.2)
+                                               : ... note: In instance 't'
+   43 |   sub u_cat (.y({w[0], v[0]}));   
+      |                        ^
+%Warning-NONSTD: t/t_lint_inout_var_bad.v:67:27: Inout port 'y' is connected to variable 'hv', but should be connected to a net (IEEE 1800-2023 23.3.3.2)
+                                               : ... note: In instance 't'
+   67 |   sub u_hier (.y(u_holder.hv));   
+      |                           ^~
+%Error: Exiting due to

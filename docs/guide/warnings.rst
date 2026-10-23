@@ -1719,6 +1719,19 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns on an inout port declared as a variable, such as ``inout var
+   logic y``, and on a variable connected to an inout port of an instance,
+   which IEEE 1800-2023 23.3.3.2 does not allow. Verilator simulates them as
+   if they were nets. Instead declare or connect a net, such as a ``wire``.
+   This includes a first port declared as a variable with no direction, such
+   as ``module m(var logic y)``, whose direction is inout (IEEE 1800-2023
+   23.2.2.3); Verilator takes it as an input.
+
+   Also warns on an inout port of a 2-state data type, such as ``inout bit
+   y`` or ``inout int y``, as an inout port is a net, and a net's data type
+   must be 4-state (IEEE 1800-2023 6.7.1). Verilator simulates it as a net of
+   that type. Instead use a 4-state type, such as ``logic``.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 

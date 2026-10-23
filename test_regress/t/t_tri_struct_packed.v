@@ -6,10 +6,10 @@
 
 typedef struct packed {bit x;} p_struct_t;
 
-module p_mh (
+module p_mh (  // verilator lint_off NONSTD
     inout p_struct_t p_i,
     inout p_struct_t p_o
-);
+);  // verilator lint_on NONSTD
   // OK: module p_mh (input p_struct_t p_i, output p_struct_t p_o);
   assign p_o.x = p_i.x;
 endmodule
@@ -17,10 +17,10 @@ endmodule
 module t;
   p_struct_t p_i, p_o;
 
-  p_mh p_mh (
+  p_mh p_mh (  // verilator lint_off NONSTD
       p_i,
       p_o
-  );
+  );  // verilator lint_on NONSTD
 
   initial begin
     p_i.x = 1;
