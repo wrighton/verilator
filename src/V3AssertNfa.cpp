@@ -368,7 +368,8 @@ class SvaNfaBuilder final {
     bool m_wantBoolLeaf = false;
     unsigned m_depth = 0;  // Nesting of buildExpr
     unsigned m_maxDepth = 0;  // Deepest nesting of buildExpr, summed over properties in V3Stats
-    bool m_inAntecedent = false;  // Building an implication antecedent, which cannot fail
+    // Building an implication antecedent, which cannot fail, and every match of which counts
+    bool m_inAntecedent = false;
     // Building the consequent of an antecedent with a zero-minimum repetition, whose empty
     // match is not filtered (see buildImplicationEdges)
     bool m_inEmptyMatchConsequent = false;
@@ -667,10 +668,10 @@ class SvaNfaBuilder final {
         } else {
             // The first eligible tick is explicit. The ring retains attempts for the
             // remaining ticks and exposes the final tick for rejection. Only properties
-            // clear on success, since cover sequence counts every endpoint.
+            // clear on success, since a cover sequence and an antecedent use every endpoint.
             midSources.push_back(currentp);
-            currentp
-                = addDelayChain(currentp, range + 1U, false, m_isCoverSeq ? nullptr : rhsExprp);
+            currentp = addDelayChain(currentp, range + 1U, false,
+                                     m_isCoverSeq || m_inAntecedent ? nullptr : rhsExprp);
         }
         return true;
     }
@@ -1210,8 +1211,14 @@ class SvaNfaBuilder final {
                 entryVtxp, mergeVtxp,
                 new AstLogOr{flp, sampledClone(lhs.finalCondp), sampledClone(rhs.finalCondp)});
         } else {
-            guardedLink(lhs.termVertexp, mergeVtxp, sampledClone(lhs.finalCondp));
-            guardedLink(rhs.termVertexp, mergeVtxp, sampledClone(rhs.finalCondp));
+            for (const BuildResult* const opp : {&lhs, &rhs}) {
+                // The first eligible tick of a range delay is a separate source
+                std::vector<SvaStateVertex*> endps = opp->midSources;
+                endps.push_back(opp->termVertexp);
+                for (SvaStateVertex* const endp : endps) {
+                    guardedLink(endp, mergeVtxp, sampledClone(opp->finalCondp));
+                }
+            }
         }
         freeUnlinkedCondp(lhs.finalCondp);
         freeUnlinkedCondp(rhs.finalCondp);
@@ -2026,6 +2033,18 @@ public:
         // not parented anywhere in the AST anymore it must be freed here
         // or ASan flags it as a leak (e.g. t_sequence_bool_ops).
         freeUnlinkedCondp(antResult.finalCondp);
+        // The first eligible tick of a range delay is a separate source; as at the
+        // terminal, a throughout guard dropped on that tick prevents the match
+        if (antMatchp) {
+            for (SvaStateVertex* const midp : antResult.midSources) {
+                AstNodeExpr* midMatchp = antMatchp->cloneTreePure(false);
+                for (AstNodeExpr* const condp : midp->m_guardps) {
+                    midMatchp
+                        = new AstLogAnd{flp, midMatchp, sampled(condp->cloneTreePure(false))};
+                }
+                m_graph.addLink(midp, trigVtxp, midMatchp);
+            }
+        }
         // Antecedent vertices do not reject on a dropped throughout guard, so a guard
         // dropped on the last tick must instead prevent the match
         if (AstNodeExpr* const guardp
