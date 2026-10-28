@@ -252,9 +252,9 @@ void EmitCFunc::displayNode(AstNode* nodep, AstSFormatF* fmtp,  // fmtp is nullp
         formatp = scanp->formatp();
     }
     const bool exprFormat = formatp != nullptr;
-    // Scans have no %m, and only $sscanf knows its time unit
+    // Scans have no %m; $fscanf and $sscanf both know their time unit
     bool needsScope = fmtp && exprFormat;
-    bool needsTimescale = exprFormat && (!isScan || VN_IS(nodep, SScanF));
+    bool needsTimescale = exprFormat;
     int formatArgs = 0;
     if (!exprFormat) {
         // Check display and argument count to head-off later runtime issues
