@@ -878,11 +878,13 @@ class UndrivenVisitor final : public VNVisitorConst {
                                                ? static_cast<const AstNode*>(otherVarRefp)
                                                : driver.callNodep();
         const bool sameFileLine = otherVarRefp && nodep->fileline() == otherVarRefp->fileline();
-        // Preconditions shared by MULTIDRIVEN and MULTIDRIVENPROC.
+        // Preconditions shared by MULTIDRIVEN and MULTIDRIVENPROC. A process queue for
+        // disable by name is written by the disabled block and every disabling process.
         const bool multidrivenCommon = driver.isDrivenWhole() && !m_inBBox
                                        && !VN_IS(nodep, VarXRef)
                                        && !sameFileLine && !driver.isUnderGen() && otherWritep
-                                       && !driver.isFtaskDriven() && !ftaskDef;
+                                       && !driver.isFtaskDriven() && !ftaskDef
+                                       && !nodep->varp()->processQueue();
         // The two warnings are gated independently on the variable
         // declaration's fileline, as v3warn suppression will check
         // the driving fileline and still warn even if the warning
