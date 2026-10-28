@@ -215,6 +215,8 @@ private:
     // Each instance of a module, as modp->user1p() keeps only the last
     std::unordered_map<const AstNodeModule*, std::vector<VSymEnt*>> m_modInstSyms;
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
+    // Pins of each defparam kept for V3Param to give their value
+    std::unordered_map<const AstDefParam*, std::vector<AstPin*>> m_defParamValuePins;
     const VLinkDotStep m_step;  // Operational step
 
 public:
@@ -280,6 +282,9 @@ public:
     int stepNumber() const { return static_cast<int>(m_step); }
     bool forPrimary() const { return m_step == LDS_PRIMARY; }
     bool forParamed() const { return m_step == LDS_PARAMED; }
+    std::vector<AstPin*>& defParamValuePins(const AstDefParam* nodep) {
+        return m_defParamValuePins[nodep];
+    }
     bool forScopeCreation() const { return m_step == LDS_SCOPED; }
 
     // METHODS
@@ -2753,6 +2758,21 @@ class LinkDotParamVisitor final : public VNVisitor {
         const VSymEnt* const varSymp = cellSymp != foundp ? foundp->findIdFlat(name) : nullptr;
         AstVar* const scopedVarp = varSymp ? VN_CAST(varSymp->nodep(), Var) : nullptr;
         const string varPathQ = AstNode::prettyNameQ(path + "." + name);
+        // Whether the alternatives' modules declare the parameter as a type parameter. If only
+        // some do, V3Param checks the alternative elaborated.
+        bool typeParamAlt = false;
+        bool valueParamAlt = false;
+        if (cellSymp == foundp) {
+            for (VSymEnt* const altp : altps) {
+                if (!VN_IS(altp->nodep(), Cell)) continue;
+                const VSymEnt* const paramSymp = altp->findIdFlat(name);
+                if (paramSymp && VN_IS(paramSymp->nodep(), ParamTypeDType)) {
+                    typeParamAlt = true;
+                } else {
+                    valueParamAlt = true;
+                }
+            }
+        }
         if (!cellp && !(cellSymp && VN_IS(cellSymp->nodep(), NodeModule))) {
             nodep->v3error("In defparam, instance " << path << " never declared");
         } else if (cellSymp != foundp && !varSymp) {
@@ -2765,6 +2785,10 @@ class LinkDotParamVisitor final : public VNVisitor {
                            << (scopedVarp && scopedVarp->isParam()
                                    ? " is a local parameter (IEEE 1800-2023 6.20.4)"
                                    : " is not a parameter"));
+        } else if (typeParamAlt && !valueParamAlt) {
+            // A defparam cannot set a type parameter (IEEE 1800-2023 6.20.3)
+            nodep->v3error("In defparam, " << varPathQ
+                                           << " is a type parameter (IEEE 1800-2023 6.20.3)");
         } else if (!cellp || isAboveSym(cellSymp, defSymp)) {
             // The path names the instance containing the defparam, or one above it, e.g. by
             // its module name (IEEE 1800-2023 23.8); a top module has no instance
@@ -2824,6 +2848,11 @@ class LinkDotParamVisitor final : public VNVisitor {
                     // IEEE 1800-2023 23.10.1: Last defparam in source text wins, also over a kept
                     // defparam that would give V3Param its value
                     if (prevr.pinp) {
+                        if (prevr.defParamp) {
+                            std::vector<AstPin*>& pinps
+                                = m_statep->defParamValuePins(prevr.defParamp);
+                            pinps.erase(std::find(pinps.begin(), pinps.end(), prevr.pinp));
+                        }
                         VL_DO_DANGLING(prevr.pinp->unlinkFrBack()->deleteTree(), prevr.pinp);
                     }
                     // Kept once for all alternatives, so maybe deleted for another already
@@ -2844,6 +2873,7 @@ class LinkDotParamVisitor final : public VNVisitor {
                     pinp->modVarp(scopedVarp);
                     altCellp->addParamsp(pinp);
                     prevr = DefParamPin{pinp, altp, exprp ? nullptr : nodep};
+                    if (!exprp) m_statep->defParamValuePins(nodep).push_back(pinp);
                     // For the value, see ResolveVisitor::visit(AstPin)
                     if (altExprp) pinp->user1p(defSymp);
                 }
@@ -3606,9 +3636,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                          // They are added to the set only in linkDotPrimary.
     bool m_insideClassExtParam = false;  // Inside a class from m_extendsParam
     AstNew* m_explicitSuperNewp = nullptr;  // Hit a "super.new" call inside a "new" function
-    std::map<AstNode*, AstPin*> m_usedPins;  // Pin used in this cell, map to duplicate
-    std::map<AstNode*, std::map<std::string, AstPin*>> m_usedDefParamPins;
-    // Defparam pins used for a given formal, by hierarchical path
+    // Pin used in this cell, by formal and defparam path (empty if not a defparam)
+    std::map<std::pair<AstNode*, std::string>, AstPin*> m_usedPins;
     std::map<std::string, AstNodeModule*> m_modulesToRevisit;  // Modules to revisit a second time
     AstNode* m_lastDeferredp = nullptr;  // Last node which requested a revisit of its module
     AstNodeDType* m_packedArrayDtp = nullptr;  // Datatype reference for packed array
@@ -3864,26 +3893,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                     << origp->warnContextSecondary());
     }
     void markAndCheckPinDup(AstPin* nodep, AstNode* refp, const char* whatp) {
-        const auto pair = m_usedPins.emplace(refp, nodep);
-        if (pair.second) {
-            if (!nodep->paramPath().empty())
-                m_usedDefParamPins[refp].emplace(nodep->paramPath(), nodep);
-            return;
-        } else {
-            AstNode* const origp = pair.first->second;
-            if (nodep->paramPath().empty() || VN_AS(origp, Pin)->paramPath().empty()) {
-                duplicatePinError(nodep, origp, whatp);
-                return;
-            }
-        }
-
-        auto& defParamPins = m_usedDefParamPins[refp];
-        const auto defParamIt = defParamPins.find(nodep->paramPath());
-        if (defParamIt != defParamPins.end()) {
-            duplicatePinError(nodep, defParamIt->second, whatp);
-            return;
-        }
-        defParamPins.emplace(nodep->paramPath(), nodep);
+        // A defparam overrides an instance's parameter value assignment (IEEE 1800-2023
+        // 23.10), so is only checked against other defparams; V3Param removes the
+        // overridden pin once it knows which defparams apply to the instance
+        const auto pair = m_usedPins.emplace(std::make_pair(refp, nodep->paramPath()), nodep);
+        if (!pair.second) duplicatePinError(nodep, pair.first->second, whatp);
     }
     static bool extendsClass(const AstClass* classp, const AstClass* targetp) {
         // Return true if classp inherits from targetp through already resolved extends
@@ -4209,8 +4223,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
 
     void replaceWithCheckBreak(AstNode* oldp, AstNodeDType* newp) {
-        // Flag now to avoid V3Broken throwing an internal error
-        if (oldp->wouldBreak(newp)) {
+        // Flag now to avoid V3Broken throwing an internal error. A defparam's value is checked
+        // once linked, see visit(AstDefParam).
+        if (oldp->wouldBreak(newp) && !VN_IS(oldp->backp(), DefParam)) {
             newp->v3error(
                 "Data type used where a non-data type is expected: " << newp->prettyNameQ());
             oldp->replaceWith(new AstConst{newp->fileline(), AstConst::BitFalseErroring{}});
@@ -4473,7 +4488,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(5, indent() << "visit " << nodep);
         checkNoDot(nodep);
         VL_RESTORER_CLEAR(m_usedPins);
-        VL_RESTORER_CLEAR(m_usedDefParamPins);
         UASSERT_OBJ(nodep->modp(), nodep,
                     "Instance has unlinked module");  // V3LinkCell should have errored out
         VL_RESTORER(m_cellp);
@@ -4510,7 +4524,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(5, indent() << "visit " << nodep);
         // Can be under dot if called as package::class and that class resolves, so no checkNoDot
         VL_RESTORER_CLEAR(m_usedPins);
-        VL_RESTORER_CLEAR(m_usedDefParamPins);
         UASSERT_OBJ(nodep->classp(), nodep, "ClassRef has unlinked class");
         UASSERT_OBJ(m_statep->forPrimary() || !nodep->paramsp() || V3Error::errorCount(), nodep,
                     "class reference parameter not removed by V3Param");
@@ -4529,6 +4542,21 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // V3Param finds the target in each instance of this module
         LINKDOT_VISIT_START();
         iterate(nodep->rhsp());
+        // A data type is not a value. Give it to the pins, so that V3Param reports it for the
+        // instance elaborated, as a type parameter can be set only by a parameter value
+        // assignment (IEEE 1800-2023 6.20.3).
+        AstNodeDType* const dtypep = VN_CAST(nodep->op1p(), NodeDType);
+        if (!dtypep) return;
+        const std::vector<AstPin*>& pinps = m_statep->defParamValuePins(nodep);
+        if (pinps.empty()) {  // Replaced by a later defparam
+            dtypep->v3error(
+                "Data type used where a non-data type is expected: " << dtypep->prettyNameQ());
+            dtypep->replaceWith(new AstConst{dtypep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(dtypep), dtypep);
+            return;
+        }
+        for (AstPin* const pinp : pinps) pinp->exprp(dtypep->cloneTree(false));
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
     void visit(AstPin* nodep) override {
         // Pin: Link to submodule's port
@@ -5603,7 +5631,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(8, indent() << "visit " << nodep);
         UINFO(9, indent() << m_ds.ascii());
         VL_RESTORER_CLEAR(m_usedPins);
-        VL_RESTORER_CLEAR(m_usedDefParamPins);
         UASSERT_OBJ(m_statep->forPrimary() || !nodep->paramsp(), nodep,
                     "class reference parameter not removed by V3Param");
         {
@@ -7256,7 +7283,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (ifacep->dead()) return;
             checkNoDot(nodep);
             VL_RESTORER_CLEAR(m_usedPins);
-            VL_RESTORER_CLEAR(m_usedDefParamPins);
             VL_RESTORER(m_pinSymp);
             m_pinSymp = m_statep->getNodeSym(ifacep);
             iterateAndNextNull(nodep->paramsp());
