@@ -396,7 +396,7 @@ class WidthVisitor final : public VNVisitor {
     const AstConstraint* m_constraintp = nullptr;  // Current constraint
     bool m_inConstraintExpr = false;  // Under a class or inline ('with') constraint expression
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
-    const AstNode* m_writerp = nullptr;  // Assignment, driving pin, etc. whose lvalue is iterated
+    const AstNode* m_writerp = nullptr;  // Assign, driving pin, alias, etc. of the iterated lvalue
     // Arguments of the enclosing 'with' clauses, by name, innermost shadowing outer
     std::map<std::string, const AstLambdaArgRef*> m_withArgps;
     // For each item.index name in scope: its 'with' argument, and the declared index of the
@@ -1750,6 +1750,8 @@ class WidthVisitor final : public VNVisitor {
 
     void visit(AstAlias* nodep) override {
         if (!nodep->didWidthAndSet()) {
+            VL_RESTORER(m_writerp);
+            m_writerp = nodep;
             userIterateAndNext(nodep->itemsp(), WidthVP{SELF, BOTH}.p());
         }
 
@@ -4742,7 +4744,10 @@ class WidthVisitor final : public VNVisitor {
                    && !m_seqUntypedFormals.count(nodep->varp())
                    && (!m_ftaskp || !m_ftaskp->isConstructor())
                    && !VN_IS(m_procedurep, InitialAutomatic) && !VN_IS(m_procedurep, InitialStatic)
-                   && !VN_IS(m_writerp, AssignForce) && !VN_IS(m_writerp, Release)) {
+                   && !VN_IS(m_writerp, AssignForce)
+                   && !VN_IS(m_writerp, Release)
+                   // An alias joins nets, it does not drive them (IEEE 1800-2023 10.11)
+                   && !VN_IS(m_writerp, Alias)) {
             // Hierarchical net input ports allow continuous, pin and clocking drivers
             // (IEEE 1800-2023 23.3.3.3); local drives still issue ASSIGNIN, except a port
             // connection of a bind instance, which is not code of the target module
