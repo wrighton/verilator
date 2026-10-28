@@ -5341,6 +5341,26 @@ class LinkDotResolveVisitor final : public VNVisitor {
 
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 } else if (allowVar) {
+                    VSymEnt* scopeSymp = m_ds.m_dotSymp;
+                    while (VN_IS(scopeSymp->nodep(), NodeBlock)) scopeSymp = scopeSymp->parentp();
+                    if (!first
+                        && (VN_IS(scopeSymp->nodep(), Property)
+                            || VN_IS(scopeSymp->nodep(), Sequence))) {
+                        // Items of a sequence or property are not visible outside of it
+                        if (varp->isIO()) {
+                            nodep->v3error("Hierarchical reference to "
+                                           << varp->prettyNameQ()
+                                           << ", a formal argument of a sequence or property");
+                        } else {
+                            nodep->v3error("Hierarchical reference to "
+                                           << varp->prettyNameQ()
+                                           << ", a local variable of a sequence or property"
+                                              " (IEEE 1800-2023 16.10)");
+                        }
+                        // No second error on the dotted path; the reference becomes a constant
+                        m_ds.m_dotText = "";
+                        m_ds.m_dotErr = true;
+                    }
                     // Ports of a static task/function are static (IEEE 1800-2023 13.3.1), but
                     // V3LinkParse marks them automatic, as normally not needed after the call.
                     // A hierarchical reference needs them kept.
@@ -5575,6 +5595,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     nodep->replaceWith(new AstSchemaRef{nodep->fileline(), schemap,
                                                         foundp->classOrPackagep(), nullptr});
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                } else if (allowScope && !allowFTask) {
+                    // Used as a scope, e.g. for a sequence's 'triggered' method, or a reference
+                    // to one of its items, which is reported below
+                    ok = true;
+                    m_ds.m_dotSymp = foundp;
+                    m_ds.m_dotPos = DP_SCOPE;
                 }
             } else if (AstTypedef* const defp = VN_CAST(foundp->nodep(), Typedef)) {
                 const bool ifaceFinalSegmentAllowed
