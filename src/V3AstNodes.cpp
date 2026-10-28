@@ -2112,9 +2112,11 @@ void AstImplication::dumpJson(std::ostream& str) const {
 void AstInitial::dump(std::ostream& str) const {
     Super::dump(str);
     if (inReactive()) str << " [REACTIVE]";
+    if (fromSource()) str << " [SRC]";
 }
 void AstInitial::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, inReactive);
+    dumpJsonBoolFuncIf(str, fromSource);
     Super::dumpJson(str);
 }
 AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp,
