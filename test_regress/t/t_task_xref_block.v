@@ -46,6 +46,25 @@ module t;
     end
   endfunction
 
+  // A path written before the block it names, also one a module variable shares
+  int r_before, r_later;
+  int g = 7;
+  function void fbefore;
+    g.w = 4;
+    begin : g
+      static int w;
+      r_before = w;
+    end
+  endfunction
+  task tlater;
+    begin : h1
+      r_later = h2.u;
+    end
+    begin : h2
+      static int u = 6;
+    end
+  endtask
+
   task automatic tka;
     begin : c
       int y;
@@ -72,12 +91,17 @@ module t;
     stk();
     stk();
     r_fsib = sf();
+    fbefore();
+    tlater();
     `checkd(r_blk, 10);
     `checkd(r_task, 10);
     `checkd(r_auto, 7);
     `checkd(r_func, 42);
     `checkd(r_sib, 5);
     `checkd(r_fsib, 9);
+    `checkd(r_before, 4);
+    `checkd(r_later, 6);
+    `checkd(g, 7);
     $write("*-* All Finished *-*\n");
     $finish;
   end
