@@ -151,4 +151,40 @@
                                                                : ... note: In instance 't'
   313 |     @(posedge clk) (valid, t = $urandom_range(9, 1)) |=> (t != 0);
       |                                ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:320:40: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  320 |     @(posedge clk) (valid, snap = cyc) ##[1:2] valid |-> (cyc > snap);
+      |                                        ^~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:328:50: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  328 |     @(posedge clk) (valid, snap = cyc) ##1 valid [* 2] |-> (cyc > snap);
+      |                                                  ^~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:335:28: Unsupported: match item assigning part of a local variable (IEEE 1800-2023 16.10).
+                                                               : ... note: In instance 't'
+  335 |     @(posedge clk) (valid, bits[0] = cyc[0]) ##1 valid |-> bits[0];
+      |                            ^~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:343:58: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  343 |     @(posedge clk) (valid, snap = cyc) ##1 ((cyc > snap) [* 2], snap2 = cyc) |-> (cyc > snap2);
+      |                                                          ^~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:350:40: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  350 |     @(posedge clk) (valid, snap = cyc) ##[1:2] (valid, snap2 = snap) |-> (cyc > snap2);
+      |                                        ^~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:357:56: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  357 |     @(posedge clk) (valid, snap = cyc) ##1 1 |-> (valid, snap = snap + 1) |-> (cyc > snap);
+      |                                                        ^
+%Warning-SIDEEFFECT: t/t_property_local_var_range_unsup.v:362:41: Expression side effect may be mishandled
+                                                                : ... note: In instance 't'
+                                                                : ... Suggest use a temporary variable in place of this expression
+  362 |   assert property (@(posedge clk) (valid, $display("valid")) ##1 valid |-> (cyc > 0));
+      |                                         ^
+                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
+                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
+%Warning-SIDEEFFECT: t/t_property_local_var_range_unsup.v:362:43: Expression side effect may be mishandled
+                                                                : ... note: In instance 't'
+                                                                : ... Suggest use a temporary variable in place of this expression
+  362 |   assert property (@(posedge clk) (valid, $display("valid")) ##1 valid |-> (cyc > 0));
+      |                                           ^~~~~~~~
 %Error: Exiting due to

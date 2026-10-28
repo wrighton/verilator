@@ -4814,6 +4814,18 @@ public:
 // Top-level visitor
 
 class AssertNfaVisitor final : public VNVisitor {
+    // True if exprStmtp is a match item
+    static bool isMatchItem(const AstExprStmt* exprStmtp) {
+        // V3Width also creates an ExprStmt assigning a temporary, e.g. for 'inside' with an
+        // impure left-hand side
+        const AstVarRef* const lhsRefp
+            = VN_CAST(VN_AS(exprStmtp->stmtsp(), Assign)->lhsp(), VarRef);
+        return !lhsRefp || lhsRefp->varp()->varType() != VVarType::XTEMP;
+    }
+    // True if nodep contains a match item
+    static bool hasMatchItem(const AstNode* nodep) {
+        return nodep->exists([](const AstExprStmt* exprStmtp) { return isMatchItem(exprStmtp); });
+    }
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module being processed
     AstClocking* m_defaultClockingp = nullptr;  // Default clocking
@@ -4851,6 +4863,25 @@ class AssertNfaVisitor final : public VNVisitor {
             graph.addLink(srcVtxp, graph.m_matchVertexp, condp);
             srcVtxp->m_isUnbounded = true;
         }
+    }
+
+    // First subroutine call match item of a multi-cycle sequence in a property, or nullptr
+    static const AstNode* matchItemCall(const AstNode* nodep) {
+        // Calls are not executed at the end points of such a sequence (IEEE 1800-2023 16.11);
+        // V3AssertNfa lowers those of a boolean. Any other match item is an assignment by
+        // here, as V3LinkInc lowers increments.
+        const AstNode* callp = nullptr;
+        nodep->exists([&callp](const AstExprStmt* exprStmtp) {
+            if (!hasMultiCycleExpr(exprStmtp->resultp())) return false;
+            for (const AstNode* stmtp = exprStmtp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (!VN_IS(stmtp, Assign)) {
+                    callp = stmtp;
+                    return true;
+                }
+            }
+            return false;
+        });
+        return callp;
     }
 
     static VPropStrength effectiveAssertPropStrength(const AstPropSpec* const propSpecp) {
@@ -5217,6 +5248,12 @@ class AssertNfaVisitor final : public VNVisitor {
         std::unordered_set<const AstNode*> neverps;
         SvaNfaBuilder::foldNeverMatch(propp, neverps);
         if (!hasMultiCycleExpr(propp)) return nullptr;
+        if (const AstNode* const callp = matchItemCall(propp)) {
+            callp->v3warn(E_UNSUPPORTED, "Unsupported: subroutine call match item in a multi-cycle"
+                                         " property (IEEE 1800-2023 16.11)");
+            VL_DO_DANGLING(pushDeletep(assertp->unlinkFrBack()), assertp);
+            return nullptr;
+        }
         if (isBareTopLevelUntil(propp)) return nullptr;
         // An 'iff' is a Boolean equivalence (AstLogEq), which cannot hold a multi-cycle operand.
         // A followed-by operand is reported more specifically by V3AssertPre.
