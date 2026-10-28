@@ -3714,6 +3714,7 @@ public:
 };
 class AstInitial final : public AstNodeProcedure {
     bool m_inReactive = false;  // In reactive region (in a 'program')
+    bool m_fromSource = false;  // An initial procedure in the source, not created internally
 public:
     AstInitial(FileLine* fl, AstNodeStmt* stmtsp)
         : ASTGEN_SUPER_Initial(fl, stmtsp) {}
@@ -3725,6 +3726,8 @@ public:
     }
     bool inReactive() const { return m_inReactive; }
     void inReactive(bool flag) { m_inReactive = flag; }
+    bool fromSource() const { return m_fromSource; }
+    void fromSource(bool flag) { m_fromSource = flag; }
 };
 class AstInitialAutomatic final : public AstNodeProcedure {
     // Automatic variable initialization
