@@ -23,11 +23,40 @@ interface apb_if (
 
 endinterface
 
+// No sequence of this package is used
+package pkg_unused;
+  sequence s_stable(x, int MIN = 2);
+    x [* MIN:$];
+  endsequence
+  sequence s_ack(req, ack);
+    req ##[1:$] ack ##1 s_stable(!req);
+  endsequence
+endpackage
+
 module t (
     input clk
 );
 
   apb_if ifc (clk);
+
+  // Sequences instanced only by declarations that are not used (IEEE 1800-2023 16.8)
+  logic a = 0, b = 1;
+  sequence s_ab(x, y);
+    x ##1 y;
+  endsequence
+  property p_unused(x, y);
+    x |-> s_ab(y, y);
+  endproperty
+  sequence s_inner;
+    a ##1 b;
+  endsequence
+  sequence s_unused;
+    s_inner ##1 a;
+  endsequence
+  property p_restrict;
+    s_inner;
+  endproperty
+  restrict property (p_restrict);
 
   initial $finish;
 
