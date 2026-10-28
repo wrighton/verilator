@@ -1,86 +1,94 @@
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:40:5: Unsupported: non-const assert directive type expression
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:42:5: Unsupported: assert control of unique, unique0 or priority checks with this control_type
                                                : ... note: In instance 't'
-   40 |     $assertcontrol(OFF, 1, directive_type);
+   42 |     $assertcontrol(FAILOFF, UNIQUE);
       |     ^~~~~~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:42:16: Unsupported: assertion control level other than zero
-                                                : ... note: In instance 't'
-   42 |     $assertoff(1, c.check.check_child);
-      |                ^
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:42:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:43:5: Unsupported: assert control of unique, unique0 or priority checks with this control_type
                                                : ... note: In instance 't'
-   42 |     $assertoff(1, c.check.check_child);
-      |     ^~~~~~~~~~
+   43 |     $assertcontrol(control_type, PRIORITY);
+      |     ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:44:5: Unsupported: non-const assert directive type expression
+                                               : ... note: In instance 't'
+   44 |     $assertcontrol(OFF, 1, directive_type);
+      |     ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:46:16: Unsupported: assertion control level other than zero
+                                                : ... note: In instance 't'
+   46 |     $assertoff(1, c.check.check_child);
+      |                ^
 %Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:46:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   46 |     $assertcontrol(4, 15, 7, 0, a, b);
+   46 |     $assertoff(1, c.check.check_child);
+      |     ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:50:5: Unsupported: scoped assertion control
+                                               : ... note: In instance 't'
+   50 |     $assertcontrol(4, 15, 7, 0, a, b);
       |     ^~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:50:16: Unsupported: assertion control level other than zero
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:54:16: Unsupported: assertion control level other than zero
                                                 : ... note: In instance 't'
-   50 |     $assertoff(1);
+   54 |     $assertoff(1);
       |                ^
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:54:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:58:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   54 |     $assertoff(LEVELS, c);
+   58 |     $assertoff(LEVELS, c);
       |     ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:65:19: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:69:19: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   65 |     $assertpasson(count);
+   69 |     $assertpasson(count);
       |                   ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:66:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:70:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   66 |     $assertpasson(0, t);
+   70 |     $assertpasson(0, t);
       |     ^~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:67:20: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:71:20: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   67 |     $assertpassoff(count);
+   71 |     $assertpassoff(count);
       |                    ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:68:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:72:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   68 |     $assertpassoff(0, t);
+   72 |     $assertpassoff(0, t);
       |     ^~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:70:19: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:74:19: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   70 |     $assertfailon(count);
+   74 |     $assertfailon(count);
       |                   ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:71:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:75:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   71 |     $assertfailon(0, t);
+   75 |     $assertfailon(0, t);
       |     ^~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:72:20: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:76:20: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   72 |     $assertfailoff(count);
+   76 |     $assertfailoff(count);
       |                    ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:73:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:77:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   73 |     $assertfailoff(0, t);
+   77 |     $assertfailoff(0, t);
       |     ^~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:75:25: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:79:25: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   75 |     $assertnonvacuouson(count);
+   79 |     $assertnonvacuouson(count);
       |                         ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:76:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:80:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   76 |     $assertnonvacuouson(0, t);
+   80 |     $assertnonvacuouson(0, t);
       |     ^~~~~~~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:77:23: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:81:23: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   77 |     $assertvacuousoff(count);
+   81 |     $assertvacuousoff(count);
       |                       ^~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:78:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:82:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   78 |     $assertvacuousoff(0, t);
+   82 |     $assertvacuousoff(0, t);
       |     ^~~~~~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:79:5: Unsupported: scoped assertion control
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:83:5: Unsupported: scoped assertion control
                                                : ... note: In instance 't'
-   79 |     $assertoff(, t);
+   83 |     $assertoff(, t);
       |     ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:80:16: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:84:16: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   80 |     $assertoff(get_level());
+   84 |     $assertoff(get_level());
       |                ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:81:15: Unsupported: assertion control level did not fold to a constant
+%Error-UNSUPPORTED: t/t_assert_ctl_unsup.v:85:15: Unsupported: assertion control level did not fold to a constant
                                                 : ... note: In instance 't'
-   81 |     $asserton(const_level(1));
+   85 |     $asserton(const_level(1));
       |               ^~~~~~~~~~~
 %Error: Exiting due to
