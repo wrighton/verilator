@@ -35,7 +35,8 @@
 // an unpacked array member is one leaf, as its members or elements are not
 // tracked separately.  Two writes conflict only if they share a leaf.  A write
 // to only some bits or elements of a leaf is tracked as a driver of the leaf,
-// but is not itself checked against earlier drivers, as with any select.
+// and is checked only against an earlier write of the whole leaf, as with any
+// constant select.
 // A write in a task or function, or through a call of one, is tracked against
 // every leaf, as the summary of what a call writes has no member detail.
 //
@@ -72,6 +73,7 @@ class UndrivenDriver final {
     const AstAlways* m_alwPlainp = nullptr;  // plain always of var if driven within plain always
     const AstClocking* m_clockingp = nullptr;  // clocking block of var if driven as output
     const AstNodeVarRef* m_nodep = nullptr;  // varref if driven, else nullptr
+    const AstNodeVarRef* m_wholeWritep = nullptr;  // varref if written as a whole, else nullptr
     const AstNode* m_initStaticp = nullptr;  // varref if in InitialStatic driven
     const AstNode* m_initialp = nullptr;  // varref if driven in an explicit initial block
     const AstNode* m_contAssignp = nullptr;  // varref if in continuous assignment driven
@@ -120,6 +122,8 @@ public:
     bool isDrivenClockingWhole() const { return m_clockingp; }
     bool isFtaskDriven() const { return m_ftaskDriven; }
     const AstNodeVarRef* getNodep() const { return m_nodep; }
+    const AstNodeVarRef* wholeWritep() const { return m_wholeWritep; }
+    void wholeWritep(const AstNodeVarRef* nodep) { m_wholeWritep = nodep; }
     const AstAlways* getAlwCombp() const { return m_alwCombp; }
     const AstAlways* getAlwFFp() const { return m_alwFFp; }
     const AstAlways* getAlwPlainp() const { return m_alwPlainp; }
@@ -513,7 +517,7 @@ class UndrivenVisitor final : public VNVisitorConst {
     bool m_inInitialSetup = false;  // In InitialAutomatic*/InitialStatic* assignment LHS
     bool m_inInitialStatic = false;  // In InitialStatic
     bool m_inProcAssign = false;  // In procedural assignment
-    bool m_inForce = false;  // In force/release target, which overrides rather than drives
+    bool m_inUncheckedWrite = false;  // In force/release/$readmem target; skip multi-writer checks
     bool m_inFTaskRef = false;  // In function or task call
     bool m_inInoutOrRefPin = false;  // Connected to pin that is inout
     const AstPin* m_drivingPinp = nullptr;  // In a pin of an output port, which drives its net
@@ -696,16 +700,18 @@ class UndrivenVisitor final : public VNVisitorConst {
     bool warnMultidriven(const AstNodeVarRef* const nodep, const UndrivenDriver& driver,
                          bool ftaskDef) {
         bool warned = false;
-        const AstNodeVarRef* const otherVarRefp = driver.getNodep();
-        const AstNode* const otherWritep
-            = otherVarRefp ? static_cast<const AstNode*>(otherVarRefp) : driver.callNodep();
+        // A partial write only overlaps an earlier write of the whole variable or leaf.
+        const AstNodeVarRef* const otherVarRefp
+            = m_inSelLhs ? driver.wholeWritep() : driver.getNodep();
+        const AstNode* const otherWritep = otherVarRefp || m_inSelLhs
+                                               ? static_cast<const AstNode*>(otherVarRefp)
+                                               : driver.callNodep();
         const bool sameFileLine = otherVarRefp && nodep->fileline() == otherVarRefp->fileline();
         // Preconditions shared by MULTIDRIVEN and MULTIDRIVENPROC.
         const bool multidrivenCommon = driver.isDrivenWhole() && !m_inBBox
                                        && !VN_IS(nodep, VarXRef)
-                                       && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)
                                        && !sameFileLine && !driver.isUnderGen() && otherWritep
-                                       && !driver.isFtaskDriven() && !ftaskDef && !m_inSelLhs;
+                                       && !driver.isFtaskDriven() && !ftaskDef;
         // The two warnings are gated independently on the variable
         // declaration's fileline, as v3warn suppression will check
         // the driving fileline and still warn even if the warning
@@ -763,7 +769,9 @@ class UndrivenVisitor final : public VNVisitorConst {
             }
             warned |= warnClockingDriven(nodep, driver, otherWritep, otherWriteIsStaticInit);
         }
-        if (multidrivenCommon && !nodep->varp()->isUsedLoopIdx()
+        // Several plain always blocks commonly write an unpacked array, e.g. a multi-port memory.
+        if (multidrivenCommon && !m_inSelLhs && !nodep->varp()->isUsedLoopIdx()
+            && !VN_IS(nodep->dtypep()->skipRefp(), UnpackArrayDType)
             && !nodep->varp()->fileline()->warnIsOff(V3ErrorCode::MULTIDRIVENPROC)) {
             // Two plain always blocks driving the whole signal: legal
             // SystemVerilog, but a driver conflict for synthesis. The
@@ -792,6 +800,7 @@ class UndrivenVisitor final : public VNVisitorConst {
         if (!m_inInitialSetup || nodep->varp()->hasUserInit()) {
             // Else don't count default initialization as a driver to a net/variable
             driver.drivenWhole(nodep, ftaskDef);
+            if (!m_inSelLhs && !ftaskDef && !m_inBBox) driver.wholeWritep(nodep);
         }
         if (m_alwaysCombp && driver.isDrivenAlwaysCombWhole()
             && m_alwaysCombp != driver.getAlwCombp()
@@ -870,10 +879,20 @@ class UndrivenVisitor final : public VNVisitorConst {
         // Discover variables used in bit definitions, etc
         iterateChildrenConst(nodep);
     }
-    void visit(AstArraySel* nodep) override { visitArraySel(nodep); }
-    void visit(AstSliceSel* nodep) override { visitArraySel(nodep); }
-    void visitArraySel(AstNode* const nodep) {
-        // Arrays are rarely constant assigned, so for now we punt and do all entries
+    void visit(AstArraySel* nodep) override {
+        // Arrays are rarely constant assigned, so for now we punt and do all entries.
+        // For the multiple driver checks, a constant element select is a partial write, as
+        // the longest static prefix is not the whole array (IEEE 1800-2023 11.5.3).
+        {
+            VL_RESTORER(m_inSelLhs);
+            m_inSelLhs = !V3Width::selectNonConstantRecurse(nodep->bitp(), /*inSel=*/true);
+            iterateConst(nodep->fromp());
+        }
+        iterateConst(nodep->bitp());
+    }
+    void visit(AstSliceSel* nodep) override {
+        // Arrays are rarely constant assigned, so for now we punt and do all entries.
+        // Slice bounds are constant, so a slice is a partial write, as for AstArraySel.
         VL_RESTORER(m_inSelLhs);
         m_inSelLhs = true;
         iterateChildrenConst(nodep);
@@ -1000,8 +1019,8 @@ class UndrivenVisitor final : public VNVisitorConst {
             UndrivenVarEntry* const entryp = getEntryp(nodep->varp(), usr);
             const bool fdrv = nodep->access().isWriteOrRW()
                               && nodep->varp()->attrFileDescr();  // FD's are also being read from
-            if (m_inForce && nodep->access().isWriteOrRW()) {
-                // An override drives the variable but is not a competing writer.
+            if (m_inUncheckedWrite && nodep->access().isWriteOrRW()) {
+                // An override or preload drives the variable but is not a competing writer.
                 entryp->drivenWhole(nodep);
             } else if (m_inBBox || nodep->access().isWriteOrRW()) {
                 if (usr == 2 && m_alwaysCombp && entryp->isUsedNotDrivenAny()) {
@@ -1081,8 +1100,8 @@ class UndrivenVisitor final : public VNVisitorConst {
         iterateConst(nodep->rhsp());
         VL_RESTORER(m_inInitial);
         m_inInitial = false;
-        VL_RESTORER(m_inForce);
-        m_inForce = true;
+        VL_RESTORER(m_inUncheckedWrite);
+        m_inUncheckedWrite = true;
         iterateConst(nodep->lhsp());
     }
     void visit(AstAssignW* nodep) override {
@@ -1098,9 +1117,16 @@ class UndrivenVisitor final : public VNVisitorConst {
     void visit(AstRelease* nodep) override {
         VL_RESTORER(m_inInitial);
         m_inInitial = false;
-        VL_RESTORER(m_inForce);
-        m_inForce = true;
+        VL_RESTORER(m_inUncheckedWrite);
+        m_inUncheckedWrite = true;
         iterateConst(nodep->lhsp());
+    }
+    void visit(AstReadMem* nodep) override {
+        // A memory preload, often in an initial block for a memory an always_ff writes, is
+        // commonly accepted by other tools, so is not reported as another writer
+        VL_RESTORER(m_inUncheckedWrite);
+        m_inUncheckedWrite = true;
+        iterateChildrenConst(nodep);
     }
     void visit(AstInitial* nodep) override {
         VL_RESTORER(m_inInitial);

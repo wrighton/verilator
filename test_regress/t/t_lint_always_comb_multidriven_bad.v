@@ -119,10 +119,10 @@ module t (/*AUTOARG*/
   always_comb nest_bits_ok.vec[0] = d;
   always_comb nest_bits_ok.vec[1] = d;
 
-  // A write to an element or to some bits is not itself checked
+  // A write to an element overlaps an earlier write of the whole variable
   nest_t nest_elem_last_ok;
   always_comb nest_elem_last_ok = nest_ok;
-  always_comb nest_elem_last_ok.arr[0] = d;
+  always_comb nest_elem_last_ok.arr[0] = d;  // <--- Warning
 
   // A function writing one member, and a process another
   str_t call_ok;
