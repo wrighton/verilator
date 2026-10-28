@@ -1,0 +1,17 @@
+%Error: t/t_defparam_type_bad.v:24:17: In defparam, 'u1.T' is a type parameter (IEEE 1800-2023 6.20.3)
+   24 |   defparam u1.T = my_t;   
+      |                 ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_defparam_type_bad.v:26:17: In defparam, 'u2.T' is a type parameter (IEEE 1800-2023 6.20.3)
+   26 |   defparam u2.T = my_t;   
+      |                 ^
+%Error: t/t_defparam_type_bad.v:27:17: In defparam, 'u2.T' is a type parameter (IEEE 1800-2023 6.20.3)
+   27 |   defparam u2.T = my9_t;   
+      |                 ^
+%Error: t/t_defparam_type_bad.v:29:17: In defparam, 'u3.T' is a type parameter (IEEE 1800-2023 6.20.3)
+   29 |   defparam u3.T = my_t;   
+      |                 ^
+%Error: t/t_defparam_type_bad.v:32:19: Data type used where a non-data type is expected: 'my_t'
+   32 |   defparam v2.W = my_t;   
+      |                   ^~~~
+%Error: Exiting due to

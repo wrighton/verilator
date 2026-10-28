@@ -2680,15 +2680,40 @@ public:
 
         if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
             m_instanceOrigNames[instanceName] = srcModp->origName();
+            const auto paramOf = [](const AstPin* pinp) -> const AstNode* {
+                if (pinp->modVarp()) return pinp->modVarp();
+                return pinp->modPTypep();
+            };
+            std::set<const AstNode*> defparamParams;  // Parameters set by a defparam to this cell
             for (AstPin* const pinp : cellp->paramspList()) {
                 if (pinp->paramPath().empty()) continue;
                 if (defParamNames(pinp->paramPath(), instanceName)) {
-                    if (pinp->exprp()) continue;
-                    // Value from the instance of the defparam's module
-                    const auto it
-                        = m_defparamValues.find(defparamPath(instanceName) + "." + pinp->name());
-                    if (it != m_defparamValues.end()) {
-                        pinp->exprp(it->second->cloneTree(false));
+                    if (pinp->modPTypep()) {
+                        // Of a generate alternative whose module, unlike another's, declares
+                        // the parameter as a type parameter; see V3LinkDot visit(AstDefParam)
+                        const string& path = pinp->paramPath();
+                        pinp->v3error("In defparam, "
+                                      << AstNode::prettyNameQ(path.substr(path.find('.') + 1) + "."
+                                                              + pinp->name())
+                                      << " is a type parameter (IEEE 1800-2023 6.20.3)");
+                        VL_DO_DANGLING(m_deleter.pushDeletep(pinp->unlinkFrBack()), pinp);
+                        continue;
+                    }
+                    if (VN_IS(pinp->exprp(), NodeDType)) {  // See V3LinkDot visit(AstDefParam)
+                        pinp->exprp()->v3error("Data type used where a non-data type is expected: "
+                                               << pinp->exprp()->prettyNameQ());
+                        VL_DO_DANGLING(m_deleter.pushDeletep(pinp->unlinkFrBack()), pinp);
+                        continue;
+                    }
+                    if (!pinp->exprp()) {  // Value from the instance of the defparam's module
+                        const auto it = m_defparamValues.find(defparamPath(instanceName) + "."
+                                                              + pinp->name());
+                        if (it != m_defparamValues.end()) {
+                            pinp->exprp(it->second->cloneTree(false));
+                        }
+                    }
+                    if (pinp->exprp()) {
+                        defparamParams.emplace(paramOf(pinp));
                         continue;
                     }
                     // No value: the defparam is in a generate block not built.
@@ -2696,6 +2721,12 @@ public:
                     // instance they may set.
                 }
                 VL_DO_DANGLING(m_deleter.pushDeletep(pinp->unlinkFrBack()), pinp);
+            }
+            // IEEE 1800-2023 23.10: A defparam overrides the parameter value assignment
+            for (AstPin* const pinp : cellp->paramspList()) {
+                if (pinp->paramPath().empty() && defparamParams.count(paramOf(pinp))) {
+                    VL_DO_DANGLING(pinp->unlinkFrBack()->deleteTree(), pinp);
+                }
             }
             // Nested generic-iface forwarding (#7454): rewrite VarRef placeholders
             // left by V3LinkDot to concrete IfaceRefDTypes now that the enclosing
