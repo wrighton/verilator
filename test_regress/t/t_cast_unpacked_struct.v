@@ -466,6 +466,17 @@ module t (
     `checkh(D, 32'h9abcdef0);
   end
 
+  // As an operand of a comparison, a cast to a queue
+  typedef int ints_t[$];
+  always @(posedge clk) begin
+    automatic ints_t want = '{int'(crc[63:32]), int'(crc[31:0])};
+    `checkh(ints_t'(crc) == want, 1'b1);
+    `checkh(want != ints_t'(crc), 1'b0);
+    `checkh(ints_t'(crc) === want, 1'b1);
+    `checkh(want !== ints_t'(crc), 1'b0);
+    `checkh(ints_t'(crc) != ints_t'(crc_last), crc != crc_last);
+  end
+
 `ifdef VERILATOR
   // As in an assigned stream, a real member streams as its 64 bits, an extension of the standard
   typedef struct {
