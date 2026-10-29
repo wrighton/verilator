@@ -44,6 +44,18 @@ module t (
   // A zero-lower-bound weak always remains temporal even though it starts at entry.
   assert property (@(posedge clk) (always[0: $] a_low) or 1'b1);
   assert property (@(posedge clk) 1'b1 or(always[0: $] a_low));
+  // So does one under an operator its constant operands decide, which builds as that value
+  localparam bit T = 1'b1;
+  assert property (@(posedge clk) 1'b1 or (not always a_low));
+  assert property (@(posedge clk) (always a_low) implies 1'b1);
+  assert property (@(posedge clk) T or (always a_low));
+  assert property (@(posedge clk) 1'b1 or (always a_low and a_high));
+  assert property (@(posedge clk) (1'b1 or always a_low) or (always a_low));
+  int false_fails = 0;
+  assert property (@(posedge clk) 1'b0 and (always a_high))
+  else ++false_fails;
+  // A bounded always under not is supported, unlike an unbounded one.
+  assert property (@(posedge clk) not always[0: 1] a_low);
 
   // Bounded weak always over constant-true input.
   assert property (@(posedge clk) always[0: 3] a_high) high_bounded_pass_q.push_back(cyc);
@@ -94,6 +106,7 @@ module t (
       `checkd(high_bounded_pass_q[$], 18);
       // Degenerate [0:0]: K=0..18 succeed at cyc K = 0..18.
       `checkd(high_degenerate_pass_q.size(), 19);
+      `checkd(false_fails, 19);
       `checkd(high_degenerate_pass_q[0], 0);  // Some other sims: 1
       `checkd(high_degenerate_pass_q[$], 18);
       // Constant-false: every attempt fails immediately.

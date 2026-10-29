@@ -875,11 +875,13 @@ class SvaNfaBuilder final {
             // have clocked edges into it, so with lo == 0 the entry, which may be
             // reached by a link, checks the first tick itself.
             UASSERT_OBJ(!nodep->isStrong(), nodep, "Unbounded always must be weak (V3Width)");
+            // Only a top-level step rejects, so processAssertion reports one under an operator
+            UASSERT_OBJ(isTopLevelStep, nodep, "Unbounded always under an operator");
             SvaStateVertex* const sinkp = m_graph.createStateVertex();
             sinkp->m_isRejectSink = true;
             const auto addCheck = [&](SvaStateVertex* fromp) {
                 SvaTransEdge* const rejEdgep = guardedLink(fromp, sinkp, sampledClone(propp));
-                if (isTopLevelStep) rejEdgep->m_rejectOnFail = true;
+                rejEdgep->m_rejectOnFail = true;
             };
             SvaStateVertex* const holdp = scopedCreateVertex();
             if (lo == 0) {
@@ -3337,11 +3339,65 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
+    // The value of a boolean of constants and parameters, -1 if not known, as of one with an
+    // x, which is false only as a condition (IEEE 1800-2023 16.6)
+    static int knownValue(const AstNodeExpr* nodep) {
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            if (constp->num().isAnyXZ()) return -1;
+            return constp->isZero() ? 0 : 1;
+        }
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            const AstVar* const varp = refp->varp();
+            if (!varp->isParam()) return -1;
+            return varp->valuep() ? knownValue(VN_CAST(varp->valuep(), NodeExpr)) : -1;
+        }
+        if (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            const int value = knownValue(notp->lhsp());
+            return value < 0 ? -1 : !value;
+        }
+        const bool isOr = VN_IS(nodep, LogOr) || VN_IS(nodep, SOr);
+        if (isOr || VN_IS(nodep, LogAnd) || VN_IS(nodep, SAnd)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            const int lhs = knownValue(biopp->lhsp());
+            const int rhs = knownValue(biopp->rhsp());
+            // 'or' holds if either holds, 'and' fails if either fails
+            if (lhs == isOr || rhs == isOr) return isOr;
+            if (lhs == !isOr && rhs == !isOr) return !isOr;
+        }
+        return -1;
+    }
+    // Replace an operator of propp whose constant operands decide it, as '1'b1 or p', with its
+    // value, where it holds an unbounded always, which is lowered only as the whole property or
+    // a consequent
+    void reduceDecidedAlways(AstPropSpec* propp) {
+        std::vector<AstNodeExpr*> decidedps;
+        propp->propp()->foreach([&](AstNodeExpr* nodep) {
+            if (VN_IS(nodep, Const) || knownValue(nodep) < 0) return;
+            if (!nodep->exists([](const AstPropAlways* alwaysp) {
+                    return VN_IS(alwaysp->hiBoundp(), Unbounded);
+                })) {
+                return;
+            }
+            for (const AstNode* upp = nodep->backp(); upp && upp != propp; upp = upp->backp()) {
+                for (const AstNodeExpr* const decidedp : decidedps) {
+                    if (decidedp == upp) return;
+                }
+            }
+            decidedps.push_back(nodep);
+        });
+        for (AstNodeExpr* const nodep : decidedps) {
+            FileLine* const flp = nodep->fileline();
+            nodep->replaceWith(knownValue(nodep) ? new AstConst{flp, AstConst::BitTrue{}}
+                                                 : new AstConst{flp, AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        }
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp) return;
+        reduceDecidedAlways(propp);
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
@@ -3352,6 +3408,39 @@ class AssertNfaVisitor final : public VNVisitor {
         while (AstLogNot* const notp = VN_CAST(seqBodyp, LogNot)) {
             negated = !negated;
             seqBodyp = notp->lhsp();
+        }
+
+        // A negated unbounded always passes when its operand fails, which the NFA cannot
+        // express as it has no pending state for the always
+        const AstNode* negAlwaysp = nullptr;
+        propp->exists([&](const AstLogNot* notp) {
+            return notp->exists([&](const AstPropAlways* alwaysp) {
+                if (VN_IS(alwaysp->hiBoundp(), Unbounded)) negAlwaysp = alwaysp;
+                return negAlwaysp != nullptr;
+            });
+        });
+        if (negAlwaysp) {
+            negAlwaysp->v3warn(E_UNSUPPORTED,
+                               "Unsupported: unbounded 'always' in a negated property.");
+            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+            return;
+        }
+
+        // An unbounded always is lowered only as the whole property or the consequent of an
+        // implication; under another operator, as 'and', 'or' or an abort, its attempts are
+        // not decided as they should be
+        const AstNode* nestedAlwaysp = nullptr;
+        propp->propp()->exists([&](const AstPropAlways* alwaysp) {
+            if (alwaysp != seqBodyp && VN_IS(alwaysp->hiBoundp(), Unbounded)) {
+                nestedAlwaysp = alwaysp;
+            }
+            return nestedAlwaysp != nullptr;
+        });
+        if (nestedAlwaysp) {
+            nestedAlwaysp->v3warn(
+                E_UNSUPPORTED, "Unsupported: unbounded 'always' in complex property expression.");
+            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+            return;
         }
 
         const char* const propertyControlp
