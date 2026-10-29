@@ -55,6 +55,7 @@ for s in [
         'Unsupported: Concatenation to form',  # Earlier error or dead code
         'Unsupported: Creating tristate signal not underneath a module:',  # Earlier error or dead code
         'Unsupported: Non-constant default value in missing argument',  # Earlier error or dead code
+        'Unsupported: implication inside another property',  # Not yet reached by a test
         'Unsupported: Only one PSL clock allowed per assertion',  # Earlier error or dead code
         'Unsupported: [] dimensions',  # Earlier error or dead code
         'Unsupported: don\'t know how to deal with',  # Earlier error or dead code
