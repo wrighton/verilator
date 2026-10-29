@@ -53,6 +53,8 @@ public:
     static AstNodeStmt* cloneAction(AstNodeStmt* actionp, V3UniqueNames& names) VL_MT_DISABLED;
     // Clock inferred from an always procedure, or nullptr (IEEE 1800-2023 16.14.6)
     static AstSenItem* inferredClock(const AstAlways* alwaysp) VL_MT_DISABLED;
+    // Remove the reduction of each single-bit actual argument substituted for a formal argument
+    static void removeActualReductions(const std::vector<AstNodeExpr*>& actualps) VL_MT_DISABLED;
 };
 
 // While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did
