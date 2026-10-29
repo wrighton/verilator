@@ -45,7 +45,6 @@ module t;
   int fail_delay_range = 0;
   int fail_fby = 0;
   int fail_and = 0;
-  int fail_unb = 0;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -81,8 +80,7 @@ module t;
                   sync_reject_on (abrt)
                       sync_reject_on (a) (1'b1 throughout (1'b1 ##2 1'b1)))
   else fail_nested_rej++;
-  assert property (@(posedge clk)
-                  sync_reject_on (abrt || a) (1'b1 throughout (1'b1 ##2 1'b1)))
+  assert property (@(posedge clk) sync_reject_on (abrt || a) (1'b1 throughout (1'b1 ##2 1'b1)))
   else fail_nested_rej_ref++;
   assert property (@(posedge clk) sync_reject_on (abrt) sync_reject_on (a) (b [* 5]))
   else fail_nested_rep_rej++;
@@ -96,8 +94,7 @@ module t;
   assert property (@(posedge clk) sync_accept_on (abrt) (a [* 2]))
   else fail_rep_a++;
 
-  assert property (@(posedge clk)
-                  sync_accept_on (cyc == 2) ((cyc == 1) |-> (cyc == 1) [* 2]))
+  assert property (@(posedge clk) sync_accept_on (cyc == 2) ((cyc == 1) |-> (cyc == 1) [* 2]))
   else fail_rep_accept_priority++;
 
   assert property (@(posedge clk) sync_reject_on (abrt) (b [* 2]))
@@ -109,17 +106,16 @@ module t;
   else fail_rep_ref++;
   assert property (@(posedge clk) sync_reject_on (abrt) (1'b1 [* 5]))
   else fail_rep_ring_true++;
-  assert property (@(posedge clk)
-                  sync_reject_on (abrt) (1'b1 ##1 1'b1 ##1 1'b1 ##1 1'b1 ##1 1'b1))
+  assert property (@(posedge clk) sync_reject_on (abrt) (1'b1 ##1 1'b1 ##1 1'b1 ##1 1'b1 ##1 1'b1))
   else fail_rep_ref_true++;
 
   assert property (@(posedge clk) sync_reject_on (abrt) (b [-> 5]))
   else fail_goto++;
   assert property (@(posedge clk) sync_reject_on (abrt2) (c [-> 5]))
   else fail_goto2++;
-  assert property (@(posedge clk) sync_reject_on (abrt) (b [-> 3:5]))
+  assert property (@(posedge clk) sync_reject_on (abrt) (b [-> 3: 5]))
   else fail_goto_range++;
-  assert property (@(posedge clk) sync_reject_on (abrt2) (c [-> 3:5]))
+  assert property (@(posedge clk) sync_reject_on (abrt2) (c [-> 3: 5]))
   else fail_goto_range2++;
 
   assert property (@(posedge clk) sync_reject_on (abrt) (##1 c))
@@ -139,9 +135,6 @@ module t;
 
   assert property (@(posedge clk) (sync_accept_on (abrt) b) and c)
   else fail_and++;
-
-  assert property (@(posedge clk) sync_reject_on (abrt) (a and always [1:$] b))
-  else fail_unb++;
 
   cover property (@(posedge clk) (a and b) ##1 c);
 
@@ -180,7 +173,6 @@ module t;
     `checkd(fail_delay, 12);
     `checkd(fail_fby, 16);
     `checkd(fail_and, 16);
-    `checkd(fail_unb, 3);  // One other sim: 19
     $write("*-* All Finished *-*\n");
     $finish;
   end

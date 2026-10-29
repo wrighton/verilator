@@ -843,6 +843,17 @@ module t;
             $display("fail");
         end
     end
+    begin : assert_concurrent_implication
+        assert property (@(posedge clk) 
+            ???? // IMPLICATION
+            in##1 in
+        ) begin
+            $display("pass");
+        end
+        else begin
+            $display("fail");
+        end
+    end
     begin : assume_concurrent
         assume property (@(posedge clk) 1'h0
         ) begin

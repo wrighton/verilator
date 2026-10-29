@@ -1088,6 +1088,16 @@ class AssertVisitor final : public VNVisitor {
             failsp = assertp->failsp();
         }
         if (failsp) failsp->unlinkFrBackWithNext();
+        // The pass action of another attempt on a failing tick, already gated as a pass action
+        AstNodeStmt* passOnFailp = nullptr;
+        if (const AstAssert* const assertp = VN_CAST(nodep, Assert)) {
+            if (assertp->failsLeadPass()) {
+                UASSERT_OBJ(failsp, nodep, "Missing pass action of a failing tick");
+                passOnFailp = failsp;
+                failsp = VN_AS(failsp->nextp(), NodeStmt);
+                if (failsp) failsp->unlinkFrBackWithNext();
+            }
+        }
 
         bool selfDestruct = false;
         bool passspGated = false;
@@ -1133,6 +1143,7 @@ class AssertVisitor final : public VNVisitor {
             if (obsDeferred) {
                 if (passsp) passsp = newObservedDeferredAction(flp, passsp);
                 if (failsp) failsp = newObservedDeferredAction(flp, failsp);
+                if (passOnFailp) passOnFailp = newObservedDeferredAction(flp, passOnFailp);
             }
         } else {
             nodep->v3fatalSrc("Unknown node type");
@@ -1166,6 +1177,7 @@ class AssertVisitor final : public VNVisitor {
         if (failsp && !VN_IS(propExprp, PExpr)) {
             failsp = newIfAssertFailOn(failsp, nodep->directive(), nodep->userType());
         }
+        if (passOnFailp) failsp = AstNode::addNextNull(passOnFailp, failsp);
         if (coverp && matchCountp && passsp) {
             // Convert the match count into a loop that decrements a temporary variable until it
             // reaches zero.

@@ -1,0 +1,70 @@
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:14:36: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   14 |   assert property (@(posedge clk) (always [0:$] a) and b);
+      |                                    ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:15:36: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) (always [0:$] a) or b);
+      |                                    ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:16:41: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   16 |   assert property (@(posedge clk) b or (always [0:$] a));
+      |                                         ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:17:64: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   17 |   assert property (@(posedge clk) sync_reject_on (abrt) (a and always [1:$] b));
+      |                                                                ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:18:39: Unsupported: unbounded 'always' in a negated property.
+                                                            : ... note: In instance 't'
+   18 |   assert property (@(posedge clk) not always [0:$] a) $info;
+      |                                       ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:19:45: Unsupported: unbounded 'always' in a negated property.
+                                                            : ... note: In instance 't'
+   19 |   assert property (@(posedge clk) a |-> not always [0:$] b) $info;
+      |                                             ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:20:59: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) accept_on (abrt) (a |-> always [0:$] b));
+      |                                                           ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:21:59: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   21 |   assert property (@(posedge clk) reject_on (abrt) (a |-> always [0:$] b));
+      |                                                           ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:22:42: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) (a |-> always [0:$] b) and (abrt |-> always [0:$] b));
+      |                                          ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:23:42: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) (a |-> always [1:$] b) and abrt);
+      |                                          ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:24:42: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   24 |   assert property (@(posedge clk) (a |-> always [0:$] b) or abrt);
+      |                                          ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:25:51: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   25 |   assert property (@(posedge clk) a |-> (abrt |-> always [0:$] b));
+      |                                                   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:26:51: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   26 |   assert property (@(posedge clk) a |=> (abrt |-> always [0:$] b));
+      |                                                   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:27:42: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   27 |   assert property (@(posedge clk) if (a) always [0:$] b else abrt);
+      |                                          ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:28:50: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   28 |   assert property (@(posedge clk) case (a) 1'b1: always [0:$] b; default: abrt; endcase);
+      |                                                  ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:30:36: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   30 |   assert property (@(posedge clk) (always [0:$] 1'b1) or b) $info;
+      |                                    ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:32:44: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   32 |   assert property (@(posedge clk) 1'bx or (always [0:$] a));
+      |                                            ^~~~~~
+%Error: Exiting due to

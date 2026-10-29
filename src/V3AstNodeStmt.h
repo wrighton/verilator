@@ -1534,6 +1534,9 @@ public:
 // === AstNodeCoverOrAssert ===
 class AstAssert final : public AstNodeCoverOrAssert {
     // @astgen op3 := failsp: List[AstNodeStmt] // Statements when propp is failing/falsey
+    // The first statement of failsp is the pass action of another attempt on a failing tick,
+    // already gated by the pass action controls, not by the fail action controls
+    bool m_failsLeadPass = false;
 
 public:
     ASTGEN_MEMBERS_AstAssert;
@@ -1545,6 +1548,13 @@ public:
     string verilogKwd() const override {
         return directive() == VAssertDirectiveType::ASSERT ? "assert" : "assume";
     }
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool isSame(const AstNode* samep) const override {
+        return m_failsLeadPass == VN_DBG_AS(samep, Assert)->m_failsLeadPass;
+    }
+    bool failsLeadPass() const { return m_failsLeadPass; }
+    void failsLeadPass(bool flag) { m_failsLeadPass = flag; }
 };
 class AstAssertIntrinsic final : public AstNodeCoverOrAssert {
     // A $cast or other compiler inserted assert, that must run even without --assert option
