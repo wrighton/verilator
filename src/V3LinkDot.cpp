@@ -4896,6 +4896,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
         LINKDOT_VISIT_START();
         iterate(nodep->rhsp());
     }
+    // Whether a hierarchical reference through a generate block also goes through an instance,
+    // which V3Param does not relink once the blocks are elaborated (see relinkGenBlockPin)
+    bool genBlockPathThroughInstance(const AstVarXRef* xrefp) const {
+        if (!xrefp->containsGenBlock()) return false;
+        VSymEnt* symp = m_curSymp;
+        bool first = true;
+        for (const string& name : VString::split(xrefp->dotted(), '.')) {
+            symp = first ? symp->findIdFallback(name) : symp->findIdFlatOrShadowed(name);
+            first = false;
+            if (!symp || !VN_IS(symp->nodep(), GenBlock)) return true;
+        }
+        return false;
+    }
     void visit(AstPin* nodep) override {
         // Pin: Link to submodule's port
         LINKDOT_VISIT_START();
@@ -4932,6 +4945,32 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
             } else {
                 iterateChildren(nodep);
+            }
+        }
+        if (m_statep->forPrimary()) {
+            AstNode* exprp = nodep->exprp();
+            if (AstUnlinkedRef* const unlinkedp = VN_CAST(exprp, UnlinkedRef)) {
+                exprp = unlinkedp->refp();
+            }
+            // An element of an interface array reached hierarchically
+            bool element = false;
+            while (AstNodePreSel* const selp = VN_CAST(exprp, NodePreSel)) {
+                exprp = selp->fromp();
+                element = true;
+            }
+            AstVarXRef* const xrefp = VN_CAST(exprp, VarXRef);
+            if (xrefp && xrefp->varp()->isIfaceRef()) {
+                // Or the whole interface array, with the element selected after V3Param
+                if (VN_IS(xrefp->varp()->subDTypep(), UnpackArrayDType)) element = true;
+                if (element
+                    && (xrefp->dotted().find("__BRA__??__KET__") != string::npos
+                        || genBlockPathThroughInstance(xrefp))) {
+                    nodep->v3error("Illegal port connection "
+                                   << nodep->prettyNameQ()
+                                   << ", hierarchical reference to an interface resolves through "
+                                      "an arrayed instance or a generate block "
+                                      "(IEEE 1800-2023 25.3)");
+                }
             }
         }
         if (!nodep->modVarp()) {
@@ -5857,21 +5896,32 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         newp = newIfaceXRef(nodep->fileline(), ifaceRefVarp, cellScope);
                     }
 
-                    AstCellArrayRef* const cellarrayrefp
-                        = VN_CAST(m_ds.m_unlinkedScopep, CellArrayRef);
+                    AstNode* scopep = m_ds.m_unlinkedScopep;
+                    // In 'x.iface[i].modport' only the last component is unresolved when the
+                    // hierarchical reference to 'iface' has no instance index placeholder
+                    const AstVarXRef* const xrefp = VN_CAST(newp, VarXRef);
+                    if (xrefp && xrefp->dotted().find("__BRA__??__KET__") == string::npos) {
+                        if (const AstCellRef* const crefp = VN_CAST(scopep, CellRef)) {
+                            scopep = crefp->exprp();
+                        }
+                    }
+                    AstCellArrayRef* const cellarrayrefp = VN_CAST(scopep, CellArrayRef);
                     // Only a terminal modport denotes an interface value needing SelBit.
                     // Otherwise this ParseRef is the RHS of a nested AstDot, so the enclosing
                     // AstDot must visit another ParseRef or FTaskRef before restoring DotStates.
                     // That final reference consumes CellArrayRef by constructing AstUnlinkedRef;
                     // V3Param then resolves its array index.
                     if (cellarrayrefp && lastStates.m_dotPos == DP_FINAL) {
+                        // iface[i][j].modport became CellArrayRef(iface, i, j)
+                        // Convert back to SelBit(SelBit(iface, i), j)
                         UINFO(9, indent() << "Array modport to SelBit " << cellarrayrefp);
                         while (AstNodeExpr* const selp = cellarrayrefp->selp()) {
                             newp = new AstSelBit{cellarrayrefp->fileline(), newp,
                                                  selp->unlinkFrBack()};
                             newp->user3(true);  // Don't process again
                         }
-                        VL_DO_DANGLING(pushDeletep(cellarrayrefp->unlinkFrBack()), cellarrayrefp);
+                        VL_DO_DANGLING2(pushDeletep(m_ds.m_unlinkedScopep->unlinkFrBack()), scopep,
+                                        cellarrayrefp);
                         m_ds.m_unlinkedScopep = nullptr;
                     } else if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep
                                && lastStates.m_dotPos == DP_FINAL) {

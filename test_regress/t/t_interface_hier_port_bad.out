@@ -1,0 +1,11 @@
+%Error: t/t_interface_hier_port_bad.v:49:18: Illegal port connection 'b', hierarchical reference to an interface resolves through an arrayed instance or a generate block (IEEE 1800-2023 25.3)
+   49 |   cons c_nn_mp (.b(nn[0].arr[1].mc));   
+      |                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_hier_port_bad.v:50:21: Illegal port connection 'b', hierarchical reference to an interface resolves through an arrayed instance or a generate block (IEEE 1800-2023 25.3)
+   50 |   cons c_gnest_mp (.b(gnest[1].n.arr[0].mc));   
+      |                     ^
+%Error: t/t_interface_hier_port_bad.v:54:20: Illegal port connection 'b', hierarchical reference to an interface resolves through an arrayed instance or a generate block (IEEE 1800-2023 25.3)
+   54 |   cons c_gifn_mp (.b(gifn.n.arr[0].mc));   
+      |                    ^
+%Error: Exiting due to
