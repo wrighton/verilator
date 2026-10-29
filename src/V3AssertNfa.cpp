@@ -386,8 +386,9 @@ class SvaNfaBuilder final {
     std::vector<AstNodeExpr*> m_outerAbortStack;
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
-    // A cover only records matches, so a pending obligation at $finish is not a failure
-    bool m_noEosFailure = false;
+    // Of a cover, which only records matches, so a pending obligation at $finish is not a
+    // failure, and whose coverage counts them
+    bool m_isCover = false;
     // IEEE 1800-2023 16.14.3 cover sequence: each end-of-match fires the action,
     // not just the first. Builder builds parallel-branch (no first-match-wins)
     // topology when true. Default false preserves cover_property semantics.
@@ -947,7 +948,7 @@ class SvaNfaBuilder final {
         // not flagged; an attempt whose final tick coincides with $finish is still
         // flagged, matching the strong reference. Weak always[m:n] is not marked.
         VL_RESTORER(m_markStrongPending);
-        m_markStrongPending = nodep->isStrong() && !m_noEosFailure;
+        m_markStrongPending = nodep->isStrong() && !m_isCover;
         // Check the first in-window tick, then reuse a guarded fixed-delay ring
         // for the remaining ticks instead of creating one state per cycle.
         SvaStateVertex* currentp = addDelayChain(entryVtxp, lo, flp);
@@ -1532,6 +1533,18 @@ private:
 
     BuildResult buildThroughout(AstSThroughout* nodep, SvaStateVertex* entryVtxp,
                                 bool isTopLevelStep = false) {
+        // A delay ring also holds attempts that have not reached the start yet, which the
+        // guard must neither clear nor reject, so start from a plain vertex after it. Not of a
+        // cover over a sequence with a repetition of a range, whose matches of several lengths
+        // the vertex would count for one attempt (known limit).
+        if (entryVtxp->m_delayRingSize
+            && !(m_isCover && nodep->rhsp()->exists([](const AstSConsRep* repp) {
+                   return repp->maxCountp() || repp->unbounded();
+               }))) {
+            SvaStateVertex* const startp = scopedCreateVertex();
+            guardedLink(entryVtxp, startp, nodep->fileline());
+            entryVtxp = startp;
+        }
         // Mark entryVtxp so "cond false at tick 0" is detected as throughout-drop.
         entryVtxp->m_throughoutConds.push_back(nodep->lhsp()->cloneTreePure(false));
         m_temporalGuardStack.push_back(nodep->lhsp());
@@ -1594,7 +1607,7 @@ private:
         SvaStateVertex* const waitCp = scopedCreateVertex();
         SvaStateVertex* const waitRp = scopedCreateVertex();
         waitCp->m_isUnbounded = true;
-        waitRp->m_strongPending = nodep->isStrong() && !m_noEosFailure;
+        waitRp->m_strongPending = nodep->isStrong() && !m_isCover;
 
         // Entry and back-loop Links carry no condition; throughout-folding still applies.
         guardedLink(entryVtxp, waitCp, flp);
@@ -1771,21 +1784,14 @@ private:
         // several attempts in one thread, which each of their linked sources counts. Each pass
         // resolves a source or ends, so it takes at most as many passes as the sources, the
         // states of one property under the abort, each visiting their edges once: quadratic
-        // in those few states only, as a graph that may loop has no order to take instead. Not
-        // over a throughout on a delay ring, whose guard drops the attempts on the ring before
-        // it starts; the second rejection of the starting attempt stands for those it misses
-        // there (known limit).
-        const bool throughoutRing
-            = std::any_of(abortSources.begin(), abortSources.end(), [](const SvaStateVertex* vp) {
-                  return vp->m_delayRingSize && !vp->m_throughoutConds.empty();
-              });
+        // in those few states only, as a graph that may loop has no order to take instead.
         std::unordered_set<const SvaStateVertex*> covered;
         std::unordered_set<const SvaStateVertex*> starting{entryVtxp};
         std::unordered_set<const SvaStateVertex*> unresolved{abortSources.begin(),
                                                              abortSources.end()};
         std::vector<SvaStateVertex*> pending = abortSources;
-        if (!throughoutRing) V3Stats::addStatSum("Assertions, NFA abort sources resolved", 1);
-        for (bool progress = !throughoutRing; progress && !pending.empty();) {
+        V3Stats::addStatSum("Assertions, NFA abort sources resolved", 1);
+        for (bool progress = true; progress && !pending.empty();) {
             progress = false;
             std::vector<SvaStateVertex*> later;
             for (SvaStateVertex* const srcp : pending) {
@@ -1966,11 +1972,11 @@ public:
     }
 
     SvaNfaBuilder(SvaGraph& graph, AstNodeModule* modp, V3UniqueNames& propTempNames,
-                  bool isCoverSeq = false, bool isSeqEvent = false, bool noEosFailure = false)
+                  bool isCoverSeq = false, bool isSeqEvent = false, bool isCover = false)
         : m_graph{graph}
         , m_modp{modp}
         , m_propTempNames{propTempNames}
-        , m_noEosFailure{noEosFailure}
+        , m_isCover{isCover}
         , m_isCoverSeq{isCoverSeq}
         , m_isSeqEvent{isSeqEvent} {}
 
@@ -2877,7 +2883,6 @@ class SvaNfaLowering final {
         VAssertDirectiveType directiveType;  // Directive type for control tasks
         AstVar* killVarp;  // Last observed kill generation
         SvaGraph& graph;  // NFA graph
-        bool guardedRing = false;  // A throughout guard drops the threads of a ring before it
     };
 
     // Build a match-now expression: stateSig[i] && $sampled(condp)
@@ -3434,13 +3439,7 @@ private:
 
     // Phase 3b: Throughout-drop and ring-wide abort rejection.
     void computeThroughoutReject(LowerCtx& c, SignalSet& sigs, const bool needThreadFailCount) {
-        // Whether a ring holds the guard of a throughout, which a throughout after it, as
-        // c.guardedRing tells, puts there
-        bool guardsRing = false;
-        for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
-            const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
-            if (vtxp->m_delayRingSize && !vtxp->m_throughoutConds.empty()) guardsRing = true;
-        }
+
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
             const bool guardRejects = !vtxp->m_throughoutConds.empty() && !vtxp->m_isAntecedent;
@@ -3460,11 +3459,7 @@ private:
             AstNodeExpr* const rejectCondp = newThroughoutRejectCondp(c, vtxp);
             if (needThreadFailCount) {
                 AstNodeExpr* countCondp = rejectCondp->cloneTreePure(false);
-                // Not of a throughout after a ring, on which the automaton puts its guard, which
-                // also drops the threads not yet at the head of the ring, which do not take its
-                // steps, though so before the throughout starts (known limit)
-                if (AstNodeExpr* const holdp
-                    = c.guardedRing && guardsRing ? nullptr : newRequiredStepsHoldp(c, vtxp)) {
+                if (AstNodeExpr* const holdp = newRequiredStepsHoldp(c, vtxp)) {
                     countCondp = new AstLogAnd{c.flp, countCondp, holdp};
                 }
                 AstNodeExpr* const contributionp = newThroughoutThreadFailCountp(
@@ -4109,9 +4104,8 @@ public:
                     AstNodeExpr* const disableExprp, const bool needThreadFailCount,
                     const bool needRejectCount, const bool needLiveCount,
                     const bool needMatchCount, AstNodeExpr* const startGatep,
-                    const bool emitPending, const bool countTerminals, const bool guardedRing) {
-        // countTerminals: count the failures of the final checks too. guardedRing: a throughout
-        // follows a delay ring, whose threads its guard drops
+                    const bool emitPending, const bool countTerminals) {
+        // countTerminals: count the failures of the final checks too
         FileLine* const flp = assertp->fileline();
         AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
@@ -4263,7 +4257,6 @@ public:
         // Build lowering context for phase sub-functions.
         LowerCtx c{flp,        senTreep,      disableExprp, matchCondp,
                    assertType, directiveType, killVarp,     graph};
-        c.guardedRing = guardedRing;
 
         // Phase 1: Resolve combinational Links.
         // Attempts start while the assertion is on, and, of the attempts whose actions an action
@@ -4699,16 +4692,14 @@ class AssertNfaVisitor final : public VNVisitor {
         // range of cycle delays, whose ring holds the attempts; the threads are then not one
         // for each attempt, nor are the final checks failing those of the attempts
         bool severalLengths = false;
-        // A throughout as the operand of a range of cycle delays or of a delay of more than one
-        // cycle, whose guard the automaton applies to the threads on the delay ring, before it
-        // starts, so its failures are not those of the attempts (known limit)
-        bool throughoutInRing = false;
+        // A throughout as the operand of a range of cycle delays
+        bool throughoutAfterRange = false;
         bool nonAcceptAbort = false;  // A reject_on or sync_reject_on in the consequent
         bool gotoRep = false;  // A goto repetition in the consequent
         bool rangeDelay = false;  // A range of cycle delays in the consequent
         bool triggerOr = false;  // An 'or' in the antecedent
-        // A throughout over a range of cycle delays or of a repetition
-        bool throughoutOverRange = false;
+        // A throughout over a repetition of a range
+        bool throughoutOverRepRange = false;
         // A wait without a bound in the consequent, whose threads stay after they pass, see
         // needsThreadFailReplay
         bool unboundedWait = false;
@@ -4733,7 +4724,7 @@ class AssertNfaVisitor final : public VNVisitor {
             // cppcheck-suppress knownConditionTrueFalse
             if (nodep->maxCountp() || nodep->unbounded()) {
                 m_facts.severalLengths = true;
-                if (m_inConsequent && m_inThroughout) m_facts.throughoutOverRange = true;
+                if (m_inConsequent && m_inThroughout) m_facts.throughoutOverRepRange = true;
             }
             iterateChildrenConst(nodep);
         }
@@ -4774,9 +4765,6 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
         void visit(AstDelay* nodep) override {
-            if (m_inConsequent && m_inThroughout && nodep->isRangeDelay()) {
-                m_facts.throughoutOverRange = true;
-            }
             if (m_inConsequent && nodep->isUnbounded()) m_facts.unboundedWait = true;
             if (m_inConsequent && nodep->isRangeDelay()) m_facts.rangeDelay = true;
             iterateChildrenConst(nodep);
@@ -4799,11 +4787,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         void visit(AstSExpr* nodep) override {
             const AstDelay* const delayp = VN_CAST(nodep->delayp(), Delay);
-            if (m_inConsequent && delayp && VN_IS(nodep->exprp(), SThroughout)) {
-                const AstConst* const constp = VN_CAST(delayp->lhsp(), Const);
-                if (delayp->isRangeDelay() || !constp || constp->toUInt() > 1) {
-                    m_facts.throughoutInRing = true;
-                }
+            if (m_inConsequent && delayp && delayp->isRangeDelay()
+                && VN_IS(nodep->exprp(), SThroughout)) {
+                m_facts.throughoutAfterRange = true;
             }
             iterateChildrenConst(nodep);
         }
@@ -4837,13 +4823,12 @@ class AssertNfaVisitor final : public VNVisitor {
         return VN_IS(abortp->propp(), Implication) || facts.gotoRep || facts.triggerOr;
     }
     // Whether a throughout in the consequent of the implication of parts, whose drop rejects
-    // every thread of an attempt, holds an attempt in several threads, or several attempts in
-    // one: over a range of cycle delays or of a repetition, each a thread of a length of the
-    // attempt, or after a range of cycle delays or a delay of more than one cycle, on the ring
-    // holding attempts not started yet. Their failures are not replayed for each thread (IEEE
-    // 1800-2023 16.9.9, 16.14.1).
+    // every thread of an attempt, holds an attempt in several threads: after a range of cycle
+    // delays or over a repetition of a range, each a thread of a length of the attempt. Their
+    // failures are not replayed for each thread (IEEE 1800-2023 16.9.9, 16.14.1).
     static bool dropsMergedAttempts(const PropertyParts& parts, const ShapeFacts& facts) {
-        return parts.hasImplication && (facts.throughoutInRing || facts.throughoutOverRange);
+        return parts.hasImplication
+               && (facts.throughoutAfterRange || facts.throughoutOverRepRange);
     }
 
     // Whether the attempts that an abort in the consequent of the implication of parts ends are
@@ -5088,7 +5073,6 @@ class AssertNfaVisitor final : public VNVisitor {
         bool needLiveCount;
         bool needMatchCount;
         bool countTerminals;  // Count the failures of the final checks too
-        bool guardedRing;  // A throughout guard drops the threads of a ring before it
     };
     // Lower a copy of the automaton of an assertion, its attempts starting while startGatep, if
     // non-null, holds, failing those pending at the end of simulation if emitPending
@@ -5098,7 +5082,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                   copy.disableExprp, copy.needThreadFailCount,
                                   copy.needThreadFailCount, copy.needLiveCount || needLiveCount,
                                   copy.needMatchCount, startGatep, emitPending,
-                                  copy.countTerminals, copy.guardedRing);
+                                  copy.countTerminals);
     }
 
     // Delete the counts of a copy of an automaton its outcomes do not take, after
@@ -6557,18 +6541,17 @@ class AssertNfaVisitor final : public VNVisitor {
                                && (!parts.hasImplication || splitImplicationPasssp);
 
         const ShapeFacts facts{parts};
-        // The rejected threads of a negated operand are passes, replayed of a negated property,
-        // except of a throughout after a multi-cycle delay, see ShapeFacts. Not of an
-        // implication into a reject_on over a wait without a bound, whose threads stay on the
-        // wait after they pass, so the reject would fail them again (known limit).
+        // The rejected threads of a negated operand are passes, replayed of a negated property.
+        // Not of an implication into a reject_on over a wait without a bound, whose threads stay
+        // on the wait after they pass, so the reject would fail them again (known limit).
         // Without any action, a failure calls $error (IEEE 1800-2023 16.14.1), added after the
         // lowering to be replayed for each attempt failing, but not where the replays of a fail
-        // action are not those of the attempts, which it would then also take: of a throughout
-        // on a delay ring, of a property in another, or after an antecedent of several match
-        // lengths, see ShapeFacts (known limit)
+        // action are not those of the attempts, which it would then also take: of a property in
+        // another, or of matches of several lengths, see ShapeFacts (known limit)
         const bool defaultFail = assertAssertp && !assertAssertp->passsp()
-                                 && !assertAssertp->failsp() && !facts.throughoutInRing
-                                 && !facts.nestedProperty && !facts.severalLengths;
+                                 && !assertAssertp->failsp() && !facts.nestedProperty
+                                 && !facts.severalLengths;
+        // The rejected threads of a negated operand are passes, replayed of a negated property
         const bool needsThreadFailReplay
             = assertAssertp && (assertAssertp->failsp() || defaultFail) && !negated
               && !rejectsMergedAttempts(parts, facts) && !dropsMergedAttempts(parts, facts)
@@ -6576,8 +6559,8 @@ class AssertNfaVisitor final : public VNVisitor {
         if (needsThreadFailReplay && parts.hasImplication) {
             V3Stats::addStatSum("Assertions, NFA implication fail replays", 1);
         }
-        const bool replayPasses = assertAssertp && assertAssertp->passsp() && negated
-                                  && !parts.hasImplication && !facts.throughoutInRing;
+        const bool replayPasses
+            = assertAssertp && assertAssertp->passsp() && negated && !parts.hasImplication;
         if (replayPasses) V3Stats::addStatSum("Assertions, NFA negated pass replays", 1);
         // An accept counts the attempts it accepts only for a pass action of the matches of the
         // attempts, not of an implication whose pass action runs on the tick of its last check
@@ -6643,8 +6626,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                 needsThreadFailReplay || replayPasses,
                                 countedAbortp != nullptr,
                                 countedAccept || countedRejectPasses,
-                                !facts.severalLengths,
-                                facts.throughoutInRing};
+                                !facts.severalLengths};
         const VAssertType userType = assertp->userType();
         const VAssertDirectiveType directive = assertp->directive();
         AstNodeExpr* firstGatep = nullptr;
