@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_property_arg_unbounded_unsup.v:22:20: Unsupported: formal argument 'r' with '$' actual argument as the maximum of a goto or nonconsecutive repetition range
+                                                            : ... note: In instance 't'
+   22 |   assert property (p_goto($));
+      |                    ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_arg_unbounded_unsup.v:23:20: Unsupported: formal argument 'r' with '$' actual argument as the maximum of a goto or nonconsecutive repetition range
+                                                            : ... note: In instance 't'
+   23 |   assert property (p_noncons($));
+      |                    ^~~~~~~~~
+%Error: Exiting due to
