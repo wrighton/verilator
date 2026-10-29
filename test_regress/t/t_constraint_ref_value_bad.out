@@ -1,5 +1,4 @@
 %Error: t/t_constraint_ref_value_bad.v:15:17: Constraint 'c' is not a value (IEEE 1800-2023 18.9).
-                                            : ... note: In instance 't'
    15 |     return int'(c);   
       |                 ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.

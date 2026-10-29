@@ -1,5 +1,4 @@
 %Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:25:26: Unsupported: Non-variable expression as 'randomize()' argument
-                                                             : ... note: In instance 't'
    25 |     return randomize(a[1].x);
       |                          ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
