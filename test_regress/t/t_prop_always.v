@@ -71,6 +71,16 @@ module t (
   else ++decided_fails;
   assert property (@(posedge clk) reject_on (1'b1) (always[0: $] a_high))
   else ++decided_fails;
+  // Also without a range
+  assert property (@(posedge clk) 1'b1 or (not always a_low));
+  assert property (@(posedge clk) (always a_low) implies 1'b1);
+  assert property (@(posedge clk) T or (always a_low));
+  assert property (@(posedge clk) 1'b1 or (always a_low and a_high));
+  assert property (@(posedge clk) (1'b1 or always a_low) or (always a_low));
+  assert property (@(posedge clk) 1'b0 and (always a_high))
+  else ++decided_fails;
+  // A bounded always under not is supported, unlike an unbounded one.
+  assert property (@(posedge clk) not always[0: 1] a_low);
 
   // Bounded weak always over constant-true input.
   assert property (@(posedge clk) always[0: 3] a_high) high_bounded_pass_q.push_back(cyc);
@@ -121,7 +131,7 @@ module t (
       `checkd(high_bounded_pass_q[$], 18);
       // Degenerate [0:0]: K=0..18 succeed at cyc K = 0..18.
       `checkd(decided_passes, 11 * 19);
-      `checkd(decided_fails, 2 * 19);
+      `checkd(decided_fails, 3 * 19);
       `checkd(high_degenerate_pass_q.size(), 19);
       `checkd(high_degenerate_pass_q[0], 0);  // Some other sims: 1
       `checkd(high_degenerate_pass_q[$], 18);
