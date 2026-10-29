@@ -1,5 +1,4 @@
 %Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:10:38: Unsupported: tolerance range in a self-determined context
-                                                          : ... note: In instance 't'
    10 |   constraint c_unique {unique {x, y, [2 +/- 1]};}
       |                                      ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
