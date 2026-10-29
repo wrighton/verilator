@@ -5,4 +5,8 @@
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:17:83: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
    17 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
       |                                                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:20:56: Unsupported: unbounded 'always' in complex property expression
+                                                 : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
+      |                                                        ^~~~~~
 %Error: Exiting due to

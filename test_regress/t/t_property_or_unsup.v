@@ -16,4 +16,6 @@ module t (
       ##1 a);
   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
       ##1 a);
+  // An always operand unbounded or of a sequence is no fixed-length operand
+  assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
 endmodule
