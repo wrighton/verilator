@@ -420,7 +420,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1ba, SUB_B, 2'h1);
+                               32'sh1bb, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -741,18 +741,12 @@ module t;
     end
     always  begin
         begin : assert_observed_deferred_immediate
-            fork
-            begin
-                __VprocessQueue_assert_observed_deferred_immediate__0.push_back(
-                                                                                self());
 
-                ???? // DISABLETARGETBODY
-                assert #0 (1'h0) begin
-                end
-                else begin
-                end
+            ???? // DISABLETARGETBODY
+            assert #0 (1'h0) begin
             end
-            join
+            else begin
+            end
         end
     end
     always  begin
@@ -1772,11 +1766,9 @@ module t;
                                                                  __VdisableCount_assert_observed_deferred_immediate__0 
                                                                  + 
                                                                  32'h1);
-        killQueue(__VprocessQueue_assert_observed_deferred_immediate__0);
     end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
-    process __VprocessQueue_assert_observed_deferred_immediate__0[$];
     enum logic [2:0] {
         ZERO = 3'h0,
         ONE = 3'h1
@@ -2614,6 +2606,7 @@ package Pkg;
             begin
                 __VprocessQueue_named__0.push_back(
                                                    self());
+                #1;
             end
             join
         end
