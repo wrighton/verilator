@@ -13,4 +13,10 @@ module t;
   parameter int P = $;
   int x;
   initial x = P + 1;
+  sub u (.a($));  // '$' is only allowed as a parameter value
+endmodule
+
+module sub (
+    input int a
+);
 endmodule
