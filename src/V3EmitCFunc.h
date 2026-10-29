@@ -1725,6 +1725,14 @@ public:
             emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nullptr, nullptr);
         }
     }
+    void visit(AstToStringN* nodep) override {
+        const std::string call = EmitCUtil::toStringCall(nodep->lhsp()->dtypep(), "%li");
+        if (call.empty()) {
+            visit(static_cast<AstNodeUniop*>(nodep));
+            return;
+        }
+        emitOpName(nodep, call, nodep->lhsp(), nullptr, nullptr);
+    }
     void visit(AstNodeBiop* nodep) override {
         if (nodep->emitCheckMaxWords() && nodep->widthWords() > VL_MULS_MAX_WORDS) {
             nodep->v3warn(
