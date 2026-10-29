@@ -349,6 +349,27 @@ static bool isFutureValueFn(const AstNode* nodep) {
            || VN_IS(nodep, Steady);
 }
 
+// Return the fail action of an assertion without one
+static AstNodeStmt* newDefaultFailp(FileLine* flp, AstNodeModule* modp, const string& message) {
+    // V3Assert turns the DT_ERROR display into the standard "Assertion failed in %m"
+    AstDisplay* const dispp
+        = new AstDisplay{flp, VDisplayType::DT_ERROR, message, nullptr, nullptr};
+    dispp->fmtp()->timeunit(modp->timeunit());
+    AstNodeStmt* const stmtsp = dispp;
+    if (v3Global.opt.stopFail()) stmtsp->addNext(new AstStop{flp, false});
+    return stmtsp;
+}
+
+// Prepend stmtsp to the fail action, keeping the default one of an assertion without 'else'
+static void prependFailAction(AstAssert* assertp, AstNodeModule* modp, AstNodeStmt* stmtsp) {
+    // Without 'else', a failure calls $error (IEEE 1800-2023 16.14.1), which V3Assert adds only
+    // to an assertion with no fail action
+    if (!assertp->failsp()) {
+        assertp->addFailsp(newDefaultFailp(assertp->fileline(), modp, "'assert' failed."));
+    }
+    assertp->prependFailsp(stmtsp);
+}
+
 //######################################################################
 // NFA Builder
 
@@ -5487,7 +5508,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                                /*vacuous=*/false);
         splitsp = AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousp);
         // Another attempt failing on the same tick runs the fail action instead
-        assertp->prependFailsp(V3AssertCommon::cloneAction(splitsp, m_actionNames));
+        prependFailAction(assertp, m_modp, V3AssertCommon::cloneAction(splitsp, m_actionNames));
         assertp->addPasssp(splitsp);
     }
 
@@ -5615,7 +5636,7 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp->addPasssp(ifp);
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
-            assertp->prependFailsp(V3AssertCommon::cloneAction(ifp, m_actionNames));
+            prependFailAction(assertp, m_modp, V3AssertCommon::cloneAction(ifp, m_actionNames));
         }
     }
 
@@ -5883,6 +5904,23 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         return false;
     }
+    // A future value function of a multi-cycle property that V3Assert cannot lower, or nullptr
+    static const AstNode* unloweredFuturep(const AstPropSpec* propp, const PropertyParts& parts) {
+        // V3Assert evaluates the property one global clock tick late, delaying the other values
+        // of its final condition (IEEE 1800-2023 16.9.4), so future values are supported only in
+        // a boolean consequent, which stays in the final condition. One in the disable
+        // condition is illegal, which V3Assert reports.
+        const AstNode* futurep = nullptr;
+        const AstNode* const searchp = !parts.hasImplication || hasMultiCycleExpr(parts.seqExprp)
+                                           ? propp->propp()
+                                           : parts.triggerExprp;
+        searchp->exists([&futurep](const AstNode* np) {
+            if (!isFutureValueFn(np)) return false;
+            futurep = np;
+            return true;
+        });
+        return futurep;
+    }
 
     // A sequence of a property decides an attempt at its first match, so an operand of an 'and'
     // of it may match its shortest way: with a match of an operand, the 'and' matches no later
@@ -6105,6 +6143,14 @@ class AssertNfaVisitor final : public VNVisitor {
 
         const char* const propertyControlp
             = unsupportedPropertyControl(assertp, seqBodyp, negated);
+
+        if (const AstNode* const futurep = unloweredFuturep(propp, parts)) {
+            futurep->v3warn(E_UNSUPPORTED, "Unsupported: future sampled value function in a"
+                                           " multi-cycle property, other than in a boolean"
+                                           " implication consequent");
+            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+            return;
+        }
 
         std::vector<AstAlways*> localValueps;  // Blocks computing local variable values
         if (AssertNfaMatchItemVisitor::lowerFailed(
