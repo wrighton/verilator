@@ -5396,7 +5396,8 @@ class AssertNfaVisitor final : public VNVisitor {
             && ((exprp->isMultiCycleSva() && !isBoolSeqOp(exprp)) || VN_IS(exprp, Implication))) {
             info.oneTick = false;
         }
-        if (VN_IS(nodep, ExprStmt)) info.matchItem = true;
+        const AstExprStmt* const itemp = VN_CAST(nodep, ExprStmt);
+        if (itemp && itemp->matchItems()) info.matchItem = true;
         for (const AstNode* const opp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (const AstNode* childp = opp; childp; childp = childp->nextp()) {
