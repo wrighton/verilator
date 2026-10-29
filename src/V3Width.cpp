@@ -3152,7 +3152,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->lhsp(), WidthVP{SELF, BOTH, currentStreamUse()}.p());
         // Type set in constructor
         // A string is a dynamic array of bytes in a bit-stream cast (IEEE 1800-2023 6.24.3)
-        if (isByteArrayDType(nodep->lhsp()->dtypep(), true)) {
+        if (isByteArrayDType(nodep->lhsp()->dtypep(), false)) {
             AstCvtArrayToString* const newp = new AstCvtArrayToString{
                 nodep->fileline(), nodep->lhsp()->unlinkFrBack(), nodep->dtypep()};
             newp->didWidth(true);
@@ -4034,6 +4034,12 @@ class WidthVisitor final : public VNVisitor {
                   && AstNode::computeCastable(toDtp->subDTypep(), fromDtp->subDTypep(), nullptr)
                          .isSameish();
             if (toDynamicAssignable) castable = VCastable::COMPATIBLE;
+            // A string and a real are neither assignment compatible nor both bit-stream types
+            // (IEEE 1800-2023 6.24.1, 6.24.3), and a class handle does not convert to a string
+            if ((toDtp->isString() && (fromDtp->isDouble() || VN_IS(fromDtp, ClassRefDType)))
+                || (toDtp->isDouble() && fromDtp->isString())) {
+                castable = VCastable::INCOMPATIBLE;
+            }
             // An equivalent array is assignment compatible, so cast as assigned
             // (IEEE 1800-2023 6.24.1), but otherwise casting an unpacked array or struct is a
             // bit-stream cast
@@ -4041,7 +4047,7 @@ class WidthVisitor final : public VNVisitor {
                                     || (castable.isCompatible() && VN_IS(toDtp, UnpackArrayDType));
             // A string is a dynamic array of bytes in a bit-stream cast (IEEE 1800-2023 6.24.3)
             const bool stringBytes = (fromDtp->isString() && isByteArrayDType(toDtp, false))
-                                     || (toDtp->isString() && isByteArrayDType(fromDtp, true));
+                                     || (toDtp->isString() && isByteArrayDType(fromDtp, false));
             const bool bitstream
                 = !assignable && !stringBytes
                   && (isUnpackedArrayOrUOrStruct(toDtp) || isUnpackedArrayOrUOrStruct(fromDtp));
@@ -4087,17 +4093,13 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
             } else if (AstBasicDType* const basicp = toDtp->basicp()) {
-                if (basicp->isDouble() && fromDtp->isString()) {
-                    AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
-                    const int width = fromp->width();
-                    AstNodeDType* const intDtp
-                        = nodep->findBitDType(width, width, VSigning::UNSIGNED);
-                    newp = new AstIToRD{nodep->fileline(),
-                                        new AstNToI{nodep->fileline(), fromp, intDtp}};
-                } else if (!basicp->isString() && fromDtp->isString()) {
+                if (!basicp->isString() && fromDtp->isString()) {
                     newp = new AstNToI{nodep->fileline(), nodep->fromp()->unlinkFrBack(), toDtp};
-                } else if (basicp->isString() && !fromDtp->isString()) {
-                    newp = new AstCvtPackString{nodep->fileline(), nodep->fromp()->unlinkFrBack()};
+                } else if (basicp->isString()) {
+                    if (!fromDtp->isString()) {
+                        newp = new AstCvtPackString{nodep->fileline(),
+                                                    nodep->fromp()->unlinkFrBack()};
+                    }
                 } else if (!basicp->isDouble() && !fromDtp->isDouble()) {
                     AstNodeDType* const origDTypep = nodep->dtypep();
                     if (!VN_IS(fromDtp, StreamDType) && !fromDtp->isString()) {
@@ -4316,14 +4318,14 @@ class WidthVisitor final : public VNVisitor {
                                << fromDtp->prettyDTypeNameQ()
                                << ", but an associative array or class is illegal in the"
                                   " destination type (IEEE 1800-2023 6.24.3).");
-            } else if (!toDtp->isStreamableFixedAggregate()
+            } else if (!(toDtp->isString() || toDtp->isStreamableFixedAggregate())
                        || !fromDtp->isStreamableFixedAggregate()) {
                 nodep->v3warn(E_UNSUPPORTED, "Unsupported: bit-stream cast to "
                                                  << toDtp->prettyDTypeNameQ() << " from "
                                                  << fromDtp->prettyDTypeNameQ()
                                                  << ", involving a class object, string, or"
                                                     " dynamically sized array.");
-            } else if (toDtp->widthStream() != fromDtp->widthStream()) {
+            } else if (!toDtp->isString() && toDtp->widthStream() != fromDtp->widthStream()) {
                 nodep->v3error("Bit-stream cast to " << toDtp->prettyDTypeNameQ() << " of "
                                                      << toDtp->widthStream() << " bits from "
                                                      << fromDtp->prettyDTypeNameQ() << " of "
@@ -4403,10 +4405,21 @@ class WidthVisitor final : public VNVisitor {
         // The operand is self-determined
         iterateCheck(nodep, "value", nodep->fromp(), SELF, FINAL, nodep->fromp()->dtypep(),
                      EXTEND_EXP, false, STREAM_USE_CAST);
+        // A string is dynamically sized, so takes all the bits, as a packed value
+        AstNodeDType* unpackDtp = toDtp;
+        if (toDtp->isString()) {
+            const int width = nodep->fromp()->dtypep()->widthStream();
+            unpackDtp = nodep->findBitOrLogicDType(width, width, VSigning::UNSIGNED,
+                                                   nodep->fromp()->dtypep()->isFourstate());
+        }
         Bitstream bits;
         packBitstream(nodep->fromp()->unlinkFrBack(), bits);
-        AstNodeExpr* const valuep = unpackBitstream(nodep->fileline(), toDtp, bits);
+        AstNodeExpr* valuep = unpackBitstream(nodep->fileline(), unpackDtp, bits);
         UASSERT_OBJ(bits.m_termIdx == bits.m_termps.size(), nodep, "Bits left unpacked");
+        if (toDtp->isString()) {
+            valuep = new AstCvtPackString{nodep->fileline(), valuep};
+            valuep->didWidth(true);
+        }
         nodep->replaceWith(afterTemps(bits, valuep));
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
