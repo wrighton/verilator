@@ -62,7 +62,6 @@ struct SvaVertexData final {
     AstNodeExpr* stateSigp = nullptr;  // Combinational state signal; OWNED during lowering
     AstNodeExpr* stateCountSigp = nullptr;  // Cover-sequence match count; OWNED during lowering
     AstNodeExpr* stateCountOverflowSigp = nullptr;  // Count overflow; OWNED during lowering
-    std::vector<AstNodeExpr*> impliedGuardps;  // Guards holding whenever the vertex is active
     bool delayRingCounts = false;  // Ring slots hold cover-sequence match counts
     bool needsReg = false;  // True if vertex has incoming clocked edge
 };
@@ -73,8 +72,8 @@ class SvaStateVertex final : public V3GraphVertex {
 public:
     // True if this is the sequence-match terminal vertex
     bool m_isMatch = false;
-    // Temporal guards the vertex is checked against, owned by SvaGraph; IEEE 1800-2023 16.9.9
-    std::vector<AstNodeExpr*> m_guardps;
+    // OWNED throughout-guard condition clones; IEEE 1800-2023 16.9.9
+    std::vector<AstNodeExpr*> m_throughoutConds;
     // Nonzero for a ring-buffer vertex for ## delays.
     bool m_isFixedDelayRing = false;
     unsigned m_delayRingSize = 0;  // Number of ring slots. Range: max-min+1.
@@ -109,6 +108,7 @@ public:
     explicit SvaStateVertex(V3Graph* graphp)
         : V3GraphVertex{graphp} {}
     ~SvaStateVertex() override {
+        for (AstNodeExpr* cp : m_throughoutConds) VL_DO_DANGLING(cp->deleteTree(), cp);
         if (m_delayRingClearCondp)
             VL_DO_DANGLING(m_delayRingClearCondp->deleteTree(), m_delayRingClearCondp);
         if (m_delayRingAdvanceCondp)
@@ -145,9 +145,6 @@ class SvaTransEdge final : public V3GraphEdge {
     VL_RTTI_IMPL(SvaTransEdge, V3GraphEdge)
 public:
     AstNodeExpr* m_condp;  // Transition condition; nullptr = unconditional; OWNED
-    // Temporal guards scoping this edge, owned by SvaGraph. Lowering ANDs into m_condp the
-    // ones the source state does not already imply.
-    std::vector<AstNodeExpr*> m_guardps;
     bool m_consumesCycle;  // true = clocked edge (##1), false = link (##0/boolean)
     // Reject when source is active and condp is false; set only on
     // outermost required-step Link
@@ -166,11 +163,6 @@ public:
         if (m_condp) VL_DO_DANGLING(m_condp->deleteTree(), m_condp);
     }
     // METHODS
-    // AND condp, which may be nullptr, into the transition condition, taking ownership
-    void andCond(FileLine* const flp, AstNodeExpr* const condp) {
-        if (!condp) return;
-        m_condp = m_condp ? new AstLogAnd{flp, m_condp, condp} : condp;
-    }
     // LCOV_EXCL_START -- Graphviz dump only
     string dotLabel() const override { return m_consumesCycle ? "##1" : "link"; }
     string dotStyle() const override { return m_consumesCycle ? "" : "dashed"; }
@@ -186,16 +178,6 @@ public:
     V3Graph m_graph;  // Owns all vertices and edges
     SvaStateVertex* m_startVertexp = nullptr;  // Trigger/start vertex
     SvaStateVertex* m_matchVertexp = nullptr;  // Sequence-match terminal vertex
-    VNDeleter m_deleter;  // Deletes the temporal guard expressions
-    bool m_lowered = false;  // Lowering folded the guards into the edge conditions
-
-    SvaGraph() = default;
-    VL_UNCOPYABLE(SvaGraph);
-    // Take ownership of a temporal guard
-    AstNodeExpr* addGuard(AstNodeExpr* const guardp) {
-        m_deleter.pushDeletep(guardp);
-        return guardp;
-    }
 
     // Create a new state vertex
     SvaStateVertex* createStateVertex() { return new SvaStateVertex{&m_graph}; }
@@ -318,10 +300,29 @@ static AstNodeExpr* assertPassOnCond(FileLine* flp, VAssertType type,
         1};
 }
 
+static AstNodeExpr* assertFailOnCond(FileLine* flp, VAssertType type,
+                                     VAssertDirectiveType directiveType) {
+    return new AstCExpr{
+        flp, AstCExpr::Pure{},
+        assertActionControlPrefix(directiveType)
+            + V3AssertCommon::assertCtlGetCall("ASSERT_CTL_FAIL_ON", type, directiveType) + "))"s,
+        1};
+}
+
 static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp, VAssertType type,
                           VAssertDirectiveType directiveType, bool vacuous) {
     AstNodeExpr* const condp
         = new AstLogAnd{flp, firep, assertPassOnCond(flp, type, directiveType, vacuous)};
+    AstIf* const ifp = new AstIf{flp, condp, bodyp};
+    ifp->isBoundsCheck(true);
+    ifp->user1(true);
+    return ifp;
+}
+
+static AstNodeStmt* newIfAssertFailOn(AstNodeStmt* bodyp, VAssertDirectiveType directiveType,
+                                      VAssertType type) {
+    FileLine* const flp = bodyp->fileline();
+    AstNodeExpr* const condp = assertFailOnCond(flp, type, directiveType);
     AstIf* const ifp = new AstIf{flp, condp, bodyp};
     ifp->isBoundsCheck(true);
     ifp->user1(true);
@@ -359,8 +360,7 @@ class SvaNfaBuilder final {
     // Unsupported endpoint topology must reject, not ignore, or the wait hangs
     bool m_isSeqEvent = false;
     bool m_inSequencePrefix = false;  // Prefix composition does not preserve every endpoint
-    // Building a body leaf, where a boolean disjunction must be able to reject (see buildOrMerge)
-    bool m_wantBoolLeaf = false;
+    bool m_wantBoolLeaf = false;  // Building a |-> / |=> or top-level body (see buildOrMerge)
 
     struct RangeDelayRejectInfo final {
         SvaStateVertex* startp = nullptr;
@@ -377,10 +377,12 @@ class SvaNfaBuilder final {
         }
     }
 
-    // Scope an edge by all active temporal guards (supports nesting)
-    SvaTransEdge* scopeEdge(SvaTransEdge* const edgep) {
-        edgep->m_guardps = m_temporalGuardStack;
-        return edgep;
+    AstNodeExpr* throughoutCond(AstNodeExpr* baseCondp, FileLine* flp) {
+        // AND all active temporal guards (supports nesting)
+        AstNodeExpr* const guardp = sampledConjunction(flp, m_temporalGuardStack);
+        if (!guardp) return baseCondp;
+        if (baseCondp) return new AstLogAnd{flp, baseCondp, guardp};
+        return guardp;
     }
 
     static unsigned getConstUInt(AstNodeExpr* exprp) {
@@ -532,7 +534,6 @@ class SvaNfaBuilder final {
         if (cloneCount < kHoistThreshold) return nullptr;
         AstVar* const tempVarp
             = new AstVar{flp, VVarType::MODULETEMP, m_propTempNames.get(exprp), exprp->dtypep()};
-        tempVarp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(tempVarp);
         AstAssign* const assignp = new AstAssign{flp, new AstVarRef{flp, tempVarp, VAccess::WRITE},
                                                  sampledClone(exprp)};
@@ -548,30 +549,38 @@ class SvaNfaBuilder final {
     // Create vertex and inherit temporal guards from the current scope.
     SvaStateVertex* scopedCreateVertex() {
         SvaStateVertex* const vtxp = m_graph.createStateVertex();
-        vtxp->m_guardps = m_temporalGuardStack;
+        for (AstNodeExpr* const cp : m_temporalGuardStack) {
+            vtxp->m_throughoutConds.push_back(cp->cloneTreePure(false));
+        }
         if (m_inUnboundedScope) vtxp->m_isUnbounded = true;
         if (m_markStrongPending) vtxp->m_strongPending = true;
         return vtxp;
     }
 
-    // Scope every edge/link by the current temporal guards.
-    SvaTransEdge* guardedLink(SvaStateVertex* fromp, SvaStateVertex* top,
-                              AstNodeExpr* condp = nullptr) {
-        return scopeEdge(m_graph.addLink(fromp, top, condp));
+    // AND current temporal guards into every edge/link.
+    SvaTransEdge* guardedLink(SvaStateVertex* fromp, SvaStateVertex* top, AstNodeExpr* condp,
+                              FileLine* flp) {
+        return m_graph.addLink(fromp, top, throughoutCond(condp, flp));
     }
-    SvaTransEdge* guardedEdge(SvaStateVertex* fromp, SvaStateVertex* top,
-                              AstNodeExpr* condp = nullptr) {
-        return scopeEdge(m_graph.addClockedEdge(fromp, top, condp));
+    SvaTransEdge* guardedLink(SvaStateVertex* fromp, SvaStateVertex* top, FileLine* flp) {
+        return m_graph.addLink(fromp, top, throughoutCond(nullptr, flp));
+    }
+    SvaTransEdge* guardedEdge(SvaStateVertex* fromp, SvaStateVertex* top, AstNodeExpr* condp,
+                              FileLine* flp) {
+        return m_graph.addClockedEdge(fromp, top, throughoutCond(condp, flp));
+    }
+    SvaTransEdge* guardedEdge(SvaStateVertex* fromp, SvaStateVertex* top, FileLine* flp) {
+        return m_graph.addClockedEdge(fromp, top, throughoutCond(nullptr, flp));
     }
 
-    SvaStateVertex* addDelayChain(SvaStateVertex* startp, unsigned size, bool isFixed = true,
-                                  AstNodeExpr* clearCondp = nullptr,
+    SvaStateVertex* addDelayChain(SvaStateVertex* startp, unsigned size, FileLine* flp,
+                                  bool isFixed = true, AstNodeExpr* clearCondp = nullptr,
                                   AstNodeExpr* advanceCondp = nullptr) {
         if (isFixed && size == 0) return startp;
         UASSERT_OBJ(size > 0, startp, "Delay chain needs at least one slot");
         if (isFixed && size == 1 && !advanceCondp) {
             SvaStateVertex* const nextp = scopedCreateVertex();
-            guardedEdge(startp, nextp);
+            guardedEdge(startp, nextp, flp);
             return nextp;
         }
         SvaStateVertex* const ringVtxp = scopedCreateVertex();
@@ -583,9 +592,9 @@ class SvaNfaBuilder final {
         }
         ringVtxp->m_delayRingAdvanceCondp = advanceCondp;
         if (isFixed) {
-            guardedEdge(startp, ringVtxp);
+            guardedEdge(startp, ringVtxp, flp);
         } else {
-            guardedLink(startp, ringVtxp);
+            guardedLink(startp, ringVtxp, flp);
         }
         return ringVtxp;
     }
@@ -604,14 +613,14 @@ class SvaNfaBuilder final {
         if (delayp->isUnbounded()) {
             // `##[M:$]`: wait M cycles, then retain every matured attempt in a
             // one-slot ring while also exposing the first eligible tick.
-            currentp = addDelayChain(currentp, minDelay);
-            SvaStateVertex* const waitRingp = addDelayChain(currentp, 1, false);
+            currentp = addDelayChain(currentp, minDelay, flp);
+            SvaStateVertex* const waitRingp = addDelayChain(currentp, 1, flp, false);
             // The ring's live count is updated in NBA, so this link retains the previous
             // tick's live attempts alongside new arrivals for the next tick.
-            guardedLink(waitRingp, waitRingp);
+            guardedLink(waitRingp, waitRingp, flp);
             SvaStateVertex* const mergeVtxp = scopedCreateVertex();
-            guardedLink(currentp, mergeVtxp);
-            guardedLink(waitRingp, mergeVtxp);
+            guardedLink(currentp, mergeVtxp, flp);
+            guardedLink(waitRingp, mergeVtxp, flp);
             currentp = mergeVtxp;
             currentp->m_isUnbounded = true;  // Liveness, so no reject.
             m_inUnboundedScope = true;
@@ -619,11 +628,11 @@ class SvaNfaBuilder final {
         }
         const unsigned maxDelay = getConstUInt(delayp->rhsp());
         if (minDelay == maxDelay) {
-            currentp = addDelayChain(currentp, minDelay);
+            currentp = addDelayChain(currentp, minDelay, flp);
             return true;
         }
         const unsigned range = maxDelay - minDelay;
-        currentp = addDelayChain(currentp, minDelay);
+        currentp = addDelayChain(currentp, minDelay, flp);
         const bool multiCycleRhs = rhsExprp->isMultiCycleSva();
         const AstNodeExpr* const preExprp = sexprp->preExprp();
         // Prefix and nested-sequence composition can lose endpoints or their multiplicity
@@ -646,11 +655,11 @@ class SvaNfaBuilder final {
                 const int rhsLen = fixedLength(rhsExprp);
                 if (rhsLen >= 0) *rangeRejectInfop = {currentp, range, rhsLen};
             }
-            SvaStateVertex* const tailp = addDelayChain(currentp, range + 1U, false);
+            SvaStateVertex* const tailp = addDelayChain(currentp, range + 1U, flp, false);
             SvaStateVertex* const mergeVtxp = scopedCreateVertex();
             mergeVtxp->m_isUnbounded = true;
-            guardedLink(currentp, mergeVtxp);
-            guardedLink(tailp, mergeVtxp);
+            guardedLink(currentp, mergeVtxp, flp);
+            guardedLink(tailp, mergeVtxp, flp);
             currentp = mergeVtxp;
             m_inUnboundedScope = true;
         } else {
@@ -658,26 +667,29 @@ class SvaNfaBuilder final {
             // remaining ticks and exposes the final tick for rejection. Only properties
             // clear on success, since cover sequence counts every endpoint.
             midSources.push_back(currentp);
-            currentp
-                = addDelayChain(currentp, range + 1U, false, m_isCoverSeq ? nullptr : rhsExprp);
+            currentp = addDelayChain(currentp, range + 1U, flp, false,
+                                     m_isCoverSeq ? nullptr : rhsExprp);
         }
         return true;
     }
 
-    void addFiniteRangeReject(const RangeDelayRejectInfo& info, const BuildResult& result) {
+    void addFiniteRangeReject(const RangeDelayRejectInfo& info, const BuildResult& result,
+                              FileLine* flp) {
         if (!info.startp) return;
 
-        SvaStateVertex* const expiryVtxp = addDelayChain(info.startp, info.range + info.rhsLen);
+        SvaStateVertex* const expiryVtxp
+            = addDelayChain(info.startp, info.range + info.rhsLen, flp);
         SvaStateVertex* const expiryMatchp = scopedCreateVertex();
         std::vector<SvaStateVertex*> sources = result.midSources;
         sources.push_back(result.termVertexp);
         for (SvaStateVertex* const srcp : sources) {
             SvaStateVertex* const successNowp = scopedCreateVertex();
-            guardedLink(srcp, successNowp, sampledClone(result.finalCondp));
+            guardedLink(srcp, successNowp, sampledClone(result.finalCondp), flp);
             // Retain a success through the latest deadline it can satisfy.
-            SvaStateVertex* const historyp = addDelayChain(successNowp, info.range + 1U, false);
-            guardedLink(successNowp, expiryMatchp);
-            guardedLink(historyp, expiryMatchp);
+            SvaStateVertex* const historyp
+                = addDelayChain(successNowp, info.range + 1U, flp, false);
+            guardedLink(successNowp, expiryMatchp, flp);
+            guardedLink(historyp, expiryMatchp, flp);
         }
 
         SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
@@ -687,12 +699,12 @@ class SvaNfaBuilder final {
         rejectp->m_condVtxp = expiryMatchp;
     }
 
-    BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp, bool isTopLevelStep,
-                           bool wantBoolLeaf) {
-        VL_RESTORER(m_wantBoolLeaf);
+    BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp,
+                           bool isTopLevelStep = false) {
         AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
         if (!delayp || !delayp->isCycleDelay()) return BuildResult::fail();
 
+        FileLine* const flp = sexprp->fileline();
         AstNodeExpr* const exprp = sexprp->exprp();
 
         // Handle LHS (preExpr)
@@ -700,13 +712,12 @@ class SvaNfaBuilder final {
         if (AstNodeExpr* const preExprp = sexprp->preExprp()) {
             VL_RESTORER(m_inSequencePrefix);
             m_inSequencePrefix = true;
-            m_wantBoolLeaf = wantBoolLeaf;  // E.g. (q || c) ##1 p
             const BuildResult pre = buildExpr(preExprp, currentp, isTopLevelStep);
             if (!pre.valid()) return BuildResult::fail(pre.errorEmitted);  // LCOV_EXCL_LINE
             if (pre.finalCondp) {
                 SvaStateVertex* const condVtxp = scopedCreateVertex();
                 SvaTransEdge* const edgep
-                    = guardedLink(pre.termVertexp, condVtxp, sampledClone(pre.finalCondp));
+                    = guardedLink(pre.termVertexp, condVtxp, sampledClone(pre.finalCondp), flp);
                 if (isTopLevelStep && !pre.termVertexp->m_isUnbounded && !m_inUnboundedScope) {
                     // Do not mark liveness sources: first boolean check is deferred.
                     edgep->m_rejectOnFail = true;
@@ -729,16 +740,13 @@ class SvaNfaBuilder final {
             }
         } else {
             const unsigned delayCycles = getConstUInt(delayp->lhsp());
-            currentp = addDelayChain(currentp, delayCycles);
+            currentp = addDelayChain(currentp, delayCycles, flp);
         }
 
         // Multi-cycle RHS: recurse (only plain boolean is returned as finalCondp).
         if (exprp->isMultiCycleSva()) {
-            // After the delay, only a concatenation is a body leaf, e.g. x ##1 (q || c) ##1 p.
-            // A sequence 'or' there still needs the merge vertex
-            m_wantBoolLeaf = wantBoolLeaf && VN_IS(exprp, SExpr);
             const BuildResult result = buildExpr(exprp, currentp, isTopLevelStep);
-            if (result.valid()) addFiniteRangeReject(rangeRejectInfo, result);
+            if (result.valid()) addFiniteRangeReject(rangeRejectInfo, result, flp);
             return result;
         }
         return {currentp, exprp, std::move(rangeMidSources)};
@@ -774,20 +782,20 @@ class SvaNfaBuilder final {
         for (unsigned i = 0; i < minN; ++i) {
             // Keep the first repetition explicit, collapse all remaining checks into the ring.
             if (i == 1) {
-                currentp = addDelayChain(currentp, minN - 1);
+                currentp = addDelayChain(currentp, minN - 1, flp);
                 currentp->m_delayRingClearCondp
                     = new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)};
                 currentp->m_replayAbortReject = true;
                 if (isTopLevelStep) {
-                    currentp->m_guardps.push_back(
-                        m_graph.addGuard(sampledRefOrClone(hoistVarp, exprp, flp)));
+                    currentp->m_throughoutConds.push_back(
+                        sampledRefOrClone(hoistVarp, exprp, flp));
                 }
                 i = minN - 1;
             }
             // Every repetition in the minimum prefix is required.
             SvaStateVertex* const condVtxp = scopedCreateVertex();
             SvaTransEdge* const linkp
-                = guardedLink(currentp, condVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
+                = guardedLink(currentp, condVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
             // Only an outermost required step rejects the property. Its first check is explicit,
             // later required checks reject through the ring's throughout guard.
             if (isTopLevelStep && i == 0) linkp->m_rejectOnFail = true;
@@ -801,36 +809,37 @@ class SvaNfaBuilder final {
         if (repp->unbounded()) {
             if (minN == 0) {
                 SvaStateVertex* const waitVtxp = scopedCreateVertex();
-                guardedEdge(currentp, waitVtxp);
+                guardedEdge(currentp, waitVtxp, flp);
                 SvaStateVertex* const checkVtxp = scopedCreateVertex();
-                guardedLink(waitVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
-                guardedEdge(checkVtxp, waitVtxp);
-                guardedLink(currentp, checkVtxp);
+                guardedLink(waitVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
+                guardedEdge(checkVtxp, waitVtxp, flp);
+                guardedLink(currentp, checkVtxp, flp);
                 currentp = checkVtxp;
             } else {
                 SvaStateVertex* const loopBackVtxp = scopedCreateVertex();
-                guardedEdge(currentp, loopBackVtxp);
+                guardedEdge(currentp, loopBackVtxp, flp);
                 SvaStateVertex* const reCheckVtxp = scopedCreateVertex();
-                guardedLink(loopBackVtxp, reCheckVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
-                guardedEdge(reCheckVtxp, loopBackVtxp);
-                guardedLink(reCheckVtxp, currentp);
+                guardedLink(loopBackVtxp, reCheckVtxp, sampledRefOrClone(hoistVarp, exprp, flp),
+                            flp);
+                guardedEdge(reCheckVtxp, loopBackVtxp, flp);
+                guardedLink(reCheckVtxp, currentp, flp);
             }
             currentp->m_isUnbounded = true;
             m_inUnboundedScope = true;
         } else if (repp->maxCountp()) {
             const unsigned maxN = getConstUInt(repp->maxCountp());
             SvaStateVertex* const mergeVtxp = scopedCreateVertex();
-            guardedLink(currentp, mergeVtxp);
+            guardedLink(currentp, mergeVtxp, flp);
             unsigned tailMinN = minN;
             SvaStateVertex* tailStartp = currentp;
             if (minN == 0) {
                 // Build the first optional iteration explicitly. Feeding the empty endpoint
                 // directly into a range ring would incorrectly keep that match alive.
                 SvaStateVertex* const nextVtxp = scopedCreateVertex();
-                guardedEdge(currentp, nextVtxp);
+                guardedEdge(currentp, nextVtxp, flp);
                 SvaStateVertex* const checkVtxp = scopedCreateVertex();
-                guardedLink(nextVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
-                guardedLink(checkVtxp, mergeVtxp);
+                guardedLink(nextVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
+                guardedLink(checkVtxp, mergeVtxp, flp);
                 if (m_isCoverSeq) consMidSources.push_back(checkVtxp);
                 tailStartp = checkVtxp;
                 tailMinN = 1;
@@ -838,13 +847,13 @@ class SvaNfaBuilder final {
             if (maxN > tailMinN) {
                 // Add tail-ring only if the tail is non-empty.
                 SvaStateVertex* const nextVtxp
-                    = addDelayChain(tailStartp, maxN - tailMinN + 1, false);
+                    = addDelayChain(tailStartp, maxN - tailMinN + 1, flp, false);
                 nextVtxp->m_delayRingClearCondp
                     = new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)};
                 nextVtxp->m_replayAbortReject = true;
                 SvaStateVertex* const checkVtxp = scopedCreateVertex();
-                guardedLink(nextVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
-                guardedLink(checkVtxp, mergeVtxp);
+                guardedLink(nextVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
+                guardedLink(checkVtxp, mergeVtxp, flp);
                 if (m_isCoverSeq) consMidSources.push_back(checkVtxp);
             }
             currentp = mergeVtxp;
@@ -863,24 +872,37 @@ class SvaNfaBuilder final {
     // always[lo:hi] / s_always[lo:hi] (IEEE 1800-2023 16.12.11).
     BuildResult buildPropAlways(AstPropAlways* nodep, SvaStateVertex* entryVtxp,
                                 bool isTopLevelStep = false) {
+        FileLine* const flp = nodep->fileline();
         AstNodeExpr* const propp = nodep->propp();
         const unsigned lo = getConstUInt(nodep->loBoundp());
         if (VN_IS(nodep->hiBoundp(), Unbounded)) {
             // Weak always [lo:$]: unbounded upper bound (IEEE 1800-2023 16.12.11).
             // p must hold at every clock tick at least lo cycles after the attempt
             // start; those ticks are not required to exist, so there is no
-            // end-of-trace obligation (weak). The self-loop keeps the attempt live
-            // every cycle; each observed cycle is a safety obligation, so a false p
-            // rejects immediately.
+            // end-of-trace obligation (weak). Each observed cycle is a safety
+            // obligation, so a false p rejects immediately and ends the attempt.
+            // A registered vertex holds the attempt while p holds. It must only
+            // have clocked edges into it, so with lo == 0 the entry, which may be
+            // reached by a link, checks the first tick itself.
             UASSERT_OBJ(!nodep->isStrong(), nodep, "Unbounded always must be weak (V3Width)");
-            SvaStateVertex* const livep = addDelayChain(entryVtxp, lo);
-            livep->m_isUnbounded = true;
-            guardedEdge(livep, livep);  // stay active every subsequent cycle
             SvaStateVertex* const sinkp = m_graph.createStateVertex();
             sinkp->m_isRejectSink = true;
-            SvaTransEdge* const rejEdgep = guardedLink(livep, sinkp, sampledClone(propp));
-            if (isTopLevelStep) rejEdgep->m_rejectOnFail = true;
-            return {livep, nullptr, {}};
+            const auto addCheck = [&](SvaStateVertex* fromp) {
+                SvaTransEdge* const rejEdgep
+                    = guardedLink(fromp, sinkp, sampled(propp->cloneTreePure(false)), flp);
+                if (isTopLevelStep) rejEdgep->m_rejectOnFail = true;
+            };
+            SvaStateVertex* const holdp = scopedCreateVertex();
+            if (lo == 0) {
+                addCheck(entryVtxp);
+                guardedEdge(entryVtxp, holdp, sampled(propp->cloneTreePure(false)), flp);
+            } else {
+                guardedEdge(addDelayChain(entryVtxp, lo - 1, flp), holdp, flp);
+            }
+            guardedEdge(holdp, holdp, sampled(propp->cloneTreePure(false)), flp);
+            addCheck(holdp);
+            holdp->m_isUnbounded = true;
+            return {holdp, nullptr, {}};
         }
         const unsigned hi = getConstUInt(nodep->hiBoundp());
         // Strong s_always[m:n]: mark every in-window registered vertex so an
@@ -893,13 +915,13 @@ class SvaNfaBuilder final {
         m_markStrongPending = nodep->isStrong() && !m_noEosFailure;
         // Check the first in-window tick, then reuse a guarded fixed-delay ring
         // for the remaining ticks instead of creating one state per cycle.
-        SvaStateVertex* currentp = addDelayChain(entryVtxp, lo);
+        SvaStateVertex* currentp = addDelayChain(entryVtxp, lo, flp);
         SvaStateVertex* const checkp = scopedCreateVertex();
-        SvaTransEdge* const linkp = guardedLink(currentp, checkp, sampledClone(propp));
+        SvaTransEdge* const linkp = guardedLink(currentp, checkp, sampledClone(propp), flp);
         if (isTopLevelStep) linkp->m_rejectOnFail = true;
         currentp = checkp;
-        m_temporalGuardStack.push_back(m_graph.addGuard(propp->cloneTreePure(false)));
-        currentp = addDelayChain(currentp, hi - lo);
+        m_temporalGuardStack.push_back(propp);
+        currentp = addDelayChain(currentp, hi - lo, flp);
         if (nodep->isStrong() && currentp->m_delayRingSize) currentp->m_strongAlwaysRing = true;
         m_temporalGuardStack.pop_back();
         return {currentp, propp, {}};
@@ -924,18 +946,18 @@ class SvaNfaBuilder final {
         // The first guardedEdge is the ##1 before waiting for a match. In the wait state, false
         // takes the clocked self-loop, while true takes the zero-delay guardedLink on that tick.
         SvaStateVertex* const waitVtxp = scopedCreateVertex();
-        guardedEdge(entryVtxp, waitVtxp);
+        guardedEdge(entryVtxp, waitVtxp, flp);
         guardedEdge(waitVtxp, waitVtxp,
-                    new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)});
+                    new AstLogNot{flp, sampledRefOrClone(hoistVarp, exprp, flp)}, flp);
         SvaStateVertex* currentp = scopedCreateVertex();
-        guardedLink(waitVtxp, currentp, sampledRefOrClone(hoistVarp, exprp, flp));
+        guardedLink(waitVtxp, currentp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
 
         if (minN > 1) {
             SvaStateVertex* const ringVtxp = addDelayChain(
-                currentp, minN - 1, true, nullptr, sampledRefOrClone(hoistVarp, exprp, flp));
+                currentp, minN - 1, flp, true, nullptr, sampledRefOrClone(hoistVarp, exprp, flp));
             ringVtxp->m_replayAbortReject = true;
             SvaStateVertex* const checkVtxp = scopedCreateVertex();
-            guardedLink(ringVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
+            guardedLink(ringVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
             currentp = checkVtxp;
         }
         if (!hasMax) {
@@ -947,15 +969,15 @@ class SvaNfaBuilder final {
         // [->M:N]: the range ring holds matches from M through N and advances
         // only on expr, preserving arbitrarily long gaps between occurrences.
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
-        guardedLink(currentp, mergeVtxp);  // accept at match_M
+        guardedLink(currentp, mergeVtxp, flp);  // accept at match_M
         if (maxN > minN) {
             SvaStateVertex* const ringVtxp
-                = addDelayChain(currentp, maxN - minN + 1, false, nullptr,
+                = addDelayChain(currentp, maxN - minN + 1, flp, false, nullptr,
                                 sampledRefOrClone(hoistVarp, exprp, flp));
             ringVtxp->m_replayAbortReject = true;
             SvaStateVertex* const checkVtxp = scopedCreateVertex();
-            guardedLink(ringVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp));
-            guardedLink(checkVtxp, mergeVtxp);
+            guardedLink(ringVtxp, checkVtxp, sampledRefOrClone(hoistVarp, exprp, flp), flp);
+            guardedLink(checkVtxp, mergeVtxp, flp);
         }
         mergeVtxp->m_isUnbounded = true;  // [->M:N] still has unbounded waits between matches
         m_inUnboundedScope = true;
@@ -1020,10 +1042,11 @@ class SvaNfaBuilder final {
                         "Single-cycle SOr operands must have finalCondp");
             guardedLink(
                 entryVtxp, mergeVtxp,
-                new AstLogOr{flp, sampledClone(lhs.finalCondp), sampledClone(rhs.finalCondp)});
+                new AstLogOr{flp, sampledClone(lhs.finalCondp), sampledClone(rhs.finalCondp)},
+                flp);
         } else {
-            guardedLink(lhs.termVertexp, mergeVtxp, sampledClone(lhs.finalCondp));
-            guardedLink(rhs.termVertexp, mergeVtxp, sampledClone(rhs.finalCondp));
+            guardedLink(lhs.termVertexp, mergeVtxp, sampledClone(lhs.finalCondp), flp);
+            guardedLink(rhs.termVertexp, mergeVtxp, sampledClone(rhs.finalCondp), flp);
         }
         freeUnlinkedCondp(lhs.finalCondp);
         freeUnlinkedCondp(rhs.finalCondp);
@@ -1032,10 +1055,7 @@ class SvaNfaBuilder final {
 
     // Build done-latch combiner for SAnd/SIntersect (IEEE 1800-2023 16.9.5).
     BuildResult buildAndCombiner(AstNodeExpr* lhsExprp, AstNodeExpr* rhsExprp,
-                                 SvaStateVertex* entryVtxp, FileLine* flp, bool wantBoolLeaf) {
-        // An operand of a body conjunction is a body leaf too, e.g. p and (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
+                                 SvaStateVertex* entryVtxp, FileLine* flp) {
         // Snapshot-restore scope so LHS liveness does not leak into RHS.
         const bool savedScope = m_inUnboundedScope;
         const BuildResult lhs = buildExpr(lhsExprp, entryVtxp);
@@ -1168,7 +1188,7 @@ class SvaNfaBuilder final {
         // it leaks; anchor it in the graph now via an edge.
         if (result.valid() && result.finalCondp && !result.finalCondp->backp()) {
             SvaStateVertex* const wrapVtxp = scopedCreateVertex();
-            guardedLink(result.termVertexp, wrapVtxp, sampled(result.finalCondp));
+            guardedLink(result.termVertexp, wrapVtxp, sampled(result.finalCondp), flp);
             result = {wrapVtxp, nullptr, result.midSources};
         }
         return result;
@@ -1359,15 +1379,10 @@ class SvaNfaBuilder final {
     }
 
     BuildResult buildThroughout(AstSThroughout* nodep, SvaStateVertex* entryVtxp,
-                                bool isTopLevelStep, bool wantBoolLeaf) {
-        // The operand of a body 'throughout' is a body leaf too, e.g. w throughout (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
-        // The guard stack scopes what the operand creates. entryVtxp predates that scope, so
-        // it is guarded explicitly to reject a guard that is false on the first tick.
-        AstNodeExpr* const guardp = m_graph.addGuard(nodep->lhsp()->cloneTreePure(false));
-        entryVtxp->m_guardps.push_back(guardp);
-        m_temporalGuardStack.push_back(guardp);
+                                bool isTopLevelStep = false) {
+        // Mark entryVtxp so "cond false at tick 0" is detected as throughout-drop.
+        entryVtxp->m_throughoutConds.push_back(nodep->lhsp()->cloneTreePure(false));
+        m_temporalGuardStack.push_back(nodep->lhsp());
         const BuildResult result = buildExpr(nodep->rhsp(), entryVtxp, isTopLevelStep);
         m_temporalGuardStack.pop_back();
         return result;
@@ -1424,14 +1439,14 @@ class SvaNfaBuilder final {
         waitRp->m_strongPending = nodep->isStrong() && !m_noEosFailure;
 
         // Entry and back-loop Links carry no condition; throughout-folding still applies.
-        guardedLink(entryVtxp, waitCp);
-        guardedLink(waitRp, waitCp);
+        guardedLink(entryVtxp, waitCp, flp);
+        guardedLink(waitRp, waitCp, flp);
 
         // Continue clocked edge: p && !q advances to next-cycle wait.
         AstNodeExpr* const contCondp
             = new AstLogAnd{flp, sampledRefOrClone(pHoistp, lhsBitp, flp),
                             new AstLogNot{flp, sampledRefOrClone(qHoistp, rhsBitp, flp)}};
-        guardedEdge(waitCp, waitRp, contCondp);
+        guardedEdge(waitCp, waitRp, contCondp, flp);
 
         // Reject sink: fires when require-condition is false.
         SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
@@ -1475,7 +1490,7 @@ class SvaNfaBuilder final {
     // attempt: a required-step Link covers both outcomes; followed-by pairs both edges.
     static bool chainAccountsSource(const SvaStateVertex* srcp,
                                     const std::unordered_set<const V3GraphEdge*>& preEdges) {
-        if (srcp->m_delayRingSize && srcp->m_guardps.empty()) return true;
+        if (srcp->m_delayRingSize && srcp->m_throughoutConds.empty()) return true;
         for (const V3GraphEdge& edger : srcp->inEdges()) {
             if (preEdges.count(&edger)) continue;
             const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
@@ -1519,24 +1534,21 @@ class SvaNfaBuilder final {
                 if (tedgep->m_rejectOnFail) {
                     if (!kind.isAccept()) continue;
                     AstNodeExpr* const firep = sampled(abortFireExpr(condp, flp));
-                    // The fire satisfies the edge even when one of its guards is false
-                    tedgep->andCond(flp, sampledConjunction(flp, tedgep->m_guardps));
-                    tedgep->m_guardps.clear();
                     tedgep->m_condp
                         = tedgep->m_condp ? new AstLogOr{flp, tedgep->m_condp, firep} : firep;
                 } else if (tedgep->m_consumesCycle) {
-                    tedgep->andCond(flp, new AstLogNot{flp, sampled(abortFireExpr(condp, flp))});
+                    AstNodeExpr* const notFirep
+                        = new AstLogNot{flp, sampled(abortFireExpr(condp, flp))};
+                    tedgep->m_condp = tedgep->m_condp
+                                          ? new AstLogAnd{flp, tedgep->m_condp, notFirep}
+                                          : notFirep;
                 }
             }
         }
     }
 
     BuildResult buildAbortOn(AstNodeExpr* condp, AstNodeExpr* bodyp, SvaStateVertex* entryVtxp,
-                             VAbortKind kind, FileLine* flp, bool isTopLevelStep,
-                             bool wantBoolLeaf) {
-        // The body of a body abort is a body leaf too, e.g. reject_on(r) (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
+                             VAbortKind kind, FileLine* flp, bool isTopLevelStep) {
         // Snapshot pre-body vertices/edges so post-build diff yields the body's sub-NFA.
         std::unordered_set<const V3GraphVertex*> preExisting;
         std::unordered_set<const V3GraphEdge*> preEdges;
@@ -1559,13 +1571,14 @@ class SvaNfaBuilder final {
         for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
             if (preExisting.count(&vtxr)) continue;
             auto* const sp = static_cast<SvaStateVertex*>(&vtxr);
-            if (sp->m_delayRingSize || !sp->m_guardps.empty()) {
+            if (sp->m_delayRingSize || !sp->m_throughoutConds.empty()) {
                 AstNodeExpr* const firep = abortFireExpr(condp, flp);
                 sp->m_abortClearp
                     = sp->m_abortClearp ? new AstLogOr{flp, sp->m_abortClearp, firep} : firep;
             }
             if (!kind.isAccept()
-                && ((sp->m_delayRingSize && sp->m_guardps.empty()) || sp->m_replayAbortReject)) {
+                && ((sp->m_delayRingSize && sp->m_throughoutConds.empty())
+                    || sp->m_replayAbortReject)) {
                 AstNodeExpr* const firep = abortFireExpr(condp, flp);
                 sp->m_abortRejectp
                     = sp->m_abortRejectp ? new AstLogOr{flp, sp->m_abortRejectp, firep} : firep;
@@ -1579,7 +1592,7 @@ class SvaNfaBuilder final {
             // registered as midSource so it never contributes a reject.
             SvaStateVertex* const acceptSinkp = scopedCreateVertex();
             for (SvaStateVertex* const srcp : abortSources)
-                guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)));
+                guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
             midSources.push_back(acceptSinkp);
             AstNodeExpr* finalCondp = bodyResult.finalCondp;
@@ -1636,7 +1649,7 @@ public:
         const bool wantBoolLeaf = m_wantBoolLeaf;
         m_wantBoolLeaf = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
-            return buildSExpr(sexprp, entryVtxp, isTopLevelStep, wantBoolLeaf);
+            return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
         }
         if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
             return buildConsRep(repp, entryVtxp, isTopLevelStep);
@@ -1648,7 +1661,7 @@ public:
             return buildGotoRep(repp, entryVtxp);
         }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
-            return buildThroughout(throughoutp, entryVtxp, isTopLevelStep, wantBoolLeaf);
+            return buildThroughout(throughoutp, entryVtxp, isTopLevelStep);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
             return buildOrMerge(orp->lhsp(), orp->rhsp(), entryVtxp, orp->fileline(),
@@ -1659,8 +1672,7 @@ public:
                                 wantBoolLeaf);
         }
         if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
-            return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline(),
-                                    wantBoolLeaf);
+            return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline());
         }
         if (AstSIntersect* const intp = VN_CAST(nodep, SIntersect)) {
             // IEEE 1800-2023 16.9.6: both operands match over one window with
@@ -1681,8 +1693,7 @@ public:
                     = conjoinFixedSeqs(intp->lhsp(), intp->rhsp(), intp->fileline())) {
                     return buildFromLoweringTree(conjp, entryVtxp, isTopLevelStep);
                 }
-                return buildAndCombiner(intp->lhsp(), intp->rhsp(), entryVtxp, intp->fileline(),
-                                        wantBoolLeaf);
+                return buildAndCombiner(intp->lhsp(), intp->rhsp(), entryVtxp, intp->fileline());
             }
             return buildVarLenIntersect(intp, entryVtxp, isTopLevelStep);
         }
@@ -1691,7 +1702,7 @@ public:
         }
         if (AstAbortOn* const ap = VN_CAST(nodep, AbortOn)) {
             return buildAbortOn(ap->condp(), ap->propp(), entryVtxp, ap->kind(), ap->fileline(),
-                                isTopLevelStep, wantBoolLeaf);
+                                isTopLevelStep);
         }
         if (VN_IS(nodep, SNonConsRep)) return BuildResult::fail();
         if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
@@ -1720,7 +1731,7 @@ public:
         const V3GraphVertex* const lastPrep = vertices.backp();
         // entryVtxp can be shared with other operands, so is not marked; instead the
         // guards the antecedent adds to it are removed again below
-        std::vector<AstNodeExpr*>& entryConds = entryVtxp->m_guardps;
+        std::vector<AstNodeExpr*>& entryConds = entryVtxp->m_throughoutConds;
         const size_t entryCondsNum = entryConds.size();
         const BuildResult antResult = buildExpr(antExprp, entryVtxp);
         if (!antResult.valid()) return antResult;
@@ -1750,9 +1761,12 @@ public:
         // Antecedent vertices do not reject on a dropped throughout guard, so a guard
         // dropped on the last tick must instead prevent the match
         if (AstNodeExpr* const guardp
-            = sampledConjunction(flp, antResult.termVertexp->m_guardps,
+            = sampledConjunction(flp, antResult.termVertexp->m_throughoutConds,
                                  antResult.termVertexp == entryVtxp ? entryCondsNum : 0)) {
             antMatchp = antMatchp ? new AstLogAnd{flp, antMatchp, guardp} : guardp;
+        }
+        for (size_t i = entryCondsNum; i < entryConds.size(); ++i) {
+            VL_DO_DANGLING(entryConds[i]->deleteTree(), entryConds[i]);
         }
         entryConds.resize(entryCondsNum);
         // Followed-by non-vacuous fail: rejectOnFail fires when the attempt
@@ -1776,7 +1790,7 @@ public:
         // An empty antecedent match must not start the consequent, but a zero-minimum
         // repetition's empty match is not handled here; keep the merge vertex for those
         VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = !hasZeroMinRep(antExprp);
+        m_wantBoolLeaf = !isFollowedBy && !hasZeroMinRep(antExprp);
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
     }
 
@@ -1803,7 +1817,6 @@ class SvaNfaLowering final {
     V3UniqueNames m_names{"__Vnfa"};  // Unique names for generated variables
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
     size_t m_statLinkEdgeVisits = 0;  // Incoming edges visited while resolving Links
-    size_t m_statImpliedGuards = 0;  // Guard checks omitted as implied by the vertex state
 
     // Per-lowering shared context (passed to phase sub-functions)
     // Per-vertex lowering state is stored in SvaVertexData and accessed via
@@ -1828,19 +1841,6 @@ class SvaNfaLowering final {
     static AstNodeExpr* andCond(FileLine* flp, AstNodeExpr* exprp, AstNodeExpr* condp) {
         if (!condp) return exprp;
         return new AstLogAnd{flp, exprp, condp->cloneTreePure(false)};
-    }
-    // Guard lists are snapshots of the builder's guard scopes, so two lists share guards
-    // only as a prefix. Return its length.
-    static size_t commonGuardsNum(const std::vector<AstNodeExpr*>& aps,
-                                  const std::vector<AstNodeExpr*>& bps) {
-        return std::mismatch(aps.begin(), aps.end(), bps.begin(), bps.end()).first - aps.begin();
-    }
-    // Number of leading guards of guardps that the state of vtxp already implies
-    size_t impliedGuardsNum(const SvaStateVertex* const vtxp,
-                            const std::vector<AstNodeExpr*>& guardps) {
-        const size_t num = commonGuardsNum(guardps, vtxp->datap()->impliedGuardps);
-        m_statImpliedGuards += num;
-        return num;
     }
     // bp is always non-null; only ap can be null (serving as accumulator).
     static AstNodeExpr* orExprs(FileLine* flp, AstNodeExpr* ap, AstNodeExpr* bp) {
@@ -2145,7 +2145,7 @@ class SvaNfaLowering final {
             if (c.disableExprp) {
                 clearCondp = orExprs(c.flp, clearCondp, c.disableExprp->cloneTreePure(false));
             }
-            AstNodeExpr* const guardp = sampledConjunction(c.flp, vtxp->m_guardps);
+            AstNodeExpr* const guardp = sampledConjunction(c.flp, vtxp->m_throughoutConds);
             if (guardp) clearCondp = orExprs(c.flp, clearCondp, new AstLogNot{c.flp, guardp});
             // Logically clear the ring without touching its wide storage.
             AstAssignDly* const clearCountp
@@ -2296,13 +2296,9 @@ class SvaNfaLowering final {
     void computeThroughoutReject(LowerCtx& c, SignalSet& sigs, const bool needThreadFailCount) {
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
+            const bool guardRejects = !vtxp->m_throughoutConds.empty() && !vtxp->m_isAntecedent;
+            if (!guardRejects && !vtxp->m_abortRejectp) continue;
             if (vtxp->m_isAndCombiner) continue;
-            // An antecedent vertex does not reject on a dropped guard, and an active vertex
-            // cannot have dropped a guard its state implies
-            const std::vector<AstNodeExpr*>& guardps = vtxp->m_guardps;
-            const size_t firstGuardIdx
-                = vtxp->m_isAntecedent ? guardps.size() : impliedGuardsNum(vtxp, guardps);
-            if (firstGuardIdx == guardps.size() && !vtxp->m_abortRejectp) continue;
             AstNodeExpr* stateExprp = nullptr;
             if (vtxp->datap()->stateVarp) {
                 stateExprp = new AstVarRef{c.flp, vtxp->datap()->stateVarp, VAccess::READ};
@@ -2314,7 +2310,8 @@ class SvaNfaLowering final {
                             "Throughout-conds vertex missing state representation");
                 stateExprp = vtxp->datap()->stateSigp->cloneTreePure(false);
             }
-            AstNodeExpr* guardp = sampledConjunction(c.flp, guardps, firstGuardIdx);
+            AstNodeExpr* guardp
+                = guardRejects ? sampledConjunction(c.flp, vtxp->m_throughoutConds) : nullptr;
             if (vtxp->m_abortRejectp) {
                 AstNodeExpr* const notAbortp
                     = new AstLogNot{c.flp, sampledClone(vtxp->m_abortRejectp)};
@@ -2511,14 +2508,6 @@ class SvaNfaLowering final {
                 resolveLinkState(c, fromVtxp, visits, countMatches);
                 UASSERT_OBJ(fromVtxp->datap()->stateSigp && fromVtxp->datap()->stateCountSigp,
                             fromVtxp, "Link source missing state signal");
-                // The vertex is active only in a tick where one of these Links fires, so the
-                // guards scoping all of them hold
-                std::vector<AstNodeExpr*>& impliedps = vtxp->datap()->impliedGuardps;
-                if (!nextStatep) {
-                    impliedps = te.m_guardps;
-                } else {
-                    impliedps.resize(commonGuardsNum(impliedps, te.m_guardps));
-                }
                 AstNodeExpr* const contributionp = andCond(
                     c.flp, fromVtxp->datap()->stateSigp->cloneTreePure(false), te.m_condp);
                 nextStatep = orExprs(c.flp, nextStatep, contributionp);
@@ -2542,12 +2531,6 @@ class SvaNfaLowering final {
             vtxp->datap()->stateSigp = nextStatep;
             vtxp->datap()->stateCountSigp = nextStateCountp;
             vtxp->datap()->stateCountOverflowSigp = nextStateCountOverflowp;
-        }
-        // Complete the outgoing edge conditions before any target reads them
-        for (V3GraphEdge& edger : vtxp->outEdges()) {
-            SvaTransEdge& te = static_cast<SvaTransEdge&>(edger);
-            const size_t firstGuardIdx = impliedGuardsNum(vtxp, te.m_guardps);
-            te.andCond(c.flp, sampledConjunction(c.flp, te.m_guardps, firstGuardIdx));
         }
         visit = LinkVisit::RESOLVED;
     }
@@ -2678,7 +2661,6 @@ public:
     ~SvaNfaLowering() {
         V3Stats::addStatSum("Assertions, NFA delay ring edge visits", m_statDelayRingEdgeVisits);
         V3Stats::addStatSum("Assertions, NFA link edge visits", m_statLinkEdgeVisits);
-        V3Stats::addStatSum("Assertions, NFA implied guards omitted", m_statImpliedGuards);
     }
 
     // Lower NFA graph to synthesizable AstAlways blocks and raw result signals.
@@ -2688,8 +2670,6 @@ public:
                     AstNodeExpr* const disableExprp, const bool needThreadFailCount,
                     const bool needThroughoutThreadFailCount) {
         FileLine* const flp = assertp->fileline();
-        UASSERT_OBJ(!graph.m_lowered, assertp, "NFA graph lowered more than once");
-        graph.m_lowered = true;
         AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
         const VAssertType assertType
@@ -2939,7 +2919,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!result.termIsMidMerge) { graph.addLink(result.termVertexp, graph.m_matchVertexp); }
         for (SvaStateVertex* srcVtxp : result.midSources) {
             AstNodeExpr* condp = nullptr;
-            for (AstNodeExpr* const tcp : srcVtxp->m_guardps) {
+            for (AstNodeExpr* const tcp : srcVtxp->m_throughoutConds) {
                 AstNodeExpr* const tcClonep = tcp->cloneTreePure(false);
                 condp = condp ? new AstLogAnd{flp, condp, tcClonep} : tcClonep;
             }
@@ -3086,6 +3066,7 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // Install pass-action gating and replay simultaneous per-thread failures.
     void attachActionHandlers(AstAssert* const assertp, AstNodeExpr* matchExprp,
+                              AstSenTree* const threadFailReplaySenTreep,
                               AstNodeExpr* const threadFailCountp) {
         // Gate pass handler on match to prevent vacuous-pass firings.
         if (matchExprp) {
@@ -3104,37 +3085,35 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         if (threadFailCountp) {
+            UASSERT_OBJ(threadFailReplaySenTreep, assertp,
+                        "Thread fail count missing sensitivity tree");
+            AstNodeStmt* const failsp = assertp->failsp();
             FileLine* const flp = assertp->fileline();
-            AstNodeStmt* actionsp = assertp->failsp()->unlinkFrBackWithNext();
-            // Without timing nothing waits, and no pass lowers the fork
-            if (v3Global.opt.timing().isSetTrue()) {
-                // Each action runs as its own process, so it delays neither the other actions
-                // nor the next check of the assertion.
-                AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
-                forkp->immediateStart(true);
-                forkp->addForksp(new AstForkItem{flp, actionsp});
-                actionsp = forkp;
-            }
-            // IEEE 1800-2023 16.12 requires one action-block evaluation per failed thread. The
-            // threads are counted before the first action runs, so an action cannot change it.
-            AstVar* const remainingVarp
+            // IEEE 1800-2023 16.12 requires one action-block evaluation per failed
+            // thread. AstAssert handles the first, so replay the rest here.
+            AstVar* const remainingFailCountVarp
                 = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
                              m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
-            remainingVarp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(remainingVarp);
-            AstLoop* const loopp = new AstLoop{flp};
-            loopp->addStmtsp(actionsp);
-            loopp->addStmtsp(
-                new AstLoopTest{flp, loopp,
-                                new AstGt{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
-                                          newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
-            loopp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE},
-                              new AstSub{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
-                                         newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
-            assertp->addFailsp(new AstAssign{
-                flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE}, threadFailCountp});
-            assertp->addFailsp(loopp);
+            remainingFailCountVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(remainingFailCountVarp);
+            AstNodeStmt* const replayStmtsp = new AstAssign{
+                flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::WRITE}, threadFailCountp};
+            AstLoop* const replayLoopp = new AstLoop{flp};
+            replayLoopp->addStmtsp(new AstLoopTest{
+                flp, replayLoopp,
+                new AstGt{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
+                          newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)}});
+            replayLoopp->addStmtsp(newIfAssertFailOn(failsp->cloneTree(true), assertp->directive(),
+                                                     assertp->userType()));
+            AstSub* const decrementedFailCountp
+                = new AstSub{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::READ},
+                             newTypedConstp(flp, remainingFailCountVarp->dtypep(), 1)};
+            replayLoopp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::WRITE},
+                              decrementedFailCountp});
+            replayStmtsp->addNext(replayLoopp);
+            m_modp->addStmtsp(
+                newAssertAlways(flp, VAlwaysKwd::ALWAYS, threadFailReplaySenTreep, replayStmtsp));
         }
     }
 
@@ -3147,8 +3126,8 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
-                         AstNodeExpr* outputp, AstNodeExpr* matchp, AstNodeExpr* matchCountp,
-                         AstNodeExpr* threadFailCountp) {
+                         AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
+                         AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -3164,7 +3143,9 @@ class AssertNfaVisitor final : public VNVisitor {
         if (splitsImplicationPasssp(assertp, parts)) {
             splitImplicationPassActions(assertAssertp, parts, matchp);
         } else {
-            attachActionHandlers(assertAssertp, matchp, threadFailCountp);
+            attachActionHandlers(assertAssertp, matchp,
+                                 threadFailCountp ? senTreep->cloneTree(false) : nullptr,
+                                 threadFailCountp);
         }
 
         AstNode* const innerPropp = propp->propp();
@@ -3423,7 +3404,7 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
-        finishDirective(assertp, parts, outputExprp, matchExprp, signals.matchCountp,
+        finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
                         signals.threadFailCountp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
