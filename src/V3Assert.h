@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
+#include "V3UniqueNames.h"
 
 //============================================================================
 
@@ -38,6 +39,8 @@ public:
     static void checkSvaCycleDelay(AstDelay* nodep, AstNode* errp) VL_MT_DISABLED;
     // True if the expression references a formal argument of a sequence or property
     static bool refsSvaFormal(const AstNode* nodep) VL_MT_DISABLED;
+    // Clone an action block for one more execution site, naming its automatics from names
+    static AstNodeStmt* cloneAction(AstNodeStmt* actionp, V3UniqueNames& names) VL_MT_DISABLED;
 };
 
 // While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did

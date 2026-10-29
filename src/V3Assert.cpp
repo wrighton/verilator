@@ -206,6 +206,34 @@ template <typename T_Node, typename T_Value>
 using SameTreeAndVarsMap
     = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
 
+// All executions of an action share its static variables, initialized once, and each has its
+// own automatic variables (IEEE 1800-2023 6.21). So the clone refers to the original static
+// declarations, and renames its automatic ones, which V3Begin may lift to the same scope.
+AstNodeStmt* V3AssertCommon::cloneAction(AstNodeStmt* actionp, V3UniqueNames& names) {
+    AstNodeStmt* const clonep = actionp->cloneTree(true);
+    std::unordered_map<const AstVar*, AstVar*> origVarps;  // Cloned to original static variable
+    actionp->foreachAndNext([&](AstVar* const varp) {
+        if (varp->lifetime().isStatic()) origVarps.emplace(varp->clonep(), varp);
+    });
+    std::vector<AstNode*> declps;  // Static declarations of the clone
+    clonep->foreachAndNext([&](AstNode* const nodep) {
+        if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            const auto it = origVarps.find(refp->varp());
+            if (it != origVarps.end()) refp->varp(it->second);
+        } else if (AstVar* const varp = VN_CAST(nodep, Var)) {
+            if (origVarps.count(varp)) {
+                declps.push_back(varp);
+            } else {
+                varp->name(names.get(varp->name()));
+            }
+        } else if (VN_IS(nodep, Typedef) || VN_IS(nodep, InitialStaticStmt)) {
+            declps.push_back(nodep);
+        }
+    });
+    for (AstNode* const nodep : declps) nodep->unlinkFrBack()->deleteTree();
+    return clonep;
+}
+
 //######################################################################
 // AssertDeFutureVisitor
 // If any AstFuture, then move all non-future varrefs to be one cycle behind,

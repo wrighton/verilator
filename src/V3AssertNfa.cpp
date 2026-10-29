@@ -3581,6 +3581,7 @@ class AssertNfaVisitor final : public VNVisitor {
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
+    V3UniqueNames m_actionNames{"__VnfaAction"};  // Automatics of cloned actions
 
     template <typename T_Node>
     void visitSampledValue(T_Node* const nodep) {
@@ -3737,9 +3738,43 @@ class AssertNfaVisitor final : public VNVisitor {
                                              parts.triggerExprp, flp);
     }
 
-    // Install pass-action gating and replay simultaneous per-thread failures.
+    // Replays of the actions of an assertion attachActionHandlers makes for addCountedReplays
+    struct ActionReplay final {
+        AstNodeExpr* countp = nullptr;  // Threads on a tick, the first run by the assertion
+        AstNodeStmt* failActionp = nullptr;  // Run from its fail action
+        AstNodeStmt* passActionp = nullptr;  // Run from its pass action
+    };
+    ActionReplay m_failReplay;  // Of the fail action
+    ActionReplay m_passReplay;  // Of the pass action
+
+    // Install pass-action gating and replay simultaneous failures and passes.
     void attachActionHandlers(AstAssert* const assertp, AstNodeExpr* matchExprp,
-                              AstNodeExpr* const threadFailCountp) {
+                              AstSenTree* const senTreep, AstNodeExpr* const failCountp,
+                              AstNodeExpr* const passCountp) {
+        // IEEE 1800-2023 16.14.1 requires one action-block evaluation per failed or passed
+        // thread. AstAssert handles the first; addCountedReplays runs the rest, of the actions
+        // before the fail action below gets the pass action prefix.
+        if (failCountp) {
+            m_failReplay.countp = failCountp;
+            m_failReplay.failActionp
+                = newIfAssertFailOn(V3AssertCommon::cloneAction(assertp->failsp(), m_actionNames),
+                                    assertp->directive(), assertp->userType());
+            m_failReplay.passActionp
+                = newIfAssertFailOn(V3AssertCommon::cloneAction(assertp->failsp(), m_actionNames),
+                                    assertp->directive(), assertp->userType());
+        }
+        if (passCountp) {
+            FileLine* const flp = assertp->fileline();
+            m_passReplay.countp = passCountp;
+            m_passReplay.failActionp
+                = newPassOnIf(flp, new AstConst{flp, AstConst::BitTrue{}},
+                              V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
+                              assertp->userType(), assertp->directive(), /*vacuous=*/false);
+            m_passReplay.passActionp
+                = newPassOnIf(flp, new AstConst{flp, AstConst::BitTrue{}},
+                              V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
+                              assertp->userType(), assertp->directive(), /*vacuous=*/false);
+        }
         // Gate pass handler on match to prevent vacuous-pass firings.
         if (matchExprp) {
             // needMatch implies passsp() was non-null when evaluated above;
@@ -3753,42 +3788,91 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp->addPasssp(ifp);
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
-            if (assertp->failsp()) assertp->prependFailsp(ifp->cloneTree(false));
-        }
-
-        if (threadFailCountp) {
-            FileLine* const flp = assertp->fileline();
-            AstNodeStmt* actionsp = assertp->failsp()->unlinkFrBackWithNext();
-            // Without timing nothing waits, and no pass lowers the fork
-            if (v3Global.opt.timing().isSetTrue()) {
-                // Each action runs as its own process, so it delays neither the other actions
-                // nor the next check of the assertion.
-                AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
-                forkp->immediateStart(true);
-                forkp->addForksp(new AstForkItem{flp, actionsp});
-                actionsp = forkp;
+            if (assertp->failsp()) {
+                assertp->prependFailsp(V3AssertCommon::cloneAction(ifp, m_actionNames));
             }
-            // IEEE 1800-2023 16.12 requires one action-block evaluation per failed thread. The
-            // threads are counted before the first action runs, so an action cannot change it.
-            AstVar* const remainingVarp
-                = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
-                             m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
-            remainingVarp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(remainingVarp);
-            AstLoop* const loopp = new AstLoop{flp};
-            loopp->addStmtsp(actionsp);
-            loopp->addStmtsp(
-                new AstLoopTest{flp, loopp,
-                                new AstGt{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
-                                          newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
-            loopp->addStmtsp(
-                new AstAssign{flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE},
-                              new AstSub{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
-                                         newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
-            assertp->addFailsp(new AstAssign{
-                flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE}, threadFailCountp});
-            assertp->addFailsp(loopp);
         }
+    }
+
+    // Run actions that may wait, or may refer to their own process, as a process of their own, so
+    // they delay neither the other actions nor the next check of the assertion. Without timing
+    // nothing waits, and no pass lowers the fork.
+    static AstNodeStmt* newActionProcess(AstNodeStmt* const actionsp) {
+        const bool spawns = actionsp->existsAndNext([](const AstNode* const nodep) {
+            const AstFork* const forkp = VN_CAST(nodep, Fork);
+            return nodep->isTimingControl() || VN_IS(nodep, NodeFTaskRef)
+                   || VN_IS(nodep, DisableFork) || (forkp && !forkp->joinType().joinNone());
+        });
+        if (!spawns || !v3Global.opt.timing().isSetTrue()) return actionsp;
+        FileLine* const flp = actionsp->fileline();
+        AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+        forkp->immediateStart(true);
+        forkp->addForksp(new AstForkItem{flp, actionsp});
+        return forkp;
+    }
+
+    // Run the replays attachActionHandlers made in both the pass and the fail action of the
+    // assertion, as the threads of a tick may fail and pass together. They are counted before any
+    // action runs, so an action cannot change the count, such as by raising the disable condition.
+    void addCountedReplays(AstAssert* const assertp) {
+        if (!m_failReplay.countp && !m_passReplay.countp) return;
+        // Without a fail action nothing is added there, as a statement would be taken as one
+        const bool hasFail = assertp->failsp();
+        AstNodeStmt* const failActionsp
+            = hasFail ? assertp->failsp()->unlinkFrBackWithNext() : nullptr;
+        AstNodeStmt* const passActionsp
+            = assertp->passsp() ? assertp->passsp()->unlinkFrBackWithNext() : nullptr;
+        AstNodeStmt* failCountsp = nullptr;
+        AstNodeStmt* failLoopsp = nullptr;
+        AstNodeStmt* passCountsp = nullptr;
+        AstNodeStmt* passLoopsp = nullptr;
+        for (ActionReplay* const replayp : {&m_failReplay, &m_passReplay}) {
+            if (!replayp->countp) continue;
+            if (hasFail) {
+                addCountedReplay(assertp, replayp->countp->cloneTree(false), replayp->failActionp,
+                                 failCountsp, failLoopsp);
+            } else {
+                VL_DO_DANGLING(replayp->failActionp->deleteTree(), replayp->failActionp);
+            }
+            addCountedReplay(assertp, replayp->countp, replayp->passActionp, passCountsp,
+                             passLoopsp);
+            *replayp = ActionReplay{};
+        }
+        if (hasFail) {
+            assertp->addFailsp(failCountsp);
+            assertp->addFailsp(newActionProcess(failActionsp));
+            assertp->addFailsp(failLoopsp);
+        }
+        assertp->addPasssp(passCountsp);
+        if (passActionsp) assertp->addPasssp(newActionProcess(passActionsp));
+        assertp->addPasssp(passLoopsp);
+    }
+
+    // Add to 'countspr' taking the count 'countp', and to 'loopspr' a loop running 'replayp' once
+    // per count above one
+    void addCountedReplay(AstAssert* const assertp, AstNodeExpr* const countp,
+                          AstNodeStmt* const replayp, AstNodeStmt*& countspr,
+                          AstNodeStmt*& loopspr) {
+        FileLine* const flp = assertp->fileline();
+        AstVar* const remainingVarp
+            = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
+                         m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        remainingVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(remainingVarp);
+        countspr = AstNode::addNextNull<AstNodeStmt>(
+            countspr,
+            new AstAssign{flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE}, countp});
+        AstLoop* const loopp = new AstLoop{flp};
+        loopp->addStmtsp(
+            new AstLoopTest{flp, loopp,
+                            new AstGt{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
+                                      newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
+        loopp->addStmtsp(newActionProcess(replayp));
+        loopp->addStmtsp(
+            new AstAssign{flp, new AstVarRef{flp, remainingVarp, VAccess::WRITE},
+                          new AstSub{flp, new AstVarRef{flp, remainingVarp, VAccess::READ},
+                                     newTypedConstp(flp, remainingVarp->dtypep(), 1)}});
+        loopspr = AstNode::addNextNull<AstNodeStmt>(loopspr, loopp);
     }
 
     static bool splitsImplicationPasssp(const AstNodeCoverOrAssert* assertp,
@@ -3798,10 +3882,12 @@ class AssertNfaVisitor final : public VNVisitor {
                && canSplitImplicationPassActions(parts);
     }
 
-    // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
+    // Takes ownership of outputp, and of matchp, matchCountp, failCountp and passCountp if
+    // non-null
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
-                         AstNodeExpr* outputp, AstNodeExpr* matchp, AstNodeExpr* matchCountp,
-                         AstNodeExpr* threadFailCountp) {
+                         AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
+                         AstNodeExpr* matchCountp, AstNodeExpr* failCountp,
+                         AstNodeExpr* passCountp) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -3817,8 +3903,10 @@ class AssertNfaVisitor final : public VNVisitor {
         if (splitsImplicationPasssp(assertp, parts)) {
             splitImplicationPassActions(assertAssertp, parts, matchp);
         } else {
-            attachActionHandlers(assertAssertp, matchp, threadFailCountp);
+            attachActionHandlers(assertAssertp, matchp, senTreep, failCountp, passCountp);
         }
+
+        if (assertAssertp) addCountedReplays(assertAssertp);
 
         AstNode* const innerPropp = propp->propp();
         innerPropp->replaceWith(outputExprp);
@@ -4242,21 +4330,24 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool needMatch = assertAssertp && assertAssertp->passsp()
                                && (!parts.hasImplication || splitImplicationPasssp);
 
-        const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
+        // The rejected threads of a negated property's operand are passes of the property
+        const bool replayFails
+            = assertAssertp && assertAssertp->failsp() && !parts.hasImplication && !negated;
+        const bool replayPasses
+            = assertAssertp && assertAssertp->passsp() && !parts.hasImplication && negated;
+        const bool replayThreads = replayFails || replayPasses;
         // Counting threads counts the failed attempts when each attempt has one thread
-        const bool exactCounts
-            = needsThreadFailReplay && !negated && oneThreadPerAttempt(seqBodyp, true);
-        const auto signals
-            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
-                                 needsThreadFailReplay, needsThreadFailReplay && !negated,
-                                 exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr);
+        const bool exactCounts = replayFails && oneThreadPerAttempt(seqBodyp, true);
+        const auto signals = m_loweringp->lower(
+            assertp, graph, senTreep, result.finalCondp, disableExprp, replayThreads,
+            replayThreads, exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr);
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
-        finishDirective(assertp, parts, outputExprp, matchExprp, signals.matchCountp,
-                        signals.threadFailCountp);
+        finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
+                        replayFails ? signals.threadFailCountp : nullptr,
+                        replayPasses ? signals.threadFailCountp : nullptr);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
