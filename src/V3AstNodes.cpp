@@ -3803,9 +3803,11 @@ void AstPrintTimeScale::dumpJson(std::ostream& str) const {
 void AstPropAlways::dump(std::ostream& str) const {
     Super::dump(str);
     if (isStrong()) str << " [strong]";
+    if (isPlain()) str << " [plain]";
 }
 void AstPropAlways::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isStrong);
+    dumpJsonBoolFuncIf(str, isPlain);
     dumpJsonGen(str);
 }
 void AstPropSpec::dump(std::ostream& str) const {
@@ -3814,11 +3816,13 @@ void AstPropSpec::dump(std::ostream& str) const {
         str << " [" << VString::upcase(propStrength().ascii()) << "]";
     }
     if (fromInstanceChain()) str << " [CHAIN]";
+    if (alwaysReduced()) str << " [ALWAYSREDUCED]";
 }
 void AstPropSpec::dumpJson(std::ostream& str) const {
     if (propStrength() != VPropStrength::DEFAULT)
         dumpJsonStr(str, "strength", propStrength().ascii());
     dumpJsonBoolFuncIf(str, fromInstanceChain);
+    dumpJsonBoolFuncIf(str, alwaysReduced);
     dumpJsonGen(str);
 }
 void AstPull::dump(std::ostream& str) const {

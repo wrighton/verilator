@@ -2132,21 +2132,63 @@ class WidthVisitor final : public VNVisitor {
                                            " (IEEE 1800-2023 16.12.11)");
             }
             bool hasPropertyOp = propp->isMultiCycleSva();
-            if (!hasPropertyOp) {
-                propp->foreach([&](const AstNode* np) {
-                    if (VN_IS(np, Implication) || VN_IS(np, Until) || VN_IS(np, PropSpec)) {
-                        hasPropertyOp = true;
-                    }
-                });
-            }
-            if (hasPropertyOp) {
+            if (!hasPropertyOp) { hasPropertyOp = hasPropertyOperator(propp); }
+            // Not an unbounded always under an 'or' with a true constant operand or an 'and'
+            // with a false one, which its value does not change, see V3AssertNfa
+            if (hasPropertyOp && !(hiUnbounded && decidedByConstant(nodep))) {
                 nodep->v3warn(E_UNSUPPORTED,
-                              "Unsupported: property/sequence operator inside bounded"
-                              " always (IEEE 1800-2023 16.12.11)");
+                              "Unsupported: property/sequence operator inside always"
+                              " (IEEE 1800-2023 16.12.11).");
             }
             VL_DO_DANGLING(fixWidthReduce(propp), propp);
             nodep->dtypeSetBit();
         }
+    }
+    // Whether nodep has a property or sequence operator, also in the body of an instance
+    static bool hasPropertyOperator(const AstNode* nodep) {
+        return nodep->exists([](const AstNode* np) {
+            if (const AstSchemaRef* const refp = VN_CAST(np, SchemaRef)) {
+                const AstNodeSchema* const schemap = refp->schemap();
+                if (const AstSequence* const seqp = VN_CAST(schemap, Sequence)) {
+                    return seqp->exprp()->isMultiCycleSva() || hasPropertyOperator(seqp->exprp());
+                }
+                const AstProperty* const propp = VN_CAST(schemap, Property);
+                return !propp || propp->specp()->propp()->isMultiCycleSva()
+                       || hasPropertyOperator(propp->specp()->propp());
+            }
+            return VN_IS(np, Implication) || VN_IS(np, Until) || VN_IS(np, PropSpec)
+                   || VN_IS(np, Eventually);
+        });
+    }
+    static bool mayBeConstant(const AstNode* nodep) {
+        return !nodep->exists([](const AstNode* np) {
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                return !refp->varp() || !refp->varp()->isParam();
+            }
+            const AstNodeExpr* const exprp = VN_CAST(np, NodeExpr);
+            return (exprp && exprp->isMultiCycleSva()) || VN_IS(np, PropAlways)
+                   || VN_IS(np, Implication) || (VN_IS(np, NodeFTaskRef) && !VN_IS(np, FuncRef));
+        });
+    }
+    static bool decidedByConstant(const AstNode* nodep) {
+        for (const AstNode* upp = nodep->backp(); VN_IS(upp, NodeExpr); upp = upp->backp()) {
+            const bool isOr = VN_IS(upp, LogOr) || VN_IS(upp, SOr);
+            if (isOr || VN_IS(upp, LogAnd) || VN_IS(upp, SAnd)) {
+                const AstNodeBiop* const biopp = VN_AS(upp, NodeBiop);
+                for (const AstNode* const opp : {biopp->lhsp(), biopp->rhsp()}) {
+                    const AstConst* const constp = VN_CAST(opp, Const);
+                    if (constp && !constp->num().isAnyXZ() && constp->isZero() != isOr) {
+                        return true;
+                    }
+                    // Of parameters or function calls, which V3AssertNfa folds, reporting the
+                    // always where they do not decide the operator
+                    if (!constp && mayBeConstant(opp)) return true;
+                }
+            } else if (!VN_IS(upp, LogNot)) {
+                return false;
+            }
+        }
+        return false;
     }
     void visit(AstEventually* nodep) override {
         // IEEE 1800-2023 16.12.13
@@ -7756,6 +7798,15 @@ class WidthVisitor final : public VNVisitor {
                 untilp->v3warn(E_NOTIMING, untilp->verilogKwd() << " requires --timing");
                 untilp->replaceWith(new AstConst{untilp->fileline(), AstConst::BitFalse{}});
                 VL_DO_DANGLING(pushDeletep(untilp), untilp);
+            }
+            AstPropAlways* const alwaysp = VN_CAST(nodep->propp(), PropAlways);
+            if (alwaysp && alwaysp->isPlain()) {
+                // A whole property `always p` is reduced to p, as is equivalent when the
+                // property is attempted at every tick. Unlike under always, p may then contain
+                // property operators.
+                alwaysp->replaceWith(alwaysp->propp()->unlinkFrBack());
+                VL_DO_DANGLING(pushDeletep(alwaysp), alwaysp);
+                nodep->alwaysReduced(true);
             }
             iterateCheckBool(nodep, "Property", nodep->propp(), BOTH);
             userIterateAndNext(nodep->sensesp(), nullptr);

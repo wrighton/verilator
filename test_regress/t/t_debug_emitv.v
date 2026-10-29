@@ -567,6 +567,10 @@ module t (/*AUTOARG*/
   assert_concurrent_else: assert property(prop) else $display("fail");
   assert_concurrent_stmt: assert property(prop) $display("pass");
   assert_concurrent_stmt_else: assert property(prop) $display("pass"); else $display("fail");
+  property p_always;
+    always in;
+  endproperty
+  assert_concurrent_always: assert property (@(posedge clk) p_always);
   assert_concurrent_implication: assert property (@(posedge clk) in |-> ##1 in) $display("pass");
   else $display("fail");
 

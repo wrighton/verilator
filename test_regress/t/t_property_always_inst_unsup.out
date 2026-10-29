@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_property_always_inst_unsup.v:18:41: Unsupported: multi-cycle body in a nested property instance
+                                                          : ... note: In instance 't'
+   18 |   assert property (@(posedge clk) b |-> p_rng);
+      |                                         ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_always_inst_unsup.v:22:41: Unsupported: multi-cycle body in a nested property instance
+                                                          : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) b |-> p_bare);
+      |                                         ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_inst_unsup.v:23:41: Unsupported: multi-cycle body in a nested property instance
+                                                          : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) b |=> p_bare);
+      |                                         ^~~~~~
+%Error: Exiting due to

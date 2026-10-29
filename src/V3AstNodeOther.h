@@ -1911,6 +1911,7 @@ class AstPropSpec final : public AstNode {
     // @astgen op4 := matchCountp : Optional[AstNodeExpr] // Cover sequence matches this tick
     VPropStrength m_propStrength = VPropStrength::DEFAULT;
     bool m_fromInstanceChain = false;  // Body of a property instance whose body is an instance
+    bool m_alwaysReduced = false;  // Of an 'always [0:$] p' reduced to p, as a whole property
 
 public:
     AstPropSpec(FileLine* fl, AstSenItem* sensesp, AstNodeExpr* disablep, AstNodeExpr* propp,
@@ -1930,6 +1931,8 @@ public:
     VPropStrength propStrength() const { return m_propStrength; }
     bool fromInstanceChain() const { return m_fromInstanceChain; }
     void fromInstanceChain(bool flag) { m_fromInstanceChain = flag; }
+    bool alwaysReduced() const { return m_alwaysReduced; }
+    void alwaysReduced(bool flag) { m_alwaysReduced = flag; }
 };
 class AstPull final : public AstNode {
     // @astgen op1 := lhsp : AstNodeExpr

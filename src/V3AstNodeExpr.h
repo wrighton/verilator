@@ -2223,11 +2223,13 @@ class AstPropAlways final : public AstNodeExpr {
     // @astgen op2 := loBoundp : AstNodeExpr
     // @astgen op3 := hiBoundp : AstNodeExpr
     const bool m_isStrong = false;  // s_always
+    const bool m_isPlain = false;  // 'always p', of no range
 public:
     AstPropAlways(FileLine* fl, AstNodeExpr* propp, AstNodeExpr* loBoundp, AstNodeExpr* hiBoundp,
-                  bool isStrong)
+                  bool isStrong, bool isPlain = false)
         : ASTGEN_SUPER_PropAlways(fl)
-        , m_isStrong{isStrong} {
+        , m_isStrong{isStrong}
+        , m_isPlain{isPlain} {
         this->propp(propp);
         this->loBoundp(loBoundp);
         this->hiBoundp(hiBoundp);
@@ -2241,6 +2243,7 @@ public:
     bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
     uint64_t instrCount() const override { V3ERROR_NA_RETURN(0); }
     bool isStrong() const { return m_isStrong; }
+    bool isPlain() const { return m_isPlain; }
     bool isMultiCycleSva() const override { return true; }
 };
 class AstRand final : public AstNodeExpr {

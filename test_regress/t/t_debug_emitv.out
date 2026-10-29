@@ -843,6 +843,16 @@ module t;
             $display("fail");
         end
     end
+    property p_always;
+    @() in
+    endproperty
+    begin : assert_concurrent_always
+        assert property (@(posedge clk) in
+        ) begin
+        end
+        else begin
+        end
+    end
     begin : assert_concurrent_implication
         assert property (@(posedge clk) 
             ???? // IMPLICATION

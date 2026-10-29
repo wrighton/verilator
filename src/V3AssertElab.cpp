@@ -307,8 +307,9 @@ class AssertElabVisitor final : public VNVisitor {
         } else if (specp->sensesp()) {
             schemaRefp->v3warn(E_UNSUPPORTED,
                                "Unsupported: clock event in a nested property instance");
-        } else if (specp->propp()->exists(
-                       [](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
+        } else if (specp->alwaysReduced() || specp->propp()->exists([](const AstNodeExpr* np) {
+                       return np->isMultiCycleSva();
+                   })) {
             schemaRefp->v3warn(E_UNSUPPORTED,
                                "Unsupported: multi-cycle body in a nested property instance");
         } else {
