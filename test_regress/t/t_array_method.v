@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
 // verilog_format: on
 
@@ -77,6 +78,14 @@ module t;
     `checkp(qi, "'{}");
     qi = q.find_last_index with (item == 20);
     `checkp(qi, "'{}");
+
+    // Index results and item.index are int (IEEE 1800-2023 7.12.1, 7.12.4)
+    `checks($typename(q.find_first_index with (item == 2)), "int$[$]");
+    `checks($typename(q.unique_index), "int$[$]");
+    `checkh(q.sum with (int'(item.index - 9 < 0)), 5);
+    qi = q.find_index with (item.index - 2 < 0);
+    qi.sort;
+    `checkp(qi, "'{'h0, 'h1}");
 
     qv = q.min;
     `checkp(qv, "'{'h1}");

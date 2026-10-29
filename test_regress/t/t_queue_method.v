@@ -165,6 +165,44 @@ module t;
 
     qi = q.find_index with (item.index == 2);
     `checkp(qi, "'{'h2}");
+    // Index results and item.index are int (IEEE 1800-2023 7.12.1, 7.12.4)
+    `checks($typename(q.find_first_index with (item == 2)), "int$[$]");
+    `checks($typename(q.find_last_index with (item == 2)), "int$[$]");
+    `checks($typename(q.unique_index), "int$[$]");
+    qv = q.find with (item.index - 2 < 0);
+    `checkh(qv.size(), 2);
+    qv = q.find_first with (item.index - 2 < 0);
+    `checkh(qv.size(), 1);
+    qv = q.find_last with (item.index - 2 < 0);
+    `checkh(qv.size(), 1);
+    qi = q.unique_index with (item.index - 2 < 0);
+    `checkh(qi.size(), 2);
+    qv = q.min with (item.index - 9 < 0 ? -item : item);
+    qvunused = q.max();
+    `checkh(qv[0], qvunused[0]);
+    qv = q.unique with (item.index - 9 < 0 ? item : 0);
+    qvunused = q.unique();
+    `checkh(qv.size(), qvunused.size());
+    begin
+      int sq[$];
+      sq = '{0, 9, 3};
+      sq.sort with ((item + item.index - 1 < 5 ? 10 : 0) + item);
+      `checkh(sq[0], 9);
+      `checkh(sq[1], 0);
+      `checkh(sq[2], 3);
+    end
+    qi = q.find_index with (item.index - 2 < 0);
+    qi.sort;
+    `checkp(qi, "'{'h0, 'h1}");
+    `checkh(q.sum with (int'(item.index - 2 < 0)), 2);
+    `checks($typename(q.map with (item.index)), "int$[$]");
+    `checks($typename(string_q.find_index with (item == "a")), "int$[$]");
+    begin
+      // An index the element type cannot hold
+      bit [2:0] nq[$];
+      for (int n = 0; n < 100; ++n) nq.push_back(n == 77 ? 3'd5 : 3'd0);
+      `checkh(77 inside {nq.find_index() with (item != 0)}, 1'b1);
+    end
     qi = q.find_index with (item.index == item);
     `checkp(qi, "'{'h2, 'h3, 'h4}");
 
