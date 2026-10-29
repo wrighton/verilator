@@ -1705,6 +1705,13 @@ public:
             return buildGotoRep(repp, entryVtxp);
         }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
+            // A delay ring also holds attempts that have not reached the start yet, which the
+            // guard must neither clear nor reject, so start from a plain vertex after it
+            if (entryVtxp->m_delayRingSize) {
+                SvaStateVertex* const startp = scopedCreateVertex();
+                guardedLink(entryVtxp, startp);
+                entryVtxp = startp;
+            }
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep, wantBoolLeaf);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
