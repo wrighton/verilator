@@ -5544,6 +5544,22 @@ class AssertNfaVisitor final : public VNVisitor {
             seqBodyp = notp->lhsp();
         }
 
+        // A negated unbounded always passes when its operand fails, which the NFA cannot
+        // express as it has no pending state for the always
+        const AstNode* negAlwaysp = nullptr;
+        propp->exists([&](const AstLogNot* notp) {
+            return notp->exists([&](const AstPropAlways* alwaysp) {
+                if (VN_IS(alwaysp->hiBoundp(), Unbounded)) negAlwaysp = alwaysp;
+                return negAlwaysp != nullptr;
+            });
+        });
+        if (negAlwaysp) {
+            negAlwaysp->v3warn(E_UNSUPPORTED,
+                               "Unsupported: unbounded 'always' in a negated property");
+            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+            return;
+        }
+
         const char* const propertyControlp
             = unsupportedPropertyControl(assertp, seqBodyp, negated);
 

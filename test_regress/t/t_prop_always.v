@@ -41,6 +41,8 @@ module t (
   // Bare always (collapses to immediate P).
   assert property (@(posedge clk) always 1'b1);
 
+  // A bounded always under not is supported, unlike an unbounded one.
+  assert property (@(posedge clk) not always[0: 1] a_low);
 
   // Bounded weak always over constant-true input.
   assert property (@(posedge clk) always[0: 3] a_high) high_bounded_pass_q.push_back(cyc);
