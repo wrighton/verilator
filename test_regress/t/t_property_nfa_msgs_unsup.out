@@ -49,16 +49,20 @@
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:64:13: Unsupported: Bounded ranged cycle delay in a sequence prefix
    64 |       a |-> ##[1:2] (a | b | c | d | e) ##1 (a | b | c | d | e));
       |             ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:77:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:68:43: Unsupported: sequence antecedent of an implication in a negated property
                                                        : ... note: In instance 't'
-   77 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
+   68 |   assert property (@(posedge clk) not ((a ##1 b) |=> c));
+      |                                           ^~
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:72:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
+                                                       : ... note: In instance 't'
+   72 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
       |                                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:77:83: Unsupported: 'not' of a multi-cycle operand inside another property operator
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:72:83: Unsupported: 'not' of a multi-cycle operand inside another property operator
                                                        : ... note: In instance 't'
-   77 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
+   72 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
       |                                                                                   ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:80:37: Unsupported: property 'or' with an operand ending in a ranged delay
-   80 |   assert property (@(posedge clk) a or (b ##[1:2] c));
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:75:37: Unsupported: property 'or' with an operand ending in a ranged delay
+   75 |   assert property (@(posedge clk) a or (b ##[1:2] c));
       |                                     ^~
 %Error: t/t_property_nfa_msgs_unsup.v:49:22: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                            : ... note: In instance 't'
@@ -71,33 +75,33 @@
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
    49 |   assert property (a [* 2]);
       |   ^~~~~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:67:49: Unsupported: ranged consecutive repetition in this context
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:78:49: Unsupported: ranged consecutive repetition in this context
                                                        : ... note: In instance 't'
-   67 |   always @(posedge clk) assert property (a |-> b[*1:2]);
+   78 |   always @(posedge clk) assert property (a |-> b[*1:2]);
       |                                                 ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:68:43: Unsupported: ranged consecutive repetition in this context
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:79:43: Unsupported: ranged consecutive repetition in this context
                                                        : ... note: In instance 't'
-   68 |   always @(posedge clk) assert property (b[+]);
+   79 |   always @(posedge clk) assert property (b[+]);
       |                                           ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:69:49: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:80:49: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
                                                        : ... note: In instance 't'
-   69 |   always @(posedge clk) assert property (a |-> b[->1:2]);
+   80 |   always @(posedge clk) assert property (a |-> b[->1:2]);
       |                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:70:51: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:81:51: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
                                                        : ... note: In instance 't'
-   70 |   always @(posedge clk) assert property (b[->1:2] |-> c);
+   81 |   always @(posedge clk) assert property (b[->1:2] |-> c);
       |                                                   ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:72:43: Unsupported: ranged consecutive repetition in this context
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:83:43: Unsupported: ranged consecutive repetition in this context
                                                        : ... note: In instance 't'
-   72 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
+   83 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
       |                                           ^~
-%Error: t/t_property_nfa_msgs_unsup.v:74:26: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+%Error: t/t_property_nfa_msgs_unsup.v:85:26: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                            : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
-   74 |   assert property (a |-> b[->2]);
+   85 |   assert property (a |-> b[->2]);
       |                          ^
-%Error: t/t_property_nfa_msgs_unsup.v:74:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+%Error: t/t_property_nfa_msgs_unsup.v:85:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
-   74 |   assert property (a |-> b[->2]);
+   85 |   assert property (a |-> b[->2]);
       |   ^~~~~~
 %Error: Exiting due to
