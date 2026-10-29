@@ -44,6 +44,33 @@ module t (
   // A zero-lower-bound weak always remains temporal even though it starts at entry.
   assert property (@(posedge clk) (always[0: $] a_low) or 1'b1);
   assert property (@(posedge clk) 1'b1 or(always[0: $] a_low));
+  // So does one under an operator its constant or parameter operands decide, which builds as
+  // its value
+  localparam int I = 2;
+  localparam bit [3:0] W = 4'd3;
+  localparam bit T = 1'b1;
+  localparam bit F = 1'b0;
+  int decided_passes = 0, decided_fails = 0;
+  // verilator lint_off WIDTHTRUNC
+  assert property (@(posedge clk) I or (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) W or (always[0: $] a_low)) ++decided_passes;
+  // verilator lint_on WIDTHTRUNC
+  localparam bit [3:0] PV = 4'b0100;
+  assert property (@(posedge clk) (T == 1) or (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) (I != 0) or (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) (I > 1) or (always[1: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) PV[2] or (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) (I == 2 ? 1'b1 : 1'b0) or (always[0: $] a_low))
+    ++decided_passes;
+  assert property (@(posedge clk) !F or (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) (I == 2) or (a_high |-> always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) accept_on (1'b1) (always[0: $] a_low)) ++decided_passes;
+  assert property (@(posedge clk) (1'b1 or always[0: $] a_low) or (always[0: $] a_low))
+    ++decided_passes;
+  assert property (@(posedge clk) F and (always[0: $] a_high))
+  else ++decided_fails;
+  assert property (@(posedge clk) reject_on (1'b1) (always[0: $] a_high))
+  else ++decided_fails;
 
   // Bounded weak always over constant-true input.
   assert property (@(posedge clk) always[0: 3] a_high) high_bounded_pass_q.push_back(cyc);
@@ -93,6 +120,8 @@ module t (
       `checkd(high_bounded_pass_q[0], 3);  // Other sims: 4
       `checkd(high_bounded_pass_q[$], 18);
       // Degenerate [0:0]: K=0..18 succeed at cyc K = 0..18.
+      `checkd(decided_passes, 11 * 19);
+      `checkd(decided_fails, 2 * 19);
       `checkd(high_degenerate_pass_q.size(), 19);
       `checkd(high_degenerate_pass_q[0], 0);  // Some other sims: 1
       `checkd(high_degenerate_pass_q[$], 18);
