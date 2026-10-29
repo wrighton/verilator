@@ -3411,6 +3411,7 @@ class ParamVisitor final : public VNVisitor {
             }
             varp->dtypep(nullptr);
             varp->childDTypep(portp->subDTypep()->elemDTypep()->cloneTree(false));
+            varp->user2(false);  // Not processed yet, though cloned from the processed port
             portp->addNextHere(varp);
             return;
         }
@@ -3716,6 +3717,9 @@ class ParamVisitor final : public VNVisitor {
             if (m_modp->isTop()) {
                 iterate(ParamProcessor::arraySubDTypeDeepp(nodep->subDTypep()));
             }
+            // The element variables carry the interface parameters from here on
+            AstIfaceRefDType* const irefp = VN_AS(nodep->subDTypep()->elemDTypep(), IfaceRefDType);
+            if (irefp->paramsp()) pushDeletep(irefp->paramsp()->unlinkFrBackWithNext());
         }
         // Build cache of interface port names as we encounter them
         if (nodep->isIfaceRef()) { m_ifacePortNames.insert(nodep->name()); }
