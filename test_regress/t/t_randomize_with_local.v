@@ -25,10 +25,15 @@ endclass
 // 'local::this' and 'local::super' (IEEE 1800-2023 18.7.1)
 class Base;
   int blim;
+  int slim;
+  function void set_base_slim(int v);
+    slim = v;
+  endfunction
 endclass
 class Sub extends Base;
   rand int x;
   int lim;
+  int slim;  // Shadows Base::slim
   Sub peer;
   function int get_lim();
     return lim;
@@ -45,6 +50,9 @@ class Sub extends Base;
   endfunction
   function int rand_this_super(Sub other);
     return other.randomize() with { x == local::this.super.blim + 1; };
+  endfunction
+  function int rand_super_shadow(Sub other);
+    return other.randomize() with { x == local::super.slim + local::this.super.slim; };
   endfunction
   function int rand_chain(Sub other);
     return other.randomize() with { x == local::this.peer.lim + local::this.get_lim(); };
@@ -118,6 +126,11 @@ module t;
       `checkd(b.x, i * 10 + 5);
       `checkd(a.rand_chain(b), 1);
       `checkd(b.x, i * 20 + 10);
+      a.slim = 1000;
+      a.set_base_slim(i * 10 + 8);
+      b.set_base_slim(2000);
+      `checkd(a.rand_super_shadow(b), 1);
+      `checkd(b.x, i * 20 + 16);
     end
   end
 
