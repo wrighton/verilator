@@ -4,5 +4,6 @@
 [25] %Error: t_assert_pass_only.v:45: Assertion failed in t: 'assert' failed.
 [25] %Error: t_assert_pass_only.v:26: Assertion failed in t: 'assert' failed.
 [25] %Error: t_assert_pass_only.v:27: Assertion failed in t: 'assert' failed.
+[25] %Error: t_assert_pass_only.v:28: Assertion failed in t: 'assert' failed.
 [25] %Error: t_assert_pass_only.v:44: Assertion failed in t: 'assert' failed.
 *-* All Finished *-*
