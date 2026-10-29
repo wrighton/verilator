@@ -9005,6 +9005,36 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    // True if an argument is valid on the left-hand side of a procedural assignment
+    static bool isArgLvalue(const AstNodeExpr* nodep) {
+        // Checked as parsed, before its PRELIM visit
+        if (VN_IS(nodep, NodeVarRef) || VN_IS(nodep, MemberRef)) return true;
+        // An assignment pattern writes each value it holds, not its keys (IEEE 1800-2023
+        // 10.9, A.8.5)
+        if (const AstPattern* const patternp = VN_CAST(nodep, Pattern)) {
+            for (const AstPatternItem* itemp = patternp->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), PatternItem)) {
+                for (const AstNode* valuep = itemp->lhssp(); valuep; valuep = valuep->nextp()) {
+                    if (!isArgLvalue(VN_AS(valuep, NodeExpr))) return false;
+                }
+            }
+            return true;
+        }
+        if (const AstNodePreSel* const selp = VN_CAST(nodep, NodePreSel)) {
+            return isArgLvalue(selp->fromp());
+        }
+        if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+            return isArgLvalue(streamp->lhsp());
+        }
+        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            return isArgLvalue(concatp->lhsp()) && isArgLvalue(concatp->rhsp());
+        }
+        // The parser makes a concatenation a replication by one
+        if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            return repp->countp()->isOne() && isArgLvalue(repp->srcp());
+        }
+        return false;
+    }
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -9027,6 +9057,16 @@ class WidthVisitor final : public VNVisitor {
                 AstArg* const argp = tconnect.second;
                 AstNodeExpr* pinp = argp->exprp();
                 if (!pinp) continue;  // Argument error we'll find later
+                // A method call may be revisited, so check each argument once, as parsed,
+                // before width and string conversion. A constant argument is reported later in
+                // V3Task
+                if (!argp->didWidthAndSet() && portp->isWritable() && !portp->isRef()
+                    && !VN_IS(pinp, Const) && !isArgLvalue(pinp)) {
+                    pinp->v3error("Function/task " << portp->direction().prettyName()
+                                                   << " argument " << portp->prettyNameQ()
+                                                   << " connected to an expression that cannot"
+                                                      " be assigned (IEEE 1800-2023 13.5).");
+                }
                 // Prelim may cause the node to get replaced; we've lost our
                 // pointer, so need to iterate separately later
                 if (portp->attrSFormat()
