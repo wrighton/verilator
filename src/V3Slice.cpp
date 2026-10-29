@@ -183,7 +183,8 @@ class SliceVisitor final : public VNVisitor {
             = nodep->exists([&](const AstVarRef* refp) -> bool { return refp->varp()->isSc(); });
         // Slicing would evaluate an impure side once per element, so copy the whole array
         const bool impure = !nodep->lhsp()->isPure() || !nodep->rhsp()->isPure();
-        if (!hasSc && !VN_IS(nodep->lhsp(), ConsArray) && (!v3Global.opt.fSlice() || impure)) {
+        const bool consLhs = VN_IS(nodep->lhsp(), ConsArray);
+        if (!hasSc && !consLhs && (!v3Global.opt.fSlice() || impure)) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
         }
@@ -191,7 +192,7 @@ class SliceVisitor final : public VNVisitor {
         // Skip optimization if array is too large
         const int elements = arrayp->rangep()->elementsConst();
         const int elementLimit = v3Global.opt.fSliceElementLimit();
-        if (elements > elementLimit && elementLimit > 0) {
+        if (!consLhs && elements > elementLimit && elementLimit > 0) {
             ++m_statSliceElementSkips;
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
@@ -232,6 +233,27 @@ class SliceVisitor final : public VNVisitor {
         return true;
     }
 
+    // Split an assignment to a structure pattern into an assignment per member
+    bool assignConsStruct(AstNodeAssign* nodep) {
+        // Such an lvalue comes e.g. from an output port connection (IEEE 1800-2023 23.3.3)
+        AstConsStruct* const consp = VN_CAST(nodep->lhsp(), ConsStruct);
+        if (!consp) return false;
+        readRhsOnce(nodep);
+        AstNodeAssign* newlistp = nullptr;
+        for (AstConsStructItem* itemp = consp->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsStructItem)) {
+            // Original node is replaced, so it is safe to copy it one time even if it is impure.
+            AstNodeExpr* const fromp = nodep->rhsp()->cloneTree(false, newlistp != nullptr);
+            AstStructSel* const selp
+                = new AstStructSel{fromp->fileline(), fromp, itemp->memberp()};
+            newlistp = AstNode::addNext(newlistp,
+                                        nodep->cloneType(itemp->valuep()->unlinkFrBack(), selp));
+        }
+        nodep->replaceWith(newlistp);
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        return true;
+    }
+
     void visit(AstNodeAssign* nodep) override {
         // Called recursively on newly created assignments
         if (nodep->user1SetOnce()) return;  // Process once
@@ -241,7 +263,7 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);  // Set in assignOptimize
         m_assignError = false;
         m_assignp = nodep;
-        if (assignOptimize(nodep)) return;
+        if (assignOptimize(nodep) || assignConsStruct(nodep)) return;
         iterateChildren(nodep);
     }
 
