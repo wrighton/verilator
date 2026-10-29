@@ -616,6 +616,14 @@ const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
     return nullptr;
 }
+void AstAssert::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (failsLeadPass()) str << " [FAILSLEADPASS]";
+}
+void AstAssert::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, failsLeadPass);
+    Super::dumpJson(str);
+}
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : AstAssertCtl{fl,

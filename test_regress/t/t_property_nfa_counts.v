@@ -228,7 +228,8 @@ module t;
 
   always @(negedge clk) begin
     if (cyc == 12) begin
-      `checkd(imp_pass, 10);
+      // Vacuous from 1, also where the attempt of 0 fails
+      `checkd(imp_pass, 11);
       `checkd(imp_fail, 1);
       `checkd(chain_pass, 2);
       `checkd(chain_fail, 11);
