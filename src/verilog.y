@@ -5419,13 +5419,24 @@ exprScope<nodeExprp>:               // scope and variable for use to inside an e
         |       yD_ROOT                                 { $$ = new AstParseRef{$<fl>1, "$root"}; }
         |       idArrayed                               { $$ = $1; }
         |       packageClassScope idArrayed             { $$ = AstDot::newIfPkg($2->fileline(), $1, $2); }
+        //                      // IEEE: class_qualifier: local:: implicit_class_handle
+        |       localNextId yP_COLONCOLON yTHIS
+                        { $$ = new AstDot{$2, true, $1, AstParseRef::newThis($<fl>3)}; }
+        |       localNextId yP_COLONCOLON ySUPER
+                        { $$ = new AstDot{$2, true, $1, AstParseRef::newSuper($<fl>3)}; }
         |       ~l~expr '.' idArrayed                   { $$ = new AstDot{$<fl>2, false, $1, $3}; }
-        //                      // expr below must be a "yTHIS"
+        //                      // expr below must be a "yTHIS" or "local::this"
         |       ~l~expr '.' ySUPER
                         { AstParseRef* const anodep = VN_CAST($1, ParseRef);
+                          AstDot* const localp = VN_CAST($1, Dot);
+                          AstParseRef* const localThisp
+                              = localp ? VN_CAST(localp->rhsp(), ParseRef) : nullptr;
                           if (anodep && anodep->isThis()) {
                               $$ = AstParseRef::newSuper($<fl>1);
                               $1->deleteTree();
+                          } else if (localThisp && localThisp->isThis()) {
+                              $$ = $1;
+                              localThisp->name("super");
                           } else {
                               $$ = $1;  $$->v3error("Syntax error: 'super' must be first name component, or after 'this.'");
                           }
