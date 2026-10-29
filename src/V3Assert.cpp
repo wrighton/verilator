@@ -396,6 +396,19 @@ template <typename T_Node, typename T_Value>
 using SameTreeAndVarsMap
     = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
 
+void V3AssertCommon::removeActualReductions(const std::vector<AstNodeExpr*>& actualps) {
+    // V3Width reduces a reference to an untyped formal argument used as a boolean, as its type is
+    // only known from the actual argument (IEEE 1800-2023 16.8). A sequence or property
+    // instance is not an operand of a reduction, and for any other single-bit actual argument the
+    // reduction is an identity.
+    for (AstNodeExpr* const actualp : actualps) {
+        AstRedOr* const redOrp = VN_CAST(actualp->firstAbovep(), RedOr);
+        if (!redOrp || actualp->width() != 1) continue;
+        redOrp->replaceWith(actualp->unlinkFrBack());
+        VL_DO_DANGLING(redOrp->deleteTree(), redOrp);
+    }
+}
+
 // All executions of an action share its static variables, initialized once, and each has its
 // own automatic variables (IEEE 1800-2023 6.21). So the clone refers to the original static
 // declarations, and renames its automatic ones, which V3Begin may lift to the same scope.
