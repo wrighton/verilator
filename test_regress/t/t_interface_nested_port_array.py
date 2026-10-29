@@ -13,10 +13,10 @@ test.scenarios('linter')
 
 # Issue #5066: Nested interface ports through interface arrays
 # (e.g., l2.l1[0] where l1 is an interface array inside interface l2).
-# Every interface use is elaborated on a copy, but V3LinkDot cannot yet
-# resolve the alias for an array element selection through a port and
-# reports it as unsupported. This test documents the current behavior and
-# should be updated when full support is added.
+# Elements of nested interface arrays as port actuals are resolved, but a
+# nested interface reached through a chain of interface ports is not yet.
+# This test documents the current behavior and should be updated when
+# full support is added.
 test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.passes()
