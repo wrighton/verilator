@@ -944,6 +944,13 @@ private:
         sizep->dtypep(refp->findBasicDType(VBasicDTypeKwd::UINT32));
         return sizep;
     }
+    void visit(AstPropAlways* nodep) override {
+        // V3AssertNfa lowers an always it supports, as of an attempt of a property with a clock
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: always in this property or context"
+                                     " (IEEE 1800-2023 16.12.11).");
+        nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstEventually* nodep) override {
         if (v3Global.opt.timing().isSetFalse() || !v3Global.opt.timing().isSetTrue()) {
             nodep->v3warn(E_NOTIMING, nodep->verilogKwd() << " requires --timing");
