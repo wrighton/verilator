@@ -65,9 +65,9 @@ module t (
     end
     #1 disable_now = 0;
     @(negedge clk) begin
-      // The three attempts in the delay fail; over the range they are not told apart yet, so
-      // its count is not checked (known limit)
+      // The three attempts in the delay fail
       `checkd(fixed_fail, 3);
+      `checkd(range_fail, 3);
       // The three attempts in the delay and the one starting on the drop
       `checkd(negated_pass, 4);
       `checkd(negated_cover, 1);
