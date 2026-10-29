@@ -55,4 +55,44 @@
                                                             : ... note: In instance 't'
    28 |   assert property (@(posedge clk) 1'bx or (always [0:$] a));
       |                                            ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:30:36: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   30 |   assert property (@(posedge clk) (always a) and b);
+      |                                    ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:31:36: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   31 |   assert property (@(posedge clk) (always a) or b);
+      |                                    ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:32:39: Unsupported: unbounded 'always' in a negated property.
+                                                            : ... note: In instance 't'
+   32 |   assert property (@(posedge clk) not always a);
+      |                                       ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:33:45: Unsupported: unbounded 'always' in a negated property.
+                                                            : ... note: In instance 't'
+   33 |   assert property (@(posedge clk) a |-> not always b);
+      |                                             ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:34:42: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   34 |   assert property (@(posedge clk) (a |-> always b) or abrt);
+      |                                          ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:35:51: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   35 |   assert property (@(posedge clk) a |=> (abrt |-> always b));
+      |                                                   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:36:44: Unsupported: unbounded 'always' in complex property expression.
+                                                            : ... note: In instance 't'
+   36 |   assert property (@(posedge clk) 1'bx or (always a));
+      |                                            ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:38:47: Unsupported: always in this property or context (IEEE 1800-2023 16.12.11).
+                                                            : ... note: In instance 't'
+   38 |   assert property (@(posedge clk) b [= 1] |-> always a);
+      |                                               ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:40:11: Unsupported: always in this property or context (IEEE 1800-2023 16.12.11).
+                                                            : ... note: In instance 't'
+   40 |     b |-> always a;
+      |           ^~~~~~
+%Error-UNSUPPORTED: t/t_property_always_nested_unsup.v:47:48: Unsupported: always in this property or context (IEEE 1800-2023 16.12.11).
+                                                            : ... note: In instance 't'
+   47 |   always @(posedge clk) assert property (b |-> always a);
+      |                                                ^~~~~~
 %Error: Exiting due to
