@@ -63,6 +63,11 @@ module t (
   assert property (@(posedge clk)
       a |-> ##[1:2] (a | b | c | d | e) ##1 (a | b | c | d | e));
 
+  // A negated implication's vacuous success is tracked only at the end of the property
+  // and for a boolean antecedent
+  assert property (@(posedge clk) not ((a ##1 b) |=> c));
+  assert property (@(posedge clk) not ((a |=> b) or c));
+
   // A ranged repetition in a procedural assertion that takes the block's clock
   always @(posedge clk) assert property (a |-> b[*1:2]);
   always @(posedge clk) assert property (b[+]);
