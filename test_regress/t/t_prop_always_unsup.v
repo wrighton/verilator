@@ -8,9 +8,15 @@ module t (input clk);
   logic a;
   logic b;
 
-  // Nested sequence/property operators inside bounded always.
+  // Nested sequence/property operators inside always.
   assert property (@(posedge clk) always [0:3] (a |-> b));
   assert property (@(posedge clk) always [0:3] (a |=> b));
   assert property (@(posedge clk) always [0:3] (a ##1 b));
+  assert property (@(posedge clk) b |-> always (a |-> b));
+  assert property (@(posedge clk) b |-> always (s_eventually a));
+  sequence s_ab;
+    a ##1 b;
+  endsequence
+  assert property (@(posedge clk) b |-> always s_ab);
 
 endmodule
