@@ -1,0 +1,78 @@
+%Error: t/t_func_out_nonlvalue_bad.v:126:13: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  126 |     t_out(a + b);
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_out_nonlvalue_bad.v:127:19: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  127 |     r = f_inout(a | b);
+      |                   ^
+%Error: t/t_func_out_nonlvalue_bad.v:128:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  128 |     t_out(f_val());
+      |           ^~~~~
+%Error: t/t_func_out_nonlvalue_bad.v:129:20: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  129 |     t_out((a == 1) ? b : r);
+      |                    ^
+%Error: t/t_func_out_nonlvalue_bad.v:130:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  130 |     t_out({lo, hi + 16'd1});
+      |           ^
+%Error: t/t_func_out_nonlvalue_bad.v:131:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  131 |     t_out({lo - 16'd1, hi});
+      |           ^
+%Error: t/t_func_out_nonlvalue_bad.v:132:13: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  132 |     t_out({2{lo}});
+      |             ^
+%Error: t/t_func_out_nonlvalue_bad.v:133:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  133 |     t_out({lo, 16'd0});
+      |           ^
+%Error: t/t_func_out_nonlvalue_bad.v:134:14: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  134 |     t_inout8({lo[3:0], 4'h3});
+      |              ^
+%Error: t/t_func_out_nonlvalue_bad.v:135:14: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  135 |     t_inout8({lo[3:0], {2{2'b01}}});
+      |              ^
+%Error: t/t_func_out_nonlvalue_bad.v:137:14: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  137 |     t_inout8({lo[3:0], 3'h3});
+      |              ^
+%Error: t/t_func_out_nonlvalue_bad.v:138:14: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  138 |     t_inout8({lo[3:0], 5'h3});
+      |              ^
+%Error: t/t_func_out_nonlvalue_bad.v:139:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  139 |     t_arr('{a, 7});
+      |           ^~
+%Error: t/t_func_out_nonlvalue_bad.v:140:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  140 |     t_arr('{a, b + 1});
+      |           ^~
+%Error: t/t_func_out_nonlvalue_bad.v:141:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  141 |     t_arr('{0: f_val(), 1: b});
+      |           ^~
+%Error: t/t_func_out_nonlvalue_bad.v:142:14: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  142 |     t_arr_io('{a, 3});
+      |              ^~
+%Error: t/t_func_out_nonlvalue_bad.v:143:11: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  143 |     t_arr('{default: 0});
+      |           ^~
+%Error: t/t_func_out_nonlvalue_bad.v:144:10: Function/task output argument 'o' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  144 |     t_ps('{pa: lo[3:0], pb: 4'h3});
+      |          ^~
+%Error: t/t_func_out_nonlvalue_bad.v:146:21: Function/task inout argument 'io' connected to an expression that cannot be assigned (IEEE 1800-2023 13.5).
+                                           : ... note: In instance 't'
+  146 |     r = c.f_inout(a - b);
+      |                     ^
+%Error: Exiting due to
