@@ -53,6 +53,10 @@ public:
     static bool refsSvaFormal(const AstNode* nodep) VL_MT_DISABLED;
     // Clone an action block for one more execution site, naming its automatics from names
     static AstNodeStmt* cloneAction(AstNodeStmt* actionp, V3UniqueNames& names) VL_MT_DISABLED;
+    // Give the reads of local variables in one property instance their initial value
+    static void lowerSvaLocalVarInits(
+        AstProperty* propp, AstPropSpec* bodyp,
+        const std::unordered_map<const AstVar*, AstVar*>& localVarMap) VL_MT_DISABLED;
     // Clock inferred from an always procedure, or nullptr (IEEE 1800-2023 16.14.6)
     static AstSenItem* inferredClock(const AstAlways* alwaysp) VL_MT_DISABLED;
     // Relink a body inlined at instp to the instancing scope, returning the possibly replaced body
