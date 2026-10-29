@@ -604,11 +604,6 @@ public:
     void visit(AstCvtArrayToPacked* nodep) override {
         AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
         AstNodeDType* const elemDtp = fromDtp->subDTypep()->skipRefp();
-        const bool descending = [&]() {
-            if (const AstUnpackArrayDType* const unpackDtp = VN_CAST(fromDtp, UnpackArrayDType))
-                return !unpackDtp->declRange().ascending();
-            return false;
-        }();
         puts("VL_PACK_");
         emitIQW(nodep);
         puts("_");
@@ -619,14 +614,10 @@ public:
                                     : nodep->packedWidth() <= VL_QUADSIZE,
                     nodep, "Packed width does not fit the result");
         const string packedWidth = cvtToStr(nodep->packedWidth());
-        if (descending) {
-            // Wrap source in VL_PACK_REVERSED so VL_PACK sees ascending order
-            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, VL_PACK_REVERSED(%li))",
-                       nodep->fromp(), elemDtp, nullptr);
-        } else {
-            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, %li)", nodep->fromp(), elemDtp,
-                       nullptr);
-        }
+        emitOpName(nodep,
+                   "(" + packedWidth + ", %rw, %P, " + EmitCUtil::unpackReverseCall(fromDtp)
+                       + "(%li))",
+                   nodep->fromp(), elemDtp, nullptr);
     }
 
     void visit(AstCvtArrayToString* nodep) override {
@@ -730,7 +721,7 @@ public:
         bool paren = true;
         bool decind = false;
         bool rhs = true;
-        bool reverseUnpack = false;  // Set for descending CvtPackedToArray
+        std::string reverseUnpackCall;  // Set for CvtPackedToArray with descending dimensions
         const AstUnpackArrayDType* const unpackDtp
             = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
@@ -801,8 +792,7 @@ public:
             puts(", ");
             rhs = false;
             iterateAndNextConstNull(castp->fromp());
-            // Descending unpacked dest: reverse after unpack
-            if (unpackDtp && !unpackDtp->declRange().ascending()) reverseUnpack = true;
+            reverseUnpackCall = EmitCUtil::unpackReverseCall(castp->dtypep());
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
             if (castp->reverse()) {
@@ -862,8 +852,9 @@ public:
         if (paren) puts(")");
         if (decind) ofp()->blockDec();
         puts(";\n");
-        if (reverseUnpack) {
-            puts("VL_UNPACK_REVERSED(");
+        if (!reverseUnpackCall.empty()) {
+            iterateAndNextConstNull(nodep->lhsp());
+            puts(" = " + reverseUnpackCall + "(");
             iterateAndNextConstNull(nodep->lhsp());
             puts(");\n");
         }
