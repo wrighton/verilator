@@ -513,6 +513,7 @@ class UndrivenVisitor final : public VNVisitorConst {
     bool m_inInitialSetup = false;  // In InitialAutomatic*/InitialStatic* assignment LHS
     bool m_inInitialStatic = false;  // In InitialStatic
     bool m_inProcAssign = false;  // In procedural assignment
+    bool m_inForce = false;  // In force/release target, which overrides rather than drives
     bool m_inFTaskRef = false;  // In function or task call
     bool m_inInoutOrRefPin = false;  // Connected to pin that is inout
     const AstPin* m_drivingPinp = nullptr;  // In a pin of an output port, which drives its net
@@ -999,7 +1000,10 @@ class UndrivenVisitor final : public VNVisitorConst {
             UndrivenVarEntry* const entryp = getEntryp(nodep->varp(), usr);
             const bool fdrv = nodep->access().isWriteOrRW()
                               && nodep->varp()->attrFileDescr();  // FD's are also being read from
-            if (m_inBBox || nodep->access().isWriteOrRW()) {
+            if (m_inForce && nodep->access().isWriteOrRW()) {
+                // An override drives the variable but is not a competing writer.
+                entryp->drivenWhole(nodep);
+            } else if (m_inBBox || nodep->access().isWriteOrRW()) {
                 if (usr == 2 && m_alwaysCombp && entryp->isUsedNotDrivenAny()) {
                     UINFO(9, " Full bus.  Entryp=" << cvtToHex(entryp));
                     warnAlwCombOrder(nodep, entryp->firstUsedNotDrivenp());
@@ -1077,6 +1081,8 @@ class UndrivenVisitor final : public VNVisitorConst {
         iterateConst(nodep->rhsp());
         VL_RESTORER(m_inInitial);
         m_inInitial = false;
+        VL_RESTORER(m_inForce);
+        m_inForce = true;
         iterateConst(nodep->lhsp());
     }
     void visit(AstAssignW* nodep) override {
@@ -1092,6 +1098,8 @@ class UndrivenVisitor final : public VNVisitorConst {
     void visit(AstRelease* nodep) override {
         VL_RESTORER(m_inInitial);
         m_inInitial = false;
+        VL_RESTORER(m_inForce);
+        m_inForce = true;
         iterateConst(nodep->lhsp());
     }
     void visit(AstInitial* nodep) override {
