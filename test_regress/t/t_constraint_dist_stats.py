@@ -41,5 +41,8 @@ test.file_grep_not(test.obj_dir + '/vlt_sim.log', r'DIST weighting limited:')
 
 # Sparse feasible buckets may legitimately run out of uniform points.
 test.execute(all_run_flags=run_flags + ['+dist_point_cases', '+verilator+debugi+1'])
+# The sparse point cases must exercise the limited-sampling debug message.
+test.file_grep(test.obj_dir + '/vlt_sim.log',
+               r'DIST weighting limited: no uniform point found in the selected bucket')
 
 test.passes()

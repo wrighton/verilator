@@ -43,6 +43,26 @@ class StagedDist;
   }
 endclass
 
+class ClippedMassBase;
+  rand bit [7:0] x, offset;
+  bit enabled;
+  constraint c {
+    offset == 8'd0;
+    x >= 8'd102;
+    if (enabled) {
+      (x + offset) dist {[8'd100:8'd102] := 1, 8'd103 :/ 1, 8'd99 := 65535};
+    } else x == 8'd104;
+  }
+endclass
+
+class ClippedMass extends ClippedMassBase;
+  rand bit [7:0] tag;
+  rand bit [7:0] spare;
+  bit force_free_x;
+  constraint c_tag {tag == 8'd42;}
+  constraint c_free_x {if (force_free_x) x == 8'd77;}
+endclass
+
 package DistWeights;
   function automatic int increment(int weight);
     return weight + 1;
@@ -57,6 +77,20 @@ class StateWeightDist;
     x >= 8'd102;
     (x + offset) dist {[8'd100:8'd102] := DistWeights::increment(state_weight),
                        8'd103 :/ 1, 8'd99 := 65535};
+  }
+endclass
+
+class SignedDistBase;
+  rand bit signed [7:0] x, offset;
+  constraint c_offset {offset == 8'sd0;}
+  constraint c_dist {(x + offset) dist {[-8'sd8:-8'sd6] :/ 15, 8'sd5 := 1};}
+endclass
+
+class SignedDistDerived extends SignedDistBase;
+  rand bit signed [7:0] y;
+  constraint c_derived {
+    x != -8'sd8;
+    y == x + 8'sd1;
   }
 endclass
 
@@ -1238,6 +1272,83 @@ module t;
       `checkd((other inside {[215:297]}), 1'b1);
     end
     begin
+      automatic ClippedMass obj = new;
+      automatic int clipped = 0;
+      int ok;
+      bit [7:0] first_spare;
+      bit saw_new_spare;
+      string randstate;
+      saw_new_spare = 0;
+      obj.srandom(37);
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'd104);
+      first_spare = obj.spare;
+      obj.enabled = 1;
+      repeat (256) begin
+        ok = obj.randomize();
+        `checkd(ok, 1);
+        `checkd((obj.x inside {8'd102, 8'd103}), 1'b1);
+        clipped += int'(obj.x == 8'd102);
+        saw_new_spare |= obj.spare != first_spare;
+      end
+      `checkd(saw_new_spare, 1'b1);
+      // The inherited interval has mass 3 despite only one point being feasible.
+      `checkd((clipped inside {[158:226]}), 1'b1);
+      `checkd(obj.tag, 8'd42);
+
+      // Check-only calls do not sample the active site or change its stored value.
+      randstate = obj.get_randstate();
+      obj.x = 8'd103;
+      repeat (8) begin
+        ok = obj.randomize(null);
+        `checkd(ok, 1);
+        `checkd(obj.x, 8'd103);
+      end
+      obj.x = 8'd104;
+      ok = obj.randomize(null);
+      `checkd(ok, 0);
+      `checkd(obj.x, 8'd104);
+      `checkd((obj.get_randstate() == randstate), 1'b1);
+
+      obj.x = 8'd103;
+      obj.offset = 8'd0;
+      obj.tag = 8'd0;
+      ok = obj.randomize(tag);
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'd103);
+      `checkd(obj.offset, 8'd0);
+      `checkd(obj.tag, 8'd42);
+      obj.x = 8'd104;
+      obj.tag = 8'd0;
+      ok = obj.randomize(tag);
+      `checkd(ok, 0);
+      `checkd(obj.x, 8'd104);
+      `checkd(obj.tag, 8'd0);
+
+      obj.x.rand_mode(0);
+      obj.offset.rand_mode(0);
+      obj.x = 8'd103;
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'd103);
+      `checkd(obj.tag, 8'd42);
+      obj.x = 8'd104;
+      ok = obj.randomize();
+      `checkd(ok, 0);
+      `checkd(obj.x, 8'd104);
+      obj.c.constraint_mode(0);
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'd104);
+      `checkd(obj.tag, 8'd42);
+      obj.x.rand_mode(1);
+      obj.force_free_x = 1;
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'd77);
+    end
+    begin
       automatic StateWeightDist obj = new;
       int unit_count, heavy_count, ok;
       unit_count = 0;
@@ -1254,6 +1365,50 @@ module t;
       // The package function changes the declared mass of the clipped range from 3 to 27.
       `checkd((unit_count inside {[78:112]}), 1'b1);
       `checkd((heavy_count >= 112), 1'b1);
+    end
+    begin
+      automatic SignedDistBase base_obj = new;
+      automatic SignedDistDerived obj = new;
+      automatic int negative_count = 0;
+      int ok;
+      ok = base_obj.randomize();
+      `checkd(ok, 1);
+      `checkd((base_obj.x inside {[-8'sd8:-8'sd6], 8'sd5}), 1'b1);
+      obj.srandom(68);
+      repeat (128) begin
+        ok = obj.randomize();
+        `checkd(ok, 1);
+        `checkd((obj.x inside {[-8'sd7:-8'sd6], 8'sd5}), 1'b1);
+        `checkd(obj.y, (obj.x + 8'sd1));
+        negative_count += int'(obj.x < 0);
+      end
+      `checkd((negative_count >= 102), 1'b1);
+
+      obj.x = 8'sd42;
+      // Argument randomization changes x but preserves y, so only x == 5 is feasible.
+      obj.y = 8'sd6;
+      ok = obj.randomize(x);
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'sd5);
+      `checkd(obj.y, 8'sd6);
+
+      obj.x.rand_mode(0);
+      obj.y = 8'sd42;
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'sd5);
+      `checkd(obj.y, 8'sd6);
+      obj.x = 8'sd42;
+      ok = obj.randomize();
+      `checkd(ok, 0);
+      `checkd(obj.x, 8'sd42);
+      `checkd(obj.y, 8'sd6);
+
+      obj.c_dist.constraint_mode(0);
+      ok = obj.randomize();
+      `checkd(ok, 1);
+      `checkd(obj.x, 8'sd42);
+      `checkd(obj.y, 8'sd43);
     end
     begin
       automatic MixedSignOpen obj = new;
