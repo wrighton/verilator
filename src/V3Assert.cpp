@@ -177,23 +177,26 @@ bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {
     });
 }
 
-// Key equality for the delayed value maps. AstNode::sameTree is not enough, as
-// AstVar::sameNode compares only names, and before V3Begin distinct variables in
-// different scopes (e.g. generate blocks) can have the same name.
-struct SameTreeAndVars final {
-    static std::vector<const AstVar*> varps(const AstNode& node) {
-        std::vector<const AstVar*> varps;
-        node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
-        return varps;
+AstSenItem* V3AssertCommon::inferredClock(const AstAlways* alwaysp) {
+    // A single edge event none of whose variables is used in the procedure body. A use in an
+    // event, as in the clock that assertion lowering gives a sampled value function, is ignored.
+    AstSenItem* const itemp = alwaysp->sentreep() ? alwaysp->sentreep()->sensesp() : nullptr;
+    if (!itemp || itemp->nextp() || !itemp->edgeType().anEdge() || !alwaysp->stmtsp()) {
+        return nullptr;
     }
-    template <typename T_Node>
-    bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
-        return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
-    }
-};
-template <typename T_Node, typename T_Value>
-using SameTreeAndVarsMap
-    = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
+    const auto inEvent = [alwaysp](const AstNode* nodep) {
+        for (; nodep != alwaysp; nodep = nodep->aboveLoopp()) {
+            if (VN_IS(nodep, SenItem)) return true;
+        }
+        return false;
+    };
+    const bool usedInBody = itemp->sensp()->exists([&](const AstVarRef* clkRefp) {
+        return alwaysp->stmtsp()->existsAndNext([&](const AstVarRef* refp) {
+            return refp->varp() == clkRefp->varp() && !inEvent(refp);
+        });
+    });
+    return usedInBody ? nullptr : itemp;
+}
 
 //######################################################################
 // AssertDeFutureVisitor
@@ -205,8 +208,7 @@ class AssertDeFutureVisitor final : public VNVisitor {
     AstNodeModule* const m_modp;  // Module future is underneath
     const AstFuture* m_futurep;  // First AstFuture found
     const unsigned m_pastNum;  // Prefix unique number for this module
-    // Reference to delayed variable mapping. Instances of one module reference the same AstVar
-    SameTreeAndVarsMap<AstNodeVarRef, AstVar*> m_delayedVars;
+    std::map<AstVar*, AstVar*> m_delayedVars;  // Old to delayed variable mapping
     // STATE - for current visit position (use VL_RESTORER)
     bool m_inFuture = false;  // Inside a future
     bool m_unsupported = false;  // Printed unsupported
@@ -236,7 +238,7 @@ class AssertDeFutureVisitor final : public VNVisitor {
             unsupported(nodep);
             return;
         }
-        auto it = m_delayedVars.find(*nodep);
+        auto it = m_delayedVars.find(nodep->varp());
         AstVar* outvarp;
         if (it == m_delayedVars.end()) {
             AstSenTree* const sentreep = m_futurep->sentreep();
@@ -244,8 +246,7 @@ class AssertDeFutureVisitor final : public VNVisitor {
                                                      sentreep->cloneTree(false), nullptr};
             m_modp->addStmtsp(alwaysp);
             outvarp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
-                                 "__Vnotfuture" + cvtToStr(m_pastNum) + "_"
-                                     + std::to_string(m_delayedVars.size()) + "_" + nodep->name(),
+                                 "__Vnotfuture" + cvtToStr(m_pastNum) + "_" + nodep->name(),
                                  nodep->dtypep()};
             m_modp->addStmtsp(outvarp);
             // Until the first tick writes it, the delayed copy holds the variable's initial value
@@ -261,7 +262,7 @@ class AssertDeFutureVisitor final : public VNVisitor {
             AstNodeStmt* const assp
                 = new AstAssignDly{nodep->fileline(), varRefAWritep, varRefAReadp};
             alwaysp->addStmtsp(assp);
-            m_delayedVars.emplace(*nodep, outvarp);
+            m_delayedVars.emplace(nodep->varp(), outvarp);
         } else {
             outvarp = it->second;
         }
@@ -407,6 +408,23 @@ class AssertVisitor final : public VNVisitor {
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
+    // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
+    // AstVar::sameNode compares only names, and before V3Begin distinct variables in
+    // different scopes (e.g. generate blocks) can have the same name.
+    struct SameTreeAndVars final {
+        static std::vector<const AstVar*> varps(const AstNode& node) {
+            std::vector<const AstVar*> varps;
+            node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
+            return varps;
+        }
+        template <typename T_Node>
+        bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
+            return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
+        }
+    };
+    template <typename T_Node, typename T_Value>
+    using SameTreeAndVarsMap
+        = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
     // Maps from (expression, senTree) to the AstAlways that computes its delayed values.
     SameTreeAndVarsMap<AstNodeExpr, SameTreeAndVarsMap<AstSenTree, AstAlways*>>
         m_modExpr2Sen2DelayedAlwaysp;
@@ -1690,21 +1708,6 @@ class AssertVisitor final : public VNVisitor {
     }
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
-
-        AstNodeExpr* const levelp
-            = nodep->levelp() ? V3Const::constifyEdit(nodep->levelp()) : nullptr;
-        if (levelp && !levelp->isZero()) {
-            if (!VN_IS(levelp, Const)) {
-                levelp->v3warn(E_UNSUPPORTED,
-                               "Unsupported: assertion control level did not fold to a constant");
-            } else {
-                levelp->v3warn(E_UNSUPPORTED,
-                               "Unsupported: assertion control level other than zero");
-            }
-        }
-        if (nodep->scoped()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: scoped assertion control");
-        }
 
         if (!nodep->assertTypesp()) {
             nodep->assertTypes(VAssertType{ALL_ASSERT_TYPES});
