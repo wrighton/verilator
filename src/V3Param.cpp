@@ -1721,12 +1721,11 @@ private:
         return resultp;
     }
 
-    // Return a parameter value widthed to the parameter's type and with other parameters
-    // substituted, so equal values are named alike; null if not yet computable.
-    AstConst* normedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
-                               AstNodeModule* srcModp) {
-        AstConst* normedp = nullptr;
-        AstVar* cloneVarp = modvarp->cloneTree(false);
+    // Return a parameter's value widthed to the parameter's type, or nullptr if not computable
+    AstConst* newWidthedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
+                                   const AstNodeModule* srcModp) {
+        // References in the value to other parameters take this cell's pin values or defaults
+        AstVar* const cloneVarp = modvarp->cloneTree(false);
         bool cloneVarpUnresolved = false;
         if (AstNode* const oldValuep = cloneVarp->valuep()) {
             oldValuep->unlinkFrBack();
@@ -1826,8 +1825,8 @@ private:
                 AstRefDType* const refp = VN_CAST(np, RefDType);
                 if (!refp) return;
                 if (VN_IS(refp->refDTypep(), ParamTypeDType)) {
-                    UINFO(5, "  cellPinCleanup: skip normedNamep "
-                             "(unresolved RefDType->ParamTypeDType) param="
+                    UINFO(5, "  newWidthedParamValue: unresolved "
+                             "(unresolved RefDType->ParamTypeDType) pin="
                                  << modvarp->prettyNameQ());
                     cloneVarpUnresolved = true;
                 }
@@ -1838,6 +1837,7 @@ private:
                 }
             });
         }
+        AstConst* resultp = nullptr;
         if (!cloneVarpUnresolved) {
             V3Const::constifyParamsEdit(cloneVarp);
             cleanTwoStateParamValue(cloneVarp);
@@ -1845,11 +1845,27 @@ private:
                 // Stamp the port's type so equal values hash the same.
                 if (cloneVarp->dtypep()) widthedp->dtypep(cloneVarp->dtypep());
                 widthedp->unlinkFrBack();
-                normedp = widthedp;
+                resultp = widthedp;
             }
         }
         VL_DO_DANGLING(cloneVarp->deleteTree(), cloneVarp);
-        return normedp;
+        return resultp;
+    }
+    // Return whether a default can be evaluated for a cell before its template is elaborated
+    static bool defaultEvaluable(AstVar* modvarp) {
+        // An untyped parameter would take the type of the pin's value. The default must name
+        // only parameters of packages, which a pin can't override, folded here in their own
+        // context, and no function, which may have side effects, nor a reference not resolved.
+        if (modvarp->untypedParam()) return false;
+        return !modvarp->valuep()->exists([&](AstNode* np) {
+            if (AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                AstVar* const varp = refp->varp();
+                if (!varp->isParam() || !VN_IS(refp->classOrPackagep(), Package)) return true;
+                V3Const::constifyParamsEdit(varp);
+                return !VN_IS(varp->valuep(), Const);
+            }
+            return VN_IS(np, NodeFTaskRef) || VN_IS(np, Dot);
+        });
     }
 
     bool sameScalarDefault(AstConst* exprp, AstVar* varp) {
@@ -1913,8 +1929,16 @@ private:
                 AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
+                AstConst* defaultp = nullptr;
                 if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
-                    normedNamep = normedParamValue(modvarp, exprp, paramsp, srcModp);
+                    normedNamep = newWidthedParamValue(modvarp, exprp, paramsp, srcModp);
+                    // A default not yet folded, e.g. naming a package parameter, is evaluated
+                    // for this cell, so a pin of the same value keeps the default specialization
+                    if (normedNamep && modvarp->valuep() && !VN_IS(modvarp->valuep(), Const)
+                        && defaultEvaluable(modvarp)) {
+                        defaultp
+                            = newWidthedParamValue(modvarp, modvarp->valuep(), paramsp, srcModp);
+                    }
                 }
                 AstConst* const namingExprp = normedNamep ? normedNamep : exprp;
                 if (!exprp) {
@@ -1928,7 +1952,8 @@ private:
                     pinExprp->replaceWith(new AstConst{pinp->fileline(), AstConst::WidthedValue{},
                                                        modvarp->width(), 0});
                     VL_DO_DANGLING(pinExprp->deleteTree(), pinExprp);
-                } else if (sameScalarDefault(exprp, modvarp)) {
+                } else if (defaultp ? normedNamep->num().isCaseEq(defaultp->num())
+                                    : sameScalarDefault(exprp, modvarp)) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -1945,6 +1970,7 @@ private:
                     any_overridesr = true;
                 }
                 if (normedNamep) VL_DO_DANGLING(normedNamep->deleteTree(), normedNamep);
+                if (defaultp) VL_DO_DANGLING(defaultp->deleteTree(), defaultp);
             }
         } else if (AstParamTypeDType* const modvarp = pinp->modPTypep()) {
             // Resolve the pin and declared type through arbitrary dtype wrappers
