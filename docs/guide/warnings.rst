@@ -116,9 +116,10 @@ List Of Warnings
 
 .. option:: ALWNEVER
 
-   Warning that an `always @*` statement has no variables being read,
-   therefore the event list is empty, and as there are no events to wake
-   the process up, the always will never execute.
+   Warning that an `always @*` statement has no variables being read
+   (variables read only by event controls or wait statements in it do not
+   count), therefore the event list is empty, and as there are no events to
+   wake the process up, the always will never execute.
 
    Faulty example:
 
@@ -137,11 +138,13 @@ List Of Warnings
 
 .. option:: ALWNOWAIT
 
-   Warning that an `always @*` statement contains a timing control (a
-   delay, event control, or wait, possibly inside a called task). Verilator
-   deliberately requires an explicit sensitivity list for such a process:
-   it never waits on its inputs between activations, so it may loop
-   without advancing time, hanging the simulation or exhausting memory.
+   Warning that an `always @*` statement calls a task with a timing
+   control (a delay, event control, or wait, other than the
+   intra-assignment timing control of a nonblocking assignment). Verilator
+   waits on what an `always @*` reads only for the timing controls in its
+   own body, so such a process never waits on its inputs between
+   activations, and may loop without advancing time, hanging the
+   simulation or exhausting memory.
 
    Faulty example:
 

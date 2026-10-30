@@ -7,7 +7,7 @@
 module t;
   logic a;
 
-  // Delay directly in the always @*
+  // A delay directly in the always @* waits on what it reads
   logic q;
   always @* if (a) q <= #5 ~q;
 

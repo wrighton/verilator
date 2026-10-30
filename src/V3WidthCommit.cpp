@@ -82,6 +82,54 @@ public:
 };
 
 //######################################################################
+// Variables read by statements, for an implicit sensitivity list
+
+class WidthCommitReadsVisitor final : public VNVisitorConst {
+    // STATE
+    std::vector<std::pair<AstNodeExpr*, const AstVar*>> m_reads;  // Read expression, its variable
+    std::set<const AstVar*> m_locals;  // Variables declared in the statements
+
+    // VISITORS
+    void visit(AstVar* nodep) override { m_locals.insert(nodep); }
+    void visit(AstNodeVarRef* nodep) override {
+        // The process queue of a disable by name is not a value the statements read
+        if (nodep->access().isReadOrRW() && !nodep->varp()->processQueue()) {
+            m_reads.emplace_back(nodep, nodep->varp());
+        }
+    }
+    // A member of a handle is read as a whole, e.g. a signal of a virtual interface
+    void visit(AstMemberRef* nodep) override {
+        const AstNode* basep = nodep->fromp();
+        while (const AstMemberRef* const selp = VN_CAST(basep, MemberRef)) basep = selp->fromp();
+        const AstNodeVarRef* const baseRefp = VN_CAST(basep, NodeVarRef);
+        if (!baseRefp) {
+            iterateChildrenConst(nodep);
+        } else if (nodep->access().isReadOrRW()) {
+            m_reads.emplace_back(nodep, baseRefp->varp());
+        }
+    }
+    // What only nested event or wait expressions read is not included
+    void visit(AstSenTree*) override {}
+    void visit(AstWait* nodep) override { iterateAndNextConstNull(nodep->stmtsp()); }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    // CONSTRUCTORS
+    explicit WidthCommitReadsVisitor(AstNode* stmtsp) { iterateAndNextConstNull(stmtsp); }
+
+public:
+    // Variables and members the statements read, other than of their own variables
+    static std::vector<AstNodeExpr*> apply(AstNode* stmtsp) {
+        // IEEE 1800-2023 9.4.2.2. Duplicates are left to V3Const.
+        const WidthCommitReadsVisitor visitor{stmtsp};
+        std::vector<AstNodeExpr*> readps;
+        for (const auto& read : visitor.m_reads) {
+            if (!visitor.m_locals.count(read.second)) readps.push_back(read.first);
+        }
+        return readps;
+    }
+};
+
+//######################################################################
 // Now that all widthing is complete,
 // Copy all width() to widthMin().  V3Const expects this
 
@@ -114,7 +162,7 @@ class WidthCommitVisitor final : public VNVisitor {
     bool m_underAlwaysEdged = false;  // Under always with sequential SenTree
     std::vector<AstNew*> m_virtualNewsp;  // Instantiations of virtual classes
     std::vector<AstNodeFTask*> m_tasksp;  // All the tasks, we will check if they are ever called
-    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for timing controls
+    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for calls that suspend
 
 public:
     // METHODS
@@ -160,7 +208,8 @@ private:
         }
     }
     // Traverse the subtree in pre-order, skipping 'fork ... join_none' branches which run as
-    // separate processes and do not suspend the parent. Call 'visit' on each node; stop early
+    // separate processes and do not suspend the parent, and nonblocking assignments, whose
+    // intra-assignment timing controls do not either. Call 'visit' on each node; stop early
     // if it returns true. Returns true if any visit returned true.
     template <typename T_Callable>
     static bool foreachSkippingJoinNone(AstNode* nodep, T_Callable&& visit) {
@@ -171,6 +220,7 @@ private:
             if (const AstFork* const forkp = VN_CAST(np, Fork)) {
                 if (forkp->joinType().joinNone()) continue;  // Skip spawned branches
             }
+            if (VN_IS(np, AssignDly)) continue;
             if (visit(np)) return true;
             for (AstNode* childp = np->op1p(); childp; childp = childp->nextp()) {
                 worklist.push_back(childp);
@@ -242,20 +292,12 @@ private:
         bool cycled = false;
         return taskSuspends(taskp, cycled);
     }
-    // Mark 'always @*' as ALWAYS_STAR, unless it contains a timing control. That one stays a
-    // plain 'always', which never waits on its inputs, so spins instead of suspending (#9373).
+    // Mark each listed 'always @*' (one without a timing control of its own, which waits on its
+    // inputs) ALWAYS_STAR, unless it calls a suspending task; that one stays a plain 'always',
+    // which never waits on its inputs, so spins instead of suspending (#9373).
     void markStarAlways() {
         for (AstAlways* const alwaysp : m_starAlwaysps) {
-            if (hasSuspendingControl(alwaysp)) {
-                alwaysp->v3warn(ALWNOWAIT,
-                                "'always @*' with a timing control never waits on its inputs, "
-                                "so it may loop without advancing time\n"
-                                    << alwaysp->warnMore()
-                                    << "... Suggest an explicit sensitivity list, "
-                                       "e.g. 'always @(a or b)'");
-                continue;
-            }
-            // The timing control may be in a called task; report the first suspending callee
+            // A timing control in a called task; report the first suspending callee
             const AstNodeFTask* foundp = nullptr;
             foreachSkippingJoinNone(alwaysp, [&](AstNode* const np) {
                 if (AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef)) {
@@ -518,22 +560,54 @@ private:
             }
         }
     }
+    // Replace an '@*' by change events on what the statements read; false if they read nothing.
+    bool makeImplicitSenses(AstSenTree* sentreep, AstNode* stmtsp) {
+        AstSenItem* sensesp = nullptr;
+        for (AstNodeExpr* const readp : WidthCommitReadsVisitor::apply(stmtsp)) {
+            AstNodeExpr* const senp = readp->cloneTree(false);
+            if (AstNodeVarRef* const refp = VN_CAST(senp, NodeVarRef)) {
+                refp->access(VAccess::READ);
+            } else {
+                VN_AS(senp, MemberRef)->access(VAccess::READ);
+            }
+            // An event read waits for a trigger, as for an event control on an event
+            const VEdgeType edgeType
+                = senp->isEvent() ? VEdgeType::ET_EVENT : VEdgeType::ET_CHANGED;
+            sensesp = AstNode::addNext(sensesp, new AstSenItem{readp->fileline(), edgeType, senp});
+        }
+        if (!sensesp) return false;
+        pushDeletep(sentreep->sensesp()->unlinkFrBack());
+        sentreep->addSensesp(sensesp);
+        return true;
+    }
+
     void visit(AstAlways* nodep) override {
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
             && nodep->sentreep()->sensesp()->isComboStar()) {
-            const bool noReads = nodep->forall(
-                [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
+            // Combinational without a timing control, else waiting on what it reads
+            const bool timing
+                = nodep->exists([](const AstNode* np) { return np->isTimingControl(); });
+            bool noReads;
+            if (timing) {
+                noReads = !makeImplicitSenses(nodep->sentreep(), nodep->stmtsp());
+            } else {
+                noReads = nodep->forall(
+                    [&](const AstNodeVarRef* refp) { return !refp->access().isReadOrRW(); });
+            }
             if (noReads) {
                 nodep->v3warn(ALWNEVER, "'always @*' will never execute as expression list is "
                                         "empty (no variables read)\n"
                                             << nodep->warnMore()
-                                            << "... Suggest use 'always_comb'");
+                                            << (timing ? "... Suggest use an explicit "
+                                                         "sensitivity list"
+                                                       : "... Suggest use 'always_comb'"));
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            // One with a timing control of its own waits on what it reads. Defer the check of the
+            // tasks it calls until all task bodies have been visited.
+            if (!timing) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
@@ -567,6 +641,13 @@ private:
         VL_RESTORER(m_taskRefWarn);
         // fork..join_any is allowed to call tasks, and UVM does this
         if (!nodep->isTimingControl()) m_taskRefWarn = false;
+        iterateChildren(nodep);
+        editDType(nodep);
+    }
+    void visit(AstEventControl* nodep) override {
+        if (nodep->sentreep()->sensesp()->isComboStar()) {
+            makeImplicitSenses(nodep->sentreep(), nodep->stmtsp());
+        }
         iterateChildren(nodep);
         editDType(nodep);
     }
