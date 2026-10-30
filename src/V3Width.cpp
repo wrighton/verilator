@@ -9097,9 +9097,10 @@ class WidthVisitor final : public VNVisitor {
         // An element if assignable to the element type, else an array of such elements
         // (IEEE 1800-2023 10.10)
         const bool isElement = AstNode::computeCastable(elemDtp, valueDtp, nullptr).isAssignable();
+        const bool valueIsArray
+            = valueDtp->isNonPackedArray() || VN_IS(valueDtp, WildcardArrayDType);
         if (!isElement && isNeverAssignable(elemDtp, valueDtp)
-            && (!valueDtp->isNonPackedArray()
-                || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
+            && (!valueIsArray || isNeverAssignable(elemDtp, valueDtp->subDTypep()))) {
             valuep->v3error("Unpacked array concatenation item is neither an element nor"
                             " an array of elements of its target (IEEE 1800-2023 10.10)"
                             << warnDTypes(valuep, elemDtp, valuep->dtypep(), "Element", "Item"));
@@ -9148,7 +9149,15 @@ class WidthVisitor final : public VNVisitor {
         }
         FileLine* const fl = valuep->fileline();
         AstLambdaArgRef* const indexArgp = new AstLambdaArgRef{fl, "item__DOT__index", true};
-        indexArgp->dtypeSetUInt32();
+        // An associative array item, spliced in index order, is mapped by its keys
+        const AstNodeDType* const fromDtp = valuep->dtypep()->skipRefp();
+        if (const AstAssocArrayDType* const adtypep = VN_CAST(fromDtp, AssocArrayDType)) {
+            indexArgp->dtypep(adtypep->keyDTypep());
+        } else if (VN_IS(fromDtp, WildcardArrayDType)) {
+            indexArgp->dtypep(indexArgp->findStringDType());
+        } else {
+            indexArgp->dtypeSetUInt32();
+        }
         AstLambdaArgRef* const valueArgp = new AstLambdaArgRef{fl, "item", false};
         valueArgp->dtypep(subDtp);
         AstWith* const withp = new AstWith{fl, indexArgp, valueArgp, valueArgp->cloneTree(false)};
