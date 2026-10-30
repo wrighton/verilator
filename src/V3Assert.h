@@ -74,6 +74,8 @@ public:
                                           const AstSchemaRef* instp) VL_MT_DISABLED;
     // Remove the reduction of each single-bit actual argument substituted for a formal argument
     static void removeActualReductions(const std::vector<AstNodeExpr*>& actualps) VL_MT_DISABLED;
+    // Reduce a whole property 'always p' to p
+    static void reducePlainAlways(AstPropSpec* specp) VL_MT_DISABLED;
 };
 
 // While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did

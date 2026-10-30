@@ -435,6 +435,15 @@ AstSenItem* V3AssertCommon::inferredClock(const AstAlways* alwaysp) {
     return usedInBody ? nullptr : itemp;
 }
 
+void V3AssertCommon::reducePlainAlways(AstPropSpec* specp) {
+    // Equivalent when the property is attempted at every tick (IEEE 1800-2023 16.12.11).
+    // Unlike under always, p may then contain property operators.
+    AstPropAlways* const alwaysp = VN_CAST(specp->propp(), PropAlways);
+    if (!alwaysp || !alwaysp->isPlainAlways()) return;
+    alwaysp->replaceWith(alwaysp->propp()->unlinkFrBack());
+    VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+}
+
 // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
 // AstVar::sameNode compares only names, and before V3Begin distinct variables in
 // different scopes (e.g. generate blocks) can have the same name.
