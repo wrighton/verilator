@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_randomize_inherit_handles_unsup.v:62:13: Unsupported: randomize() of 'D11' with constraints of objects reached through more than 1024 paths of rand class handles
+                                                               : ... note: In instance 't'
+   62 |     void'(d.randomize());
+      |             ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
