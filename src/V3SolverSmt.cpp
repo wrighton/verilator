@@ -136,6 +136,28 @@ static AstNodeExpr* newHandlesActivep(AstNodeExpr* objp, bool modes, bool nonNul
     return condp;
 }
 
+// Whether any operand of nodep depends on a randomized variable
+static bool operandsRand(const AstNode* nodep) {
+    return (nodep->op1p() && nodep->op1p()->user1()) || (nodep->op2p() && nodep->op2p()->user1())
+           || (nodep->op3p() && nodep->op3p()->user1())
+           || (nodep->op4p() && nodep->op4p()->user1());
+}
+
+// Whether an array index depends on a variable being randomized
+static bool isRandIndex(const AstNodeExpr* indexp) {
+    // Not user1, which can be over-marked in sum/with expansion contexts. A std::randomize()
+    // with-clause argument carries no rand qualifier of its own but is still part of the solve.
+    return indexp->exists([](const AstNodeVarRef* const vrefp) {
+        return vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg();
+    });
+}
+
+// Return the index of an array element select
+static AstNodeExpr* selIndexp(AstNode* selp) {
+    if (AstNodeSel* const nodeSelp = VN_CAST(selp, NodeSel)) return nodeSelp->bitp();
+    return VN_AS(selp, CMethodHard)->pinsp();
+}
+
 // SMT name of a variable reference or of a member select chain rooted at one
 static std::string buildMemberPath(const AstNodeExpr* const exprp) {
     if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) return refp->name();
@@ -600,7 +622,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
 
     bool editFormat(AstNodeExpr* nodep) {
-        if (nodep->user1()) return false;
+        if (nodep->user1()) return editStateArraySel(nodep);
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
@@ -1054,17 +1076,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         return newp;
     }
 
-    // Return an SMT constant array of the current elements of a non-random array
-    AstSFormatF* newConstArrayp(AstNodeExpr* selp, AstNodeExpr* arrayp, int idxWidth) {
-        // Elements that do not exist read as zero, the default value of a 2-state type
-        // (IEEE 1800-2023 7.4.5). The index of a fixed-size array was already truncated to
-        // the width that addresses the array, as in other expressions.
-        if (!selp->dtypep()->skipRefp()->isIntegralOrPacked()) {
-            selp->v3warn(E_UNSUPPORTED, "Unsupported: Randomized index into a non-random array "
-                                        "of non-integral elements");
-            return getConstFormat(arrayp->unlinkFrBack());
-        }
-        FileLine* const fl = arrayp->fileline();
+    // Return an SMT array of the value of exprp at each element of the array selp selects
+    AstSFormatF* newIndexedArrayp(AstNodeExpr* exprp, AstNodeExpr* selp) {
+        // Element i is exprp with the random index of selp replaced by i, so it may read
+        // members of the array element and depend on other random variables. Elements that do
+        // not exist read as zero, the default value of a 2-state type (IEEE 1800-2023 7.4.5),
+        // which also makes 'inside' a member array of a nonexistent element false. The index
+        // of a fixed-size array was already truncated to the width that addresses the array,
+        // as in other expressions.
+        FileLine* const fl = selp->fileline();
+        AstNodeExpr* const arrayp = VN_IS(selp, CMethodHard) ? VN_AS(selp, CMethodHard)->fromp()
+                                                             : VN_AS(selp, NodeSel)->fromp();
+        constexpr int idxWidth = 32;  // Match the index sort produced by newSmtIndexp
         AstVar* const idxVarp
             = new AstVar{fl, VVarType::BLOCKTEMP, "__VarrIdx", arrayp->findIntDType()};
         AstForeachHeader* const headerp
@@ -1078,20 +1101,40 @@ class ConstraintExprVisitor final : public VNVisitor {
                                            static_cast<uint32_t>(adtypep->lo())}};
             posp->dtypeFrom(idxVarp);
         }
-        AstNodeExpr* const elemp
-            = newSel(fl, arrayp->cloneTreePure(false), posp->cloneTreePure(false));
-        const int width = elemp->width();
+        AstNodeExpr* const elemp = exprp->cloneTreePure(false);
+        AstNode* const elemSelp = selp->clonep();
+        AstNodeExpr* const oldIndexp = selIndexp(elemSelp);
+        oldIndexp->replaceWith(posp->cloneTreePure(false));
+        VL_DO_DANGLING(oldIndexp->deleteTree(), oldIndexp);
+        // The path from elemp down to the element select, through fromp (see randIndexSelp),
+        // no longer depends on the index
+        std::vector<AstNodeExpr*> pathps;
+        for (AstNode* nodep = elemp;; nodep = nodep->op1p()) {
+            pathps.push_back(VN_AS(nodep, NodeExpr));
+            if (nodep == elemSelp) break;
+        }
+        // A null handle on the path has no members, so the element reads as zero like a
+        // nonexistent one, also for a null handle reached from a member of the element
+        AstNodeExpr* nonNullp = nullptr;
+        for (auto it = pathps.rbegin(); it != pathps.rend(); ++it) {
+            (*it)->user1(operandsRand(*it));
+            if (!VN_IS((*it)->dtypep()->skipRefp(), ClassRefDType)) continue;
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, (*it)->cloneTreePure(false), new AstConst{fl, AstConst::Null{}}};
+            nonNullp = nonNullp ? new AstLogAnd{fl, nonNullp, neqp} : neqp;
+        }
+        const int width = exprp->width();
         AstVar* const textVarp = newTextVarp(selp);
         // Each element stores its value in the array built so far
-        AstNodeStmt* const bodyp
+        AstNodeStmt* bodyp
             = new AstAssign{fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
                             new AstConcatN{fl, new AstConst{fl, AstConst::String{}, "(store "},
                                            new AstVarRef{fl, textVarp, VAccess::READ}}};
-        bodyp->addNext(newTermAppendp(
-            fl, textVarp, nullptr,
-            getConstFormat(idxWidth > 32 ? new AstExtend{fl, posp, idxWidth} : posp)));
-        bodyp->addNext(newTermAppendp(fl, textVarp, nullptr, getConstFormat(elemp)));
+        bodyp->addNext(newTermAppendp(fl, textVarp, nullptr, getConstFormat(posp)));
+        bodyp->addNext(newTermAppendp(fl, textVarp, nullptr,
+                                      VN_AS(iterateSubtreeReturnEdits(elemp), NodeExpr)));
         bodyp->addNext(newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        if (nonNullp) bodyp = new AstIf{fl, nonNullp, bodyp};
         const std::string zero
             = (width & 3) ? "#b" + std::string(width, '0') : "#x" + std::string(width / 4, '0');
         AstBegin* const blockp
@@ -1107,6 +1150,30 @@ class ConstraintExprVisitor final : public VNVisitor {
         return new AstSFormatF{
             fl, "%s", false,
             new AstExprStmt{fl, blockp, new AstVarRef{fl, textVarp, VAccess::READ}}};
+    }
+    // Replace an expression reading a non-random array through a random index
+    bool editStateArraySel(AstNodeExpr* nodep) {
+        if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+        AstNodeExpr* const selp = RandomizeUtil::randIndexSelp(nodep, isRandIndex);
+        if (!selp) return false;
+        AstSFormatF* const arrayp = newIndexedArrayp(nodep, selp);
+        AstNodeExpr* const indexp = selIndexp(selp)->unlinkFrBack();
+        // The offset into a fixed-size array is unsigned, even when computed as signed
+        AstNodeExpr* const smtIndexp
+            = newSmtIndexp(indexp, (VN_IS(selp, DynArraySel) || VN_IS(selp, QueueSel)
+                                    || VN_IS(selp, CMethodHard))
+                                       && indexp->isSigned());
+        nodep->replaceWith(createSolverArrDerefp(
+            nodep->fileline(), arrayp, VN_AS(iterateSubtreeReturnEdits(smtIndexp), NodeExpr)));
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
+    }
+    // Report a random index into a non-random array not read as an integral value
+    void unsupportedStateArraySel(AstNodeExpr* selp) {
+        selp->v3warn(E_UNSUPPORTED, "Unsupported: Randomized index into a non-random array "
+                                    "selecting a non-integral value");
+        selp->user1(false);
+        editFormat(selp);
     }
 
     // Add registration regp of a variable reached through member objects, or of a foreign
@@ -1515,10 +1582,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         FileLine* const fl = nodep->fileline();
 
         addStringNamePart(nodep->bitp(), "%x");
-        const bool indexIsRand = nodep->bitp()->exists([](const AstNodeVarRef* const vrefp) {
-            return vrefp->varp()->rand().isRandomizable()
-                   || vrefp->varp()->isStdRandomizeArg();
-        });
+        const bool indexIsRand = isRandIndex(nodep->bitp());
         if (nodep->fromp()->user1()) {
             // Queue/dynamic element: pre-edit clone for the rand_mode hoist, non-rand index
             // only. A std::randomize() with-clause argument carries no rand qualifier of its
@@ -1592,12 +1656,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
 
         } else if (indexIsRand) {
-            AstNodeExpr* const bitp = nodep->bitp()->unlinkFrBack();
-            AstNodeExpr* const indexp = newSmtIndexp(bitp, bitp->isSigned());
-            AstSFormatF* const arrayp = newConstArrayp(nodep, nodep->fromp(), indexp->width());
-            nodep->replaceWith(createSolverArrDerefp(
-                fl, arrayp, VN_AS(iterateSubtreeReturnEdits(indexp), NodeExpr)));
-            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            unsupportedStateArraySel(nodep);
         } else {
             nodep->user1(false);
             UASSERT_OBJ(editFormat(nodep), nodep,
@@ -2437,16 +2496,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         VNRelinker handle;
-        // Check if index actually references a rand variable (not just user1,
-        // which can be over-marked in sum/with expansion contexts). A
-        // std::randomize() with-clause argument carries no rand qualifier of
-        // its own but is still part of the solve.
-        bool indexIsRand = false;
-        nodep->bitp()->foreach([&](const AstNodeVarRef* vrefp) {
-            if (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg()) {
-                indexIsRand = true;
-            }
-        });
+        const bool indexIsRand = isRandIndex(nodep->bitp());
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp
@@ -2467,15 +2517,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                 return;
             }
         }
-        if (indexIsRand) {
+        if (indexIsRand && !nodep->fromp()->user1()) {
+            unsupportedStateArraySel(nodep);
+        } else if (indexIsRand) {
             // Index depends on rand variable -- keep as SMT symbol.
             // The offset from the low bound is unsigned, even when computed as signed
             AstNodeExpr* const indexp = newSmtIndexp(nodep->bitp()->unlinkFrBack(&handle), false);
             handle.relink(indexp);
-            AstNodeExpr* const fromp = nodep->fromp();
-            AstSFormatF* const newp = editSMT(
-                nodep, fromp->user1() ? fromp : newConstArrayp(nodep, fromp, indexp->width()),
-                indexp);
+            AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), indexp);
             renameArrayExpr(newp);
         } else {
             // Index is constant or non-rand -- format as hex literal.
@@ -2543,6 +2592,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstMemberRef* nodep) override {
+        if (nodep->user1() && editStateArraySel(nodep)) return;
         // Check if rootVar is globalConstrained
         if (nodep->user1() && nodep->varp()->rand().isRandomizable() && nodep->fromp()) {
             FileLine* const fl = nodep->fileline();
