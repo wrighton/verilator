@@ -14,7 +14,9 @@ test.top_filename = test.obj_dir + "/" + test.name + ".v"
 
 # The cycles of a randc array of a member object are copied for a failed randomize() as a
 # whole: the code does not grow with the number of elements. This checks the code only; the
-# copy takes time linear in the elements, as copying their values does.
+# copy takes time linear in the elements, as copying their values does. The second pass of the
+# pre-randomize phase over the rand class handles passes each declared handle, or array of them,
+# once, whatever the number of its elements.
 SIZE_SMALL = 64
 SIZE_LARGE = SIZE_SMALL * 256
 RATIO_MAX = 2
@@ -62,6 +64,12 @@ def verilation(n, handles=0):
     test.compile(verilator_flags2=["--stats", "--debug", "--debugi 0", "--no-debug-check"],
                  make_main=False,
                  verilator_make_gmake=False)
+    # The handle of Holder, and its array of handles if any
+    second_pass_handles = 2 if handles else 1
+    passes = test.file_grep(test.stats, r'Randomize, Pre-randomize second pass handles\s+(\d+)')
+    if not passes or int(passes[0]) != second_pass_handles:
+        test.error(f"Second pass handles {passes} with {handles} elements of the array of"
+                   f" handles, expected {second_pass_handles}")
     return test.op_count_read(test.stats)
 
 
