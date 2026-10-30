@@ -39,6 +39,7 @@
 
 #include "V3Slice.h"
 
+#include "V3SharedTmps.h"
 #include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -54,10 +55,12 @@ class SliceVisitor final : public VNVisitor {
     const VNUser1InUse m_inuser1;
 
     // STATE - across all visitors
+    V3SharedTmps m_rhsTmps{"__VsliceRhs", VVarType::BLOCKTEMP};  // Impure sources read once
     VDouble0 m_statAssigns;  // Statistic tracking
     VDouble0 m_statSliceElementSkips;  // Statistic tracking
 
     // STATE - for current visit position (use VL_RESTORER)
+    AstScope* m_scopep = nullptr;  // Current scope
     AstNode* m_assignp = nullptr;  // Assignment we are under
     bool m_assignError = false;  // True if the current assign already has an error
     bool m_okConsArray = false;  // Allow ConsArray children
@@ -152,6 +155,17 @@ class SliceVisitor final : public VNVisitor {
         return newp;
     }
 
+    // Read an impure source of procedural assignment 'nodep', which is about to be split, once
+    // into a temporary, which the split then reads
+    void readRhsOnce(AstNodeAssign* nodep) {
+        if (nodep->rhsp()->isPure() || VN_IS(nodep, AssignW)) return;
+        FileLine* const flp = nodep->rhsp()->fileline();
+        AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep());
+        nodep->addHereThisAsNext(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
+                                               nodep->rhsp()->unlinkFrBack()});
+        nodep->rhsp(new AstVarRef{flp, vscp, VAccess::READ});
+    }
+
     bool assignOptimize(AstNodeAssign* nodep) {
         // Return true if did optimization
         AstNodeDType* const dtp = nodep->lhsp()->dtypep()->skipRefp();
@@ -167,7 +181,9 @@ class SliceVisitor final : public VNVisitor {
         // array representation that could be assigned.
         const bool hasSc
             = nodep->exists([&](const AstVarRef* refp) -> bool { return refp->varp()->isSc(); });
-        if (!hasSc && !VN_IS(nodep->lhsp(), ConsArray) && !v3Global.opt.fSlice()) {
+        // Slicing would evaluate an impure side once per element, so copy the whole array
+        const bool impure = !nodep->lhsp()->isPure() || !nodep->rhsp()->isPure();
+        if (!hasSc && !VN_IS(nodep->lhsp(), ConsArray) && (!v3Global.opt.fSlice() || impure)) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
         }
@@ -193,6 +209,7 @@ class SliceVisitor final : public VNVisitor {
 
         UINFO(4, "Slice optimizing " << nodep);
         ++m_statAssigns;
+        readRhsOnce(nodep);
 
         // Left and right could have different ascending/descending range,
         // but #elements is common and all variables are realigned to start at zero
@@ -318,6 +335,11 @@ class SliceVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
+    void visit(AstScope* nodep) override {
+        VL_RESTORER(m_scopep);
+        m_scopep = nodep;
+        iterateChildren(nodep);
+    }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
