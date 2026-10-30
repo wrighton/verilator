@@ -30,15 +30,19 @@ module t (
 
   int count_changing_gclk;
   assert property (@(posedge clk) $changing_gclk(a)) count_changing_gclk = count_changing_gclk + 1;
+  else;
 
   int count_falling_gclk;
   assert property (@(posedge clk) $falling_gclk(a)) count_falling_gclk = count_falling_gclk + 1;
+  else;
 
   int count_future_gclk;  // Counts changes
   assert property (@(posedge clk) $future_gclk(a) != a) count_future_gclk = count_future_gclk + 1;
+  else;
 
   int count_rising_gclk;
   assert property (@(posedge clk) $rising_gclk(a)) count_rising_gclk = count_rising_gclk + 1;
+  else;
 
   int count_not_steady_gclk;  // Counts changes
   assert property (@(posedge clk) $steady_gclk(a))
@@ -52,6 +56,7 @@ module t (
   int count_upper_changing_gclk;
   assert property (@(posedge clk) $changing_gclk(upper))
     count_upper_changing_gclk = count_upper_changing_gclk + 1;
+  else;
 
 
   // A value that does not start at zero, so the first tick is checked against a real value
@@ -80,10 +85,12 @@ module t (
   int count_nonzero_changing_gclk;
   assert property (@(posedge clk) $changing_gclk(nonzero))
     count_nonzero_changing_gclk = count_nonzero_changing_gclk + 1;
+  else;
 
   int count_nonzero_rising_gclk;
   assert property (@(posedge clk) $rising_gclk(nonzero))
     count_nonzero_rising_gclk = count_nonzero_rising_gclk + 1;
+  else;
 
   int count_nonzero_future_gclk;
   // Instances of one module each keep their own history
@@ -96,6 +103,7 @@ module t (
 
   assert property (@(posedge clk) $future_gclk(nonzero) != nonzero)
     count_nonzero_future_gclk = count_nonzero_future_gclk + 1;
+  else;
 
   bit [6:0] initialized;
   initial initialized = 7'h2a;
