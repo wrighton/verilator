@@ -1148,12 +1148,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1208,12 +1210,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1268,12 +1272,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1329,12 +1335,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1414,12 +1422,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1508,12 +1518,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1590,12 +1602,14 @@ module t;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1803,12 +1817,14 @@ class Cls;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -1858,12 +1874,14 @@ class Cls;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
@@ -2204,12 +2222,14 @@ module escapes;
     endfunction
     function void stop();
     endfunction
-    static function real get_coverage(input string covered_bins, input 
-                                      string total_bins);
+    static function real get_coverage(ref int covered_bins = 
+                                      __Vint, ref int total_bins = 
+                                      __Vint);
         get_coverage = /*CRESET*/;
     endfunction
-    function real get_inst_coverage(input string covered_bins, input 
-                                    string total_bins);
+    function real get_inst_coverage(ref int covered_bins = 
+                                    __Vint, ref int total_bins = 
+                                    __Vint);
         get_inst_coverage = /*CRESET*/;
     endfunction
     function void set_inst_name(input string name);
