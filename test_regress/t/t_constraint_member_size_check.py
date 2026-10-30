@@ -11,6 +11,12 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.lint(fails=test.vlt_all, expect_filename=test.golden_filename)
+if not test.have_solver:
+    test.skip("No constraint solver installed")
 
+test.compile()
+run_flags = []
+if test.vlt_all:
+    run_flags = ['+verilator+solver+file+' + test.obj_dir + '/solver.log']
+test.execute(check_finished=True, all_run_flags=run_flags)
 test.passes()

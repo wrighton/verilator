@@ -1256,12 +1256,17 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
-        // Pin each var to its current value
+        // Pin each var, or each array element, to its current value
         if (pinCurrent) {
-            assert(var.second->dimension() == 0);
-            os << "(assert (= " << var.first << ' ';
-            var.second->emitConcreteValue(os);
-            os << "))\n";
+            const int elements
+                = var.second->dimension() ? var.second->totalWidth() / var.second->width() : 1;
+            for (int j = 0; j < elements; ++j) {
+                os << "(assert (=";
+                var.second->emitElement(os, j);
+                os << ' ';
+                var.second->emitConcreteValue(os, j);
+                os << "))\n";
+            }
         }
         const auto domainIt = m_enumDomains.find(var.first);
         if (domainIt == m_enumDomains.end()) continue;
