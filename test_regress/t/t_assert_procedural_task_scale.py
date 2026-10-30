@@ -49,5 +49,7 @@ test.lint(verilator_flags2=['--assert', '--timing', '--stats'])
 TASKS = sum(CLIQUES) + CHAIN
 test.file_grep(test.stats, r'Assertions, NFA procedure task walks\s+(\d+)', TASKS)
 test.file_grep(test.stats, r'Assertions, NFA procedure task stack operations\s+(\d+)', 2 * TASKS)
+test.file_grep(test.stats, r'Assertions, Pre procedure task walks\s+(\d+)', TASKS)
+test.file_grep(test.stats, r'Assertions, Pre procedure task stack operations\s+(\d+)', 2 * TASKS)
 
 test.passes()

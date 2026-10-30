@@ -3395,24 +3395,11 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
-    // Clock inferred from an always procedure with one event (IEEE 1800-2023 16.14.6)
-    AstSenItem* inferredClock(const AstAlways* alwaysp) {
-        // An edge event none of whose variables is used in the procedure body
-        AstSenItem* const itemp = alwaysp->sentreep() ? alwaysp->sentreep()->sensesp() : nullptr;
-        if (!itemp || !itemp->edgeType().anEdge()) return nullptr;
-        const bool usedInBody = itemp->sensp()->exists([&](const AstVarRef* clkRefp) {
-            return alwaysp->stmtsp()->existsAndNext(
-                [&](const AstVarRef* refp) { return refp->varp() == clkRefp->varp(); });
-        });
-        if (usedInBody) return nullptr;
-        // Nor with a blocking timing control or another event control in the procedure
-        if (V3AssertCommon::inferenceBlockerp(alwaysp, m_taskBlocks)) return nullptr;
-        return itemp;
-    }
     // Clock inferred from m_alwaysp, found once per procedure
     AstSenItem* alwaysClock() {
+        if (!m_alwaysp) return nullptr;
         if (!m_alwaysClockKnown) {
-            m_alwaysInferredp = inferredClock(m_alwaysp);
+            m_alwaysInferredp = V3AssertCommon::inferredClock(m_alwaysp, m_taskBlocks);
             m_alwaysClockKnown = true;
         }
         return m_alwaysInferredp;
@@ -3493,8 +3480,9 @@ class AssertNfaVisitor final : public VNVisitor {
         // disable iff, no assertion control
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
         const bool countMatches = countsMatches(assertp);
-        // Inherit module defaults (IEEE 14.12, 16.15) when assertion has none.
-        if (!propp->sensesp() && m_defaultClockingp) {
+        // Inherit module defaults (IEEE 14.12, 16.15) when assertion has none. A clock inferred
+        // from the always procedure takes precedence over default clocking (IEEE 1800-2023 16.16).
+        if (!propp->sensesp() && m_defaultClockingp && !alwaysClock()) {
             propp->addSensesp(m_defaultClockingp->sentreep()->sensesp()->cloneTree(true));
         }
         if (!propp->disablep() && m_defaultDisablep && !isSeqEvent) {
