@@ -16351,37 +16351,34 @@ public:
                                << srcDTypep->subDTypep()->widthStream()
                                << " bits) (IEEE 1800-2023 11.4.14)");
             }
-            const bool packedToDynamic = (VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
-                                          || VN_IS(lhsDTypeSkippedRefp, QueueDType))
-                                         && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked()
-                                         && !VN_IS(streamp->dtypep(), StreamDType);
-            if (packedToDynamic || VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
-                || lowerAsFixedAggregate(lhsDTypeSkippedRefp)) {
+            const bool dynamic = VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType);
+            const bool fixedTarget = VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
+                                     || lowerAsFixedAggregate(lhsDTypeSkippedRefp);
+            // V3Const streams a dynamically sized operand as into a queue
+            const bool asQueue
+                = dynamic && VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
+                  && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked();
+            if (fixedTarget && dynamic && !asQueue) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: Stream of a dynamically sized array into "
+                                  << lhsDTypeSkippedRefp->prettyDTypeNameQ());
+            }
+            const bool toDynamic
+                = (VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
+                   || VN_IS(lhsDTypeSkippedRefp, QueueDType))
+                  && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked();
+            // A fixed-size unpacked operand streams its packed value into a dynamic target
+            if (toDynamic && VN_IS(streamp->dtypep(), StreamDType)) packStreamOperand(streamp);
+            if (fixedTarget && !asQueue) {
                 FileLine* const flp = streamp->fileline();
                 AstNodeExpr* srcp = streamp->unlinkFrBack();
-                const AstNodeDType* const operandDTypep = streamp->lhsp()->dtypep()->skipRefp();
-                if (VN_IS(operandDTypep, UnpackArrayDType)
-                    && !lowerAsFixedAggregate(operandDTypep)) {
+                if (VN_IS(srcDTypep, UnpackArrayDType) && !lowerAsFixedAggregate(srcDTypep)) {
                     // Convert an unpacked array operand to the target through its packed value
                     packIfUnpacked(streamp->lhsp());
                     streamp->dtypeFrom(streamp->lhsp());
                 }
-                if (packedToDynamic) {
-                    // Zero-fill on the right to a whole number of elements (IEEE 1800-2023
-                    // 11.4.14)
-                    const int elemWidth = lhsDTypeSkippedRefp->subDTypep()->width();
-                    const int padWidth = (elemWidth - srcp->width() % elemWidth) % elemWidth;
-                    if (padWidth) {
-                        // Finish the stream now, as the concatenation would reject it as its
-                        // operand when iterated
-                        userIterate(srcp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
-                        AstConst* const zerop
-                            = new AstConst{flp, AstConst::WidthedValue{}, padWidth, 0};
-                        srcp = new AstConcat{flp, srcp, zerop};
-                        srcp->didWidth(true);
-                    }
-                } else if (!lowerAsFixedAggregate(lhsDTypeSkippedRefp)
-                           && !VN_IS(srcp->dtypep(), StreamDType) && lwidth > srcp->width()) {
+                if (!lowerAsFixedAggregate(lhsDTypeSkippedRefp)
+                    && !VN_IS(srcp->dtypep(), StreamDType) && lwidth > srcp->width()) {
                     // IEEE 1800-2023 11.4.14: A stream narrower than a fixed-size target is
                     // left-justified, zero-filled on the right, as V3Const does for structures.
                     // Finish the stream now, as the concatenation would reject it as its

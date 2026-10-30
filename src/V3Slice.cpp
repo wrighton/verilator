@@ -298,6 +298,7 @@ class SliceVisitor final : public VNVisitor {
         const bool lhsSlice = VN_IS(nodep->lhsp(), SliceSel);
         if (VN_IS(stp, CvtPackedToArray) && !lhsSlice) return false;
         if (VN_IS(stp, CvtQueueToUnpack) && !lhsSlice) return false;
+        if (VN_IS(stp, CvtArrayToArray)) return false;
         if (VN_IS(stp, CReset)) return false;
 
         // Any isSc variables must be expanded regardless of --fno-slice. So must an array
