@@ -270,6 +270,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, bool> m_cloneReach;  // See reachesCloneable
     const AstNode* m_cloneCallp = nullptr;  // randomize() call constraints are cloned for
     size_t m_clonePaths = 0;  // Paths of rand handles cloned through for m_cloneCallp
+    ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
 
     // METHODS
     // Whether an array index depends on a variable being randomized, by its marks
@@ -429,10 +430,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Process a single constraint during nested constraint cloning
     void processNestedConstraint(AstConstraint* const constrp, AstVarRef* rootVarRefp,
                                  const std::vector<AstVar*>& newPath, AstClass* targetClassp) {
+        // A clone the object's class made from its own rand objects is cloned again directly
+        // from them, with the path to them for its rand_mode() gate
+        if (m_cloneObjps.count(constrp)) return;
         AstNodeExpr* const objp = buildMemberRefChain(rootVarRefp, newPath);
         if (AstConstraint* const cloneConstrp = cloneObjectConstraint(
                 constrp, objp, clonePathPrefix(rootVarRefp, newPath), targetClassp)) {
-            addClonedConstraint(targetClassp, cloneConstrp);
+            addClonedConstraint(targetClassp, cloneConstrp, objp);
         }
         VL_DO_DANGLING(objp->deleteTree(), objp);
     }
@@ -487,8 +491,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         return cloneConstrp;
     }
-    // Add a cloned constraint to targetClassp
-    void addClonedConstraint(AstClass* targetClassp, AstConstraint* cloneConstrp) {
+    // Add a constraint cloned for the object (or object array) objp to targetClassp
+    void addClonedConstraint(AstClass* targetClassp, AstConstraint* cloneConstrp,
+                             AstNodeExpr* objp) {
+        m_cloneObjps.emplace(cloneConstrp, ClonedConstraint{objp->cloneTree(false)});
         targetClassp->addMembersp(cloneConstrp);
         m_cloneReach.clear();  // Now targetClassp, and the classes derived from it, have one
         // Immediately iterate to set user1 marks, as a constraint of the target class
@@ -656,7 +662,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             if (pathNonNullp) clonedp = new AstConstraintIf{fl, pathNonNullp, clonedp, nullptr};
             cloneConstrp->addItemsp(clonedp);
-            addClonedConstraint(targetClassp, cloneConstrp);
+            addClonedConstraint(targetClassp, cloneConstrp, arrRefp);
         };
         for (AstConstraint* const constrp : constrps) cloneConstraint(constrp);
     }
@@ -1212,7 +1218,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeMarkVisitor(AstNode* nodep) {
+    RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& cloneObjps)
+        : m_cloneObjps{cloneObjps} {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
@@ -2506,8 +2513,12 @@ class RandomizeVisitor final : public VNVisitor {
                     = new AstVarRef{memberVarp->fileline(), classp, memberVarp, VAccess::WRITE};
                 AstNodeStmt* const stmtp = newRandStmtsp(fl, refp, randcVarp, basicFvarp);
                 if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
-                basicRandomizep->addStmtsp(
-                    new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false});
+                AstNodeStmt* blockp
+                    = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false};
+                // Elements check the array's rand_mode themselves, unless they are objects
+                if (RandomizeUtil::isClassHandleArray(memberVarp))
+                    blockp = wrapIfRandMode(nodep, memberVarp, blockp);
+                basicRandomizep->addStmtsp(blockp);
             }
         });
     }
@@ -3187,10 +3198,11 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    RandomizeVisitor(AstNetlist* nodep, V3RandomizeHandleFuncs& handleFuncs)
+    RandomizeVisitor(AstNetlist* nodep, V3RandomizeHandleFuncs& handleFuncs,
+                     const ClonedConstraints& cloneObjps)
         : m_inlineUniqueNames{"__Vrandwith"}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, handleFuncs, m_uniqueNames,
-                                                           m_modeVars, deleter())} {
+                                                           m_modeVars, cloneObjps, deleter())} {
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -3225,8 +3237,11 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     V3RandomizeHandleFuncs handleFuncs;  // For getCreateHandleFunc
     {
-        const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep, handleFuncs};
+        // Keyed by constraints, which are not deleted until RandomizeVisitor's end
+        ClonedConstraints cloneObjps;
+        const RandomizeMarkVisitor markVisitor{nodep, cloneObjps};
+        const RandomizeVisitor randomizeVisitor{nodep, handleFuncs, cloneObjps};
+        for (const auto& it : cloneObjps) it.second.objp->deleteTree();
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }
