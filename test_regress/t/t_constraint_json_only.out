@@ -378,40 +378,40 @@
         ]},
         {"type":"STMTEXPR","addr":"(IH)","loc":"d,25:12,25:16",
          "exprp": [
-          {"type":"CMETHODHARD","name":"softDist","addr":"(JH)","loc":"d,25:12,25:16","dtypep":"(FC)",
+          {"type":"CMETHODHARD","name":"hard","addr":"(JH)","loc":"d,25:12,25:16","dtypep":"(FC)",
            "fromp": [
             {"type":"VARREF","name":"constraint","addr":"(KH)","loc":"d,25:12,25:16","dtypep":"(KC)","access":"RW","varp":"(LC)","classOrPackagep":"(N)"}
           ],
            "pinsp": [
-            {"type":"SFORMATF","name":"(__Vbv (=> (__Vbool #b1) (__Vbool (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000002))) (bvand (__Vbv (bvsge length #x00000000)) (__Vbv (bvsle length #x00000001))) (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000004))) (bvand (__Vbv (bvsge length #x00000002)) (__Vbv (bvsle length #x00000005))) (ite (__Vbool (__Vbv (bvule #x%x #x000000000000000a))) (__Vbv (= length #x00000006)) (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000014))) (__Vbv (= length #x00000007)) (__Vbv (= length #x00000001)))))))))","addr":"(LH)","loc":"d,25:12,25:16","dtypep":"(HB)",
-             "exprsp": [
-              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(MH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
-              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(NH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
-              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(OH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
-              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(PH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"}
-            ]},
-            {"type":"CEXPR","addr":"(QH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
+            {"type":"CONST","name":"\\\"(bvor (__Vbv (= length #x00000001)) (bvor (__Vbv (= length #x00000007)) (bvor (__Vbv (= length #x00000006)) (bvor (bvand (__Vbv (bvsge length #x00000002)) (__Vbv (bvsle length #x00000005))) (bvand (__Vbv (bvsge length #x00000000)) (__Vbv (bvsle length #x00000001)))))))\\\"","addr":"(LH)","loc":"d,25:12,25:16","dtypep":"(HB)"},
+            {"type":"CEXPR","addr":"(MH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
              "nodesp": [
-              {"type":"TEXT","addr":"(RH)","loc":"d,25:12,25:16","text":"\"t/t_constraint_json_only.v\""}
+              {"type":"TEXT","addr":"(NH)","loc":"d,25:12,25:16","text":"{\"length\"}"}
             ]},
-            {"type":"CONST","name":"32'h19","addr":"(SH)","loc":"d,25:12,25:16","dtypep":"(T)"},
-            {"type":"CEXPR","addr":"(TH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
+            {"type":"CEXPR","addr":"(OH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
              "nodesp": [
-              {"type":"TEXT","addr":"(UH)","loc":"d,25:12,25:16","text":"\"    length dist { [0:1], [2:5] :/ 2, 6 := 6, 7 := 10, 1};\""}
+              {"type":"TEXT","addr":"(PH)","loc":"d,25:12,25:16","text":"\"t/t_constraint_json_only.v\""}
+            ]},
+            {"type":"CONST","name":"32'h19","addr":"(QH)","loc":"d,25:12,25:16","dtypep":"(T)"},
+            {"type":"CEXPR","addr":"(RH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
+             "nodesp": [
+              {"type":"TEXT","addr":"(SH)","loc":"d,25:12,25:16","text":"\"    length dist { [0:1], [2:5] :/ 2, 6 := 6, 7 := 10, 1};\""}
             ]}
           ]}
         ]},
-        {"type":"STMTEXPR","addr":"(VH)","loc":"d,25:12,25:16",
+        {"type":"STMTEXPR","addr":"(TH)","loc":"d,25:12,25:16",
          "exprp": [
-          {"type":"CMETHODHARD","name":"hard","addr":"(WH)","loc":"d,25:12,25:16","dtypep":"(FC)",
+          {"type":"CMETHODHARD","name":"softDist","addr":"(UH)","loc":"d,25:12,25:16","dtypep":"(FC)",
            "fromp": [
-            {"type":"VARREF","name":"constraint","addr":"(XH)","loc":"d,25:12,25:16","dtypep":"(KC)","access":"RW","varp":"(LC)","classOrPackagep":"(N)"}
+            {"type":"VARREF","name":"constraint","addr":"(VH)","loc":"d,25:12,25:16","dtypep":"(KC)","access":"RW","varp":"(LC)","classOrPackagep":"(N)"}
           ],
            "pinsp": [
-            {"type":"CONST","name":"\\\"(bvor (__Vbv (= length #x00000001)) (bvor (__Vbv (= length #x00000007)) (bvor (__Vbv (= length #x00000006)) (bvor (bvand (__Vbv (bvsge length #x00000002)) (__Vbv (bvsle length #x00000005))) (bvand (__Vbv (bvsge length #x00000000)) (__Vbv (bvsle length #x00000001)))))))\\\"","addr":"(YH)","loc":"d,25:12,25:16","dtypep":"(HB)"},
-            {"type":"CEXPR","addr":"(ZH)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
-             "nodesp": [
-              {"type":"TEXT","addr":"(AI)","loc":"d,25:12,25:16","text":"{\"length\"}"}
+            {"type":"SFORMATF","name":"(__Vbv (=> (__Vbool #b1) (__Vbool (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000002))) (bvand (__Vbv (bvsge length #x00000000)) (__Vbv (bvsle length #x00000001))) (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000004))) (bvand (__Vbv (bvsge length #x00000002)) (__Vbv (bvsle length #x00000005))) (ite (__Vbool (__Vbv (bvule #x%x #x000000000000000a))) (__Vbv (= length #x00000006)) (ite (__Vbool (__Vbv (bvule #x%x #x0000000000000014))) (__Vbv (= length #x00000007)) (__Vbv (= length #x00000001)))))))))","addr":"(WH)","loc":"d,25:12,25:16","dtypep":"(HB)",
+             "exprsp": [
+              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(XH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
+              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(YH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
+              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(ZH)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"},
+              {"type":"VARREF","name":"__Vdist_bucket0","addr":"(AI)","loc":"d,25:12,25:16","dtypep":"(PF)","access":"RD","varp":"(QF)"}
             ]},
             {"type":"CEXPR","addr":"(BI)","loc":"d,25:12,25:16","dtypep":"(FC)","pure":true,
              "nodesp": [
