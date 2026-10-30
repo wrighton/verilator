@@ -211,6 +211,15 @@ template <typename T_Node, typename T_Value>
 using SameTreeAndVarsMap
     = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
 
+void V3AssertCommon::reducePlainAlways(AstPropSpec* specp) {
+    // Equivalent when the property is attempted at every tick (IEEE 1800-2023 16.12.11).
+    // Unlike under always, p may then contain property operators.
+    AstPropAlways* const alwaysp = VN_CAST(specp->propp(), PropAlways);
+    if (!alwaysp || !alwaysp->isPlainAlways()) return;
+    alwaysp->replaceWith(alwaysp->propp()->unlinkFrBack());
+    VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+}
+
 //######################################################################
 // AssertDeFutureVisitor
 // If any AstFuture, then move all non-future varrefs to be one cycle behind,
