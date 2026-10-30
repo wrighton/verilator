@@ -1182,20 +1182,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 UASSERT_OBJ(constp->num().isNull(), constp,
                             "Non-null AstConst arg to randomize() should have been "
                             "rejected by V3Width");
-                // SMT pin only handles scalars; nested-class constraints don't cascade.
-                const bool hasUnsupportedMember
-                    = classp->existsMember([](const AstClass*, const AstVar* memberVarp) {
-                          if (!memberVarp->rand().isRandomizable()) return false;
-                          const AstNodeDType* const dtp = memberVarp->dtypep()->skipRefp();
-                          return VN_IS(dtp, UnpackArrayDType) || VN_IS(dtp, DynArrayDType)
-                                 || VN_IS(dtp, QueueDType) || VN_IS(dtp, AssocArrayDType)
-                                 || VN_IS(dtp, WildcardArrayDType) || VN_IS(dtp, ClassRefDType);
-                      });
-                if (hasUnsupportedMember) {
-                    nodep->v3warn(E_UNSUPPORTED,
-                                  "Unsupported: 'randomize(null)' on class with rand "
-                                  "container or class member");
-                }
                 continue;
             }
             classp->user1(IS_RANDOMIZED_INLINE);
