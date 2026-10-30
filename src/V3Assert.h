@@ -49,6 +49,8 @@ public:
     static bool refsSvaFormal(const AstNode* nodep) VL_MT_DISABLED;
     // Clone an action block for one more execution site, naming its automatics from names
     static AstNodeStmt* cloneAction(AstNodeStmt* actionp, V3UniqueNames& names) VL_MT_DISABLED;
+    // Clock inferred from an always procedure, or nullptr (IEEE 1800-2023 16.14.6)
+    static AstSenItem* inferredClock(const AstAlways* alwaysp) VL_MT_DISABLED;
 };
 
 // While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did
