@@ -6,3 +6,6 @@ EOS_LARGE_RING
 [115] %Error: t_prop_s_always_eos_count.v:74: Assertion failed in top.t: EOS_ERROR
 -Info: t/t_prop_s_always_eos_count.v:74: Verilog $stop, ignored due to +verilator+error+limit
 [115] %Error: t_prop_s_always_eos_count.v:77: Assertion failed in top.t
+EOS_NBA=1
+EOS_UNTIL
+[115] %Error: t_prop_s_always_eos_count.v:92: Assertion failed in top.t
