@@ -287,6 +287,9 @@ class ScopeVisitor final : public VNVisitor {
                                  << m_modp->prettyNameQ() << " instantiated more than once");
             }
         }
+        // A class has one scope, also when declared in a module with several instances, as
+        // it has one copy of its code. Its methods are moved, not cloned, into the first one.
+        if (m_classOrPackageScopes.count(nodep)) return;
         // Create required blocks and add to module
         VL_RESTORER(m_scopep);
         VL_RESTORER(m_aboveCellp);
