@@ -630,11 +630,14 @@ class WidthSelVisitor final : public VNVisitor {
                     nodep->fileline(), fromp, VNumRange{msb, lsb, fromRange.ascending()}};
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            } else {
-                nodep->v3warn(E_UNSUPPORTED, "Unsupported: Slice of non-constant bounds");
-                // Recover with a slice of the right size so later passes see a valid type
-                AstSliceSel* const newp = new AstSliceSel{
-                    nodep->fileline(), fromp, VNumRange{width - 1, 0, fromRange.ascending()}};
+            } else {  // Slice with a variable position (IEEE 1800-2023 7.4.6)
+                // Signed for a signed position, so a negative one stays out of range
+                AstNodeExpr* const lsbp = newSubNeg(
+                    newSelfDeterminedIndex(rhsp),
+                    (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo(), rhsp->isSigned());
+                AstSliceSel* const newp
+                    = new AstSliceSel{nodep->fileline(), fromp,
+                                      VNumRange{width - 1, 0, fromRange.ascending()}, lsbp};
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             }
