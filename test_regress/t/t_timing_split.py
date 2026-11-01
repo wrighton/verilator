@@ -26,7 +26,8 @@ def check_splits():
         test.error("No Syms__*__1 split file found")
 
 
-test.compile(verilator_flags2=["--binary --output-split-cfuncs 1 -CFLAGS -Werror"])
+# Without -fno-combine the identical parts are combined into too few functions to split files
+test.compile(verilator_flags2=["--binary --output-split-cfuncs 1 -fno-combine -CFLAGS -Werror"])
 
 test.execute()
 
