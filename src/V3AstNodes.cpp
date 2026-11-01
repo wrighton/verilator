@@ -1002,6 +1002,8 @@ void AstCFunc::dump(std::ostream& str) const {
     if (dpiImportWrapper()) str << " [DPIIW]";
     if (dpiPure()) str << " [DPIPURE]";
     if (isConstructor()) str << " [CTOR]";
+    if (fromFTask()) str << " [FTASK]";
+    if (isOutlinePart()) str << " [OUTLINEPART]";
     if (isDestructor()) str << " [DTOR]";
     if (isMethod()) str << " [METHOD]";
     if (isLoose()) str << " [LOOSE]";
@@ -1031,6 +1033,8 @@ void AstCFunc::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, dpiImportWrapper);
     dumpJsonBoolFuncIf(str, dpiContext);
     dumpJsonBoolFuncIf(str, isConstructor);
+    dumpJsonBoolFuncIf(str, fromFTask);
+    dumpJsonBoolFuncIf(str, isOutlinePart);
     dumpJsonBoolFuncIf(str, isDestructor);
     dumpJsonBoolFuncIf(str, isUnlikely);
     dumpJsonBoolFuncIf(str, isVirtual);
@@ -3036,6 +3040,10 @@ void AstNodeCCall::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
 }
 bool AstNodeCCall::isPure() { return funcp()->dpiPure(); }
+bool AstNodeCCall::passesVlProcess() const {
+    // A coroutine called without co_await, such as a forked process, gets a new process
+    return funcp()->needsVlProcess() && funcp()->isCoroutine() == VN_IS(backp(), CAwait);
+}
 void AstNodeCons::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_knownConstantTree) str << " [CONSTTREE]";

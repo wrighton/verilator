@@ -511,8 +511,7 @@ public:
 
         // Instantiate a process class if it's going to be needed somewhere later
         nodep->forall([&](const AstNodeCCall* ccallp) -> bool {
-            if (ccallp->funcp()->needsVlProcess()
-                && (ccallp->funcp()->isCoroutine() == VN_IS(ccallp->backp(), CAwait))) {
+            if (ccallp->passesVlProcess()) {
                 if (!nodep->needsVlProcess() && !m_instantiatesOwnProcess) {
                     m_instantiatesOwnProcess = true;
                     return false;
@@ -531,8 +530,9 @@ public:
                     "const VlProcessCurrentGuard __VprocessCurrentGuard{vlProcess.get()};");
             }
             nodep->prependStmtsp(vlprocp);
-        } else if (nodep->needsVlProcess() && nodep->stmtsp()) {
-            // Set current process so VlRNG() constructors in this function seed from it
+        } else if (nodep->needsVlProcess() && nodep->stmtsp() && !nodep->isOutlinePart()) {
+            // Set current process so VlRNG() constructors in this function seed from it.
+            // Statements moved out of a function keep the current process of where they were.
             AstCStmt* const setProcessp = new AstCStmt{nodep->fileline()};
             setProcessp->add("VlProcess::currentp(vlProcess.get());");
             nodep->prependStmtsp(setProcessp);
