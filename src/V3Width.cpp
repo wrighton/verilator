@@ -1814,6 +1814,8 @@ class WidthVisitor final : public VNVisitor {
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType);
             iterateCheckIndex(nodep, "Associative select", nodep->bitp(), adtypep->keyDTypep(),
                               BOTH);
+            checkClassAssign(nodep, "Associative array index (IEEE 1800-2023 7.8)", nodep->bitp(),
+                             adtypep->keyDTypep());
             nodep->dtypeFrom(adtypep->subDTypep());
         }
     }
