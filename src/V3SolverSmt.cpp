@@ -2718,22 +2718,40 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(origp->deleteTree(), origp);
         }
     }
-    void renameArrayExpr(AstSFormatF* const newp) const {
+    // Fixed struct-array element names use the same rounded key width as record_struct_arr.
+    static std::string structArrayIndexFormat(const AstUnpackArrayDType* const dtypep) {
+        const uint32_t extent = dtypep->elementsConst();
+        const int bits = extent > 1 ? V3Number::log2b(extent - 1) + 1 : 0;
+        // bits is at most 32, so the shift is at most six, not the array's extent.
+        const int roundedWidth = 1 << (bits ? V3Number::log2b(bits) + 1 : 0);
+        return "%" + std::to_string(std::max(1, roundedWidth / 4)) + "x";
+    }
+    // Name an element of an array of structs or objects the way the solver registers it
+    void renameArrayExpr(AstSFormatF* const newp, const bool objectElem,
+                         const std::string& elemFormat = "%x") const {
         if (m_structSel) {
             newp->name("%s.%s");
-            newp->exprsp()->nextp()->name("%x");
+            // Objects are registered with an unpadded index (createWriteVarForClassFields)
+            newp->exprsp()->nextp()->name(objectElem ? "%0x" : elemFormat);
         }
     }
     void visit(AstArraySel* nodep) override {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
+        const bool objectElem = VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType);
         VNRelinker handle;
         const bool indexIsRand = isRandIndex(nodep->bitp());
+        const std::string elemFormat
+            = m_structSel && !objectElem && !indexIsRand
+                  ? structArrayIndexFormat(
+                        VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType))
+                  : "%x";
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp
                 = indexIsRand ? new AstSFormatF{bitp->fileline(), bitp->name(), false, nullptr}
-                              : new AstSFormatF{bitp->fileline(), "%x", false, bitp};
+                              : new AstSFormatF{bitp->fileline(), objectElem ? "%0x" : elemFormat,
+                                                false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{nodep->fileline(), "%s.%s", false, bitFormatp};
             if (AstSel* const selp = VN_CAST(bitp, Sel)) {
@@ -2757,7 +2775,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const indexp = newSmtIndexp(nodep->bitp()->unlinkFrBack(&handle), false);
             handle.relink(indexp);
             AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), indexp);
-            renameArrayExpr(newp);
+            renameArrayExpr(newp, objectElem);
         } else {
             // Index is constant or non-rand -- format as hex literal.
             // Keep a pre-edit clone for the rand_mode hoist below.
@@ -2766,7 +2784,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 = new AstSFormatF{fl, "#x%8x", false, nodep->bitp()->unlinkFrBack(&handle)};
             handle.relink(indexp);
             AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), indexp);
-            renameArrayExpr(newp);
+            renameArrayExpr(newp, objectElem, elemFormat);
             if (!newp || !hoistRandModeOverSelectAndMember(newp, origp)) {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
             }
