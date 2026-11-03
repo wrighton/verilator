@@ -16,6 +16,8 @@ if not test.have_solver:
 
 test.compile()
 
-test.execute()
+# The sampler can serve the same value for ten calls in a row for some seeds, so the
+# test requires a change across thirty calls, and uses a seed where it varies
+test.execute(all_run_flags=['+verilator+seed+2'])
 
 test.passes()

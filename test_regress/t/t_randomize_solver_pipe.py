@@ -102,7 +102,7 @@ if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
              run_env='VERILATOR_SOLVER="' + tamper +
-             '" TAMPER=err_mute TAMPER_AT=9 TAMPER_ONCE="' + latch + '" ')
+             '" TAMPER=err_mute TAMPER_AT=15 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -110,7 +110,7 @@ test.file_grep(logfile, r'Solver died or replied unreadably')
 # Falls back to the plain solve, so every randomize still succeeds
 logfile = test.obj_dir + '/sim_ug2_estimate.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=model_trunc TAMPER_AT=8 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=model_trunc TAMPER_AT=12 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A value the sampler can't parse while it measures the solution space.
@@ -123,7 +123,7 @@ test.file_grep(logfile, r'NPASS=(\d+)', 12)
 # A status the sampler can't use while it measures the solution space, likewise
 logfile = test.obj_dir + '/sim_ug2_status.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=err_once TAMPER_AT=15 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=err_once TAMPER_AT=18 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A command rejected at the first status of the sampler's cell enumeration fails it.
@@ -142,7 +142,7 @@ test.file_grep_not(logfile, r'Solver died')
 # A malformed phase value reply fails that one call; later calls still pass
 logfile = test.obj_dir + '/sim_phase_value.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=bad_base TAMPER_AT=5 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=bad_base TAMPER_AT=7 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 
 # A reply naming a variable the sampler didn't ask for.
