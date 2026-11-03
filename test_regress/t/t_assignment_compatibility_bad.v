@@ -88,4 +88,70 @@ module t;
     dynRealA = dynPackA;
     dynPackA = dynRealA;
   end
+
+  // Expressions other than variables
+  class Holder;
+    int assocByteA[byte];
+    real dynRealA[];
+  endclass
+  typedef byte bytes_t[];
+  function automatic bytes_t getBytes();
+    return '{1, 2};
+  endfunction
+  Holder holder;
+  initial begin
+    holder = new;
+    assocIntA = holder.assocByteA;
+    holder.dynRealA = dynIntA;
+    dynIntA = getBytes();
+    holder.dynRealA = nonAggregate;
+    nonAggregate = holder.dynRealA;
+    {nonAggregate, unpackedA[0]} = holder.dynRealA;
+    {nonAggregate, unpackedA[0]} = getBytes();
+    {nonAggregate, unpackedA[0]} = dynIntA;
+  end
+  real realU[2];
+  int intU[4];
+  initial realU = intU[0:1];
+
+  // Port connections other than variables
+  typedef struct {
+    int m[2];
+  } portHolder_t;
+  portHolder_t portHolder;
+  int portRows[2][2];
+  sub u_sel (.p(portRows[0]));
+  sub u_mem (.p(portHolder.m));
+
+  // Singular values assigned to unpacked arrays
+  int queueI[$] = 5;
+  int queueQ[$][$] = '{5};
+  typedef int queue_t[$];
+  queue_t queueT = 5;
+  initial begin
+    int dynI[];
+    int assocI[int];
+    int fixedI[3];
+    real queueR[$];
+    string queueS[$];
+    string str;
+    queueI = 5;
+    queueQ = '{queueI, nonAggregate};
+    dynI = nonAggregate;
+    assocI = 5;
+    fixedI = 5;
+    queueR = 1.5;
+    queueS = str;
+  end
+  sub_queue u_sub (.queueP(5));
+endmodule
+
+module sub (
+    input logic [31:0] p[2]
+);
+endmodule
+
+module sub_queue (
+    input int queueP[$]
+);
 endmodule
