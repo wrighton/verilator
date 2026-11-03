@@ -851,7 +851,7 @@ private:
         if (findp) return findp;
         if (altname != "") {
             UINFO(8, "     alt flat");
-            findp = symp->findIdFlat(altname);
+            findp = symp->findIdFlatNoRef(altname);
         }
         return findp;
     }
@@ -1092,8 +1092,14 @@ public:
         string prefix = lookupSymp->symPrefix();
         VSymEnt* foundp = nullptr;
         while (!foundp) {
-            foundp = dotted ? lookupSymp->findIdFlatOrShadowed(prefix + dotname)
-                            : lookupSymp->findIdFlat(prefix + dotname);  // Might be nullptr
+            if (dotted) {
+                foundp = lookupSymp->findIdFlatOrShadowed(prefix + dotname);  // Might be nullptr
+            } else if (fallback) {
+                foundp = lookupSymp->findIdFlat(prefix + dotname);
+            } else {
+                // A scoped name, which does not import a wildcard candidate
+                foundp = lookupSymp->findIdFlatNoRef(prefix + dotname);
+            }
             if (!foundp && fallback && lookupSymp->fallbackp()) {
                 foundp = lookupSymp->fallbackp()->findIdFallback(prefix + dotname);
             }
@@ -1319,7 +1325,7 @@ class LinkDotFindVisitor final : public VNVisitor {
             VSymEnt* const pkgSymp = m_statep->getNodeSym(nodep->packagep());
             m_curSymp->exportFromPackage(pkgSymp, nodep->name());
             if (!m_statep->forPrimary() || nodep->name() == "*") continue;
-            const VSymEnt* const srcp = pkgSymp->findIdFlat(nodep->name());
+            const VSymEnt* const srcp = pkgSymp->findIdFlatNoRef(nodep->name());
             if (!srcp) continue;  // Already reported as not found
             const VSymEnt* const foundp = m_curSymp->findIdFlat(nodep->name());
             if (foundp && foundp->nodep() == srcp->nodep() && foundp->exported()) continue;
@@ -2480,7 +2486,7 @@ class LinkDotFindVisitor final : public VNVisitor {
                 }
             }
         } else if (!nodep->resolvedClassp()) {
-            VSymEnt* const impp = srcp->findIdFlat(nodep->name());
+            VSymEnt* const impp = srcp->findIdFlatNoRef(nodep->name());
             if (!impp) {
                 nodep->v3error("Import object not found: " << nodep->prettyPkgNameQ());
             } else if (!impp->exported()) {
@@ -2507,7 +2513,7 @@ class LinkDotFindVisitor final : public VNVisitor {
         if (!nodep->packagep()) return;  // Errored in V3LinkCells
         VSymEnt* const srcp = m_statep->getNodeSym(nodep->packagep());
         if (nodep->name() != "*") {
-            VSymEnt* const impp = srcp->findIdFlat(nodep->name());
+            VSymEnt* const impp = srcp->findIdFlatNoRef(nodep->name());
             if (!impp) {
                 nodep->v3error("Export object not found: '" << nodep->packagep()->prettyName()
                                                             << "::" << nodep->prettyName() << "'");
@@ -3880,6 +3886,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
     std::map<std::string, AstNode*> m_ifClassImpNames;  // Names imported from interface class
     // Inherited interface implementations needing a forward in the current class, by name
     std::map<std::string, const VSymEnt*> m_ifForwards;
+    // References to names imported through a wildcard package export
+    struct WildcardExportRef final {
+        // Not the reference itself, which may be deleted before the check
+        FileLine* fileline;  // Reference location
+        std::string name;  // Reference name
+        const VSymEnt* foundp;  // Entry it found
+        VSymEnt* lookupSymp;  // Scope it was looked up from
+    };
+    std::vector<WildcardExportRef> m_wildcardExportRefs;
     std::set<AstClass*> m_extendsParam;  // Classes that have a parameterized super class
                                          // (except the default instances)
                                          // They are added to the set only in linkDotPrimary.
@@ -4525,7 +4540,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                            << declp->warnContextSecondary());
         }
     }
-    static void checkWildcardImportRef(const AstNode* nodep, const VSymEnt* foundp) {
+    void checkWildcardImportRef(const AstNode* nodep, const VSymEnt* foundp) {
         // IEEE 1800-2023 26.3: A reference must not match a name wildcard imported from
         // multiple packages, nor precede a declaration hiding a wildcard imported name
         if (foundp->importAmbiguous()) {
@@ -4542,6 +4557,27 @@ class LinkDotResolveVisitor final : public VNVisitor {
                            << foundp->nodep()->warnOther() << "... Location of declaration\n"
                            << foundp->nodep()->warnContextSecondary());
         }
+        // IEEE 1800-2023 26.6: Checked once all references are known, see constructor.
+        // Later passes do not look up all references again, so cannot check this.
+        if (m_statep->forPrimary() && foundp->exportedWildcardp()) {
+            m_wildcardExportRefs.push_back({nodep->fileline(), nodep->name(), foundp, m_curSymp});
+        }
+    }
+    // Whether a reference finds the declaration of foundp also through an enclosing scope
+    static bool foundOtherwise(const WildcardExportRef& ref) {
+        // A name a wildcard export does not export is not a candidate of the importing scope,
+        // so the lookup continues upward (IEEE 1800-2023 26.6), e.g. to a wildcard import in
+        // $unit. The scopes up to the one holding the entry found have no entry of the name.
+        const string& name = ref.name;
+        VSymEnt* symp = ref.lookupSymp;
+        while (symp && symp->findIdFlatNoRef(name) != ref.foundp) symp = symp->fallbackp();
+        for (symp = symp ? symp->fallbackp() : nullptr; symp; symp = symp->fallbackp()) {
+            const VSymEnt* const altp = symp->findIdFlatNoRef(name);
+            if (!altp) continue;
+            return altp->nodep() == ref.foundp->nodep()
+                   && (!altp->exportedWildcardp() || altp->exportedWildcardp()->referenced());
+        }
+        return false;
     }
     void checkMemberDeclOrder(AstNode* nodep, AstMemberDType* declp) {
         const uint32_t declTokenNum = declp->fileline()->tokenNum();
@@ -7755,8 +7791,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         "Package/class scope operand should be reduced by now");
             if (AstClassOrPackageRef* const cpackagerefp = VN_CAST(cpackagep, ClassOrPackageRef)) {
                 if (m_statep->forParamed() && nodep->paramsp()) {
-                    const AstNodeModule* const scopep = cpackagerefp->classOrPackageSkipp();
-                    if (scopep && scopep->hasParameterList()) {
+                    AstNodeModule* const scopep = cpackagerefp->classOrPackageSkipp();
+                    // A typedef or type parameter given parameter values is reported below
+                    const VSymEnt* const memberp
+                        = scopep ? m_statep->getNodeSym(scopep)->findIdFlatNoRef(nodep->name())
+                                 : nullptr;
+                    if (scopep && scopep->hasParameterList()
+                        && (!memberp || VN_IS(memberp->nodep(), Class))) {
                         nodep->v3warn(E_UNSUPPORTED,
                                       "Unsupported: Deferred qualified type reference "
                                       "during parameter specialization : "
@@ -7843,7 +7884,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (!nodep->typedefp() && !nodep->subDTypep()) {
             const VSymEnt* foundp;
             if (nodep->classOrPackagep()) {
-                foundp = m_statep->getNodeSym(nodep->classOrPackagep())->findIdFlat(nodep->name());
+                foundp = m_statep->getNodeSym(nodep->classOrPackagep())
+                             ->findIdFlatNoRef(nodep->name());
             } else if (m_ds.m_dotPos == DP_FIRST || m_ds.m_dotPos == DP_NONE) {
                 foundp = findIdFallbackSkipMemberDType(m_curSymp, nodep->name());
                 if (foundp) checkWildcardImportRef(nodep, foundp);
@@ -8011,7 +8053,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // shared by files that may be separate compilation units.
         if (m_statep->forPrimary() && nodep->name() != "*" && m_curSymp != m_statep->dunitEntp()) {
             const VSymEnt* const impp
-                = m_statep->getNodeSym(nodep->packagep())->findIdFlat(nodep->name());
+                = m_statep->getNodeSym(nodep->packagep())->findIdFlatNoRef(nodep->name());
             const VSymEnt* const foundp = m_curSymp->findIdFlat(nodep->name());
             if (impp && foundp && foundp->nodep() != impp->nodep()) {
                 nodep->v3error("Explicit import of '"
@@ -8141,6 +8183,22 @@ public:
             AstNodeModule* const modp = p.second;
             modp->foreach([](AstNode* const nodep) { nodep->user3(false); });
             iterate(modp);
+        }
+        // A wildcard export only exports names its package references (IEEE 1800-2023 26.6)
+        std::stable_sort(m_wildcardExportRefs.begin(), m_wildcardExportRefs.end(),
+                         [](const WildcardExportRef& a, const WildcardExportRef& b) {
+                             return a.fileline->operatorCompare(*b.fileline) < 0;
+                         });
+        for (const WildcardExportRef& ref : m_wildcardExportRefs) {
+            if (ref.foundp->exportedWildcardp()->referenced() || foundOtherwise(ref)) continue;
+            const AstNode* const declp = ref.foundp->nodep();
+            const AstNode* const exporterp = ref.foundp->exporterp()->nodep();
+            ref.fileline->v3error("Reference to "
+                                  << declp->prettyNameQ() << " through the wildcard"
+                                  << " export of package " << exporterp->prettyNameQ() << ", but "
+                                  << exporterp->prettyNameQ()
+                                  << " does not reference it, so does not export it"
+                                     " (IEEE 1800-2023 26.6)");
         }
     }
     ~LinkDotResolveVisitor() override = default;
