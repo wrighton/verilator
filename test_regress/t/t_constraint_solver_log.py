@@ -36,5 +36,7 @@ test.file_grep(solver_log, r'\(__Vbool +\(__Vbv \(= \(select fixed #x00000000\) 
 test.file_grep(
     solver_log,
     r'\(__Vbool +\(__Vbv \(= \(select \(select grid #x00000000\) #x00000000\) #b0000110\)\)\)')
+# Without array variables the solver gets QF_BV, which z3 solves incrementally faster
+test.file_grep(solver_log, r'\(set-logic QF_BV\)')
 
 test.passes()
