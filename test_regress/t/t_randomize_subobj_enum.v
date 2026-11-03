@@ -66,6 +66,221 @@ module t;
     endfunction
   endclass
 
+  // A rand enum selected through a rand member in a global constraint keeps its
+  // enum domain (IEEE 1800-2023 18.4), and the member's own constraints apply (18.5.8)
+  typedef enum int {
+    S0 = 0,
+    S1 = 1,
+    S2 = 2,
+    S3 = 3,
+    S4 = 4
+  } side_e;
+
+  function automatic bit pairOk(int unsigned kind, side_e side);
+    return side inside {S0, S1, S2, S3, S4} && kind <= 1 && !(kind == 0 && side == S4);
+  endfunction
+
+  class Pair;
+    rand int unsigned kind;
+    rand side_e side;
+    constraint c_kind {kind inside {[0 : 1]};}
+    constraint c_side {kind == 0 -> side != S4;}
+  endclass
+
+  // second.side is only constrained by 'first.side != second.side' and Pair's own constraints
+  class Two;
+    rand Pair first;
+    rand Pair second;
+    side_e allowed_q[$] = '{S2, S3};
+    constraint c_distinct {first.side != second.side;}
+    constraint c_first_in {first.side inside {allowed_q};}
+    function new();
+      first = new;
+      second = new;
+    endfunction
+  endclass
+
+  task automatic testGlobal;
+    Two c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(pairOk(c.first.kind, c.first.side), 1);
+      `checkd(pairOk(c.second.kind, c.second.side), 1);
+      `checkd(c.first.side != c.second.side, 1);
+      `checkd(c.first.side inside {S2, S3}, 1);
+    end
+  endtask
+
+  // Same with 'solve before' in the member, which adds a separate solve of 'kind'
+  class PairOrd;
+    rand int unsigned kind;
+    rand side_e side;
+    constraint c_kind {kind inside {[0 : 1]};}
+    constraint c_side {kind == 0 -> side != S4;}
+    constraint c_ord {solve kind before side;}
+  endclass
+
+  class TwoOrd;
+    rand PairOrd first;
+    rand PairOrd second;
+    constraint c_distinct {first.side != second.side;}
+    constraint c_first_in {first.side inside {S2, S3};}
+    function new();
+      first = new;
+      second = new;
+    endfunction
+  endclass
+
+  task automatic testSolveBefore;
+    TwoOrd c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(pairOk(c.first.kind, c.first.side), 1);
+      `checkd(pairOk(c.second.kind, c.second.side), 1);
+      `checkd(c.first.side != c.second.side, 1);
+      `checkd(c.first.side inside {S2, S3}, 1);
+    end
+  endtask
+
+  // Three levels, and an enum narrower than 32 bits with gaps
+  class Leaf;
+    rand state_e st;
+    rand int unsigned vc;
+    constraint c_vc {vc < 4;}
+  endclass
+
+  class Mid;
+    rand Leaf lf;
+    constraint c_mid {lf.st != IDLE;}
+    function new();
+      lf = new;
+    endfunction
+  endclass
+
+  class Top3;
+    rand Mid a, b;
+    constraint c_top {a.lf.st != b.lf.st;}
+    function new();
+      a = new;
+      b = new;
+    endfunction
+  endclass
+
+  task automatic testThreeLevels;
+    Top3 c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(c.a.lf.st inside {RUN, STOP}, 1);
+      `checkd(c.b.lf.st inside {RUN, STOP}, 1);
+      `checkd(c.a.lf.st != c.b.lf.st, 1);
+      `checkd(c.a.lf.vc < 4 && c.b.lf.vc < 4, 1);
+    end
+  endtask
+
+  // Enum values above 32 bits
+  typedef enum bit [39:0] {
+    W0 = 40'h00_0000_0003,
+    W1 = 40'h10_0000_0001,
+    W2 = 40'h80_0000_0000
+  } wide_e;
+
+  class Wide;
+    rand wide_e w;
+  endclass
+
+  class WideHolder;
+    rand Wide m;
+    rand wide_e pw;
+    constraint c_w {
+      m.w != W0;
+      pw != W1;
+    }
+    function new();
+      m = new;
+    endfunction
+  endclass
+
+  task automatic testWide;
+    WideHolder c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(c.m.w inside {W1, W2}, 1);
+      `checkd(c.pw inside {W0, W2}, 1);
+    end
+  endtask
+
+  // An item with X/Z bits can't be produced, so it is not in the domain.
+  // Constrained, as basic randomization of such an enum is a separate issue.
+  typedef enum logic [1:0] {
+    F0 = 2'b00,
+    FX = 2'b1x,
+    F1 = 2'b01
+  } four_e;
+
+  class FourPlain;
+    rand four_e f;
+    constraint c_f {f != F0;}
+  endclass
+
+  task automatic testFourState;
+    FourPlain p = new;
+    int ok;
+    repeat (20) begin
+      ok = p.randomize();
+      `checkd(ok, 1);
+      `checkd(p.f, F1);
+    end
+  endtask
+
+  // Selected only in an inline 'with'; the member's class has no constraints
+  class Dir;
+    rand side_e side;
+  endclass
+
+  class DirHolder;
+    rand Dir sub;
+    function new();
+      sub = new;
+    endfunction
+  endclass
+
+  task automatic testInlineWith;
+    DirHolder c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize() with {sub.side != S0;};
+      `checkd(ok, 1);
+      `checkd(c.sub.side inside {S1, S2, S3, S4}, 1);
+    end
+  endtask
+
+  // A nested array access has no fixed solver name; it must still solve
+  class DirArr;
+    rand DirHolder hs[2];
+    constraint c_arr {hs[0].sub.side != S0;}
+    function new();
+      foreach (hs[i]) hs[i] = new;
+    endfunction
+  endclass
+
+  task automatic testNestedArray;
+    DirArr c = new;
+    int ok;
+    repeat (20) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(c.hs[0].sub.side != S0, 1);
+    end
+  endtask
+
   initial begin
     int randomize_result;
     OuterObj obj;
@@ -88,6 +303,14 @@ module t;
       `check_enum_color(top.mid.inner.color)
       `check_enum_state(top.mid.inner.state)
     end
+
+    testGlobal();
+    testSolveBefore();
+    testThreeLevels();
+    testWide();
+    testFourState();
+    testInlineWith();
+    testNestedArray();
 
     $write("*-* All Finished *-*\n");
     $finish;
