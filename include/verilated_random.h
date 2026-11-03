@@ -281,6 +281,9 @@ class VlRandomizer VL_NOT_FINAL {
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
     int m_index = 0;  // Internal counter for key generation
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
+    // Enum domain per variable: a Bool SMT term over '__Ve', asserted for each element.
+    // A string literal from the generated code, so the pointer stays valid.
+    std::map<std::string, const char*> m_enumDomains;
     // SMT literals of previously used values per randc variable element, keyed by its solver
     // term (exclusion-based cycling)
     std::map<std::string, std::set<std::string>> m_randcUsedValues;
@@ -1073,6 +1076,8 @@ public:
     // Whether the function argument variables are solved, so the call can be evaluated
     bool func_args_ready(std::initializer_list<const char*> names) const;
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
+    /// Restrict variable name to its enum values: domain is a Bool term over '__Ve'
+    void enum_domain(const std::string& name, const char* domain) { m_enumDomains[name] = domain; }
     /// Register solve-before ordering of bits [lsb, lsb + width) of variables or array
     /// elements, all bits if width is 0
     void solveBefore(const std::string& beforeName, IData beforeLsb, IData beforeWidth,
