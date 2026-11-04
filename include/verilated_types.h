@@ -977,6 +977,51 @@ inline bool VlUniqueSaw<double>::isNan(const double& value) {
     return std::isnan(value);
 }
 
+// Return the index of the first element of the 'size' elements of 'array' with the smallest (or
+// largest) 'with' value. 'with_func' gets each element's index and value, and may grow the
+// array, so each element is indexed.
+template <typename T_Array, typename T_Func>
+IData vl_with_extreme_index(const T_Array& array, IData size, T_Func with_func, bool largest) {
+    IData bestIndex = 0;
+    auto bestValue = with_func(0, array[0]);
+    for (IData i = 1; i < size; ++i) {
+        const auto value = with_func(i, array[i]);
+        if (largest ? bestValue < value : value < bestValue) {
+            bestIndex = i;
+            bestValue = value;
+        }
+    }
+    return bestIndex;
+}
+
+// Order the elements of 'array' as 'keys', pairs of a 'with' value and an element's index, by
+// value, smallest (or largest) first. Shared by all 'with' clauses of the same types.
+template <typename T_Array, typename T_Key>
+void vl_sort_by_keys(T_Array& array, std::vector<std::pair<T_Key, IData>>& keys, bool largest) {
+    using Pair = std::pair<T_Key, IData>;
+    if (largest) {
+        std::sort(keys.begin(), keys.end(),
+                  [](const Pair& a, const Pair& b) { return b.first < a.first; });
+    } else {
+        std::sort(keys.begin(), keys.end(),
+                  [](const Pair& a, const Pair& b) { return a.first < b.first; });
+    }
+    std::vector<typename std::decay<decltype(array[0])>::type> sorted;
+    sorted.reserve(keys.size());
+    for (const Pair& key : keys) sorted.push_back(array[key.second]);
+    IData index = 0;
+    for (auto& value : sorted) array[index++] = std::move(value);
+}
+// Sort the 'size' elements of 'array' by their 'with' values, smallest (or largest) first.
+// 'with_func' gets each element's index and value, once for each element, before any moves.
+template <typename T_Array, typename T_Func>
+void vl_sort_indexed(T_Array& array, IData size, T_Func with_func, bool largest) {
+    std::vector<std::pair<decltype(with_func(0, array[0])), IData>> keys;
+    keys.reserve(size);
+    for (IData i = 0; i < size; ++i) keys.emplace_back(with_func(i, array[i]), i);
+    vl_sort_by_keys(array, keys, largest);
+}
+
 //===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
@@ -1268,7 +1313,7 @@ public:
     void sort(T_Func with_func) {
         // with_func returns arbitrary type to use for the sort comparison
         std::sort(m_deque.begin(), m_deque.end(), [=](const T_Value& a, const T_Value& b) {
-            // index number is meaningless with sort, as it changes
+            // with_func does not read item.index, see sort_indexed
             return with_func(0, a) < with_func(0, b);
         });
     }
@@ -1282,9 +1327,18 @@ public:
     void rsort(T_Func with_func) {
         // with_func returns arbitrary type to use for the sort comparison
         std::sort(m_deque.begin(), m_deque.end(), [=](const T_Value& a, const T_Value& b) {
-            // index number is meaningless with sort, as it changes
+            // with_func does not read item.index, see sort_indexed
             return with_func(0, b) < with_func(0, a);
         });
+    }
+    // Sort and rsort of a 'with_func' that reads item.index
+    template <typename T_Func>
+    void sort_indexed(T_Func with_func) {
+        vl_sort_indexed(m_deque, m_deque.size(), with_func, false);
+    }
+    template <typename T_Func>
+    void rsort_indexed(T_Func with_func) {
+        vl_sort_indexed(m_deque, m_deque.size(), with_func, true);
     }
 
     // sort and rsort of signed elements of 'N_Width' bits
@@ -1310,9 +1364,10 @@ public:
     template <typename T_Func>
     VlQueue unique(T_Func with_func) const {
         VlQueue out;
+        IData index = 0;
         VlUniqueSaw<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
-            const auto i_mapped = with_func(0, i);
+            const auto i_mapped = with_func(index++, i);
             if (saw.insert(i_mapped)) { out.push_back(i); }
         }
         return out;
@@ -1423,6 +1478,17 @@ public:
                                              return with_func(0, a) < with_func(0, b);
                                          });
         return VlQueue{*it};
+    }
+    // Min and max of a 'with_func', which may read item.index or grow the queue
+    template <typename T_Func>
+    VlQueue min_indexed(T_Func with_func) const {
+        if (m_deque.empty()) return VlQueue{};
+        return VlQueue{m_deque[vl_with_extreme_index(m_deque, m_deque.size(), with_func, false)]};
+    }
+    template <typename T_Func>
+    VlQueue max_indexed(T_Func with_func) const {
+        if (m_deque.empty()) return VlQueue{};
+        return VlQueue{m_deque[vl_with_extreme_index(m_deque, m_deque.size(), with_func, true)]};
     }
 
     VL_ATTR_NOINLINE VlQueue<T_Value, 0> max() const {
@@ -1758,11 +1824,10 @@ public:
     template <typename T_Func>
     VlQueue<T_Value> unique(T_Func with_func) const {
         VlQueue<T_Value> out;
-        T_Key default_key;
         using WithType = decltype(with_func(m_map.begin()->first, m_map.begin()->second));
         VlUniqueSaw<WithType> saw;
         for (const auto& i : m_map) {
-            const auto i_mapped = with_func(default_key, i.second);
+            const auto i_mapped = with_func(i.first, i.second);
             if (saw.insert(i_mapped)) { out.push_back(i.second); }
         }
         return out;
@@ -2178,7 +2243,7 @@ public:
         // with_func returns arbitrary type to use for the sort comparison
         std::sort(std::begin(m_storage), std::end(m_storage),
                   [=](const T_Value& a, const T_Value& b) {
-                      // index number is meaningless with sort, as it changes
+                      // with_func does not read item.index, see sort_indexed
                       return with_func(0, a) < with_func(0, b);
                   });
     }
@@ -2192,9 +2257,18 @@ public:
         // std::rbegin/std::rend not available until C++14, so using > below
         std::sort(std::begin(m_storage), std::end(m_storage),
                   [=](const T_Value& a, const T_Value& b) {
-                      // index number is meaningless with sort, as it changes
+                      // with_func does not read item.index, see sort_indexed
                       return with_func(0, a) > with_func(0, b);
                   });
+    }
+    // Sort and rsort of a 'with_func' that reads item.index
+    template <typename T_Func>
+    void sort_indexed(T_Func with_func) {
+        vl_sort_indexed(m_storage, N_Depth, with_func, false);
+    }
+    template <typename T_Func>
+    void rsort_indexed(T_Func with_func) {
+        vl_sort_indexed(m_storage, N_Depth, with_func, true);
     }
     // sort and rsort of signed elements of 'N_Width' bits
     // As unsigned C values with their sign bit inverted, measured faster than sorting by the
@@ -2224,31 +2298,38 @@ public:
     template <typename T_Func>
     VlQueue<T_Value> unique(T_Func with_func) const {
         VlQueue<T_Value> out;
+        IData index = 0;
         VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
         for (const auto& i : m_storage) {
-            const auto i_mapped = with_func(0, i);
+            const auto i_mapped = with_func(index++, i);
             if (saw.insert(i_mapped)) { out.push_back(i); }
         }
         return out;
     }
-    VlQueue<T_Key> unique_index() const {
+    // The *_from index methods count each index from 'lo', the declared index of index 0
+    VlQueue<T_Key> unique_index() const { return unique_index_from(0); }
+    VlQueue<T_Key> unique_index_from(IData lo) const {
         VlQueue<T_Key> out;
         IData index = 0;
         VlUniqueSaw<T_Value> saw;
         for (const auto& i : m_storage) {
-            if (saw.insert(i)) { out.push_back(index); }
+            if (saw.insert(i)) { out.push_back(index + lo); }
             ++index;
         }
         return out;
     }
     template <typename T_Func>
     VlQueue<T_Key> unique_index(T_Func with_func) const {
+        return unique_index_from(0, with_func);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> unique_index_from(IData lo, T_Func with_func) const {
         VlQueue<T_Key> out;
         IData index = 0;
         VlUniqueSaw<WithFuncReturnType<T_Func>> saw;
         for (const auto& i : m_storage) {
             const auto i_mapped = with_func(index, i);
-            if (saw.insert(i_mapped)) { out.push_back(index); }
+            if (saw.insert(i_mapped)) { out.push_back(index + lo); }
             ++index;
         }
         return out;
@@ -2265,10 +2346,14 @@ public:
     }
     template <typename T_Func>
     VlQueue<T_Key> find_index(T_Func with_func) const {
+        return find_index_from(0, with_func);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_index_from(IData lo, T_Func with_func) const {
         VlQueue<T_Key> out;
         IData index = 0;
         for (const auto& i : m_storage) {
-            if (with_func(index, i)) out.push_back(index);
+            if (with_func(index, i)) out.push_back(index + lo);
             ++index;
         }
         return out;
@@ -2285,9 +2370,13 @@ public:
     }
     template <typename T_Func>
     VlQueue<T_Key> find_first_index(T_Func with_func) const {
+        return find_first_index_from(0, with_func);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_first_index_from(IData lo, T_Func with_func) const {
         IData index = 0;
         for (const auto& i : m_storage) {
-            if (with_func(index, i)) return VlQueue<IData>{index};
+            if (with_func(index, i)) return VlQueue<IData>{index + lo};
             ++index;
         }
         return VlQueue<T_Key>{};
@@ -2301,8 +2390,12 @@ public:
     }
     template <typename T_Func>
     VlQueue<T_Key> find_last_index(T_Func with_func) const {
+        return find_last_index_from(0, with_func);
+    }
+    template <typename T_Func>
+    VlQueue<T_Key> find_last_index_from(IData lo, T_Func with_func) const {
         for (int i = N_Depth - 1; i >= 0; i--) {
-            if (with_func(i, m_storage[i])) return VlQueue<IData>{i};
+            if (with_func(i, m_storage[i])) return VlQueue<IData>{i + lo};
         }
         return VlQueue<T_Key>{};
     }
@@ -2326,6 +2419,17 @@ public:
                                              return with_func(0, a) < with_func(0, b);
                                          });
         return VlQueue<T_Value>{*it};
+    }
+    // Min and max of a 'with_func' that reads item.index
+    template <typename T_Func>
+    VlQueue<T_Value> min_indexed(T_Func with_func) const {
+        return VlQueue<T_Value>{
+            m_storage[vl_with_extreme_index(m_storage, N_Depth, with_func, false)]};
+    }
+    template <typename T_Func>
+    VlQueue<T_Value> max_indexed(T_Func with_func) const {
+        return VlQueue<T_Value>{
+            m_storage[vl_with_extreme_index(m_storage, N_Depth, with_func, true)]};
     }
     VlQueue<T_Value> max() const {
         const auto it = std::max_element(std::begin(m_storage), std::end(m_storage));
@@ -2360,7 +2464,8 @@ public:
     WithFuncReturnType<T_Func> r_sum(T_Func with_func) const {
         WithFuncReturnType<T_Func> out
             = WithFuncReturnType<T_Func>(0);  // Type must have assignment operator
-        for (const auto& i : m_storage) out += with_func(0, i);
+        IData index = 0;
+        for (const auto& i : m_storage) out += with_func(index++, i);
         return out;
     }
     T_Value r_product() const {
@@ -2371,7 +2476,8 @@ public:
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_product(T_Func with_func) const {
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>(1);
-        for (const auto& i : m_storage) out *= with_func(0, i);
+        IData index = 0;
+        for (const auto& i : m_storage) out *= with_func(index++, i);
         return out;
     }
     T_Value r_and() const {
@@ -2383,7 +2489,8 @@ public:
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_and(T_Func with_func) const {
         WithFuncReturnType<T_Func> out = ~WithFuncReturnType<T_Func>(0);
-        for (const auto& i : m_storage) out &= with_func(0, i);
+        IData index = 0;
+        for (const auto& i : m_storage) out &= with_func(index++, i);
         return out;
     }
     T_Value r_or() const {
@@ -2394,7 +2501,8 @@ public:
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_or(T_Func with_func) const {
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>(0);
-        for (const auto& i : m_storage) out |= with_func(0, i);
+        IData index = 0;
+        for (const auto& i : m_storage) out |= with_func(index++, i);
         return out;
     }
     T_Value r_xor() const {
@@ -2405,7 +2513,8 @@ public:
     template <typename T_Func>
     WithFuncReturnType<T_Func> r_xor(T_Func with_func) const {
         WithFuncReturnType<T_Func> out = WithFuncReturnType<T_Func>(0);
-        for (const auto& i : m_storage) out ^= with_func(0, i);
+        IData index = 0;
+        for (const auto& i : m_storage) out ^= with_func(index++, i);
         return out;
     }
 

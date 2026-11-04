@@ -1,0 +1,10 @@
+%Error: t/t_array_method_index_bad.v:12:44: Member 'index' not found in 'item.index', which is of type 'int'
+                                          : ... note: In instance 't'
+   12 |     $display("%0d", q.sum with (item.index.index));
+      |                                            ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_index_bad.v:13:44: Member 'index' not found in 'item.index', which is of type 'int'
+                                          : ... note: In instance 't'
+   13 |     $display("%0d", u.sum with (item.index.index));
+      |                                            ^~~~~
+%Error: Exiting due to
