@@ -43,6 +43,15 @@ module t;
     `checkp(d, "'{'h1, 'h2, 'h2, 'h3, 'h4}");
     de.rsort(x) with (10 - x);
     `checkp(d, "'{'h1, 'h2, 'h2, 'h3, 'h4}");
+    // Keyed by each element's own index (IEEE 1800-2023 7.12.2)
+    d = '{4, 5, 6, 7};
+    d.sort with (-item.index);
+    `checkp(d, "'{'h7, 'h6, 'h5, 'h4}");
+    d = '{1, 3, 2};
+    d.rsort(x) with ((x.index == 0 && x < 3) ? -x : x);
+    `checkp(d, "'{'h3, 'h2, 'h1}");
+    de.sort with (item.index);
+    `checkp(de, "'{}");
 
     d = '{2, 2, 4, 1, 3};
     qv = d.unique;
