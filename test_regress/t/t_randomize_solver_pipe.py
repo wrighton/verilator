@@ -102,7 +102,7 @@ if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
              run_env='VERILATOR_SOLVER="' + tamper +
-             '" TAMPER=err_mute TAMPER_AT=15 TAMPER_ONCE="' + latch + '" ')
+             '" TAMPER=err_mute TAMPER_AT=14 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -123,7 +123,7 @@ test.file_grep(logfile, r'NPASS=(\d+)', 12)
 # A status the sampler can't use while it measures the solution space, likewise
 logfile = test.obj_dir + '/sim_ug2_status.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=err_once TAMPER_AT=18 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=err_once TAMPER_AT=17 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A command rejected at the first status of the sampler's cell enumeration fails it.
