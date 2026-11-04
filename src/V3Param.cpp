@@ -2275,7 +2275,8 @@ private:
         return pinp;
     }
 
-    void resolveDefaultParams(AstNode* nodep) {
+    // Give a class reference a pin for each default type; return true if it gives no value
+    bool resolveDefaultParams(AstNode* nodep) {
         AstClassOrPackageRef* classOrPackageRefp = VN_CAST(nodep, ClassOrPackageRef);
         AstClassRefDType* classRefDTypep = VN_CAST(nodep, ClassRefDType);
         AstClass* classp = nullptr;
@@ -2283,7 +2284,7 @@ private:
 
         if (classOrPackageRefp) {
             classp = VN_CAST(classOrPackageRefp->classOrPackageSkipp(), Class);
-            if (!classp) return;  // No parameters in packages
+            if (!classp) return false;  // No parameters in packages
             paramsp = classOrPackageRefp->paramsp();
         } else if (classRefDTypep) {
             classp = classRefDTypep->classp();
@@ -2307,12 +2308,14 @@ private:
                 paramPins.emplace(stmtp, nullptr);
             }
         }
+        bool givesNoValue = true;
         for (AstPin *pinp = paramsp, *nextp; pinp; pinp = nextp) {
             nextp = VN_AS(pinp->nextp(), Pin);
             if (!pinp->exprp()) {  // An empty override keeps the default, given below
                 VL_DO_DANGLING(m_deleter.pushDeletep(pinp->unlinkFrBack()), pinp);
                 continue;
             }
+            givesNoValue = false;
             const AstNode* const paramp
                 = pinp->modPTypep() ? static_cast<AstNode*>(pinp->modPTypep()) : pinp->modVarp();
             const auto it = paramPins.find(paramp);
@@ -2354,6 +2357,7 @@ private:
                 classRefDTypep->addParamsp(pinp);
             }
         }
+        return givesNoValue;
     }
 
     // True if modp is the mailbox class of the std package
@@ -2384,7 +2388,8 @@ private:
     }
 
     AstNodeModule* nodeDeparamCommon(AstNode* nodep, AstNodeModule* srcModp, AstPin* paramsp,
-                                     AstPin* pinsp, bool any_overrides) {
+                                     AstPin* pinsp, bool any_overrides,
+                                     bool givesNoValue = false) {
         // Returns new or reused module
         // Make sure constification worked
         // Must be a separate loop, as constant conversion may have changed some pointers.
@@ -2491,8 +2496,12 @@ private:
         AstClass* const newClassp = VN_CAST(newModp, Class);
         if (newClassp && !newClassp->user2()) m_specializedClassps.push_back(newClassp);
 
-        // Link a class template to its default clone for later relinking of references
-        if (!any_overrides && VN_IS(srcModp, Class) && cloned) { srcModp->user4p(newModp); }
+        // Link a class template to its default clone for later relinking of references. A
+        // reference giving no value is to it, even if a default depending on another type
+        // parameter made a pin look overriding above.
+        if ((!any_overrides || givesNoValue) && VN_IS(srcModp, Class) && cloned) {
+            srcModp->user4p(newModp);
+        }
 
         for (AstNode* const stmtp : newModp->stmtspList()) {
             if (AstParamTypeDType* dtypep = VN_CAST(stmtp, ParamTypeDType)) {
@@ -2602,9 +2611,9 @@ private:
         return newModp;
     }
     AstNodeModule* classRefDeparam(AstClassRefDType* nodep, AstNodeModule* srcModp) {
-        resolveDefaultParams(nodep);
+        const bool givesNoValue = resolveDefaultParams(nodep);
         AstNodeModule* const newModp
-            = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(), nullptr, false);
+            = nodeDeparamCommon(nodep, srcModp, nodep->paramsp(), nullptr, false, givesNoValue);
         if (!newModp) return nullptr;
         AstClass* const newClassp = VN_AS(newModp, Class);
         nodep->classp(newClassp);  // Might be unchanged if not cloned (newModp == srcModp)
