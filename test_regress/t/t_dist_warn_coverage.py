@@ -57,7 +57,6 @@ for s in [
         'Unsupported: Only one PSL clock allowed per assertion',  # Earlier error or dead code
         'Unsupported: [] dimensions',  # Earlier error or dead code
         'Unsupported: don\'t know how to deal with',  # Earlier error or dead code
-        'Unsupported: extern constraint definition with class-in-class',  # Earlier error or dead code
         'dynamic new() not expected in this context (expected under an assign)',  # Instead get syntax error
         'exited with',  # Is hit; driver.py filters out
         'expected non-complex non-double',  # V3Width warns and repairs earlier
