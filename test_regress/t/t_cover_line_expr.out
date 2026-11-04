@@ -687,8 +687,8 @@
 -000009  point: type=line comment=else hier=top.t
 %000006     if (records[cyc % 2].payload.flag && 32'(cyc[2:0]) <= coverage_pkg::LIMIT) $write("");
 -000004  point: type=expr comment=((cyc[2:0] <= LIMIT)==0) => 0 hier=top.t
--000004  point: type=expr comment=((records[$unsigned(1'((cyc % 32'sh2)))])[3:0][3]==0) => 0 hier=top.t
--000003  point: type=expr comment=((records[$unsigned(1'((cyc % 32'sh2)))])[3:0][3]==1 && (cyc[2:0] <= LIMIT)==1) => 1 hier=top.t
+-000004  point: type=expr comment=((records[(cyc % 32'sh2)])[3:0][3]==0) => 0 hier=top.t
+-000003  point: type=expr comment=((records[(cyc % 32'sh2)])[3:0][3]==1 && (cyc[2:0] <= LIMIT)==1) => 1 hier=top.t
 -000003  point: type=branch comment=if hier=top.t
 -000003  point: type=line comment=if hier=top.t
 -000006  point: type=branch comment=else hier=top.t
