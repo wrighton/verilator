@@ -31,6 +31,10 @@
                                            : ... note: In instance 't'
    54 |   always @(posedge clk) if (s_bool(a, b)) n4 <= n4 + 1;
       |                             ^~~~~~
+%Error: t/t_sequence_event_expr_bad.v:55:48: Illegal use of sequence instance 's_disable' outside a sequence expression, property expression or event control (IEEE 1800-2023 16.8)
+                                           : ... note: In instance 't'
+   55 |   assert property (@(posedge clk) disable iff (s_disable(a, b)) a);
+      |                                                ^~~~~~~~~
 %Error: t/t_sequence_event_expr_bad.v:58:23: Illegal use of sequence instance 's_bool' inside an expression (IEEE 1800-2023 16.8)
                                            : ... note: In instance 't'
    58 |     @(posedge clk iff s_bool(a, b)) a;
