@@ -675,6 +675,21 @@ class ConstraintExprVisitor final : public VNVisitor {
         return selp;
     }
 
+    // Return the element of 'arrayp' at index 'idxp' of a foreach loop over it. The loop
+    // index of an unpacked array is the declared index; ArraySel takes the storage index.
+    static AstNodeExpr* newForeachSel(FileLine* fl, AstNodeExpr* arrayp, AstNodeExpr* idxp) {
+        if (const AstUnpackArrayDType* const unpackp
+            = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType)) {
+            if (unpackp->lo()) {
+                idxp = new AstSub{fl, idxp,
+                                  new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                               static_cast<uint32_t>(unpackp->lo())}};
+                idxp->dtypeSetInt();
+            }
+        }
+        return newSel(fl, arrayp, idxp);
+    }
+
     // Convert expression to target width using extend or truncate as needed
     static AstNodeExpr* adjustWidth(FileLine* fl, AstNodeExpr* exprp, int targetWidth,
                                     VSigning targetSigning) {
@@ -2628,7 +2643,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), newVarp};
             AstNodeExpr* const selp
-                = newSel(nodep->fileline(), nodep->fromp()->unlinkFrBack(), idxRefp);
+                = newForeachSel(nodep->fileline(), nodep->fromp()->unlinkFrBack(), idxRefp);
             selp->user1(randArr);
             AstNode* const itemp = new AstEq{fl, selp, nodep->pinsp()->unlinkFrBack()};
             itemp->user1(true);
@@ -2754,8 +2769,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (withp) {
                 // With 'with' clause: evaluate expression for each element
                 const bool randArr = nodep->fromp()->user1();
+                // The loop variable is the declared index, which is item.index
                 AstNodeExpr* const idxRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
-                AstNodeExpr* const elemSelp = newSel(fl, nodep->fromp()->unlinkFrBack(), idxRefp);
+                AstNodeExpr* const elemSelp
+                    = newForeachSel(fl, nodep->fromp()->unlinkFrBack(), idxRefp);
                 elemSelp->user1(randArr);
 
                 // Get the result width for the reduction

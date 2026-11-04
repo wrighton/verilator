@@ -4509,14 +4509,6 @@ AstBasicDType* AstTypeTable::findLogicBitDType(FileLine* fl, VBasicDTypeKwd kwd,
     AstBasicDType basic{fl, kwd, numeric, range, widthMin};
     return findCreateSameDType(basic);
 }
-AstQueueDType* AstTypeTable::findQueueIndexDType(FileLine* fl) {
-    if (VL_UNLIKELY(!m_queueIndexp)) {
-        AstQueueDType* const newp = new AstQueueDType{fl, AstNode::findUInt32DType(), nullptr};
-        addTypesp(newp);
-        m_queueIndexp = newp;
-    }
-    return m_queueIndexp;
-}
 AstStreamDType* AstTypeTable::findStreamDType(FileLine* fl) {
     if (VL_UNLIKELY(!m_streamp)) {
         AstStreamDType* const newp = new AstStreamDType{fl};

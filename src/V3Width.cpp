@@ -397,6 +397,9 @@ class WidthVisitor final : public VNVisitor {
     AstNodeProcedure* m_procedurep = nullptr;  // Current final/always
     const AstNode* m_writerp = nullptr;  // Assign, release or driving pin whose lvalue is iterated
     const AstWith* m_withp = nullptr;  // Current 'with' statement
+    // For each enclosing 'with', innermost last: its item.index argument, and the declared index
+    // of the array's storage index 0
+    std::vector<std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
@@ -5526,7 +5529,9 @@ class WidthVisitor final : public VNVisitor {
         if (AstWith* const withp = nodep->withp()) {
             withp->indexArgRefp()->dtypep(indexDtp);
             withp->valueArgRefp()->dtypep(valueDtp);
+            m_withIndexes.emplace_back(withp->indexArgRefp(), withIndexLo(nodep));
             userIterate(withp, WidthVP{returnDtp, BOTH}.p());
+            m_withIndexes.pop_back();
             withp->unlinkFrBack();
             return withp;
         }
@@ -5954,13 +5959,13 @@ class WidthVisitor final : public VNVisitor {
                                       VCMethod::arrayMethod(nodep->name())};
             newp->withp(withp);
             if (nodep->name() == "unique_index") {
-                newp->dtypep(newp->findQueueIndexDType());
+                newp->dtypep(queueDTypeIndexedBy(nodep->findIntDType()));
             } else {
                 newp->dtypep(queueDTypeIndexedBy(adtypep->subDTypep()));
             }
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "find" || nodep->name() == "find_first"
-                   || nodep->name() == "find_last" || nodep->name() == "find_index") {
+                   || nodep->name() == "find_last") {
             AstWith* const withp
                 = methodWithClause(nodep, true, false, nodep->findBitDType(),
                                    nodep->findUInt32DType(), adtypep->subDTypep());
@@ -5981,7 +5986,8 @@ class WidthVisitor final : public VNVisitor {
             newp = new AstCMethodHard{nodep->fileline(), nodep->fromp()->unlinkFrBack(),
                                       VCMethod::arrayMethod(nodep->name())};
             newp->withp(withp);
-            newp->dtypep(newp->findQueueIndexDType());
+            // IEEE 1800-2023 7.12.1: a queue of int
+            newp->dtypep(queueDTypeIndexedBy(nodep->findIntDType()));
             if (!nodep->firstAbovep()) newp->dtypeSetVoid();
         } else if (nodep->name() == "map") {
             // map() - IEEE 1800-2023 7.12.5
@@ -6408,6 +6414,48 @@ class WidthVisitor final : public VNVisitor {
         }
         v3Global.useRandomizeMethods(true);
     }
+    // Return the declared index of storage index 0 of array method receiver 'fromp'
+    static int indexLo(const AstNodeExpr* fromp) {
+        const AstUnpackArrayDType* const unpackp
+            = VN_CAST(fromp->dtypep()->skipRefp(), UnpackArrayDType);
+        return unpackp ? unpackp->lo() : 0;
+    }
+    // Return the declared index of storage index 0 for the index the runtime passes to the
+    // 'with' function of 'nodep'. The reduction methods, min, max, unique, sort and rsort pass
+    // index 0 for every element, not a storage index, so get no offset.
+    static int withIndexLo(const AstNodeFTaskRef* nodep) {
+        const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+        if (!callp) return 0;
+        const std::string& name = callp->name();
+        if (name == "find" || name == "find_first" || name == "find_last" || name == "find_index"
+            || name == "find_first_index" || name == "find_last_index" || name == "map"
+            || name == "unique_index") {
+            return indexLo(callp->fromp());
+        }
+        return 0;
+    }
+    // Return queue of storage indices 'queuep' converted to declared indices
+    AstCMethodHard* newIndexOffset(AstCMethodHard* queuep, int lo) {
+        FileLine* const fl = queuep->fileline();
+        AstNodeDType* const indexDtp = queuep->findIntDType();
+        AstLambdaArgRef* const indexArgp = new AstLambdaArgRef{fl, "__Vidx__DOT__index", true};
+        AstLambdaArgRef* const valueArgp = new AstLambdaArgRef{fl, "__Vidx", false};
+        AstLambdaArgRef* const valueRefp = new AstLambdaArgRef{fl, "__Vidx", false};
+        indexArgp->dtypep(queuep->findUInt32DType());
+        valueArgp->dtypep(indexDtp);
+        valueRefp->dtypep(indexDtp);
+        AstAdd* const addp = new AstAdd{
+            fl, valueRefp,
+            new AstConst{fl, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(lo)}};
+        addp->dtypep(indexDtp);
+        AstWith* const withp = new AstWith{fl, indexArgp, valueArgp, addp};
+        withp->dtypep(indexDtp);
+        AstCMethodHard* const mapp = new AstCMethodHard{fl, queuep, VCMethod::ARRAY_MAP};
+        mapp->withp(withp);
+        mapp->dtypep(queueDTypeIndexedBy(indexDtp));
+        mapp->didWidth(true);
+        return mapp;
+    }
     void methodCallUnpack(AstMethodCall* nodep, AstUnpackArrayDType* adtypep) {
         enum : uint8_t {
             UNKNOWN = 0,
@@ -6480,6 +6528,14 @@ class WidthVisitor final : public VNVisitor {
         } else if (AstCMethodHard* newp = methodCallArray(nodep, adtypep)) {
             newp->protect(false);
             newp->didWidth(true);
+            const int lo = indexLo(newp->fromp());
+            if (lo
+                && (newp->method() == VCMethod::ARRAY_FIND_INDEX
+                    || newp->method() == VCMethod::ARRAY_FIND_FIRST_INDEX
+                    || newp->method() == VCMethod::ARRAY_FIND_LAST_INDEX
+                    || newp->method() == VCMethod::ARRAY_UNIQUE_INDEX)) {
+                newp = newIndexOffset(newp, lo);
+            }
             nodep->replaceWith(newp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         } else {
@@ -9534,8 +9590,29 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstLambdaArgRef* nodep) override {
         UASSERT_OBJ(m_withp, nodep, "LambdaArgRef not underneath 'with' lambda");
+        // Visited again by the 'with' expression's final check; add the offset once
+        if (nodep->didWidthAndSet()) return;
         if (nodep->index()) {
-            nodep->dtypeFrom(m_withp->indexArgRefp());
+            // The name may be of an enclosing 'with'
+            const auto it
+                = std::find_if(m_withIndexes.crbegin(), m_withIndexes.crend(),
+                               [nodep](const std::pair<const AstLambdaArgRef*, int>& entry) {
+                                   return entry.first->name() == nodep->name();
+                               });
+            UASSERT_OBJ(it != m_withIndexes.crend(), nodep, "item.index outside its 'with'");
+            nodep->dtypeFrom(it->first);
+            // The lambda gets the storage index, item.index is the declared index
+            if (const int lo = it->second) {
+                FileLine* const fl = nodep->fileline();
+                VNRelinker relinker;
+                nodep->unlinkFrBack(&relinker);
+                // Cast to item.index's type, so the sum does not take the width of its context
+                AstNodeExpr* const sump = new AstAdd{
+                    fl, nodep,
+                    new AstConst{fl, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(lo)}};
+                sump->dtypeFrom(nodep);
+                relinker.relink(new AstCast{fl, sump, nodep->dtypep()});
+            }
         } else {
             nodep->dtypeFrom(m_withp->valueArgRefp());
         }

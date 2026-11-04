@@ -2249,7 +2249,6 @@ class AstTypeTable final : public AstNode {
     //
     // @astgen ptr := m_constraintRefp : Optional[AstConstraintRefDType]
     // @astgen ptr := m_emptyQueuep : Optional[AstEmptyQueueDType]
-    // @astgen ptr := m_queueIndexp : Optional[AstQueueDType]
     // @astgen ptr := m_streamp : Optional[AstStreamDType]
     // @astgen ptr := m_voidp : Optional[AstVoidDType]
     AstBasicDType* m_basicps[VBasicDTypeKwd::_ENUM_MAX]{};
@@ -2272,7 +2271,6 @@ public:
     AstBasicDType* findInsertSameDType(AstBasicDType* nodep);
     AstConstraintRefDType* findConstraintRefDType(FileLine* fl);
     AstEmptyQueueDType* findEmptyQueueDType(FileLine* fl);
-    AstQueueDType* findQueueIndexDType(FileLine* fl);
     AstStreamDType* findStreamDType(FileLine* fl);
     AstVoidDType* findVoidDType(FileLine* fl);
     void clearCache();
