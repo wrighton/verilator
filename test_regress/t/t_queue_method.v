@@ -218,6 +218,35 @@ module t;
     `checkp(qv, "'{}");
     qv = qe.max;
     `checkp(qv, "'{}");
+    qv = qe.min with (item.index);
+    `checkp(qv, "'{}");
+    qv = qe.max with (item.index);
+    `checkp(qv, "'{}");
+
+    begin  // item.index is each element's index (IEEE 1800-2023 7.12.4)
+      int iq[$];
+      int iqv[$];
+      iq = '{5, 4, 3, 2, 1};
+      iqv = iq.min with (4 - item.index);
+      `checkp(iqv, "'{'h1}");
+      iqv = iq.max with (item.index);
+      `checkp(iqv, "'{'h1}");
+      iqv = iq.unique with (item.index / 2);
+      `checkh(iqv.size(), 3);
+      `checkh((5 inside {iqv}) != (4 inside {iqv}), 1'b1);
+      `checkh((3 inside {iqv}) != (2 inside {iqv}), 1'b1);
+      `checkh(1 inside {iqv}, 1'b1);
+      // sort and rsort key each element by its own index (IEEE 1800-2023 7.12.2)
+      iq = '{1, 3, 2};
+      iq.sort with ((item.index == 0 && item > 0) ? -item : item);
+      `checkp(iq, "'{'h1, 'h2, 'h3}");
+      iq = '{4, 5, 6, 7};
+      iq.rsort with (item.index);
+      `checkp(iq, "'{'h7, 'h6, 'h5, 'h4}");
+      iq = {};
+      iq.sort with (item.index);
+      `checkp(iq, "'{}");
+    end
 
     string_qv = string_q.min;
     `checks(string_qv[0], "A");

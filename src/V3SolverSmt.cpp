@@ -2624,7 +2624,15 @@ class ConstraintExprVisitor final : public VNVisitor {
                 idxDtp = nodep->findIntDType();
             }
             AstVar* const newVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vinside", idxDtp};
-            AstNodeExpr* const idxRefp = new AstVarRef{nodep->fileline(), newVarp, VAccess::READ};
+            // The loop variable is the declared index, ArraySel uses the storage index
+            AstNodeExpr* idxRefp = new AstVarRef{nodep->fileline(), newVarp, VAccess::READ};
+            const AstUnpackArrayDType* const unpackp = VN_CAST(arrDtp, UnpackArrayDType);
+            if (unpackp && unpackp->lo()) {
+                idxRefp = new AstSub{fl, idxRefp,
+                                     new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                                  static_cast<uint32_t>(unpackp->lo())}};
+                idxRefp->dtypeSetInt();
+            }
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), newVarp};
             AstNodeExpr* const selp
@@ -2754,7 +2762,17 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (withp) {
                 // With 'with' clause: evaluate expression for each element
                 const bool randArr = nodep->fromp()->user1();
-                AstNodeExpr* const idxRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
+                // The loop variable is the declared index, ArraySel and the lambda's index
+                // argument use the storage index
+                AstNodeExpr* idxRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
+                const AstUnpackArrayDType* const unpackp
+                    = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+                if (unpackp && unpackp->lo()) {
+                    idxRefp = new AstSub{fl, idxRefp,
+                                         new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                                      static_cast<uint32_t>(unpackp->lo())}};
+                    idxRefp->dtypeSetInt();
+                }
                 AstNodeExpr* const elemSelp = newSel(fl, nodep->fromp()->unlinkFrBack(), idxRefp);
                 elemSelp->user1(randArr);
 
@@ -2776,11 +2794,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 } else {
                     perElemExprp->foreach([&](AstLambdaArgRef* refp) {
                         if (refp->index()) {
-                            // item.index -> replace with loop variable, adjust width
-                            AstVarRef* const loopRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
-                            AstNode* const replacementp
-                                = adjustWidth(fl, loopRefp, resultWidth, resultSigning);
-                            refp->replaceWith(replacementp);
+                            // item.index -> replace with storage index, an int as item.index
+                            refp->replaceWith(idxRefp->cloneTree(false));
                         } else {
                             // item -> replace with array element
                             refp->replaceWith(elemSelp->cloneTreePure(false));
