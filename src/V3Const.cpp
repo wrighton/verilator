@@ -5271,12 +5271,15 @@ void V3Const::collectFixedAggregateTerms(VNDeleter& deleter, AstNodeExpr* const 
     if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
         const AstSliceSel* const slicep = VN_CAST(fromp, SliceSel);
         for (const int index : adtypep->declRange().seqLeftToRight()) {
-            // Select from the sliced array, as a slice is a copy that cannot be written
+            // Select from the sliced array, as a slice is a copy that cannot be written.
+            // A variable slice is selected from in V3Slice, after V3Unknown checks that
+            // the whole slice is within the array.
             AstArraySel* const selp
-                = slicep ? new AstArraySel{flp, slicep->fromp()->cloneTree(false, warnImpure),
-                                           slicep->declRange().lo() + index - adtypep->lo()}
-                         : new AstArraySel{flp, fromp->cloneTree(false, warnImpure),
-                                           index - adtypep->lo()};
+                = slicep && VN_IS(slicep->lsbp(), Const)
+                      ? new AstArraySel{flp, slicep->fromp()->cloneTree(false, warnImpure),
+                                        slicep->declRange().lo() + index - adtypep->lo()}
+                      : new AstArraySel{flp, fromp->cloneTree(false, warnImpure),
+                                        index - adtypep->lo()};
             collectFixedAggregateTerms(deleter, selp, termps, packReal, warnImpure);
         }
     } else if (sdtypep && !sdtypep->packed()) {
