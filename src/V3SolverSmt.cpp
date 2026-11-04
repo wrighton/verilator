@@ -86,9 +86,22 @@ static void foreachSolverElemField(const AstClass* classp, T_Func f) {
     }
 }
 
+// Static rand_mode array of classp, which may be declared by a base class
+static AstVar* findStaticRandModeVar(VMemberMap& memberMap, AstClass* classp) {
+    while (true) {
+        if (AstVar* const varp = VN_CAST(memberMap.findMember(classp, "__Vstaticrandmode"), Var)) {
+            return varp;
+        }
+        AstClassExtends* const extendsp = classp->extendsp();
+        if (!extendsp) return nullptr;
+        classp = extendsp->classp();
+    }
+}
+
 // Whether the handles on the path objp have rand_mode on (if modes) and are not null (if
 // nonNull), nullptr if nothing to check
-static AstNodeExpr* newHandlesActivep(AstNodeExpr* objp, bool modes, bool nonNull) {
+static AstNodeExpr* newHandlesActivep(VMemberMap& memberMap, AstNodeExpr* objp, bool modes,
+                                      bool nonNull) {
     // The object of an inactive (IEEE 1800-2023 18.8) or null (18.4) handle is not
     // randomized. objp is a chain of member and element selects from a member of 'this'.
     AstNodeExpr* condp = nullptr;
@@ -119,12 +132,15 @@ static AstNodeExpr* newHandlesActivep(AstNodeExpr* objp, bool modes, bool nonNul
             levelp = new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
         }
         const RandomizeMode mode = {.asUQuad = varp->user1()};
-        // Of a rand member, not the mode of a randomize() argument. The rand_mode() of a
-        // static handle is not supported.
-        if (modes && varp->isRand() && mode.usesMode && !varp->lifetime().isStatic()) {
-            AstVar* const modeVarp = RandModeVars::randModeVarp(VN_AS(varp->user2p(), NodeModule));
+        // Of a rand member, not the mode of a randomize() argument
+        if (modes && varp->isRand() && mode.usesMode) {
+            // The mode of a static handle is in its class's static array
+            const bool isStatic = varp->lifetime().isStatic();
+            AstVar* const modeVarp
+                = isStatic ? findStaticRandModeVar(memberMap, VN_AS(varp->user2p(), Class))
+                           : RandModeVars::randModeVarp(VN_AS(varp->user2p(), NodeModule));
             AstNodeExpr* modesp;
-            if (ownerp) {
+            if (ownerp && !isStatic) {
                 modesp = new AstMemberRef{fl, ownerp->cloneTree(false), modeVarp};
                 modesp->dtypep(modeVarp->dtypep());
             } else {
@@ -473,23 +489,11 @@ class ConstraintExprVisitor final : public VNVisitor {
     };
     NestedAccessPath* m_nestedAccessp = nullptr;  // Indicates state of nested access
 
-    // Routes nested sub-objects with static rand vars when the outer class has none.
-    AstVar* findStaticRandModeVarMember(AstClass* classp) const {
-        while (true) {
-            if (AstVar* const varp
-                = VN_CAST(m_memberMap.findMember(classp, "__Vstaticrandmode"), Var)) {
-                return varp;
-            }
-            AstClassExtends* const extendsp = classp->extendsp();
-            if (!extendsp) return nullptr;
-            classp = extendsp->classp();
-        }
-    }
     // Reference to the static rand_mode array of a static variable's own class, if any
     AstVarRef* newStaticRandModeRefp(const AstVar* varp) const {
         AstClass* const classp = VN_CAST(varp->user2p(), Class);
         AstVar* const modeVarp = varp->lifetime().isStatic() && classp
-                                     ? findStaticRandModeVarMember(classp)
+                                     ? findStaticRandModeVar(m_memberMap, classp)
                                      : nullptr;
         if (!modeVarp) return nullptr;
         return new AstVarRef{varp->fileline(), VN_AS(modeVarp->user2p(), NodeModule), modeVarp,
@@ -1412,7 +1416,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             return callp->makeStmt();
         };
         AstNodeExpr* activep
-            = memberRefp ? newHandlesActivep(memberRefp->fromp(), true, false) : nullptr;
+            = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), true, false)
+                         : nullptr;
         AstNodeExpr* randModeArrayp = randMode.usesMode ? newStaticRandModeRefp(varp) : nullptr;
         if (randMode.usesMode && !randModeArrayp) {
             UASSERT_OBJ(!varp->lifetime().isStatic(), varp, "No static rand_mode array");
@@ -1438,7 +1443,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                                     newGenCallp(VCMethod::RANDOMIZER_SET_VAR_DISABLED)});
         }
         if (AstNodeExpr* const nonNullp
-            = memberRefp ? newHandlesActivep(memberRefp->fromp(), false, true) : nullptr) {
+            = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true)
+                         : nullptr) {
             regp = new AstIf{fl, nonNullp, regp, newGenCallp(VCMethod::RANDOMIZER_CLEAR_VAR)};
         }
         addRegistrationStmt(regp, initp);
@@ -1621,7 +1627,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             = new AstIf{fl, new AstNeq{fl, atReadp, new AstConst{fl, AstConst::Null{}}}, nullptr};
         loopp->addStmtsp(ifNonNullp);
 
-        AstNodeExpr* const activep = newHandlesActivep(arrayReadRefp, true, false);
+        AstNodeExpr* const activep = newHandlesActivep(m_memberMap, arrayReadRefp, true, false);
         createWriteVarForClassFields(elemClassp, smtName, idxVarp, isUnpackedClassRefArray,
                                      arrayRefp, ifNonNullp, elemClassRefDtp, activep);
         if (activep) VL_DO_DANGLING(activep->deleteTree(), activep);
@@ -1634,7 +1640,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // randomized on its own
         if (VN_IS(arrayRefp, VarRef)) varp->user3(true);
         // Not through a null member object
-        AstNodeExpr* const nonNullp = newHandlesActivep(arrayRefp, false, true);
+        AstNodeExpr* const nonNullp = newHandlesActivep(m_memberMap, arrayRefp, false, true);
         VL_DO_DANGLING(arrayRefp->deleteTree(), arrayRefp);
         AstBegin* initp = m_inlineInitBlockp;
         if (!initp) {
@@ -1743,8 +1749,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         // the object, which is pinned instead.
         const bool classHandleArray = RandomizeUtil::isClassHandleArray(varp);
         AstNodeExpr* const handlesActivep
-            = memberRefp && !classHandleArray ? newHandlesActivep(memberRefp->fromp(), true, false)
-                                              : nullptr;
+            = memberRefp && !classHandleArray && varp->rand().isRandomizable()
+                  ? newHandlesActivep(m_memberMap, memberRefp->fromp(), true, false)
+                  : nullptr;
         if ((!randMode.usesMode || classHandleArray) && !handlesActivep) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -2829,7 +2836,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (!varp) return false;
         AstClass* const classp = VN_CAST(varp->user2p(), Class);
-        return classp && (classp->user2p() == varp || findStaticRandModeVarMember(classp) == varp);
+        return classp
+               && (classp->user2p() == varp || findStaticRandModeVar(m_memberMap, classp) == varp);
     }
     // Lift a rand_mode Cond above the (select ...) chain of a frozen array element.
     bool hoistRandModeOverSelectAndMember(AstSFormatF* newp, AstNodeExpr* origp) {
@@ -2912,7 +2920,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                     AstNodeExpr* const origp = nodep->cloneTree(false);
                     // The fields of the objects of an inactive array are state variables
                     AstNodeExpr* const activep
-                        = isSimple ? newHandlesActivep(arraySelp->fromp(), true, false) : nullptr;
+                        = isSimple
+                              ? newHandlesActivep(m_memberMap, arraySelp->fromp(), true, false)
+                              : nullptr;
                     iterateChildren(nodep);
                     AstSFormatF* const newp = new AstSFormatF{fl, "%s." + nodep->name(), false,
                                                               nodep->fromp()->unlinkFrBack()};
@@ -2969,7 +2979,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 VL_RESTORER(m_structSel);
                 m_structSel = true;
                 // The fields of the objects of an inactive array are state variables
-                AstNodeExpr* const activep = newHandlesActivep(selp->fromp(), true, false);
+                AstNodeExpr* const activep
+                    = newHandlesActivep(m_memberMap, selp->fromp(), true, false);
                 {
                     VL_RESTORER(m_deferRandModeHoist);
                     m_deferRandModeHoist = true;
@@ -5312,7 +5323,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         // The object of a null handle is not randomized (IEEE 1800-2023 18.4), and its
         // constraints copied into this class are not solved
         if (!mselp) return stmtsp;
-        return new AstIf{fl, newHandlesActivep(mselp->fromp(), false, true), stmtsp};
+        return new AstIf{fl, newHandlesActivep(m_memberMap, mselp->fromp(), false, true), stmtsp};
     }
     // Add write_var calls for each array element after resizing it with array-size constraint
     void addArrayElemRefresh(FileLine* const fl, AstVar* const arrVarp, AstFunc* const randomizep,
@@ -5833,7 +5844,7 @@ public:
                     const auto it = m_cloneObjps.find(constrp);
                     if (it != m_cloneObjps.end()) {
                         if (AstNodeExpr* const activep
-                            = newHandlesActivep(it->second.objp, true, true)) {
+                            = newHandlesActivep(m_memberMap, it->second.objp, true, true)) {
                             stmtsp = new AstIf{constrp->fileline(), activep, stmtsp};
                         }
                     }
