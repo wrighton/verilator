@@ -2449,7 +2449,7 @@ class RandomizeVisitor final : public VNVisitor {
             AstClass* const memberClassp = classRefp->classp();
             if (memberClassp == classp) return;  // Avoid self-reference
             // Others are randomized by member.randomize(), which calls their callbacks
-            if (!memberVarp->globalConstrained()) return;
+            if (!memberVarp->globalConstrained() || inRandHandleCycle(memberVarp, classp)) return;
 
             // Force-visit member class if not yet processed
             if (memberClassp->user1()) {
