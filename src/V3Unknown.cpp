@@ -68,6 +68,8 @@ class UnknownVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    AstAlways* m_contAssignp = nullptr;  // Current continuous assignment
+    bool m_inProcedure = false;  // Under a procedure, task or function
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
 
@@ -173,8 +175,28 @@ class UnknownVisitor final : public VNVisitor {
         return false;
     }
 
+    // Return array index 'bitp' truncated to the bits that address 'elements' elements
+    static AstNodeExpr* newIndexTrunc(AstNodeExpr* bitp, int elements) {
+        // V3Width keeps all bits of an ordinary index for the bounds check
+        const int width = V3Number::log2b(elements - 1) + 1;
+        if (bitp->width() <= width) return bitp;
+        return V3Const::constifyEdit(new AstSel{bitp->fileline(), bitp, 0, width});
+    }
+
     AstNodeExpr* newExprStmtOrClone(AstNodeExpr*& exprp) {
-        if (!exprp->isPure()) {
+        // An index holding a bounds check, as a nested select gets, is computed once, so the
+        // checks of nested selects are not cloned at each level: in a procedure where it is used,
+        // in a continuous assignment by one of its own
+        const bool checked = exprp->exists([](const AstCond*) { return true; });
+        if (checked && exprp->isPure() && m_contAssignp) {
+            AstVar* const varp = createAddTemp(exprp);
+            FileLine* const fl = exprp->fileline();
+            m_contAssignp->addNextHere(
+                new AstAlways{new AstAssignW{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp}});
+            exprp = new AstVarRef{fl, varp, VAccess::READ};
+            return new AstVarRef{fl, varp, VAccess::READ};
+        }
+        if (!exprp->isPure() || (checked && m_inProcedure)) {
             AstVar* const varp = createAddTemp(exprp);
             FileLine* const fl = exprp->fileline();
             exprp = new AstExprStmt{
@@ -205,7 +227,20 @@ class UnknownVisitor final : public VNVisitor {
     }
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
+        VL_RESTORER(m_inProcedure);
         m_ftaskp = nodep;
+        m_inProcedure = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_inProcedure);
+        VL_RESTORER(m_contAssignp);
+        AstAlways* const alwaysp = VN_CAST(nodep, Always);
+        if (alwaysp && alwaysp->keyword() == VAlwaysKwd::CONT_ASSIGN) {
+            m_contAssignp = alwaysp;
+        } else {
+            m_inProcedure = true;
+        }
         iterateChildren(nodep);
     }
     void visit(AstCaseItem* nodep) override {
@@ -509,10 +544,10 @@ class UnknownVisitor final : public VNVisitor {
             if (isStaticlyGte(declElementsp, bitp)) {
                 // We don't need to add a conditional; we know the existing expression is ok
                 VL_DO_DANGLING(declElementsp->deleteTree(), declElementsp);
-                nodep->bitp(bitp);
+                nodep->bitp(newIndexTrunc(bitp, declElements));
                 return;
             }
-            nodep->bitp(newExprStmtOrClone(bitp));
+            nodep->bitp(newIndexTrunc(newExprStmtOrClone(bitp), declElements));
             AstNodeExpr* condp = new AstGte{nodep->fileline(), declElementsp, bitp};
             // Note below has null backp(); the Edit function knows how to deal with that.
             const AstNodeDType* const nodeDtp = nodep->dtypep()->skipRefp();

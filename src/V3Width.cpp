@@ -400,6 +400,7 @@ class WidthVisitor final : public VNVisitor {
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
+    bool m_randomizeArgs = false;  // Visiting the arguments of a randomize call
     const bool m_paramsOnly;  // Computing parameter value; limit operation
     const bool m_doGenerate;  // Do errors later inside generate statement
     bool m_streamConcat = false;  // True if visiting arguments of stream concatenation
@@ -1654,10 +1655,28 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                if (!keepsWholeIndex(adtypep, nodep->bitp())
+                    || nodep->bitp()->width() < selwidth) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
+    }
+
+    // Whether a select of 'adtypep' at 'bitp' keeps the index's whole value, so V3Unknown's
+    // bounds check sees it (IEEE 1800-2023 7.4.5): an ordinary read or write at a variable index
+    // does; other selects truncate it to the bits addressing an element
+    bool keepsWholeIndex(const AstUnpackArrayDType* adtypep, const AstNodeExpr* bitp) const {
+        if (adtypep->subDTypep()->skipRefp()->isEvent()) return false;
+        if (m_constraintp || m_withp || m_randomizeArgs) return false;
+        // Not a constant index, which folds from literals and parameters only
+        return bitp->exists([](const AstNode* np) {
+            if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                return !refp->varp()->isParam();
+            }
+            return VN_IS(np, NodeFTaskRef) || !np->isPredictOptimizable();
+        });
     }
 
     void visit(AstAssocSel* nodep) override {
@@ -1825,7 +1844,10 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->thsp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
-        AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
+        const AstUnpackArrayDType* const adtypep
+            = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+        AstNode* const selp = V3Width::widthSelNoIterEdit(
+            nodep, adtypep && keepsWholeIndex(adtypep, nodep->bitp()));
         if (selp != nodep) {
             VL_DANGLING(nodep);
             userIterate(selp, m_vup);
@@ -8784,6 +8806,13 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // A called function's body is outside the cast expression.
+        // Nor is it in the constraint, 'with' clause or randomize() arguments calling it
+        VL_RESTORER(m_constraintp);
+        VL_RESTORER(m_withp);
+        VL_RESTORER(m_randomizeArgs);
+        m_constraintp = nullptr;
+        m_withp = nullptr;
+        m_randomizeArgs = false;
         // Grab width from the output variable (if it's a function)
         if (nodep->didWidth()) return;
         if (nodep->doingWidth()) {
@@ -9289,6 +9318,8 @@ class WidthVisitor final : public VNVisitor {
                 AstNodeDType* const adtypep = nodep->findBitDType();
                 withp = methodWithClause(nodep, false, false, adtypep->findVoidDType(),
                                          adtypep->findBitDType(), adtypep);
+                VL_RESTORER(m_randomizeArgs);
+                m_randomizeArgs = true;
                 for (const AstArg* const argp : nodep->argspList()) {
                     userIterateAndNext(argp->exprp(), WidthVP{SELF, BOTH}.p());
                 }
