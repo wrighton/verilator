@@ -679,37 +679,20 @@ class UnknownVisitor final : public VNVisitor {
                 }
             }
             // Note below has null backp(); the Edit function knows how to deal with that.
-            const AstNodeDType* const readDtp = readp->dtypep()->skipRefp();
-            if (!lvalue
-                // Making a scalar would break if we're making an array
-                && (readDtp->isIntegralOrPacked() || VN_IS(readDtp, BasicDType))
-                // An event has no value to read instead
-                && !readDtp->isEvent()) {
+            AstNodeExpr* const defaultp
+                = lvalue ? nullptr : V3Const::newDTypeDefaultp(readp, readp->dtypep());
+            if (defaultp) {
                 // ARRAYSEL(...) -> COND(LT(bit<maxbit), ARRAYSEL(...), {width{1'bx}})
                 VNRelinker replaceHandle;
                 readp->unlinkFrBack(&replaceHandle);
-                // TODO make a tieoff function that takes AstNode and returns typed value
-                V3Number xnum{readp, readp->width()};
-                if (readDtp->isDouble()) {
-                    xnum = V3Number{readp, V3Number::Double{}, 0.0};
-                } else if (readDtp->isString()) {
-                    xnum = V3Number{readp, V3Number::String{}, ""};
-                } else {
-                    if (readDtp->isFourstate()) {
-                        xnum.setAllBitsX();
-                    } else {
-                        xnum.setAllBits0();
-                    }
-                }
-                AstNode* const newp = new AstCond{readp->fileline(), condp, readp,
-                                                  new AstConst{readp->fileline(), xnum}};
+                AstNode* const newp = new AstCond{readp->fileline(), condp, readp, defaultp};
                 UINFOTREE(9, newp, "", "_new");
                 // Link in conditional, can blow away temp xor
                 replaceHandle.relink(newp);
                 // Added X's, tristate them too. An ancestor's Cond is visited when iteration
                 // continues with it, after the ancestor's own visit, which has not finished.
                 if (readp == nodep) iterate(newp);
-            } else if (!lvalue) {  // Read of an aggregate, just use zero
+            } else if (!lvalue) {  // No default value, just use zero
                 // ARRAYSEL(...) -> ARRAYSEL(COND(LT(bit<maxbit), bit, 0))
                 VNRelinker replaceHandle;
                 AstNodeExpr* const asBitp = nodep->bitp()->unlinkFrBack(&replaceHandle);
