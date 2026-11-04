@@ -94,6 +94,14 @@ public:
 
 }  // namespace
 
+const AstNodeDType* V3AssertCommon::sampledValueDTypep(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    while (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+        dtypep = arrayp->subDTypep()->skipRefp();
+    }
+    return dtypep;
+}
+
 void V3AssertCommon::collectDefaultDisable(AstNetlist* nodep) {
     { DefaultDisableLocalVisitor{nodep}; }
     { DefaultDisablePropagateVisitor{nodep}; }
