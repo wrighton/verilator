@@ -13,6 +13,10 @@
 module t;
   typedef struct {int x, y;} point;
 
+  class Key;
+    int index;
+  endclass
+
   function automatic int vec_len_squared(point p);
     return p.x * p.x + p.y * p.y;
   endfunction
@@ -79,6 +83,31 @@ module t;
     qi = points_q.unique_index();
     `checkh(qi.size, 3);
 
+    qv = q.unique with (item.index > 11);  // item.index is each element's index
+    `checkh(qv.size(), 2);
+    begin  // item.index is of the index type
+      int sq[int];
+      sq = '{-1: 5, 2: 6, 3: 7};
+      qv = sq.unique with (item.index > 0);
+      `checkh(qv.size(), 2);
+    end
+    begin  // item.index.index is a member of a class index
+      int cq[Key];
+      Key k1;
+      Key k2;
+      k1 = new;
+      k2 = new;
+      k1.index = 3;
+      k2.index = 4;
+      cq[k1] = 10;
+      cq[k2] = 20;
+      `checkh(cq.sum with (item.index.index), 7);
+    end
+    begin  // item.index.len is a method of a string index
+      int nq[string];
+      nq = '{"a": 1, "bcd": 2};
+      `checkh(nq.sum with (item.index.len), 4);
+    end
     points_qv = points_q.unique(p) with (p.x);
     `checkh(points_qv.size, 2);
     qi = points_q.unique_index (p) with (p.x + p.y);
