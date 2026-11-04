@@ -1397,6 +1397,21 @@ class ConstraintExprVisitor final : public VNVisitor {
             fl, "%s", false,
             new AstExprStmt{fl, blockp, new AstVarRef{fl, textVarp, VAccess::READ}}};
     }
+    // SMT constant with the current value of a variable, an SMT array for an array
+    AstNodeExpr* newStateFormatp(AstNodeExpr* varExprp) {
+        // A rand_mode(0) array selected by a random index needs all of its elements
+        const AstNodeDType* const dtypep = varExprp->dtypep()->skipRefp();
+        if (!dtypep->isNonPackedArray() || !dtypep->subDTypep()->skipRefp()->isIntegralOrPacked())
+            return getConstFormat(varExprp);
+        varExprp->user1(false);  // Read the elements as state
+        // newIndexedArrayp replaces the index by each element's
+        AstNodeExpr* const selp
+            = newSel(varExprp->fileline(), varExprp, new AstConst{varExprp->fileline(), 0});
+        AstSFormatF* const arrayp = newIndexedArrayp(selp, selp);
+        // varExprp may be the visited reference, which a global constraint keeps for later
+        VL_DO_DANGLING(pushDeletep(selp), selp);
+        return arrayp;
+    }
     // Replace an expression reading a non-random array through a random index
     bool editStateArraySel(AstNodeExpr* nodep) {
         if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
@@ -1788,8 +1803,13 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
 
         // Get const format, using memberRefp if available for correct width/value
-        AstNodeExpr* constFormatp
-            = memberRefp ? getConstFormat(memberRefp->cloneTree(false)) : getConstFormat(nodep);
+        AstNodeExpr* constFormatp = newStateFormatp(memberRefp ? memberRefp->cloneTree(false)
+                                                               : static_cast<AstNodeExpr*>(nodep));
+        if (!randMode.usesMode) {
+            exprp = new AstCond{varp->fileline(), handlesActivep, exprp, constFormatp};
+            exprp->user1(true);  // Mark as formatted
+            return exprp;
+        }
         if (!randMode.usesMode) {
             exprp = new AstCond{varp->fileline(), handlesActivep, exprp, constFormatp};
             exprp->user1(true);  // Mark as formatted
