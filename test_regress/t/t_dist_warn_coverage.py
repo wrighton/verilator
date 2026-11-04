@@ -51,13 +51,13 @@ for s in [
         'Unsupported: $bits for queue',  # Earlier error or dead code
         'Unsupported: 4-state numbers in this context',  # Earlier error or dead code
         'Unsupported: Assignments with signal strength with LHS of type:',  # Earlier error or dead code
+        'Unsupported: Complex expression captured from',  # Not yet analyzed
         'Unsupported: Concatenation to form',  # Earlier error or dead code
         'Unsupported: Creating tristate signal not underneath a module:',  # Earlier error or dead code
         'Unsupported: Non-constant default value in missing argument',  # Earlier error or dead code
         'Unsupported: Only one PSL clock allowed per assertion',  # Earlier error or dead code
         'Unsupported: [] dimensions',  # Earlier error or dead code
         'Unsupported: don\'t know how to deal with',  # Earlier error or dead code
-        'Unsupported: extern constraint definition with class-in-class',  # Earlier error or dead code
         'dynamic new() not expected in this context (expected under an assign)',  # Instead get syntax error
         'exited with',  # Is hit; driver.py filters out
         'expected non-complex non-double',  # V3Width warns and repairs earlier
