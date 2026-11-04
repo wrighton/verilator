@@ -26,4 +26,40 @@ module t;
       `checkh(a[idx], idx <= 2 ? 1 : 0);
     end
   end
+
+  // Index bits beyond those addressing an element still select out of range (IEEE 1800-2023 7.4.5)
+  int arr8[8] = '{10, 11, 12, 13, 14, 15, 16, 17};
+  int arr10[10] = '{20, 21, 22, 23, 24, 25, 26, 27, 28, 29};
+  int an[-2:5] = '{98, 99, 100, 101, 102, 103, 104, 105};
+  function automatic int nine();
+    return 9;
+  endfunction
+  // verilator lint_off WIDTH
+  always @(posedge clk) begin
+    automatic logic [99:0] widx = 100'(idx) << 64;
+    automatic logic signed [2:0] sidx = 3'(idx - 4);
+    automatic int wr8[8];
+    `checkh(arr8[idx+9], 0);
+    `checkh(arr8[8'(idx+8)], 0);
+    `checkh(arr8[64'(idx)+64'h1_0000_0000], 0);
+    `checkh(arr8[widx], idx == 0 ? 10 : 0);
+    `checkh(arr10[idx+16], 0);
+    `checkh(an[sidx], sidx >= -2 ? 100 + 32'(sidx) : 0);
+    `checkh(arr8[64'(idx)], 10 + idx);
+    // Indices that are not constant, though no variable is read
+    `checkh(arr8[$urandom_range(9, 9)], 0);
+    `checkh(arr8[$stime+9], 0);
+    `checkh(arr8[nine()], 0);
+`ifdef VERILATOR
+    begin
+      int fromC;
+      fromC = arr8[$c32("9")];
+      `checkh(fromC, 0);
+    end
+`endif
+    wr8[idx+8] = 1;
+    wr8[widx+100'(idx)] = 2;
+    `checkh(wr8[idx], idx == 0 ? 2 : 0);
+  end
+  // verilator lint_on WIDTH
 endmodule
