@@ -618,6 +618,29 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (selName.empty()) return namep;
         return new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "." + selName}};
     }
+    // Array and index of element select selp, a NodeSel, else nullptr
+    static AstNodeExpr* elemSelFromp(const AstNode* selp, AstNodeExpr*& indexpr) {
+        const AstNodeSel* const nodeSelp = VN_CAST(selp, NodeSel);
+        if (!nodeSelp) return nullptr;
+        indexpr = nodeSelp->bitp();
+        return nodeSelp->fromp();
+    }
+    // Solver name of element select selp (see elemSelFromp), nullptr if unsupported
+    static AstNodeExpr* buildArraySelNameExpr(FileLine* fl, const AstNodeExpr* selp) {
+        AstNodeExpr* indexp = nullptr;
+        AstNodeExpr* const fromp = elemSelFromp(selp, indexp);
+        AstNodeExpr* fromIndexp = nullptr;
+        AstNodeExpr* prefixp = nullptr;  // Name of the array
+        if (elemSelFromp(fromp, fromIndexp)) {
+            prefixp = buildArraySelNameExpr(fl, fromp);  // Of a multi-dimensional array
+        } else if (const AstVarRef* const vp = VN_CAST(fromp, VarRef)) {
+            prefixp = new AstConst{fl, AstConst::String{}, vp->name()};
+        } else if (const AstMemberRef* const mp = VN_CAST(fromp, MemberRef)) {
+            prefixp = new AstConst{fl, AstConst::String{}, buildMemberPath(mp)};
+        }
+        if (!prefixp) return nullptr;
+        return newElementNamep(fl, prefixp, indexp);
+    }
 
     // Helper: get fromp from MemberRef or StructSel
     static AstNodeExpr* getSelFromp(const AstNodeExpr* exprp) {
@@ -638,16 +661,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             const std::string selName = exprp->name();
             // Check if fromp chain contains ArraySel (e.g., cfg[i].w)
             if (const AstArraySel* const arrSelp = VN_CAST(selFromp, ArraySel)) {
-                std::string baseName;
-                if (const AstVarRef* const vp = VN_CAST(arrSelp->fromp(), VarRef)) {
-                    baseName = vp->name();
-                } else if (const AstMemberRef* const memberRefp
-                           = VN_CAST(arrSelp->fromp(), MemberRef)) {
-                    baseName = buildMemberPath(memberRefp);
-                }
-                if (baseName.empty()) return nullptr;
-                return newElementNamep(fl, new AstConst{fl, AstConst::String{}, baseName},
-                                       arrSelp->bitp());
+                return buildArraySelNameExpr(fl, arrSelp);
             }
             // Static member path (obj.field)
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
@@ -693,18 +707,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         const AstNodeSel* selp = VN_CAST(exprp, ArraySel);
         if (!selp) selp = VN_CAST(exprp, AssocSel);
-        if (selp) {
-            // arr[i] -> dynamic name
-            std::string baseName;
-            if (const AstVarRef* const vp = VN_CAST(selp->fromp(), VarRef)) {
-                baseName = vp->name();
-            } else if (const AstMemberRef* const memberRefp = VN_CAST(selp->fromp(), MemberRef)) {
-                baseName = buildMemberPath(memberRefp);
-            }
-            if (baseName.empty()) return nullptr;
-            return newElementNamep(fl, new AstConst{fl, AstConst::String{}, baseName},
-                                   selp->bitp());
-        }
+        if (selp) return buildArraySelNameExpr(fl, selp);  // arr[i] -> dynamic name
         return nullptr;
     }
     // Add the solver name, lsb and width (0 for all bits) of solve-before operand 'exprp'.
@@ -2829,7 +2832,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 return;
             }
         }
-        const bool objectElem = VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType);
+        // Of an array of objects, or of arrays of them
+        const bool objectElem
+            = VN_IS(RandomizeUtil::arrayElementDTypep(nodep->dtypep()), ClassRefDType);
         VNRelinker handle;
         const bool indexIsRand = isRandIndex(nodep->bitp());
         const std::string elemFormat
@@ -2859,10 +2864,15 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                 false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{nodep->fileline(), "%s.%s", false, bitFormatp};
-            if (AstSel* const selp = VN_CAST(bitp, Sel)) {
-                m_nestedAccessp->addVarNamePart(herep, selp->fromp()->name());
+            // The index, under the truncation above
+            const AstNodeExpr* const namedp = VN_IS(bitp, Sel) ? VN_AS(bitp, Sel)->fromp() : bitp;
+            const AstSub* const subp = VN_CAST(namedp, Sub);
+            if (subp && VN_IS(subp->lhsp(), VarRef) && VN_IS(subp->rhsp(), Const)) {
+                // A variable index into an array with a nonzero low bound
+                m_nestedAccessp->addVarNamePart(herep,
+                                                subp->lhsp()->name() + "-" + subp->rhsp()->name());
             } else {
-                m_nestedAccessp->addVarNamePart(herep, bitp->name());
+                m_nestedAccessp->addVarNamePart(herep, namedp->name());
             }
             if (indexIsRand) {
                 nodep->v3warn(E_UNSUPPORTED,
@@ -4383,18 +4393,24 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* const objp = selp ? selp->fromp() : nullptr;
         AstForeach* const foreachp = VN_AS(VN_AS(holderp->declsp(), Begin)->stmtsp(), Foreach);
         FileLine* const fl = foreachp->fileline();
-        AstNodeExpr* const offsetp = RandomizeUtil::newElemOffsetp(
-            fl, arrVarp,
-            new AstVarRef{fl, VN_AS(foreachp->headerp()->elementsp(), Var), VAccess::READ});
-        AstNodeExpr* condp = new AstNeq{fl, newElemp(fl, objp, arrVarp, offsetp->cloneTree(false)),
-                                        new AstConst{fl, AstConst::Null{}}};
+        std::vector<AstVar*> idxVarps;
+        for (AstNode* nodep = foreachp->headerp()->elementsp(); nodep; nodep = nodep->nextp()) {
+            idxVarps.push_back(VN_AS(nodep, Var));
+        }
+        AstNodeExpr* const elemp = RandomizeUtil::newElemSelp(
+            fl, RandomizeUtil::newMemberRefp(fl, objp, arrVarp), idxVarps);
+        AstNodeExpr* condp
+            = new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
         if (AstVar* const modeVarp = m_elemModes.modeVarp(arrVarp)) {
+            // Only the elements of a one-dimensional array have their own rand_mode()
+            AstNodeExpr* const offsetp = RandomizeUtil::newElemOffsetp(
+                fl, arrVarp->dtypep(), new AstVarRef{fl, idxVarps[0], VAccess::READ});
             condp = new AstLogAnd{
                 fl, condp,
                 new AstNot{fl, RandomizeUtil::newElemModeOffp(
                                    RandomizeUtil::newMemberRefp(fl, objp, modeVarp), offsetp)}};
+            VL_DO_DANGLING(offsetp->deleteTree(), offsetp);
         }
-        AstNodeExpr* const elemp = newElemp(fl, objp, arrVarp, offsetp);
         if (AstNodeExpr* const modep = newObjConstraintModep(elemp, it->second.origp)) {
             condp = new AstLogAnd{fl, condp, modep};
         }
@@ -4412,7 +4428,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                            arrVarp->findUInt32DType()};
         // Offset of the element, as used by the solver
         AstNodeExpr* const offsetp = RandomizeUtil::newElemOffsetp(
-            fl, arrVarp, new AstVarRef{fl, idxVarp, VAccess::READ});
+            fl, arrVarp->dtypep(), new AstVarRef{fl, idxVarp, VAccess::READ});
         AstNodeExpr* const elemp = newElemp(fl, objp, arrVarp, offsetp->cloneTree(false));
         const bool unpacked = VN_IS(arrVarp->dtypep()->skipRefp(), UnpackArrayDType);
         // Pin solver term termFmt (formatted with the offset) of variable varFmt to valuep
