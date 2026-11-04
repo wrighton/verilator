@@ -105,7 +105,7 @@ class WidthSelVisitor final : public VNVisitor {
         return FromData(errp, ddtypep, fromRange);
     }
 
-    AstNodeExpr* newSubNeg(AstNodeExpr* lhsp, int32_t rhs) {
+    AstNodeExpr* newSubNeg(AstNodeExpr* lhsp, int32_t rhs, bool signedRhs = false) {
         // Return lhs-rhs, but if rhs is negative use an add, so we won't
         // have to deal with signed math and related 32bit sign extension problems
         if (rhs == 0) {
@@ -116,17 +116,19 @@ class WidthSelVisitor final : public VNVisitor {
             num.opSub(VN_AS(lhsp, Const)->num(), V3Number(lhsp, 32, rhs));
             num.isSigned(lhsp->isSigned());
             return new AstConst{lhsp->fileline(), num};
-        } else if (rhs > 0) {
-            AstNodeExpr* const newp
-                = new AstSub{lhsp->fileline(), lhsp,
-                             new AstConst(lhsp->fileline(), AstConst::Unsized32{}, rhs)};
+        }
+        // Unsized, as a literal; a signed constant sign extends a narrower signed lhs
+        V3Number offset{lhsp, 32, static_cast<uint32_t>(std::abs(rhs))};
+        offset.width(32, false);
+        offset.isSigned(signedRhs);
+        AstConst* const offsetp = new AstConst{lhsp->fileline(), offset};
+        if (rhs > 0) {
+            AstNodeExpr* const newp = new AstSub{lhsp->fileline(), lhsp, offsetp};
             // We must make sure sub gets sign of original value, not from the constant
             newp->dtypeFrom(lhsp);
             return newp;
         } else {  // rhs < 0;
-            AstNodeExpr* const newp
-                = new AstAdd{lhsp->fileline(), lhsp,
-                             new AstConst(lhsp->fileline(), AstConst::Unsized32{}, -rhs)};
+            AstNodeExpr* const newp = new AstAdd{lhsp->fileline(), lhsp, offsetp};
             // We must make sure sub gets sign of original value, not from the constant
             newp->dtypeFrom(lhsp);
             return newp;
@@ -173,6 +175,38 @@ class WidthSelVisitor final : public VNVisitor {
                          // Extend needed as index might be e.g. 3 bits but constant e.g. 5 bits
                          extendp};
         return mulp;
+    }
+
+    // Return self-determined index 'indexp' extended to 'toWidth' bits, as signed if 'isSigned'.
+    // The extension is a boundary that keeps the index's own arithmetic at its width and
+    // signedness, which the width pass would otherwise take from around it.
+    static AstNodeExpr* newWidenedIndex(AstNodeExpr* indexp, int toWidth, bool isSigned) {
+        AstNodeExpr* extendp;
+        if (isSigned) {
+            extendp = new AstExtendS{indexp->fileline(), indexp, toWidth};
+        } else {
+            extendp = new AstExtend{indexp->fileline(), indexp, toWidth};
+        }
+        extendp->dtypeSetLogicSized(toWidth, VSigning::fromBool(isSigned));
+        return extendp;
+    }
+    // Whether 'nodep' is an operator, which takes its width and signedness from around it
+    static bool isOperator(const AstNodeExpr* nodep) {
+        return VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
+    }
+    // Return index 'indexp', extended to an integer as it is signed if it is an operator narrower
+    // than one. The index is self-determined (IEEE 1800-2023 11.5.1), so the 32-bit subtraction
+    // of an array's low bound from it must not widen its own arithmetic.
+    static AstNodeExpr* newSelfDeterminedIndex(AstNodeExpr* indexp) {
+        if (!isOperator(indexp) || indexp->width() >= VL_IDATASIZE) return indexp;
+        // An untyped formal argument in it has no width before its actual argument replaces it
+        if (indexp->exists([](const AstNodeVarRef* refp) {
+                const AstBasicDType* const basicp = refp->varp()->dtypep()->basicp();
+                return basicp && basicp->untyped();
+            })) {
+            return indexp;
+        }
+        return newWidenedIndex(indexp, VL_IDATASIZE, indexp->isSigned());
     }
 
     AstNodeDType* sliceDType(AstPackArrayDType* nodep, int msb, int lsb) {
@@ -232,7 +266,9 @@ class WidthSelVisitor final : public VNVisitor {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
             AstNodeExpr* subp = rhsp;
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
-                subp = newSubNeg(subp, fromRange.lo());
+                subp = newSelfDeterminedIndex(subp);
+                // Signed for a signed index, as V3Width keeps the index's full value
+                subp = newSubNeg(subp, fromRange.lo(), subp->isSigned());
             }
             AstArraySel* const newp = new AstArraySel{nodep->fileline(), fromp, subp};
             UINFOTREE(9, newp, "", "SELBTn");

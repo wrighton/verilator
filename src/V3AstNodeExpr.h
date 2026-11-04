@@ -200,7 +200,6 @@ public:
     ASTGEN_MEMBERS_AstNodeSel;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
-    int bitConst() const;
     bool writer() const { return m_writer; }
     bool writerPure() const { return m_writerPure; }
     // Use the writable accessor, pure if 'pure'
