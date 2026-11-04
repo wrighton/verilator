@@ -123,6 +123,43 @@ module t;
     i = q.xor with (item + 1);
     `checkh(i, 32'hb);
 
+    // item.index is each element's index (IEEE 1800-2023 7.12.4)
+    q = '{5, 4, 3, 2, 1};
+    i = q.sum with (item.index);
+    `checkh(i, 32'ha);
+    i = q.product with (item.index + 1);
+    `checkh(i, 32'd120);
+    i = q.and with (item.index + 9);
+    `checkh(i, 32'h8);
+    i = q.or with (item.index);
+    `checkh(i, 32'h7);
+    i = q.xor with (item.index);
+    `checkh(i, 32'h4);
+    qv = q.min with (4 - item.index);
+    `checkp(qv, "'{'h1}");
+    qv = q.max with (item.index);
+    `checkp(qv, "'{'h1}");
+    qv = q.unique with (item.index / 2);
+    `checkp(qv, "'{'h5, 'h3, 'h1}");
+    begin
+      byte bq[3];
+      byte bqv[$];
+      bq = '{1, 1, 1};
+      bqv = bq.unique with (item.index * 256);
+      `checkp(bqv, "'{'h1, 'h1, 'h1}");
+      qi = bq.unique_index with (item.index * 256);
+      `checkp(qi, "'{'h0, 'h1, 'h2}");
+    end
+    begin
+      longint lq[3];
+      longint lqv[$];
+      lq = '{64'h1_0000_0000, 5, 2};
+      lqv = lq.max with (item);
+      `checkp(lqv, "'{'h100000000}");
+      lqv = lq.min with (item);
+      `checkp(lqv, "'{'h2}");
+    end
+
     // map method
     q = '{1, 2, 3, 4, 5};
     qv = q.map() with (item * 2);
@@ -144,6 +181,57 @@ module t;
       `checkh($bits(q.sum()), 32'd4);
       `checkh(q.product(), 4'd1);
       `checkh(p, 4'd1);
+    end
+
+    begin
+      int d[3:1];
+      int u[1:3];
+      int n[-2:1];
+      d = '{7, 8, 9};
+      u = '{7, 8, 9};
+      n = '{4, 5, 6, 7};
+      i = d.sum with (item * item.index);
+      `checkh(i, 32'd46);
+      i = u.sum with (item * item.index);
+      `checkh(i, 32'd50);
+      i = n.sum with (item * item.index);
+      `checkh(i, -32'sd6);
+      i = n.sum with (int'(item.index > 0));
+      `checkh(i, 32'd1);
+      i = n.product with (item.index < 0 ? 2 : 3);
+      `checkh(i, 32'd36);
+      i = d.product with (item.index);
+      `checkh(i, 32'd6);
+      i = d.and with (item.index | 4);
+      `checkh(i, 32'h4);
+      i = n.or with (item.index);
+      `checkh(i, 32'hffffffff);
+      i = d.xor with (item * item.index);
+      `checkh(i, 32'hc);
+      i = n.sum with (item);
+      `checkh(i, 32'd22);
+    end
+
+    begin
+      int m[-3:-1];
+      real r;
+      m = '{1, 2, 3};
+      i = m.sum with (int'(item.index > 0));
+      `checkh(i, 32'd0);
+      r = m.sum with (real'(item.index));
+      `checkh(r == -6.0, 1'b1);
+      i = m.sum(o) with (o.index + q.sum(p) with (p.index));
+      `checkh(i, 32'd24);
+    end
+
+    begin
+      typedef struct {int val;} s_t;
+      s_t s[2:4];
+      s[2].val = 5;
+      s[3].val = 6;
+      s[4].val = 7;
+      i = s.sum with (item.val * item.index);
+      `checkh(i, 32'd56);
     end
 
     // Index results and item.index are declared indices, not storage indices
@@ -182,6 +270,11 @@ module t;
       `checkp(qi, "'{'hffffffff, 'h0}");
       qi = n.find_index with (item.index == -2);
       `checkp(qi, "'{'hfffffffe}");
+      // A negative index is negative (IEEE 1800-2023 7.12.4)
+      qi = n.find_index with (item.index < 0);
+      `checkp(qi, "'{'hfffffffe, 'hffffffff}");
+      qv = n.min with (item.index);
+      `checkp(qv, "'{'h5}");
       m[3][0] = 7;
       qi = m.find_index with (item[0] == 7);
       `checkp(qi, "'{'h3}");
