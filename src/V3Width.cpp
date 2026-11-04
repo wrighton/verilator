@@ -400,6 +400,7 @@ class WidthVisitor final : public VNVisitor {
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
+    bool m_randomizeArgs = false;  // Visiting the arguments of a randomize call
     const bool m_paramsOnly;  // Computing parameter value; limit operation
     const bool m_doGenerate;  // Do errors later inside generate statement
     bool m_streamConcat = false;  // True if visiting arguments of stream concatenation
@@ -1654,8 +1655,16 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                // An ordinary read or write keeps the index's whole value, so V3Unknown's bounds
+                // check sees it (IEEE 1800-2023 7.4.5); the other selects truncate it as before
+                const bool wholeIndex
+                    = !VN_IS(nodep->bitp(), Const) && !adtypep->subDTypep()->skipRefp()->isEvent()
+                      && !m_constraintp && !m_withp && !m_randomizeArgs
+                      && !VN_IS(m_writerp, AssignForce) && !VN_IS(m_writerp, Release);
+                if (!wholeIndex || nodep->bitp()->width() < selwidth) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }
@@ -9289,6 +9298,8 @@ class WidthVisitor final : public VNVisitor {
                 AstNodeDType* const adtypep = nodep->findBitDType();
                 withp = methodWithClause(nodep, false, false, adtypep->findVoidDType(),
                                          adtypep->findBitDType(), adtypep);
+                VL_RESTORER(m_randomizeArgs);
+                m_randomizeArgs = true;
                 for (const AstArg* const argp : nodep->argspList()) {
                     userIterateAndNext(argp->exprp(), WidthVP{SELF, BOTH}.p());
                 }
@@ -9305,6 +9316,8 @@ class WidthVisitor final : public VNVisitor {
                 v3Global.rootp()->typeTablep()->addTypesp(adtypep);
                 withp = methodWithClause(nodep, false, false, adtypep->findVoidDType(),
                                          adtypep->findBitDType(), adtypep);
+                VL_RESTORER(m_randomizeArgs);
+                m_randomizeArgs = true;
                 for (const AstArg* const argp : nodep->argspList()) {
                     userIterateAndNext(argp->exprp(), WidthVP{SELF, BOTH}.p());
                 }
