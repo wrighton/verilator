@@ -1145,6 +1145,8 @@ public:
     VlQueue sliceBackBack(int32_t lsb, int32_t msb, size_t maxSize = 0) const {
         return slice(lastIndex() - lsb, lastIndex() - msb, maxSize);
     }
+    // Return slice q[lsb+:width]
+    VlQueue slicePlus(int32_t lsb, int32_t width) const { return slice(lsb, lsb + width - 1); }
     // Assign src elements to q[lsb:msb]
     VL_ATTR_NOINLINE void sliceAssign(int32_t lsb, int32_t msb, const VlQueue& src) {
         const int32_t sz = static_cast<int32_t>(m_deque.size());
@@ -1161,6 +1163,10 @@ public:
     }
     void sliceAssignBackBack(int32_t lsb, int32_t msb, const VlQueue& src) {
         sliceAssign(lastIndex() - lsb, lastIndex() - msb, src);
+    }
+    // Assign src elements to q[lsb+:width]
+    void sliceAssignPlus(int32_t lsb, int32_t width, const VlQueue& src) {
+        sliceAssign(lsb, lsb + width - 1, src);
     }
 
     // For save/restore and range iteration
