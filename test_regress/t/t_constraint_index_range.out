@@ -12,9 +12,10 @@
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:342: Unsatisfied constraint: 'if (sqf[k][j] == 2) v == 7;'
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:342: Unsatisfied constraint: 'if (sqf[k][j] == 2) v == 7;'
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:364: Unsatisfied constraint: 'if (g && st[k] == 0) v == 7;'
-%Warning-UNSATCONSTR: t/t_constraint_index_range.v:709: Unsatisfied constraint: 'if (la[3] == 6) v == 7;'
+%Warning-UNSATCONSTR: t/t_constraint_index_range.v:721: Unsatisfied constraint: 'if (la[3] == 6) v == 7;'
+%Warning-UNSATCONSTR: t/t_constraint_index_range.v:417: Unsatisfied constraint: 'constraint c_short {if (st.sum() with (int'(w[item.index])) == 0) v == 9;}'
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:264: Unsatisfied constraint: 'constraint c {if (st[k][1] == 0) v == 7;}'
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:271: Unsatisfied constraint: 'constraint c {if (sq[$-k] == 0) v == 7;}'
 %Warning-UNSATCONSTR: t/t_constraint_index_range.v:279: Unsatisfied constraint: 'constraint c {if (sm[k].f == 0) v == 7;}'
-%Warning-UNSATCONSTR: t/t_constraint_index_range.v:413: Unsatisfied constraint: 'constraint c {if (sd[k] == 0) v == 7;}'
+%Warning-UNSATCONSTR: t/t_constraint_index_range.v:425: Unsatisfied constraint: 'constraint c {if (sd[k] == 0) v == 7;}'
 *-* All Finished *-*

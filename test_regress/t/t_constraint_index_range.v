@@ -405,6 +405,18 @@ class GuardLocal;
   rand bit [3:0] v;
 endclass
 
+// Read by a guard condition in the body of a 'with', at the index of each element
+class GuardWith;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  bit [3:0] w[2] = '{0, 0};
+  constraint c {
+    if (st.sum() with (int'(st[item.index])) > 100) v == 7;
+    else v == 9;
+  }
+  constraint c_short {if (st.sum() with (int'(w[item.index])) == 0) v == 9;}
+endclass
+
 // Read by a guard condition: a dynamic array, and associative arrays with and without a default
 class GuardDyn;
   rand bit [3:0] v;
@@ -711,6 +723,16 @@ module t;
         };
         `checkd(randomize_result, int'(n == 0));
       end
+    end
+    begin
+      automatic GuardWith guardWith = new;
+      guardWith.c_short.constraint_mode(0);
+      randomize_result = guardWith.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardWith.v, 9);
+      guardWith.c_short.constraint_mode(1);
+      randomize_result = guardWith.randomize();
+      `checkd(randomize_result, 0);
     end
     begin
       automatic GuardOuter guardOuter = new;

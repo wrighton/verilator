@@ -598,6 +598,76 @@ class test_guard_contexts;
   }
 endclass
 
+class test_guard_state_reductions;
+  bit [6:0] a[3];
+  state_sub children[3];
+  rand int gate;
+  rand bit [6:0] out;
+  rand bit pick;
+  bit enabled = 1;
+
+  function new();
+    foreach (children[i]) begin
+      a[i] = 7'(i + 1);
+      children[i] = new;
+      children[i].k = 1;
+    end
+  endfunction
+
+  constraint plain_c {
+    if (a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6)
+      out == 7'd23;
+  }
+  constraint and_left_c {
+    if (enabled && (a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6))
+      out == 7'd23;
+  }
+  constraint and_right_c {
+    if ((a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6) && enabled)
+      out == 7'd23;
+  }
+  constraint or_left_c {
+    if (enabled || (a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6))
+      out == 7'd23;
+  }
+  constraint or_right_c {
+    if ((a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6) || enabled)
+      out == 7'd23;
+  }
+  constraint atomic_c {
+    // Each STATE reduction is a value inside a RANDOM comparison, not a STATE leaf.
+    if (a.sum() with (children[item.index].k != 0 ? int'(item) : 0) == gate)
+      out == 7'd23;
+    if (a.product() with (children[item.index].k != 0 ? int'(item) : 1) == gate)
+      out == 7'd23;
+    if (a.and() with (children[item.index].k != 0 ? int'(item) : -1) == gate)
+      out == 7'd23;
+    if (a.or() with (children[item.index].k != 0 ? int'(item) : 0) == gate)
+      out == 7'd23;
+    if (a.xor() with (children[item.index].k != 0 ? int'(item) : 0) == gate)
+      out == 7'd23;
+  }
+  constraint pure_c {
+    if (a.sum() with (int'(item)) == gate) out == 7'd23;
+  }
+  constraint wrapped_c {
+    if ((a.sum() with (children[item.index].k * int'(item))) + 1 == gate)
+      out == 7'd23;
+  }
+  constraint unary_c {
+    if (-(a.sum() with (children[item.index].k * int'(item))) == gate)
+      out == 7'd23;
+  }
+  constraint cond_c {
+    if ((enabled ? a.sum() with (children[item.index].k * int'(item)) : 0) == gate)
+      out == 7'd23;
+  }
+  constraint mixed_c {
+    if ((a.sum() with (children[item.index].k == 1 ? int'(item) : 0) == 6) || pick)
+      out == 7'd23;
+  }
+endclass
+
 // Reductions of fixed-size arrays with a nonzero low bound
 class test_low_bound;
   rand bit [6:0] desc[3:1];
@@ -881,6 +951,94 @@ module t;
       g.enabled = 0;
       ok = g.randomize();
       `checkd(ok, 1);
+    end
+
+    // Native STATE reductions report ERROR before truth/falsity is sampled.
+    begin
+      automatic test_guard_state_reductions g = new;
+      state_sub saved;
+      int ok;
+      g.and_left_c.constraint_mode(0);
+      g.and_right_c.constraint_mode(0);
+      g.or_left_c.constraint_mode(0);
+      g.or_right_c.constraint_mode(0);
+      g.mixed_c.constraint_mode(0);
+      g.atomic_c.constraint_mode(0);
+      g.pure_c.constraint_mode(0);
+      g.wrapped_c.constraint_mode(0);
+      g.unary_c.constraint_mode(0);
+      g.cond_c.constraint_mode(0);
+      ok = g.randomize();
+      `checkd(ok, 1);
+      `checkd(g.out, 7'd23);
+      saved = g.children[1];
+      g.children[1] = null;
+      ok = g.randomize();
+      `checkd(ok, 0);
+      g.children[1] = saved;
+      ok = g.randomize();
+      `checkd(ok, 1);
+      g.plain_c.constraint_mode(0);
+      g.children[1] = null;
+      g.enabled = 0;
+      g.and_left_c.constraint_mode(1);
+      g.and_right_c.constraint_mode(1);
+      ok = g.randomize();
+      `checkd(ok, 1);
+      g.and_left_c.constraint_mode(0);
+      g.and_right_c.constraint_mode(0);
+      g.enabled = 1;
+      g.or_left_c.constraint_mode(1);
+      g.or_right_c.constraint_mode(1);
+      ok = g.randomize();
+      `checkd(ok, 1);
+      `checkd(g.out, 7'd23);
+      g.or_left_c.constraint_mode(0);
+      g.or_right_c.constraint_mode(0);
+      g.mixed_c.constraint_mode(1);
+      ok = g.randomize() with {pick == 1;};
+      `checkd(ok, 0);
+      g.children[1] = saved;
+      ok = g.randomize();
+      `checkd(ok, 1);
+      g.mixed_c.constraint_mode(0);
+      g.atomic_c.constraint_mode(1);
+      ok = g.randomize() with {gate == 6;};
+      `checkd(ok, 1);
+      `checkd(g.out, 7'd23);
+      g.children[1] = null;
+      ok = g.randomize() with {gate == 6;};
+      `checkd(ok, 0);
+      g.children[1] = saved;
+      g.atomic_c.constraint_mode(0);
+      g.pure_c.constraint_mode(1);
+      ok = g.randomize() with {gate == 6;};
+      `checkd(ok, 1);
+      `checkd(g.out, 7'd23);
+      g.pure_c.constraint_mode(0);
+      for (int mode = 0; mode < 3; ++mode) begin
+        automatic int expected = mode == 0 ? 7 : mode == 1 ? -6 : 6;
+        g.wrapped_c.constraint_mode(mode == 0);
+        g.unary_c.constraint_mode(mode == 1);
+        g.cond_c.constraint_mode(mode == 2);
+        g.enabled = 1;
+        ok = g.randomize() with {gate == expected;};
+        `checkd(ok, 1);
+        `checkd(g.out, 7'd23);
+        g.children[1] = null;
+        ok = g.randomize() with {gate == expected;};
+        `checkd(ok, 0);
+        g.children[1] = saved;
+        ok = g.randomize() with {gate == expected;};
+        `checkd(ok, 1);
+        `checkd(g.out, 7'd23);
+      end
+      // A STATE conditional must not evaluate its unselected native callback.
+      g.enabled = 0;
+      g.children[1] = null;
+      ok = g.randomize() with {gate == 0;};
+      `checkd(ok, 1);
+      `checkd(g.out, 7'd23);
     end
 
     // Reduction selectors and values must be prepared at each element, not outside the loop.

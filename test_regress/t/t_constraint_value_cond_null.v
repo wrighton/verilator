@@ -40,6 +40,16 @@ class Selector;
   constraint c {x == ((a.v > 3 && b.v > 3) ? y : 7'd2);}
 endclass
 
+// As is a selector whose evaluation reads through a null handle itself
+class SelectorWith;
+  Item items[3];
+  int a[3] = '{1, 2, 3};
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_y {y > 7'd90;}
+  constraint c {x == ((a.sum() with (int'(items[item.index].v) * item) > 0) ? y : 7'd2);}
+endclass
+
 // Neither is a selector of a constraint turned off, nor one reading an element out of range,
 // which reads the default
 class SelectorOff;
@@ -176,6 +186,25 @@ class Items;
   Item items[3];
 endclass
 
+// Nor is a read through an element a reduction's item selects, unlike a read of a chain
+class InWith;
+  Items o;
+  Box b;
+  int a[3] = '{1, 2, 3};
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  rand bit [7:0] n;
+  constraint c_y {y > 7'd90;}
+  constraint c_value_o {n == 8'(a.sum() with (int'(o.items[item.index].v) * item));}
+  constraint c_select_o {x == ((a.sum() with (int'(o.items[item.index].v) * item) > 0) ? y : 7'd2);}
+  constraint c_value_e {n == 8'(a.sum() with (int'(o.items[item.index].v) * item));}
+  constraint c_select_e {x == ((a.sum() with (int'(o.items[item.index].v) * item) > 0) ? y : 7'd3);}
+  constraint c_value_b {n == 8'(a.sum() with (int'(b.h.v) * item));}
+  constraint c_select_b {x == ((a.sum() with (int'(b.h.v) * item) > 0) ? y : 7'd4);}
+  constraint c_value_h {n == 8'(a.sum() with (int'(b.h.v) * item));}
+  constraint c_select_h {x == ((a.sum() with (int'(b.h.v) * item) > 0) ? y : 7'd5);}
+endclass
+
 typedef struct {Item h;} holder_t;
 class Holder;
   holder_t s;
@@ -235,6 +264,18 @@ module t;
       res = s.randomize();
       `checkd(res, 1);
       `checkd(s.x, 7'd2);
+    end
+    begin
+      automatic SelectorWith s = new;
+      s.items[0] = new;
+      s.items[2] = new;
+      res = s.randomize();
+      `checkd(res, 0);
+      s.items[1] = new;
+      s.items[1].v = 7'd1;
+      res = s.randomize();
+      `checkd(res, 1);
+      `checkd(s.x, s.y);
     end
     // Test: the warnings name 'b.v', 'b.v' and 'c.v', and unsatisfied constraints are warned of
     // the reads through an index
@@ -423,6 +464,63 @@ module t;
     end
     // Test: unnamed reads of the values and unsatisfied constraints of the conditions, then the
     // warnings name 'b.h', 'b.h', 'b.h.v' and 'b.h.v'
+    begin
+      automatic InWith w = new;
+      w.constraint_mode(0);
+      w.c_value_o.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_value_o.constraint_mode(0);
+      w.c_select_o.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.o = new;
+      w.o.items[0] = new;
+      w.o.items[2] = new;
+      w.c_select_o.constraint_mode(0);
+      w.c_value_e.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_value_e.constraint_mode(0);
+      w.c_select_e.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.o.items[1] = new;
+      w.o.items[0].v = 7'd2;
+      w.o.items[1].v = 7'd3;
+      w.o.items[2].v = 7'd4;
+      w.c_value_e.constraint_mode(1);
+      w.c_y.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 1);
+      `checkd(w.n, 8'd20);
+      `checkd(w.x, w.y);
+      w.constraint_mode(0);
+      w.c_value_b.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_value_b.constraint_mode(0);
+      w.c_select_b.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.b = new;
+      w.c_select_b.constraint_mode(0);
+      w.c_value_h.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.c_value_h.constraint_mode(0);
+      w.c_select_h.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 0);
+      w.b.h = new;
+      w.b.h.v = 7'd1;
+      w.c_value_h.constraint_mode(1);
+      w.c_y.constraint_mode(1);
+      res = w.randomize();
+      `checkd(res, 1);
+      `checkd(w.n, 8'd6);
+      `checkd(w.x, w.y);
+    end
     // Test: the warnings name 'o.s', 'o.s', 'o.s.h.v' and 'o.s.h.v', then an unsatisfied
     // constraint through an index
     begin
