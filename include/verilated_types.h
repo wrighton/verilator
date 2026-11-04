@@ -1050,7 +1050,7 @@ protected:
 
     // METHODS
     // Discard elements beyond the bound, with the warning IEEE 1800-2023 7.10.5 requires
-    VL_ATTR_NOINLINE void applyBound(size_t maxSize) {
+    void applyBound(size_t maxSize = 0) {
         if (VL_UNLIKELY(maxSize && maxSize < m_deque.size())) {
             Verilated::queueBoundError(maxSize, m_deque.size());
             m_deque.resize(maxSize);
@@ -1090,11 +1090,11 @@ protected:
     void append(const T_Arg& value) {
         m_deque.push_back(T_Value{value});
     }
-    void appendAll() {}
-    template <typename T_Arg, typename... T_Args>
-    void appendAll(const T_Arg& arg, const T_Args&... args) {
-        append(arg);
-        appendAll(args...);
+    // Append the values or arrays of values in order
+    template <typename... T_Args>
+    void appendAll(const T_Args&... args) {
+        // Not recursively, which exceeds the template depth limit on long lists
+        (void)std::initializer_list<int>{(append(args), 0)...};
     }
 
 public:
@@ -1115,15 +1115,14 @@ public:
     // Verilog: '{a, b} or {a, q}
     template <typename... T_Args>
     explicit VlQueue(const T_Args&... args) {
-        appendAll(args...);
+        appendItems(args...);
     }
     // Verilog: '{index: value, default: value}, sized by new[size], else by the largest index
     explicit VlQueue(size_t size, const T_Value& defaultValue,
                      std::initializer_list<std::pair<QData, T_Value>> items) {
         m_deque.resize(size, defaultValue);
-        for (const auto& item : items) {
-            if (item.first < size) m_deque[item.first] = item.second;
-        }
+        addItems(items);
+        applyBound();
     }
     // Verilog: '{index: value}, sized by new[size], else by the largest index
     explicit VlQueue(size_t size, std::initializer_list<std::pair<QData, T_Value>> items) {
@@ -1133,9 +1132,24 @@ public:
         }
     }
 
+    // Append items as the '{a, b} constructor does, e.g. for a long constant in parts
+    template <typename... T_Args>
+    void appendItems(const T_Args&... args) {
+        appendAll(args...);
+        applyBound();
+    }
+    // Set '{index: value} items within the size, e.g. for a long constant in parts
+    void addItems(std::initializer_list<std::pair<QData, T_Value>> items) {
+        for (const auto& item : items) {
+            if (item.first < m_deque.size()) m_deque[item.first] = item.second;
+        }
+    }
+
     template <typename T_Rhs, size_t N_RhsMaxSize>
     bool operator==(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) const {
-        return std::equal(begin(), end(), rhs.begin(), rhs.end());
+        return std::equal(m_deque.begin(), m_deque.end(),
+                          rhs.privateDeque().begin(),  // lintok-begin-on-ref
+                          rhs.privateDeque().end());  // lintok-begin-on-ref
     }
     template <typename T_Rhs, size_t N_RhsMaxSize>
     bool operator!=(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) const {
@@ -1738,6 +1752,10 @@ public:
     VlAssocArray(VlAssocArray&&) = default;
     VlAssocArray& operator=(const VlAssocArray&) = default;
     VlAssocArray& operator=(VlAssocArray&&) = default;
+    // Insert entries as the constructor does, e.g. for a long constant in parts
+    void addItems(std::initializer_list<std::pair<const T_Key, T_Value>> init) {
+        m_map.insert(init);
+    }
     bool operator==(const VlAssocArray& rhs) const { return m_map == rhs.m_map; }
     bool operator!=(const VlAssocArray& rhs) const { return m_map != rhs.m_map; }
     bool operator<(const VlAssocArray& rhs) const { return m_map < rhs.m_map; }
