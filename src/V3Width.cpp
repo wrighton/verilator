@@ -8695,11 +8695,15 @@ class WidthVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(elemDefaultp), elemDefaultp);
         return valuep;
     }
-    // Return dtypep as an unpacked array if its elements are of type elemDtp, else nullptr.
-    static const AstUnpackArrayDType* spliceArrayDTypep(const AstNodeDType* dtypep,
-                                                        const AstNodeDType* elemDtp) {
-        const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
-        return arrayp && arrayp->subDTypep()->similarDType(elemDtp) ? arrayp : nullptr;
+    // Return dtypep if an unpacked array, queue or dynamic array of elemDtp, else nullptr
+    static const AstNodeDType* elemArrayDTypep(const AstNodeDType* dtypep,
+                                               const AstNodeDType* elemDtp) {
+        dtypep = dtypep->skipRefp();
+        return (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+                || VN_IS(dtypep, DynArrayDType))
+                       && dtypep->subDTypep()->similarDType(elemDtp)
+                   ? dtypep
+                   : nullptr;
     }
     // Take the data type keys out of an array pattern, in order, their types resolved
     std::vector<AstPatternItem*> patternTypeKeysUnlink(AstPattern* nodep) {
@@ -8788,18 +8792,17 @@ class WidthVisitor final : public VNVisitor {
     // An unpacked array concatenation, with each item an element, or an array of the elements
     // spliced in (IEEE 1800-2023 10.10)
     void patternConcatArray(AstPattern* nodep, AstUnpackArrayDType* arrayDtp) {
-        const VNumRange range = arrayDtp->declRange();
-        const int elements = range.elements();
-        AstConsArray* const newp = new AstConsArray{nodep->fileline(), arrayDtp};
-        int entn = 0;  // Number of elements given so far, from the left
+        // Each item, with its type if an array of the elements, else nullptr
+        std::vector<std::pair<AstNodeExpr*, const AstNodeDType*>> items;
+        bool dynamic = false;  // An item is a queue or dynamic array of the elements
         bool error = false;  // Reported an error, so the value is not complete
         for (AstPatternItem* const patp : nodep->itemspList()) {
             AstNodeExpr* const valuep = patternMemberValueIterate(patp, arrayDtp->subDTypep());
-            const uint64_t index = range.ascending() ? entn : elements - 1 - entn;
-            if (const AstUnpackArrayDType* const spliceDtp
-                = spliceArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep())) {
-                entn += spliceDtp->elementsConst();
-                newp->spliceValues(index, valuep);
+            const AstNodeDType* const itemArrayDtp
+                = elemArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep());
+            items.emplace_back(valuep, itemArrayDtp);
+            if (itemArrayDtp) {
+                if (!VN_IS(itemArrayDtp, UnpackArrayDType)) dynamic = true;
                 continue;
             }
             const VCastable castable = AstNode::computeCastable(
@@ -8814,8 +8817,30 @@ class WidthVisitor final : public VNVisitor {
                 }
                 error = true;
             }
-            newp->valuep(index, valuep);
-            ++entn;
+        }
+        if (!error && dynamic) {
+            // The number of elements is only known at run time, so form a queue, and copy it to
+            // the target, which checks its size (IEEE 1800-2023 7.6)
+            AstConsQueue* const consp = new AstConsQueue{nodep->fileline()};
+            consp->dtypep(queueDTypeIndexedBy(arrayDtp->subDTypep()));
+            for (const auto& item : items) addConsItem(consp, item.first);
+            nodep->replaceWith(new AstCvtQueueToUnpack{nodep->fileline(), consp, arrayDtp});
+            return;
+        }
+        const VNumRange range = arrayDtp->declRange();
+        const int elements = range.elements();
+        AstConsArray* const newp = new AstConsArray{nodep->fileline(), arrayDtp};
+        int entn = 0;  // Number of elements given so far, from the left
+        for (const auto& item : items) {
+            const uint64_t index = range.ascending() ? entn : elements - 1 - entn;
+            if (const AstUnpackArrayDType* const spliceDtp
+                = VN_CAST(item.second, UnpackArrayDType)) {
+                entn += spliceDtp->elementsConst();
+                newp->spliceValues(index, item.first);
+            } else {
+                newp->valuep(index, item.first);
+                ++entn;
+            }
         }
         if (!error && entn != elements) {
             nodep->v3error("Unpacked array concatenation has "
@@ -8860,8 +8885,8 @@ class WidthVisitor final : public VNVisitor {
                 patmap.erase(it);
                 valuep = patternMemberValueIterate(patp, arrayDtp->subDTypep());
                 // Only an unpacked array concatenation splices in arrays
-                if (const AstUnpackArrayDType* const memberDtp
-                    = spliceArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep())) {
+                if (const AstNodeDType* const memberDtp
+                    = elemArrayDTypep(valuep->dtypep(), arrayDtp->subDTypep())) {
                     valuep->v3error("Assignment pattern member is an array of the elements, not"
                                     " an element (IEEE 1800-2023 10.9.1)"
                                     << warnDTypes(valuep, arrayDtp->subDTypep(), memberDtp,
@@ -9406,7 +9431,7 @@ class WidthVisitor final : public VNVisitor {
         // An array of the elements in an unpacked array concatenation is spliced in, so is
         // checked against its own type
         AstNodeDType* const expDTypep
-            = nodep->isConcat() && spliceArrayDTypep(nodep->lhssp()->dtypep(), vdtypep)
+            = nodep->isConcat() && elemArrayDTypep(nodep->lhssp()->dtypep(), vdtypep)
                   ? nodep->lhssp()->dtypep()
                   : vdtypep;
         iterateCheck(nodep, "Pattern value", nodep->lhssp(), ASSIGN, FINAL, expDTypep, EXTEND_LHS);

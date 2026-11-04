@@ -23,6 +23,14 @@ module t;
     s2 = {s0, s3};
 
     A9_logic = {A3, 4, 5, A3, 6};
+    begin
+      string sq[$];
+      s1 = {sq};  // Queue of other elements
+    end
+    begin
+      logic [31:0] lq[$];
+      A9_logic = {lq, A3};  // Array of other elements, with a queue of the elements
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
