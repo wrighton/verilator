@@ -129,15 +129,31 @@ AstNodeDType* RandomizeUtil::arrayElementDTypep(AstNodeDType* dtypep) {
     return dtypep;
 }
 
-AstNodeExpr* RandomizeUtil::newElemOffsetp(FileLine* const fl, const AstVar* const arrVarp,
+AstNodeExpr* RandomizeUtil::newElemOffsetp(FileLine* const fl, const AstNodeDType* const arrDtp,
                                            AstNodeExpr* const idxp) {
-    const AstUnpackArrayDType* const unpackDtp
-        = VN_CAST(arrVarp->dtypep()->skipRefp(), UnpackArrayDType);
+    const AstUnpackArrayDType* const unpackDtp = VN_CAST(arrDtp->skipRefp(), UnpackArrayDType);
     if (!unpackDtp) return idxp;
     AstNodeExpr* const offsetp
         = new AstSub{fl, idxp, new AstConst{fl, static_cast<uint32_t>(unpackDtp->lo())}};
     offsetp->dtypeSetUInt32();
     return offsetp;
+}
+
+AstNodeExpr* RandomizeUtil::newIdxSelp(FileLine* const fl, AstNodeExpr* const arrp,
+                                       AstVar* const idxVarp) {
+    AstNodeDType* const arrDtp = arrp->dtypep()->skipRefp();
+    // foreach gives the declared index, a select takes the offset
+    AstNodeExpr* const offsetp
+        = newElemOffsetp(fl, arrDtp, new AstVarRef{fl, idxVarp, VAccess::READ});
+    if (VN_IS(arrDtp, UnpackArrayDType)) return new AstArraySel{fl, arrp, offsetp};
+    if (VN_IS(arrDtp, QueueDType)) return new AstQueueSel{fl, arrp, offsetp};
+    return new AstDynArraySel{fl, arrp, offsetp};
+}
+
+AstNodeExpr* RandomizeUtil::newElemSelp(FileLine* const fl, AstNodeExpr* arrp,
+                                        const std::vector<AstVar*>& idxVarps) {
+    for (AstVar* const idxVarp : idxVarps) arrp = newIdxSelp(fl, arrp, idxVarp);
+    return arrp;
 }
 
 bool RandomizeUtil::isClassHandleArray(AstVar* varp) {
