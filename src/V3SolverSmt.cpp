@@ -5865,6 +5865,14 @@ class SolverSmtLowering final : public V3SolverLowering {
         callp->add(sizeSolve ? ".next_size(__Vm_rng)" : ".next(__Vm_rng)");
         return callp;
     }
+    // Solve for the element values if the size solve succeeded
+    static AstIf* newFinalSolvep(FileLine* fl, AstVar* sizeOkVarp, AstVar* finalOkVarp,
+                                 AstVar* genp) {
+        // A failed size solve already reported why, and the call fails anyway
+        return new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                         new AstAssign{fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE},
+                                       newSolverCallp(genp)}};
+    }
 
     AstVar* addSizeSolvep(AstFunc* const randomizep, AstVar* const genp) {
         FileLine* const fl = randomizep->fileline();
@@ -6142,8 +6150,7 @@ public:
                                                        nodep->findBasicDType(VBasicDTypeKwd::BIT)};
                 finalOkVarp->funcLocal(true);
                 randomizep->addDeclsp(finalOkVarp);
-                randomizep->addStmtsp(new AstAssign{
-                    fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE}, newSolverCallp(genp)});
+                randomizep->addStmtsp(newFinalSolvep(fl, sizeOkVarp, finalOkVarp, genp));
 
                 beginValp = new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ},
                                        new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
@@ -6586,9 +6593,7 @@ public:
                              gatedOnlyMemberArrays(classp, memberArrays));
 
             // Final solve: element values with sizes pinned
-            AstCExpr* const solverCall2p = newSolverCallp(localGenp);
-            randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE}, solverCall2p});
+            randomizeFuncp->addStmtsp(newFinalSolvep(fl, sizeOkVarp, finalOkVarp, localGenp));
 
             randomizeFuncp->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
