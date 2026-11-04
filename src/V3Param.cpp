@@ -1887,10 +1887,13 @@ private:
             && isString(varp->subDTypep())) {
             same = exprp->num().toString() == origp->num().toString();
         } else if (origp) {
+            // An untyped parameter has the type of its value (IEEE 1800-2023 6.20.2), so only an
+            // identical value, including its type, is its default
             same = exprp->sameTree(origp)
-                   || (exprp->num().width() == origp->num().width()
-                       && ParameterizedHierBlocks::areSame(exprp, origp))
-                   || paramConstsEqualAtMaxWidth(exprp, origp);
+                   || (!varp->untypedParam()
+                       && ((exprp->num().width() == origp->num().width()
+                            && ParameterizedHierBlocks::areSame(exprp, origp))
+                           || paramConstsEqualAtMaxWidth(exprp, origp)));
         }
         if (holderp) VL_DO_DANGLING(holderp->deleteTree(), holderp);
         return same;
@@ -1962,6 +1965,8 @@ private:
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
+                    // An untyped parameter is of the type of its value (IEEE 1800-2023
+                    // 6.20.2), so an equal value of another type is not its default.
                     UINFO(9, "cellPinCleanup: same as default " << pinp);
                 } else if (namingExprp->num().isDouble() || namingExprp->num().isString()
                            || namingExprp->num().isFourState()
