@@ -199,6 +199,13 @@ static std::string buildMemberPath(const AstNodeExpr* const exprp) {
     return buildMemberPath(memberSelp->fromp()) + "." + memberSelp->name();
 }
 
+// Whether dtypep is an array of arrays whose elements are class handles
+static bool isMultiDimHandleArray(AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    return dtypep->isNonPackedArray() && dtypep->subDTypep()->skipRefp()->isNonPackedArray()
+           && VN_IS(RandomizeUtil::arrayElementDTypep(dtypep), ClassRefDType);
+}
+
 class SmtUtil final {
 public:
     // Walk up the extends chain from classp to find the nearest ancestor (starting
@@ -2980,6 +2987,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          isGlobalConstrained ? randMode : RandomizeMode{}, initp);
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
+            } else if (isMultiDimHandleArray(varp->dtypep())) {
+                exprp->v3warn(E_UNSUPPORTED, "Unsupported: Constraint referencing a"
+                                             " multi-dimensional array of class handles");
+                if (memberRefp) VL_DO_DANGLING(memberRefp->deleteTree(), memberRefp);
             } else {
                 createSolverVarHandle(varp, structSelOrCMeth, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
@@ -2997,8 +3008,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
             }
         } else {
-            // Variable already written, clean up cloned memberRefp if any
-            if (memberRefp) VL_DO_DANGLING(memberRefp->deleteTree(), memberRefp);
+            // Variable already written, clean up cloned memberRefp if any; a nested access
+            // path's own is freed with it
+            if (memberRefp && !m_nestedAccessp) {
+                VL_DO_DANGLING(memberRefp->deleteTree(), memberRefp);
+            }
             // Delete nodep if it's a global constraint (not deleted yet)
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
