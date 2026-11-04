@@ -825,6 +825,10 @@ class UnknownVisitor final : public VNVisitor {
     // in V3Width.
 
     void visit(AstArraySel* nodep) override {
+        // A constant index with X or Z selects no element (IEEE 1800-2023 7.4.6); its X or Z
+        // bits are replaced when iterating
+        const AstConst* const constIndexp = VN_CAST(nodep->bitp(), Const);
+        const bool xIndex = constIndexp && constIndexp->num().isFourState();
         iterateChildren(nodep);
         if (!nodep->user1SetOnce()) {
             UINFOTREE(9, nodep, "", "in");
@@ -859,7 +863,7 @@ class UnknownVisitor final : public VNVisitor {
                 = new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->bitp()->width(),
                                static_cast<uint32_t>(declElements - 1)};
             AstNodeExpr* bitp = V3Const::constifyEdit(nodep->bitp()->unlinkFrBack());
-            if (V3Unknown::staticMax(bitp) <= static_cast<uint64_t>(declElements - 1)) {
+            if (!xIndex && V3Unknown::staticMax(bitp) <= static_cast<uint64_t>(declElements - 1)) {
                 // We don't need to add a conditional; we know the existing expression is ok
                 VL_DO_DANGLING(declElementsp->deleteTree(), declElementsp);
                 nodep->bitp(newIndexTrunc(bitp, declElements));
@@ -867,6 +871,10 @@ class UnknownVisitor final : public VNVisitor {
             }
             nodep->bitp(newIndexTrunc(newExprStmtOrClone(bitp), declElements));
             AstNodeExpr* condp = new AstGte{nodep->fileline(), declElementsp, bitp};
+            if (xIndex) {
+                VL_DO_DANGLING(condp->deleteTree(), condp);
+                condp = new AstConst{nodep->fileline(), AstConst::BitFalse{}};
+            }
             // Note below has null backp(); the Edit function knows how to deal with that.
             const AstNodeDType* const nodeDtp = nodep->dtypep()->skipRefp();
             if (!lvalue

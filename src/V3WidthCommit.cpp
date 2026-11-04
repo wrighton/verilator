@@ -757,6 +757,12 @@ private:
         selLifetimeCheck(nodep, nodep);
     }
     void visit(AstArraySel* nodep) override {
+        // An index with Z bits selects no element, as one with X bits does
+        // (IEEE 1800-2023 7.4.6). V3Width reported it as written; it is made X, so V3Tristate
+        // does not take it for a tristate value.
+        if (AstConst* const constp = VN_CAST(nodep->bitp(), Const)) {
+            if (constp->num().hasZ()) constp->num().setAllBitsX();
+        }
         iterateAndNextNull(nodep->fromp());
         {
             // The index is read, like the index of a Sel
