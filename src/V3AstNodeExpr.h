@@ -1530,6 +1530,7 @@ public:
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
+    bool isPure() override { return fromp()->isPure(); }
 };
 class AstDist final : public AstNodeExpr {
     // Distribution constraint 'expr dist {items}'
