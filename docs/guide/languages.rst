@@ -525,10 +525,8 @@ checker
    inside a checker.
 
 disable
-   Disable statements may be used only if the block being disabled is a
-   block the disable statement itself is inside. This was commonly used to
-   provide loop break and continue functionality before SystemVerilog added
-   the break and continue keywords.
+   A disable statement outside the block or task it disables requires
+   :vlopt:`--timing`.
 
 force, release
    Verilator supports the procedural `force` (and corresponding `release`)
