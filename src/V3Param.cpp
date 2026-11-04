@@ -1104,21 +1104,9 @@ private:
         V3Stats::addStatSum("IfaceCapture, Ledger fixups in V3Param", fixedCount);
     }
 
-    // Return the clone elaborating this request, creating it if needed; nullptr on error
-    const ModInfo* moduleFindOrClone(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
-                                     const std::string& longname, const IfaceRefRefs& ifaceRefRefs,
-                                     bool useDefaults) {
-        // A default request is keyed by the definition's name; it still gets a clone.
-        const std::string newname = useDefaults            ? srcModp->name()
-                                    : srcModp->hierBlock() ? longname
-                                                           : moduleCalcName(srcModp, longname);
-        const auto it = m_modNameMap.find(modFlavorKey(srcModp, newname));
-        if (it != m_modNameMap.end()) return &it->second;
-        // Deep clone of new module
-        // Note all module internal variables will be re-linked to the new modules by clone
-        // However links outside the module (like on the upper cells) will not.
+    // Clone a module, linking pins of references to its nested classes to the cloned formals
+    static AstNodeModule* cloneModule(AstNodeModule* srcModp) {
         AstNodeModule* const newModp = srcModp->cloneTree(false);
-        V3Stats::addStatSum("Param, Specializations cloned", 1);
         // AstPin retains links to formals across cloning, as pins of self references (recursive
         // modules and classes) keep linking to the source module. Pins of references to nested
         // classes, which cloning linked to the cloned nested classes, must instead link to the
@@ -1132,6 +1120,31 @@ private:
                 = pinp->modVarp() ? static_cast<AstNode*>(pinp->modVarp()) : pinp->modPTypep();
             if (formalp && !newStmtps.count(formalp->clonep())) pinp->cloneRelinkGen();
         });
+        // References to an interface itself are specialized from srcModp, as their pins keep
+        // srcModp's formals; specializing them from this clone would nest clones without bound
+        if (AstIface* const newIfacep = VN_CAST(newModp, Iface)) {
+            newIfacep->foreach([&](AstIfaceRefDType* refp) {
+                if (refp->ifacep() == newIfacep) refp->ifacep(VN_AS(srcModp, Iface));
+            });
+        }
+        return newModp;
+    }
+
+    // Return the clone elaborating this request, creating it if needed; nullptr on error
+    const ModInfo* moduleFindOrClone(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
+                                     const std::string& longname, const IfaceRefRefs& ifaceRefRefs,
+                                     bool useDefaults) {
+        // A default request is keyed by the definition's name; it still gets a clone.
+        const std::string newname = useDefaults            ? srcModp->name()
+                                    : srcModp->hierBlock() ? longname
+                                                           : moduleCalcName(srcModp, longname);
+        const auto it = m_modNameMap.find(modFlavorKey(srcModp, newname));
+        if (it != m_modNameMap.end()) return &it->second;
+        // Deep clone of new module
+        // Note all module internal variables will be re-linked to the new modules by clone
+        // However links outside the module (like on the upper cells) will not.
+        AstNodeModule* const newModp = cloneModule(srcModp);
+        V3Stats::addStatSum("Param, Specializations cloned", 1);
 
         // Cloned from a template, which also suppresses width errors on it in widthParamsEdit.
         srcModp->parameterizedTemplate(true);
@@ -2361,22 +2374,11 @@ private:
                 bool allOwnParams = true;
                 for (AstPin* pinp = nodep->paramsp(); pinp && allOwnParams;
                      pinp = VN_AS(pinp->nextp(), Pin)) {
-                    if (AstRefDType* const refp = VN_CAST(pinp->exprp(), RefDType)) {
-                        if (AstParamTypeDType* const ptdp
-                            = VN_CAST(refp->refDTypep(), ParamTypeDType)) {
-                            AstNodeModule* const ptdOwnerp
-                                = V3LinkDotIfaceCapture::findOwnerModule(ptdp);
-                            if (ptdOwnerp != m_modp) allOwnParams = false;
-                        } else {
-                            pinp->v3error(  // LCOV_EXCL_LINE
-                                "Self-referencing interface typedef "
-                                "parameter is not a type parameter of "
-                                "the enclosing interface");
-                        }
-                    } else {
-                        pinp->v3error(  // LCOV_EXCL_LINE
-                            "Self-referencing interface typedef "
-                            "parameter is not a type reference");
+                    const AstRefDType* const refp = VN_CAST(pinp->exprp(), RefDType);
+                    AstParamTypeDType* const ptdp
+                        = refp ? VN_CAST(refp->refDTypep(), ParamTypeDType) : nullptr;
+                    if (!ptdp || V3LinkDotIfaceCapture::findOwnerModule(ptdp) != m_modp) {
+                        allOwnParams = false;
                     }
                 }
                 if (allOwnParams) {
