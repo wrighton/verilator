@@ -4920,11 +4920,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
-        if (m_ds.m_dotPos == DP_MEMBER && VN_IS(m_ds.m_dotp->lhsp(), LambdaArgRef)
-            && nodep->name() == "index") {
+        const AstLambdaArgRef* const lambdaArgRefp
+            = m_ds.m_dotPos == DP_MEMBER ? VN_CAST(m_ds.m_dotp->lhsp(), LambdaArgRef) : nullptr;
+        if (lambdaArgRefp && !lambdaArgRefp->index() && nodep->name() == "index") {
             // 'with' statement's 'item.index'
             // m_ds.dotp->lhsp() was checked to know if `index` is directly after lambda arg ref.
-            // If not, treat it as normal member select
+            // If not, treat it as normal member select, e.g. the last of 'item.index.index'
             iterateChildren(nodep);
             AstLambdaArgRef* const newp = new AstLambdaArgRef{
                 nodep->fileline(), m_ds.m_dotp->lhsp()->name() + "__DOT__index", true};
