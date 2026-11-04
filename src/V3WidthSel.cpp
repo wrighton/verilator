@@ -112,8 +112,19 @@ class WidthSelVisitor final : public VNVisitor {
             return lhsp;
         } else if (VN_IS(lhsp, Const)) {
             // Optional vs just making add/sub below, but saves constification some work
-            V3Number num(lhsp, lhsp->width());
-            num.opSub(VN_AS(lhsp, Const)->num(), V3Number(lhsp, 32, rhs));
+            // At least 32 bits, as V3Width makes the add/sub below, so the result does not wrap
+            const int width = std::max(lhsp->width(), 32);
+            const V3Number& lhsNum = VN_AS(lhsp, Const)->num();
+            V3Number lhsExtNum{lhsp, width};
+            if (lhsp->isSigned()) {
+                lhsExtNum.opExtendS(lhsNum, lhsNum.width());
+            } else {
+                lhsExtNum.opAssign(lhsNum);
+            }
+            V3Number rhsNum{lhsp, width};
+            rhsNum.opExtendS(V3Number(lhsp, 32, rhs), 32);
+            V3Number num{lhsp, width};
+            num.opSub(lhsExtNum, rhsNum);
             num.isSigned(lhsp->isSigned());
             return new AstConst{lhsp->fileline(), num};
         }
@@ -212,9 +223,8 @@ class WidthSelVisitor final : public VNVisitor {
         const AstConst* const constp = VN_CAST(nodep, Const);
         if (!constp || !constp->num().isFourState()) return nodep;
         nodep->v3error("Selection index is constantly unknown or tristated: " << nodep->name());
-        // At least 32 bits, as the position of a select is, so the zero is not extended
-        AstNodeExpr* const newp = new AstConst{nodep->fileline(), AstConst::WidthedValue{},
-                                               std::max(nodep->width(), 32), 0};
+        AstNodeExpr* const newp
+            = new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->width(), 0};
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
     }
