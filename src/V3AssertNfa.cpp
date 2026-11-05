@@ -1089,7 +1089,8 @@ class SvaNfaBuilder final {
         return {currentp, propp, {}};
     }
 
-    BuildResult buildGotoRep(AstSGotoRep* repp, SvaStateVertex* entryVtxp) {
+    template <typename T_Rep>
+    BuildResult buildGotoRep(T_Rep* repp, SvaStateVertex* entryVtxp) {
         FileLine* const flp = repp->fileline();
         AstNodeExpr* const exprp = repp->exprp();
         const unsigned minN = getConstUInt(repp->countp());
@@ -1158,6 +1159,35 @@ class SvaNfaBuilder final {
         m_inUnboundedScope = true;
         m_candidateMissRejects = true;
         return {mergeVtxp, nullptr, {}};
+    }
+
+    // Build a nonconsecutive repetition b[=M:N]
+    BuildResult buildNonConsRep(AstSNonConsRep* repp, SvaStateVertex* entryVtxp) {
+        FileLine* const flp = repp->fileline();
+        if (m_isCoverSeq) {  // As for a goto repetition
+            warnEndpointUnsupported(flp, "a nonconsecutive repetition");
+            return BuildResult::failWithError();
+        }
+        // Outside an antecedent an attempt succeeds once, but each later tick b[=M:N] matches on
+        // would succeed it again, and a later step failing after one match must not reject while
+        // another may still match, which the merged threads cannot tell apart
+        if (!m_inAntecedent) {
+            repp->v3warn(E_UNSUPPORTED, "Unsupported: nonconsecutive repetition outside an"
+                                        " implication antecedent (IEEE 1800-2023 16.9.2).");
+            return BuildResult::failWithError();
+        }
+        const BuildResult gotoResult = buildGotoRep(repp, entryVtxp);
+        UASSERT_OBJ(gotoResult.valid(), repp, "V3Width rejects a zero repetition count");
+        // b[=M:N] is b[->M:N] ##1 !b[*0:$] (IEEE 1800-2023 16.9.2), so it also matches at each
+        // later tick until b holds again
+        m_inUnboundedScope = true;
+        SvaStateVertex* const endVtxp = scopedCreateVertex();
+        guardedLink(gotoResult.termVertexp, endVtxp, flp);
+        SvaStateVertex* const waitVtxp = scopedCreateVertex();
+        guardedEdge(endVtxp, waitVtxp, flp);
+        guardedLink(waitVtxp, endVtxp,
+                    new AstLogNot{flp, sampled(repp->exprp()->cloneTreePure(false))}, flp);
+        return {endVtxp, nullptr, {}};
     }
 
     // True if the sequence has a zero-minimum consecutive repetition, which may match empty
@@ -2465,6 +2495,9 @@ public:
         if (AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
             return buildGotoRep(repp, entryVtxp);
         }
+        if (AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return buildNonConsRep(repp, entryVtxp);
+        }
         if (AstSThroughout* const throughoutp = VN_CAST(nodep, SThroughout)) {
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep);
         }
@@ -2509,7 +2542,6 @@ public:
             return buildAbortOn(ap->condp(), ap->propp(), entryVtxp, ap->kind(), ap->fileline(),
                                 isTopLevelStep);
         }
-        if (VN_IS(nodep, SNonConsRep)) return BuildResult::fail();
         if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
             // A vacuous success is a success of the whole property only when nothing follows
             // the implication
@@ -5023,6 +5055,14 @@ class AssertNfaVisitor final : public VNVisitor {
             if (AstAssert* const ap = VN_CAST(assertp, Assert)) {
                 iterateAndNextNull(ap->failsp());
             }
+        }
+        // V3AssertPre runs the action block once per failing attempt of a nonconsecutive
+        // repetition, not at each failing match, but does not support it with a cycle delay.
+        // Left after the module defaults are inherited, which V3AssertPre relies on.
+        if (propp->exists([](const AstSNonConsRep*) { return true; })
+            && !propp->exists([](const AstSExpr*) { return true; })) {
+            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+            return;
         }
 
         FileLine* const flp = assertp->fileline();
