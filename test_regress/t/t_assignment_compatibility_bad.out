@@ -372,6 +372,11 @@
                                                  : ... Right-hand data type: 'bit[31:0]'
   128 |   int queueQ[$][$] = '{5};
       |                        ^
+%Error: t/t_assignment_compatibility_bad.v:128:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]'
+                                                 : ... Item data type: 'bit[31:0]'
+  128 |   int queueQ[$][$] = '{5};
+      |                        ^
 %Error: t/t_assignment_compatibility_bad.v:130:20: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]'
@@ -388,6 +393,11 @@
                                                  : ... note: In instance 't'
                                                  : ... Left-hand data type: 'int$[$]' (2-state)
                                                  : ... Right-hand data type: 'logic' (4-state)
+  139 |     queueQ = '{queueI, nonAggregate};
+      |                        ^~~~~~~~~~~~
+%Error: t/t_assignment_compatibility_bad.v:139:24: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
+                                                 : ... Element data type: 'int$[$]' (2-state)
+                                                 : ... Item data type: 'logic' (4-state)
   139 |     queueQ = '{queueI, nonAggregate};
       |                        ^~~~~~~~~~~~
 %Error: t/t_assignment_compatibility_bad.v:140:10: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
