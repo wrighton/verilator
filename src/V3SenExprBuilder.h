@@ -77,6 +77,32 @@ public:
     // this trigger should be fired on the first evaluation (at initialization)
     std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) VL_MT_DISABLED;
 
+    // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none
+    AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) {
+        // Emulate a transition from X to the value the expression has at the first trigger
+        // evaluation: a posedge if it is 1, a negedge if it is 0 (IEEE 1800-2023 9.4.2),
+        // qualified by 'iff' (9.4.2.3). Named events and level triggers have no X state.
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* const senp = senItemp->sensp();
+        // An unevaluable value is no edge, not the value from a previous evaluation
+        const auto lsbp = [&]() {
+            return new AstSel{flp, hasNullableBase(senp) ? senp->cloneTree(false) : getCurr(senp),
+                              0, 1};
+        };
+        AstNodeExpr* termp = nullptr;
+        switch (senItemp->edgeType()) {
+        case VEdgeType::ET_CHANGED:
+        case VEdgeType::ET_BOTHEDGE: termp = new AstConst{flp, AstConst::BitTrue{}}; break;
+        case VEdgeType::ET_POSEDGE: termp = guardExpr(lsbp()); break;
+        case VEdgeType::ET_NEGEDGE: termp = guardExpr(new AstNot{flp, lsbp()}); break;
+        default: return nullptr;
+        }
+        if (AstNodeExpr* const condp = senItemp->condp()) {
+            termp = new AstAnd{flp, guardExpr(condp->cloneTreePure(false)), termp};
+        }
+        return termp;
+    }
+
     // Like above, but for a whole SenTree
     std::pair<AstNodeExpr*, bool> build(const AstSenTree* senTreep) VL_MT_DISABLED;
 
