@@ -703,7 +703,9 @@ class ForkVisitor final : public VNVisitor {
             taskp->classMethod(VN_IS(m_modp, Class));
             taskp->isStatic(m_ftaskp && m_ftaskp->isStatic());
         }
-        m_tasksp = AstNode::addNext(m_tasksp, taskp);
+        // Prepend, so each task precedes those of forks nested in it, and V3Begin visits its call
+        // before the task
+        m_tasksp = AstNode::addNext(taskp, m_tasksp);
         if (itemp->declsp()) taskp->addDeclsp(itemp->declsp()->unlinkFrBackWithNext());
         AstTaskRef* const callp = new AstTaskRef{flp, taskp, m_capturedArgsp};
         AstNodeStmt* callStmtp = nullptr;
