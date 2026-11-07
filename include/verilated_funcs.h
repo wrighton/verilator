@@ -3942,7 +3942,7 @@ inline std::string VL_CONCATN_NNN(const std::string& lhs, const std::string& rhs
     return lhs + rhs;
 }
 // Append in place, unlike 'lhs = VL_CONCATN_NNN(lhs, rhs)', which copies 'lhs'
-inline void VL_APPENDN_NN(std::string& lhsr, const std::string& rhs) VL_PURE { lhsr += rhs; }
+inline void VL_APPENDN_NN(std::string& lhsr, const std::string& rhs) VL_MT_SAFE { lhsr += rhs; }
 // A negative count, which is illegal (IEEE 1800-2023 6.16), or an empty string makes no copies
 inline std::string VL_REPLICATEN_NNQ(int rbits, const std::string& lhs, QData rep,
                                      bool rsign) VL_PURE {
