@@ -38,6 +38,12 @@ class RandcWideEnum;
   randc wide_enum_t value;
 endclass
 
+// Constrained randc of 64 bits
+class RandcQuad;
+  randc bit [63:0] value;
+  constraint range_c {value inside {64'h8000_0000_0000_0003, 64'h3, 64'h8000_0000_0000_0005};}
+endclass
+
 class RandcOver64;
   randc bit [64:0] value;
 
@@ -45,6 +51,23 @@ class RandcOver64;
   constraint range_c {
     value inside {65'h0, 65'h1, 65'h1_0000_0000_0000_0000, 65'h1_0000_0000_0000_0001};
   }
+endclass
+
+// Each element of a randc array wider than 64 bits cycles on its own
+class RandcOver64Array;
+  randc bit [64:0] arr[2];
+  constraint range_c {foreach (arr[i]) arr[i] inside {65'h2, 65'h1_0000_0000_0000_0002};}
+endclass
+
+// A randc packed structure wider than 64 bits cycles like a vector
+typedef struct packed {
+  bit [32:0] hi;
+  bit [31:0] lo;
+} wide_struct_t;
+
+class RandcOver64Struct;
+  randc wide_struct_t s;
+  constraint range_c {s inside {65'h5, 65'h1_0000_0000_0000_0005};}
 endclass
 
 module t;
@@ -101,6 +124,23 @@ module t;
       end
     end
 
+    // Test: 64-bit constrained randc cycles, also through values differing only in the upper word
+    begin
+      automatic RandcQuad quad_obj = new;
+      bit [63:0] cycle_seen[bit [63:0]];
+      repeat (2) begin
+        cycle_seen.delete();
+        repeat (3) begin
+          rand_ok = quad_obj.randomize();
+          `checkd(rand_ok, 1)
+          `checkd(quad_obj.value inside {64'h8000_0000_0000_0003, 64'h3, 64'h8000_0000_0000_0005},
+                  1'b1)
+          `checkd(cycle_seen.exists(quad_obj.value), 0)
+          cycle_seen[quad_obj.value] = quad_obj.value;
+        end
+      end
+    end
+
     // Test: randc wider than 64 bits - each of two full cycles hits every value once
     over64_obj = new();
     for (int cycle = 0; cycle < 2; cycle++) begin
@@ -112,6 +152,42 @@ module t;
         hit[{over64_obj.value[64], over64_obj.value[0]}] = 1'b1;
       end
       `checkd(hit, 4'hf)
+    end
+
+    // Test: randc array of elements wider than 64 bits
+    begin
+      automatic RandcOver64Array arr_obj = new;
+      bit [1:0] arr_hit[2];
+      repeat (2) begin
+        arr_hit = '{default: '0};
+        repeat (2) begin
+          rand_ok = arr_obj.randomize();
+          `checkd(rand_ok, 1)
+          foreach (arr_obj.arr[i]) begin
+            `checkd(arr_obj.arr[i][63:0], 64'h2)
+            arr_hit[i][arr_obj.arr[i][64]] = 1'b1;
+          end
+        end
+        `checkd(arr_hit[0], 2'b11)
+        `checkd(arr_hit[1], 2'b11)
+      end
+    end
+
+    // Test: randc packed structure wider than 64 bits
+    begin
+      automatic RandcOver64Struct struct_obj = new;
+      bit [1:0] struct_hit;
+      repeat (2) begin
+        struct_hit = '0;
+        repeat (2) begin
+          rand_ok = struct_obj.randomize();
+          `checkd(rand_ok, 1)
+          `checkd(struct_obj.s.lo, 32'h5)
+          `checkd(struct_obj.s.hi[31:0], 32'h0)
+          struct_hit[struct_obj.s.hi[32]] = 1'b1;
+        end
+        `checkd(struct_hit, 2'b11)
+      end
     end
 
     $write("*-* All Finished *-*\n");
