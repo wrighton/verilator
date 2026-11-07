@@ -16,6 +16,13 @@ if not test.have_solver:
 
 test.compile()
 
-test.execute()
+solver_log = test.obj_dir + "/solver.log"
+
+# The golden has the warnings of the Verilator-only circular orderings
+if test.vlt_all:
+    test.execute(all_run_flags=['+verilator+solver+file+' + solver_log],
+                 expect_filename=test.golden_filename)
+else:
+    test.execute()
 
 test.passes()
