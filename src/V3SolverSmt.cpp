@@ -4030,8 +4030,11 @@ public:
 //######################################################################
 // SMT-LIB solver back-end
 
+using FastDistGens = std::unordered_map<const AstDist*, AstVar*>;
+
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
+    FastDistGens m_fastDistGens;  // Original eligible dist -> generator recording its draw
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     // m_writtenVars of each class, with those of its base classes
@@ -4925,18 +4928,12 @@ class SolverSmtLowering final : public V3SolverLowering {
                               AstVar* randModeVarp, AstConstraintForeach* foreachp = nullptr) {
         // When inside a foreach, bucket preamble stmts are stored in foreachp->user3p()
         // (as a linked list) so visit(AstConstraintForeach*) can inject them into the
-        // real AstForeach body. Outside a foreach, they go directly into taskp. The
-        // variables are always declared in taskp, assigned before use in each iteration.
-        AstNodeStmt* foreachTailp = nullptr;
+        // real AstForeach body. Recursive branches share and append to the same list.
+        // Outside a foreach, they go directly into taskp. The variables are always declared
+        // in taskp, assigned before use in each iteration.
         auto addStmt = [&](AstNodeStmt* nodep) {
             if (foreachp) {
-                if (!foreachTailp) {
-                    foreachp->user3p(nodep);
-                    foreachTailp = nodep;
-                } else {
-                    foreachTailp->addNext(nodep);
-                    foreachTailp = nodep;
-                }
+                foreachp->user3p(AstNode::addNext(foreachp->user3p(), nodep));
             } else {
                 taskp->addStmtsp(nodep);
             }
