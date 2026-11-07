@@ -835,9 +835,9 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
+void VlRandomVar::emitConcreteValue(std::ostream& s, int j) const {
     const int w = width();
-    const void* const dp = datap(0);
+    const void* const dp = datap(j);
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -1073,12 +1073,25 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
     return h;
 }
 
+// The solver term of element j of var, which keys the used values of a randc variable, as
+// each element of a randc array cycles on its own (IEEE 1800-2023 18.4)
+static std::string randcElementTerm(const VlRandomVar& var, int j) {
+    std::ostringstream termOs;
+    var.emitElement(termOs, j);
+    return termOs.str();
+}
+
 void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
-        const auto usedIt = m_randcUsedValues.find(name);
-        if (usedIt != m_randcUsedValues.end()) {
+        const auto varIt = m_vars.find(name);
+        if (varIt == m_vars.end()) continue;
+        const VlRandomVar& var = *varIt->second;
+        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+            const std::string term = randcElementTerm(var, j);
+            const auto usedIt = m_randcUsedValues.find(term);
+            if (usedIt == m_randcUsedValues.end()) continue;
             for (const std::string& val : usedIt->second) {
-                os << "(assert (not (= " << name << ' ' << val << ")))\n";
+                os << "(assert (not (=" << term << ' ' << val << ")))\n";
             }
         }
     }
@@ -1088,9 +1101,12 @@ void VlRandomizer::recordRandcValues() {
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
-        std::ostringstream val;
-        varIt->second->emitConcreteValue(val);
-        m_randcUsedValues[name].insert(val.str());
+        const VlRandomVar& var = *varIt->second;
+        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+            std::ostringstream val;
+            var.emitConcreteValue(val, j);
+            m_randcUsedValues[randcElementTerm(var, j)].insert(val.str());
+        }
     }
 }
 
