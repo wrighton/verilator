@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:12:37: Unsupported: solve...before of this selection of a variable or its size.
+                                                                  : ... note: In instance 't'
+   12 |   constraint c1 {solve n before m[1][0];}
+      |                                     ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:13:32: Unsupported: solve...before of this selection of a variable or its size.
+                                                                  : ... note: In instance 't'
+   13 |   constraint c2 {solve s[0][1].f before n;}
+      |                                ^
+%Error: Exiting due to
