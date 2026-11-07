@@ -2284,6 +2284,7 @@ class RandomizeVisitor final : public VNVisitor {
         // IEEE 1800-2023 18.4)
         if (!fieldDtp) fieldDtp = exprp->dtypep();
         AstNodeDType* const memberDtp = fieldDtp->skipRefp();
+        const AstPackArrayDType* const packArrayDtp = VN_CAST(memberDtp, PackArrayDType);
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
             AstNodeStmt* stmtsp = nullptr;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
@@ -2332,10 +2333,9 @@ class RandomizeVisitor final : public VNVisitor {
             return createArrayForeachLoop(fl, memberDtp, exprp, [&](AstNodeExpr* elemp) {
                 return newRandStmtsp(fl, elemp, nullptr, outputVarp);
             });
-        } else if (const AstPackArrayDType* const arrayDtp = VN_CAST(memberDtp, PackArrayDType);
-                   arrayDtp && packedHasEnum(arrayDtp)) {
+        } else if (packArrayDtp && enumValues && packedHasEnum(packArrayDtp)) {
             // A loop over the elements, so each enum gets one of its values
-            AstNodeDType* const elemDtp = arrayDtp->subDTypep();
+            AstNodeDType* const elemDtp = packArrayDtp->subDTypep();
             AstVar* const idxVarp
                 = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VpackIdx"),
                              exprp->findUInt32DType()};
@@ -2351,8 +2351,9 @@ class RandomizeVisitor final : public VNVisitor {
             AstLoop* const loopp = new AstLoop{fl};
             loopp->addStmtsp(new AstLoopTest{
                 fl, loopp,
-                new AstLt{fl, new AstVarRef{fl, idxVarp, VAccess::READ},
-                          new AstConst{fl, static_cast<uint32_t>(arrayDtp->elementsConst())}}});
+                new AstLt{
+                    fl, new AstVarRef{fl, idxVarp, VAccess::READ},
+                    new AstConst{fl, static_cast<uint32_t>(packArrayDtp->elementsConst())}}});
             loopp->addStmtsp(newRandStmtsp(fl, elemp, nullptr, outputVarp));
             loopp->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, idxVarp, VAccess::WRITE},
