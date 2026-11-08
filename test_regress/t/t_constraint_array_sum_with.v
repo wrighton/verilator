@@ -400,6 +400,39 @@ class test_nested;
   endfunction
 endclass
 
+typedef enum bit [7:0] {KIND_A = 8'h51, KIND_B = 8'h52, KIND_C = 8'h53} kind_e;
+
+class sum_item;
+  rand kind_e kind;
+
+  function int weight();
+    return 1;
+  endfunction
+endclass
+
+class sum_items;
+  rand sum_item items[];
+  rand int unsigned n;
+
+  function int two();
+    return 2;
+  endfunction
+
+  function new();
+    items = new[4];
+    foreach (items[i]) items[i] = new;
+  endfunction
+endclass
+
+class inherited_sum_items extends sum_item;
+  rand sum_item items[];
+
+  function new();
+    items = new[4];
+    foreach (items[i]) items[i] = new;
+  endfunction
+endclass
+
 // Reductions of fixed-size arrays with a nonzero low bound
 class test_low_bound;
   rand bit [6:0] desc[3:1];
@@ -482,6 +515,73 @@ module t;
     nested_inst = new();
     repeat (20) nested_inst.verify();
     $display("nested test PASSED");
+
+    // Inline reductions of element-class members keep the iterator receiver.
+    begin
+      sum_items g;
+      int ok;
+      int count_a;
+      int count_b;
+      g = new;
+      repeat (20) begin
+        ok = g.randomize() with {
+          n inside {[2:4]};
+          items.sum() with (int'(item.kind == KIND_A)) > 0;
+          items.sum() with (int'(item.kind == KIND_B)) > 0;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        count_b = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+          count_b += int'(g.items[i].kind == KIND_B);
+        end
+        `checkd(count_a > 0, 1'b1);
+        `checkd(count_b > 0, 1'b1);
+        `checkd(g.n inside {[2:4]}, 1'b1);
+
+        // The named iterator and the target's field may occur in the same expression.
+        ok = g.randomize() with {
+          n == two();
+          items.sum(elem) with (int'(elem.kind == KIND_A) + n + elem.weight()) == 14;
+          items.sum(elem) with (int'(elem.index)) == 6;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+        end
+        `checkd(g.n, 2);
+        `checkd(count_a, 2);
+      end
+    end
+
+    // The element and the target may inherit the same member declaration.
+    begin
+      inherited_sum_items g;
+      int ok;
+      int count_a;
+      g = new;
+      repeat (20) begin
+        ok = g.randomize() with {
+          kind == KIND_A;
+          items.sum() with (int'(item.kind == kind)) == 1;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        `checkd(g.kind, KIND_A);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+        end
+        `checkd(count_a, 1);
+      end
+    end
 
     begin
       automatic test_low_bound low_bound_inst = new();

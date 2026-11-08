@@ -1202,7 +1202,8 @@ class CaptureVisitor final : public VNVisitor {
 
     template <typename T_Node>
     bool isReferenceToInnerMember(T_Node nodep) {
-        return VN_IS(nodep->fromp(), LambdaArgRef);
+        const AstLambdaArgRef* const refp = VN_CAST(nodep->fromp(), LambdaArgRef);
+        return refp && refp->randomizeTarget();
     }
 
     AstVar* importThisp(FileLine* fl) {
@@ -1353,8 +1354,11 @@ class CaptureVisitor final : public VNVisitor {
     void visit(AstMemberRef* nodep) override {
         if (!isReferenceToInnerMember(nodep)) {
             iterateChildren(nodep);
-            // Selecting from an object that is no longer random-dependent after capture
-            if (!nodep->fromp()->user1()) nodep->user1(false);
+            // Selecting from an object that is no longer random-dependent after capture. The
+            // 'item' of a 'with' over the randomized object's array is not captured.
+            if (!nodep->fromp()->user1() && !VN_IS(nodep->fromp(), LambdaArgRef)) {
+                nodep->user1(false);
+            }
             return;
         }
         AstVarRef* const varRefp

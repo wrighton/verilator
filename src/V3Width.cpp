@@ -401,6 +401,7 @@ class WidthVisitor final : public VNVisitor {
     // For each item.index name in scope: its 'with' argument, and the declared index of the
     // array's storage index 0
     std::map<std::string, std::pair<const AstLambdaArgRef*, int>> m_withIndexes;
+    const AstWith* m_randomizeWithp = nullptr;  // Enclosing randomize-with object scope
     const AstFunc* m_funcp = nullptr;  // Current function
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     const AstNodeExpr* m_randomizeFromp = nullptr;  // Current randomize method call fromp
@@ -9760,6 +9761,8 @@ class WidthVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_withArgps);
         m_withArgps[nodep->indexArgRefp()->name()] = nodep->indexArgRefp();
         m_withArgps[nodep->valueArgRefp()->name()] = nodep->valueArgRefp();
+        VL_RESTORER(m_randomizeWithp);
+        if (nodep->valueArgRefp()->randomizeTarget()) m_randomizeWithp = nodep;
         userIterateChildren(nodep->indexArgRefp(), nullptr);
         userIterateChildren(nodep->valueArgRefp(), nullptr);
         if (!nodep->exprp()) {
@@ -9787,6 +9790,11 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstLambdaArgRef* nodep) override {
         // Visited again by the 'with' expression's final check; add the offset once
         if (nodep->didWidthAndSet()) return;
+        if (nodep->randomizeTarget()) {
+            UASSERT_OBJ(m_randomizeWithp, nodep, "Randomize target outside its 'with'");
+            nodep->dtypeFrom(m_randomizeWithp->valueArgRefp());
+            return;
+        }
         if (nodep->index()) {
             // The name may be of an enclosing 'with'
             const auto it = m_withIndexes.find(nodep->name());
