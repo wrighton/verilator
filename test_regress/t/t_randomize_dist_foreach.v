@@ -10,6 +10,47 @@
 `define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 // verilog_format: on
 
+typedef enum bit [1:0] {MODE_A, MODE_B, MODE_C} mode_e;
+
+class Given;
+  bit valid;
+  int val;
+  function bit is_set();
+    return valid;
+  endfunction
+  function int value();
+    return val;
+  endfunction
+endclass
+
+class Child;
+  Given size_given;
+  Given mode_given;
+  rand bit [3:0] depth;
+  rand mode_e mode;
+  constraint c_cfg {
+    if (size_given.is_set()) {int'(depth) == size_given.value();}
+    else {depth dist {[0:2] :/ 10, [3:8] :/ 60, [9:15] :/ 30};}
+    if (mode_given.is_set()) {mode == mode_e'(mode_given.value());}
+    else {mode dist {MODE_A :/ 40, MODE_B :/ 30, MODE_C :/ 30};}
+  }
+  function new();
+    size_given = new;
+    mode_given = new;
+  endfunction
+endclass
+
+class Parent;
+  rand Child items[];
+  rand bit is_a[];
+  constraint c_p {foreach (is_a[i]) is_a[i] == (items[i].mode == MODE_A);}
+  function new();
+    items = new[3];
+    is_a = new[3];
+    foreach (items[i]) items[i] = new;
+  endfunction
+endclass
+
 module t;
 
   class branch_item;
@@ -146,6 +187,22 @@ module t;
       `check_range(hits, N * 65 / 100, N * 85 / 100);
       `check_range(before_hits, N * 65 / 100, N * 85 / 100);
       `check_range(after_hits, N * 65 / 100, N * 85 / 100);
+    end
+
+    begin
+      // Global coupling clones both conditional distributions into one foreach.
+      automatic Parent par = new;
+      par.items[1].size_given.valid = 1;
+      par.items[1].size_given.val = 11;
+      par.items[2].mode_given.valid = 1;
+      par.items[2].mode_given.val = int'(MODE_B);
+      repeat (5) begin
+        randomize_result = par.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(par.items[1].depth, 4'd11);
+        `checkd(par.items[2].mode, MODE_B);
+        foreach (par.items[i]) `checkd(par.is_a[i], (par.items[i].mode == MODE_A));
+      end
     end
 
     $write("*-* All Finished *-*\n");
