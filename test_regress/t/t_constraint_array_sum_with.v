@@ -424,12 +424,19 @@ class sum_items;
   endfunction
 endclass
 
-class inherited_sum_items extends sum_item;
-  rand sum_item items[];
+class sum_holder;
+  sum_items b;
+endclass
 
-  function new();
-    items = new[4];
-    foreach (items[i]) items[i] = new;
+class same_sum_items;
+  rand kind_e kind;
+  rand same_sum_items items[];
+
+  function new(bit populate = 1);
+    if (populate) begin
+      items = new[4];
+      foreach (items[i]) items[i] = new(0);
+    end
   endfunction
 endclass
 
@@ -519,10 +526,13 @@ module t;
     // Inline reductions of element-class members keep the iterator receiver.
     begin
       sum_items g;
+      sum_holder a;
       int ok;
       int count_a;
       int count_b;
       g = new;
+      a = new;
+      a.b = g;
       repeat (20) begin
         ok = g.randomize() with {
           n inside {[2:4]};
@@ -557,12 +567,44 @@ module t;
         end
         `checkd(g.n, 2);
         `checkd(count_a, 2);
+
+        // Explicit target paths within 'with' use the solved value, not the stale sentinel.
+        g.n = 100;
+        ok = g.randomize() with {
+          n == two();
+          items.sum(elem) with (int'(elem.kind == KIND_A) + g.n + elem.weight()) == 14;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+        end
+        `checkd(g.n, 2);
+        `checkd(count_a, 2);
+
+        // The iterator shadows the caller's handle; the structured target stays distinct.
+        a.b.n = 100;
+        ok = a.b.randomize() with {
+          n == two();
+          items.sum(g) with (int'(g.kind == KIND_A) + a.b.n + g.weight()) == 14;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (a.b.items[i]) begin
+          `checkd((a.b.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(a.b.items[i].kind == KIND_A);
+        end
+        `checkd(a.b.n, 2);
+        `checkd(count_a, 2);
       end
     end
 
-    // The element and the target may inherit the same member declaration.
+    // The element and the randomize target may have the same class type.
     begin
-      inherited_sum_items g;
+      same_sum_items g;
       int ok;
       int count_a;
       g = new;
