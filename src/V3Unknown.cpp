@@ -199,7 +199,8 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     AstNodeExpr* newExprStmtOrClone(AstNodeExpr*& exprp) {
-        if (!exprp->isPure()) return newExprStmtTemp(exprp);
+        // A clone evaluates the expression again
+        if (!exprp->isRepeatable()) return newExprStmtTemp(exprp);
         return exprp->cloneTreePure(false);
     }
 
