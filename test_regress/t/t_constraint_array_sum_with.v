@@ -400,6 +400,46 @@ class test_nested;
   endfunction
 endclass
 
+typedef enum bit [7:0] {KIND_A = 8'h51, KIND_B = 8'h52, KIND_C = 8'h53} kind_e;
+
+class sum_item;
+  rand kind_e kind;
+
+  function int weight();
+    return 1;
+  endfunction
+endclass
+
+class sum_items;
+  rand sum_item items[];
+  rand int unsigned n;
+
+  function int two();
+    return 2;
+  endfunction
+
+  function new();
+    items = new[4];
+    foreach (items[i]) items[i] = new;
+  endfunction
+endclass
+
+class sum_holder;
+  sum_items b;
+endclass
+
+class same_sum_items;
+  rand kind_e kind;
+  rand same_sum_items items[];
+
+  function new(bit populate = 1);
+    if (populate) begin
+      items = new[4];
+      foreach (items[i]) items[i] = new(0);
+    end
+  endfunction
+endclass
+
 // Reductions of fixed-size arrays with a nonzero low bound
 class test_low_bound;
   rand bit [6:0] desc[3:1];
@@ -482,6 +522,107 @@ module t;
     nested_inst = new();
     repeat (20) nested_inst.verify();
     $display("nested test PASSED");
+
+    // Inline reductions of element-class members keep the iterator receiver.
+    begin
+      sum_items g;
+      sum_holder a;
+      int ok;
+      int count_a;
+      int count_b;
+      g = new;
+      a = new;
+      a.b = g;
+      repeat (20) begin
+        // The target's own member is the sum of the distances from KIND_A, and both kinds occur
+        ok = g.randomize() with {
+          foreach (items[i]) items[i].kind != KIND_C;
+          n == items.sum(e) with (int'(e.kind) - int'(KIND_A));
+          items.and() with (item.kind) == (KIND_A & KIND_B);
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        count_b = 0;
+        foreach (g.items[i]) begin
+          count_a += int'(g.items[i].kind == KIND_A);
+          count_b += int'(g.items[i].kind == KIND_B);
+        end
+        `checkd(count_a + count_b, 4);
+        `checkd(count_a > 0 && count_b > 0, 1'b1);
+        `checkd(g.n, count_b);
+
+        // The named iterator and the target's field may occur in the same expression.
+        ok = g.randomize() with {
+          n == two();
+          items.sum(elem) with (int'(elem.kind == KIND_A) + n + elem.weight()) == 14;
+          items.sum(elem) with (int'(elem.index)) == 6;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+        end
+        `checkd(g.n, 2);
+        `checkd(count_a, 2);
+
+        // Explicit target paths within 'with' use the solved value, not the stale sentinel.
+        g.n = 100;
+        ok = g.randomize() with {
+          n == two();
+          items.sum(elem) with (int'(elem.kind == KIND_A) + g.n + elem.weight()) == 14;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd((g.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(g.items[i].kind == KIND_A);
+        end
+        `checkd(g.n, 2);
+        `checkd(count_a, 2);
+
+        // The iterator shadows the caller's handle; the structured target stays distinct.
+        a.b.n = 100;
+        ok = a.b.randomize() with {
+          n == two();
+          items.sum(g) with (int'(g.kind == KIND_A) + a.b.n + g.weight()) == 14;
+          foreach (items[i]) items[i].kind inside {KIND_A, KIND_B};
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (a.b.items[i]) begin
+          `checkd((a.b.items[i].kind inside {KIND_A, KIND_B}), 1'b1);
+          count_a += int'(a.b.items[i].kind == KIND_A);
+        end
+        `checkd(a.b.n, 2);
+        `checkd(count_a, 2);
+      end
+    end
+
+    // The element and the randomize target may have the same class type.
+    begin
+      same_sum_items g;
+      int ok;
+      int count_a;
+      g = new;
+      repeat (20) begin
+        // By how much the elements exceed the target, in all
+        ok = g.randomize() with {
+          items.sum(other) with (int'(other.kind) - int'(kind)) == 3;
+        };
+        `checkd(ok, 1);
+        count_a = 0;
+        foreach (g.items[i]) begin
+          `checkd(g.items[i].kind inside {KIND_A, KIND_B, KIND_C}, 1'b1);
+          count_a += int'(g.items[i].kind) - int'(g.kind);
+        end
+        `checkd(count_a, 3);
+        // Not from KIND_C, which none exceeds
+        `checkd(g.kind inside {KIND_A, KIND_B}, 1'b1);
+      end
+    end
 
     begin
       automatic test_low_bound low_bound_inst = new();
