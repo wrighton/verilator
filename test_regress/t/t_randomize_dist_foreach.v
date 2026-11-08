@@ -10,6 +10,55 @@
 `define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 // verilog_format: on
 
+
+// A value for a member, or none: state
+class Val;
+  bit num;
+  int value;
+  function new(bit num, int value);
+    this.num = num;
+    this.value = value;
+  endfunction
+  function bit has_num();
+    return num;
+  endfunction
+  function int get();
+    return value;
+  endfunction
+endclass
+
+class Inner;
+  Val a_val;
+  Val b_val;
+  rand bit [5:0] a;
+  rand bit [3:0] mode;
+  constraint c_vals {
+    if (a_val.has_num()) {
+      a == 6'(a_val.get());
+    } else {
+      a dist {
+        [6'd2 : 6'd5] := 3,
+        6'd40 := 2
+      };
+    }
+    b_val.has_num() -> mode == 4'(b_val.get());
+    !b_val.has_num() ->
+    mode dist {
+      4'd1 :/ 1,
+      [4'd8 : 4'd11] :/ 3
+    };
+  }
+endclass
+
+// Randomized together with the objects of its array
+class Outer;
+  rand Inner arr[3];
+  constraint c_diff {foreach (arr[i]) if (i > 0) arr[i].a != arr[i-1].a;}
+  function new();
+    foreach (arr[i]) arr[i] = new;
+  endfunction
+endclass
+
 module t;
 
   class branch_item;
@@ -146,6 +195,36 @@ module t;
       `check_range(hits, N * 65 / 100, N * 85 / 100);
       `check_range(before_hits, N * 65 / 100, N * 85 / 100);
       `check_range(after_hits, N * 65 / 100, N * 85 / 100);
+    end
+
+
+    begin
+      automatic Outer outer = new;
+      for (int n = 0; n < 40; ++n) begin
+        // Another object each time has a given 'a', a value the dist does not have
+        foreach (outer.arr[i]) begin
+          outer.arr[i].a_val = new(i == n % 4, 20 + n % 7);
+          outer.arr[i].b_val = new((n >> i) % 2 == 1, 5 + i);
+        end
+        randomize_result = outer.randomize();
+        `checkd(randomize_result, 1);
+        foreach (outer.arr[i]) begin
+          if (i == n % 4) begin
+            `checkd(outer.arr[i].a, 6'(20 + n % 7));
+          end
+          else begin
+            `checkd(outer.arr[i].a inside {[2 : 5], 40}, 1);
+          end
+          if ((n >> i) % 2 == 1) begin
+            `checkd(outer.arr[i].mode, 4'(5 + i));
+          end
+          else begin
+            `checkd(outer.arr[i].mode inside {1, [8 : 11]}, 1);
+          end
+        end
+        `checkd(outer.arr[1].a != outer.arr[0].a, 1);
+        `checkd(outer.arr[2].a != outer.arr[1].a, 1);
+      end
     end
 
     $write("*-* All Finished *-*\n");
