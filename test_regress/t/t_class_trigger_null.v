@@ -94,7 +94,7 @@ module t;
     wide_offset = 2;
     intf.wide = 128'(5) << 4;
     #10;
-    if (wide_count != 2) $stop;
+    `checkd(wide_count, 2);
   end
 
   my_pkg::my_driver initialized_drv = new(intf);
@@ -105,7 +105,7 @@ module t;
     #10 initialized_drv.words.push_back(1);
     #10 initialized_drv.words.push_back(2);
     #10;
-    if (size_count != 2) $stop;
+    `checkd(size_count, 2);
   end
 
   int event_count;
