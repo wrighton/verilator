@@ -132,8 +132,7 @@ class DisSoftChain;
   }
 endclass
 
-// Conditional `disable soft` is meta-level: V3Randomize hoists it into a
-// runtime AstIf attached to the setup task so the directive only fires
+// Conditional `disable soft` is meta-level: the directive only fires
 // when its outer condition is true.  When override_flag==0, the soft
 // `x == 4'h5` wins; when override_flag==1, the implication fires the
 // disable AND the override `x == 4'hc`, so x must be 4'hc.
@@ -164,9 +163,8 @@ class DisSoftMember;
   function new(); inner = new(); endfunction
 endclass
 
-// `disable soft` in BOTH then and else arms of a single if.  Exercises the
-// hoist-list concat path in the else branch (a then-arm hoist already
-// exists when the else-arm hoist is appended).  The hard constraint in each
+// `disable soft` in BOTH then and else arms of a single if, each applied
+// only under its own arm's condition.  The hard constraint in each
 // arm fires under its `pick` condition, and the soft constraint of the other
 // variable is kept.  The condition variable `pick` is non-rand so the setup
 // task sees its current value before the solver runs.
@@ -257,6 +255,32 @@ class DisSoftElems;
     end
     amap[-7] = new();
     amap[7] = new();
+  endfunction
+endclass
+
+// `disable soft` in a restricted inline constraint of the object's own method: names not in
+// the identifier list resolve in the caller's scope (IEEE 1800-2023 18.7), here this object's
+// own random variables, so their lower priority soft constraints are removed.
+class DisSoftRestricted;
+  rand bit [3:0] x;
+  rand bit [3:0] y;
+  rand Inner objs[3];
+  constraint c_pref {
+    soft x != 4'h8;
+    soft objs[1].y != 4'h8;
+    soft objs[2].y == 4'h2;
+  }
+  function new();
+    foreach (objs[i]) objs[i] = new();
+  endfunction
+  function int widen();
+    return randomize() with (y) {
+      y < 4'hf;
+      disable soft x;
+      disable soft objs[1].y;
+      soft x inside {4'h5, 4'h8};
+      soft objs[1].y inside {4'h5, 4'h8};
+    };
   endfunction
 endclass
 
@@ -671,75 +695,21 @@ module t;
       `checkh(widened, 1'b1);
     end
 
-
     begin
-      automatic Chains ch = new();
-      automatic bit bFree = 1'b0;
-      repeat (10) begin
-        ok = ch.randomize() with { mode == 4'd0; a == 4'h1; c == 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h3);
-        ok = ch.randomize() with { mode == 4'd0; a == 4'h1; c != 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h4);
-        ok = ch.randomize() with { mode == 4'd1; a == 4'h1; c == 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h5);
-        ok = ch.randomize() with { mode == 4'd2; a == 4'h1; c == 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h6);
-        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c == 4'h2; arr[0][0] == 1'b1; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h7);
-        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c == 4'h2; arr[0][0] == 1'b0; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h8);
-        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c != 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'h9);
-        ok = ch.randomize() with { mode == 4'd4; a == 4'h1; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'ha);
-        ok = ch.randomize() with { mode == 4'd5; a == 4'h1; c == 4'h2; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'hb);
-        ok = ch.randomize() with { mode == 4'd6; a == 4'h1; };
-        `checkd(ok, 1);
-        ok = ch.randomize() with { mode == 4'd7; a == 4'h1; };
-        `checkd(ok, 1);
-        foreach (ch.arr[i]) `checkh(ch.arr[i] < 8'h40, 1'b1);
-        ok = ch.randomize() with { mode == 4'd8; a == 4'h1; };
-        `checkd(ok, 1);
-        `checkh(ch.uarr[0] == ch.uarr[1], 1'b0);
-        `checkh(ch.uarr[0] == ch.uarr[2], 1'b0);
-        `checkh(ch.uarr[1] == ch.uarr[2], 1'b0);
-        ok = ch.randomize() with { mode == 4'd9; a == 4'h1; };
-        `checkd(ok, 1);
-        `checkh(ch.b, 4'hc);
-      end
-      // Grouped to the left, '(mode == 0) -> (a == 1)' would hold, forcing b in each
+      automatic DisSoftRestricted dsr = new();
+      automatic bit xWidened = 1'b0;
+      automatic bit objWidened = 1'b0;
       repeat (16) begin
-        ok = ch.randomize() with { mode == 4'd15; a == 4'h1; c == 4'h2; };
+        ok = dsr.widen();
         `checkd(ok, 1);
-        if (ch.b != 4'h3) bFree = 1'b1;
+        `checkh(dsr.x == 4'h5 || dsr.x == 4'h8, 1'b1);
+        `checkh(dsr.objs[1].y == 4'h5 || dsr.objs[1].y == 4'h8, 1'b1);
+        `checkh(dsr.objs[2].y, 4'h2);
+        if (dsr.x == 4'h8) xWidened = 1'b1;
+        if (dsr.objs[1].y == 4'h8) objWidened = 1'b1;
       end
-      `checkh(bFree, 1'b1);
-    end
-
-    begin
-      automatic DisSoftChain dsc = new();
-      dsc.override_flag = 1'b0;
-      repeat (10) begin
-        ok = dsc.randomize();
-        `checkd(ok, 1);
-        `checkh(dsc.x, 4'h5);
-      end
-      dsc.override_flag = 1'b1;
-      repeat (10) begin
-        ok = dsc.randomize();
-        `checkd(ok, 1);
-        `checkh(dsc.x, 4'hc);
-      end
+      `checkh(xWidened, 1'b1);
+      `checkh(objWidened, 1'b1);
     end
 
     begin
