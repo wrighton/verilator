@@ -3500,7 +3500,7 @@ class ConstVisitor final : public VNVisitor {
             cvtp->fromp(new AstConcat{flp, fromp,
                                       new AstConst{flp, AstConst::WidthedValue{}, padWidth, 0}});
             return true;
-        } else if (m_doV && VN_IS(nodep->rhsp(), StreamR)
+        } else if (m_doV && VN_IS(nodep->rhsp(), StreamR) && !VN_IS(nodep->lhsp(), NodeStream)
                    && (!VN_IS(nodep->lhsp()->dtypep()->skipRefp(), QueueDType)
                        || isDynamicArray(VN_AS(nodep->rhsp(), StreamR)->lhsp()->dtypep()))) {
             // The right-streaming operator on rhs of assignment does not
