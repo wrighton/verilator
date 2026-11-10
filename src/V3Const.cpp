@@ -974,14 +974,19 @@ class ConstVisitor final : public VNVisitor {
     // iterator visits it next
     const AstSFormat* m_assignSFormatp = nullptr;
     const AstNodeBiop* m_bitwiseFromLogicp = nullptr;  // And/Or just converted from LogAnd/LogOr
+    // Last And/Or converted from a pure LogAnd/LogOr, still pure while there was no edit since
+    const AstNode* m_pureBitwisep = nullptr;
+    uint64_t m_pureBitwiseEditCnt = 0;  // AstNode::editCountGbl() when m_pureBitwisep was made
     AstNodeModule* m_modp = nullptr;  // Current module
     const AstArraySel* m_selp = nullptr;  // Current select
     const AstScope* m_scopep = nullptr;  // Current scope
     const AstAttrOf* m_attrp = nullptr;  // Current attribute
     VDouble0 m_statBitOpReduction;  // Ops reduced in ConstBitOpTreeVisitor
     VDouble0 m_statConcatMerge;  // Concat merges
+    VDouble0 m_statAndOrVisits;  // Visits of bitwise And and Or
     VDouble0 m_statCondExprRedundant;  // Conditional repeated expressions
     VDouble0 m_statIfCondExprRedundant;  // Conditional repeated expressions
+    VDouble0 m_statLogicPurities;  // Purities computed to convert LogAnd/LogOr to bitwise
     VDouble0 m_statMemberAccessVisits;  // Nodes visited by containsMemberAccessRecurse
     const bool m_globalPass;  // ConstVisitor invoked as a global pass
     static uint32_t s_globalPassNum;  // Counts number of times ConstVisitor invoked as global pass
@@ -2283,6 +2288,8 @@ class ConstVisitor final : public VNVisitor {
                                       : new AstOr{flp, lhsp, rhsp};
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        m_pureBitwisep = newp;
+        m_pureBitwiseEditCnt = AstNode::editCountGbl();
         // The iterator revisits newp next to apply its rules (the conversion is only done in
         // the global pass, where no LogAnd/LogOr is visited by a direct iterate()). Its
         // operands are already simplified, so tell iterateBitwiseOperands not to walk them
@@ -3267,11 +3274,28 @@ class ConstVisitor final : public VNVisitor {
         return result;
     }
 
+    // Purity of a LogAnd/LogOr. Any edit clears the cached purity, so an operand just converted
+    // to an And/Or, known to be pure, is not walked again, which on a long chain of operators
+    // would be quadratic.
+    bool isPureLogic(AstNodeBiop* nodep) const {
+        if (AstNode::editCountGbl() == m_pureBitwiseEditCnt) {
+            if (nodep->lhsp() == m_pureBitwisep) return nodep->rhsp()->isPure();
+            if (nodep->rhsp() == m_pureBitwisep) return nodep->lhsp()->isPure();
+        }
+        return nodep->isPure();
+    }
+    // matchBiopToBitwise, counting the purities it computes
+    bool matchLogicToBitwise(AstNodeBiop* const nodep) {
+        const uint64_t purityCnt = VIsCached::setCntGbl();
+        const bool match = matchBiopToBitwise(nodep);
+        m_statLogicPurities += VIsCached::setCntGbl() - purityCnt;
+        return match;
+    }
     bool matchBiopToBitwise(AstNodeBiop* const nodep) {
         if (!m_convertLogicToBit) return false;
         if (!nodep->lhsp()->width1()) return false;
         if (!nodep->rhsp()->width1()) return false;
-        if (!nodep->isPure()) return false;
+        if (!isPureLogic(nodep)) return false;
         if (containsMemberAccessRecurse(nodep)) return false;
         return true;
     }
@@ -3725,10 +3749,12 @@ class ConstVisitor final : public VNVisitor {
         m_bitwiseFromLogicp = nullptr;
     }
     void visit(AstAnd* nodep) override {
+        ++m_statAndOrVisits;
         iterateBitwiseOperands(nodep);
         visitGen(nodep);
     }
     void visit(AstOr* nodep) override {
+        ++m_statAndOrVisits;
         iterateBitwiseOperands(nodep);
         visitGen(nodep);
     }
@@ -4965,8 +4991,8 @@ class ConstVisitor final : public VNVisitor {
     TREEOPV("AstOneHot{$lhsp.width1}",          "replaceWLhs(nodep)");
     TREEOPV("AstOneHot0{$lhsp.width1}",         "replaceNum(nodep,1)");
     // Binary AND/OR is faster than logical and/or (usually)
-    TREEOPV("AstLogAnd{matchBiopToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
-    TREEOPV("AstLogOr {matchBiopToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
+    TREEOPV("AstLogAnd{matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
+    TREEOPV("AstLogOr {matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
     TREEOPV("AstLogNot{$lhsp.width1}",  "AstNot{$lhsp}");
     // CONCAT(CONCAT({a},{b}),{c}) -> CONCAT({a},CONCAT({b},{c}))
     // CONCAT({const},CONCAT({const},{c})) -> CONCAT((constifiedCONC{const|const},{c}))
@@ -5118,9 +5144,11 @@ public:
                 V3Stats::addStatSum("Optimizations, Const bit op reduction", m_statBitOpReduction);
             }
         }
+        V3Stats::addStatSum("Optimizations, Const and/or visits", m_statAndOrVisits);
         V3Stats::addStatSum("Optimizations, Cond redundant expressions", m_statCondExprRedundant);
         V3Stats::addStatSum("Optimizations, If cond redundant expressions",
                             m_statIfCondExprRedundant);
+        V3Stats::addStatSum("Optimizations, Const logic purities computed", m_statLogicPurities);
         V3Stats::addStatSum("Optimizations, Concat merges", m_statConcatMerge);
         V3Stats::addStatSum("Optimizations, Member access predicate node visits",
                             m_statMemberAccessVisits);
