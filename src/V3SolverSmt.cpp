@@ -2001,10 +2001,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (const AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel)) {
                 return !VN_IS(assocSelp->bitp(), Const);
             }
-            // Other methods on the path make it state, and a method in an index is under a select
-            // seen first, so a method here is an element select
-            const AstCMethodHard* const atp = VN_CAST(selp, CMethodHard);
-            return atp && !VN_IS(atp->pinsp(), Const);
+            if (VN_IS(selp, DynArraySel) || VN_IS(selp, QueueSel)) {
+                return !VN_IS(VN_AS(selp, NodeSel)->bitp(), Const);
+            }
+            return false;
         });
         // A select, handle array or foreign static is registered in the setup of each constraint
         // naming it, as a derived class overriding one of them does not run its setup
@@ -2876,8 +2876,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                 rootNodep = memberRefp->fromp();
             }
 
+            // A direct dynamic-array or queue element is handled below.
             AstNodeSel* arraySelp = VN_CAST(rootNodep, ArraySel);
             if (!arraySelp) arraySelp = VN_CAST(rootNodep, AssocSel);
+            if (!arraySelp && isFrontElementSel(rootNodep) && nodep->fromp() != rootNodep) {
+                arraySelp = VN_AS(rootNodep, NodeSel);
+            }
 
             if (arraySelp) {
                 AstNodeDType* const arrayDtp = arraySelp->fromp()->dtypep()->skipRefp();
