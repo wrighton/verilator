@@ -2817,8 +2817,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                 rootNodep = memberRefp->fromp();
             }
 
+            // A direct dynamic-array or queue element is handled below.
             AstNodeSel* arraySelp = VN_CAST(rootNodep, ArraySel);
             if (!arraySelp) arraySelp = VN_CAST(rootNodep, AssocSel);
+            if (!arraySelp && isFrontElementSel(rootNodep) && nodep->fromp() != rootNodep) {
+                arraySelp = VN_AS(rootNodep, NodeSel);
+            }
 
             if (arraySelp) {
                 AstNodeDType* const arrayDtp = arraySelp->fromp()->dtypep()->skipRefp();
