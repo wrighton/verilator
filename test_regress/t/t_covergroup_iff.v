@@ -15,9 +15,9 @@
 // Also covers compound iff expressions (&&, ||, unary !, bit/part-select,
 // relational compare, parenthesized bitwise, and a concatenation-valued
 // coverpoint with a compound iff).  Previously any iff that was not a bare
-// reference or a unary ! tripped an internal error ("Unexpected '...'
-// expression under 'COVERPOINT'") because the iff child was widthed with no
-// context.
+// reference or a unary ! tripped an internal error ("Unexpected ...
+// expression under COVERPOINT ...") because the iff child was widthed with
+// no context.
 
 // verilog_format: off
 `define stop $stop
