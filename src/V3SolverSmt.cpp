@@ -403,6 +403,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string> m_funcArgNames;  // Random function arguments in the current item
     std::set<std::string> m_itemVarNames;  // Other random variables in the current item
     std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
+    bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
+    AstBegin* m_valuePreparationp = nullptr;  // Owns preparation before an expression's use
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -870,6 +872,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
+    }
+
+    // Runtime loop elements and function values are not independent predicate regions.
+    AstNodeExpr* formatCarrierValue(AstNodeExpr* const exprp) {
+        VL_RESTORER(m_valuePreparationp);
+        VL_RESTORER(m_allowFieldStaging);
+        m_valuePreparationp = nullptr;
+        m_allowFieldStaging = false;
+        return VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr);
     }
 
     AstNodeExpr* editSingle(FileLine* fl, AstNode* itemsp) {
