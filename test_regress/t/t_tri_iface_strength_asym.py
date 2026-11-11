@@ -11,13 +11,15 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-test.compile(verilator_flags2=['--binary', '--x-initial', 'unique', '--stats'])
+test.compile(
+    verilator_flags2=['--binary', '--x-initial', 'unique', '--stats', '-Wno-UNOPTTHREADS'])
 
 if test.vlt_all:
-    # Source partitions export: asymmetric 3, inverse 1, sole/pair modules 2+2,
-    # packed module 2, and specialized many-driver modules 1+1. Driver counts
-    # 128/256 do not change their one occupied STRONG rank each.
-    test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)', 12)
+    # Other source partitions: asymmetric 3, inverse 1, sole/pair modules 2+2,
+    # packed module 2. Generated and flat specializations each drive one instance
+    # with one occupied STRONG rank.
+    test.file_grep(test.stats, r'Tristate, External interface rank pairs\s+(\d+)',
+                   10 + 2 + 2)
     test.execute(all_run_flags=['+verilator+rand+reset+2'])
 else:
     test.execute()
