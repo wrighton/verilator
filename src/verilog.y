@@ -8427,8 +8427,8 @@ constraint_expression<nodeConstraintItemp>:  // ==IEEE: constraint_expression
         //                      // constraintImplSet covers each constraint_set
         //                      // shape that is not a plain expression, and
         //                      // builds the item V3Randomize already knows how
-        //                      // to lower (with disable-soft hoisted by the
-        //                      // ConstraintExprVisitor pre-pass).
+        //                      // to lower (with disable-soft hoisted by
+        //                      // ConstraintExprVisitor::hoistGuardedSofts).
         |       expr yP_MINUSGT constraintImplSet
                         { $$ = new AstConstraintIf{$2, $1, $3, nullptr}; }
         |       yIF '(' expr ')' constraint_set %prec prLOWER_THAN_ELSE
