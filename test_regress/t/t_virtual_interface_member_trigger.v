@@ -10,7 +10,13 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkr(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
+
+typedef string str_t;
+typedef real real_t;
+typedef chandle chandle_t;
 
 interface INTF;
   logic x;
@@ -46,6 +52,15 @@ interface INTF;
   always_comb scale_is_half = scales.size() != 0 && scales[0] == 0.5;
   always_comb packed_top = packed2d[2];
   always_comb pair_sum = pair[0] + pair[1];
+  str_t name;
+  real_t value;
+  chandle_t handle;
+  // A static task, so 'path' is a static variable of the interface
+  task set_path(input int target);
+    string path;
+    path = $sformatf("top.m%0d", target);
+    name = path;
+  endtask
 endinterface
 
 class Dummy;
@@ -60,6 +75,9 @@ class Dummy;
     ->vif.wake;
     ->vif.wakes[1];
   endfunction
+  task write_path(int target);
+    vif.set_path(target);
+  endtask
 endclass
 
 module t_virtual_interface_member_trigger ();
@@ -79,6 +97,12 @@ module t_virtual_interface_member_trigger ();
   INTF intf_write ();
   assign intf_read.data = data;
   assign data = intf_write.data;
+  str_t name;
+  assign intf_read.name = name;
+  assign name = intf_write.name;
+  real value;
+  assign intf_read.value = value;
+  assign value = intf_write.value;
   virtual INTF vif_read, vif_write;
 
   Dummy cl_1, cl_2;
@@ -93,6 +117,17 @@ module t_virtual_interface_member_trigger ();
   initial begin
     @(vif_wait.wake);
     woke = 1;
+  end
+
+  // Writes from a process woken by an event rather than a delay, so only the
+  // virtual interface write triggers re-evaluate the assignments reading them
+  event write_ev;
+  int write_n;
+  always @(write_ev) begin
+    if (write_n == 0) vif_write.name = "hello";
+    else if (write_n == 1) vif_write.name = "world";
+    else if (write_n == 2) cl_2.write_path(12);
+    else vif_write.value = 1.5;
   end
 
   initial begin
@@ -164,6 +199,32 @@ module t_virtual_interface_member_trigger ();
     ->vif_read.wake;
     #0 `checkh(count_read, 1);
     `checkh(woke, 1);
+
+    // Test: string write from module, then same length with different contents
+    write_n = 0;
+    ->write_ev;
+    #1ns;
+    `checks(vif_read.name, "hello");
+    write_n = 1;
+    ->write_ev;
+    #1ns;
+    `checks(vif_read.name, "world");
+
+    // Test: string write by a static task called from class
+    write_n = 2;
+    ->write_ev;
+    #1ns;
+    `checks(vif_read.name, "top.m12");
+
+    // Test: real write
+    write_n = 3;
+    ->write_ev;
+    #1ns;
+    `checkr(vif_read.value, 1.5);
+
+    // Test: chandle write, which compiles the trigger (no event control or
+    // continuous assignment may read a chandle, IEEE 1800-2023 6.14)
+    cl_2.vif.handle = null;
 
     #5ns;
     $write("*-* All Finished *-*\n");

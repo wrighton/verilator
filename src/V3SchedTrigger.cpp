@@ -424,7 +424,7 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
         elemDtp = elemDtp->subDTypep()->skipRefp();
     }
     if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
-        if (bdtypep->isEvent() || bdtypep->keyword() == VBasicDTypeKwd::CHANDLE) {
+        if (bdtypep->isEvent()) {
             instVscp->v3warn(E_UNSUPPORTED, "Unsupported: virtual interface trigger on "
                                                 << dtypep->prettyDTypeNameQ() << " type");
             return;
