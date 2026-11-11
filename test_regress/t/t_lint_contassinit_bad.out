@@ -18,6 +18,10 @@
                                                     : ... note: In instance 't'
   118 |   initial wide_index[80'h10000000000] = 0;
       |                     ^
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:148:26: Selection index out of range: -1 outside 3:0
+                                                    : ... note: In instance 't'
+  148 |   initial signed_negative[2'sb11] = 0;
+      |                          ^
 %Error-CONTASSINIT: t/t_lint_contassinit_bad.v:17:13: Continuous assignment to variable with initial value: 'a'
                                                     : ... note: In instance 't'
                                                     : ... Location of variable initialization
@@ -34,14 +38,6 @@
       |           ^~~~~~~~
                     t/t_lint_contassinit_bad.v:42:10: ... Location of continuous assignment
    42 |   assign str_same.val1 = 1'b1;   
-      |          ^~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:46:11: Continuous assignment to variable with initial value: 'str_elem'
-                                                    : ... note: In instance 't'
-                                                    : ... Location of variable initialization
-   46 |   initial str_elem.arr[0] = 1'b0;   
-      |           ^~~~~~~~
-                    t/t_lint_contassinit_bad.v:47:10: ... Location of continuous assignment
-   47 |   assign str_elem.arr[1] = 1'b1;   
       |          ^~~~~~~~
 %Error-CONTASSINIT: t/t_lint_contassinit_bad.v:52:11: Continuous assignment to variable with initial value: 'same_first'
                                                     : ... note: In instance 't'
@@ -177,7 +173,7 @@
   134 |   initial sample = touch(argument) [0];
       |                          ^~~~~~~~
                     t/t_lint_contassinit_bad.v:133:10: ... Location of continuous assignment
-  133 |   assign argument[0] = out;
+  133 |   assign argument[1] = out;
       |          ^~~~~~~~
 %Error-CONTASSINIT: t/t_lint_contassinit_bad.v:143:11: Continuous assignment to variable with initial value: 'aliases'
                                                      : ... note: In instance 't'
@@ -187,4 +183,52 @@
                     t/t_lint_contassinit_bad.v:142:10: ... Location of continuous assignment
   142 |   assign aliases[0].a = out;
       |          ^~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:148:11: Continuous assignment to variable with initial value: 'signed_negative'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  148 |   initial signed_negative[2'sb11] = 0;
+      |           ^~~~~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:147:10: ... Location of continuous assignment
+  147 |   assign signed_negative[0] = out;
+      |          ^~~~~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:156:11: Continuous assignment to variable with initial value: 'same_field'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  156 |   initial same_field.x = 0;
+      |           ^~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:155:10: ... Location of continuous assignment
+  155 |   assign same_field.x = out;
+      |          ^~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:158:11: Continuous assignment to variable with initial value: 'whole_struct'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  158 |   initial whole_struct = '{default: 0};
+      |           ^~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:159:10: ... Location of continuous assignment
+  159 |   assign whole_struct.y = out;
+      |          ^~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:160:31: Continuous assignment to variable with initial value: 'initialized_struct'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  160 |   pair_t initialized_struct = '{default: 0};
+      |                               ^~
+                    t/t_lint_contassinit_bad.v:161:10: ... Location of continuous assignment
+  161 |   assign initialized_struct.x = out;
+      |          ^~~~~~~~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:169:11: Continuous assignment to variable with initial value: 'same_element'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  169 |   initial same_element.elements[0] = 0;
+      |           ^~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:168:10: ... Location of continuous assignment
+  168 |   assign same_element.elements[0] = out;
+      |          ^~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:172:11: Continuous assignment to variable with initial value: 'dynamic_element'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  172 |   initial dynamic_element.elements[index[0]] = 0;
+      |           ^~~~~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:171:10: ... Location of continuous assignment
+  171 |   assign dynamic_element.elements[0] = out;
+      |          ^~~~~~~~~~~~~~~
 %Error: Exiting due to
