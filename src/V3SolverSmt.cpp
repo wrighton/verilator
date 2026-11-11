@@ -1930,12 +1930,28 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 AstNodeExpr* const argsp = AstNode::addNext(nodep->fromp()->unlinkFrBack(), bitp);
                 sizep->dtypeSetInt();
+                // A state index is compared at the wider of its width and the size's, sign
+                // extended if signed
+                const int rangeWidth = indexIsRand
+                                           ? originalBitp->width()
+                                           : std::max(originalBitp->width(), sizep->width());
+                AstNodeExpr* rangeIndexp = originalBitp->cloneTreePure(false);
+                if (rangeWidth > rangeIndexp->width()) {
+                    AstNodeExpr* const extendedp
+                        = rangeIndexp->isSigned()
+                              ? static_cast<AstNodeExpr*>(new AstExtendS{fl, rangeIndexp, rangeWidth})
+                              : new AstExtend{fl, rangeIndexp, rangeWidth};
+                    extendedp->dtypeChgSigned(rangeIndexp->dtypep()->skipRefp()->numeric());
+                    rangeIndexp = extendedp;
+                }
+                AstNodeExpr* const rangeSizep
+                    = indexIsRand ? sizep
+                                  : adjustWidth(fl, sizep, rangeWidth, sizep->dtypep()->numeric());
                 AstLogAnd* const condp = new AstLogAnd{
                     fl,
-                    new AstLteS{
-                        fl, new AstConst{fl, AstConst::WidthedValue{}, originalBitp->width(), 0},
-                        originalBitp->cloneTreePure(false)},
-                    new AstLtS{fl, originalBitp->cloneTreePure(false), sizep}};
+                    new AstLteS{fl, new AstConst{fl, AstConst::WidthedValue{}, rangeWidth, 0},
+                                rangeIndexp->cloneTreePure(false)},
+                    new AstLtS{fl, rangeIndexp, rangeSizep}};
                 m_conditionp = m_conditionp ? new AstLogAnd{fl, m_conditionp, condp} : condp;
                 newp = new AstSFormatF{fl, "%s.%s", false, argsp};
             } else {
