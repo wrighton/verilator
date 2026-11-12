@@ -138,6 +138,48 @@ class G;
   }
 endclass
 
+// A one-bit member of an element as a whole arm of an implication and of an if
+class Item;
+  rand bit a;
+  rand bit [6:0] b;
+endclass
+
+class Items;
+  rand Item arr[];
+  rand bit sel;
+  constraint c_implies {
+    foreach (arr[i]) {
+      if (i % 3 == 0) {
+        sel -> arr[i].a;
+        arr[i].a -> sel;
+      } else if (i % 3 == 1) {
+        sel -> !arr[i].a;
+        !arr[i].a -> sel;
+      }
+    }
+  }
+  constraint c_if {
+    foreach (arr[i]) {
+      if (i % 3 == 2) {
+        if (arr[i].b > 90) !arr[i].a;
+        else arr[i].a;
+      }
+    }
+  }
+  function new();
+    arr = new[7];
+    foreach (arr[i]) arr[i] = new;
+  endfunction
+  function bit implies_ok();
+    foreach (arr[i]) if (i % 3 != 2 && arr[i].a != (sel ^ (i % 3 == 1))) return 0;
+    return 1;
+  endfunction
+  function bit if_ok();
+    foreach (arr[i]) if (i % 3 == 2 && arr[i].a != (arr[i].b <= 90)) return 0;
+    return 1;
+  endfunction
+endclass
+
 class H;
   rand integer a[];
   rand integer b;
@@ -274,6 +316,23 @@ module t;
     end
     foreach (g.cfg[i]) begin
       `check_rand_min_count(g, g.cfg[i].a, 0, 14);
+    end
+    begin
+      automatic Items obj = new;
+      automatic int ok;
+      for (int n = 0; n < 8; ++n) begin
+        ok = obj.randomize();
+        `checkd(ok, 1);
+        `checkd(obj.implies_ok(), 1);
+        `checkd(obj.if_ok(), 1);
+        obj.c_if.constraint_mode(0);
+        ok = obj.randomize() with {sel == n[0]; arr[2].a; arr[2].b == 100;};
+        `checkd(ok, 1);
+        `checkd(obj.sel, n[0]);
+        `checkd(obj.implies_ok(), 1);
+        `checkd(obj.if_ok(), 0);
+        obj.c_if.constraint_mode(1);
+      end
     end
     foreach (h.a[i]) begin
       `check_rand(h, h.a[i], (h.a[i] != h.b));
