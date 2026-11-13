@@ -52,6 +52,9 @@ public:
     // Only the current node and lower, with special SenTree optimization
     // Return new node that may have replaced nodep
     static AstNode* constifyExpensiveEdit(AstNode* nodep) VL_MT_DISABLED;
+    // Borrow the from operand of NodeSel/Sel/StructSel or DYN_SIZE.
+    // Return nullptr for other node kinds/methods. The caller retains ownership and checks purity.
+    static AstNodeExpr* selectionFromp(const AstNodeExpr* exprp) VL_MT_DISABLED;
     // Append the leaves of a value to 'termps' leftmost first: the elements and members of an
     // unpacked array or struct, selected from copies of it that warn if impure and 'warnImpure',
     // else the value itself, as its 64 bits if a real and 'packReal'

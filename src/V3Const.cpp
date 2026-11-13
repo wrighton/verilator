@@ -4927,6 +4927,17 @@ uint32_t ConstVisitor::s_globalPassNum = 0;
 //######################################################################
 // Const class functions
 
+AstNodeExpr* V3Const::selectionFromp(const AstNodeExpr* const exprp) {
+    if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) return selp->fromp();
+    if (const AstSel* const selp = VN_CAST(exprp, Sel)) return selp->fromp();
+    if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) return selp->fromp();
+    if (const AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+        // Only read selectors/getters belong on a default path; write methods can be pure too.
+        if (methodp->method() == VCMethod::DYN_SIZE) return methodp->fromp();
+    }
+    return nullptr;
+}
+
 void V3Const::collectFixedAggregateTerms(VNDeleter& deleter, AstNodeExpr* const fromp,
                                          std::vector<AstNodeExpr*>& termps, const bool packReal,
                                          const bool warnImpure) {
