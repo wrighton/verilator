@@ -563,9 +563,20 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
     dtypep = dtypep->skipRefp();
     AstBasicDType* const basicp = dtypep->basicp();
     // Returns code to do resetting, empty to do nothing (which caller should handle)
-    if (AstNodeCons* const consp = VN_CAST(valuep, NodeCons)) {
-        // The value emitter writes constructor values, not text
-        return VarResetCode{varNameProtected + suffix + " = ", consp};
+    AstNodeCons* const valueConsp = VN_CAST(valuep, NodeCons);
+    // An unpacked array of integral elements is filled and set where its value differs (below),
+    // rather than assigned the whole value, whose code grows with the array size
+    const AstUnpackArrayDType* const valueArrayp = VN_CAST(dtypep, UnpackArrayDType);
+    const bool fillArray = valueArrayp && VN_IS(valueConsp, ConsArray) && !varp->isFuncLocal()
+                           && valueArrayp->subDTypep()->skipRefp()->isIntegralOrPacked();
+    if (valueConsp && !fillArray) {
+        // The value emitter writes constructor values, not text. Reset first as without a
+        // value, as the assigned value keeps the type defaults that sets in the associative
+        // arrays in it (see VlAssocArray::atDefaultInit).
+        VarResetCode code = emitVarResetRecurse(varp, constructing, varNameProtected, dtypep,
+                                                depth, suffix, nullptr);
+        code += VarResetCode{varNameProtected + suffix + " = ", valueConsp};
+        return code;
     } else if (AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
         // Resetting drops a default a literal gave an earlier activation; delete() keeps it
         const string pre
@@ -603,25 +614,46 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
     } else if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
         UASSERT_OBJ(adtypep->hi() >= adtypep->lo(), varp,
                     "Should have swapped msb & lsb earlier.");
+        // A struct member's declaration initializer sets the elements it gives, after the
+        // others are set to its default
+        const AstConsArray* const consp = VN_CAST(valuep, ConsArray);
+        AstNode* elemValuep = consp ? consp->defaultp() : nullptr;
         const AstNodeDType* const elementp = adtypep->subDTypep()->skipRefp();
+        const auto itemResets = [&](const AstNode* const fillValuep) {
+            VarResetCode out;
+            for (const AstConsArrayItem* itemp = consp ? consp->itemsp() : nullptr; itemp;
+                 itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
+                // Item indices are offsets from the low bound, emitted without a bound check
+                UASSERT_OBJ(itemp->index() < static_cast<uint64_t>(adtypep->elementsConst()),
+                            itemp, "Array initializer item index out of range");
+                if (fillValuep && itemp->valuep()->sameTree(fillValuep)) continue;
+                out += emitVarResetRecurse(
+                    varp, constructing, varNameProtected, adtypep->subDTypep(), depth + 1,
+                    suffix + "[" + cvtToStr(itemp->index()) + "]", itemp->valuep());
+            }
+            return out;
+        };
         if (!varp->isFuncLocal() && elementp->isIntegralOrPacked()) {
+            // Without a default, every element is given, mostly the value of the first, e.g. a
+            // default V3Width expanded
+            if (consp && !elemValuep) elemValuep = consp->itemsp()->valuep();
             // Scoped reset has no array-index input or mutable RNG state. Initialize one
             // element, then fill in the optimized runtime even when this code is cold.
             const VarResetCode first
                 = emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
-                                      depth + 1, suffix + "[0]", nullptr);
+                                      depth + 1, suffix + "[0]", elemValuep);
             const string array = varNameProtected + suffix;
             return first + "VL_UNPACKED_FILL(" + array + ".data(), sizeof(" + array + "[0]), "
-                   + cvtToStr(adtypep->elementsConst()) + ");\n";
+                   + cvtToStr(adtypep->elementsConst()) + ");\n" + itemResets(elemValuep);
         }
         const string ivar = "__Vi"s + cvtToStr(depth);
         const string pre = ("for (int " + ivar + " = " + cvtToStr(0) + "; " + ivar + " < "
                             + cvtToStr(adtypep->elementsConst()) + "; ++" + ivar + ") {\n");
         const VarResetCode below
             = emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
-                                  depth + 1, suffix + "[" + ivar + "]", nullptr);
+                                  depth + 1, suffix + "[" + ivar + "]", elemValuep);
         const string post = "}\n";
-        return below.empty() ? "" : pre + below + post;
+        return (below.empty() ? "" : pre + below + post) + itemResets(nullptr);
     } else if (VN_IS(dtypep, NodeUOrStructDType) && !VN_AS(dtypep, NodeUOrStructDType)->packed()) {
         const AstNodeUOrStructDType* const sdtypep = VN_AS(dtypep, NodeUOrStructDType);
         VarResetCode literal;
@@ -659,6 +691,13 @@ VarResetCode EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructin
     } else if (basicp && (basicp->isEvent())) {
         return "VlAssignableEvent{};\n";
     } else if (basicp) {
+        // An element value in an aggregate initializer is a constant of the element's width,
+        // cast only to the element's C type
+        if (const AstCCast* const castp = VN_CAST(valuep, CCast)) {
+            UASSERT_OBJ(castp->lhsp()->widthMin() == dtypep->widthMin(), castp,
+                        "Array initializer item cast changes width");
+            valuep = castp->lhsp();
+        }
         const bool zeroit
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
                || varp->isFuncLocal()  // Randomization too slow
