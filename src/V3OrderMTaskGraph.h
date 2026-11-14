@@ -332,6 +332,9 @@ class OrderMTaskGraph final : public V3Graph {
     // Part of 'validate'
     template <GraphWay::en N_Way>
     void validateWay() const;
+    // Part of 'initCriticalPaths'
+    template <GraphWay::en N_Way>
+    void initCriticalPaths();
 
 public:
     // ACCESSORS
@@ -353,6 +356,16 @@ public:
 
     // Add an edge to the graph, update impacted critical paths
     void addEdge(LogicMTask* fromp, LogicMTask* top);
+    // Add an edge without updating critical paths; call 'initCriticalPaths' after the last one.
+    // Updating them on each edge added is quadratic, e.g. along a long chain built from its start.
+    void addBuildEdge(LogicMTask* fromp, LogicMTask* top);
+    // Bring all critical paths, and those cached in the edge heaps, up to date, when each is at
+    // most its final value: after building the graph with 'addBuildEdge', or after only adding
+    // edges to a consistent graph (see 'addEdges')
+    void initCriticalPaths() {
+        initCriticalPaths<GraphWay::FORWARD>();
+        initCriticalPaths<GraphWay::REVERSE>();
+    }
 
     // Merge 'donorp' into 'recipientp': move the contents and all edges of 'donorp' onto
     // 'recipientp', update impacted critical paths, then delete 'donorp'. The edge connecting the
