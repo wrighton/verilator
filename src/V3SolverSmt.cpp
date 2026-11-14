@@ -891,32 +891,60 @@ class ConstraintExprVisitor final : public VNVisitor {
         callp->dtypeSetVoid();
         return callp->makeStmt();
     }
-    // Statement appending a space and the term 'termp' to the text in 'varp'
-    static AstStmtExpr* newTermAppendp(FileLine* flp, AstVar* varp, AstNodeExpr* termp) {
-        return newTextAppendp(
-            flp, varp, new AstConcatN{flp, new AstConst{flp, AstConst::String{}, " "}, termp});
+    // Variable counting the terms appended to a text
+    static AstVar* newTermCountVarp(AstNode* nodep) {
+        AstVar* const varp = new AstVar{nodep->fileline(), VVarType::BLOCKTEMP, "__Vterms",
+                                        nodep->findIntDType()};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        return varp;
     }
-    // The SMT operator 'op' applied to the terms in 'varp', or 'identity' if there are none
-    static AstCond* newTextApplyp(FileLine* flp, AstVar* varp, const std::string& op,
-                                  const std::string& identity) {
-        AstNodeExpr* const isEmptyp = new AstEqN{flp, new AstVarRef{flp, varp, VAccess::READ},
-                                                 new AstConst{flp, AstConst::String{}, ""}};
+    // Statements appending a space and the term 'termp' to the text in 'varp', and counting
+    // it in 'countVarp' if not nullptr
+    static AstNodeStmt* newTermAppendp(FileLine* flp, AstVar* varp, AstVar* countVarp,
+                                       AstNodeExpr* termp) {
+        AstNodeStmt* const appendp = newTextAppendp(
+            flp, varp, new AstConcatN{flp, new AstConst{flp, AstConst::String{}, " "}, termp});
+        if (countVarp) {
+            appendp->addNext(
+                new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE},
+                              new AstAdd{flp, new AstConst{flp, 1},
+                                         new AstVarRef{flp, countVarp, VAccess::READ}}});
+        }
+        return appendp;
+    }
+    // The SMT operator 'op' applied to the 'countVarp' terms in 'varp': 'identity' if there
+    // are none, and the term itself if there is one, as the SMT-LIB operators take at least two
+    static AstCond* newTextApplyp(FileLine* flp, AstVar* varp, AstVar* countVarp,
+                                  const std::string& op, const std::string& identity) {
+        const auto newCountEqp = [&](uint32_t count) {
+            return new AstEq{flp, new AstVarRef{flp, countVarp, VAccess::READ},
+                             new AstConst{flp, count}};
+        };
         AstNodeExpr* const openp
             = new AstConcatN{flp, new AstConst{flp, AstConst::String{}, "(" + op},
                              new AstVarRef{flp, varp, VAccess::READ}};
         AstNodeExpr* const appliedp
             = new AstConcatN{flp, openp, new AstConst{flp, AstConst::String{}, ")"}};
-        return new AstCond{flp, isEmptyp, new AstConst{flp, AstConst::String{}, identity},
-                           appliedp};
+        AstNodeExpr* const nonEmptyp
+            = new AstCond{flp, newCountEqp(1), new AstVarRef{flp, varp, VAccess::READ}, appliedp};
+        return new AstCond{flp, newCountEqp(0), new AstConst{flp, AstConst::String{}, identity},
+                           nonEmptyp};
     }
-    // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init'
+    // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init', counting
+    // its terms in 'countVarp' if not nullptr
     AstSFormatF* newTextBuildp(FileLine* flp, AstVar* varp, const std::string& init,
-                               AstForeach* foreachp, AstNodeExpr* resultp) {
+                               AstForeach* foreachp, AstNodeExpr* resultp,
+                               AstVar* countVarp = nullptr) {
         AstBegin* const blockp
             = new AstBegin{flp, m_uniqueNames.get("__VrandBlock"), nullptr, true};
         blockp->addDeclsp(varp);
         blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                                         new AstConst{flp, AstConst::String{}, init}});
+        if (countVarp) {
+            blockp->addDeclsp(countVarp);
+            blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE},
+                                            new AstConst{flp, 0}});
+        }
         blockp->addStmtsp(foreachp);
         return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, resultp}};
     }
@@ -2546,26 +2574,37 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstConstraintForeach* nodep) override {
         // Convert to plain foreach
         FileLine* const fl = nodep->fileline();
+        // Registrations referencing the index are appended to the holder of the body
+        VL_RESTORER(m_foreachBodyp);
+        VL_RESTORER_COPY(m_foreachIdxVars);
+        for (AstNode* const elemp : nodep->headerp()->elementspList()) {
+            if (const AstVar* const varp = VN_CAST(elemp, Var)) m_foreachIdxVars.insert(varp);
+        }
 
         if (!nodep->bodyp()) {
             nodep->unlinkFrBack();
         } else if (m_wantSingle) {
-            if (AstNodeExpr* const itemp = editSingle(fl, nodep->bodyp())) {
-                AstVar* const textVarp = newTextVarp(nodep);
-                AstNodeStmt* const bodyp
-                    = prependDistPreamble(nodep, newTermAppendp(fl, textVarp, itemp));
-                nodep->replaceWith(newTextBuildp(
-                    fl, textVarp, "", new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp},
-                    newTextApplyp(fl, textVarp, "bvand", "#b1")));
-            } else {
-                nodep->unlinkFrBack();  // The body folded to nothing, e.g. only empty sets.
+            // editSingle moves the items out to the fold, leaving the registrations
+            AstBegin* const regsHolderp = SmtUtil::newItemsHolderp(fl, nullptr);
+            m_foreachBodyp = regsHolderp;
+            AstNodeExpr* const itemp = editSingle(fl, nodep->bodyp());
+            if (!itemp) {  // All items were ignored with a warning
+                VL_DO_DANGLING(regsHolderp->deleteTree(), regsHolderp);
+                VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+                return;
             }
+            AstVar* const textVarp = newTextVarp(nodep);
+            AstVar* const countVarp = newTermCountVarp(nodep);
+            AstNodeStmt* bodyp
+                = prependDistPreamble(nodep, newTermAppendp(fl, textVarp, countVarp, itemp));
+            if (AstNode* const regsp = regsHolderp->declsp()) {
+                bodyp = AstNode::addNext(VN_AS(regsp->unlinkFrBackWithNext(), NodeStmt), bodyp);
+            }
+            VL_DO_DANGLING(regsHolderp->deleteTree(), regsHolderp);
+            nodep->replaceWith(newTextBuildp(
+                fl, textVarp, "", new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp},
+                newTextApplyp(fl, textVarp, countVarp, "bvand", "#b1"), countVarp));
         } else {
-            VL_RESTORER(m_foreachBodyp);
-            VL_RESTORER_COPY(m_foreachIdxVars);
-            for (AstNode* const elemp : nodep->headerp()->elementspList()) {
-                if (const AstVar* const varp = VN_CAST(elemp, Var)) m_foreachIdxVars.insert(varp);
-            }
             AstBegin* const holderp
                 = SmtUtil::newItemsHolderp(fl, nodep->bodyp()->unlinkFrBackWithNext());
             m_foreachBodyp = holderp;
@@ -2651,11 +2690,11 @@ class ConstraintExprVisitor final : public VNVisitor {
 
         // Registration calls emitted where the unique statement stood, so they end up
         // in the constraint setup task and re-run on every randomize()
-        AstNode* setupStmtsp = nullptr;
+        AstNodeStmt* setupStmtsp = nullptr;
         // Under a condition the distinctness must instead become part of the guarded
         // constraint expression, which needs an element count known at verilation time
         std::vector<std::string> smtExprs;
-        for (AstNodeExpr* const itemp : nodep->rangespList()) {
+        for (AstNode* const itemp : nodep->rangespList()) {
             if (AstVarRef* const varRefp = VN_CAST(itemp, VarRef)) {
                 AstVar* const varp = varRefp->varp();
                 AstNodeModule* const varModp = VN_AS(varp->user2p(), NodeModule);
@@ -2918,11 +2957,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             itemp->user1(true);
 
             AstVar* const textVarp = newTextVarp(nodep);
-            AstStmtExpr* const appendp
-                = newTermAppendp(fl, textVarp, VN_AS(iterateSubtreeReturnEdits(itemp), NodeExpr));
-            nodep->replaceWith(newTextBuildp(fl, textVarp, "",
-                                             new AstForeach{fl, headerp, appendp},
-                                             newTextApplyp(fl, textVarp, "bvor", "#b0")));
+            AstVar* const countVarp = newTermCountVarp(nodep);
+            AstNodeStmt* const appendp = newTermAppendp(
+                fl, textVarp, countVarp, VN_AS(iterateSubtreeReturnEdits(itemp), NodeExpr));
+            nodep->replaceWith(
+                newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                              newTextApplyp(fl, textVarp, countVarp, "bvor", "#b0"), countVarp));
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
@@ -2979,9 +3019,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             // ones) is reduced like 'with (item)'; only an array variable is registered whole
             const bool perElem = withp || !VN_IS(nodep->fromp(), VarRef);
 
-            // Create loop variable and header
-            AstVar* const loopVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vreduce", nodep->findIntDType()};
+            // Keep nested indices distinct when compared before scoping in constifyEdit.
+            AstVar* const loopVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vreduce"), nodep->findIntDType()};
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), loopVarp};
 
@@ -3040,6 +3080,7 @@ class ConstraintExprVisitor final : public VNVisitor {
 
             // Build loop body based on whether the reduction is per element
             AstVar* const textVarp = newTextVarp(nodep);
+            AstVar* const countVarp = perElem ? nullptr : newTermCountVarp(nodep);
             AstNodeStmt* bodyp;
             if (perElem) {
                 // Per element: evaluate the 'with' expression or the element
@@ -3161,7 +3202,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstSFormatF* const varNamep
                     = createSolverArrDerefp(fl, nodep->fromp()->unlinkFrBack(), idxFormatp);
 
-                bodyp = newTermAppendp(fl, textVarp, varNamep);
+                bodyp = newTermAppendp(fl, textVarp, countVarp, varNamep);
             }
 
             // Build final expression
@@ -3172,8 +3213,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                  new AstVarRef{fl, textVarp, VAccess::READ}));
             } else {
                 // Whole array variable: the operator applied to the element terms
-                nodep->replaceWith(newTextBuildp(fl, textVarp, "", foreachp,
-                                                 newTextApplyp(fl, textVarp, smtOp, identity)));
+                nodep->replaceWith(newTextBuildp(
+                    fl, textVarp, "", foreachp,
+                    newTextApplyp(fl, textVarp, countVarp, smtOp, identity), countVarp));
             }
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
