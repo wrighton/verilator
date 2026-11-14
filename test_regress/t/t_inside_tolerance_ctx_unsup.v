@@ -38,10 +38,8 @@ module t;
     `checkh(b, 1'b0);
     b = 3 inside {[$urandom +/- 1]};
     `checkh(b, 1'b0);
-    // verilator lint_off REALCVT
     b = rr inside {[64'sd2 +/- 64'sd0]};
     `checkh(b, 1'b0);
-    // verilator lint_on REALCVT
     b = a8 inside {[2 +/- 4]};
     `checkh(b, 1'b0);
     b = i inside {[a8 +/- 3]};

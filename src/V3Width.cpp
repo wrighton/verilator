@@ -5048,11 +5048,14 @@ class WidthVisitor final : public VNVisitor {
         // '>=' or '<=', which sizes and signs the pair of operands (IEEE 1800-2023 11.4.13,
         // 11.4.4)
         bool perItem = false;
+        // Any real operand makes the comparisons real (IEEE 1800-2023 11.3.1)
+        bool anyDouble = dtypep && dtypep->isDouble();
+        for (const AstNode* const itemp : nodep->itemspList()) anyDouble |= itemp->isDouble();
 
         if (dtypep && dtypep->isString()) {
             nodep->dtypeSetString();
             expDTypep = nodep->findStringDType();
-        } else if (dtypep && dtypep->isDouble()) {
+        } else if (anyDouble) {
             nodep->dtypeSetDouble();
             expDTypep = nodep->findDoubleDType();
         } else {
@@ -5317,9 +5320,24 @@ class WidthVisitor final : public VNVisitor {
                 }
             }
         }
-        // IEEE 1800-2023 11.4.13: '$' is the extreme value of the left-hand expression's
-        // type, so it does not contribute a width; take it from the other bound
-        nodep->dtypeFrom(VN_IS(nodep->lhsp(), Unbounded) ? nodep->rhsp() : nodep->lhsp());
+        // The comparison type covers both bounds (IEEE 1800-2023 11.4.13, 11.8.1). A '$'
+        // bound is the extreme value of the left-hand expression's type, so it does not
+        // contribute; take the type from the other bound
+        const AstNodeExpr* const lhsp = nodep->lhsp();
+        const AstNodeExpr* const rhsp = nodep->rhsp();
+        if (VN_IS(lhsp, Unbounded) || VN_IS(rhsp, Unbounded)) {
+            nodep->dtypeFrom(VN_IS(lhsp, Unbounded) ? rhsp : lhsp);
+        } else if (lhsp->isDouble() || rhsp->isDouble()) {
+            nodep->dtypeSetDouble();
+        } else if (lhsp->isString() || rhsp->isString()) {
+            nodep->dtypeSetString();
+        } else {
+            // The minimum width, used only for lint, stays the lower bound's
+            nodep->dtypep(nodep->findBitOrLogicDType(
+                std::max(lhsp->width(), rhsp->width()), lhsp->widthMin(),
+                VSigning::fromBool(lhsp->isSigned() && rhsp->isSigned()),
+                lhsp->dtypep()->isFourstate() || rhsp->dtypep()->isFourstate()));
+        }
     }
 
     bool isNonNegativeConst(AstNodeExpr* exprp) {
@@ -8451,7 +8469,7 @@ class WidthVisitor final : public VNVisitor {
                 hadConds = true;
                 if (VN_IS(condp, InsideTolerance) && subDTypep->isDouble() && condp->isDouble()) {
                     unsupTolerance(condp, "Unsupported: tolerance range in real case inside.");
-                } else if (VN_IS(condp, InsideTolerance)) {
+                } else if (VN_IS(condp, InsideRange) || VN_IS(condp, InsideTolerance)) {
                     // Convert the bounds, not the range, as in visit(AstInside)
                     userIterate(condp, WidthVP{subDTypep, FINAL}.p());
                 } else {
