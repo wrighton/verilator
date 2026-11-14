@@ -79,6 +79,19 @@ class CollectionDist;
   }
 endclass
 
+class MixedSignOpen;
+  rand bit signed [7:0] x, offset;
+  bit upper;
+  constraint c {
+    x == 8'sd0;
+    offset == 8'sd0;
+    // verilator lint_off WIDTHEXPAND
+    if (upper) (x + offset) dist {[16'd0:$] :/ 1};
+    else (x + offset) dist {[$:16'd200] :/ 1};
+    // verilator lint_on WIDTHEXPAND
+  }
+endclass
+
 class SiblingBase;
   rand bit tag;
 endclass
@@ -1241,6 +1254,17 @@ module t;
       // The package function changes the declared mass of the clipped range from 3 to 27.
       `checkd((unit_count inside {[78:112]}), 1'b1);
       `checkd((heavy_count >= 112), 1'b1);
+    end
+    begin
+      automatic MixedSignOpen obj = new;
+      int ok;
+      for (int i = 0; i < 2; ++i) begin
+        obj.upper = i[0];
+        ok = obj.randomize();
+        `checkd(ok, 1);
+        `checkd(obj.x, 8'sd0);
+        `checkd(obj.offset, 8'sd0);
+      end
     end
     begin
       automatic SiblingStaged phased = new;
