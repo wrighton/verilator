@@ -14,7 +14,7 @@ test.scenarios('vlt')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
+test.compile(verilator_flags2=['-fno-constraint-fast'])
 
 # Verilator samples, so results vary
 log = test.obj_dir + "/solver.log"
@@ -35,6 +35,11 @@ test.file_grep(
     r' \(= \(select d0 #x00000001\) +#b[01]+\) \(= \(select d0 #x00000002\) +#b[01]+\)\)\)\)$')
 term = r'\((?:[^()]|\((?:[^()]|\([^()]*\))*\))*\)'
 test.file_grep_not(log, r'\(and +' + term + r'\)')
+
+# A UniGen2 hash equation selecting no bit is still an application of two operands, as
+# SMT-LIB 'bvxor' takes at least two
+test.file_grep(log, r'\(bvxor #b0 #b0\)')
+test.file_grep_not(log, r'\(bvxor +[^ ()]+\)')
 
 # ScalarAndEmpty's s is still enumerated: UniGen2 excludes each witness it finds
 test.file_grep(log, r'^  \(assert \(not (?:\(and )?\(= s +#b[01]+\)\)?\)\)$')
