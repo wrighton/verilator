@@ -127,6 +127,8 @@
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
 
+#include <queue>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -554,6 +556,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
+    VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
 
     // METHODS
     string dbgState() const {
@@ -1052,6 +1055,85 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // Continuous drivers of disjoint constant part selects of a variable share one data and one
+    // enable variable, so the resolution logic is linear, not quadratic, in the drivers
+    struct SelDriverBin final {
+        AstVar* m_lhsp = nullptr;  // Shared data variable
+        AstVar* m_enLhsp = nullptr;  // Shared enable variable
+        std::map<int, AstNodeExpr*> m_enps;  // Enable of each driver, by LSB
+    };
+    static AstSel* sharedSelp(const RefStrength* refStrengthp) {
+        // Constant part select a continuous driver assigns, with its enable, or nullptr; a write
+        // other than by an assignment, as of a force or release, is not one
+        AstSel* const selp = VN_CAST(refStrengthp->m_varrefp->backp(), Sel);
+        const AstAssignW* const assignp = VN_CAST(refStrengthp->m_assignp, AssignW);
+        if (!selp || !assignp || refStrengthp->m_delayp || !VN_IS(refStrengthp->m_varrefp, VarRef)
+            || selp != assignp->lhsp() || !VN_IS(selp->lsbp(), Const)
+            || VN_AS(selp->lsbp(), Const)->toSInt() + selp->widthConst()
+                   > selp->fromp()->width()) {
+            return nullptr;
+        }
+        const AstShiftL* const depositp = VN_CAST(refStrengthp->m_varrefp->user1p(), ShiftL);
+        return depositp && VN_IS(depositp->lhsp(), Extend) ? selp : nullptr;
+    }
+    static std::vector<size_t> selDriverBins(const std::vector<AstSel*>& selps) {
+        // Bin of each select (nullptr: none), so no two in a bin overlap: in the order of their
+        // LSBs, each goes to the lowest bin free from its LSB, so the bins are as many as the
+        // selects overlapping at one bit, whatever the order of the drivers
+        std::vector<size_t> order;
+        for (size_t i = 0; i < selps.size(); ++i) {
+            if (selps[i]) order.push_back(i);
+        }
+        const auto lsbOf = [&](size_t i) { return VN_AS(selps[i]->lsbp(), Const)->toSInt(); };
+        std::stable_sort(order.begin(), order.end(),
+                         [&](size_t a, size_t b) { return lsbOf(a) < lsbOf(b); });
+        using EndBin = std::pair<int, size_t>;  // One past the bits of a bin's last select, bin
+        std::priority_queue<EndBin, std::vector<EndBin>, std::greater<EndBin>> busy;
+        std::priority_queue<size_t, std::vector<size_t>, std::greater<size_t>> freeBins;
+        std::vector<size_t> binsOf(selps.size());
+        size_t nBins = 0;
+        for (const size_t i : order) {
+            const int lsb = lsbOf(i);
+            while (!busy.empty() && busy.top().first <= lsb) {
+                freeBins.push(busy.top().second);
+                busy.pop();
+            }
+            size_t bin = nBins;
+            if (freeBins.empty()) {
+                ++nBins;
+            } else {
+                bin = freeBins.top();
+                freeBins.pop();
+            }
+            binsOf[i] = bin;
+            busy.emplace(lsb + selps[i]->widthConst(), bin);
+        }
+        return binsOf;
+    }
+    static AstNodeExpr* newConcat(FileLine* fl, const std::vector<AstNodeExpr*>& partps, size_t lo,
+                                  size_t hi) {
+        // Concatenation of partps[lo, hi), LSB part first, balanced to limit its depth
+        if (hi - lo == 1) return partps[lo];
+        const size_t mid = (lo + hi) / 2;
+        return new AstConcat{fl, newConcat(fl, partps, mid, hi), newConcat(fl, partps, lo, mid)};
+    }
+    static AstNodeExpr* newBinEnable(FileLine* fl, const SelDriverBin& bin, int width) {
+        // Enable of a bin's drivers, zero for bits no driver selects
+        std::vector<AstNodeExpr*> partps;
+        int bit = 0;
+        const auto addZeros = [&](int upto) {
+            if (upto > bit)
+                partps.push_back(new AstConst{fl, AstConst::WidthedValue{}, upto - bit, 0});
+        };
+        for (const auto& lsbEnp : bin.m_enps) {
+            addZeros(lsbEnp.first);
+            partps.push_back(lsbEnp.second);
+            bit = lsbEnp.first + lsbEnp.second->width();
+        }
+        addZeros(width);
+        return newConcat(fl, partps, 0, partps.size());
+    }
+
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
                                   RefStrengthVec::iterator beginStrength,
                                   RefStrengthVec::iterator endStrength) {
@@ -1077,21 +1159,43 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         AstNodeExpr* orp = nullptr;
         AstNodeExpr* enp = nullptr;
+        std::vector<AstSel*> selps;  // Select each driver shares a bin by, if any
+        for (const DriverGroup& driver : drivers) {
+            selps.push_back(driver.m_procedurep ? nullptr : sharedSelp(driver.m_refsp[0]));
+        }
+        const std::vector<size_t> binsOf = selDriverBins(selps);
+        std::vector<SelDriverBin> bins;
 
-        for (DriverGroup& driver : drivers) {
+        for (size_t driverIndex = 0; driverIndex < drivers.size(); ++driverIndex) {
+            DriverGroup& driver = drivers[driverIndex];
+            AstSel* const selp = selps[driverIndex];
+            const size_t binIndex = binsOf[driverIndex];
+            if (selp && binIndex >= bins.size()) bins.resize(binIndex + 1);
+            SelDriverBin* const binp = selp ? &bins[binIndex] : nullptr;
+            const bool newVars = !binp || !binp->m_lhsp;
             // Create the new LHS data and enable variables for this driver.
-            AstVar* const newLhsp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
-                                               varp->name() + "__out" + cvtToStr(m_unique),
-                                               varp};  // 2-state ok; sep enable
-            newLhsp->setDfgTriLowered();
-            UINFO(9, "       newout " << newLhsp);
-            nodep->addStmtsp(newLhsp);
+            AstVar* const newLhsp
+                = newVars ? new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                       varp->name() + "__out" + cvtToStr(m_unique), varp}
+                          // 2-state ok; sep enable
+                          : binp->m_lhsp;
             AstVar* const newEnLhsp
-                = new AstVar{varp->fileline(), VVarType::MODULETEMP,
-                             varp->name() + "__en" + cvtToStr(m_unique++), envarp};  // 2-state ok
-            newEnLhsp->setDfgTriLowered();
-            UINFO(9, "       newenlhsp " << newEnLhsp);
-            nodep->addStmtsp(newEnLhsp);
+                = newVars ? new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                       varp->name() + "__en" + cvtToStr(m_unique++), envarp}
+                          // 2-state ok
+                          : binp->m_enLhsp;
+            if (newVars) {
+                newLhsp->setDfgTriLowered();
+                UINFO(9, "       newout " << newLhsp);
+                nodep->addStmtsp(newLhsp);
+                newEnLhsp->setDfgTriLowered();
+                UINFO(9, "       newenlhsp " << newEnLhsp);
+                nodep->addStmtsp(newEnLhsp);
+            }
+            if (binp) {
+                binp->m_lhsp = newLhsp;
+                binp->m_enLhsp = newEnLhsp;
+            }
 
             for (RefStrength* const refStrengthp : driver.m_refsp) {
                 AstNodeVarRef* refp = refStrengthp->m_varrefp;
@@ -1141,6 +1245,18 @@ class TristateVisitor final : public TristateBaseVisitor {
                     refStrengthp->m_enLhsp = nullptr;
                     refStrengthp->m_enVarrefp = nullptr;
                     refStrengthp->m_enRhsp = nullptr;
+                } else if (binp) {
+                    // The select's enable, out of its deposit into the whole variable, which
+                    // the bin's enable replaces
+                    AstShiftL* const depositp = VN_AS(refp->user1p(), ShiftL);
+                    refp->user1p(nullptr);
+                    AstNodeExpr* const selEnp
+                        = VN_AS(depositp->lhsp(), Extend)->lhsp()->unlinkFrBack();
+                    VL_DO_DANGLING(pushDeletep(depositp), depositp);
+                    const bool inserted
+                        = binp->m_enps.emplace(VN_AS(selp->lsbp(), Const)->toSInt(), selEnp)
+                              .second;
+                    UASSERT_OBJ(inserted, selp, "Overlapping selects in one bin");
                 } else {
                     AstAssignW* const enLhspAssignp = new AstAssignW{
                         refp->fileline(),
@@ -1154,6 +1270,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
             }
 
+            if (!newVars) {
+                ++m_statSharedDrivers;
+                continue;  // Already in the resolution logic
+            }
             // Append this driver to the resolution logic.
             FileLine* const fl = driver.m_refsp.front()->m_varrefp->fileline();
             AstNodeExpr* const ref1p = new AstVarRef{fl, newLhsp, VAccess::READ};
@@ -1165,6 +1285,12 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             AstNodeExpr* const ref3p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
             enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
+        }
+        for (const SelDriverBin& bin : bins) {
+            FileLine* const fl = bin.m_enLhsp->fileline();
+            nodep->addStmtsp(
+                new AstAlways{new AstAssignW{fl, new AstVarRef{fl, bin.m_enLhsp, VAccess::WRITE},
+                                             newBinEnable(fl, bin, varp->width())}});
         }
         AstAssignW* const assp = new AstAssignW{
             varp->fileline(), new AstVarRef{varp->fileline(), varp, VAccess::WRITE}, orp};
@@ -2821,6 +2947,7 @@ public:
     }
     ~TristateVisitor() override {
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
+        V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
     }
 };
 
