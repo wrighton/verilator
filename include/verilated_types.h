@@ -369,8 +369,26 @@ public:
         if (t_currentp == this) t_currentp = m_parentp.get();
     }
 
-    void attach(VlProcess* childp) { m_children.insert(childp); }
-    void detach(VlProcess* childp) { m_children.erase(childp); }
+    void attach(VlProcess* childp) {
+        // A killed process runs on until it suspends, so it may fork after leaving its parent.
+        if (m_children.empty() && completed() && m_parentp) m_parentp->attach(this);
+        m_children.insert(childp);
+    }
+    // A finished process without children no longer matters to its parent's 'wait fork' or
+    // 'disable fork', so it leaves the parent even while handles to it keep it alive, which
+    // may leave the parent finished without children too, so this walks up the ancestors in a
+    // loop, as a chain of nested forks may be deeper than the stack allows recursion
+    void detach(VlProcess* childp) {
+        for (VlProcess* procp = this; procp->m_children.erase(childp) && procp->leaves();
+             procp = procp->m_parentp.get()) {
+            childp = procp;
+        }
+    }
+    void detachIfDone() {
+        if (leaves()) m_parentp->detach(this);
+    }
+    // Whether it leaves its parent, being finished without children
+    bool leaves() const { return completed() && m_children.empty() && m_parentp; }
 
     int state() const { return m_state; }
     void state(int s);
