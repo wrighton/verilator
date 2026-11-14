@@ -3090,6 +3090,7 @@ class SvaNfaLowering final {
     size_t m_statLinkCloneNodes = 0;  // Nodes of source signals cloned while resolving Links
     size_t m_statLinkHoists = 0;  // Link state signals computed in temporaries
     V3UniqueNames m_linkStateNames{"__VnfaLinkState"};  // Link state signal temporaries
+    size_t m_statVertices = 0;  // NFA state vertices lowered
 
     // Per-lowering shared context (passed to phase sub-functions)
     // Per-vertex lowering state is stored in SvaVertexData and accessed via
@@ -4348,6 +4349,7 @@ public:
         V3Stats::addStatSum("Assertions, NFA implied guards omitted", m_statImpliedGuards);
         V3Stats::addStatSum("Assertions, NFA link signal nodes cloned", m_statLinkCloneNodes);
         V3Stats::addStatSum("Assertions, NFA link signals in temporaries", m_statLinkHoists);
+        V3Stats::addStatSum("Assertions, NFA state vertices", m_statVertices);
     }
 
     // Return the statements run by an assertion failing at end of simulation
@@ -4541,6 +4543,8 @@ public:
             m_modp->addStmtsp(varp);
             vtx[i]->datap()->stateVarp = varp;
         }
+
+        m_statVertices += vtx.size();
 
         // Build lowering context for phase sub-functions.
         LowerCtx c{flp,        senTreep,      disableExprp, matchCondp,

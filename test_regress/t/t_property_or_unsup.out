@@ -1,12 +1,21 @@
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:15:84: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   15 |   assert property (@(posedge clk) a |-> ((b[->1]) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
-      |                                                                                    ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:16:53: Unsupported: sequence 'or' with an operand that is not a fixed-length sequence of boolean expressions in an asserted property (IEEE 1800-2023 16.9.7)
+   16 |   assert property (@(posedge clk) a |-> (##[1:2] b) or (##3 c));
+      |                                                     ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:17:83: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   17 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:20:50: Unsupported: sequence 'or' with an operand that is not a fixed-length sequence of boolean expressions in an asserted property (IEEE 1800-2023 16.9.7)
+   20 |   assert property (@(posedge clk) a |-> (b [*2]) or (c ##1 a));
+      |                                                  ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:24:84: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   24 |   assert property (@(posedge clk) a |-> ((b[->1]) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
+      |                                                                                    ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:26:83: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   26 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
       |                                                                                   ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:20:56: Unsupported: unbounded 'always' in complex property expression
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:36:7: Unsupported: sequence 'or' with more than 1024 transitions between the sets of operands still matching in an asserted property (IEEE 1800-2023 16.9.7)
+   36 |       or (!a ##1 b ##1 !c ##1 !a ##1 b ##1 !c ##1 !a ##1 b ##1 !c ##1 !a ##1 b ##1 !c
+      |       ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:39:56: Unsupported: unbounded 'always' in complex property expression
                                                  : ... note: In instance 't'
-   20 |   assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
+   39 |   assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
       |                                                        ^~~~~~
 %Error: Exiting due to
