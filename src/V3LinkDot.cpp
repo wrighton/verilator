@@ -4230,6 +4230,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         return nullptr;
     }
+    static bool isUnpackedArrayDType(const AstNodeDType* dtypep) {
+        const AstNodeDType* const skippedp = dtypep->skipRefp();
+        return VN_IS(skippedp, BracketArrayDType) || VN_IS(skippedp, UnpackArrayDType);
+    }
     // Introduce implicit parameters for modules with generic interfaces
     void addImplicitParametersOfGenericIface(AstCell* const nodep) {
         // Get Param number
@@ -4266,17 +4270,17 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     }
                 }
             }
-            const AstNodeDType* const enclosingDtp
-                = enclosingVarp ? enclosingVarp->childDTypep()->skipRefp() : nullptr;
-            const AstIfaceRefDType* const enclosingRefp = VN_CAST(enclosingDtp, IfaceRefDType);
-            if (enclosingVarp && enclosingVarp->varType() == VVarType::IFACEREF
-                && (VN_IS(enclosingDtp, IfaceGenericDType)
-                    || (enclosingRefp && !enclosingRefp->cellp()))) {
-                // Nested iface forwarding (#7454, #9363): enclosing port is a generic or
-                // typed interface port rather than an instance, so emit a placeholder
-                // __VGIfaceParam pin carrying a VarRef to the outer port. V3Param rewrites
-                // it to the concrete IfaceRefDType once the enclosing module is
-                // specialized (see
+            // A whole interface array connects only to a generic interface array port, or to
+            // the ports of an array of instances (IEEE 1800-2023 23.3.3.5)
+            const bool wholeArray = exprp == pinp->exprp() && enclosingVarp
+                                    && isUnpackedArrayDType(enclosingVarp->childDTypep());
+            if (enclosingVarp && enclosingVarp->isIfaceRef() && enclosingVarp->pinNum()
+                && (!wholeArray || nodep->rangep()
+                    || isUnpackedArrayDType(modIfaceVarp->childDTypep()))) {
+                // An interface port of the enclosing module (#7454), generic or named,
+                // refers to a concrete interface only once that module is specialized, so
+                // emit a placeholder __VGIfaceParam pin carrying a VarRef to the outer port.
+                // V3Param rewrites it to the concrete IfaceRefDType then (see
                 // ParamProcessor::resolveGenericIfaceForwardingPins for the ordering
                 // constraint that keeps the rewrite inside V3Param).
                 AstVarRef* const fwdRefp
@@ -4288,9 +4292,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 nodep->addParamsp(newPinp);
             } else if (varRefp) {
                 const AstVar* const varp = varRefp->varp();
-                // Only an instance has a cell; arrays of typed ports are not forwardable.
                 const AstIfaceRefDType* const refp
                     = VN_CAST(varp->childDTypep()->elemDTypep(), IfaceRefDType);
+                // An interface instance; not a virtual interface (IEEE 1800-2023 25.9)
                 if (refp && refp->cellp()) {
                     AstIface* const ifacep = VN_AS(refp->cellp()->modp(), Iface);
                     AstIfaceRefDType* newIfaceRefp;
