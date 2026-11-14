@@ -7,8 +7,8 @@
                                          : ... note: In instance 't'
    10 |   sub_p0_real sub_p0_real ();
       |               ^~~~~~~~~~~
-%Error: t/t_unconnected_drive_bad.v:11:16: Unconnected input port 'i' is of non-integral type, so it cannot be pulled by `unconnected_drive.
+%Error: t/t_unconnected_drive_bad.v:11:17: Unconnected input port 'i' is of non-integral type, so it cannot be pulled by `unconnected_drive.
                                          : ... note: In instance 't'
-   11 |   sub_p1_array sub_p1_array ();
-      |                ^~~~~~~~~~~~
+   11 |   sub_p1_struct sub_p1_struct ();
+      |                 ^~~~~~~~~~~~~
 %Error: Exiting due to

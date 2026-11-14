@@ -8,7 +8,7 @@ module t;
   // verilator lint_off PINMISSING
   sub_p1_real sub_p1_real ();
   sub_p0_real sub_p0_real ();
-  sub_p1_array sub_p1_array ();
+  sub_p1_struct sub_p1_struct ();
   // verilator lint_on PINMISSING
 endmodule
 
@@ -24,9 +24,14 @@ module sub_p0_real (
 );
 endmodule
 
+typedef struct {
+  logic a;
+  real r;
+} struct_real_t;
+
 `unconnected_drive pull1
-module sub_p1_array (
-    input [3:0] i [2]
+module sub_p1_struct (
+    input var struct_real_t i
 );
 endmodule
 
