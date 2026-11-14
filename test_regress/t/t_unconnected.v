@@ -4,6 +4,11 @@
 // SPDX-FileCopyrightText: 2020 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
 module t (
     input clk
 );
@@ -19,10 +24,19 @@ module t (
   wire [32:0] o_p0_wide;
   wire [1:0][3:0] o_p1_packed;
   wire [1:0][3:0] o_p0_packed;
+  wire [6:0] ov_0;
+  wire [6:0] ov_1;
+  wire [4:0] oa_0;
+  wire [4:0] oa_1;
+  wire [4:0] ot_1;
+  wire [3:0] ota_1;
+  wire [2:0] osa_1;
+  wire osb_1;
+  wire [2:0] ovar_1;
 
   // verilator lint_off PINMISSING
-  sub_0 sub_0 (.o_0);
-  sub_1 sub_1 (.o_1);
+  sub_0 sub_0 (.o_0, .ov_0, .oa_0);
+  sub_1 sub_1 (.o_1, .ov_1, .oa_1, .ot_1, .ota_1, .osa_1, .osb_1, .ovar_1);
   sub_n sub_n (.o_n);
   sub_p1 sub_p1 (.o(o_p1));
   sub_p0 sub_p0 (.o(o_p0));
@@ -37,6 +51,15 @@ module t (
   always @(posedge clk) begin
     if (o_0 !== 1'b0) $stop;
     if (o_1 !== 1'b1) $stop;
+    `checkh(ov_0, 7'h0);
+    `checkh(ov_1, 7'h7f);
+    `checkh(oa_0, 5'h0);
+    `checkh(oa_1, 5'h1f);
+    `checkh(ot_1, 5'h1f);
+    `checkh(ota_1, 4'hf);
+    `checkh(osa_1, 3'h7);
+    `checkh(osb_1, 1'b1);
+    `checkh(ovar_1, 3'h7);
     //4-state if (o_n !== 1'bz) $stop;
     if (o_p1 !== 3'b111) $stop;
     if (o_p0 !== 3'b000) $stop;
@@ -55,17 +78,50 @@ endmodule
 `unconnected_drive pull0
 module sub_0 (
     input i,
-    output wire o_0
+    input [6:0] iv,
+    input [4:0] ia[2],
+    output wire o_0,
+    output wire [6:0] ov_0,
+    output wire [4:0] oa_0
 );
   assign o_0 = i;
+  assign ov_0 = iv;
+  assign oa_0 = ia[1];
 endmodule
+
+typedef logic [4:0] t5_t;
+typedef logic [3:0] tarr_t[2];
+typedef struct {
+  logic [2:0] a;
+  logic b;
+} ustruct_t;
 
 `unconnected_drive pull1
 module sub_1 (
     input i,
-    output wire o_1
+    input [6:0] iv,
+    input [4:0] ia[2],
+    input t5_t it,
+    input tarr_t ita,
+    input ustruct_t is,
+    input var logic [2:0] ivar,  // Pulled also as a variable
+    output wire o_1,
+    output wire [6:0] ov_1,
+    output wire [4:0] oa_1,
+    output wire [4:0] ot_1,
+    output wire [3:0] ota_1,
+    output wire [2:0] osa_1,
+    output wire osb_1,
+    output wire [2:0] ovar_1
 );
   assign o_1 = i;
+  assign ov_1 = iv;
+  assign oa_1 = ia[1];
+  assign ot_1 = it;
+  assign ota_1 = ita[0];
+  assign osa_1 = is.a;
+  assign osb_1 = is.b;
+  assign ovar_1 = ivar;
 endmodule
 
 `nounconnected_drive
