@@ -52,17 +52,7 @@ module t (
   // only the rejected instance reads is not reported as unused
   assert property (@(posedge clk) q_strong or a);
   assert property (@(posedge clk) a |-> q_chain(c));
-  // A property instance as a sequence operand
-  assert property (@(posedge clk) q_ovl ##1 a);
-  assert property (@(posedge clk) a ##1 q_ovl);
-  assert property (@(posedge clk) q_ovl [*2]);
-  assert property (@(posedge clk) q_ovl [->2]);
-  assert property (@(posedge clk) q_ovl [=2]);
-  assert property (@(posedge clk) q_ovl intersect (a ##1 b));
-  assert property (@(posedge clk) q_ovl within (a ##1 b));
-  assert property (@(posedge clk) a throughout q_ovl);
-  // A property instance as an implication antecedent
-  assert property (@(posedge clk) q_ovl |-> a);
-  assert property (@(posedge clk) q_ovl |-> ##1 a);
+  // A property instance as a sequence operand or implication antecedent is illegal, see
+  // t_property_sexpr_bad
 
 endmodule
