@@ -19,44 +19,4 @@
                                                               : ... note: In instance 't'
    54 |   assert property (@(posedge clk) a |-> q_chain(c));
       |                                         ^~~~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:56:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   56 |   assert property (@(posedge clk) q_ovl ##1 a);
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:57:41: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   57 |   assert property (@(posedge clk) a ##1 q_ovl);
-      |                                         ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:58:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   58 |   assert property (@(posedge clk) q_ovl [*2]);
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:59:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   59 |   assert property (@(posedge clk) q_ovl [->2]);
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:60:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   60 |   assert property (@(posedge clk) q_ovl [=2]);
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:61:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   61 |   assert property (@(posedge clk) q_ovl intersect (a ##1 b));
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:62:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   62 |   assert property (@(posedge clk) q_ovl within (a ##1 b));
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:63:48: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   63 |   assert property (@(posedge clk) a throughout q_ovl);
-      |                                                ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:65:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   65 |   assert property (@(posedge clk) q_ovl |-> a);
-      |                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_nested_instance_unsup.v:66:35: Unsupported: multi-cycle body in a nested property instance
-                                                              : ... note: In instance 't'
-   66 |   assert property (@(posedge clk) q_ovl |-> ##1 a);
-      |                                   ^~~~~
 %Error: Exiting due to
