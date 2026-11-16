@@ -2602,6 +2602,7 @@ class AstVar final : public AstNode {
     bool m_solverNative : 1;  // Rand array whose elements are sampled, not solved
     bool m_solverScalar : 1;  // Rand array the solver declares element by element
     bool m_processQueue : 1;  // Process queue variable
+    uint32_t m_assertCtlMask = 0;  // Type/directive bit of per-instance assertion control state
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
     void init() {
         m_libInoutEnable = false;
@@ -2947,6 +2948,8 @@ public:
     }
     bool isIfaceParent() const { return m_isIfaceParent; }
     bool isIfaceArraySplit() const { return m_isIfaceArraySplit; }
+    uint32_t assertCtlMask() const { return m_assertCtlMask; }
+    void assertCtlMask(uint32_t mask) { m_assertCtlMask = mask; }
     bool isInternal() const { return m_isInternal; }
     bool isGlobalClockingEvent() const { return m_isGlobalClockingEvent; }
     bool isIfaceParam() const { return m_isIfaceParam; }

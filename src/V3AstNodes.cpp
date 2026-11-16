@@ -717,29 +717,28 @@ void AstAssert::selfTest() {
 }
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
                            uint32_t directiveType, AstNodeExpr* levelp, AstNodeExpr* itemsp)
-    : AstAssertCtl{fl,
-                   new AstConst{fl, ctlType},
-                   new AstConst{fl, assertType},
-                   new AstConst{fl, directiveType},
-                   levelp,
-                   itemsp} {}
+    : ASTGEN_SUPER_AssertCtl(fl)
+    , m_ctlType{VAssertCtlType::_TO_BE_EVALUATED}
+    , m_assertTypes{VAssertType::INTERNAL}
+    , m_directiveTypes{VAssertDirectiveType::INTERNAL} {
+    this->controlTypep(new AstConst{fl, ctlType});
+    this->assertTypesp(new AstConst{fl, assertType});
+    this->directiveTypesp(new AstConst{fl, directiveType});
+    if (levelp || itemsp) argsp(new AstAssertCtlArgs{fl, levelp, itemsp});
+}
 AstAssertCtl::AstAssertCtl(FileLine* fl, AstNodeExpr* controlTypep, AstNodeExpr* assertTypesp,
                            AstNodeExpr* directiveTypep, AstNodeExpr* levelp, AstNodeExpr* itemsp)
     : ASTGEN_SUPER_AssertCtl(fl)
     , m_ctlType{VAssertCtlType::_TO_BE_EVALUATED}
     , m_assertTypes{VAssertType::INTERNAL}
-    , m_directiveTypes{VAssertDirectiveType::INTERNAL}
-    , m_scoped{itemsp != nullptr} {
+    , m_directiveTypes{VAssertDirectiveType::INTERNAL} {
     this->controlTypep(controlTypep);
     this->assertTypesp(assertTypesp);
     this->directiveTypesp(directiveTypep);
-    this->levelp(levelp);
-    // Parser creates this but is unused
-    if (itemsp) VL_DO_DANGLING(itemsp->deleteTree(), itemsp);
+    if (levelp || itemsp) argsp(new AstAssertCtlArgs{fl, levelp, itemsp});
 }
 void AstAssertCtl::dump(std::ostream& str) const {
     Super::dump(str);
-    if (scoped()) str << " [SCOPED]";
     if (ctlType() != VAssertCtlType::_TO_BE_EVALUATED) {
         str << " [" << ctlType().ascii() << "]";
         str << " [" << assertTypes().ascii() << "]";
@@ -752,7 +751,22 @@ void AstAssertCtl::dumpJson(std::ostream& str) const {
         dumpJsonStr(str, "assertTypes", assertTypes().ascii());
         dumpJsonStr(str, "directiveTypes", directiveTypes().ascii());
     }
+    dumpJsonGen(str);
+}
+void AstAssertCtlArgs::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (scoped()) str << " [SCOPED]";
+}
+void AstAssertCtlArgs::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, scoped);
+    dumpJsonGen(str);
+}
+void AstAssertCtlTarget::dump(std::ostream& str) const {
+    Super::dump(str);
+    str << " depth=" << depth();
+}
+void AstAssertCtlTarget::dumpJson(std::ostream& str) const {
+    dumpJsonNumFunc(str, depth);
     dumpJsonGen(str);
 }
 void AstAssignW::dump(std::ostream& str) const {
@@ -4037,7 +4051,10 @@ void AstNodeSel::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, writerPure);
     dumpJsonGen(str);
 }
-void AstNodeStmt::dump(std::ostream& str) const { Super::dump(str); }
+void AstNodeStmt::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (controlVarp()) str << " controlVarp=" << nodeAddr(controlVarp());
+}
 void AstNodeStmt::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
 const char* AstNodeTriop::broken() const {
     BROKEN_RTN(m_purity.isCached() && m_purity.get() != getPurityRecurse());
@@ -5421,6 +5438,7 @@ string AstVar::dpiTmpVarType(const string& varName) const {
 void AstVar::dump(std::ostream& str) const {
     Super::dump(str);
     if (libInoutId()) str << " libInoutId=" << libInoutId();
+    if (assertCtlMask()) str << " assertCtlMask=" << assertCtlMask();
     if (libInoutEnable()) str << " [LIBINOUTEN]";
     if (isIO()) str << " " << direction().ascii();
     if (declDirection() != direction()) str << " dd=" << direction().ascii();
@@ -5481,6 +5499,7 @@ void AstVar::dump(std::ostream& str) const {
 }
 void AstVar::dumpJson(std::ostream& str) const {
     if (libInoutId()) dumpJsonNumFunc(str, libInoutId);
+    if (assertCtlMask()) dumpJsonNumFunc(str, assertCtlMask);
     dumpJsonBoolFuncIf(str, libInoutEnable);
     dumpJsonStrFunc(str, origName);
     dumpJsonStrFunc(str, verilogName);

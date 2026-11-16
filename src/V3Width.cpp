@@ -11732,6 +11732,15 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->passsp(), nullptr);
         userIterateAndNext(nodep->failsp(), nullptr);
     }
+    void visit(AstAssertCtlTarget* nodep) override {
+        userIterateAndNext(nodep->statep(), WidthVP{SELF, BOTH}.p());
+    }
+    void visit(AstAssertCtlArgs* nodep) override {
+        if (nodep->levelp()) {
+            iterateCheckSizedSelf(nodep, "Levels", nodep->levelp(), SELF, BOTH);
+        }
+        userIterateAndNext(nodep->targetsp(), WidthVP{SELF, BOTH}.p());
+    }
     void visit(AstAssertCtl* nodep) override {
         assertAtStatement(nodep);
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
