@@ -459,6 +459,9 @@ class SliceVisitor final : public VNVisitor {
             return;
         }
         if (assignOptimize(nodep) || assignConsStruct(nodep)) return;
+        // Not sliced, so an array value below, e.g. formatted or the receiver of an array
+        // method, is assigned or consumed whole
+        m_okConsArray = true;
         iterateChildren(nodep);
     }
 
