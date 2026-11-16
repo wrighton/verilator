@@ -46,12 +46,17 @@ class SoftUnknown;
   constraint c_order {solve x before y;}
 endclass
 
-// Phased solve...before replies
+// Phased solve...before replies. Random trial values almost never fit x, so its phase is
+// solved afresh and its value comes back in a phase value reply. x is a whole number of hex
+// digits wide, so a reply can write it in #h notation.
 class Phased;
-  rand bit [3:0] x;
+  rand bit [27:0] x;
   rand bit [3:0] y;
   constraint order_c {solve x before y;}
-  constraint rel_c {y > x;}
+  constraint rel_c {
+    x < 28'd15;
+    y > x[3:0];
+  }
 endclass
 
 // Array element replies, which arrive as (select ...) terms; a key wider than 32 bits
