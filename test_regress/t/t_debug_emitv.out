@@ -706,13 +706,13 @@ module t;
             ???? // ASSERTCTLARGS
             32'sh0
             ???? // ASSERTCTLTARGET
-            t.__VassertControl11
+            __VassertControl11
             ???? // ASSERTCTL
             32'h332'hf32'h7
             ???? // ASSERTCTLARGS
             32'sh1
             ???? // ASSERTCTLTARGET
-            t.__VassertControl12
+            __VassertControl12
             ???? // ASSERTCTL
             32'h432'hf32'h7
             ???? // ASSERTCTLARGS
