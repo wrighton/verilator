@@ -188,8 +188,8 @@ public:
 };
 
 // Where a delayed coroutine waits: the time queue, the #0 queue, forever, for a delay past the
-// maximum simulation time, or for a program thread, the Reactive region queue
-enum class VlDelayPhase : uint8_t { ACTIVE, INACTIVE, NEVER, FORK_START, REACTIVE };
+// maximum simulation time, or for a program thread, the Reactive or the Re-Inactive region queue
+enum class VlDelayPhase : uint8_t { ACTIVE, INACTIVE, NEVER, FORK_START, REACTIVE, RE_INACTIVE };
 
 //=============================================================================
 // VlDelayScheduler stores coroutines to be resumed at a certain simulation time. If the current
@@ -218,6 +218,8 @@ class VlDelayScheduler final {
                 sched.m_zeroDelayed.emplace_back(VlCoroutineHandle{coro, process, fileline});
             } else if (phase == VlDelayPhase::REACTIVE) {
                 sched.deferReactive(VlCoroutineHandle{coro, process, fileline});
+            } else if (phase == VlDelayPhase::RE_INACTIVE) {
+                sched.m_reInactive.emplace_back(VlCoroutineHandle{coro, process, fileline});
             } else {
                 coro.promise().m_forever = true;
                 sched.m_forevered.emplace_back(VlCoroutineHandle{coro, process, fileline});
@@ -237,6 +239,9 @@ class VlDelayScheduler final {
     // Coroutines that waited for #0 and are being resumed now. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_zeroDelayesSwap;
     std::vector<VlCoroutineHandle> m_reactive;  // Program threads to resume in Reactive region
+    // Program threads to resume after a #0, once promoted to the Reactive region with the
+    // events of the Re-Inactive region
+    std::vector<VlCoroutineHandle> m_reInactive;
     // Program threads being resumed in the Reactive region. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_reactiveSwap;
     std::vector<VlCoroutineHandle>
@@ -259,6 +264,8 @@ public:
     bool resumeReactive();
     // Defer a program thread to the Reactive region
     void deferReactive(VlCoroutineHandle&& handle) { m_reactive.emplace_back(std::move(handle)); }
+    // Promote the program threads waiting after a #0 to the Reactive region, in order
+    void promoteReInactive();
     // Defer a design process resumed by a program thread to the Active region
     void deferActive(VlCoroutineHandle&& handle) {
         m_queue.emplace(m_context.time(), std::move(handle));
@@ -277,6 +284,8 @@ public:
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }
     // Are there program threads to resume in the Reactive region?
     bool awaitingReactive() const { return !m_context.gotFinish() && !m_reactive.empty(); }
+    // Are there program threads waiting after a #0 for the Re-Inactive region?
+    bool awaitingReInactive() const { return !m_context.gotFinish() && !m_reInactive.empty(); }
     void cleanupForevered() { m_forevered.clear(); };
 #ifdef VL_DEBUG
     void dump() const;
@@ -295,10 +304,9 @@ public:
             // Resumption time not representable in 64-bit time (IEEE 1800-2023 9.4.1)
             phase = VlDelayPhase::NEVER;
         }
-        // A program thread resumes from #0 in the Reactive region in order, approximating the
-        // Re-Inactive region
+        // A program thread resumes from #0 in the Re-Inactive region, in order
         if (phase == VlDelayPhase::INACTIVE && VlCoroutineHandle::reactivep()) {
-            phase = VlDelayPhase::REACTIVE;
+            phase = VlDelayPhase::RE_INACTIVE;
         }
         return DelayAwaitable{*this, process, now + ticks, phase,
                               VlFileLineDebug{filename, lineno}};

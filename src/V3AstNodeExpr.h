@@ -1328,6 +1328,31 @@ public:
     // May return nullptr on parse failure.
     static AstConst* parseParamLiteral(FileLine* fl, const string& literal);
 };
+class AstConstCast final : public AstNodeExpr {
+    // A const cast, const'(expr). In a concurrent assertion, kept for V3Assert to take the value
+    // of a procedural assertion's when queued (IEEE 1800-2023 16.14.6.1), otherwise only the
+    // expression
+    // @astgen op1 := lhsp : AstNodeExpr
+    VIsCached m_purity;  // Pure state
+
+public:
+    AstConstCast(FileLine* fl, AstNodeExpr* lhsp)
+        : ASTGEN_SUPER_ConstCast(fl) {
+        this->lhsp(lhsp);
+    }
+    ASTGEN_MEMBERS_AstConstCast;
+    string emitVerilog() override { return "const'(%l)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
+    const char* broken() const override {
+        BROKEN_RTN(m_purity.isCached() && m_purity.get() != lhsp()->isPure());
+        return nullptr;
+    }
+    bool isPure() override {
+        if (!m_purity.isCached()) m_purity.set(lhsp()->isPure());
+        return m_purity.get();
+    }
+};
 class AstConstraintRef final : public AstNodeExpr {
     // A reference to a constraint identifier
     // @astgen op1 := fromp : Optional[AstNodeExpr]

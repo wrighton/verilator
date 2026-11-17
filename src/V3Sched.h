@@ -472,6 +472,12 @@ public:
     // Flag set by writes after a zero delay that logic reads, see createEval
     AstVarScope* m_zeroDelayDirtyp = nullptr;
     std::set<uint32_t> m_delayTriggers;  // Triggers of the delay scheduler, set by createResume
+    // Resumes of the schedulers of the reactive region set, made by createResume
+    AstNodeStmt* m_reactResumesp = nullptr;
+    std::set<uint32_t> m_reactTriggers;  // Their triggers, set by createResume
+    std::set<const AstVarScope*> m_reactSchedps;  // These schedulers, set by createResume
+    // Set when an await readies one of them outside a trigger computation (see V3SchedTrigger)
+    AstVarScope* m_reactReadyp = nullptr;
 
     // Trigger indices of the external domains of each variable
     std::map<const AstVarScope*, std::vector<uint32_t>>
@@ -617,7 +623,7 @@ void splitCheck(AstCFunc* ofuncp);
 }  // namespace util
 
 void beforeTrigVisitor(AstNetlist* netlistp, SenExprBuilder& senExprBuilder,
-                       const TriggerKit& trigKit);
+                       const TriggerKit& trigKit, const TimingKit& timingKit);
 
 }  // namespace V3Sched
 
