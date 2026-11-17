@@ -7134,6 +7134,7 @@ class AstVarXRef final : public AstNodeVarRef {
     string m_resolvedDotted;  // Resolved scope path relative to the module, from V3LinkDot
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_readOnlyModport = false;  // Linked via an input-only modport
+    bool m_assertCtlOptional = false;  // Assertion control site of another elaboration
     bool m_upward = false;  // Upwards reference, may refer to a different variable per instance
 public:
     AstVarXRef(FileLine* fl, const string& name, const string& dotted, const VAccess& access)
@@ -7156,6 +7157,8 @@ public:
     void containsGenBlock(const bool flag) { m_containsGenBlock = flag; }
     bool readOnlyModport() const { return m_readOnlyModport; }
     void readOnlyModport(const bool flag) { m_readOnlyModport = flag; }
+    bool assertCtlOptional() const { return m_assertCtlOptional; }
+    void assertCtlOptional(const bool flag) { m_assertCtlOptional = flag; }
     bool upward() const { return m_upward; }
     void upward(const bool flag) { m_upward = flag; }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
@@ -7168,7 +7171,8 @@ public:
                 && name() == asamep->name() && dotted() == asamep->dotted()
                 && inlinedDots() == asamep->inlinedDots()
                 && upward() == asamep->upward()
-                && resolvedDotted() == asamep->resolvedDotted());
+                && resolvedDotted() == asamep->resolvedDotted()
+                && assertCtlOptional() == asamep->assertCtlOptional());
     }
 };
 
