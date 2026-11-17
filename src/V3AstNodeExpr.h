@@ -7135,6 +7135,7 @@ class AstVarXRef final : public AstNodeVarRef {
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_readOnlyModport = false;  // Linked via an input-only modport
     bool m_assertCtlOptional = false;  // Assertion control site of another elaboration
+    bool m_assertCtlAbsolute = false;  // Assertion control site named by an absolute path
     bool m_upward = false;  // Upwards reference, may refer to a different variable per instance
 public:
     AstVarXRef(FileLine* fl, const string& name, const string& dotted, const VAccess& access)
@@ -7159,6 +7160,8 @@ public:
     void readOnlyModport(const bool flag) { m_readOnlyModport = flag; }
     bool assertCtlOptional() const { return m_assertCtlOptional; }
     void assertCtlOptional(const bool flag) { m_assertCtlOptional = flag; }
+    bool assertCtlAbsolute() const { return m_assertCtlAbsolute; }
+    void assertCtlAbsolute(const bool flag) { m_assertCtlAbsolute = flag; }
     bool upward() const { return m_upward; }
     void upward(const bool flag) { m_upward = flag; }
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
@@ -7172,7 +7175,8 @@ public:
                 && inlinedDots() == asamep->inlinedDots()
                 && upward() == asamep->upward()
                 && resolvedDotted() == asamep->resolvedDotted()
-                && assertCtlOptional() == asamep->assertCtlOptional());
+                && assertCtlOptional() == asamep->assertCtlOptional()
+                && assertCtlAbsolute() == asamep->assertCtlAbsolute());
     }
 };
 

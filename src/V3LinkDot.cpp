@@ -158,6 +158,10 @@ public:
     explicit AssertControlSeedVisitor(AstNetlist* rootp) { iterate(rootp); }
 };
 
+// Whether assertion control sites of possibly another elaboration were made, to check in
+// linkDotScope that each is kept or removed
+static bool s_assertCtlOptionalMade = false;
+
 // Assertion selection is done before V3Begin removes lexical scopes. The emitted
 // references use normal VarXRef/VarScope identity, never runtime path matching.
 class AssertControlTargetVisitor final : public VNVisitor {
@@ -167,6 +171,7 @@ class AssertControlTargetVisitor final : public VNVisitor {
     string m_childPath;  // Path including lexical/generate scopes for child traversal
     int m_depth = 0;  // Module-instance depth relative to the selected scope
     const bool m_optional;  // Sites of one of several elaborations reached by an upward name
+    const bool m_absolute;  // Sites named by an absolute path, the same from every instance
     void visit(AstNodeModule*) override {}  // Not nested declarations or templates
     void visit(AstCell* nodep) override {
         VL_RESTORER_COPY(m_instancePath);
@@ -194,8 +199,19 @@ class AssertControlTargetVisitor final : public VNVisitor {
                                     new AstVarRef{nodep->fileline(), varp, VAccess::READWRITE})
                               : static_cast<AstNodeVarRef*>(new AstVarXRef{
                                     nodep->fileline(), varp, m_instancePath, VAccess::READWRITE});
+                    if (AstVarRef* const varRefp = VN_CAST(refp, VarRef)) {
+                        // The state of a site in a package task is the package's; seeding adds
+                        // state as direct statements of the module, class or package owning it
+                        const AstNode* headp = varp;
+                        while (headp->backp()->nextp() == headp) headp = headp->backp();
+                        if (AstPackage* const pkgp = VN_CAST(headp->backp(), Package)) {
+                            varRefp->classOrPackagep(pkgp);
+                        }
+                    }
                     if (AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
                         xrefp->assertCtlOptional(m_optional);
+                        xrefp->assertCtlAbsolute(m_absolute);
+                        s_assertCtlOptionalMade |= m_optional;
                     }
                     AstAssertCtlTarget* const targetp
                         = new AstAssertCtlTarget{nodep->fileline(), refp, m_depth};
@@ -213,12 +229,15 @@ public:
     AssertControlTargetVisitor(AstNode* nodep, AstAssertCtlArgs* argsp, const string& instancePath,
                                const string& childPath,
                                std::unordered_map<string, AstAssertCtlTarget*>& targets,
-                               bool optional = false)
+                               bool optional = false, bool absolute = false)
         : m_argsp{argsp}
         , m_targets{targets}
-        , m_instancePath{instancePath}
-        , m_childPath{childPath}
-        , m_optional{optional} {
+        // An absolute path is resolved from $root, so no closer scope of the same name hides it
+        , m_instancePath{absolute && !instancePath.empty() ? "$root." + instancePath
+                                                           : instancePath}
+        , m_childPath{absolute && !childPath.empty() ? "$root." + childPath : childPath}
+        , m_optional{optional}
+        , m_absolute{absolute} {
         if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
             iterateAndNextNull(cellp->modp()->stmtsp());
         } else if (AstNodeModule* const modp = VN_CAST(nodep, NodeModule)) {
@@ -382,6 +401,8 @@ private:
     std::vector<VSymEnt*> m_ifaceVarSyms;  // List of AstIfaceRefDType's to be imported
     std::vector<VSymEnt*> m_shadowingSyms;  // Generate blocks that replaced a same-named one
     VDouble0 m_statAlternativesLinked;  // Statistic tracking same-named entries linked
+    // Looking up an assertion control target, see markUpwardEscapes
+    bool m_assertCtlLookup = false;
     // Each instance of a module, as modp->user1p() keeps only the last
     std::unordered_map<const AstNodeModule*, std::vector<VSymEnt*>> m_modInstSyms;
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
@@ -616,7 +637,8 @@ public:
         rootEntp()->insert("$packages ", m_packageEntp);
     }
     // When an upward reference resolves to different targets from different instances of its
-    // module, mark each module it resolves outside of, so V3Param specializes them per context
+    // module, mark each module it resolves outside of, so V3Param specializes them per context.
+    // Not for assertion control targets, which are resolved from each instance instead.
     void markUpwardEscapes(AstNodeModule* modp, const string& ident, const string& altIdent) {
         std::vector<AstNodeModule*> escapedModps{modp};
         std::set<const AstNode*> targetps;
@@ -694,6 +716,9 @@ public:
     }
     const std::vector<VSymEnt*>& moduleInstanceSyms(const AstNodeModule* modp) {
         return m_modInstanceSyms[modp];
+    }
+    void insertInstanceSym(const AstNodeModule* modp, VSymEnt* symp) {
+        m_modInstanceSyms[modp].push_back(symp);
     }
     void insertMap(VSymEnt* symp, const string& scopename) {
         if (forScopeCreation()) m_nameScopeSymMap.emplace(scopename, symp);
@@ -1182,7 +1207,7 @@ public:
                         }
                     }
                     if (!lookupSymp) return nullptr;  // Not found
-                    if (fromCellp && !forScopeCreation()) {
+                    if (fromCellp && !forScopeCreation() && !m_assertCtlLookup) {
                         markUpwardEscapes(fromCellp->modp(), ident, altIdent);
                     }
                     if (upwardp) *upwardp = leftCell;
@@ -1295,6 +1320,13 @@ public:
         } else {
             return out.erase(dotPos + dot.length(), string::npos);
         }
+    }
+
+    VSymEnt* findAssertCtlDotted(FileLine* flp, VSymEnt* scopep, const string& path,
+                                 string& baddot, VSymEnt*& okSymp, bool firstId) {
+        VL_RESTORER(m_assertCtlLookup);
+        m_assertCtlLookup = true;
+        return findDotted(flp, scopep, path, baddot, okSymp, firstId);
     }
 
     VSymEnt* findSymPrefixed(VSymEnt* lookupSymp, const string& dotname, string& baddot,
@@ -1910,6 +1942,11 @@ class LinkDotFindVisitor final : public VNVisitor {
             // A template V3Param kept after an error must not hide its default clone.
             m_curSymp = m_modSymp = m_statep->insertBlock(
                 upperSymp, nodep->dead() ? "" : nodep->name(), nodep, m_classOrPackagep);
+            // A class's names resolve from where it is declared (IEEE 1800-2023 8.23, 23.8), so
+            // from each instance of its declaring scope. V3Param copies a module per instance
+            // for a class naming a scope (see instanceStateRefp), and V3Scope reports a class
+            // used by several instances otherwise.
+            m_statep->insertInstanceSym(nodep, m_curSymp);
             m_statep->insertMap(m_curSymp, m_scope);
             UINFO(9, "New module scope " << m_curSymp);
             //
@@ -8889,6 +8926,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             string childPath;
         };
         const std::vector<VSymEnt*>& instanceSyms = m_statep->moduleInstanceSyms(m_modp);
+        UASSERT_OBJ(!instanceSyms.empty(), itemp, "Module resolving names has no instance");
         std::vector<Reach> reaches;
         for (VSymEnt* const cellSymp : instanceSyms) {
             string baddot;
@@ -8948,6 +8986,33 @@ class LinkDotResolveVisitor final : public VNVisitor {
         LINKDOT_VISIT_START();
         checkNoDot(nodep);
         iterateAndNextNull(nodep->levelp());
+        if (m_statep->forPrimary()) {
+            // Whether a scope name depends on the instance holding this statement, by how its
+            // first name is visible from here (IEEE 1800-2023 23.8): not from $root, a top
+            // module, or within the holding scope itself. V3Param copies a module per instance
+            // for a class whose scope names depend on it (see AstClass::instanceStateRefp).
+            bool dependent = false;
+            for (AstNodeExpr* const itemp : nodep->itemspList()) {
+                const string path = assertControlPath(itemp);
+                const string firstName = path.substr(0, path.find('.'));
+                if (firstName == "$root") continue;
+                string baddot;
+                VSymEnt* okSymp = nullptr;
+                const VSymEnt* symp = m_statep->findAssertCtlDotted(
+                    itemp->fileline(), m_curSymp, firstName, baddot, okSymp, true);
+                // Not found yet, or owned by an instance below the top: not a class, package,
+                // $unit, top module or top interface
+                if (!symp) dependent = true;
+                for (; symp; symp = symp->parentp()) {
+                    if (VN_IS(symp->nodep(), NodeModule)) break;
+                    if (VN_IS(symp->nodep(), Cell)) {
+                        if (symp->parentp() != m_statep->rootEntp()) dependent = true;
+                        break;
+                    }
+                }
+            }
+            nodep->instanceDependent(dependent);
+        }
         // Scope names must not resolve as ordinary value expressions. Resolve them after
         // parameter and generate expansion, but before assertion lowering removes labels.
         if (!m_statep->forParamed()) return;
@@ -8955,7 +9020,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (!nodep->scoped()) {
             for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
                 if (!modp->isTop()) continue;
-                AssertControlTargetVisitor{modp, nodep, modp->name(), modp->name(), targets};
+                AssertControlTargetVisitor{modp,    nodep, modp->name(), modp->name(),
+                                           targets, false, true};
             }
         }
         for (AstNodeExpr* const itemp : nodep->itemspList()) {
@@ -8997,6 +9063,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             string instancePath;
             string childPath;
             string firstPath;
+            bool absolute = false;
             // An upward search can find the instance whose symbols resolve this statement; that
             // is local only when named by the module's own name
             const bool firstLocal = firstSymp
@@ -9015,8 +9082,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else {
                 instancePath = assertionScopePath(instanceSymp);
                 childPath = assertionScopePath(foundp);
+                absolute = true;
             }
-            AssertControlTargetVisitor{targetp, nodep, instancePath, childPath, targets};
+            AssertControlTargetVisitor{targetp, nodep, instancePath, childPath,
+                                       targets, false, absolute};
         }
         if (nodep->itemsp()) {
             AstNode* itemsp = nodep->itemsp()->unlinkFrBackWithNext();
@@ -9329,9 +9398,12 @@ void V3LinkDot::linkDotScope(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     linkDotGuts(nodep, LDS_SCOPED);
     // Every assertion control site of possibly another elaboration is now kept or removed
-    nodep->foreach([](const AstVarXRef* refp) {
-        UASSERT_OBJ(!refp->assertCtlOptional(), refp, "Assertion control site left unresolved");
-    });
+    if (s_assertCtlOptionalMade) {
+        nodep->foreach([](const AstVarXRef* refp) {
+            UASSERT_OBJ(!refp->assertCtlOptional(), refp,
+                        "Assertion control site left unresolved");
+        });
+    }
     V3Global::dumpCheckGlobalTree("linkdot", 0, dumpTreeEitherLevel() >= 3);
 }
 
