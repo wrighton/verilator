@@ -59,6 +59,23 @@ class Phased;
   }
 endclass
 
+// Phased replies for an array layer, whose elements arrive as (select ...) terms, and an
+// array with no element, which arrives as a whole array value
+class PhasedArr;
+  rand bit [4:0] w[2];
+  rand bit [4:0] e[];
+  rand bit [3:0] k;
+  constraint order_c {
+    solve w before k;
+    solve e before k;
+  }
+  constraint rel_c {
+    foreach (w[i]) w[i] inside {[5'd1 : 5'd20]};
+    foreach (e[i]) e[i] != {1'b0, k};
+    k != w[0][3:0];
+  }
+endclass
+
 // Array element replies, which arrive as (select ...) terms; a key wider than 32 bits
 // names its element in hex, and an array with no element is still a solver variable
 class Arr;
@@ -132,14 +149,13 @@ class Consts;
   }
 endclass
 
+
 // A space large enough that every call must give a new value
 class Wide;
   rand bit [14:0] w;
   rand bit [16:0] v;
   constraint wc {w != v[14:0];}
 endclass
-
-
 
 module t;
   task automatic soft_unknown;
@@ -223,21 +239,6 @@ module t;
     $write("NPASS=%0d\n", npass);
   endtask
 
-  // Every call gives a new value, also when the solver does not support assumption rounds
-  task automatic wide_rounds;
-    automatic Wide wd = new;
-    automatic int rc;
-    automatic bit [31:0] last;
-    wd.srandom(29);
-    for (int i = 0; i < 20; ++i) begin
-      rc = wd.randomize();
-      `checkd(rc, 1);
-      `checkd(wd.w != wd.v[14:0], 1);
-      if (i > 0) `checkd({wd.w, wd.v} != last, 1);
-      last = {wd.w, wd.v};
-    end
-  endtask
-
   // t_randomize_solver_reply runs the +MODE=frozen rows alone, so TAMPER_AT counts the
   // replies of these calls
   task automatic frozen_rounds;
@@ -255,6 +256,45 @@ module t;
       `checkd(fr.g, 8'd9);
     end
     $write("NPASS=%0d\n", npass);
+  endtask
+
+  // t_randomize_solver_reply runs the +MODE=phased rows alone, so TAMPER_AT counts the
+  // phase value replies of these calls
+  task automatic phased_rounds;
+    automatic Phased ph = new;
+    automatic PhasedArr pa = new;
+    automatic int npass = 0;
+    automatic int rc;
+    ph.srandom(7);
+    pa.srandom(7);
+    for (int i = 0; i < 4; ++i) begin
+      rc = ph.randomize();
+      if (rc != 0) begin
+        npass++;
+        `checkd(ph.y > ph.x[3:0], 1'b1);
+      end
+      rc = pa.randomize();
+      if (rc != 0) begin
+        npass++;
+        `checkd(pa.k != pa.w[0][3:0], 1'b1);
+      end
+    end
+    $write("NPASS=%0d\n", npass);
+  endtask
+
+  // Every call gives a new value, also when the solver does not support assumption rounds
+  task automatic wide_rounds;
+    automatic Wide wd = new;
+    automatic int rc;
+    automatic bit [31:0] last;
+    wd.srandom(29);
+    for (int i = 0; i < 20; ++i) begin
+      rc = wd.randomize();
+      `checkd(rc, 1);
+      `checkd(wd.w != wd.v[14:0], 1);
+      if (i > 0) `checkd({wd.w, wd.v} != last, 1);
+      last = {wd.w, wd.v};
+    end
   endtask
 
   initial begin : checks
@@ -286,6 +326,12 @@ module t;
     end
     if ($test$plusargs("MODE=wide")) begin
       wide_rounds();
+      $write("*-* All Finished *-*\n");
+      $finish;
+      disable checks;
+    end
+    if ($test$plusargs("MODE=phased")) begin
+      phased_rounds();
       $write("*-* All Finished *-*\n");
       $finish;
       disable checks;
