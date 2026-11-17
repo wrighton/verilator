@@ -271,4 +271,52 @@
                     t/t_lint_contassinit_bad.v:215:10: ... Location of continuous assignment
   215 |   assign dynamic_element.elements[0] = out;
       |          ^~~~~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:222:11: Continuous assignment to variable with initial value: 'param_overlap'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  222 |   initial param_overlap[1] = 0;
+      |           ^~~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:221:10: ... Location of continuous assignment
+  221 |   assign param_overlap[SAME] = out;
+      |          ^~~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:224:11: Continuous assignment to variable with initial value: 'param_offset_overlap'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  224 |   initial param_offset_overlap[SAME+4] = 0;
+      |           ^~~~~~~~~~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:225:10: ... Location of continuous assignment
+  225 |   assign param_offset_overlap[5] = out;
+      |          ^~~~~~~~~~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:241:11: Continuous assignment to variable with initial value: 'param_table'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  241 |   initial param_table[1] = 0;
+      |           ^~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:240:10: ... Location of continuous assignment
+  240 |   assign param_table[TABLE[1]] = out;
+      |          ^~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:244:11: Continuous assignment to variable with initial value: 'param_random'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  244 |   initial param_random[$urandom_range(1, 0)] = 0;
+      |           ^~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:243:10: ... Location of continuous assignment
+  243 |   assign param_random[1] = out;
+      |          ^~~~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:250:11: Continuous assignment to variable with initial value: 'param_call'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  250 |   initial param_call[pick()] = 0;
+      |           ^~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:249:10: ... Location of continuous assignment
+  249 |   assign param_call[1] = out;
+      |          ^~~~~~~~~~
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:253:11: Continuous assignment to variable with initial value: 'param_call_sum'
+                                                     : ... note: In instance 't'
+                                                     : ... Location of variable initialization
+  253 |   initial param_call_sum[SAME + pick() - 1] = 0;
+      |           ^~~~~~~~~~~~~~
+                    t/t_lint_contassinit_bad.v:252:10: ... Location of continuous assignment
+  252 |   assign param_call_sum[1] = out;
+      |          ^~~~~~~~~~~~~~
 %Error: Exiting due to
