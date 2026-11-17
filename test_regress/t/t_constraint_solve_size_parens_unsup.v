@@ -4,19 +4,42 @@
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
 // SPDX-License-Identifier: CC0-1.0
 
-class Cls;
-  typedef struct {rand int f; rand bit [7:0] g;} st_t;
-  rand int n;
-  rand int m[2][2];
-  rand st_t s[2][2];
-  constraint c1 {solve n before m[1][0];}
-  constraint c2 {solve s[0][1].f before n;}
+class Inner;
+  rand bit [6:0] arr[];
 endclass
+
+class Holder;
+  rand Inner objects[2];
+endclass
+
+typedef struct {rand bit [6:0] q[$];} st_t;
+
+class C;
+  rand bit [6:0] n;
+  rand bit [6:0] dd[][];
+  rand st_t st;
+  rand bit [6:0] fa[3];
+  bit [6:0] nd[];
+  rand Inner in;
+  rand Holder h;
+  rand bit [6:0] q[$];
+  constraint c {
+    solve n before dd[1].size();
+    solve n before st.q.size();
+    solve st.q.size() before n;
+    solve n before h.objects[0].arr.size();
+    solve h.objects[1].arr.size() before n;
+    solve n before q[$];
+    disable soft q[$];
+    disable soft fa[1];
+    disable soft nd.size();
+    n > 0 -> disable soft fa[2];
+  }
+endclass
+
 module t;
-  Cls c;
   initial begin
-    c = new;
+    automatic C c = new;
     void'(c.randomize());
-    $finish;
   end
 endmodule

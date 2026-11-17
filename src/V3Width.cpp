@@ -4189,6 +4189,14 @@ class WidthVisitor final : public VNVisitor {
         return valuep;
     }
     void visit(AstConstraintBefore* nodep) override {
+        for (AstNodeExpr* const itemp : nodep->lhsspList()) {
+            if (!isPrimaryCallsOk(itemp, false))
+                VL_DO_DANGLING(pushDeletep(itemp->unlinkFrBack()), itemp);
+        }
+        for (AstNodeExpr* const itemp : nodep->rhsspList()) {
+            if (!isPrimaryCallsOk(itemp, false))
+                VL_DO_DANGLING(pushDeletep(itemp->unlinkFrBack()), itemp);
+        }
         userIterateAndNext(nodep->lhssp(), WidthVP{SELF, BOTH}.p());
         userIterateAndNext(nodep->rhssp(), WidthVP{SELF, BOTH}.p());
         for (const AstNodeExpr* const itemp : nodep->lhsspList()) checkPrimaryRoot(itemp, false);
@@ -4295,7 +4303,15 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstConstraintExpr* nodep) override {
         VL_RESTORER(m_inConstraintExpr);
         m_inConstraintExpr = true;
+        if (nodep->isDisableSoft() && !isPrimaryCallsOk(nodep->exprp(), true)) {
+            // Replaced, not removed, as it may be all of a 'randomize() with' body
+            FileLine* const fl = nodep->fileline();
+            nodep->replaceWith(new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         userIterateAndNext(nodep->exprp(), WidthVP{SELF, BOTH}.p());
+        if (nodep->isDisableSoft()) checkPrimaryRoot(nodep->exprp(), true);
     }
     void visit(AstConstraintForeach* nodep) override {
         if (nodep->didWidth()) return;
