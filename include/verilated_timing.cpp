@@ -193,6 +193,11 @@ void VlDelayScheduler::resumeZeroDelay() {
     m_zeroDelayesSwap.clear();
 }
 
+void VlDelayScheduler::promoteReInactive() {
+    for (VlCoroutineHandle& handle : m_reInactive) m_reactive.emplace_back(std::move(handle));
+    m_reInactive.clear();
+}
+
 bool VlDelayScheduler::resumeReactive() {
 #ifdef VL_DEBUG
     VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming Reactive region processes\n"););
@@ -217,12 +222,17 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty()) {
+    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty()
+        && m_reInactive.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
         VL_DBG_MSGF("         Delayed processes:\n");
         for (const auto& susp : m_reactive) {
             VL_DBG_MSGF("             Awaiting Reactive region resumption: ");
+            susp.dump();
+        }
+        for (const auto& susp : m_reInactive) {
+            VL_DBG_MSGF("             Awaiting Re-Inactive region resumption: ");
             susp.dump();
         }
         for (const auto& susp : m_zeroDelayed) {

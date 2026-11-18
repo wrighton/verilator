@@ -4685,8 +4685,9 @@ void VerilatedEvalLoop::evalImpl() {
         } while (m_model.evalObs());
         if VL_CONSTEXPR_CXX17 (Profiling) m_profilerp->sectionPop();  // loop obs
         reacted = false;
+        uint32_t passIterCount = 0;
         while (m_model.evalReact()) {
-            checkConvergence(++reactIterCount, "Reactive", &VerilatedModel::dumpTriggersReact);
+            checkConvergence(++passIterCount, "Reactive", &VerilatedModel::dumpTriggersReact);
             reacted = true;
         }
     } while (reacted);

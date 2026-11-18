@@ -1169,17 +1169,20 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_ANY_TRIGGERED,                "anyTriggered",           false,  CLEAN,  false,      "r") \
     macro(SCHED_AWAITING_CURRENT_TIME,        "awaitingCurrentTime",    PURE,   CLEAN,  false,      "") \
     macro(SCHED_AWAITING_REACTIVE,            "awaitingReactive",       PURE,   CLEAN,  false,      "") \
+    macro(SCHED_AWAITING_RE_INACTIVE,         "awaitingReInactive",     PURE,   CLEAN,  false,      "") \
     macro(SCHED_AWAITING_ZERO_DELAY,          "awaitingZeroDelay",      PURE,   CLEAN,  false,      "") \
     macro(SCHED_READY,                        "ready",                  false,  CLEAN,  false,      "r") \
     macro(SCHED_MOVE_TO_RESUME_QUEUE,         "moveToResumeQueue",      false,  CLEAN,  false,      "r") \
     macro(SCHED_COLLECT_FORK_STARTS,          "collectForkStarts",      false,  CLEAN,  false,      "") \
     macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_DO_POST_UPDATES,              "doPostUpdates",          false,  CLEAN,  false,      "") \
+    macro(SCHED_EMPTY,                        "empty",                  PURE,   CLEAN,  false,      "") \
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_EVENT_TRIGGER,                "eventTrigger",           false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_FORK_START,                   "forkStart",              false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(SCHED_POST_UPDATE,                  "postUpdate",             false,  CLEAN,  AWAITABLE,  "rrrr") \
+    macro(SCHED_PROMOTE_RE_INACTIVE,          "promoteReInactive",      false,  CLEAN,  false,      "") \
     macro(SCHED_QUEUE_WAIT,                   "queueWait",              false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_REACTIVE,                     "reactive",               false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(SCHED_RESUME,                       "resume",                 false,  CLEAN,  false,      "TODO") \
