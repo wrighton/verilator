@@ -8909,6 +8909,30 @@ class LinkDotResolveVisitor final : public VNVisitor {
         }
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
+    // The instance, or top module, holding the scope an upward name starts with, if that scope
+    // is not itself an instance or a module, nor in a package or class
+    static const VSymEnt* upwardScopeInstance(const VSymEnt* firstSymp) {
+        const VSymEnt* symp = firstSymp;
+        while (symp && !VN_IS(symp->nodep(), Cell) && !VN_IS(symp->nodep(), NodeModule)) {
+            symp = symp->parentp();
+        }
+        // Only a top module has a module symbol of its own; packages and classes do not count
+        if (symp == firstSymp || !symp) return nullptr;
+        return VN_IS(symp->nodep(), Cell) || VN_IS(symp->nodep(), Module) ? symp : nullptr;
+    }
+    // True if an instance of the current module resolves the first identifier of a name to
+    // another node than firstSymp's (an imported name has a symbol of its own in each importer)
+    bool assertControlFirstVaries(FileLine* fl, const string& firstName,
+                                  const VSymEnt* firstSymp) {
+        for (VSymEnt* const cellSymp : m_statep->moduleInstanceSyms(m_modp)) {
+            string baddot;
+            VSymEnt* okSymp = nullptr;
+            const VSymEnt* const symp
+                = m_statep->findDotted(fl, cellSymp, firstName, baddot, okSymp, true);
+            if (!symp || symp->nodep() != firstSymp->nodep()) return true;
+        }
+        return false;
+    }
     static bool isAssertControlTarget(const AstNode* nodep) {
         return VN_IS(nodep, Cell) || VN_IS(nodep, NodeBlock) || VN_IS(nodep, GenBlock)
                || VN_IS(nodep, NodeFTask) || VN_IS(nodep, Module);
@@ -8920,7 +8944,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     // Select the sites of an upward name for every instance of the current module. Instances
     // can reach differently elaborated scopes: each scope's sites are then added as optional
-    // references, which the scoped pass keeps only in the instances that reach that scope.
+    // references, which the scoped pass keeps only in the instances that reach that scope. The
+    // references are named as written from the first identifier, so the scoped pass resolves
+    // them for each instance as the name itself (IEEE 1800-2023 23.8): a first scope within the
+    // instance holding the sites, such as a generate block, finds their state in that instance.
     void assertControlUpward(AstNodeExpr* itemp, AstAssertCtlArgs* argsp, const string& path,
                              const string& firstName,
                              std::unordered_map<string, AstAssertCtlTarget*>& targets) {
@@ -8941,16 +8968,36 @@ class LinkDotResolveVisitor final : public VNVisitor {
             const VSymEnt* const firstSymp = m_statep->findDotted(itemp->fileline(), cellSymp,
                                                                   firstName, baddot, okSymp, true);
             AstNode* const targetp = foundp ? foundp->nodep() : nullptr;
+            if (!isAssertControlTarget(targetp)) {
+                itemp->v3error("Assertion control target is not a scope or assertion from '"
+                               << AstNode::prettyName(assertionScopePath(cellSymp)) << "': '"
+                               << AstNode::prettyName(path) << "' (IEEE 1800-2023 20.11).");
+                return;
+            }
             const VSymEnt* instanceSymp = foundp;
             while (
                 instanceSymp
                 && !(VN_IS(instanceSymp->nodep(), Cell) || VN_IS(instanceSymp->nodep(), Module))) {
                 instanceSymp = instanceSymp->parentp();
             }
+            if (!instanceSymp) {
+                // A scope of a package, class or compilation unit, reached from this instance
+                itemp->v3warn(E_UNSUPPORTED,
+                              "Unsupported: upward assertion control scope outside an instance "
+                              "from '"
+                                  << AstNode::prettyName(assertionScopePath(cellSymp)) << "': '"
+                                  << AstNode::prettyName(path) << "'");
+                return;
+            }
+            // The target is found down from the first identifier, and its instance is below that
+            // scope or holds it, unless a later name was found outside the first scope
+            UASSERT_OBJ(firstSymp, itemp,
+                        "Upward assertion control scope without its first scope");
             string instancePath;
             string childPath;
-            if (!isAssertControlTarget(targetp) || !firstSymp
-                || !assertionRelativeScopePath(instanceSymp, firstSymp, instancePath)
+            string holdingPath;
+            if ((!assertionRelativeScopePath(instanceSymp, firstSymp, instancePath)
+                 && !assertionRelativeScopePath(firstSymp, instanceSymp, holdingPath))
                 || !assertionRelativeScopePath(foundp, firstSymp, childPath)) {
                 itemp->v3error("Assertion control target is not a scope or assertion from '"
                                << AstNode::prettyName(assertionScopePath(cellSymp)) << "': '"
@@ -9003,17 +9050,23 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 if (firstName == "$root") continue;
                 string baddot;
                 VSymEnt* okSymp = nullptr;
-                const VSymEnt* symp = m_statep->findAssertCtlDotted(
+                const VSymEnt* const firstSymp = m_statep->findAssertCtlDotted(
                     itemp->fileline(), m_curSymp, firstName, baddot, okSymp, true);
                 // Not found yet, or owned by an instance below the top: not a class, package,
                 // $unit, top module or top interface
-                if (!symp) dependent = true;
+                if (!firstSymp) dependent = true;
+                const VSymEnt* symp = firstSymp;
                 for (; symp; symp = symp->parentp()) {
                     if (VN_IS(symp->nodep(), NodeModule)) break;
                     if (VN_IS(symp->nodep(), Cell)) {
                         if (symp->parentp() != m_statep->rootEntp()) dependent = true;
                         break;
                     }
+                }
+                // Or, outside a class, found differently by the instances of the class's module
+                if (firstSymp && !(symp && VN_IS(symp->nodep(), Class)) && VN_IS(m_modp, Class)
+                    && assertControlFirstVaries(itemp->fileline(), firstName, firstSymp)) {
+                    dependent = true;
                 }
             }
             nodep->instanceDependent(dependent);
@@ -9089,11 +9142,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (firstLocal && assertionRelativeScopePath(instanceSymp, m_modSymp, instancePath)
                 && assertionRelativeScopePath(foundp, m_modSymp, childPath)) {
                 // Within the calling instance
-            } else if (!firstLocal && firstSymp && firstSymp->parentp() != m_statep->rootEntp()
-                       && assertionRelativeScopePath(instanceSymp, firstSymp, instancePath)
-                       && assertionRelativeScopePath(foundp, firstSymp, childPath)) {
-                // Upward name, as written from the first identifier, which the scoped pass
-                // resolves for each instance
+            } else if (!firstLocal && firstSymp
+                       && (VN_IS(firstSymp->nodep(), Cell) || upwardScopeInstance(firstSymp)
+                           || assertControlFirstVaries(itemp->fileline(), firstName, firstSymp))) {
+                // Upward name, as written from the first identifier, an instance or a scope such
+                // as a generate block within one, or found differently by the instances, which
+                // the scoped pass resolves for each instance (IEEE 1800-2023 23.8)
                 assertControlUpward(itemp, nodep, path, firstName, targets);
                 continue;
             } else {
