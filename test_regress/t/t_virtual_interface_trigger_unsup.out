@@ -1,8 +1,16 @@
+%Error-UNSUPPORTED: t/t_virtual_interface_trigger_unsup.v:20:7: Unsupported: virtual interface trigger on 'int$[string]' type
+                                                              : ... note: In instance 't.oif'
+   20 |   int am[string];
+      |       ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_virtual_interface_trigger_unsup.v:19:11: Unsupported: virtual interface trigger on 'chandle' type
+                                                               : ... note: In instance 't.oif'
+   19 |   chandle h;
+      |           ^
 %Error-UNSUPPORTED: t/t_virtual_interface_trigger_unsup.v:14:7: Unsupported: virtual interface trigger on 'int$[string]' type
                                                               : ... note: In instance 't.uif'
    14 |   int aa[string];
       |       ^~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_virtual_interface_trigger_unsup.v:13:9: Unsupported: virtual interface trigger on 'event$[$]$[0:1]' type
                                                               : ... note: In instance 't.uif'
    13 |   event eaq[2][$];

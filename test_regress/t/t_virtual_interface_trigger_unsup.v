@@ -14,13 +14,23 @@ interface unsup_if;
   int aa[string];
 endinterface
 
+// Declared after the other, its members are reported first, by the names of the interfaces
+interface other_unsup_if;
+  chandle h;
+  int am[string];
+endinterface
+
 module t;
   unsup_if uif ();
   virtual unsup_if vif = uif;
+  other_unsup_if oif ();
+  virtual other_unsup_if vof = oif;
   event e;
 
   initial begin
+    vof.am["y"] = 2;
     vif.s = null;
+    vof.h = null;
     vif.evq.push_back(e);
     vif.evd = new[1];
     vif.evaq.delete();
