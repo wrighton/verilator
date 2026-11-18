@@ -58,10 +58,10 @@ for name, value in (('sum_a', '0001001'), ('prod_a', '0001010'), ('and_a', '0001
                     ('or_a', '0001100'), ('xor_a', '0001101')):
     test.file_grep(solver_log,
                    r'\(__Vbv \(= +\(select ' + name + r' #x00000000\) #b' + value + r'\)\)')
-test.file_grep(solver_log, r'\(__Vbool +\(__Vbv \(= \(select fixed #x00000000\) #b0000101\)\)\)')
-test.file_grep(
-    solver_log,
-    r'\(__Vbool +\(__Vbv \(= \(select \(select grid #x00000000\) #x00000000\) #b0000110\)\)\)')
+ite = r'\(ite \(__Vbool sel\) +\(__Vbv \(= '
+test.file_grep(solver_log, ite + r'\(select fixed #x00000000\) #b0000101\)\) #b1\)')
+test.file_grep(solver_log,
+               ite + r'\(select \(select grid #x00000000\) #x00000000\) #b0000110\)\) #b1\)')
 # Without array variables the solver gets QF_BV, which z3 solves incrementally faster
 test.file_grep(solver_log, r'\(set-logic QF_BV\)')
 

@@ -135,6 +135,17 @@ class NestedDynFree;
 endclass
 
 // A null element, whose constraint its guard eliminates (IEEE 1800-2023 18.5.12)
+class NestedDynNull;
+  rand NestedHolder rows[];
+  constraint c {foreach (rows[i]) if (rows[i] != null) rows[i].inner.val == 8'h33;}
+
+  function new();
+    rows = new[3];
+    rows[0] = new();
+    rows[2] = new();
+  endfunction
+endclass
+
 module t;
   OuterDyn od;
   OuterDyn od_arr[5];
@@ -307,6 +318,15 @@ module t;
         foreach (nf.amap[k]) `checkd(nf.amap[k].inner.val inside {[8'h40 : 8'h4f]}, 1);
         `checkd(nf.amap[0].inner.val != 8'h4d, 1);
       end
+    end
+
+    begin
+      automatic NestedDynNull nn = new;
+      automatic int result;
+      result = nn.randomize();
+      `checkd(result, 1);
+      `checkd(nn.rows[0].inner.val, 8'h33);
+      `checkd(nn.rows[2].inner.val, 8'h33);
     end
 
     $write("*-* All Finished *-*\n");
