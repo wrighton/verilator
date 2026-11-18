@@ -144,28 +144,68 @@ AstNodeExpr* RandomizeUtil::newIdxSelp(FileLine* const fl, AstNodeExpr* const ar
     AstNodeDType* const arrDtp = arrp->dtypep()->skipRefp();
     // foreach gives the declared index, a select takes the offset
     AstNodeExpr* const offsetp
-        = newElemOffsetp(fl, arrDtp, new AstVarRef{fl, idxVarp, VAccess::READ});
-    AstNodeExpr* selp;
-    if (VN_IS(arrDtp, UnpackArrayDType)) {
-        selp = new AstArraySel{fl, arrp, offsetp};
-    } else {
-        selp = new AstCMethodHard{fl, arrp, VCMethod::ARRAY_AT, offsetp};
-    }
-    selp->dtypep(arrDtp->subDTypep());
-    return selp;
+        = RandomizeUtil::newElemOffsetp(fl, arrDtp, new AstVarRef{fl, idxVarp, VAccess::READ});
+    if (VN_IS(arrDtp, UnpackArrayDType)) return new AstArraySel{fl, arrp, offsetp};
+    if (VN_IS(arrDtp, QueueDType)) return new AstQueueSel{fl, arrp, offsetp};
+    if (VN_IS(arrDtp, AssocArrayDType)) return new AstAssocSel{fl, arrp, offsetp};
+    if (VN_IS(arrDtp, WildcardArrayDType)) return new AstWildcardSel{fl, arrp, offsetp};
+    return new AstDynArraySel{fl, arrp, offsetp};
 }
 
 AstNodeExpr* RandomizeUtil::newElemSelp(FileLine* const fl, AstNodeExpr* arrp,
                                         const std::vector<AstVar*>& idxVarps) {
-    for (AstVar* const idxVarp : idxVarps) arrp = newIdxSelp(fl, arrp, idxVarp);
+    for (AstVar* const idxVarp : idxVarps) arrp = RandomizeUtil::newIdxSelp(fl, arrp, idxVarp);
     return arrp;
 }
 
 bool RandomizeUtil::isClassHandleArray(AstVar* varp) {
-    AstNodeDType* dtypep = varp->dtypep()->skipRefp();
-    if (!dtypep->isNonPackedArray()) return false;
-    while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
-    return VN_IS(dtypep, ClassRefDType);
+    return varp->dtypep()->skipRefp()->isNonPackedArray()
+           && VN_IS(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
+}
+
+// The random index select into an array, random or not as randArray, that exprp reads through
+static AstNodeExpr*
+randIndexSelImpp(AstNodeExpr* exprp, bool randArray,
+                 const std::function<bool(const AstNodeExpr* indexp)>& isRandIndexp) {
+    // exprp is the select itself, or reached from it through member and element selects and
+    // array methods, e.g. 'arr[idx].q.size()'. Each step is to the first operand, fromp.
+    for (AstNodeExpr* curp = exprp;;) {
+        AstNodeExpr* fromp;
+        AstNodeExpr* indexp = nullptr;
+        if (AstArraySel* const arraySelp = VN_CAST(curp, ArraySel)) {
+            fromp = arraySelp->fromp();
+            indexp = arraySelp->bitp();
+        } else if (AstAssocSel* const assocSelp = VN_CAST(curp, AssocSel)) {
+            fromp = assocSelp->fromp();
+            indexp = assocSelp->bitp();
+        } else if (AstDynArraySel* const selp = VN_CAST(curp, DynArraySel)) {
+            fromp = selp->fromp();
+            indexp = selp->bitp();
+        } else if (AstQueueSel* const selp = VN_CAST(curp, QueueSel)) {
+            fromp = selp->fromp();
+            if (!selp->fromBack()) indexp = selp->bitp();
+        } else if (AstCMethodHard* const methodp = VN_CAST(curp, CMethodHard)) {
+            fromp = methodp->fromp();
+        } else if (AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+            fromp = structSelp->fromp();
+        } else if (AstMemberRef* const memberRefp = VN_CAST(curp, MemberRef)) {
+            fromp = memberRefp->fromp();
+        } else {
+            return nullptr;
+        }
+        if (indexp && (fromp->user1() != 0) == randArray && isRandIndexp(indexp)) return curp;
+        curp = fromp;
+    }
+}
+
+AstNodeExpr* RandomizeUtil::randIndexSelp(AstNodeExpr* exprp,
+                                          bool (*isRandIndexp)(const AstNodeExpr* indexp)) {
+    return randIndexSelImpp(exprp, false, isRandIndexp);
+}
+
+AstNodeExpr* RandomizeUtil::randArrayIndexSelp(
+    AstNodeExpr* exprp, const std::function<bool(const AstNodeExpr* indexp)>& isRandIndexp) {
+    return randIndexSelImpp(exprp, true, isRandIndexp);
 }
 
 AstNodeExpr* RandomizeUtil::newElemModeOffp(AstNodeExpr* const modesp, AstNodeExpr* const indexp) {
@@ -179,35 +219,4 @@ AstNodeExpr* RandomizeUtil::newMemberRefp(FileLine* const fl, AstNodeExpr* const
                                           AstVar* const varp) {
     if (objp) return new AstMemberRef{fl, objp->cloneTreePure(false), varp};
     return new AstVarRef{fl, VN_AS(varp->user2p(), Class), varp, VAccess::READ};
-}
-
-AstNodeExpr* RandomizeUtil::randIndexSelp(AstNodeExpr* exprp,
-                                          bool (*isRandIndexp)(const AstNodeExpr* indexp)) {
-    // exprp is the select itself, or reached from it through member and element selects and
-    // array methods, e.g. 'arr[idx].q.size()'. Each step is to the first operand, fromp.
-    for (AstNodeExpr* curp = exprp;;) {
-        AstNodeExpr* fromp;
-        AstNodeExpr* indexp = nullptr;
-        if (AstArraySel* const arraySelp = VN_CAST(curp, ArraySel)) {
-            fromp = arraySelp->fromp();
-            indexp = arraySelp->bitp();
-        } else if (AstDynArraySel* const selp = VN_CAST(curp, DynArraySel)) {
-            fromp = selp->fromp();
-            indexp = selp->bitp();
-        } else if (AstQueueSel* const selp = VN_CAST(curp, QueueSel)) {
-            fromp = selp->fromp();
-            if (!selp->fromBack()) indexp = selp->bitp();
-        } else if (AstCMethodHard* const methodp = VN_CAST(curp, CMethodHard)) {
-            fromp = methodp->fromp();
-            if (methodp->method() == VCMethod::ARRAY_AT) indexp = methodp->pinsp();
-        } else if (AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
-            fromp = structSelp->fromp();
-        } else if (AstMemberRef* const memberRefp = VN_CAST(curp, MemberRef)) {
-            fromp = memberRefp->fromp();
-        } else {
-            return nullptr;
-        }
-        if (indexp && !fromp->user1() && isRandIndexp(indexp)) return curp;
-        curp = fromp;
-    }
 }

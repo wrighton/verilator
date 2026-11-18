@@ -186,6 +186,17 @@ static bool isSizeBackedStructContainer(const AstVar* varp) {
 }
 
 // Return the index of an array element select
+// Element select of a dynamic array or queue counted from the front, else nullptr
+static const AstNodeSel* frontElemSelp(const AstNode* nodep) {
+    if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
+        return selp->fromBack() ? nullptr : selp;
+    }
+    return VN_CAST(nodep, DynArraySel);
+}
+static AstNodeSel* frontElemSelp(AstNode* nodep) {
+    return const_cast<AstNodeSel*>(frontElemSelp(static_cast<const AstNode*>(nodep)));
+}
+
 static AstNodeExpr* selIndexp(AstNode* selp) {
     if (AstNodeSel* const nodeSelp = VN_CAST(selp, NodeSel)) return nodeSelp->bitp();
     return VN_AS(selp, CMethodHard)->pinsp();
@@ -1131,6 +1142,55 @@ public:
 //######################################################################
 // Visitor that turns constraints into template strings for solvers
 
+// Registration statements are collected separately from constraint text. The native
+// buffers are class members, while these holders live only during SMT lowering.
+struct StagedFieldGroup final {
+    AstClass* ownerp = nullptr;
+    StagedFieldGroup* parentp = nullptr;  // Inline group shares its class's phase indicator
+    AstVar* phasep = nullptr;
+    AstTask* resetp = nullptr;
+    AstTask* registerp = nullptr;
+    AstVar* registerGenp = nullptr;
+    AstBegin* registrationsp = nullptr;
+};
+
+static AstClass* stagedFieldOwner(AstClass* classp) {
+    while (classp->extendsp()) classp = classp->extendsp()->classp();
+    return classp;
+}
+
+static AstVar* newStagedMemberp(StagedFieldGroup& group, VMemberMap& memberMap,
+                                V3UniqueNames& names, const std::string& name,
+                                AstNodeDType* const dtypep) {
+    AstVar* const varp
+        = new AstVar{group.ownerp->fileline(), VVarType::MEMBER, names.get(name), dtypep};
+    varp->user2p(group.ownerp);
+    group.ownerp->addMembersp(varp);
+    memberMap.insert(group.ownerp, varp);
+    return varp;
+}
+
+static AstTask* newStagedTaskp(StagedFieldGroup& group, VMemberMap& memberMap,
+                               V3UniqueNames& names, const std::string& name) {
+    AstTask* const taskp = new AstTask{group.ownerp->fileline(), names.get(name)};
+    taskp->classMethod(true);
+    group.ownerp->addMembersp(taskp);
+    memberMap.insert(group.ownerp, taskp);
+    return taskp;
+}
+
+// Staged storage is declared on its owner, which may be a base of the caller's class.
+static AstVarRef* newStagedRefp(FileLine* const fl, AstVar* const varp, const VAccess access) {
+    return new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, access};
+}
+
+static AstNodeStmt* newStagedTaskCallp(FileLine* const fl, AstTask* const taskp,
+                                       AstClass* const ownerp) {
+    AstTaskRef* const callp = new AstTaskRef{fl, taskp};
+    callp->classOrPackagep(ownerp);
+    return callp->makeStmt();
+}
+
 class ConstraintExprVisitor final : public VNVisitor {
     // NODE STATE
     // AstVar::user3() -> bool. Handled in constraints
@@ -1146,6 +1206,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstVar* const m_genp;  // VlRandomizer variable of the class
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
+    bool m_inSoftItem = false;  // Keep soft payload/name grouping when deferring array layouts
+    AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     bool m_structSel = false;  // Marks when inside structSel
                                // (used to format "%s.%s" for struct arrays and nested structs)
@@ -1155,6 +1217,17 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string> m_inlineWrittenVars;  // Per-instance tracking for inline constraints
     std::set<std::string> m_setupWrittenVars;  // Select paths registered by this setup
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
+    // Disjunction "(or ...)" that a random index selects one of the objects of a rand handle
+    // array read by the comparison being formatted, which conjoins it (see
+    // lowerRandIndexedObjectMember)
+    AstNodeExpr* m_objIndexValidp = nullptr;
+    bool m_inComparison = false;  // Formatting the operands of a comparison
+    uint32_t m_objIndexValidations = 0;  // Comparisons that took the validity of an object select
+    uint32_t m_randIndexLowerings = 0;  // Struct or object selects at a random index lowered
+    bool m_objIndexValidated = false;  // The operand just formatted is a comparison that took
+                                       // the validity of a random object select
+    // Why a random object select here cannot be required valid, or nullptr
+    const char* m_objIndexRejectp = nullptr;
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
     const AstArraySel* m_inRangeSelp = nullptr;  // Select already guarded by its range check
@@ -1170,11 +1243,13 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string> m_constraintVars;
     // Constraint replacing the top-level if whose folded names m_constraintVars holds
     const AstConstraintExpr* m_foldTakerp = nullptr;
-    AstVar* m_foldErrorVarp = nullptr;  // Error status taken over with m_foldTakerp
     struct GuardItem final {
         AstVar* errorVarp = nullptr;  // Out-of-band ERROR of this active constraint item
     };
     GuardItem* m_guardItemp = nullptr;  // Shared by nested formatting within one item
+    // Residual guard predicates validate reduction receivers after their iterators are bound.
+    bool m_inGuardPredicate = false;
+    AstVar* m_foldErrorVarp = nullptr;  // Error status taken over with m_foldTakerp
     // Where the variable references being lowered record their solver names. Set by
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
@@ -1183,12 +1258,14 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::set<std::string>* m_sizeGuardVarsp = nullptr;  // Not part of soft payload identity
     // Condition that the arrays reduced in the current constraint keep their current sizes
     AstNodeExpr* m_sizeGatep = nullptr;
+    bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
+    AstBegin* m_valuePreparationp = nullptr;  // Owns preparation before an expression's use
+    StagedFieldGroup* m_stagedFieldsp = nullptr;
+    bool m_stagingField = false;  // Canonical name is being lowered for a staged member
     bool m_inFuncArg = false;  // Registering the random variables of a function argument
     std::set<std::string> m_funcArgNames;  // Random function arguments in the current item
     std::set<std::string> m_itemVarNames;  // Other random variables in the current item
     std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
-    bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
-    AstBegin* m_valuePreparationp = nullptr;  // Owns preparation before an expression's use
     // Solver names of the fields of objects in arrays that a constraint payload names,
     // formatted as createWriteVarForClassFields registers them. Collected like
     // m_constraintVars, which has only the names of the arrays.
@@ -1666,7 +1743,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
-        handle.relink(getConstFormat(nodep));
+        handle.relink(m_inGuardPredicate ? formatStateGuardValue(nodep) : getConstFormat(nodep));
         return true;
     }
     // Make the current constraint hold only while a solver-sized array keeps its size
@@ -1719,6 +1796,15 @@ class ConstraintExprVisitor final : public VNVisitor {
             return nullptr;
         }
 
+        // A comparison takes the validity of the object selects read by its operands
+        const bool comparison = isComparison(nodep);
+        bool operandValidated = false;  // A conjunction or disjunction of a validated comparison
+        AstNodeExpr* const outerValidp = comparison ? m_objIndexValidp : nullptr;
+        if (comparison) m_objIndexValidp = nullptr;
+        // A conjunction or disjunction is a predicate again, not a value of the comparison
+        VL_RESTORER(m_inComparison);
+        m_inComparison
+            = comparison || (m_inComparison && !VN_IS(nodep, LogAnd) && !VN_IS(nodep, LogOr));
         const int lhsWidth = lhsp ? lhsp->width() : 0;
         const int rhsWidth = rhsp ? rhsp->width() : 0;
         const int thsWidth = thsp ? thsp->width() : 0;
@@ -1729,23 +1815,29 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (lhsp) {
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
+            m_objIndexValidated = false;
             lhsp = VN_AS(iterateSubtreeReturnEdits(lhsp->backp() ? lhsp->unlinkFrBack() : lhsp),
                          NodeExpr);
             lhsCondp = m_conditionp;
+            checkObjIndexValidated(nodep, operandValidated);
         }
         if (rhsp) {
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
+            m_objIndexValidated = false;
             rhsp = VN_AS(iterateSubtreeReturnEdits(rhsp->backp() ? rhsp->unlinkFrBack() : rhsp),
                          NodeExpr);
             rhsCondp = m_conditionp;
+            checkObjIndexValidated(nodep, operandValidated);
         }
         if (thsp) {
             VL_RESTORER(m_conditionp);
             m_conditionp = nullptr;
+            m_objIndexValidated = false;
             thsp = VN_AS(iterateSubtreeReturnEdits(thsp->backp() ? thsp->unlinkFrBack() : thsp),
                          NodeExpr);
             thsCondp = m_conditionp;
+            checkObjIndexValidated(nodep, operandValidated);
         }
 
         AstNodeExpr* argsp = nullptr;
@@ -1779,11 +1871,69 @@ class ConstraintExprVisitor final : public VNVisitor {
         UASSERT_OBJ(!lhsp, nodep, "Missing emitSMT %l for " << lhsp);
         UASSERT_OBJ(!rhsp, nodep, "Missing emitSMT %r for " << rhsp);
         UASSERT_OBJ(!thsp, nodep, "Missing emitSMT %t for " << thsp);
-        AstSFormatF* const newp = new AstSFormatF{nodep->fileline(), smtExpr, false, argsp};
+        AstSFormatF* newp = new AstSFormatF{nodep->fileline(), smtExpr, false, argsp};
+        m_objIndexValidated = operandValidated;
+        if (comparison) {
+            const bool validated = m_objIndexValidp;
+            if (validated) {
+                ++m_objIndexValidations;
+                newp = new AstSFormatF{nodep->fileline(), "(bvand %s (__Vbv %s))", false, newp};
+                newp->addExprsp(m_objIndexValidp);
+            }
+            m_objIndexValidated = validated;
+            m_objIndexValidp = outerValidp;
+        }
 
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return newp;
+    }
+    // A comparison that requires a random object select valid is a predicate of the constraint
+    // only as an operand of a conjunction or disjunction, not as a value
+    // A conjunction or disjunction of one is such a predicate too, so passes it on (see editSMT)
+    void checkObjIndexValidated(AstNode* const nodep, bool& validatedr) {
+        if (!m_objIndexValidated) return;
+        m_objIndexValidated = false;
+        if (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)) {
+            validatedr = true;
+            return;
+        }
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: Randomized index into an array of class "
+                                     "objects selecting a member in a predicate used as a value.");
+    }
+    static bool isComparison(const AstNode* const nodep) {
+        return VN_IS(nodep, Eq) || VN_IS(nodep, Neq) || VN_IS(nodep, Lt) || VN_IS(nodep, Lte)
+               || VN_IS(nodep, Gt) || VN_IS(nodep, Gte) || VN_IS(nodep, LtS) || VN_IS(nodep, LteS)
+               || VN_IS(nodep, GtS) || VN_IS(nodep, GteS) || VN_IS(nodep, EqCase)
+               || VN_IS(nodep, NeqCase) || VN_IS(nodep, EqWild) || VN_IS(nodep, NeqWild);
+    }
+
+    // Keep value preparation ahead of every use, inside one owned expression block.
+    // The result is visited again as an operand of the enclosing SMT expression, which
+    // leaves only an AstSFormatF unchanged; other text, such as the AstCond of a
+    // condition, would be formatted once more as a constant.
+    AstSFormatF* finishValuePreparation(AstNodeExpr* const exprp, AstBegin* const blockp) {
+        if (!blockp->stmtsp()) {
+            VL_DO_DANGLING(blockp->deleteTree(), blockp);
+            if (AstSFormatF* const fmtp = VN_CAST(exprp, SFormatF)) return fmtp;
+            return new AstSFormatF{exprp->fileline(), "%s", false, exprp};
+        }
+        blockp->addStmtsp(new AstCReturn{exprp->fileline(), exprp});
+        return newReturnedTextp(exprp->fileline(), blockp);
+    }
+    // Format one expression with its owned preparation and original range default.
+    AstSFormatF* formatValueRegion(AstNodeExpr* exprp) {
+        FileLine* const fl = exprp->fileline();
+        const int width = exprp->width();
+        if (exprp->backp()) exprp->unlinkFrBack();
+        VL_RESTORER(m_conditionp);
+        VL_RESTORER(m_valuePreparationp);
+        AstBegin* const preparationp
+            = new AstBegin{fl, m_uniqueNames.get("__VvalueRegion"), nullptr, true};
+        m_valuePreparationp = preparationp;
+        m_conditionp = nullptr;
+        exprp = VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr);
+        return finishValuePreparation(wrapWithCond(exprp, m_conditionp, width), preparationp);
     }
 
     // Runtime loop elements and function values are not independent predicate regions.
@@ -2211,13 +2361,49 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         return std::max(32, selIndexp(selp)->width());
     }
+    // Fresh compound defaults derive dependency marks from their children, not the source read.
+    class DefaultRandVisitor final : public VNVisitor {
+        void visit(AstNode* nodep) override {
+            iterateChildren(nodep);
+            if (!VN_IS(nodep, NodeVarRef) && !VN_IS(nodep, MemberRef))
+                nodep->user1(operandsRand(nodep));
+        }
+
+    public:
+        explicit DefaultRandVisitor(AstNodeExpr* nodep) { iterate(nodep); }
+    };
+    // Default of the selected value, preserving initialized fields of an aggregate entry.
+    AstNodeExpr* newIndexedDefaultp(AstNodeExpr* exprp, AstNodeExpr* selp) {
+        bool selectedDefault = VN_IS(selp->dtypep()->skipRefp(), StructDType);
+        for (AstNodeExpr* pathp = exprp; selectedDefault && pathp != selp;) {
+            AstNodeExpr* const fromp = V3Const::selectionFromp(pathp);
+            selectedDefault = fromp && pathp->isPure();
+            pathp = fromp;
+        }
+        // Other legacy STATE read paths keep their original default; the shared factory
+        // models only its documented pure selected-value path.
+        AstNodeExpr* defaultp
+            = selectedDefault ? V3Const::newSelectedDefaultp(exprp, selp, m_memberMap) : nullptr;
+        if (defaultp) {
+            // The solver takes two-state values, so unknown bits of a four-state default are
+            // zero, as in the default for other reads below; native reads keep them unknown.
+            defaultp = V3Const::constifyEdit(defaultp);
+            defaultp->foreach([](AstConst* const constp) {
+                if (!constp->num().isFourState()) return;
+                const V3Number num{constp->num()};
+                constp->num().opAssignNonXZ(num);
+            });
+            DefaultRandVisitor{defaultp};
+            return defaultp;
+        }
+        return new AstConst{exprp->fileline(), AstConst::WidthedValue{}, exprp->width(), 0};
+    }
     // Return an SMT array of the value of exprp at each element of the array selp selects
     AstSFormatF* newIndexedArrayp(AstNodeExpr* exprp, AstNodeExpr* selp) {
         // Element i is exprp with the random index of selp replaced by i, so it may read
-        // members of the array element and depend on other random variables. Elements that do
-        // not exist read as zero, the default value of a 2-state type (IEEE 1800-2023 7.4.6),
-        // which also makes 'inside' a member array of a nonexistent element false, or in an
-        // associative array as its default element (7.8.6, 7.9.11). The index
+        // members of the array element and depend on other random variables. Missing entries
+        // use the selected value's type/declaration default (IEEE 1800-2023 7.4.5, Table 7-1).
+        // Associative arrays retain their default element (7.8.6, 7.9.11). The index
         // of a fixed-size array was already truncated to the width that addresses the array,
         // as in other expressions.
         FileLine* const fl = selp->fileline();
@@ -2264,16 +2450,17 @@ class ConstraintExprVisitor final : public VNVisitor {
         const int width = exprp->width();
         AstVar* const textVarp = newTextVarp(selp);
         // Each element stores its value in the array built so far
-        AstNodeStmt* const storep
+        AstNodeStmt* bodyp
             = new AstAssign{fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
                             new AstConcatN{fl, new AstConst{fl, AstConst::String{}, "(store "},
                                            new AstVarRef{fl, textVarp, VAccess::READ}}};
-        storep->addNext(newTermAppendp(
+        bodyp->addNext(newTermAppendp(
             fl, textVarp, nullptr,
             getConstFormat(posp->width() < idxWidth ? new AstExtend{fl, posp, idxWidth} : posp)));
-        storep->addNext(newTermAppendp(fl, textVarp, nullptr,
-                                       VN_AS(iterateSubtreeReturnEdits(elemp), NodeExpr)));
-        storep->addNext(newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        bodyp->addNext(newTermAppendp(fl, textVarp, nullptr,
+                                      VN_AS(iterateSubtreeReturnEdits(elemp), NodeExpr)));
+        bodyp->addNext(newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        if (nonNullp) bodyp = new AstIf{fl, nonNullp, bodyp};
         const bool handleElem = VN_IS(selp->dtypep()->skipRefp(), ClassRefDType);
         AstNodeExpr* defaultp;  // Value of an element that does not exist
         if (assocDtp && !handleElem) {
@@ -2291,10 +2478,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
             VL_DO_DANGLING(defaultSelp->deleteTree(), defaultSelp);
         } else {
-            defaultp = new AstConst{fl, AstConst::WidthedValue{}, width, 0};
+            defaultp = newIndexedDefaultp(exprp, selp);
         }
-        AstNodeStmt* bodyp = storep;
-        if (nonNullp) bodyp = new AstIf{fl, nonNullp, storep};
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
         blockp->addDeclsp(textVarp);
@@ -2303,7 +2488,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                           new AstConst{fl, AstConst::String{},
                                        "((as const (Array (_ BitVec " + cvtToStr(idxWidth)
                                            + ") (_ BitVec " + cvtToStr(width) + "))) "}});
-        blockp->addStmtsp(newTextAppendp(fl, textVarp, getConstFormat(defaultp)));
+        AstNodeExpr* const defaultTextp
+            = assocDtp ? getConstFormat(defaultp)
+                       : VN_AS(iterateSubtreeReturnEdits(defaultp), NodeExpr);
+        blockp->addStmtsp(newTextAppendp(fl, textVarp, defaultTextp));
         blockp->addStmtsp(newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
         blockp->addStmtsp(new AstForeach{fl, headerp, bodyp});
         return new AstSFormatF{
@@ -3631,24 +3819,650 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->lhsp());
     }
+    // A negation, or an operand of an equivalence, would let an invalid random object select
+    // satisfy the constraint
+    void visit(AstLogNot* nodep) override {
+        VL_RESTORER(m_objIndexRejectp);
+        m_objIndexRejectp = "in a negation";
+        visit(static_cast<AstNodeUniop*>(nodep));
+    }
+    void visit(AstLogEq* nodep) override {
+        VL_RESTORER(m_objIndexRejectp);
+        m_objIndexRejectp = "in an equivalence";
+        visit(static_cast<AstNodeBiop*>(nodep));
+    }
+    void visit(AstXor* nodep) override {
+        VL_RESTORER(m_objIndexRejectp);
+        if (nodep->width() == 1) m_objIndexRejectp = "in an exclusive or";
+        visit(static_cast<AstNodeBiop*>(nodep));
+    }
     void visit(AstNodeTriop* nodep) override {
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->lhsp(), nodep->rhsp(), nodep->thsp());
     }
+    // State proofs of TRUE/FALSE/ERROR, all absent only when the predicate is RANDOM.
+    struct GuardResult final {
+        AstNodeExpr* truep;
+        AstNodeExpr* falsep;
+        AstNodeExpr* errorp;
+    };
+    AstVar* newGuardVarp(FileLine* const fl, AstBegin* const blockp, AstNodeDType* const dtypep) {
+        AstVar* const varp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vguard"), dtypep};
+        varp->funcLocal(true);
+        // Preserve the single stored branch/proof representation through later substitution.
+        varp->noSubst(true);
+        blockp->addDeclsp(varp);
+        return varp;
+    }
+    // Block holding expression exprp while its receivers are edited, as a declaration since it
+    // is not a statement
+    static AstBegin* newGuardReadWrapperp(FileLine* const fl, AstNodeExpr* const exprp) {
+        AstBegin* const wrapperp = new AstBegin{fl, "[GuardRead]", nullptr, false};
+        wrapperp->addDeclsp(exprp);
+        return wrapperp;
+    }
+    static AstVarRef* newGuardRefp(AstVar* const varp, const VAccess access = VAccess::READ) {
+        return new AstVarRef{varp->fileline(), varp, access};
+    }
+    struct GuardRead final {
+        bool unresolved = false;  // Receiver value depends on an unsolved index/call
+        bool sampled = false;  // Statements were emitted using the error status
+        bool checked = false;  // A nullable receiver was checked
+    };
+    static AstNodeExpr* newNoGuardErrorp(AstVar* const errorVarp) {
+        return new AstLogNot{errorVarp->fileline(), newGuardRefp(errorVarp)};
+    }
+    static bool isStateReductionWith(const AstCMethodHard* const nodep) {
+        const VCMethod method = nodep->method();
+        return !nodep->user1() && nodep->withp()
+               && (method == VCMethod::ARRAY_R_SUM || method == VCMethod::ARRAY_R_PRODUCT
+                   || method == VCMethod::ARRAY_R_AND || method == VCMethod::ARRAY_R_OR
+                   || method == VCMethod::ARRAY_R_XOR);
+    }
+    // Native STATE reductions keep checks in the callback that binds their iterators.
+    GuardRead sampleNativeGuardWith(AstWith* const withp, AstVar* const errorVarp) {
+        FileLine* const fl = withp->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardWith"), nullptr, true};
+        AstBegin* const wrapperp
+            = newGuardReadWrapperp(fl, VN_AS(withp->exprp()->unlinkFrBack(), NodeExpr));
+        const GuardRead read
+            = editGuardReceivers(wrapperp->declsp(), blockp, errorVarp, true, true);
+        AstNodeExpr* const exprp = VN_AS(wrapperp->declsp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(wrapperp->deleteTree(), wrapperp);
+        if (!read.sampled) {
+            withp->addExprp(exprp);
+            VL_DO_DANGLING(blockp->deleteTree(), blockp);
+            return read;
+        }
+        AstVar* const valueVarp = newGuardVarp(fl, blockp, withp->dtypep());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::DTyped{}, withp->dtypep()}});
+        blockp->addStmtsp(
+            new AstIf{fl, newNoGuardErrorp(errorVarp),
+                      new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), exprp}});
+        withp->addExprp(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
+        return read;
+    }
+    // Move receivers out of one cloned leaf in postorder. Every prefix is sampled once;
+    // neither prefix scans nor cloning a prefix at every member selection are necessary.
+    GuardRead editGuardReceivers(AstNode* const nodep, AstBegin* const blockp,
+                                 AstVar* const errorVarp, const bool boundIterators = false,
+                                 const bool nativeCallbacks = false) {
+        FileLine* const fl = nodep->fileline();
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            const bool stateCond = !condp->condp()->user1();
+            const bool stateValue = !condp->user1();
+            GuardRead result = editGuardReceivers(condp->condp(), blockp, errorVarp,
+                                                  boundIterators, nativeCallbacks);
+            if (!stateCond || result.unresolved) {
+                // The selected arm cannot be sampled before the condition is bound/solved.
+                result.unresolved = true;
+                return result;
+            }
+            AstBegin* const thenBlockp
+                = new AstBegin{fl, m_uniqueNames.get("__VguardThen"), nullptr, true};
+            AstBegin* const elseBlockp
+                = new AstBegin{fl, m_uniqueNames.get("__VguardElse"), nullptr, true};
+            const GuardRead thenRead = editGuardReceivers(condp->thenp(), thenBlockp, errorVarp,
+                                                          boundIterators, nativeCallbacks);
+            const GuardRead elseRead = editGuardReceivers(condp->elsep(), elseBlockp, errorVarp,
+                                                          boundIterators, nativeCallbacks);
+            result.checked |= thenRead.checked || elseRead.checked;
+            result.unresolved |= thenRead.unresolved || elseRead.unresolved;
+            if (stateValue && !result.unresolved) {
+                AstVar* const valueVarp = newGuardVarp(fl, blockp, condp->dtypep());
+                thenBlockp->addStmtsp(
+                    new AstIf{fl, newNoGuardErrorp(errorVarp),
+                              new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                                            condp->thenp()->unlinkFrBack()}});
+                elseBlockp->addStmtsp(
+                    new AstIf{fl, newNoGuardErrorp(errorVarp),
+                              new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                                            condp->elsep()->unlinkFrBack()}});
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, condp->condp()->unlinkFrBack(), thenBlockp, elseBlockp}});
+                condp->replaceWith(newGuardRefp(valueVarp));
+                VL_DO_DANGLING(pushDeletep(condp), condp);
+                result.sampled = true;
+            } else if (thenRead.sampled || elseRead.sampled) {
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, condp->condp()->cloneTree(false), thenBlockp, elseBlockp}});
+                result.sampled = true;
+            } else {
+                VL_DO_DANGLING(thenBlockp->deleteTree(), thenBlockp);
+                VL_DO_DANGLING(elseBlockp->deleteTree(), elseBlockp);
+            }
+            return result;
+        }
+        if (nativeCallbacks) {
+            if (AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
+                if (isStateReductionWith(methodp)) {
+                    GuardRead result = editGuardReceivers(methodp->fromp(), blockp, errorVarp,
+                                                          boundIterators, nativeCallbacks);
+                    const GuardRead body = sampleNativeGuardWith(methodp->withp(), errorVarp);
+                    result.unresolved |= body.unresolved;
+                    result.sampled |= body.sampled;
+                    result.checked |= body.checked;
+                    return result;
+                }
+            }
+        }
+        AstNodeExpr* fromp = nullptr;
+        if (AstMemberRef* const selp = VN_CAST(nodep, MemberRef)) {
+            fromp = selp->fromp();
+        } else if (AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
+            fromp = callp->fromp();
+        }
+        bool fromUnresolved = false;
+        GuardRead result;
+        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode *childp = opp, *nextp; childp; childp = nextp) {
+                nextp = childp->nextp();
+                const GuardRead child = editGuardReceivers(childp, blockp, errorVarp,
+                                                           boundIterators, nativeCallbacks);
+                if (childp == fromp) fromUnresolved = child.unresolved;
+                result.unresolved |= child.unresolved;
+                result.sampled |= child.sampled;
+                result.checked |= child.checked;
+            }
+        }
+        // Propagate unsolved value dependencies once, not by rescanning each receiver prefix.
+        if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            result.unresolved |= selp->bitp()->user1() != 0;
+        } else if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+            result.unresolved |= callp->user1() != 0;
+        } else if (VN_IS(nodep, LambdaArgRef)) {
+            // Native with callbacks already bind iterators; SMT binding occurs later.
+            result.unresolved |= !boundIterators;
+        }
+        // The child's root may have become a sampled conditional value.
+        if (AstMemberRef* const selp = VN_CAST(nodep, MemberRef)) {
+            fromp = selp->fromp();
+        } else if (AstMethodCall* const callp = VN_CAST(nodep, MethodCall)) {
+            fromp = callp->fromp();
+        }
+        if (fromp && fromp->isClassHandleValue() && !fromUnresolved) {
+            AstVar* const receiverVarp = newGuardVarp(fl, blockp, fromp->dtypep());
+            fromp->replaceWith(newGuardRefp(receiverVarp));
+            AstNodeStmt* const samplep
+                = new AstAssign{fl, newGuardRefp(receiverVarp, VAccess::WRITE), fromp};
+            samplep->addNext(new AstIf{
+                fl, new AstEq{fl, newGuardRefp(receiverVarp), new AstConst{fl, AstConst::Null{}}},
+                new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                              new AstConst{fl, AstConst::BitTrue{}}}});
+            blockp->addStmtsp(new AstIf{fl, newNoGuardErrorp(errorVarp), samplep});
+            result.sampled = result.checked = true;
+        }
+        return result;
+    }
+    static AstNodeExpr* newGuardJoinp(FileLine* const fl, AstNodeExpr* const lhsp,
+                                      AstNodeExpr* const rhsp, const bool both) {
+        if (lhsp && rhsp) {
+            if (both) return new AstLogAnd{fl, lhsp, rhsp};
+            return new AstLogOr{fl, lhsp, rhsp};
+        }
+        if (!both) return lhsp ? lhsp : rhsp;
+        if (lhsp) VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+        if (rhsp) VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
+        return nullptr;
+    }
+    AstNodeExpr* newGuardProofp(AstNodeExpr* const exprp, AstBegin* const blockp) {
+        if (!exprp) return nullptr;
+        AstVar* const varp = newGuardVarp(exprp->fileline(), blockp, blockp->findBitDType());
+        blockp->addStmtsp(
+            new AstAssign{exprp->fileline(), newGuardRefp(varp, VAccess::WRITE), exprp});
+        return newGuardRefp(varp);
+    }
+    struct GuardFlags final {
+        AstVar* trueVarp;
+        AstVar* falseVarp;
+        AstVar* errorVarp;
+        bool state;
+    };
+    using GuardFlagsMap = std::map<const AstNodeExpr*, GuardFlags>;
+    static void recordGuardFlags(const AstNodeExpr* const exprp, const GuardResult& result,
+                                 GuardFlagsMap& flags) {
+        const auto varp = [](AstNodeExpr* const refp) -> AstVar* {
+            return refp ? VN_AS(refp, VarRef)->varp() : nullptr;
+        };
+        flags.emplace(exprp, GuardFlags{varp(result.truep), varp(result.falsep),
+                                        varp(result.errorp), !exprp->user1()});
+    }
+    GuardResult newGuardResult(AstNodeExpr* const exprp, AstBegin* const blockp,
+                               GuardFlagsMap& flags) {
+        FileLine* const fl = exprp->fileline();
+        // Recurse even for all-state predicates: FALSE && ERROR and TRUE || ERROR must sift
+        // out the invalid leaf in either operand order (IEEE 1800-2023 18.5.12).
+        if (const AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+            const GuardResult child = newGuardResult(notp->lhsp(), blockp, flags);
+            const GuardResult result{child.falsep, child.truep, child.errorp};
+            recordGuardFlags(exprp, result, flags);
+            return result;
+        }
+        const bool isAnd = VN_IS(exprp, LogAnd);
+        if (isAnd || VN_IS(exprp, LogOr)) {
+            const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+            const GuardResult lhs = newGuardResult(biopp->lhsp(), blockp, flags);
+            const GuardResult rhs = newGuardResult(biopp->rhsp(), blockp, flags);
+            AstNodeExpr* const truep
+                = newGuardProofp(newGuardJoinp(fl, lhs.truep, rhs.truep, isAnd), blockp);
+            AstNodeExpr* const falsep
+                = newGuardProofp(newGuardJoinp(fl, lhs.falsep, rhs.falsep, !isAnd), blockp);
+            AstNodeExpr* errorp = newGuardJoinp(fl, lhs.errorp, rhs.errorp, false);
+            AstNodeExpr* const dominantp = isAnd ? falsep : truep;
+            if (errorp && dominantp) {
+                errorp = new AstLogAnd{fl, new AstLogNot{fl, dominantp->cloneTree(false)}, errorp};
+            }
+            const GuardResult result{truep, falsep, newGuardProofp(errorp, blockp)};
+            recordGuardFlags(exprp, result, flags);
+            return result;
+        }
+        AstVar* const errorVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        AstAssign* const initp = new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                               new AstConst{fl, AstConst::BitFalse{}}};
+        blockp->addStmtsp(initp);
+        // A single clone is edited by moving receiver paths, not cloning each path prefix.
+        // Ordinary cloning also preserves legal state calls that are not classified pure.
+        AstBegin* const wrapperp = newGuardReadWrapperp(fl, exprp->cloneTree(false));
+        const GuardRead read
+            = editGuardReceivers(wrapperp->declsp(), blockp, errorVarp, false, !exprp->user1());
+        AstNodeExpr* const valuep = VN_AS(wrapperp->declsp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(wrapperp->deleteTree(), wrapperp);
+        AstNodeExpr* const errorp = read.checked ? newGuardRefp(errorVarp) : nullptr;
+        if (!read.sampled) {
+            VL_DO_DANGLING(initp->unlinkFrBack()->deleteTree(), initp);
+            VL_DO_DANGLING(errorVarp->unlinkFrBack()->deleteTree(), errorVarp);
+        }
+        if (exprp->user1()) {
+            VL_DO_DANGLING(valuep->deleteTree(), valuep);
+            const GuardResult result{nullptr, nullptr, errorp};
+            recordGuardFlags(exprp, result, flags);
+            return result;
+        }
+        AstVar* const trueVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        AstVar* const falseVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(trueVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(falseVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        AstNodeExpr* sampledValuep = valuep;
+        if (errorp) {
+            // Native reductions may set ERROR during evaluation. Neither truth proof may be
+            // assigned until the complete leaf has been evaluated and its status rechecked.
+            AstVar* const valueVarp = newGuardVarp(fl, blockp, valuep->dtypep());
+            blockp->addStmtsp(
+                new AstIf{fl, newNoGuardErrorp(errorVarp),
+                          new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), valuep}});
+            sampledValuep = newGuardRefp(valueVarp);
+        }
+        AstNodeStmt* samplep = new AstAssign{fl, newGuardRefp(trueVarp, VAccess::WRITE),
+                                             new AstLogNot{fl, new AstLogNot{fl, sampledValuep}}};
+        samplep->addNext(new AstAssign{fl, newGuardRefp(falseVarp, VAccess::WRITE),
+                                       new AstLogNot{fl, newGuardRefp(trueVarp)}});
+        if (errorp) samplep = new AstIf{fl, newNoGuardErrorp(errorVarp), samplep};
+        blockp->addStmtsp(samplep);
+        const GuardResult result{newGuardRefp(trueVarp), newGuardRefp(falseVarp), errorp};
+        recordGuardFlags(exprp, result, flags);
+        return result;
+    }
+    AstNodeStmt* newGuardErrorSetp(AstNode* const nodep) {
+        UASSERT_OBJ(m_guardItemp, nodep, "Guard formatting outside a constraint item");
+        FileLine* const fl = nodep->fileline();
+        if (!m_guardItemp->errorVarp) {
+            AstVar* const varp
+                = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VguardItemError"),
+                             nodep->findBitDType()};
+            varp->funcLocal(true);
+            varp->noSubst(true);
+            m_guardItemp->errorVarp = varp;
+        }
+        return new AstAssign{fl, newGuardRefp(m_guardItemp->errorVarp, VAccess::WRITE),
+                             new AstConst{fl, AstConst::BitTrue{}}};
+    }
+    AstNodeStmt* wrapGuardItemCall(AstCMethodHard* const callp, AstNodeStmt* const stmtp,
+                                   AstVar* const errorVarp) {
+        FileLine* const fl = callp->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardItem"), nullptr, true};
+        blockp->addDeclsp(errorVarp);
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        AstVar* const textVarp = newGuardVarp(fl, blockp, blockp->findStringDType());
+        AstNodeExpr* const textp = callp->pinsp();
+        textp->replaceWith(newGuardRefp(textVarp));
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(textVarp, VAccess::WRITE), textp});
+        // ERROR is always a hard failure, including a soft item or an expression that negates
+        // the guard's boolean payload. Evaluate all needed formatting before testing status.
+        AstCMethodHard* const failp = callp->cloneTree(false);
+        const bool wasSoft = failp->method() == VCMethod::RANDOMIZER_SOFT;
+        failp->method(VCMethod::RANDOMIZER_HARD);
+        AstNodeExpr* const oldTextp = failp->pinsp();
+        oldTextp->replaceWith(new AstSFormatF{fl, "#b0", false, nullptr});
+        VL_DO_DANGLING(pushDeletep(oldTextp), oldTextp);
+        if (wasSoft) {
+            // A soft's list is what disable soft removes it by, not solver dependencies
+            AstNode* const oldNamesp = failp->pinsp()->nextp();
+            oldNamesp->replaceWith(new AstCExpr{fl, AstCExpr::Pure{}, "{}"});
+            VL_DO_DANGLING(pushDeletep(oldNamesp), oldNamesp);
+        }
+        blockp->addStmtsp(new AstIf{fl, newGuardRefp(errorVarp), failp->makeStmt(), stmtp});
+        return blockp;
+    }
+    AstNodeStmt* newGuardErrorReturnp(AstNode* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        AstNodeStmt* const reportp = newGuardErrorSetp(nodep);
+        // The string is only transport. The item status forces a hard failure outside any
+        // negation, soft constraint, or RANDOM guard that could otherwise mask this ERROR.
+        reportp->addNext(new AstCReturn{fl, new AstSFormatF{fl, "#b0", false, nullptr}});
+        return reportp;
+    }
+    AstNodeExpr* formatGuardPredicate(AstNodeExpr* const exprp, GuardFlagsMap& flags) {
+        FileLine* const fl = exprp->fileline();
+        const auto it = flags.find(exprp);
+        UASSERT_OBJ(it != flags.end(), exprp, "Missing guard proofs for predicate");
+        const GuardFlags proof = it->second;
+        flags.erase(it);
+        AstNodeExpr* smtp;
+        if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+            smtp = new AstSFormatF{fl, "(bvnot %s)", false,
+                                   formatGuardPredicate(notp->lhsp()->unlinkFrBack(), flags)};
+            VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+            AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+            AstNodeExpr* const lhsp = formatGuardPredicate(biopp->lhsp()->unlinkFrBack(), flags);
+            AstNodeExpr* const rhsp = formatGuardPredicate(biopp->rhsp()->unlinkFrBack(), flags);
+            smtp = new AstSFormatF{fl, VN_IS(exprp, LogAnd) ? "(bvand %s %s)" : "(bvor %s %s)",
+                                   false, AstNode::addNext(lhsp, rhsp)};
+            VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        } else if (proof.state) {
+            // State predicates use the sampled truth, not a repeated possibly invalid read.
+            smtp = getConstFormat(newGuardRefp(proof.trueVarp));
+            VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        } else {
+            VL_RESTORER(m_inGuardPredicate);
+            m_inGuardPredicate = true;
+            smtp = VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr);
+        }
+        if (!proof.trueVarp && !proof.falseVarp && !proof.errorVarp) return smtp;
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardPredicate"), nullptr, true};
+        if (proof.errorVarp) {
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(proof.errorVarp), newGuardErrorReturnp(blockp)});
+        }
+        if (proof.trueVarp) {
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(proof.trueVarp),
+                          new AstCReturn{fl, new AstSFormatF{fl, "#b1", false, nullptr}}});
+        }
+        if (proof.falseVarp) {
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(proof.falseVarp),
+                          new AstCReturn{fl, new AstSFormatF{fl, "#b0", false, nullptr}}});
+        }
+        blockp->addStmtsp(new AstCReturn{fl, smtp});
+        return newReturnedTextp(fl, blockp);
+    }
+    // Format a bound reduction element of a guard, carrying receiver ERROR to its item.
+    AstNodeExpr* formatGuardElementValue(AstNodeExpr* const exprp) {
+        FileLine* const fl = exprp->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardElement"), nullptr, true};
+        AstVar* const errorVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        // Sampling can replace a root conditional; keep it owned until the walk is finished.
+        AstBegin* const wrapperp = newGuardReadWrapperp(fl, exprp->cloneTree(false));
+        const GuardRead read = editGuardReceivers(wrapperp->declsp(), blockp, errorVarp);
+        AstNode* const sampledClonep = wrapperp->declsp()->unlinkFrBack();
+        VL_DO_DANGLING(wrapperp->deleteTree(), wrapperp);
+        VL_DO_DANGLING(sampledClonep->deleteTree(), sampledClonep);
+        // Keep symbolic receiver paths intact for solver registration and member naming.
+        if (!read.sampled) {
+            VL_DO_DANGLING(blockp->deleteTree(), blockp);
+            return VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr);
+        }
+        if (read.checked) {
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(errorVarp), newGuardErrorReturnp(blockp)});
+        }
+        blockp->addStmtsp(new AstCReturn{fl, VN_AS(iterateSubtreeReturnEdits(exprp), NodeExpr)});
+        return newReturnedTextp(fl, blockp);
+    }
+    // Validate a complete STATE subtree before it becomes a residual guard constant.
+    AstNodeExpr* formatStateGuardValue(AstNodeExpr* const exprp) {
+        // Leaves cannot dereference a receiver or contain a reduction callback.
+        if (VN_IS(exprp, Const) || VN_IS(exprp, VarRef) || VN_IS(exprp, LambdaArgRef)) {
+            return getConstFormat(exprp);
+        }
+        FileLine* const fl = exprp->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardNative"), nullptr, true};
+        AstVar* const errorVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        AstBegin* const wrapperp = newGuardReadWrapperp(fl, exprp->cloneTree(false));
+        const GuardRead read
+            = editGuardReceivers(wrapperp->declsp(), blockp, errorVarp, false, true);
+        AstNodeExpr* const valuep = VN_AS(wrapperp->declsp()->unlinkFrBack(), NodeExpr);
+        VL_DO_DANGLING(wrapperp->deleteTree(), wrapperp);
+        if (!read.sampled) {
+            VL_DO_DANGLING(valuep->deleteTree(), valuep);
+            VL_DO_DANGLING(blockp->deleteTree(), blockp);
+            return getConstFormat(exprp);
+        }
+        // The current visitor may still own exprp; edit only its fresh clone.
+        VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        AstVar* const valueVarp = newGuardVarp(fl, blockp, valuep->dtypep());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::DTyped{}, valuep->dtypep()}});
+        blockp->addStmtsp(
+            new AstIf{fl, newNoGuardErrorp(errorVarp),
+                      new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), valuep}});
+        if (read.checked) {
+            blockp->addStmtsp(new AstIf{fl, newGuardRefp(errorVarp), newGuardErrorSetp(blockp)});
+        }
+        return getConstFormat(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
+    }
+    void visit(AstLogIf* nodep) override {
+        // Like a conjunction or disjunction, an implication is a predicate of the constraint
+        // only where it is not a value, so whether its consequent took the validity of an
+        // object select passes on to its parent (see checkObjIndexValidated)
+        const uint32_t validatedBefore = m_objIndexValidations;
+        VL_RESTORER(m_inComparison);
+        m_inComparison = false;
+        // Its antecedent, unlike its consequent; one scan of the antecedent, whose own
+        // implications scan only their antecedents again
+        rejectRandObjIndex(nodep->lhsp(), "in an implication antecedent");
+        // The caller knows this is a constraint implication, not a value conditional.
+        FileLine* const fl = nodep->fileline();
+        AstCond* const condp
+            = new AstCond{fl, nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack(),
+                          new AstConst{fl, AstConst::BitTrue{}}};
+        condp->dtypeSetBit();
+        condp->user1(true);
+        nodep->replaceWith(condp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        editConstraintGuard(condp);
+        m_objIndexValidated = m_objIndexValidations != validatedBefore;
+    }
+    void editConstraintGuard(AstCond* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        GuardFlagsMap flags;
+        GuardResult result;
+        {
+            VL_RESTORER(m_allowFieldStaging);
+            m_allowFieldStaging = false;
+            result = newGuardResult(nodep->condp(), blockp, flags);
+            AstNodeExpr* const predicatep = nodep->condp()->unlinkFrBack();
+            nodep->condp(formatGuardPredicate(predicatep, flags));
+        }
+        UASSERT_OBJ(flags.empty(), nodep, "Unconsumed guard predicate proofs");
+        AstNodeExpr* const thenTextp = formatValueRegion(nodep->thenp());
+        AstNodeExpr* const elseTextp = formatValueRegion(nodep->elsep());
+        AstSFormatF* const smtp = editSMT(nodep, nodep->condp(), thenTextp, elseTextp);
+        if (!result.truep && !result.falsep && !result.errorp) {
+            VL_DO_DANGLING(blockp->deleteTree(), blockp);
+            return;
+        }
+        AstVar* const trueVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        AstVar* const falseVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
+        AstVar* const errorVarp
+            = result.errorp ? newGuardVarp(fl, blockp, blockp->findBitDType()) : nullptr;
+        blockp->addStmtsp(
+            new AstAssign{fl, newGuardRefp(trueVarp, VAccess::WRITE),
+                          result.truep ? result.truep : new AstConst{fl, AstConst::BitFalse{}}});
+        blockp->addStmtsp(
+            new AstAssign{fl, newGuardRefp(falseVarp, VAccess::WRITE),
+                          result.falsep ? result.falsep : new AstConst{fl, AstConst::BitFalse{}}});
+        if (errorVarp) {
+            blockp->addStmtsp(
+                new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE), result.errorp});
+            // ERROR is reported to the active item, not encoded as a boolean value.
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(errorVarp), newGuardErrorReturnp(blockp)});
+        }
+        AstVar* const thenVarp = newGuardVarp(fl, blockp, blockp->findStringDType());
+        AstVar* const elseVarp = newGuardVarp(fl, blockp, blockp->findStringDType());
+        // Each branch is lowered and stored exactly once, including nested guards. Cloning
+        // either branch into a fast path would double the AST at every mixed-guard depth.
+        AstNodeExpr* const thenp = VN_AS(smtp->exprsp()->nextp(), NodeExpr);
+        AstNodeExpr* const elsep = VN_AS(thenp->nextp(), NodeExpr);
+        thenp->replaceWith(newGuardRefp(thenVarp));
+        elsep->replaceWith(newGuardRefp(elseVarp));
+        blockp->addStmtsp(
+            new AstIf{fl, new AstLogNot{fl, newGuardRefp(falseVarp)},
+                      new AstAssign{fl, newGuardRefp(thenVarp, VAccess::WRITE), thenp}});
+        blockp->addStmtsp(
+            new AstIf{fl, new AstLogNot{fl, newGuardRefp(trueVarp)},
+                      new AstAssign{fl, newGuardRefp(elseVarp, VAccess::WRITE), elsep}});
+        blockp->addStmtsp(
+            new AstIf{fl, newGuardRefp(trueVarp), new AstCReturn{fl, newGuardRefp(thenVarp)}});
+        blockp->addStmtsp(
+            new AstIf{fl, newGuardRefp(falseVarp), new AstCReturn{fl, newGuardRefp(elseVarp)}});
+        VNRelinker relinker;
+        smtp->unlinkFrBack(&relinker);
+        blockp->addStmtsp(new AstCReturn{fl, smtp});
+        relinker.relink(newReturnedTextp(fl, blockp));
+    }
+    // Lower one numeric arm, keeping its preparation and range default inside that arm.
+    AstBegin* newValueConditionalArm(AstNodeExpr* exprp, AstVar* const valueVarp) {
+        FileLine* const fl = exprp->fileline();
+        const int width = exprp->width();
+        AstBegin* const blockp = new AstBegin{fl, m_uniqueNames.get("__VvalueArm"), nullptr, true};
+        VL_RESTORER(m_valuePreparationp);
+        VL_RESTORER(m_conditionp);
+        m_valuePreparationp = blockp;
+        m_conditionp = nullptr;
+        exprp = VN_AS(iterateSubtreeReturnEdits(exprp->unlinkFrBack()), NodeExpr);
+        blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, valueVarp, VAccess::WRITE},
+                                        wrapWithCond(exprp, m_conditionp, width)});
+        return blockp;
+    }
+    // A native STATE selector is sampled once and prepares only its selected numeric arm.
+    void editStateValueConditional(AstCond* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        UASSERT_OBJ(m_valuePreparationp, nodep, "Value conditional outside an expression region");
+        AstVar* const selectorp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VvalueSelector"),
+                         nodep->condp()->dtypep()};
+        AstVar* const valuep
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VselectedValue"),
+                         nodep->findStringDType()};
+        selectorp->funcLocal(true);
+        valuep->funcLocal(true);
+        selectorp->noSubst(true);
+        valuep->noSubst(true);
+        m_valuePreparationp->addDeclsp(selectorp);
+        m_valuePreparationp->addDeclsp(valuep);
+        m_valuePreparationp->addStmtsp(new AstAssign{
+            fl, new AstVarRef{fl, selectorp, VAccess::WRITE}, nodep->condp()->unlinkFrBack()});
+        AstBegin* const thenp = newValueConditionalArm(nodep->thenp(), valuep);
+        AstBegin* const elsep = newValueConditionalArm(nodep->elsep(), valuep);
+        m_valuePreparationp->addStmtsp(
+            new AstIf{fl, new AstVarRef{fl, selectorp, VAccess::READ}, thenp, elsep});
+        nodep->replaceWith(
+            new AstSFormatF{fl, "%s", false, new AstVarRef{fl, valuep, VAccess::READ}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstCond* nodep) override {
+        // Neither its condition nor the value of an arm, whose validity would not be selected
+        VL_RESTORER(m_objIndexRejectp);
+        m_objIndexRejectp = "in a conditional expression";
+        // Native selectors sample once; pure symbolic scalar selectors build a value ite.
+        // Receiver-bearing selectors retain their baseline path.
+        if (m_allowFieldStaging && m_valuePreparationp && nodep->user1() && nodep->condp()->user1()
+            && !isRandModeGate(nodep->condp())
+            && !nodep->condp()->exists([](const AstNodeExpr* exprp) {
+                   return VN_IS(exprp, MemberRef) || VN_IS(exprp, StructSel)
+                          || VN_IS(exprp, NodeSel) || VN_IS(exprp, CMethodHard)
+                          || VN_IS(exprp, NodeFTaskRef);
+               })) {
+            // Keep arm preparation in this VALUE region without materializing every ite suffix.
+            editSMT(nodep, nodep->condp(), nodep->thenp(), nodep->elsep());
+            return;
+        }
+        if (m_allowFieldStaging && m_valuePreparationp && nodep->user1()
+            && !nodep->condp()->user1() && !isRandModeGate(nodep->condp())) {
+            editStateValueConditional(nodep);
+            return;
+        }
+        // Value conditionals retain ordinary value semantics. In particular, an invalid value
+        // arm must not become boolean FALSE merely because constraint guards use that status.
+        VL_RESTORER(m_allowFieldStaging);
+        m_allowFieldStaging = false;
         if (editFormat(nodep)) return;
-        if (!nodep->condp()->user1()) {
-            // Do not burden the solver if cond computable: (cond ? "then" : "else")
+        if (nodep->condp()->user1()) {
+            editSMT(nodep, nodep->condp(), nodep->thenp(), nodep->elsep());
+            return;
+        }
+        if (isRandModeGate(nodep->condp())) {
+            // A generated mode gate may still be an SMT-name prefix. Keep its typed Cond
+            // until hoistRandModeOverSelectAndMember lifts it around the complete access.
             iterate(nodep->thenp());
             iterate(nodep->elsep());
-            UASSERT_OBJ(
-                nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
-                "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
             return;
         }
-        // Fall back to "(ite cond then else)"
-        visit(static_cast<AstNodeTriop*>(nodep));
+        iterate(nodep->thenp());
+        iterate(nodep->elsep());
+        UASSERT_OBJ(nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
+                    "Value conditional arms not converted to strings");
+        FileLine* const fl = nodep->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VvalueConditional"),
+                           new AstIf{fl, nodep->condp()->unlinkFrBack(),
+                                     new AstCReturn{fl, nodep->thenp()->unlinkFrBack()},
+                                     new AstCReturn{fl, nodep->elsep()->unlinkFrBack()}},
+                           true};
+        nodep->replaceWith(newReturnedTextp(fl, blockp));
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstReplicate* nodep) override {
         // Biop, but RHS is harmful
@@ -3704,6 +4518,329 @@ class ConstraintExprVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         iterate(selp);
     }
+    // A constrained mark is not a rand qualifier. Only owned scalar STATE-index reads
+    // have a stable canonical name and a storage type this staging path can preserve.
+    AstMemberDType* canonicalStateMemberp(const AstStructSel* const selp) {
+        const AstNodeSel* const atp = frontElemSelp(selp->fromp());
+        if (!atp || isRandIndex(atp->bitp())) return nullptr;
+        const AstVarRef* const arrp = VN_CAST(atp->fromp(), VarRef);
+        if (!arrp || !isSizeBackedStructContainer(arrp->varp())
+            || arrp->varp()->rand() != VRandAttr::RAND || arrp->varp()->lifetime().isStatic())
+            return nullptr;
+        if (atp->bitp()->exists([](const AstNodeExpr* const exprp) {
+                if (const AstVarRef* const refp = VN_CAST(exprp, VarRef))
+                    return !refp->varp()->isClassMember();
+                return VN_IS(exprp, NodeSel) || VN_IS(exprp, MemberRef)
+                       || VN_IS(exprp, NodeFTaskRef) || VN_IS(exprp, CMethodHard);
+            }))
+            return nullptr;
+        const AstStructDType* const dtypep
+            = VN_AS(atp->fromp()->dtypep()->skipRefp()->subDTypep()->skipRefp(), StructDType);
+        AstMemberDType* const memberp
+            = VN_AS(m_memberMap.findMember(dtypep, selp->name()), MemberDType);
+        const AstBasicDType* const basicp = VN_CAST(memberp->dtypeSkipRefp(), BasicDType);
+        if (memberp->rand() != VRandAttr::RAND || !basicp || basicp->isOpaque()
+            || !basicp->isIntegralOrPacked()
+            || VN_IS(memberp->subDTypep()->skipRefToEnump(), EnumDType))
+            return nullptr;
+        return memberp;
+    }
+
+    AstMemberDType* stageableMemberp(const AstStructSel* const selp) {
+        if (!m_stagedFieldsp || m_stagingField || !m_allowFieldStaging || !m_classp
+            || !m_valuePreparationp)
+            return nullptr;
+        return canonicalStateMemberp(selp);
+    }
+
+    // Bounds use the original STATE index's value; name normalization is separate.
+    static AstNodeExpr* newFieldIndexWidthp(AstNodeExpr* const indexp, const int width) {
+        UASSERT_OBJ(width >= indexp->width(), indexp, "Field index bounds must not truncate");
+        if (width == indexp->width()) return indexp;
+        FileLine* const fl = indexp->fileline();
+        AstNodeExpr* const resultp
+            = indexp->isSigned() ? static_cast<AstNodeExpr*>(new AstExtendS{fl, indexp, width})
+                                 : new AstExtend{fl, indexp, width};
+        resultp->dtypeChgSigned(indexp->dtypep()->skipRefp()->numeric());
+        return resultp;
+    }
+
+    // The nonnegative signed-int size proxy cannot select an index at or above INT_MAX.
+    // Keep the full index for this test; narrowing is only for a guarded canonical name.
+    static AstNodeExpr* newPossibleFieldIndexp(AstNodeExpr* indexp) {
+        FileLine* const fl = indexp->fileline();
+        const int width = std::max(32, indexp->width());
+        indexp = newFieldIndexWidthp(indexp, width);
+        return new AstLogAnd{
+            fl,
+            new AstLteS{fl, new AstConst{fl, AstConst::WidthedValue{}, width, 0},
+                        indexp->cloneTreePure(false)},
+            new AstLtS{fl, indexp, new AstConst{fl, AstConst::WidthedValue{}, width, 0x7fffffff}}};
+    }
+
+    // record_struct_arr names every dynamic-array/queue index with eight hex digits.
+    static void normalizeFieldNameIndex(AstSFormatF* const namep) {
+        AstSFormatF* const indexp = VN_AS(namep->exprsp()->nextp(), SFormatF);
+        AstNodeExpr* const valuep = indexp->exprsp()->unlinkFrBack();
+        indexp->addExprsp(new AstCCast{valuep->fileline(), valuep, 32});
+    }
+
+    void editStagedMember(AstStructSel* const nodep, AstMemberDType* const memberp) {
+        StagedFieldGroup& group = *m_stagedFieldsp;
+        StagedFieldGroup& phaseGroup = group.parentp ? *group.parentp : group;
+        FileLine* const fl = nodep->fileline();
+        if (!phaseGroup.phasep) {
+            phaseGroup.phasep = newStagedMemberp(phaseGroup, m_memberMap, m_uniqueNames,
+                                                 "__Vfield_size_phase", nodep->findBitDType());
+        }
+        group.phasep = phaseGroup.phasep;
+        if (!group.resetp)
+            group.resetp
+                = newStagedTaskp(group, m_memberMap, m_uniqueNames, "__Vreset_staged_fields");
+        if (!group.registrationsp)
+            group.registrationsp = new AstBegin{fl, "__Vstaged_registrations", nullptr, true};
+        // The element select (see canonicalStateMemberp)
+        const AstNodeSel* const atp = VN_AS(nodep->fromp(), NodeSel);
+        AstVar* const arrVarp = VN_AS(atp->fromp(), VarRef)->varp();
+        AstVar* const sizeVarp = VN_AS(arrVarp->user4p(), Var);
+        AstNodeExpr* const indexp = atp->bitp()->cloneTreePure(false);
+        AstVar* const savedIndexp = newStagedMemberp(group, m_memberMap, m_uniqueNames,
+                                                     "__Vstaged_index", indexp->dtypep());
+        AstVar* const namep = newStagedMemberp(group, m_memberMap, m_uniqueNames, "__Vstaged_name",
+                                               nodep->findStringDType());
+        AstVar* const storagep = newStagedMemberp(group, m_memberMap, m_uniqueNames,
+                                                  "__Vstaged_value", memberp->subDTypep());
+        AstVar* const neededp = newStagedMemberp(group, m_memberMap, m_uniqueNames,
+                                                 "__Vstaged_needed", nodep->findBitDType());
+        group.resetp->addStmtsp(new AstAssign{fl, newStagedRefp(fl, neededp, VAccess::WRITE),
+                                              new AstConst{fl, AstConst::BitFalse{}}});
+        // The original accessor is used only by the alternative native rand-mode branch,
+        // as in the normal StructSel path. It is not duplicated as a pure solver value.
+        AstNodeExpr* const origp = nodep->cloneTree(false);
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        VL_RESTORER(m_stagingField);
+        VL_RESTORER(m_deferRandModeHoist);
+        VL_RESTORER(m_conditionp);
+        VL_RESTORER(m_allowFieldStaging);
+        m_stagingField = true;
+        m_deferRandModeHoist = true;
+        m_conditionp = nullptr;
+        AstSFormatF* const canonicalp = VN_AS(iterateSubtreeReturnEdits(nodep), SFormatF);
+        AstNodeExpr* const actualRangep = m_conditionp;
+        m_conditionp = nullptr;
+        // Lift the existing array-mode choice while its typed prefix is still visible.
+        // The frozen value is the selected member, never the zero-width array prefix.
+        AstNodeExpr* modeChoicep = nullptr;
+        if (AstCond* const modep = VN_CAST(canonicalp->exprsp(), Cond)) {
+            if (isRandModeGate(modep->condp())) {
+                modeChoicep = modep->condp()->unlinkFrBack();
+                AstNodeExpr* const activep = modep->thenp()->unlinkFrBack();
+                modep->replaceWith(activep);
+                VL_DO_DANGLING(pushDeletep(modep), modep);
+            }
+        }
+        AstSFormatF* const savedNamep = canonicalp->cloneTreePure(false);
+        AstSFormatF* const indexFormatp = VN_AS(savedNamep->exprsp()->nextp(), SFormatF);
+        AstNodeExpr* oldIndexp = indexFormatp->exprsp()->unlinkFrBackWithNext();
+        VL_DO_DANGLING(oldIndexp->deleteTree(), oldIndexp);
+        indexFormatp->addExprsp(newStagedRefp(fl, savedIndexp, VAccess::READ));
+        normalizeFieldNameIndex(savedNamep);
+        const int width = std::max(indexp->width(), sizeVarp->width());
+        AstNodeExpr* const indexTermp
+            = newFieldIndexWidthp(newStagedRefp(fl, savedIndexp, VAccess::READ), width);
+        AstVarRef* const sizeRefp
+            = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule), sizeVarp, VAccess::READ};
+        sizeRefp->user1(true);
+        AstNodeExpr* const sizeTermp
+            = adjustWidth(fl, sizeRefp, width, sizeVarp->dtypep()->numeric());
+        sizeTermp->user1(true);
+        AstNodeExpr* const prospectivep
+            = new AstLogAnd{fl,
+                            new AstLteS{fl, new AstConst{fl, AstConst::WidthedValue{}, width, 0},
+                                        indexTermp->cloneTreePure(false)},
+                            new AstLtS{fl, indexTermp, sizeTermp}};
+        prospectivep->user1(true);
+        VN_AS(prospectivep, LogAnd)->rhsp()->user1(true);
+        std::set<std::string> guardVars;
+        m_allowFieldStaging = false;
+        AstNodeExpr* guardp;
+        {
+            VL_RESTORER(m_constraintVarsp);
+            m_constraintVarsp = &guardVars;
+            guardp = VN_AS(iterateSubtreeReturnEdits(prospectivep), NodeExpr);
+        }
+        guardp->user1(true);
+        UASSERT_OBJ(m_sizeGuardVarsp, canonicalp, "Staged read outside constraint");
+        m_sizeGuardVarsp->insert(guardVars.begin(), guardVars.end());
+        AstCond* const valuep = new AstCond{
+            fl, guardp, new AstSFormatF{fl, "%s", false, newStagedRefp(fl, namep, VAccess::READ)},
+            getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, memberp->width(), 0})};
+        valuep->dtypep(memberp->subDTypep());
+        valuep->user1(true);
+        AstNodeExpr* const textp = VN_AS(iterateSubtreeReturnEdits(valuep), NodeExpr);
+        AstNodeExpr* const currentIndexp
+            = newFieldIndexWidthp(newStagedRefp(fl, savedIndexp, VAccess::READ), width);
+        AstCMethodHard* const currentSizep = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(arrVarp->user2p(), NodeModule), arrVarp, VAccess::READ},
+            VCMethod::DYN_SIZE};
+        currentSizep->dtypeSetInt();
+        AstNodeExpr* const currentLengthp
+            = adjustWidth(fl, currentSizep, width, currentSizep->dtypep()->numeric());
+        AstNodeExpr* const nativeAvailablep
+            = new AstLogAnd{fl,
+                            new AstLteS{fl, new AstConst{fl, AstConst::WidthedValue{}, width, 0},
+                                        currentIndexp->cloneTreePure(false)},
+                            new AstLtS{fl, currentIndexp, currentLengthp}};
+        AstNodeExpr* needp = new AstLogNot{fl, nativeAvailablep};
+        const RandomizeMode mode = {.asUQuad = arrVarp->user1()};
+        if (mode.usesMode) {
+            UASSERT_OBJ(m_randModeVarp, canonicalp, "Missing mode owner for staged field");
+            AstDynArraySel* const modep
+                = new AstDynArraySel{fl, newStagedRefp(fl, m_randModeVarp, VAccess::READ),
+                                     new AstConst{fl, mode.index}};
+            modep->dtypeSetUInt32();
+            needp = new AstLogAnd{fl, needp, modep};
+        }
+        AstCMethodHard* const writep = new AstCMethodHard{
+            fl,
+            new AstVarRef{fl, VN_CAST(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_WRITE_VAR};
+        writep->dtypeSetVoid();
+        writep->addPinsp(newStagedRefp(fl, storagep, VAccess::WRITE));
+        writep->addPinsp(
+            new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberp->width())});
+        writep->addPinsp(newStagedRefp(fl, namep, VAccess::READ));
+        writep->addPinsp(new AstConst{fl, 0});
+        if (mode.usesMode) writep->addPinsp(new AstConst{fl, mode.index});
+        AstIf* const registrationp
+            = new AstIf{fl, newStagedRefp(fl, neededp, VAccess::READ), writep->makeStmt()};
+        group.registrationsp->addStmtsp(registrationp);
+        if (group.registerp) {
+            AstNodeStmt* const copyp = registrationp->cloneTree(false);
+            copyp->foreach([&](AstCMethodHard* const methodp) {
+                if (methodp->method() != VCMethod::RANDOMIZER_WRITE_VAR) return;
+                AstNodeExpr* const oldp = methodp->fromp()->unlinkFrBack();
+                methodp->fromp(newStagedRefp(fl, group.registerGenp, VAccess::READWRITE));
+                VL_DO_DANGLING(oldp->deleteTree(), oldp);
+            });
+            group.registerp->addStmtsp(copyp);
+        }
+        AstNodeStmt* const preparep
+            = new AstAssign{fl, newStagedRefp(fl, savedIndexp, VAccess::WRITE), indexp};
+        preparep->addNext(new AstAssign{fl, newStagedRefp(fl, neededp, VAccess::WRITE),
+                                        new AstConst{fl, AstConst::BitFalse{}}});
+        AstNodeStmt* const validp
+            = new AstAssign{fl, newStagedRefp(fl, namep, VAccess::WRITE), savedNamep};
+        validp->addNext(new AstAssign{fl, newStagedRefp(fl, neededp, VAccess::WRITE), needp});
+        preparep->addNext(new AstIf{
+            fl, newPossibleFieldIndexp(newStagedRefp(fl, savedIndexp, VAccess::READ)), validp});
+        AstNodeExpr* const prepareActivep
+            = modeChoicep ? static_cast<AstNodeExpr*>(
+                                new AstLogAnd{fl, newStagedRefp(fl, group.phasep, VAccess::READ),
+                                              modeChoicep->cloneTreePure(false)})
+                          : newStagedRefp(fl, group.phasep, VAccess::READ);
+        m_valuePreparationp->addStmtsp(new AstIf{fl, prepareActivep, preparep});
+        AstNodeExpr* const possibleTextp = new AstCond{
+            fl, newPossibleFieldIndexp(newStagedRefp(fl, savedIndexp, VAccess::READ)), textp,
+            getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, memberp->width(), 0})};
+        AstNodeExpr* const frozenp
+            = modeChoicep ? wrapWithCond(getConstFormat(origp), actualRangep->cloneTreePure(false),
+                                         memberp->width())
+                          : nullptr;
+        AstNodeStmt* const phaseChoicep = new AstIf{
+            fl, newStagedRefp(fl, group.phasep, VAccess::READ), new AstCReturn{fl, possibleTextp},
+            new AstCReturn{fl, wrapWithCond(canonicalp, actualRangep, memberp->width())}};
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__Vstaged_read"), phaseChoicep, true};
+        AstSFormatF* const returnedp = newReturnedTextp(fl, blockp);
+        AstNodeExpr* resultp = returnedp;
+        if (modeChoicep) {
+            // Both operands already carry formatted SMT text. Keep the native mode
+            // choice outside the returned-text block's single conditional-return shape.
+            AstCond* const modep = new AstCond{fl, modeChoicep, returnedp, frozenp};
+            modep->user1(true);
+            resultp = modep;
+        }
+        relinker.relink(resultp);
+        if (!modeChoicep) VL_DO_DANGLING(pushDeletep(origp), origp);
+        if (m_sizeConstrainedArraysp) m_sizeConstrainedArraysp->insert(arrVarp);
+    }
+
+    // Array and index of an array element select
+    static AstNodeExpr* arraySelFromp(AstNodeExpr* selp) { return VN_AS(selp, NodeSel)->fromp(); }
+    static bool isArraySel(const AstNode* nodep) {
+        return VN_IS(nodep, ArraySel) || frontElemSelp(nodep);
+    }
+    // Return the outermost random element select on the from-chain, or nullptr.
+    // Binding it first makes an inner dynamic row use that row's actual size.
+    static AstNodeExpr* randIndexedArraySel(AstNodeExpr* fromp) {
+        AstNodeExpr* randSelp = nullptr;
+        for (AstNodeExpr* selp = fromp; selp && (isArraySel(selp) || VN_IS(selp, StructSel));
+             selp = V3Const::selectionFromp(selp)) {
+            if (isArraySel(selp) && isRandIndex(selIndexp(selp))) randSelp = selp;
+        }
+        return randSelp;
+    }
+    AstNodeExpr* newStructArrayDefaultp(AstStructSel* nodep) {
+        AstNodeExpr* aggregateSelp = nullptr;
+        for (AstNodeExpr* selp = nodep->fromp();
+             selp && (isArraySel(selp) || VN_IS(selp, StructSel));
+             selp = V3Const::selectionFromp(selp)) {
+            if (isArraySel(selp) && VN_IS(selp->dtypep()->skipRefp(), StructDType))
+                aggregateSelp = selp;
+        }
+        UASSERT_OBJ(aggregateSelp, nodep, "Struct array projection without an aggregate element");
+        AstNodeExpr* const defaultp = newIndexedDefaultp(nodep, aggregateSelp);
+        // An unpacked array member of integral elements is an SMT array, so is its default
+        AstConsArray* const consp = VN_CAST(defaultp, ConsArray);
+        if (consp && hasSmtArrayLeaf(consp->dtypep())) {
+            AstNodeExpr* const arrayp = newConsArrayFormatp(consp);
+            VL_DO_DANGLING(consp->deleteTree(), consp);
+            return arrayp;
+        }
+        return VN_AS(iterateSubtreeReturnEdits(defaultp), NodeExpr);
+    }
+    // Whether the elements of an unpacked array, through all its dimensions, are integral, as
+    // VlRandomizer declares the solver variable of an array of them
+    static bool hasSmtArrayLeaf(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType))
+            return hasSmtArrayLeaf(adtypep->subDTypep());
+        return dtypep->isIntegralOrPacked();
+    }
+    // SMT sort of the solver variable of such an array, see VlRandomArrayVar::emitType
+    static std::string smtArraySort(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType))
+            return "(Array (_ BitVec 32) " + smtArraySort(adtypep->subDTypep()) + ")";
+        return "(_ BitVec " + cvtToStr(dtypep->width()) + ")";
+    }
+    // SMT array with the elements of a constant unpacked array value of such a type
+    static AstNodeExpr* newConsArrayFormatp(const AstConsArray* const consp) {
+        // VlRandomizer indexes each dimension with 32 bits, from the low bound as items are
+        static constexpr int IDX_WIDTH = 32;
+        FileLine* const fl = consp->fileline();
+        const auto elemFormatp = [](AstNodeExpr* const valuep) -> AstNodeExpr* {
+            if (const AstConsArray* const subp = VN_CAST(valuep, ConsArray))
+                return newConsArrayFormatp(subp);
+            return getConstFormat(valuep->cloneTree(false));
+        };
+        // Without a default, every element has an item
+        AstNodeExpr* const defaultp
+            = consp->defaultp() ? consp->defaultp() : consp->itemsp()->valuep();
+        AstSFormatF* resultp
+            = new AstSFormatF{fl, "((as const " + smtArraySort(consp->dtypep()) + ") %s)", false,
+                              elemFormatp(defaultp)};
+        for (const AstConsArrayItem* itemp = consp->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
+            resultp = new AstSFormatF{fl, "(store %s %s %s)", false, resultp};
+            resultp->addExprsp(getConstFormat(new AstConst{
+                fl, AstConst::WidthedValue{}, IDX_WIDTH, static_cast<uint32_t>(itemp->index())}));
+            resultp->addExprsp(elemFormatp(itemp->valuep()));
+        }
+        return resultp;
+    }
     // Offset of the element of foreach variable loopVarp in an array with lower bound lo, at
     // the given width, as V3WidthSel computes from an index
     static AstNodeExpr* newElementOffsetp(FileLine* fl, AstVar* loopVarp, int lo, int width) {
@@ -3713,9 +4850,323 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (width > offsetp->width()) return new AstExtend{fl, offsetp, width};
         return offsetp;
     }
-
+    // The element select of a rand class handle array variable at a random index whose integral
+    // member refp reads, rand or state, or nullptr
+    static AstNodeExpr* randObjIndexSelp(const AstMemberRef* const refp) {
+        AstNodeExpr* const selp = refp->fromp();
+        if (!VN_IS(selp, ArraySel) && !VN_IS(selp, AssocSel) && !frontElemSelp(selp)) {
+            return nullptr;
+        }
+        const AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel);
+        const AstNodeExpr* const arrayp = assocSelp ? assocSelp->fromp() : arraySelFromp(selp);
+        // An associative array by an integral key, which is compared as a bit vector
+        if (assocSelp
+            && !VN_AS(arrayp->dtypep()->skipRefp(), AssocArrayDType)
+                    ->keyDTypep()
+                    ->skipRefp()
+                    ->isIntegralOrPacked()) {
+            return nullptr;
+        }
+        const AstNodeDType* const memberDtp = refp->varp()->dtypep()->skipRefp();
+        const AstVarRef* const arrayRefp = VN_CAST(arrayp, VarRef);
+        if (!VN_IS(selp->dtypep()->skipRefp(), ClassRefDType) || !arrayRefp
+            || !arrayRefp->varp()->rand().isRandomizable() || !isRandIndex(selIndexp(selp))
+            || !memberDtp->isIntegralOrPacked()) {
+            return nullptr;
+        }
+        return selp;
+    }
+    // Whether refp reads a state member of an object reached from an element selected at a
+    // random index of a rand array, which the mark pass marks as depending on the index (by the
+    // same walk, RandomizeUtil::randArrayIndexSelp)
+    static bool isRandArrayStateMember(const AstMemberRef* const refp) {
+        if (refp->varp()->rand().isRandomizable()) return false;
+        return RandomizeUtil::randArrayIndexSelp(refp->fromp(), isRandIndex) != nullptr;
+    }
+    // Whether refp reads such a member in a constraint, depending on the random index
+    static bool isRandObjIndexRead(const AstMemberRef* const refp) {
+        const AstNodeExpr* const selp = randObjIndexSelp(refp);
+        return selp && selp->user1();
+    }
+    // Report the members nodep reads through random object selects in a context where the
+    // validity of the select cannot be required
+    void rejectRandObjIndex(AstNode* const nodep, const char* const contextp,
+                            const bool formatted = false) {
+        std::vector<AstMemberRef*> refps;
+        // A read being formatted is reported alone: what it reads is replaced with it
+        if (formatted) {
+            refps.push_back(VN_AS(nodep, MemberRef));
+        } else {
+            nodep->foreach([&](AstMemberRef* const refp) {
+                if (isRandObjIndexRead(refp)) refps.push_back(refp);
+            });
+        }
+        for (AstMemberRef* const refp : refps) {
+            refp->v3warn(E_UNSUPPORTED, "Unsupported: Randomized index into an array of class "
+                                        "objects selecting a member "
+                                            << contextp << ".");
+            // Replaced by a value; formatted as one when its constraint is being formatted
+            AstNodeExpr* valuep
+                = new AstConst{refp->fileline(), AstConst::WidthedValue{}, refp->width(), 0};
+            if (formatted) valuep = getConstFormat(valuep);
+            refp->replaceWith(valuep);
+            VL_DO_DANGLING(pushDeletep(refp), refp);
+        }
+    }
+    // A random object select, as lowerRandIndexedObjectMember loops over its array
+    struct ObjIndexSel final {
+        FileLine* flp;  // Of the member read
+        AstNodeExpr* arrayp;  // Array selected from, cloned for each loop
+        AstNodeExpr* indexp;  // Random index, cloned for each loop
+        AstNodeDType* loopDtp;  // Of the loop variable: int, or the key
+        bool assoc;  // Associative array, selected by key
+        bool unpacked;  // Fixed-size unpacked array, indexed by element offset
+        int lo;  // Low bound of an unpacked array, else 0
+        int selWidth;  // Width of the element index
+        int cmpWidth;  // Width at which the index and the element index are compared
+    };
+    // One iteration of such a loop, for a non-null object
+    struct ObjIndexIter final {
+        AstNodeStmt* loopp;  // The loop
+        AstIf* ifp;  // Its body, taken for a non-null object, with no statements yet
+        AstNodeExpr* elemSelp;  // Select of the iteration's object
+        AstSFormatF* eqp;  // (= k e), formatted
+    };
+    // The index of such a select, formatted once into a text variable of blockp, as it is
+    // compared with each element's. Its text is still repeated once per element in the
+    // solver input: O(elements x index text), for an index reading a state array by a random
+    // index O(elements x its size), as a chain over the elements of a struct array is.
+    AstVar* newObjIndexTextp(const ObjIndexSel& sel, AstBegin* const blockp) {
+        FileLine* const fl = sel.flp;
+        AstVar* const textVarp = newTextVarp(sel.indexp);
+        textVarp->name(m_uniqueNames.get("__VindexText"));
+        blockp->addDeclsp(textVarp);
+        // An unpacked array index is the unsigned offset of the element; a dynamic array or
+        // queue index, or a key, as signed as declared
+        AstNodeExpr* const indexp
+            = newSmtIndexp(sel.indexp->cloneTreePure(false),
+                           !sel.unpacked && sel.indexp->isSigned(), sel.cmpWidth);
+        blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
+                                        formatValueRegion(indexp)});
+        return textVarp;
+    }
+    ObjIndexIter makeObjIndexLoop(const ObjIndexSel& sel, AstVar* const indexTextVarp) {
+        FileLine* const fl = sel.flp;
+        AstVar* const loopVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vindex"), sel.loopDtp};
+        AstForeachHeader* const headerp
+            = new AstForeachHeader{fl, sel.arrayp->cloneTreePure(false), loopVarp};
+        AstNodeExpr* const elemIndexp
+            = sel.assoc ? static_cast<AstNodeExpr*>(new AstVarRef{fl, loopVarp, VAccess::READ})
+                        : newElementOffsetp(fl, loopVarp, sel.lo, sel.selWidth);
+        AstNodeExpr* const elemSelp = newSel(fl, sel.arrayp->cloneTreePure(false), elemIndexp);
+        AstNodeExpr* const nonNullp
+            = new AstNeq{fl, elemSelp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+        AstNodeExpr* const loopIndexp
+            = sel.assoc ? newSmtIndexp(new AstVarRef{fl, loopVarp, VAccess::READ},
+                                       loopVarp->isSigned(), sel.cmpWidth)
+                        : newElementOffsetp(fl, loopVarp, sel.lo, sel.cmpWidth);
+        AstSFormatF* const eqp = new AstSFormatF{fl, "(__Vbv (= %s %s))", false,
+                                                 new AstVarRef{fl, indexTextVarp, VAccess::READ}};
+        eqp->addExprsp(VN_AS(iterateSubtreeReturnEdits(loopIndexp), NodeExpr));
+        AstIf* const ifp = new AstIf{fl, nonNullp};
+        return {new AstForeach{fl, headerp, ifp}, ifp, elemSelp, eqp};
+    }
+    // A member of the object at random index k of a rand class handle array is a chain over the
+    // current non-null objects, built at runtime: (ite (= k 0) arr.0.member (ite (= k 1) ...
+    // 0)), as each object's member is a solver variable of its own (arr.<index>.member). A
+    // member read through a null handle or out of range is an error, not a default value, so
+    // the comparison reading it also requires k to select an object: (or (= k 0) ...).
+    void lowerRandIndexedObjectMember(AstMemberRef* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const selp = nodep->fromp();
+        AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel);
+        const bool assoc = assocSelp;
+        AstNodeExpr* const arrayp = assocSelp ? assocSelp->fromp() : arraySelFromp(selp);
+        gateOnCurrentSize(arrayp);
+        AstNodeExpr* const indexp = selIndexp(selp);
+        const AstUnpackArrayDType* const unpackDtp
+            = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+        AstNodeDType* const loopDtp
+            = assoc ? VN_AS(arrayp->dtypep()->skipRefp(), AssocArrayDType)->keyDTypep()
+                    : nodep->findIntDType();
+        // An unpacked array is indexed at the width V3WidthSel gave the index, other arrays
+        // with an int, or the key
+        const int selWidth = unpackDtp ? indexp->width() : loopDtp->width();
+        const ObjIndexSel sel{fl,
+                              arrayp,
+                              indexp,
+                              loopDtp,
+                              assoc,
+                              unpackDtp != nullptr,
+                              unpackDtp ? unpackDtp->lo() : 0,
+                              selWidth,
+                              std::max(indexp->width(), selWidth)};
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        AstVar* const textVarp = newTextVarp(nodep);
+        AstVar* const closeVarp = newTextVarp(nodep);
+        closeVarp->name(m_uniqueNames.get("__Vclose"));
+        for (AstVar* const varp : {textVarp, closeVarp}) {
+            blockp->addDeclsp(varp);
+            blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE},
+                                            new AstConst{fl, AstConst::String{}, ""}});
+        }
+        // Not yet an index that itself selects through a random index, as a struct or object
+        // select, found as the index is formatted: such a lowering of a struct select here can
+        // generate C++ that does not compile, and one of an object select would need its own
+        // validity required with this one's (other lowerings, as of state arrays, are fine)
+        const uint32_t loweringsBefore = m_randIndexLowerings;
+        AstVar* chainIndexTextp;
+        {
+            VL_RESTORER(m_objIndexValidp);
+            m_objIndexValidp = nullptr;
+            chainIndexTextp = newObjIndexTextp(sel, blockp);
+            if (m_objIndexValidp) VL_DO_DANGLING(pushDeletep(m_objIndexValidp), m_objIndexValidp);
+        }
+        if (m_randIndexLowerings != loweringsBefore) {
+            VL_DO_DANGLING(pushDeletep(blockp), blockp);
+            rejectRandObjIndex(nodep, "by an index that selects through a random index too", true);
+            return;
+        }
+        ++m_randIndexLowerings;
+        const ObjIndexIter chain = makeObjIndexLoop(sel, chainIndexTextp);
+        AstMemberRef* const elemp = new AstMemberRef{fl, chain.elemSelp, nodep->varp()};
+        elemp->dtypeFrom(nodep);
+        // A state member of each object is its value
+        elemp->user1(nodep->varp()->rand().isRandomizable());
+        chain.elemSelp->user1(true);
+        AstSFormatF* const prefixp
+            = new AstSFormatF{fl, "(ite (__Vbool %s) %s ", false, chain.eqp};
+        // A member with rand_mode is formatted as a choice of its name or its value
+        prefixp->addExprsp(VN_AS(iterateSubtreeReturnEdits(elemp), NodeExpr));
+        chain.ifp->addThensp(newTextAppendp(fl, textVarp, prefixp));
+        chain.ifp->addThensp(
+            newTextAppendp(fl, closeVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        blockp->addStmtsp(chain.loopp);
+        // Never the value read: the comparison requires k to select an object
+        blockp->addStmtsp(newTextAppendp(
+            fl, textVarp,
+            getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0})));
+        blockp->addStmtsp(
+            newTextAppendp(fl, textVarp, new AstVarRef{fl, closeVarp, VAccess::READ}));
+        // The validity, in a block of its own, for the comparison
+        AstBegin* const validBlockp
+            = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        AstVar* const validVarp = newTextVarp(nodep);
+        validVarp->name(m_uniqueNames.get("__Vvalid"));
+        validBlockp->addDeclsp(validVarp);
+        validBlockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, validVarp, VAccess::WRITE},
+                                             new AstConst{fl, AstConst::String{}, "(or false"}});
+        const ObjIndexIter valid = makeObjIndexLoop(sel, newObjIndexTextp(sel, validBlockp));
+        VL_DO_DANGLING(pushDeletep(valid.elemSelp), valid.elemSelp);
+        valid.ifp->addThensp(
+            newTextAppendp(fl, validVarp, new AstSFormatF{fl, " (__Vbool %s)", false, valid.eqp}));
+        validBlockp->addStmtsp(valid.loopp);
+        validBlockp->addStmtsp(
+            newTextAppendp(fl, validVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        AstSFormatF* const validp = new AstSFormatF{
+            fl, "%s", false,
+            new AstExprStmt{fl, validBlockp, new AstVarRef{fl, validVarp, VAccess::READ}}};
+        if (m_objIndexValidp) {
+            AstSFormatF* const bothp = new AstSFormatF{fl, "(and %s %s)", false, m_objIndexValidp};
+            bothp->addExprsp(validp);
+            m_objIndexValidp = bothp;
+        } else {
+            m_objIndexValidp = validp;
+        }
+        nodep->replaceWith(new AstSFormatF{
+            fl, "%s", false,
+            new AstExprStmt{fl, blockp, new AstVarRef{fl, textVarp, VAccess::READ}}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    // Each struct array element member is a solver variable of its own (arr.<index>.member),
+    // so the member of the element at random index e becomes a chain over the current
+    // elements, built at runtime: (ite (= e 0) arr.0.member (ite (= e 1) arr.1.member ... 0)).
+    // The tail represents the selected member's type/declaration default on an invalid read.
+    void lowerRandIndexedStructSel(AstStructSel* nodep) {
+        ++m_randIndexLowerings;
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const defaultp = newStructArrayDefaultp(nodep);
+        AstStructSel* const elemp = nodep->cloneTree(false);
+        AstNodeExpr* const arraySelp = randIndexedArraySel(elemp->fromp());
+        AstNodeExpr* const arrayp = arraySelFromp(arraySelp);
+        gateOnCurrentSize(arrayp);
+        AstNodeExpr* const indexp = selIndexp(arraySelp)->unlinkFrBack();
+        const bool arrayIsRand = arrayp->user1();
+        AstVar* const loopVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vindex"),
+                                            nodep->findIntDType()};
+        AstForeachHeader* const headerp
+            = new AstForeachHeader{fl, arrayp->cloneTreePure(false), loopVarp};
+        const AstUnpackArrayDType* const unpackDtp
+            = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+        const int lo = unpackDtp ? unpackDtp->lo() : 0;
+        // The member of the iteration's element; a member of a non-random element is state.
+        // An unpacked array is indexed at the width V3WidthSel gave the index, other arrays
+        // with an int.
+        const int selWidth = unpackDtp ? indexp->width() : loopVarp->width();
+        AstNodeExpr* const loopSelp
+            = newSel(fl, arrayp, newElementOffsetp(fl, loopVarp, lo, selWidth));
+        loopSelp->user1(arrayIsRand);
+        arraySelp->replaceWith(loopSelp);
+        VL_DO_DANGLING(pushDeletep(arraySelp), arraySelp);
+        elemp->user1(arrayIsRand);
+        const int cmpWidth = std::max(indexp->width(), selWidth);
+        AstNodeExpr* const cmpIndexp
+            = newSmtIndexp(indexp, !unpackDtp && indexp->isSigned(), cmpWidth);
+        AstEq* const eqp = new AstEq{fl, cmpIndexp, newElementOffsetp(fl, loopVarp, lo, cmpWidth)};
+        eqp->dtypeSetBit();
+        eqp->user1(true);
+        // The chain built by the previous iterations
+        AstVar* const textVarp = newTextVarp(nodep);
+        AstSFormatF* const prevFmtp
+            = new AstSFormatF{fl, "%s", false, new AstVarRef{fl, textVarp, VAccess::READ}};
+        prevFmtp->user1(true);
+        AstCond* const condp = new AstCond{fl, eqp, elemp, prevFmtp};
+        condp->dtypeFrom(nodep);
+        condp->user1(true);
+        AstSFormatF* const termp = VN_AS(iterateSubtreeReturnEdits(condp), SFormatF);
+        // Keep normal operand formatting, including its range/mode conditions, but append
+        // only this element's prefix rather than copying the accumulated chain each time.
+        AstNode* const previousp = termp->exprsp()->nextp()->nextp()->unlinkFrBack();
+        VL_DO_DANGLING(pushDeletep(previousp), previousp);
+        termp->name("(ite (__Vbool %s) %s ");
+        AstVar* const closeVarp = newTextVarp(nodep);
+        closeVarp->name(m_uniqueNames.get("__Vclose"));
+        AstNodeStmt* const bodyp = newTextAppendp(fl, textVarp, termp);
+        bodyp->addNext(newTextAppendp(fl, closeVarp, new AstConst{fl, AstConst::String{}, ")"}));
+        // One closing parenthesis for each emitted prefix, after the absent-entry value.
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        blockp->addDeclsp(textVarp);
+        blockp->addDeclsp(closeVarp);
+        for (AstVar* const varp : {textVarp, closeVarp}) {
+            blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE},
+                                            new AstConst{fl, AstConst::String{}, ""}});
+        }
+        blockp->addStmtsp(new AstForeach{fl, headerp, bodyp});
+        blockp->addStmtsp(newTextAppendp(fl, textVarp, defaultp));
+        blockp->addStmtsp(
+            newTextAppendp(fl, textVarp, new AstVarRef{fl, closeVarp, VAccess::READ}));
+        nodep->replaceWith(new AstSFormatF{
+            fl, "%s", false,
+            new AstExprStmt{fl, blockp, new AstVarRef{fl, textVarp, VAccess::READ}}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstStructSel* nodep) override {
+        if (AstMemberDType* const memberp = stageableMemberp(nodep)) {
+            editStagedMember(nodep, memberp);
+            return;
+        }
+        const bool normalizeName = canonicalStateMemberp(nodep) != nullptr;
+        // Fields without a staged representation retain baseline preparation.
+        VL_RESTORER(m_allowFieldStaging);
+        m_allowFieldStaging = m_allowFieldStaging && normalizeName;
         if (editFormat(nodep)) return;
+        if (randIndexedArraySel(nodep->fromp())) {
+            lowerRandIndexedStructSel(nodep);
+            return;
+        }
         const bool outermost = !m_deferRandModeHoist;
         AstNodeExpr* const origp = outermost ? nodep->cloneTree(false) : nullptr;
         VL_RESTORER(m_structSel);
@@ -3766,8 +5217,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (newp->exprsp()->nextp()->name().rfind("#x", 0) == 0)
                 newp->exprsp()->nextp()->name("%x");  //  for #x%x to %x
         } else {
-            newp = new AstSFormatF{fl, fromFormatp->name() + "." + nodep->name(), false, nullptr};
+            AstNodeExpr* const argsp = fromFormatp->exprsp();
+            newp = new AstSFormatF{fl, fromFormatp->name() + "." + nodep->name(), false,
+                                   argsp ? argsp->cloneTreePure(true) : nullptr};
         }
+        if (normalizeName) normalizeFieldNameIndex(newp);
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         if (origp && !hoistRandModeOverSelectAndMember(newp, origp)) {
@@ -4068,6 +5522,31 @@ class ConstraintExprVisitor final : public VNVisitor {
         return true;
     }
     void visit(AstMemberRef* nodep) override {
+        if (isRandObjIndexRead(nodep)) {
+            // A soft constraint, unlike a hard one, would just be dropped for an invalid k
+            const char* const whyp = m_objIndexRejectp ? m_objIndexRejectp
+                                     : m_inSoftItem    ? "in a soft constraint"
+                                     : !m_inComparison ? "outside a comparison"
+                                                       : nullptr;
+            if (whyp) {
+                rejectRandObjIndex(nodep, whyp, true);
+            } else {
+                lowerRandIndexedObjectMember(nodep);
+            }
+            return;
+        }
+        if (nodep->user1() && isRandArrayStateMember(nodep)) {
+            // Not lowered above: not integral, or of an object not named directly
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: State member "
+                                             << nodep->prettyNameQ()
+                                             << " read through a randomized index, other than "
+                                                "as an integral member of an object selected "
+                                                "from a rand array variable.");
+            nodep->replaceWith(getConstFormat(new AstConst{
+                nodep->fileline(), AstConst::WidthedValue{}, std::max(nodep->width(), 1), 0}));
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         if (nodep->user1() && editStateArraySel(nodep)) return;
         // Check if rootVar is globalConstrained
         if (nodep->user1() && nodep->varp()->rand().isRandomizable() && nodep->fromp()) {
@@ -4283,6 +5762,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         return andp;
     }
     void visit(AstConstraintIf* nodep) override {
+        // A scan of the condition only, which holds no constraint if
+        rejectRandObjIndex(nodep->condp(), "in an if condition");
         // Outside a fold, this if's branches are folded here and m_constraintVars collects
         // their names for the constraint replacing it; a nested if adds to its parent's fold
         const bool foldOwner = !m_wantSingle;
@@ -4652,6 +6133,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // visitor runs, so anything we see here is unconditional.
         VL_RESTORER(m_firstExpressionInsideIndexp);
         VL_RESTORER(m_guardItemp);
+        VL_RESTORER(m_inSoftItem);
+        m_inSoftItem = nodep->isSoft();
         GuardItem item;
         if (!m_wantSingle) m_guardItemp = &item;
         // Outside a fold this constraint is emitted here with only its own names: those it
@@ -4712,8 +6195,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
         VL_RESTORER(m_sizeGatep);
+        VL_RESTORER(m_layoutRootp);
         m_sizeGatep = nullptr;
-        iterateChildren(nodep);
+        m_layoutRootp = nodep->isSoft() ? nullptr : nodep->exprp();
+        nodep->exprp(formatValueRegion(nodep->exprp()));
+        m_layoutRootp = nullptr;
         // Before any size gate is added around the payload
         if (!foldTaker && nodep->isSoft()) {
             softVars = vars;
@@ -4767,6 +6253,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
         AstNodeStmt* stmtp = callp->makeStmt();
+        if (item.errorVarp) stmtp = wrapGuardItemCall(callp, stmtp, item.errorVarp);
         if (!m_funcArgNames.empty()) {
             // Add the constraint once the arguments of its function calls are solved
             m_funcCalls.push_back({nodep->fileline(), m_funcArgNames, m_itemVarNames});
@@ -4805,6 +6292,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         return new AstCExpr{fl, AstCExpr::Pure{}, list + "}"};
     }
     void visit(AstCMethodHard* nodep) override {
+        // An array method formats its items in loops of its own, which the validity of a
+        // random object select would not be required in
+        VL_RESTORER(m_objIndexRejectp);
+        if (!m_objIndexRejectp) m_objIndexRejectp = "in an array method";
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
 
@@ -5096,8 +6587,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 bodyp = new AstAssign{
                     fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
                     new AstConcatN{fl, openp, new AstConst{fl, AstConst::String{}, " "}}};
-                bodyp->addNext(newTextAppendp(
-                    fl, textVarp, VN_AS(iterateSubtreeReturnEdits(perElemExprp), NodeExpr)));
+                AstNodeExpr* const termp = VN_AS(perElemExprp, NodeExpr);
+                bodyp->addNext(newTextAppendp(fl, textVarp,
+                                              m_inGuardPredicate ? formatGuardElementValue(termp)
+                                                                 : formatCarrierValue(termp)));
                 bodyp->addNext(
                     newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
             } else {
@@ -5189,6 +6682,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         nodep->v3fatalSrc("Method not handled in constraints? " << nodep);
     }
     void visit(AstNodeFTaskRef* nodep) override {
+        VL_RESTORER(m_valuePreparationp);
+        VL_RESTORER(m_allowFieldStaging);
+        m_valuePreparationp = nullptr;
+        m_allowFieldStaging = false;
         if (editFormat(nodep)) return;
 
         AstFunc* const funcp = VN_CAST(nodep->taskp(), Func);
@@ -5374,7 +6871,8 @@ public:
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr)
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   StagedFieldGroup* stagedFieldsp = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
@@ -5385,7 +6883,8 @@ public:
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
         , m_uniqueConstraintIdp{uniqueConstraintIdp}
-        , m_uniqueNames{uniqueNames} {
+        , m_uniqueNames{uniqueNames}
+        , m_stagedFieldsp{stagedFieldsp} {
         // Pre-pass before SMT lowering: extract conditional disable-soft
         // directives as runtime AstIf statements and append them to the
         // constraint-items chain so they reach the setup task body.  The SMT
@@ -5434,6 +6933,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     };
     std::map<const AstClass*, ClassSolve> m_classSolves;  // Per class
     std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
+    std::unordered_map<AstClass*, StagedFieldGroup> m_stagedFields;  // Not yet filled
     std::map<const AstConstraint*, std::vector<ConstraintFuncCall>>
         m_constraintFuncCalls;  // Items of each constraint calling functions with random args
     // The solve lowerStdRandomizeWith added, for finishStdRandomizeWith
@@ -7109,7 +8609,17 @@ public:
                 m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
         });
     }
-    ~SolverSmtLowering() override = default;
+    ~SolverSmtLowering() override {
+        for (auto& classEntry : m_gatedMemberPaths) {
+            for (auto& pathEntry : classEntry.second)
+                VL_DO_DANGLING(pathEntry.second->deleteTree(), pathEntry.second);
+        }
+        for (auto& entry : m_stagedFields) {
+            if (entry.second.registrationsp)
+                VL_DO_DANGLING(entry.second.registrationsp->deleteTree(),
+                               entry.second.registrationsp);
+        }
+    }
 
     // V3SolverLowering
     void prepareClass(AstClass* classp) override { createRandomGenerator(classp); }
