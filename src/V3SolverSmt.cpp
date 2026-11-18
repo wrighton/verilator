@@ -1822,19 +1822,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         return new AstSFormatF{fl, fmt.str(), false, exprsp};
     }
 
-    // Index, as in ArraySel, of the element of arrayp at loop variable idxVarp of a foreach over
-    // it: the offset from the low bound for a fixed-size array, whose loop goes over the declared
-    // indices. A negative low bound wraps around in the 32-bit index as ArraySel's does.
-    static AstNodeExpr* newForeachOffsetp(FileLine* const fl, const AstNodeExpr* const arrayp,
-                                          AstVar* const idxVarp) {
-        AstNodeExpr* const refp = new AstVarRef{fl, idxVarp, VAccess::READ};
-        const AstUnpackArrayDType* const adtypep
-            = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
-        // A zero-based index stays the loop variable, which a nested access path names
-        if (!adtypep || !adtypep->lo()) return refp;
-        return new AstSub{fl, refp, new AstConst{fl, static_cast<uint32_t>(adtypep->lo())}};
-    }
-
     static AstNodeExpr* newSel(FileLine* fl, AstNodeExpr* arrayp, AstNodeExpr* idxp) {
         // similar to V3WidthSel.cpp
         // skipRefp() unwraps typedef wrappers (AstRefDType) so the dtype kind
@@ -3670,6 +3657,16 @@ class ConstraintExprVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         iterate(selp);
     }
+    // Offset of the element of foreach variable loopVarp in an array with lower bound lo, at
+    // the given width, as V3WidthSel computes from an index
+    static AstNodeExpr* newElementOffsetp(FileLine* fl, AstVar* loopVarp, int lo, int width) {
+        AstNodeExpr* offsetp = new AstVarRef{fl, loopVarp, VAccess::READ};
+        if (lo) offsetp = new AstSub{fl, offsetp, new AstConst{fl, static_cast<uint32_t>(lo)}};
+        if (width < offsetp->width()) return new AstSel{fl, offsetp, 0, width};
+        if (width > offsetp->width()) return new AstExtend{fl, offsetp, width};
+        return offsetp;
+    }
+
     void visit(AstStructSel* nodep) override {
         if (editFormat(nodep)) return;
         const bool outermost = !m_deferRandModeHoist;
@@ -4872,7 +4869,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 idxDtp = nodep->findIntDType();
             }
             AstVar* const newVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vinside", idxDtp};
-            AstNodeExpr* const idxRefp = newForeachOffsetp(fl, nodep->fromp(), newVarp);
+            // A fixed-size array's loop goes over its declared indices
+            const AstUnpackArrayDType* const adtypep = VN_CAST(arrDtp, UnpackArrayDType);
+            AstNodeExpr* const idxRefp
+                = newElementOffsetp(fl, newVarp, adtypep ? adtypep->lo() : 0, newVarp->width());
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), newVarp};
             AstNodeExpr* const selp
