@@ -31,6 +31,9 @@
 #include "V3CallTargets.h"
 #include "V3Sched.h"
 
+#include <algorithm>
+#include <unordered_map>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace V3Sched {
@@ -43,8 +46,11 @@ private:
     using IfaceMember = std::pair<const AstIface*, std::string>;
     using IfaceCallable = std::pair<AstIface*, AstCFunc*>;
 
-    // Set of (iface, member) pairs written through VIF -- defines which members need triggers
-    std::set<IfaceMember> m_vifWrittenMembers;
+    // (iface, member) pairs written through VIF, in the order found -- defines which members need
+    // triggers; their triggers follow this order, grouped by interface (see buildTriggers)
+    std::vector<IfaceMember> m_vifWrittenMembers;
+    // Members already added to m_vifWrittenMembers
+    std::set<IfaceMember> m_seenVifWrittenMembers;
     // All candidate VarScopes of interface members (keyed by interface type + member name)
     std::map<IfaceMember, std::vector<AstVarScope*>> m_candidateVscps;
     std::set<std::pair<IfaceMember, AstVarScope*>> m_seenCandidateVscps;
@@ -76,7 +82,7 @@ private:
             AstIfaceRefDType* const dtypep
                 = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), IfaceRefDType);
             if (dtypep && dtypep->isVirtual() && !nodep->varp()->isEvent()) {
-                m_vifWrittenMembers.emplace(dtypep->ifacep(), nodep->varp()->name());
+                addVifWrittenMember(dtypep->ifacep(), nodep->varp()->name());
             }
         }
         iterateChildren(nodep);
@@ -113,6 +119,11 @@ private:
     }
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
+    void addVifWrittenMember(const AstIface* const ifacep, const std::string& name) {
+        const IfaceMember member{ifacep, name};
+        if (m_seenVifWrittenMembers.emplace(member).second) m_vifWrittenMembers.push_back(member);
+    }
+
     void addCandidateVscp(const AstIface* const ifacep, AstVarScope* const vscp) {
         const IfaceMember member{ifacep, vscp->varp()->name()};
         if (m_seenCandidateVscps.emplace(member, vscp).second)
@@ -128,6 +139,16 @@ private:
 
     // Build final trigger list by intersecting VIF writes with candidate VarScopes
     void buildTriggers() {
+        // Group the members by interface, in the order each interface is first written, as
+        // the triggers of an interface are read together
+        std::unordered_map<const AstIface*, size_t> ifaceOrder;
+        for (const auto& written : m_vifWrittenMembers) {
+            ifaceOrder.emplace(written.first, ifaceOrder.size());
+        }
+        std::stable_sort(m_vifWrittenMembers.begin(), m_vifWrittenMembers.end(),
+                         [&](const IfaceMember& a, const IfaceMember& b) {
+                             return ifaceOrder.at(a.first) < ifaceOrder.at(b.first);
+                         });
         for (const auto& written : m_vifWrittenMembers) {
             const auto it = m_candidateVscps.find(written);
             if (it == m_candidateVscps.end()) continue;
@@ -155,7 +176,7 @@ public:
                         return;
                     }
                     varp->sensIfacep(callable.first);
-                    m_vifWrittenMembers.emplace(callable.first, varp->name());
+                    addVifWrittenMember(callable.first, varp->name());
                     const auto it = m_vscpsByVar.find(varp);
                     UASSERT_OBJ(it != m_vscpsByVar.end(), varp,
                                 "No VarScope for interface member");
