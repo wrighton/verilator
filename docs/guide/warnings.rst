@@ -551,6 +551,12 @@ List Of Warnings
    array's current values, so randomization fails unless they satisfy the
    constraint, and when they do, the values it picks need not satisfy it.
 
+   For example, when a class solves the objects of a rand array of class
+   objects that it constrains, each top-level item of the objects' class
+   constraints that references a random (``rand`` or ``randc``) array or
+   object member of the objects is ignored; the other items of those
+   constraints are solved.
+
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
 
