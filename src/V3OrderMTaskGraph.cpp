@@ -92,6 +92,7 @@ void OrderMTaskGraph::propagatePush(LogicMTask* mtaskp) {
     constexpr GraphWay way{N_Way};
     constexpr GraphWay inv{way.invert()};
     const uint64_t inclusiveCp = mtaskp->cpInclusive<way>();
+    ++m_cpUpdates;
 
     for (V3GraphEdge& graphEdge : mtaskp->edges<way>()) {
         MTaskEdge& edge = static_cast<MTaskEdge&>(graphEdge);
@@ -214,6 +215,7 @@ void OrderMTaskGraph::initCriticalPaths() {
     size_t nVisited = 0;
     while (const V3GraphVertex* const vtxp = stream.nextp()) {
         ++nVisited;
+        ++m_cpUpdates;
         LogicMTask* const mtaskp = const_cast<LogicMTask*>(vtxp->as<LogicMTask>());
         mtaskp->cpExclusive<N_Way>(mtaskp->cpExclusiveFromEdges<N_Way>());
         const uint64_t inclusiveCp = mtaskp->cpInclusive<way>();
@@ -228,6 +230,15 @@ void OrderMTaskGraph::initCriticalPaths() {
     }
     // An MTask on a cycle is never visited, and would keep a wrong critical path
     UASSERT(nVisited == vertices().size(), "MTask graph is cyclic");
+}
+
+void OrderMTaskGraph::addEdges(const std::vector<std::pair<LogicMTask*, LogicMTask*>>& edges) {
+    for (const std::pair<LogicMTask*, LogicMTask*>& edge : edges) {
+        addBuildEdge(edge.first, edge.second);
+    }
+    // Adding edges only lengthens critical paths, so they can be computed as after building
+    initCriticalPaths();
+    validate();
 }
 
 void OrderMTaskGraph::mergeMTasks(LogicMTask* recipientp, LogicMTask* donorp) {
