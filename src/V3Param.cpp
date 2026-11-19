@@ -8326,15 +8326,20 @@ class ParamTop final : VNDeleter {
 
     // METHODS
 
-    void relinkDots(ParamProcessor& processor) {
-        // After an error a Dot may be rejected, or deleted by its replacement when it was in a
-        // parameter value, so may not be relinked; compilation aborts after V3Param anyway
-        if (V3Error::errorCount()) return;
-        // RHSs of AstDots need a relink when LHS is a parameterized class reference
+    void relinkDots(AstNetlist* netlistp, ParamProcessor& processor) {
+        // RHSs of AstDots need a relink when LHS is a parameterized class reference. A Dot
+        // replaced as an unsupported dotted parameter value since it was collected is deleted,
+        // also where that error is suppressed, so only those still in the netlist are relinked,
+        // and of those only ones of the shape collected, as a deleted Dot's address may be reused
+        std::unordered_set<const AstDot*> liveps;
+        netlistp->foreach([&](const AstDot* dotp) { liveps.emplace(dotp); });
         for (AstDot* const dotp : m_state.m_dots) {
-            const AstClassOrPackageRef* const classRefp = VN_AS(dotp->lhsp(), ClassOrPackageRef);
-            AstClassOrPackageRef* const rhsp = VN_AS(dotp->rhsp(), ClassOrPackageRef);
-            const AstClass* const lhsClassp = VN_AS(classRefp->classOrPackageSkipp(), Class);
+            if (!liveps.count(dotp)) continue;
+            const AstClassOrPackageRef* const classRefp = VN_CAST(dotp->lhsp(), ClassOrPackageRef);
+            AstClassOrPackageRef* const rhsp = VN_CAST(dotp->rhsp(), ClassOrPackageRef);
+            if (!classRefp || !rhsp) continue;
+            const AstClass* const lhsClassp = VN_CAST(classRefp->classOrPackageSkipp(), Class);
+            if (!lhsClassp) continue;
             if (AstNode* const itemp = processor.classMember(lhsClassp, rhsp->name())) {
                 rhsp->classOrPackageNodep(itemp);
             }
@@ -8532,7 +8537,7 @@ public:
                 netlistp, paramVisitor.processor()};
         }
 
-        relinkDots(paramVisitor.processor());
+        relinkDots(netlistp, paramVisitor.processor());
 
         // Retire every definition; only specializations reach later passes.
         paramVisitor.processor().retargetToDefaultClones(netlistp);

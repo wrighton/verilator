@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_class_param_scoped_nested_unsup.v:24:32: dotted expressions in parameters
+                                                               : ... Suggest use a typedef
+   24 | ) extends Val #(C #(N)::Inner::LP);
+      |                                ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
