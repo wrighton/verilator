@@ -137,11 +137,13 @@ class OutlineVisitor final : public VNVisitor {
     const size_t m_limit = static_cast<size_t>(v3Global.opt.outputSplitCFuncs());
     AstCFunc* m_funcp = nullptr;  // Current coroutine
     size_t m_funcNum = 0;  // Number of functions outlined from the current coroutine
+    bool m_ownProcess = false;  // Current coroutine instantiates its own process for its calls
     std::vector<StmtRange> m_groups;  // Statements to move, each group into a new function
     size_t m_count = 0;  // Number of nodes analyzed
     int m_depth = 0;  // Nesting depth of the statement being analyzed
     int m_targetDepth = 0;  // Least depth of the jump and loop test targets in the statement
     VDouble0 m_statFuncs;  // Number of functions created
+    VDouble0 m_statProcess;  // Number of functions created given a process
 
     // METHODS - analysis
     // Analyze 'nodep', which jumps to or tests the loop of the statement at 'targetDepth'
@@ -219,6 +221,21 @@ class OutlineVisitor final : public VNVisitor {
         return size;
     }
 
+    // Whether the code of 'funcp' may use the process of its caller, if given one: it calls a
+    // function or a constructor needing a process, refers to the process, or disables forks, as
+    // $finish does
+    static bool mayUseProcess(const AstCFunc* funcp) {
+        return funcp->exists([](const AstNode* nodep) {
+            if (const AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+                return callp->funcp()->needsVlProcess();
+            }
+            if (const AstText* const textp = VN_CAST(nodep, Text)) {
+                return textp->text().find("vlProcess") != std::string::npos;
+            }
+            return VN_IS(nodep, DisableFork) || VN_IS(nodep, Finish) || VN_IS(nodep, FinishFork);
+        });
+    }
+
     // METHODS - rewrite
     // Move statements 'firstp' to 'lastp' into a new function, and call it in their place
     void outline(AstNodeStmt* firstp, AstNodeStmt* lastp) {
@@ -235,8 +252,13 @@ class OutlineVisitor final : public VNVisitor {
         subFuncp->isStatic(m_funcp->isStatic());
         subFuncp->isLoose(m_funcp->isLoose());
         subFuncp->slow(m_funcp->slow());
-        if (m_funcp->needsVlProcess()) subFuncp->setNeedsVlProcess();
         subFuncp->addStmtsp(firstp);
+        // A part uses the process of the coroutine, if the coroutine has one, else the one it
+        // instantiates for its calls, if the part may use it
+        if (m_funcp->needsVlProcess() || (m_ownProcess && mayUseProcess(subFuncp))) {
+            subFuncp->setNeedsVlProcess();
+            ++m_statProcess;
+        }
         AstCCall* const callp = new AstCCall{flp, subFuncp};
         callp->dtypeSetVoid();
         if (VN_IS(scopep->modp(), Class)) {
@@ -260,6 +282,7 @@ class OutlineVisitor final : public VNVisitor {
     void outlineFunc(AstCFunc* funcp) {
         m_funcp = funcp;
         m_funcNum = 0;
+        m_ownProcess = EmitCUtil::instantiatesOwnProcess(funcp);
         m_count = 0;
         m_targetDepth = std::numeric_limits<int>::max();
         iterateAndNextNull(funcp->stmtsp());
@@ -299,7 +322,10 @@ class OutlineVisitor final : public VNVisitor {
         }
         for (AstCFunc* const funcp : funcps) outlineFunc(funcp);
     }
-    ~OutlineVisitor() override { V3Stats::addStat("Outline, functions created", m_statFuncs); }
+    ~OutlineVisitor() override {
+        V3Stats::addStat("Outline, functions created", m_statFuncs);
+        V3Stats::addStat("Outline, functions created given a process", m_statProcess);
+    }
 
 public:
     static void apply(AstNetlist* netlistp) { OutlineVisitor{netlistp}; }

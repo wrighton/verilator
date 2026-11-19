@@ -139,7 +139,6 @@ protected:
     bool m_usevlSelfRef = false;  // Use vlSelfRef reference instead of vlSelf pointer
     const AstNodeModule* m_modp = nullptr;  // Current module being emitted
     const AstCFunc* m_cfuncp = nullptr;  // Current function being emitted
-    bool m_instantiatesOwnProcess = false;  // Statement that instantiates its own process
     // Current class's ClassPackage (or the class itself if it has none), or current ClassPackage
     const AstNodeModule* m_classOrPackagep = nullptr;
     string m_classOrPackageHash;  // Hash of class or package name
@@ -437,10 +436,8 @@ public:
         if (nodep->emptyBody() && !nodep->isLoose()) return;
         VL_RESTORER(m_useSelfForThis);
         VL_RESTORER(m_cfuncp);
-        VL_RESTORER(m_instantiatesOwnProcess);
         VL_RESTORER(m_createdScopeHash);
         m_cfuncp = nodep;
-        m_instantiatesOwnProcess = false;
         m_labelNumbers.clear();  // No need to save/restore, all Jumps must be within the function
 
         splitSizeInc(nodep);
@@ -477,17 +474,7 @@ public:
         }
 
         // Instantiate a process class if it's going to be needed somewhere later
-        nodep->forall([&](const AstNodeCCall* ccallp) -> bool {
-            if (ccallp->funcp()->needsVlProcess()
-                && (ccallp->funcp()->isCoroutine() == VN_IS(ccallp->backp(), CAwait))) {
-                if (!nodep->needsVlProcess() && !m_instantiatesOwnProcess) {
-                    m_instantiatesOwnProcess = true;
-                    return false;
-                }
-            }
-            return true;
-        });
-        if (m_instantiatesOwnProcess) {
+        if (EmitCUtil::instantiatesOwnProcess(nodep)) {
             AstCStmt* const vlprocp = new AstCStmt{nodep->fileline()};
             vlprocp->add("VlProcessRef vlProcess = std::make_shared<VlProcess>();\n");
             vlprocp->add("VlProcess::currentp(vlProcess.get());");

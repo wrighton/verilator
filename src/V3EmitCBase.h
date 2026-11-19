@@ -69,6 +69,15 @@ public:
 
 class EmitCUtil final {
 public:
+    // Whether the code of 'funcp' instantiates its own process: it has no process argument, but
+    // calls a function that needs one, other than a coroutine not awaited
+    static bool instantiatesOwnProcess(const AstCFunc* funcp) {
+        if (funcp->needsVlProcess()) return false;
+        return funcp->exists([](const AstNodeCCall* ccallp) {
+            return ccallp->funcp()->needsVlProcess()
+                   && ccallp->funcp()->isCoroutine() == VN_IS(ccallp->backp(), CAwait);
+        });
+    }
     static string voidSelfAssign(const AstNodeModule* modp) {
         const string className = prefixNameProtect(modp);
         return className + "* const __restrict vlSelf VL_ATTR_UNUSED = static_cast<" + className
