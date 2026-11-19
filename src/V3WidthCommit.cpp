@@ -991,6 +991,10 @@ private:
             iterateChildren(nodep);
         }
         editDType(nodep);
+        // V3Width reports these (see WidthVisitor::mailboxInternalCheck)
+        UASSERT_OBJ(!nodep->varp() || !nodep->varp()->isInternal()
+                        || !nodep->varp()->isHideLocal(),
+                    nodep, "Internal member of std::mailbox selected");
         if (AstClassRefDType* const classrefp = VN_CAST(nodep->fromp()->dtypep(), ClassRefDType)) {
             V3Class::checkMemberAccess(nodep, nodep->varp(), classrefp->classp(),
                                        VN_CAST(m_modp, Class));
