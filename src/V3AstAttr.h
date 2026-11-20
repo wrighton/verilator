@@ -972,6 +972,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_SORT,                         "sort",                   false,  CLEAN,  false,      "", "") \
     macro(ARRAY_UNIQUE,                       "unique",                 PURE,   CLEAN,  false,      "", "") \
     macro(ARRAY_UNIQUE_INDEX,                 "unique_index",           PURE,   CLEAN,  false,      "", "") \
+    macro(ASSOC_AT_WRITE,                     "atWrite",                false,  CLEAN,  false,      "r", "") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "", "") \
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r", "") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r", "") \
@@ -1188,6 +1189,17 @@ public:
                 ""  //
         };
         return values[m_e];
+    }
+    // Indexed element access to an array or queue, including writable and back-indexed forms.
+    bool isDynElementAccess() const VL_PURE {
+        switch (m_e) {
+        case ARRAY_AT:
+        case ARRAY_AT_BACK:
+        case ARRAY_AT_WRITE:
+        case DYN_AT_WRITE_APPEND:
+        case DYN_AT_WRITE_APPEND_BACK: return true;
+        default: return false;
+        }
     }
     // Return array method for given name
     static VCMethod arrayMethod(const string& name);

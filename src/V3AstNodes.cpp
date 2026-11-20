@@ -614,6 +614,7 @@ const char* AstAnd::widthMismatch() const VL_MT_STABLE {
 }
 const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
+    BROKEN_RTN(writer());  // Only of dynamically sized arrays
     return nullptr;
 }
 AstAssertCtl::AstAssertCtl(FileLine* fl, VAssertCtlType ctlType, uint32_t assertType,
@@ -3264,6 +3265,13 @@ const AstNodeExpr* AstNodeExpr::getVAccessTargetRecurse() const {
         // Enough to check only one side, as both must be same otherwise malformed
         return anodep->lhsp()->getVAccessTargetRecurse();
     }
+    if (const AstCMethodHard* const anodep = VN_CAST(this, CMethodHard)) {
+        if (anodep->method().isDynElementAccess()
+            || anodep->method() == VCMethod::ASSOC_AT_WRITE) {
+            // Used for things like Queue/AssocArray/DynArray
+            return anodep->fromp()->getVAccessTargetRecurse();
+        }
+    }
     return nullptr;  // nothing found
 }
 bool AstNodeExpr::isConstantTree() const {
@@ -3526,6 +3534,15 @@ void AstNodeReadWriteMem::dumpJson(std::ostream& str) const {
 int AstNodeSel::bitConst() const {
     const AstConst* const constp = VN_AS(bitp(), Const);
     return (constp ? constp->toSInt() : 0);
+}
+void AstNodeSel::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (writer()) str << (writerPure() ? " [WRITERPURE]" : " [WRITER]");
+}
+void AstNodeSel::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, writer);
+    dumpJsonBoolFuncIf(str, writerPure);
+    dumpJsonGen(str);
 }
 void AstNodeStmt::dump(std::ostream& str) const { Super::dump(str); }
 void AstNodeStmt::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
