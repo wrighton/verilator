@@ -349,6 +349,11 @@ class ParamProcessor final {
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
+
+    // Scopes declaring the classes named in type values. Valid, as V3Param deletes classes only
+    // at its end, adds class specializations next to their classes, and moves or deletes
+    // generate blocks only to expand them, before anything they declare is named.
+    VDTypeNameScopes::SearchCache m_scopeCache;
     // Module each specialization was cloned from. Clones are deleted only after the pass.
     std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_cloneSources;
     // Types typedefs resolve to for widthing a copy, see closedTypedefType
@@ -506,7 +511,7 @@ class ParamProcessor final {
     }
 
     template <typename T_Cons>
-    static string consItemsString(const T_Cons* consp) {
+    string consItemsString(const T_Cons* consp) {
         string key = "{";
         for (const auto* const itemp : consp->itemspList()) {
             if (itemp->keyp()) key += paramValueString(itemp->keyp()) + ":";
@@ -515,7 +520,8 @@ class ParamProcessor final {
         if (consp->defaultp()) key += "default:" + paramValueString(consp->defaultp()) + ",";
         return key + "}";
     }
-    static string paramValueString(const AstNode* nodep) {
+
+    string paramValueString(const AstNode* nodep) {
         if (const AstRefDType* const refp = VN_CAST(nodep, RefDType)) {
             nodep = refp->skipRefToNonRefp();
         }
@@ -614,9 +620,6 @@ class ParamProcessor final {
         } else if (const AstConsWildcard* const consp = VN_CAST(nodep, ConsWildcard)) {
             key += consItemsString(consp);
         } else if (const AstClassRefDType* const classRefp = VN_CAST(nodep, ClassRefDType)) {
-            // For parameterized class types, use the original class name (without specialization
-            // suffix) plus the actual type parameter values. This ensures equivalent class types
-            // get the same string representation regardless of which AST node is used.
             if (classRefp->classp()) {
                 const string& className = classRefp->classp()->name();
                 const string& origName = classRefp->classp()->origName();
@@ -632,12 +635,21 @@ class ParamProcessor final {
                     // consumed) before cellPinCleanup calls paramValueString.
                     classRefp->v3fatalSrc(  // LCOV_EXCL_LINE
                         "ClassRefDType still has paramsp in paramValueString");
-                } else {
-                    // A specialized class is named in full, to distinguish specializations,
-                    // else by origName. Scope distinguishes same-named different classes.
-                    key = VString::dot(classRefp->classp()->dtypeNameScope(),
-                                       "::", isSpecialized ? className : origName);
                 }
+                // By the name of the class, which for a specialization holds its parameter
+                // values, qualified by the names of the nodes declaring it, as classes of the
+                // same name may be declared in different packages, classes, or modules.
+                // Prepending copies the key once per enclosing node, which is quadratic only in
+                // the nesting depth.
+                key = className;
+                // A class is declared in a design unit, maybe $unit, and those are not nested
+                // and have unique names
+                const AstNode* outerp = classRefp->classp();
+                do {
+                    outerp = VDTypeNameScopes::declaringScopep(outerp, &m_scopeCache);
+                    UASSERT_OBJ(outerp, classRefp, "Class not declared in a design unit");
+                    key = outerp->name() + "::" + key;
+                } while (!VN_IS(outerp, NodeModule) || VN_IS(outerp, Class));
             } else {
                 // classp() should always be set; unresolved class refs
                 // would have errored in LinkDot.
@@ -684,7 +696,7 @@ class ParamProcessor final {
         return key;
     }
     // As paramValueString(), for the element or key type of a container
-    static string paramElemString(const AstNodeDType* dtypep) {
+    string paramElemString(const AstNodeDType* dtypep) {
         // Unlike at the top of a value, a class may be yet to be specialized, so just name it
         const AstClassRefDType* const classRefp
             = VN_CAST(dtypep->skipRefToNonRefp(), ClassRefDType);
