@@ -55,18 +55,24 @@ void resumeAborted() VL_MT_UNSAFE_ONE {
 //======================================================================
 // VlCoroutineHandle:: Methods
 
-thread_local VlDelayScheduler* VlCoroutineHandle::t_reactivep = nullptr;
-
 void VlCoroutineHandle::destroy() {
     // Usually these coroutines should get resumed; we only need to clean up if we destroy a
     // model with some coroutines suspended
     if (m_process && m_process->state() != VlProcess::KILLED && !m_coro.promise().m_forever) {
         m_process->state(VlProcess::FINISHED);
     }
-    m_coro.destroy();
+    // Destroying may run code that sets the current process, e.g. a DPI import resumed to
+    // unwind, so make the current one current again afterwards. Not owned, see
+    // VlProcess::currentp().
+    VlProcess* const currentProcessp = VlProcess::currentp();
+    std::exchange(m_coro, nullptr).destroy();
 #if VM_DPI
+    // Killing a process might leak a thread if
+    // it was in the middle of executing a DPI import.
+    // This function resumes those threads.
     VerilatedDpiCall::resumeAborted();
 #endif
+    VlProcess::currentp(currentProcessp);
 }
 
 void VlCoroutineHandle::resume() {
@@ -74,40 +80,19 @@ void VlCoroutineHandle::resume() {
     // main process
     if (VL_LIKELY(m_coro)) {
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
-        VlDelayScheduler* const prevReactivep = t_reactivep;
-        t_reactivep = m_reactivep;
-        if (m_process) {  // If process state is managed with std::process
-            if (m_process->isKilled()) {
-                m_coro.destroy();
-                m_coro = nullptr;
-#if VM_DPI
-                // Killing a process might leak a thread if
-                // it was in the middle of executing a DPI import.
-                // This function resumes those threads.
-                VerilatedDpiCall::resumeAborted();
-#endif
-            } else {
-                m_process->state(VlProcess::RUNNING);
-                VlProcess::currentp(m_process.get());
-                m_coro();
-                VlProcess::currentp(nullptr);
-            }
+        if (m_process && m_process->isKilled()) {
+            destroy();
         } else {
-            VlProcess::currentp(nullptr);
+            // This may run within another process, e.g. one killing a process that is being
+            // joined, so make that process current again afterwards. Not owned, see
+            // VlProcess::currentp().
+            VlProcess* const callerProcessp = VlProcess::currentp();
+            if (m_process) m_process->state(VlProcess::RUNNING);
+            VlProcess::currentp(m_process.get());
             m_coro();
+            VlProcess::currentp(callerProcessp);
         }
-        t_reactivep = prevReactivep;
         m_coro = nullptr;
-    }
-}
-
-void VlCoroutineHandle::resumeOrDefer() {
-    if (!m_coro || m_reactivep == t_reactivep) {
-        resume();
-    } else if (m_reactivep) {
-        m_reactivep->deferReactive(std::move(*this));
-    } else {
-        t_reactivep->deferActive(std::move(*this));
     }
 }
 
@@ -135,7 +120,7 @@ void VlDelayScheduler::resume() {
     while (!m_queue.empty() && (m_queue.cbegin()->first == m_context.time())) {
         VlCoroutineHandle handle = std::move(m_queue.begin()->second);
         m_queue.erase(m_queue.begin());
-        handle.resumeOrDefer();
+        handle.resume();
         resumed = true;
     }
 
@@ -162,21 +147,6 @@ void VlDelayScheduler::resumeZeroDelay() {
     m_zeroDelayesSwap.clear();
 }
 
-bool VlDelayScheduler::resumeReactive() {
-#ifdef VL_DEBUG
-    VL_DEBUG_IF(dump(); VL_DBG_MSGF("         Resuming Reactive region processes\n"););
-#endif
-    m_reactiveSwap.swap(m_reactive);
-    const bool resumed = !m_reactiveSwap.empty();
-    for (VlCoroutineHandle& handle : m_reactiveSwap) {
-        // Also called when only 'react' logic triggered, and threads may call $finish
-        if (VL_UNLIKELY(m_context.gotFinish())) break;
-        handle.resume();
-    }
-    m_reactiveSwap.clear();
-    return resumed;
-}
-
 uint64_t VlDelayScheduler::nextTimeSlot() const {
     if (!m_queue.empty()) return m_queue.cbegin()->first;
     if (m_zeroDelayed.empty())
@@ -186,14 +156,10 @@ uint64_t VlDelayScheduler::nextTimeSlot() const {
 
 #ifdef VL_DEBUG
 void VlDelayScheduler::dump() const {
-    if (m_queue.empty() && m_zeroDelayed.empty() && m_reactive.empty()) {
+    if (m_queue.empty() && m_zeroDelayed.empty()) {
         VL_DBG_MSGF("         No delayed processes:\n");
     } else {
         VL_DBG_MSGF("         Delayed processes:\n");
-        for (const auto& susp : m_reactive) {
-            VL_DBG_MSGF("             Awaiting Reactive region resumption: ");
-            susp.dump();
-        }
         for (const auto& susp : m_zeroDelayed) {
             VL_DBG_MSGF("             Awaiting #0-delayed resumption, "
                         "time () %" PRIu64 ": ",
@@ -222,7 +188,7 @@ void VlTriggerScheduler::resume(const char* eventDescription) {
         m_awaiting.clear();
         return;
     }
-    for (VlCoroutineHandle& coro : m_toResume) coro.resumeOrDefer();
+    for (VlCoroutineHandle& coro : m_toResume) coro.resume();
     m_toResume.clear();
 }
 
@@ -341,7 +307,7 @@ void VlDynamicTriggerScheduler::resume() {
         m_triggered.clear();
         return;
     }
-    for (auto& coro : m_triggered) coro.resumeOrDefer();
+    for (auto& coro : m_triggered) coro.resume();
     m_triggered.clear();
 }
 
@@ -408,7 +374,7 @@ void VlForkSyncState::done(const char* filename, int lineno) {
     m_inDone = true;
     do {
         m_resumePending = false;
-        m_susp.resumeOrDefer();
+        m_susp.resume();
     } while (m_resumePending && m_inited && m_counter == 0);
     m_inDone = false;
 }
