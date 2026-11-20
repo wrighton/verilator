@@ -1179,8 +1179,11 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_EMPTY,                        "empty",                  PURE,   CLEAN,  false,      "") \
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
+    macro(SCHED_EVALUATION_KEYED,             "evaluationKeyed",        false,  CLEAN,  AWAITABLE,  "rrrr") \
+    macro(SCHED_EVENT_EVALUATION,             "eventEvaluation",        false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_EVENT_TRIGGER,                "eventTrigger",           false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_FORK_START,                   "forkStart",              false,  CLEAN,  AWAITABLE,  "rrr") \
+    macro(SCHED_HANDLES_WRITTEN,              "handlesWritten",         false,  CLEAN,  false,      "") \
     macro(SCHED_POST_UPDATE,                  "postUpdate",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_PROMOTE_RE_INACTIVE,          "promoteReInactive",      false,  CLEAN,  false,      "") \
     macro(SCHED_QUEUE_WAIT,                   "queueWait",              false,  CLEAN,  AWAITABLE,  "rrrrr") \
