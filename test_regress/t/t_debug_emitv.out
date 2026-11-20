@@ -1722,6 +1722,10 @@ module t;
     always @( ev_iff_n iff ((ev_iff_n > 32'sh2))) begin
         ev_iff_m = ev_iff_n;
     end
+    wire logic dump_net;
+    assign dump_net = (clk ? in : 1'bz);
+    assign __Vcellinp__dump_value__p = in;
+    logic __Vcellinp__dump_value__p;
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
@@ -2241,6 +2245,10 @@ endmodule
 package p;
     logic pkgvar;
 endpackage
+module dump_value_input;
+    input logic p;
+    input logic value;
+endmodule
 module param_mod__Tzc7cce3e0_P3;
     parameter int PW = 32'sh3;
     input byte pin;
@@ -2492,6 +2500,11 @@ module \esc.sub ;
     assign \sub.sig  = \port.p .\sig.i ;
     task \t.s ();
     endtask
+endmodule
+module dump_value_driver;
+    output logic p;
+    input logic value;
+    assign p = value;
 endmodule
 interface \esc.ifc ;
     logic \sig.i ;
