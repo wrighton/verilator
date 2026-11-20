@@ -3997,6 +3997,12 @@ class WidthVisitor final : public VNVisitor {
         if (VN_IS(nodep, PackArrayDType)) m_underPackedArray = true;
         // Iterate into subDTypep() to resolve that type and update pointer.
         nodep->refDTypep(iterateEditMoveDTypep(nodep, nodep->subDTypep()));
+        const AstNodeDType* elemDTypep = nodep->subDTypep()->skipRefOrNullp();
+        if (!elemDTypep) {
+            // Through a circular typedef, which is reported, so continue with a bit element
+            nodep->refDTypep(nodep->findBitDType());
+            elemDTypep = nodep->subDTypep();
+        }
 
         // Cleanup array size
         userIterateAndNext(nodep->rangep(), WidthVP{SELF, BOTH}.p());
@@ -4004,9 +4010,8 @@ class WidthVisitor final : public VNVisitor {
         if (AstUnpackArrayDType* const adtypep = VN_CAST(nodep, UnpackArrayDType)) {
             // Historically array elements have width of the ref type not the full array
             nodep->widthFromSub(nodep->subDTypep());
-            if (nodep->subDTypep()->skipRefp()->isCompound()) adtypep->isCompound(true);
+            if (elemDTypep->isCompound()) adtypep->isCompound(true);
         } else {
-            const AstNodeDType* const elemDTypep = nodep->subDTypep()->skipRefp();
             if (!elemDTypep->isIntegralOrPacked()) {
                 nodep->v3error("Unpacked data type " << elemDTypep->prettyDTypeNameQ()
                                                      << " in packed array (IEEE 1800-2023 7.4.1)");
@@ -6673,6 +6678,7 @@ class WidthVisitor final : public VNVisitor {
         // Error checks
         for (AstMemberDType* const itemp : nodep->memberspList()) {
             AstNodeDType* const dtp = itemp->subDTypep()->skipRefp();
+            if (!dtp) continue;  // Through a circular typedef, which is reported
             if (nodep->packed() && !dtp->isIntegralOrPacked())
                 itemp->v3error("Unpacked data type "
                                << dtp->prettyDTypeNameQ()
@@ -10768,7 +10774,10 @@ class WidthVisitor final : public VNVisitor {
     // Note event assignments if dynamic array 'nodep' holds events
     static void checkEventElements(const AstNodeDType* nodep) {
         // Its elements are copies of other events, which merges them (IEEE 1800-2023 15.5.5.1)
-        if (nodep->subDTypep()->skipRefp()->isEvent()) v3Global.setAssignsEvents();
+        const AstNodeDType* const elemp
+            = nodep->subDTypep() ? nodep->subDTypep()->skipRefp() : nullptr;
+        // None through a circular typedef, which is reported
+        if (elemp && elemp->isEvent()) v3Global.setAssignsEvents();
     }
     static void checkEventAssignment(const AstNodeAssign* const asgnp) {
         string unsupEvtAsgn;

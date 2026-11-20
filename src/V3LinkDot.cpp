@@ -8627,6 +8627,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     void visit(AstClass* nodep) override {
         if (nodep->user3SetOnce()) return;
+        // A class template V3Param kept after an error is not elaborated, so not linked
+        if (!m_statep->forPrimary() && nodep->hasGParam()) return;
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
         checkNoDot(nodep);

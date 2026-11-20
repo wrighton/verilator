@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_class_param_handle_self_unsup.v:16:9: Unsupported: Class parameter value referring to the specialization it makes: 'H'.
+   16 | typedef H#(c_t)::self_t hh_t;
+      |         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
