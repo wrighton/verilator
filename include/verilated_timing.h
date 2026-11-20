@@ -74,7 +74,6 @@ void resumeAborted() VL_MT_UNSAFE_ONE;
 // suspended, another VlCoroutineHandle was created to manage it.
 
 class VlCoroutine;
-class VlDelayScheduler;
 
 struct VlPromise final {
     std::coroutine_handle<VlPromise>
@@ -103,14 +102,9 @@ class VlCoroutineHandle final {
     // MEMBERS
     std::coroutine_handle<VlPromise> m_coro;  // The wrapped coroutine handle
     VlProcessRef m_process;  // Data of the suspended process, null if not needed
-    // Scheduler holding the Reactive region queue if a program thread, else nullptr
-    VlDelayScheduler* m_reactivep = nullptr;
     VlFileLineDebug m_fileline;  // Source location, for debug
 
-    // m_reactivep of the running coroutine, inherited by the handles it suspends with
-    static thread_local VlDelayScheduler* t_reactivep;
-
-    void destroy();  // Clean up a nonempty handle
+    void destroy();  // Clean up a nonempty handle, keeping the current process
 
 public:
     // CONSTRUCTORS
@@ -123,10 +117,9 @@ public:
         if (m_process) m_process->state(VlProcess::WAITING);
     }
     VlCoroutineHandle(std::coroutine_handle<VlPromise> coro, VlProcessRef process,
-                      VlFileLineDebug fileline, VlDelayScheduler* reactivep = t_reactivep)
+                      VlFileLineDebug fileline)
         : m_coro{coro}
         , m_process{process}
-        , m_reactivep{reactivep}
         , m_fileline{fileline} {
         if (m_process) m_process->state(VlProcess::WAITING);
     }
@@ -136,7 +129,6 @@ public:
     VlCoroutineHandle(VlCoroutineHandle&& moved)
         : m_coro{std::exchange(moved.m_coro, nullptr)}
         , m_process{std::exchange(moved.m_process, nullptr)}
-        , m_reactivep{moved.m_reactivep}
         , m_fileline{moved.m_fileline} {}
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
@@ -146,17 +138,11 @@ public:
     auto& operator=(VlCoroutineHandle&& moved) {
         m_coro = std::exchange(moved.m_coro, nullptr);
         m_process = std::exchange(moved.m_process, nullptr);
-        m_reactivep = moved.m_reactivep;
         m_fileline = moved.m_fileline;
         return *this;
     }
     // Resume the coroutine if the handle isn't null and the process isn't killed
     void resume();
-    // Resume now if a program thread resumed from a program thread, or a design process
-    // resumed from a design process, otherwise defer to the other's region
-    void resumeOrDefer();
-    static VlDelayScheduler* reactivep() VL_MT_UNSAFE { return t_reactivep; }
-    static void reactivep(VlDelayScheduler* reactivep) VL_MT_UNSAFE { t_reactivep = reactivep; }
 #ifdef VL_DEBUG
     void dump() const;
 #endif
@@ -179,9 +165,6 @@ class VlDelayScheduler final {
     std::vector<VlCoroutineHandle> m_zeroDelayed;  // Coroutines waiting for #0
     // Coroutines that waited for #0 and are being resumed now. As member to avoid reallocations
     std::vector<VlCoroutineHandle> m_zeroDelayesSwap;
-    std::vector<VlCoroutineHandle> m_reactive;  // Program threads to resume in Reactive region
-    // Program threads being resumed in the Reactive region. As member to avoid reallocations
-    std::vector<VlCoroutineHandle> m_reactiveSwap;
     std::vector<VlCoroutineHandle>
         m_forevered;  // Coroutines, that called wait(0), and are to be freed.
     // Their callers are freed recursively through m_continuation.
@@ -198,14 +181,6 @@ public:
     void resume();
     // Resume coroutines waiting for #0
     void resumeZeroDelay();
-    // Resume program threads pending in the Reactive region, returns if any
-    bool resumeReactive();
-    // Defer a program thread to the Reactive region
-    void deferReactive(VlCoroutineHandle&& handle) { m_reactive.emplace_back(std::move(handle)); }
-    // Defer a design process resumed by a program thread to the Active region
-    void deferActive(VlCoroutineHandle&& handle) {
-        m_queue.emplace(m_context.time(), std::move(handle));
-    }
     // Returns the simulation time of the next time slot (aborts if there are no delayed
     // coroutines)
     uint64_t nextTimeSlot() const;
@@ -218,8 +193,6 @@ public:
     }
     // Are there coroutines to resume in the inactive region after a #0 delay?
     bool awaitingZeroDelay() const { return !m_context.gotFinish() && !m_zeroDelayed.empty(); }
-    // Are there program threads to resume in the Reactive region?
-    bool awaitingReactive() const { return !m_context.gotFinish() && !m_reactive.empty(); }
     void cleanupForevered() { m_forevered.clear(); };
 #ifdef VL_DEBUG
     void dump() const;
@@ -255,33 +228,9 @@ public:
         } else {
             phase = VlDelayPhase::INACTIVE;
         }
-        // A program thread resumes from #0, and starts forked processes, in the Reactive region
-        // in order, approximating the Re-Inactive region
-        const bool reactive = delay == 0 && VlCoroutineHandle::reactivep();
-        if (reactive) phase = VlDelayPhase::INACTIVE;
-        return Awaitable{process,
-                         m_queue,
-                         reactive ? m_reactive : m_zeroDelayed,
-                         m_context.time() + delay,
-                         phase,
-                         VlFileLineDebug{filename, lineno}};
-    }
-
-    // Used by program threads for starting in the Reactive region, which they inherit from then
-    auto reactive(VlProcessRef process, const char* filename = VL_UNKNOWN_FILENAME,
-                  int lineno = 0) {
-        struct Awaitable final {
-            VlProcessRef process;  // Data of the suspended process, null if not needed
-            VlDelayScheduler& sched;
-            VlFileLineDebug fileline;
-
-            bool await_ready() const { return false; }  // Always suspend
-            void await_suspend(std::coroutine_handle<VlPromise> coro) {
-                sched.deferReactive({coro, process, fileline, &sched});
-            }
-            void await_resume() const {}
-        };
-        return Awaitable{process, *this, VlFileLineDebug{filename, lineno}};
+        return Awaitable{process,       m_queue,
+                         m_zeroDelayed, m_context.time() + delay,
+                         phase,         VlFileLineDebug{filename, lineno}};
     }
 
     // Helper awaitable func for suspending coroutines forever.
@@ -357,11 +306,7 @@ public:
             }
             void await_resume() const {}
         };
-        // A program thread suspends after this 'act' iteration's triggers were evaluated, so
-        // only resume it when they fire, else resuming it would be the next iteration's cause
-        const bool commit = ready && !VlCoroutineHandle::reactivep();
-        return Awaitable{commit ? m_fired : m_awaiting, process,
-                         VlFileLineDebug{filename, lineno}};
+        return Awaitable{ready ? m_fired : m_awaiting, process, VlFileLineDebug{filename, lineno}};
     }
 };
 
@@ -514,8 +459,17 @@ public:
 // Return value of a coroutine. Used for chaining coroutine suspension/resumption.
 
 class VlCoroutine final {
-public:
     // MEMBERS
+    // The coroutine may make its own process current, so make the caller's current again when
+    // the call returns to the caller (IEEE 1800-2023 18.14.1). Not owned, see
+    // VlProcess::currentp().
+    VlProcess* const m_callerProcessp = VlProcess::currentp();
+    // False once the caller awaits this coroutine and suspends with it: the caller is then
+    // resumed, or destroyed, later, when that process may not be the caller's to make current.
+    // Also false once moved from, so only one object restores.
+    bool m_restoreCaller = true;
+
+public:
     VlPromise* m_promisep;  // The promise created for this coroutine
 
     // TYPES
@@ -531,12 +485,15 @@ public:
     // Move. Update the pointers each time the return object is moved
     // cppcheck-suppress noExplicitConstructor
     VlCoroutine(VlCoroutine&& other)
-        : m_promisep{std::exchange(other.m_promisep, nullptr)} {
+        : m_callerProcessp{other.m_callerProcessp}
+        , m_restoreCaller{std::exchange(other.m_restoreCaller, false)}
+        , m_promisep{std::exchange(other.m_promisep, nullptr)} {
         if (m_promisep) m_promisep->m_corop = this;
     }
     ~VlCoroutine() {
         // Indicate to the promise that the return object is gone
         if (m_promisep) m_promisep->m_corop = nullptr;
+        if (m_restoreCaller) VlProcess::currentp(m_callerProcessp);
     }
 
     // METHODS
@@ -549,6 +506,7 @@ public:
     void await_suspend(std::coroutine_handle<VlPromise> awaiting_coro) {
         if (m_promisep->m_forever) awaiting_coro.promise().m_forever = true;
         m_promisep->m_continuation = awaiting_coro;
+        m_restoreCaller = false;
     }
     void await_resume() const noexcept {}
 };
