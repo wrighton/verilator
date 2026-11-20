@@ -60,7 +60,6 @@ for s in [
         'expected non-complex non-double',  # V3Width warns and repairs earlier
         'loading non-variable',  # Instead 'storing to parameter' or syntax error
         'loading other than unpacked-array variable',  # Earlier error or dead code
-        'loading other than unpacked/dynamic/associative-array variable',  # Earlier error or dead code
 ]:
     Suppressed[s] = True
 
