@@ -4354,7 +4354,7 @@ public:
         });
         AstNodeStmt* stmtsp;
         if (failsp && !hasTimingControl) {
-            stmtsp = failsp->cloneTree(true);
+            stmtsp = V3AssertCommon::cloneAction(failsp, m_names);
             // An NBA, legal in an action block, executes as a blocking assignment in a final
             // block, so FINALDLY does not apply
             stmtsp->foreachAndNext([](AstAssignDly* const dlyp) {
@@ -5453,16 +5453,17 @@ class AssertNfaVisitor final : public VNVisitor {
         return !hasMultiCycleExpr(parts.triggerExprp);
     }
 
-    static void splitImplicationPassActions(AstAssert* assertp, const PropertyParts& parts,
-                                            AstNodeExpr* nonvacuousMatchp) {
+    void splitImplicationPassActions(AstAssert* assertp, const PropertyParts& parts,
+                                     AstNodeExpr* nonvacuousMatchp) {
         FileLine* const flp = assertp->fileline();
 
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeStmt* splitsp = nullptr;
 
         if (!parts.isFollowedBy) {
-            AstNodeExpr* const vacuousp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
-            AstNodeStmt* const vacuousBodyp = passsp->cloneTree(false);
+            AstNodeExpr* const vacuousp
+                = new AstLogNot{flp, sampled(parts.triggerExprp->cloneTreePure(false))};
+            AstNodeStmt* const vacuousBodyp = V3AssertCommon::cloneAction(passsp, m_actionNames);
             splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
                                   assertp->directive(), /*vacuous=*/true);
         }
@@ -5472,7 +5473,7 @@ class AssertNfaVisitor final : public VNVisitor {
                           /*vacuous=*/false);
         splitsp = AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousp);
         // Another attempt failing on the same tick runs the fail action instead
-        assertp->prependFailsp(splitsp->cloneTree(true));
+        assertp->prependFailsp(V3AssertCommon::cloneAction(splitsp, m_actionNames));
         assertp->addPasssp(splitsp);
     }
 
