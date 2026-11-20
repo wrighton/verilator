@@ -127,6 +127,83 @@ public:
 };
 
 //######################################################################
+// Build the condition under which evaluating an expression reads through no null class or
+// virtual interface reference. Checks come innermost first, so that the short-circuit
+// evaluation of their conjunction also guards the outer references themselves.
+
+class SenExprBuilder::NullGuardVisitor final : public VNVisitorConst {
+    AstNodeExpr* m_guardp = nullptr;  // Conjunction of the checks so far, nullptr if none
+    // Add a check to the conjunction
+    void addCheck(AstNodeExpr* const condp) {
+        if (!condp) return;
+        m_guardp = m_guardp ? new AstLogAnd{condp->fileline(), m_guardp, condp} : condp;
+    }
+    // Returns the checks of a subexpression, or nullptr if there are none
+    AstNodeExpr* newSubGuard(AstNode* const nodep) {
+        AstNodeExpr* const outerp = m_guardp;
+        m_guardp = nullptr;
+        iterateConst(nodep);
+        AstNodeExpr* const guardp = m_guardp;
+        m_guardp = outerp;
+        return guardp;
+    }
+    // The right operand of '&&' and '||' and the branches of '?:' are evaluated only when
+    // the expression selects them (IEEE 1800-2023 11.4.7, 11.4.11), so their checks apply
+    // only then. A check on an unselected operand would suppress the events of the others.
+    void visit(AstLogAnd* nodep) override {
+        addCheck(newSubGuard(nodep->lhsp()));
+        if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
+            FileLine* const flp = nodep->fileline();
+            addCheck(new AstLogOr{flp, new AstLogNot{flp, nodep->lhsp()->cloneTree(false)},
+                                  rhsGuardp});
+        }
+    }
+    void visit(AstLogOr* nodep) override {
+        addCheck(newSubGuard(nodep->lhsp()));
+        if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
+            addCheck(new AstLogOr{nodep->fileline(), nodep->lhsp()->cloneTree(false), rhsGuardp});
+        }
+    }
+    void visit(AstCond* nodep) override {
+        addCheck(newSubGuard(nodep->condp()));
+        AstNodeExpr* const thenGuardp = newSubGuard(nodep->thenp());
+        AstNodeExpr* const elseGuardp = newSubGuard(nodep->elsep());
+        if (!thenGuardp && !elseGuardp) return;
+        FileLine* const flp = nodep->fileline();
+        AstNodeExpr* const condp
+            = new AstCond{flp, nodep->condp()->cloneTree(false),
+                          thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
+                          elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
+        condp->dtypeSetBit();
+        addCheck(condp);
+    }
+    void visit(AstMemberRef* nodep) override {
+        iterateChildrenConst(nodep);
+        AstNodeExpr* const fromp = nodep->fromp();
+        if (!isNullableRef(fromp)) return;
+        FileLine* const flp = fromp->fileline();
+        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+    }
+    void visit(AstCMethodCall* nodep) override {
+        // A method call also reads through its receiver (as upstream #9318)
+        iterateChildrenConst(nodep);
+        AstNodeExpr* const fromp = nodep->fromp();
+        if (!isNullableRef(fromp)) return;
+        FileLine* const flp = fromp->fileline();
+        addCheck(new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // Returns the checks of 'exprp', or nullptr if there are none
+    static AstNodeExpr* newGuard(AstNodeExpr* const exprp) {
+        NullGuardVisitor visitor;
+        visitor.iterateConst(exprp);
+        return visitor.m_guardp;
+    }
+};
+
+//######################################################################
 // SenExprBuilder implementation
 
 bool SenExprBuilder::isSupportedDType(AstNodeDType* dtypep) {
@@ -466,4 +543,8 @@ SenExprBuilder::Results SenExprBuilder::getAndClearResults() {
     m_hasPreUpdate.clear();
     m_hasPostUpdate.clear();
     return std::move(m_results);
+}
+
+AstNodeExpr* SenExprBuilder::newNullGuard(AstNodeExpr* exprp) {
+    return NullGuardVisitor::newGuard(exprp);
 }

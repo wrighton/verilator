@@ -43,6 +43,7 @@ public:
 
 private:
     class GuardVisitor;
+    class NullGuardVisitor;
 
     // STATE
     AstScope* const m_scopep;  // The scope
@@ -113,6 +114,10 @@ public:
         if (!currp->dtypep()->skipRefp()->isDouble()) return AstNeq::newTyped(flp, currp, prevp);
         return new AstNeq{flp, new AstRealToBits{flp, currp}, new AstRealToBits{flp, prevp}};
     }
+
+    // Returns the condition under which evaluating 'exprp' reads through no null class or
+    // virtual interface reference, or nullptr if it reads through none
+    static AstNodeExpr* newNullGuard(AstNodeExpr* exprp) VL_MT_DISABLED;
 
     // Returns the expression computing the trigger, and a bool indicating that
     // this trigger should be fired on the first evaluation (at initialization)
