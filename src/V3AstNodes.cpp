@@ -1165,6 +1165,7 @@ void AstCell::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromBind()) str << " [FROMBIND]";
     if (hasDriveStrength()) str << " [DRIVESTRENGTH]";
+    if (pathBind()) str << " bindTarget=" << bindModName() << ":" << bindPath();
     if (recursive()) str << " [RECURSIVE]";
     if (arrayIdx() >= 0) str << " [ARRAYIDX=" << arrayIdx() << "]";
     if (modp()) {
@@ -1180,6 +1181,8 @@ void AstCell::dumpJson(std::ostream& str) const {
     dumpJsonStrFunc(str, verilogName);
     dumpJsonBoolFuncIf(str, fromBind);
     dumpJsonBoolFuncIf(str, hasDriveStrength);
+    if (pathBind()) dumpJsonStr(str, "bindModName", bindModName());
+    if (pathBind()) dumpJsonStr(str, "bindPath", bindPath());
     dumpJsonBoolFuncIf(str, recursive);
     if (arrayIdx() >= 0) dumpJsonNumFunc(str, arrayIdx);
     dumpJsonGen(str);
@@ -2057,6 +2060,14 @@ void AstCvtArrayToPacked::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, packedWidth);
     dumpJsonGen(str);
 }
+void AstDefParam::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (fromBind()) str << " [FROMBIND]";
+}
+void AstDefParam::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, fromBind);
+    dumpJsonGen(str);
+}
 void AstDelay::dump(std::ostream& str) const {
     Super::dump(str);
     if (isCycleDelay()) str << " [CYCLE]";
@@ -2319,6 +2330,13 @@ void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, unnamed);
     dumpJsonBoolFuncIf(str, program);
     dumpJsonGen(str);
+}
+bool AstGenBlock::unnamedScope() const {
+    if (!unnamed()) return false;
+    for (const AstNode* const itemp : itemspList()) {
+        if (VN_IS(itemp, Var) || VN_IS(itemp, Foreach)) return true;
+    }
+    return false;
 }
 AstNodeBiop* AstGte::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
     if (lhsp->isString() && rhsp->isString()) {
