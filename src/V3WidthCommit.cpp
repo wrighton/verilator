@@ -27,7 +27,6 @@
 
 #include "V3WidthCommit.h"
 
-#include "V3Class.h"
 #include "V3Const.h"
 #include "V3MemberMap.h"
 
@@ -142,6 +141,7 @@ class WidthCommitVisitor final : public VNVisitor {
     //  functions never called
     //  AstNodeFTask::user3()    -> Suspend state: 0=unknown, 1=in progress, 2=does not suspend,
     //  3=suspends (has a timing control, directly or in a callee)
+    //  AstVar::user3p()         -> AstNodeFTask*. Subroutine declaring the variable
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
@@ -161,6 +161,7 @@ class WidthCommitVisitor final : public VNVisitor {
     std::unordered_map<const AstNodeFTask*, bool> m_taskBlocks;  // If calling task may block
     bool m_underSel = false;  // Under a MemberRef handle or what a Sel reads, unless m_contReads
     bool m_underAlwaysEdged = false;  // Under always with sequential SenTree
+    bool m_hierLifetimeErr = false;  // Reported a hierarchical reference to automatic variable
     std::vector<AstNew*> m_virtualNewsp;  // Instantiations of virtual classes
     std::vector<AstNodeFTask*> m_tasksp;  // All the tasks, we will check if they are ever called
     std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for timing controls
@@ -353,6 +354,74 @@ private:
             return newp;
         }
         return nodep;
+    }
+    void classEncapCheck(AstNode* nodep, AstNode* defp, AstClass* defClassp) {
+        // Check local/protected status and complain
+        bool local = false;
+        bool prot = false;
+        if (!defp) {
+            // rand_mode() / constraint_mode() handled in V3Randomize
+            UASSERT_OBJ(nodep->name() == "rand_mode" || nodep->name() == "constraint_mode", nodep,
+                        "Only rand_mode() and constraint_mode() can have no def");
+            return;
+        }
+        if (const auto anodep = VN_CAST(defp, Var)) {
+            local = anodep->isHideLocal();
+            prot = anodep->isHideProtected();
+        } else if (const auto anodep = VN_CAST(defp, NodeFTask)) {
+            local = anodep->isHideLocal();
+            prot = anodep->isHideProtected();
+        } else if (const auto anodep = VN_CAST(defp, Typedef)) {
+            local = anodep->isHideLocal();
+            prot = anodep->isHideProtected();
+        } else {
+            nodep->v3fatalSrc("ref to unhandled definition type " << defp->prettyTypeNameQ());
+        }
+        if (local || prot) {
+            // In case of covergroup, the reference is to the enclosing class, not the covergroup
+            // itself
+            const AstClass* refClassp = VN_CAST(m_modp, Class);
+            if (refClassp && refClassp->isCovergroup())
+                refClassp = refClassp->covergroupEnclosingClassp();
+            const char* how = nullptr;
+            // Inner nested classes can access `local` or `protected` members of their outer class
+            const auto nestedAccess = [refClassp](const AstClass*, const AstNode* memberp) {
+                return memberp == refClassp;
+            };
+            if (local && defClassp
+                && ((refClassp != defClassp) && !(defClassp->existsMember(nestedAccess)))) {
+                how = "'local'";
+            } else if (prot && defClassp && !AstClass::isClassExtendedFrom(refClassp, defClassp)
+                       && !(defClassp->existsMember(nestedAccess))) {
+                how = "'protected'";
+            }
+            if (how) {
+                UINFO(9, "refclass " << refClassp);
+                UINFO(9, "defclass " << defClassp);
+                nodep->v3warn(ENCAPSULATED, nodep->prettyNameQ()
+                                                << " is hidden as " << how
+                                                << " within this context (IEEE 1800-2023 8.18)\n"
+                                                << nodep->warnContextPrimary() << "\n"
+                                                << nodep->warnOther()
+                                                << "... Location of definition\n"
+                                                << defp->warnContextSecondary());
+            }
+        }
+    }
+    // Error on a hierarchical reference to an automatic subroutine variable
+    void hierLifetimeCheck(AstNodeVarRef* nodep) {
+        AstVar* const varp = nodep->varp();
+        const AstNodeFTask* const ownerp = VN_AS(varp->user3p(), NodeFTask);
+        // References from the declaring subroutine are not detected, as V3LinkDot resolves
+        // a 'task.var' reference there the same as a plain 'var'
+        if (!ownerp || ownerp == m_ftaskp) return;
+        // V3LinkParse marks formals automatic, but they have their subroutine's lifetime
+        const VLifetime lifetime = varp->isIO() ? ownerp->lifetime() : varp->lifetime();
+        if (!lifetime.isAutomatic()) return;
+        nodep->v3error("Automatic variable " << varp->prettyNameQ()
+                                             << " cannot be referenced hierarchically"
+                                                " (IEEE 1800-2023 6.21, 13.3.1, 13.4.2).");
+        m_hierLifetimeErr = true;
     }
     void varLifetimeCheck(AstNode* nodep, AstVar* varp) {
         // Skip if we are under a member select (lhs of a dot)
@@ -730,9 +799,7 @@ private:
     void visit(AstRefDType* nodep) override {
         visitIterateNodeDType(nodep);
         if (!nodep->typedefp()) return;  // Already checked and cleared
-        V3Class::checkMemberAccess(nodep, nodep->typedefp(),
-                                   VN_CAST(nodep->classOrPackagep(), Class),
-                                   VN_CAST(m_modp, Class));
+        classEncapCheck(nodep, nodep->typedefp(), VN_CAST(nodep->classOrPackagep(), Class));
         nodep->typedefp(nullptr);  // No longer needed
     }
     void visitIterateNodeDType(AstNodeDType* nodep) {
@@ -813,9 +880,9 @@ private:
     void visit(AstNodeVarRef* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);
-        V3Class::checkMemberAccess(nodep, nodep->varp(), VN_CAST(nodep->classOrPackagep(), Class),
-                                   VN_CAST(m_modp, Class));
+        classEncapCheck(nodep, nodep->varp(), VN_CAST(nodep->classOrPackagep(), Class));
         if (nodep->access().isWriteOrRW() || m_contReads) varLifetimeCheck(nodep, nodep->varp());
+        hierLifetimeCheck(nodep);
         if (VN_IS(nodep, VarRef))
             nodep->name("");  // Clear to save memory; nodep->name() will work via nodep->varp()
     }
@@ -900,8 +967,7 @@ private:
     void visit(AstNodeFTaskRef* nodep) override {
         iterateChildren(nodep);
         editDType(nodep);
-        V3Class::checkMemberAccess(nodep, nodep->taskp(), VN_CAST(nodep->classOrPackagep(), Class),
-                                   VN_CAST(m_modp, Class));
+        classEncapCheck(nodep, nodep->taskp(), VN_CAST(nodep->classOrPackagep(), Class));
         if (nodep->taskp() && nodep->taskp()->verilogTask() && m_ftaskp
             && m_ftaskp->verilogFunction() && m_taskRefWarn) {
             nodep->v3warn(FUNCTIMECTL,
@@ -944,8 +1010,7 @@ private:
         }
         editDType(nodep);
         if (AstClassRefDType* const classrefp = VN_CAST(nodep->fromp()->dtypep(), ClassRefDType)) {
-            V3Class::checkMemberAccess(nodep, nodep->varp(), classrefp->classp(),
-                                       VN_CAST(m_modp, Class));
+            classEncapCheck(nodep, nodep->varp(), classrefp->classp());
         }  // else might be struct, etc
         varLifetimeCheck(nodep, nodep->varp());
     }
@@ -1051,10 +1116,16 @@ public:
                 }
             });
         }
+        // Hierarchical references may precede the subroutine declaring the variable
+        nodep->foreach([](AstNodeFTask* ftaskp) {
+            ftaskp->foreach([ftaskp](AstVar* varp) { varp->user3p(ftaskp); });
+        });
         // Were changing widthMin's, so the table is now somewhat trashed
         nodep->typeTablep()->clearCache();
         iterate(nodep);
         markStarAlways();
+        // Later passes may delete the subroutine declaring a wrongly referenced variable
+        if (m_hierLifetimeErr) V3Error::abortIfErrors();
         deadCheckTasks();
         // Don't want to AstTypeTable::repairCache, as all needed nodes
         // have been added back in; a repair would prevent dead nodes from
