@@ -2011,10 +2011,13 @@ class AssertVisitor final : public VNVisitor {
     void visit(AstAssertCtl* nodep) override {
         iterateChildren(nodep);
 
+        bool assertTypeConst = true;
         if (!nodep->assertTypesp()) {
             nodep->assertTypes(VAssertType{ALL_ASSERT_TYPES});
         } else if (const AstConst* const assertTypesp = VN_CAST(nodep->assertTypesp(), Const)) {
             nodep->assertTypes(VAssertType{assertTypesp->toSInt()});
+        } else {
+            assertTypeConst = false;
         }
 
         bool controlTypeConst = false;
@@ -2030,6 +2033,17 @@ class AssertVisitor final : public VNVisitor {
                            << cvtToStr(static_cast<int>(nodep->ctlType()))
                            << "' (IEEE 1800-2023 Table 20-5)");
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
+        if (assertTypeConst && nodep->assertTypes() != ALL_ASSERT_TYPES
+            && nodep->assertTypes().containsAny(VAssertType::UNIQUE | VAssertType::UNIQUE0
+                                                | VAssertType::PRIORITY)
+            && (!controlTypeConst || nodep->ctlType() > VAssertCtlType::KILL)) {
+            // Violation checks are only enabled by the On/Off state; pass and fail action
+            // controls would be silently ignored
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: assert control of unique, unique0 or"
+                                         " priority checks with this control_type");
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
         }
         bool directiveTypeConst = true;
