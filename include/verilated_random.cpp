@@ -952,15 +952,37 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
     return h;
 }
 
+// The solver term of element j of var, which keys the used values of a randc variable, as
+// each element of a randc array cycles on its own (IEEE 1800-2023 18.4)
+static std::string randcElementTerm(const VlRandomVar& var, int j) {
+    std::ostringstream termOs;
+    var.emitElement(termOs, j);
+    return termOs.str();
+}
+
 void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
-        const auto usedIt = m_randcUsedValues.find(name);
-        if (usedIt != m_randcUsedValues.end()) {
-            for (const std::string& val : usedIt->second) {
-                os << "(assert (not (= " << name << ' ' << val << ")))\n";
+        const auto varIt = m_vars.find(name);
+        if (varIt == m_vars.end()) continue;
+        const VlRandomVar& var = *varIt->second;
+        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+            const std::string term = randcElementTerm(var, j);
+            const auto usedIt = m_randcUsedValues.find(term);
+            if (usedIt == m_randcUsedValues.end()) continue;
+            for (const uint64_t val : usedIt->second) {
+                os << "(assert (not (=" << term << " (_ bv" << val << " " << var.width()
+                   << "))))\n";
             }
         }
     }
+}
+
+static uint64_t readVarValueU64(const void* datap, int width) {
+    if (width <= VL_BYTESIZE) return *static_cast<const CData*>(datap);
+    if (width <= VL_SHORTSIZE) return *static_cast<const SData*>(datap);
+    if (width <= VL_IDATASIZE) return *static_cast<const IData*>(datap);
+    if (width <= VL_QUADSIZE) return *static_cast<const QData*>(datap);
+    return 0;
 }
 
 void VlRandomizer::recordRandcValues() {
@@ -969,9 +991,11 @@ void VlRandomizer::recordRandcValues() {
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
-        std::ostringstream val;
-        varIt->second->emitConcreteValue(val);
-        m_randcUsedValues[name].insert(val.str());
+        const VlRandomVar& var = *varIt->second;
+        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+            m_randcUsedValues[randcElementTerm(var, j)].insert(
+                readVarValueU64(var.datap(j), var.width()));
+        }
     }
 }
 
