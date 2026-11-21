@@ -53,6 +53,10 @@
                                                        : ... note: In instance 't'
    68 |   assert property (@(posedge clk) not ((a ##1 b) |=> c));
       |                                           ^~
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:69:43: Unsupported: implication inside another property operator in a negated property
+                                                       : ... note: In instance 't'
+   69 |   assert property (@(posedge clk) not ((a |=> b) or c));
+      |                                           ^~~
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:72:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
                                                        : ... note: In instance 't'
    72 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));

@@ -12404,10 +12404,10 @@ class WidthVisitor final : public VNVisitor {
             // Declarations also hold typedefs of inline types, see V3LinkParse
             AstVar* const varp = VN_CAST(declp, Var);
             if (!varp || varp->isIO()) continue;
-            // A sequence local variable initializer is not lowered; V3AssertElab lowers a property
-            // one where the property is inlined
-            if (VN_IS(nodep, Property)) continue;
-            if (AstNode* const valuep = varp->valuep()) {
+            // A property local variable initializer is lowered by V3AssertElab, a sequence one
+            // is not
+            AstNode* const valuep = varp->valuep();
+            if (valuep && VN_IS(nodep, Sequence)) {
                 valuep->v3warn(E_UNSUPPORTED, "Unsupported: initializer of a "
                                                   << kindp
                                                   << " local variable (IEEE 1800-2023 16.10).");

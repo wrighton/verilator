@@ -770,9 +770,8 @@ class SvaNfaBuilder final {
         rejectp->m_condVtxp = expiryMatchp;
     }
 
-    BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp, bool isTopLevelStep,
-                           bool wantBoolLeaf) {
-        VL_RESTORER(m_wantBoolLeaf);
+    BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp,
+                           bool isTopLevelStep = false) {
         AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
         if (!delayp || !delayp->isCycleDelay()) return BuildResult::fail();
 
@@ -813,7 +812,6 @@ class SvaNfaBuilder final {
             }
             VL_RESTORER(m_inSequencePrefix);
             m_inSequencePrefix = true;
-            m_wantBoolLeaf = wantBoolLeaf;  // E.g. (q || c) ##1 p
             // The empty match is added after the delay, so the first repetition is not required
             const BuildResult pre = preZeroMinp ? buildConsRep(preZeroMinp, currentp, false, true)
                                                 : buildExpr(preExprp, currentp, isTopLevelStep);
@@ -862,9 +860,6 @@ class SvaNfaBuilder final {
 
         // Multi-cycle RHS: recurse (only plain boolean is returned as finalCondp).
         if (exprp->isMultiCycleSva()) {
-            // After the delay, only a concatenation is a body leaf, e.g. x ##1 (q || c) ##1 p.
-            // A sequence 'or' there still needs the merge vertex
-            m_wantBoolLeaf = wantBoolLeaf && VN_IS(exprp, SExpr);
             const BuildResult result = buildExpr(exprp, currentp, isTopLevelStep);
             if (result.valid()) addFiniteRangeReject(rangeRejectInfo, result);
             return result;
@@ -1247,6 +1242,20 @@ class SvaNfaBuilder final {
         // It holds at once when b holds and otherwise exactly when p does (IEEE 1800-2023
         // 16.12.4). So p is evaluated only when b is false, with the rejections of a top-level
         // property.
+        // In a negated property, a success through b would not be counted with the vacuous
+        // successes of an implication in p, which fail it too.
+        const AstImplication* implp = nullptr;
+        if (m_trackVacuous) {
+            propp->exists([&implp](const AstImplication* np) {
+                if (!np->isFollowedBy()) implp = np;
+                return implp != nullptr;
+            });
+        }
+        if (implp) {
+            implp->v3warn(E_UNSUPPORTED, "Unsupported: implication inside another property "
+                                         "operator in a negated property");
+            return BuildResult::failWithError();
+        }
         SvaStateVertex* const propEntryp = scopedCreateVertex();
         guardedLink(entryVtxp, propEntryp,
                     new AstLogNot{flp, sampled(boolp->cloneTreePure(false))});
@@ -1546,12 +1555,20 @@ class SvaNfaBuilder final {
         collectOrOperands(nodep, opps);
         return opps.size() > MAX_FIXED_OR_OPERANDS;
     }
+    // Whether nodep follows a ranged delay, so that one attempt starts it on several ticks
+    static bool followsRangeDelay(const AstNode* nodep) {
+        for (const AstNode* abovep = nodep->aboveLoopp(); abovep;
+             nodep = abovep, abovep = abovep->aboveLoopp()) {
+            const AstSExpr* const sexprp = VN_CAST(abovep, SExpr);
+            if (!sexprp || nodep != sexprp->exprp()) continue;
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (delayp && delayp->isRangeDelay()) return true;
+        }
+        return false;
+    }
     // Build merge vertex for SOr / LogOr: both branches feed into one vertex.
     BuildResult buildOrMerge(AstNodeExpr* lhsp, AstNodeExpr* rhsp, SvaStateVertex* entryVtxp,
                              FileLine* flp, bool wantBoolLeaf) {
-        // A disjunction operand of a body disjunction is a body leaf too, e.g. x || y || z
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
         // A sequence 'or' with more operands than buildFixedSeqOrProp tracks, and every 'or'
         // and '||' nested in it, only records matches: an attempt in which every operand fails
         // is not reported, and each matching operand end passes. It is a merge only at the end
@@ -1567,6 +1584,15 @@ class SvaNfaBuilder final {
                           && isMergeOr(lhsp, rhsp));
         // An attempt fails when every operand fails, which the merge vertex does not see
         const bool canFail = !m_noEosFailure && !m_inAntecedent && !m_inMergeOr;
+        if (wantBoolLeaf || (canFail && !m_inEmptyMatchConsequent)) {
+            // Operands with no cycle delay hold or fail at once, as the boolean OR-fold below
+            if (AstNodeExpr* const lhsCondp = newZeroLengthCondp(lhsp, flp)) {
+                if (AstNodeExpr* const rhsCondp = newZeroLengthCondp(rhsp, flp)) {
+                    return {entryVtxp, new AstLogOr{flp, lhsCondp, rhsCondp}, {}};
+                }
+                VL_DO_DANGLING(lhsCondp->deleteTree(), lhsCondp);
+            }
+        }
         if (canFail && wantBoolLeaf) {
             if (isPlainBoolean(lhsp) && hasMultiCycleExpr(rhsp)) {
                 return buildBoolOrProp(lhsp, rhsp, entryVtxp, flp);
@@ -1587,6 +1613,18 @@ class SvaNfaBuilder final {
                 }
             }
         }
+        const AstNode* const orp = lhsp->backp();
+        if (canFail && !wantBoolLeaf && !m_isNegated && !m_isSeqEvent && !m_inAndCombiner
+            && (hasMultiCycleExpr(lhsp) || hasMultiCycleExpr(rhsp)) && fixedLength(lhsp) > 0
+            && fixedLength(lhsp) == fixedLength(rhsp) && !VN_IS(orp->backp(), SOr)
+            && !followsRangeDelay(orp)) {
+            // Operands of one length have one match end, as a later step needs
+            const BuildResult fixedOr = buildFixedSeqOrProp(lhsp, rhsp, entryVtxp, flp);
+            if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
+        }
+        // A disjunction operand of a body disjunction is a body leaf too, e.g. x || y || z
+        VL_RESTORER(m_wantBoolLeaf);
+        m_wantBoolLeaf = wantBoolLeaf && !isPropertyOperand(lhsp) && !isPropertyOperand(rhsp);
         const BuildResult lhs = buildExpr(lhsp, entryVtxp);
         const BuildResult rhs = buildExpr(rhsp, entryVtxp);
         if (!lhs.valid() || !rhs.valid()) {  // LCOV_EXCL_START -- sub-build fail bail
@@ -1619,6 +1657,18 @@ class SvaNfaBuilder final {
                 freeUnlinkedCondp(rhs.finalCondp);
                 return {entryVtxp, orCondp, {}};
             }
+        }
+        // An 'always' or 'reject_on' operand rejects on its own, and keeps the failures that
+        // the merge vertex below reports, including those at the end of simulation
+        const bool ownFailure = (isPropertyOperand(lhsp) || isPropertyOperand(rhsp))
+                                && (hasOwnFailure(lhsp) || hasOwnFailure(rhsp));
+        if (canFail && !m_isNegated && !m_isSeqEvent && !booleanOnly && !ownFailure) {
+            // The merge vertex below would drop an attempt in which every operand fails
+            flp->v3warn(E_UNSUPPORTED,
+                        "Unsupported: " << orUnsupportedContext(lhsp, rhsp, wantBoolLeaf));
+            freeUnlinkedCondp(lhs.finalCondp);
+            freeUnlinkedCondp(rhs.finalCondp);
+            return BuildResult::failWithError();
         }
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
         if (booleanOnly) {
@@ -1658,10 +1708,7 @@ class SvaNfaBuilder final {
 
     // Build done-latch combiner for SAnd/SIntersect (IEEE 1800-2023 16.9.5).
     BuildResult buildAndCombiner(AstNodeExpr* lhsExprp, AstNodeExpr* rhsExprp,
-                                 SvaStateVertex* entryVtxp, FileLine* flp, bool wantBoolLeaf) {
-        // An operand of a body conjunction is a body leaf too, e.g. p and (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
+                                 SvaStateVertex* entryVtxp, FileLine* flp) {
         // An 'and' in an operand is built by the combiner too: one lowered by newConjoinedAndp
         // would change which failures the combiner reports
         VL_RESTORER(m_inAndCombiner);
@@ -1845,7 +1892,7 @@ class SvaNfaBuilder final {
         if (it == checks.end()) return nullptr;
         AstNodeExpr* condp = nullptr;
         for (AstNodeExpr* const leafp : it->second) {
-            AstNodeExpr* const checkp = sampled(leafp->cloneTreePure(false));
+            AstNodeExpr* const checkp = sampled(newLeafCondp(leafp));
             condp = condp ? new AstLogAnd{flp, condp, checkp} : checkp;
         }
         return condp;
@@ -2106,6 +2153,14 @@ class SvaNfaBuilder final {
         }
         FileLine* const flp = nodep->fileline();
         const int slack = outerLen - innerLen;
+        // The alternative inner placements below form a sequence 'or', which drops an attempt
+        // in which every placement fails
+        if (slack && !m_noEosFailure && !m_inAntecedent && !m_isNegated && !m_isSeqEvent) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'within' with an inner sequence shorter"
+                                         " than the outer sequence in an asserted property"
+                                         " (IEEE 1800-2023 16.9.10)");
+            return BuildResult::failWithError();
+        }
         AstNodeExpr* innerOrp = nullptr;
         for (int i = 0; i <= slack; ++i) {
             const int postPad = slack - i;
@@ -2216,7 +2271,7 @@ class SvaNfaBuilder final {
             const int offset = offsetChecks.first;
             AstNodeExpr* condp = nullptr;
             for (AstNodeExpr* const leafp : offsetChecks.second) {
-                AstNodeExpr* const clonep = leafp->cloneTreePure(false);
+                AstNodeExpr* const clonep = newLeafCondp(leafp);
                 if (!condp) {
                     condp = clonep;
                 } else {
@@ -2449,10 +2504,7 @@ class SvaNfaBuilder final {
     }
 
     BuildResult buildThroughout(AstSThroughout* nodep, SvaStateVertex* entryVtxp,
-                                bool isTopLevelStep, bool wantBoolLeaf) {
-        // The operand of a body 'throughout' is a body leaf too, e.g. w throughout (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
+                                bool isTopLevelStep) {
         // The guard stack scopes what the operand creates. entryVtxp predates that scope, so
         // it is guarded explicitly to reject a guard that is false on the first tick.
         AstNodeExpr* const guardp = m_graph.addGuard(nodep->lhsp()->cloneTreePure(false));
@@ -2663,11 +2715,7 @@ class SvaNfaBuilder final {
     }
 
     BuildResult buildAbortOn(AstNodeExpr* condp, AstNodeExpr* bodyp, SvaStateVertex* entryVtxp,
-                             VAbortKind kind, FileLine* flp, bool isTopLevelStep,
-                             bool wantBoolLeaf) {
-        // The body of a body abort is a body leaf too, e.g. reject_on(r) (q || c)
-        VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = wantBoolLeaf;
+                             VAbortKind kind, FileLine* flp, bool isTopLevelStep) {
         // Snapshot pre-body vertices/edges so post-build diff yields the body's sub-NFA.
         std::unordered_set<const V3GraphVertex*> preExisting;
         std::unordered_set<const V3GraphEdge*> preEdges;
@@ -2844,7 +2892,18 @@ public:
         m_atSeqEnd = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             m_atSeqEnd = atSeqEnd;
-            return buildSExpr(sexprp, entryVtxp, isTopLevelStep, wantBoolLeaf);
+            if (wantBoolLeaf && !m_noEosFailure && !m_inAntecedent && !m_isNegated && !m_isSeqEvent
+                && !hasManyOrOperands(sexprp->exprp())) {
+                if (AstNodeExpr* const orp = newDistributedOrp(sexprp)) {
+                    // Build `s ##N (s1 or s2)` as `(s ##N s1) or (s ##N s2)` (IEEE 1800-2023
+                    // 16.9.7), which buildFixedSeqOrProp can make fail
+                    m_wantBoolLeaf = true;
+                    const BuildResult result = buildExpr(orp, entryVtxp, isTopLevelStep);
+                    VL_DO_DANGLING(orp->deleteTree(), orp);
+                    return result;
+                }
+            }
+            return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
         }
         if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
             return buildConsRep(repp, entryVtxp, isTopLevelStep);
@@ -2866,7 +2925,7 @@ public:
                 guardedLink(entryVtxp, startp);
                 entryVtxp = startp;
             }
-            return buildThroughout(throughoutp, entryVtxp, isTopLevelStep, wantBoolLeaf);
+            return buildThroughout(throughoutp, entryVtxp, isTopLevelStep);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
             m_atSeqEnd = atSeqEnd;
@@ -2897,8 +2956,7 @@ public:
                     }
                 }
             }
-            return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline(),
-                                    wantBoolLeaf);
+            return buildAndCombiner(andp->lhsp(), andp->rhsp(), entryVtxp, andp->fileline());
         }
         if (AstSIntersect* const intp = VN_CAST(nodep, SIntersect)) {
             // IEEE 1800-2023 16.9.6: both operands match over one window with
@@ -2919,8 +2977,7 @@ public:
                     = conjoinFixedSeqs(intp->lhsp(), intp->rhsp(), intp->fileline())) {
                     return buildFromLoweringTree(conjp, entryVtxp, isTopLevelStep);
                 }
-                return buildAndCombiner(intp->lhsp(), intp->rhsp(), entryVtxp, intp->fileline(),
-                                        wantBoolLeaf);
+                return buildAndCombiner(intp->lhsp(), intp->rhsp(), entryVtxp, intp->fileline());
             }
             return buildVarLenIntersect(intp, entryVtxp, isTopLevelStep);
         }
@@ -2929,7 +2986,7 @@ public:
         }
         if (AstAbortOn* const ap = VN_CAST(nodep, AbortOn)) {
             return buildAbortOn(ap->condp(), ap->propp(), entryVtxp, ap->kind(), ap->fileline(),
-                                isTopLevelStep, wantBoolLeaf);
+                                isTopLevelStep);
         }
         if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
             m_atSeqEnd = atSeqEnd;
@@ -3900,8 +3957,9 @@ class SvaNfaLowering final {
         // Exact counts always count failures, from zero
         if (c.exactCounts) sigs.threadFailCountp = newTypedConstp(c.flp, m_u32DTypep, 0);
         // Each terminal thread fails when the final condition is false. A final condition with
-        // a future value function is only known one global clock tick later, so its failures are
-        // not counted: several on one tick run the fail action once.
+        // a future value function is only known one global clock tick later (see
+        // unloweredFuturep), so its failures are not counted: several on one tick run the fail
+        // action once.
         AstNodeExpr* terminalCountp = nullptr;
         const bool needTerminalCount
             = needRejectCount && c.matchCondp
@@ -5183,8 +5241,19 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->exprp());
     }
+    // True if exprStmtp is a match item, not an ExprStmt that V3Width made assigning a
+    // temporary, e.g. for 'inside' with an impure left-hand side
+    static bool isMatchItem(const AstExprStmt* exprStmtp) {
+        const AstAssign* const assignp = VN_CAST(exprStmtp->stmtsp(), Assign);
+        const AstVarRef* const lhsRefp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+        return !lhsRefp || lhsRefp->varp()->varType() != VVarType::XTEMP;
+    }
     void visit(AstExprStmt* nodep) override {
         ++m_statWork;
+        if (!isMatchItem(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
         if (m_operandStart) {
             iterateSequentialOperand(nodep);
             return;
@@ -5730,7 +5799,8 @@ class AssertNfaVisitor final : public VNVisitor {
     }
 
     // Takes ownership of outputp, and of matchp, matchCountp, failCountp and passCountp if
-    // non-null
+    // non-null. failCountp and passCountp count the failures and passes on a tick, to replay
+    // their action blocks.
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* failCountp,
