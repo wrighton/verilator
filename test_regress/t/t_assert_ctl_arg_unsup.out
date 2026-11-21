@@ -1,6 +1,14 @@
-%Error-UNSUPPORTED: t/t_assert_ctl_arg_unsup.v:12:5: Unsupported: non-const assert directive type expression
+%Error-UNSUPPORTED: t/t_assert_ctl_arg_unsup.v:16:5: Unsupported: assert control of unique, unique0 or priority checks with this control_type
                                                    : ... note: In instance 't'
-   12 |     $assertcontrol(OFF, 1, directive_type);
+   16 |     $assertcontrol(FAILOFF, UNIQUE);
       |     ^~~~~~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_ctl_arg_unsup.v:17:5: Unsupported: assert control of unique, unique0 or priority checks with this control_type
+                                                   : ... note: In instance 't'
+   17 |     $assertcontrol(control_type, PRIORITY);
+      |     ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_ctl_arg_unsup.v:18:5: Unsupported: non-const assert directive type expression
+                                                   : ... note: In instance 't'
+   18 |     $assertcontrol(OFF, 1, directive_type);
+      |     ^~~~~~~~~~~~~~
 %Error: Exiting due to
