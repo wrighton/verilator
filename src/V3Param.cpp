@@ -382,9 +382,9 @@ class ParamProcessor final {
     // Type or typedef of a module -> the same in the copy keepOriginal kept of it
     std::unordered_map<const AstNode*, AstNode*> m_originalTypes;
 
-    // Scopes declaring the classes named in type values. Valid, as V3Param deletes classes only
-    // at its end, adds class specializations next to their classes, and moves or deletes
-    // generate blocks only to expand them, before anything they declare is named.
+    // Scopes declaring the classes named in type values. V3Param deletes or moves declarations a
+    // search may have passed only when expanding generate constructs, which forget them first,
+    // or once done naming.
     VDTypeNameScopes::SearchCache m_scopeCache;
     // Each class reference being specialized, and struct and union deparamTypeClasses() is in,
     // to the number of class references being specialized when it was entered
@@ -1569,6 +1569,7 @@ private:
         if ((newModp->level() - srcModp->level()) >= (v3Global.opt.moduleRecursionDepth() - 2)) {
             ifErrorp->v3error("Exceeded maximum --module-recursion-depth of "
                               << v3Global.opt.moduleRecursionDepth());
+            // Not yet linked into the tree, so no search passed it, see m_scopeCache
             VL_DO_DANGLING(newModp->deleteTree(), newModp);
             // The instance tree cannot be completed, so elaborating further is pointless
             V3Error::abortIfErrors();
@@ -5065,6 +5066,8 @@ public:
         modp->someInstanceName(name);
     }
 
+    // Forget the declarations at and below 'nodep', before it is deleted or moved
+    void forgetScopes(const AstNode* nodep) { m_scopeCache.forget(nodep); }
     AstNodeModule* nodeDeparam(AstNode* nodep, AstNodeModule* srcModp, AstNodeModule* modp,
                                const string& someInstanceName) {
         // Return new or reused de-parameterized module
@@ -7514,6 +7517,8 @@ private:
                 nodep->unlinkFrBack();
             }
             checkDroppedDefparams(nodep);
+            // The kept declarations keep their scope, as a generate if is none
+            m_processor.forgetScopes(nodep);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             // Normal edit rules will now recurse the replacement
         } else {
@@ -7548,6 +7553,7 @@ private:
             // as some AstXRefs may still point to old nodes.
             // Unroll after the begin, so the blocks it makes go there, and the begin is no
             // longer special
+            m_processor.forgetScopes(forp);
             nodep->addNextHere(forp->unlinkFrBack());
             VL_DO_DANGLING(m_unroller.unroll(forp, beginName), forp);
         } else {
@@ -7676,6 +7682,8 @@ private:
             nodep->unlinkFrBack();
         }
         checkDroppedDefparams(nodep);
+        // The kept declarations keep their scope, as a generate case is none
+        m_processor.forgetScopes(nodep);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
 
