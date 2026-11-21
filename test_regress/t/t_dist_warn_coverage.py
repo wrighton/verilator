@@ -46,7 +46,6 @@ for s in [
         'Unsupported RHS tristate construct:',  # Earlier error or dead code
         'Unsupported or syntax error: Unsized range in instance or other declaration',  # Earlier error or dead code
         'Unsupported pullup/down (weak driver) construct.',  # Earlier error or dead code
-        'Unsupported tristate construct (not in propagation graph):',  # Earlier error or dead code
         'Unsupported tristate port expression:',  # Earlier error or dead code
         'Unsupported: 4-state numbers in this context',  # Earlier error or dead code
         'Unsupported: Assignments with signal strength with LHS of type:',  # Earlier error or dead code
