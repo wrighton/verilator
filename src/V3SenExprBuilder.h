@@ -54,9 +54,28 @@ private:
 
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
-    // METHODS
-    static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
-    static bool isSimpleExpr(const AstNode* exprp) VL_MT_DISABLED;
+public:
+    // Whether changes of a value of the given type can be detected
+    static bool isSupportedDType(AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, BasicDType)) return true;
+        if (VN_IS(dtypep, PackArrayDType)) return true;
+        if (VN_IS(dtypep, UnpackArrayDType)) return isSupportedDType(dtypep->subDTypep());
+        if (VN_IS(dtypep, NodeUOrStructDType)) return true;  // All are packed at the moment
+        // Per IEEE, detects reference object pointer changes, not contents of the class changes
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        return false;
+    }
+
+private:
+    static bool isSimpleExpr(const AstNode* const exprp) {
+        return exprp->forall([](const AstNode* const nodep) {
+            return VN_IS(nodep, Const) || VN_IS(nodep, NodeVarRef) || VN_IS(nodep, Sel)
+                   || VN_IS(nodep, NodeSel) || VN_IS(nodep, MemberRef)
+                   || VN_IS(nodep, CMethodHard);
+        });
+    }
+
     // Whether a reference may be null: a class reference or a virtual interface
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
     // Bases of member accesses and method calls through nullable references, in traversal
