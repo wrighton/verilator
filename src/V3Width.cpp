@@ -9729,7 +9729,7 @@ class WidthVisitor final : public VNVisitor {
                                               "treating as 'edge' (IEEE 1800-2023 9.4.2)");
                     }
                     nodep->edgeType(VEdgeType::ET_CHANGED);
-                } else if (sensDtp->basicp() && !sensDtp->basicp()->keyword().isIntNumeric()) {
+                } else if (!sensDtp->isIntegralOrPacked()) {
                     nodep->sensp()->v3error("Edge event control not legal on non-integral type "
                                             "(IEEE 1800-2023 9.4.2)");
                 }
