@@ -322,7 +322,7 @@ vnum    {vnum1}|{vnum2}|{vnum3}|{vnum4}|{vnum5}
   "$realtime"           { FL; return yD_REALTIME; }
   "$realtobits"         { FL; return yD_REALTOBITS; }
   "$recovery"           { FL; return yaTIMINGSPEC; }
-  "$recrem"             { FL; return yaTIMINGSPEC; }
+  "$recrem"             { FL; return yD_RECREM; }
   "$removal"            { FL; return yaTIMINGSPEC; }
   "$reset"              { FL; STR; ERROR_ANNEXD_WORD(); return yaD_PLI; }
   "$reset_count"        { FL; STR; ERROR_ANNEXD_WORD(); return yaD_PLI; }
