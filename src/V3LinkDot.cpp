@@ -65,7 +65,7 @@
 
 #include "V3LinkDot.h"
 
-#include "V3Class.h"
+#include "V3Assert.h"
 #include "V3Global.h"
 #include "V3Graph.h"
 #include "V3LinkDotIfaceCapture.h"
@@ -75,6 +75,7 @@
 #include "V3Stats.h"
 #include "V3String.h"
 #include "V3SymTable.h"
+#include "V3UniqueNames.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -335,8 +336,6 @@ public:
         // Look at all modules, and store pointers to all module names
         for (AstNodeModule* const nodep : v3Global.rootp()->modulespList()) {
             if (VN_IS(nodep, Package)) continue;
-            // The default specialization keeps the original definition name.
-            if (nodep->dead() && nodep->parameterizedTemplate()) continue;
             m_mods.rootp()->insert(nodep->name(), new VSymEnt{&m_mods, nodep});
         }
     }
@@ -1086,25 +1085,6 @@ public:
         if (!foundp) baddot = dotname;
         return foundp;
     }
-    static bool hasParamedBase(const AstClass* const classp) {
-        std::set<const AstClass*> visited;
-        // An interface class may extend several interface classes (IEEE 1800-2023 8.26)
-        std::vector<const AstClass*> todo{classp};
-        while (!todo.empty()) {
-            const AstClass* const clsp = todo.back();
-            todo.pop_back();
-            if (!visited.insert(clsp).second) continue;
-            for (const AstClassExtends* extendsp = clsp->extendsp(); extendsp;
-                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
-                if (extendsp->isImplements()) continue;
-                const AstClass* const basep = extendsp->classOrNullp();
-                // An unresolved or parameterized base may supply members after specialization.
-                if (!basep || basep->hasGParam()) return true;
-                todo.push_back(basep);
-            }
-        }
-        return false;
-    }
     static bool checkIfClassOrPackage(const VSymEnt* const symp) {
         if (VN_IS(symp->nodep(), Class) || VN_IS(symp->nodep(), Package)) return true;
 
@@ -1146,11 +1126,9 @@ public:
     }
     VSymEnt* resolveClassOrPackage(VSymEnt* lookSymp, AstClassOrPackageRef* nodep, bool fallback,
                                    bool classOnly, const string& forWhat,
-                                   bool deferIfUnresolved = false,
-                                   const std::set<AstClass*>* deferOuterClassesp = nullptr) {
+                                   bool deferIfUnresolved = false) {
         if (nodep->classOrPackageSkipp()) return getNodeSym(nodep->classOrPackageSkipp());
         VSymEnt* foundp;
-        const AstVar* varp = nullptr;
         VSymEnt* searchSymp = lookSymp;
         if (VL_UNCOVERABLE(searchSymp && VN_IS(searchSymp->nodep(), ParamTypeDType))) {
             searchSymp->nodep()->v3fatalSrc(  // LCOV_EXCL_LINE
@@ -1161,14 +1139,6 @@ public:
             do {
                 foundp = currentLookSymp->findIdFlat(nodep->name());
                 if (foundp && !checkIfClassOrPackage(foundp)) foundp = nullptr;
-                if (!foundp && deferOuterClassesp) {
-                    AstClass* const classp = VN_CAST(currentLookSymp->nodep(), Class);
-                    // An inherited typedef may shadow a name in the next lexical scope.
-                    if (classp && nodep->name() != classp->name()
-                        && deferOuterClassesp->count(classp)) {
-                        return nullptr;
-                    }
-                }
                 if (!foundp) currentLookSymp = currentLookSymp->fallbackp();
             } while (!foundp && currentLookSymp);
 
@@ -1177,10 +1147,7 @@ public:
             }
         } else {
             foundp = searchSymp->findIdFlat(nodep->name());
-            if (foundp && !checkIfClassOrPackage(foundp)) {
-                varp = VN_CAST(foundp->nodep(), Var);
-                foundp = nullptr;
-            }
+            if (foundp && !checkIfClassOrPackage(foundp)) foundp = nullptr;
         }
         if (!foundp && v3Global.rootp()->stdPackagep()) {  // Look under implied std::
             foundp = getNodeSym(v3Global.rootp()->stdPackagep())->findIdFlat(nodep->name());
@@ -1188,15 +1155,6 @@ public:
         if (foundp) {
             nodep->classOrPackageNodep(foundp->nodep());
             return foundp;
-        }
-        if (varp) {
-            const AstClass* const classp = VN_CAST(searchSymp->nodep(), Class);
-            if (deferIfUnresolved && classp && hasParamedBase(classp)) return nullptr;
-            nodep->v3error(varp->prettyNameQ()
-                           << " is a variable and cannot be used as the scope before '::'"
-                              " (IEEE 1800-2023 Annex A, class_scope)\n"
-                           << nodep->warnMore() << "... Use a class type or a typedef for it");
-            return nullptr;
         }
         if (deferIfUnresolved) return nullptr;
         string suggest
@@ -1556,7 +1514,7 @@ class LinkDotFindVisitor final : public VNVisitor {
                     m_statep->insertIfaceModSym(ifacep, m_curSymp);
                 }
             }
-        } else if (!nodep->dead() && isHierBlockWrapper(nodep->name())) {
+        } else if (isHierBlockWrapper(nodep->name())) {
             UINFO(5, "Module is hierarchical block, must not be dead: " << nodep);
             m_scope = nodep->name();
             VSymEnt* const upperSymp = m_curSymp ? m_curSymp : m_statep->rootEntp();
@@ -1601,9 +1559,8 @@ class LinkDotFindVisitor final : public VNVisitor {
             VSymEnt* const upperSymp = m_curSymp;
             m_scope = m_scope + "." + nodep->name();
             m_classOrPackagep = nodep;
-            // A template V3Param kept after an error must not hide its default clone.
-            m_curSymp = m_modSymp = m_statep->insertBlock(
-                upperSymp, nodep->dead() ? "" : nodep->name(), nodep, m_classOrPackagep);
+            m_curSymp = m_modSymp
+                = m_statep->insertBlock(upperSymp, nodep->name(), nodep, m_classOrPackagep);
             m_statep->insertMap(m_curSymp, m_scope);
             UINFO(9, "New module scope " << m_curSymp);
             //
@@ -3252,7 +3209,6 @@ class LinkDotScopeVisitor final : public VNVisitor {
     VSymEnt* m_modSymp = nullptr;  // Symbol entry for current module
     // Deferred AliasScope processing - must be done outer-to-inner for correct alias resolution
     std::vector<std::pair<AstAliasScope*, VSymEnt*>> m_deferredAliasScopes;
-    bool m_aliasDropped = false;  // An interface alias could not be resolved
     std::vector<AstRtmdIfaceRef*> m_rtmdIfaceRefs;  // RtmdIfaceRefs to resolve at the end
     std::vector<AstScope*> m_scopesWithRtmdp;  // Scopes with a rtmdp() set
 
@@ -3470,15 +3426,7 @@ private:
                 if (inl == "") break;
                 inl = LinkDotState::removeLastInlineScope(inl);
             }
-            if (!symp) {
-                // Issue #5066: the alias chain through a port is not followed into arrays
-                nodep->rhsp()->v3warn(E_UNSUPPORTED, "Unsupported: Interface port connected to an "
-                                                     "element of an interface array inside an "
-                                                     "interface port");
-                m_aliasDropped = true;
-                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-                return;
-            }
+            UASSERT_OBJ(symp, nodep, "No symbol for interface alias rhs");
             UINFO(5, "       Found a linked scope RHS: " << scopename << "  se" << cvtToHex(symp)
                                                          << " " << symp->nodep());
             rhsSymp = symp;
@@ -3548,8 +3496,6 @@ private:
         // Process in sorted order
         for (auto& pair : m_deferredAliasScopes) { processAliasScope(pair.first, pair.second); }
         m_deferredAliasScopes.clear();
-        // References through a dropped alias would only report misleading errors
-        if (m_aliasDropped) V3Error::abortIfErrors();
     }
     void visit(AstNodeGen* nodep) override {  // ScopeVisitor::  // LCOV_EXCL_LINE
         nodep->v3fatalSrc("Generate constructs should have been reduced out");
@@ -3888,6 +3834,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
     const FileLine* m_declFlp = nullptr;  // Task, function or block declaration being resolved
     VSymEnt* m_declSymp = nullptr;  // SymEnt of the scope of the m_declFlp declaration
     AstMethodCall* m_randMethodCallp = nullptr;  // Current randomize() method call
+    // Per sequence in the current module, the event fired at its end points, see
+    // replaceSequenceTriggered
+    std::map<const AstSequence*, AstVar*> m_seqTriggeredEvents;
+    V3UniqueNames m_seqTriggeredNames{"__Vtriggered"};  // Names of those events
     int m_modportNum = 0;  // Uniqueify modport numbers
     int m_indent = 0;  // Indentation (tree depth) for debug
     bool m_inSens = false;  // True if in senitem
@@ -4355,11 +4305,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (const AstClassRefDType* const classRefp = VN_CAST(classp, ClassRefDType)) {
             // Without #(), e.g. 'T' after 'typedef C T;', it is the default specialization
             // (IEEE 1800-2023 8.25.1), which V3Param has yet to create
-            if (classRefp->paramsp() || classRefp->classp()->hasGParam()) return true;
-            classp = classRefp->classp();
-        }
-        if (const AstClass* const clsp = VN_CAST(classp, Class)) {
-            return LinkDotState::hasParamedBase(clsp);
+            return classRefp->paramsp() || classRefp->classp()->hasGParam();
         }
         return VN_IS(classp, ParamTypeDType);
     }
@@ -4888,11 +4834,43 @@ class LinkDotResolveVisitor final : public VNVisitor {
         iterateChildrenBackwardsConst(nodep);
     }
     void visit(AstTypeTable*) override {}
+    // True if nodep is declared directly in the current module or in a package
+    bool isModuleScope(AstNode* nodep) const {
+        const AstNode* const parentp = LinkDotState::getNodeSym(nodep)->parentp()->nodep();
+        return parentp == m_modp || VN_IS(parentp, Package);
+    }
+    // Replace sequence method 'triggered' nodep with an event's state, returning the event
+    AstVar* replaceSequenceTriggered(AstParseRef* nodep, AstSchemaRef* schemaRefp) {
+        // The method's value is the triggered state of the event (IEEE 1800-2023 16.13.6),
+        // fired at each end point of the sequence instance, as for a sequence event control.
+        // The instance moves to module scope, so cannot reference e.g. a property's formal,
+        // an automatic variable, a generate block's variable or genvar, or another instance.
+        if (!isModuleScope(schemaRefp->schemap())
+            || schemaRefp->exists([this](const AstVarRef* refp) {
+                   return refp->varp()->isGenVar() || !isModuleScope(refp->varp());
+               })) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: sequence method 'triggered' on a sequence"
+                                         " instance referencing a non-module-scope declaration");
+            VL_DO_CLEAR(pushDeletep(schemaRefp),
+                        schemaRefp = nullptr);  // Null: no sequence to fire
+        }
+        AstVar* const eventp = V3AssertCommon::newSequenceEvent(
+            nodep->fileline(), m_modp, m_seqTriggeredNames.get(nodep), schemaRefp);
+        replaceWithTriggered(nodep, eventp);
+        return eventp;
+    }
+    void replaceWithTriggered(AstParseRef* nodep, AstVar* eventp) {
+        FileLine* const flp = nodep->fileline();
+        nodep->replaceWith(
+            new AstMethodCall{flp, new AstVarRef{flp, eventp, VAccess::READ}, "triggered"});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstNodeModule* nodep) override {
         if (nodep->dead()) return;
         LINKDOT_VISIT_START();
         UINFO(8, indent() << "visit " << nodep);
         VL_RESTORER(m_genericIfaceModule);
+        VL_RESTORER_CLEAR(m_seqTriggeredEvents);
         if (const AstModule* const modp = VN_CAST(nodep, Module)) {
             m_genericIfaceModule = modp->hasGenericIface();
         }
@@ -5480,6 +5458,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
+        } else if (m_ds.m_dotPos == DP_MEMBER && nodep->name() == "triggered"
+                   && VN_IS(m_ds.m_dotp->lhsp(), SchemaRef)
+                   && VN_IS(VN_AS(m_ds.m_dotp->lhsp(), SchemaRef)->schemap(), Sequence)) {
+            // A sequence instance with arguments
+            replaceSequenceTriggered(nodep, VN_AS(m_ds.m_dotp->lhsp()->unlinkFrBack(), SchemaRef));
         } else if (m_ds.m_dotPos == DP_MEMBER) {
             // Found a Var, everything following is membership.  {scope}.{var}.HERE {member}
             if (m_ds.m_dotErr) {
@@ -5551,6 +5534,20 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else {
                 UINFO(1, "ds=" << m_ds.ascii());
                 nodep->v3fatalSrc("Unhandled DotPosition");
+            }
+            if (m_ds.m_dotPos == DP_FINAL && nodep->name() == "triggered") {
+                if (AstSequence* const seqp = VN_CAST(m_ds.m_dotSymp->nodep(), Sequence)) {
+                    // A sequence without arguments, whose instances share the event
+                    AstVar*& eventpr = m_seqTriggeredEvents[seqp];
+                    if (eventpr) {
+                        replaceWithTriggered(nodep, eventpr);
+                    } else {
+                        AstSchemaRef* const schemaRefp = new AstSchemaRef{
+                            nodep->fileline(), seqp, m_ds.m_dotSymp->classOrPackagep(), nullptr};
+                        eventpr = replaceSequenceTriggered(nodep, schemaRefp);
+                    }
+                    return;
+                }
             }
             // Lookup
             VSymEnt* foundp;
@@ -6016,20 +6013,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
             } else if (AstClass* const defp = VN_CAST(foundp->nodep(), Class)) {
                 if (allowVar) {
                     if (m_ds.m_dotPos == DP_SCOPE && !staticAccess) {
-                        // Continue hierarchical lookup in the class scope, keeping the cell
-                        // path so V3Param can relink members to the cell's specialization
+                        // Continue hierarchical lookup in the class scope.
                         m_ds.m_dotSymp = foundp;
-                        if (!m_ds.m_dotText.empty()) {
-                            m_ds.m_dotText = VString::dot(m_ds.m_dotText, ".", nodep->name());
-                        }
                     } else {
                         AstRefDType* const newp
                             = new AstRefDType{nodep->fileline(), nodep->name()};
                         replaceWithCheckBreak(nodep, newp);
                         VL_DO_DANGLING(pushDeletep(nodep), nodep);
-                        m_ds.m_dotText = "";
                     }
                     ok = true;
+                    m_ds.m_dotText = "";
                 } else {
                     (void)defp;  // Prevent unused variable warning
                 }
@@ -6247,32 +6240,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_usedPins);
         UASSERT_OBJ(m_statep->forPrimary() || !nodep->paramsp(), nodep,
                     "class reference parameter not removed by V3Param");
-
-        if (!nodep->classOrPackageSkipp() && !nodep->classOrPackageNodep()
-            && nodep->name() != "local::") {
-            const bool defer
-                = m_statep->forPrimary() && (m_ds.m_unresolvedClass || m_insideClassExtParam);
-            const bool deferOuter
-                = m_statep->forPrimary() && !nodep->paramsp() && VN_IS(nodep->backp(), RefDType);
-            const VSymEnt* const foundp = m_statep->resolveClassOrPackage(
-                m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE, false, ":: reference", defer,
-                deferOuter ? &m_extendsParam : nullptr);
-            if (!foundp && (defer || deferOuter)) m_ds.m_unresolvedClass = true;
-        }
-        AstTypedef* const tdefp = VN_CAST(nodep->classOrPackageNodep(), Typedef);
-        if (tdefp && (tdefp->isHideLocal() || tdefp->isHideProtected())) {
-            // Keep restricted qualifiers for access checks after class specialization.
-            if (m_statep->forPrimary()) {
-                m_ds.m_unresolvedClass = true;
-                return;
-            }
-            const VSymEnt* const symp = m_statep->getNodeSym(tdefp);
-            V3Class::checkMemberAccess(nodep, tdefp, VN_CAST(symp->classOrPackagep(), Class),
-                                       VN_CAST(m_modp, Class));
-        }
         {
             VL_RESTORER_COPY(m_ds);
             VL_RESTORER(m_pinSymp);
+
+            if (!nodep->classOrPackageSkipp() && !nodep->classOrPackageNodep()
+                && nodep->name() != "local::") {
+                const bool deferIfUnresolved = m_statep->forPrimary() && m_insideClassExtParam;
+                m_statep->resolveClassOrPackage(m_ds.m_dotSymp, nodep, m_ds.m_dotPos != DP_PACKAGE,
+                                                false, ":: reference", deferIfUnresolved);
+            }
 
             // ClassRef's have pins, so track
             if (nodep->classOrPackageSkipp()) {
@@ -6746,15 +6723,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
             // 'Class::method()' names that class's implementation, so like 'super.' it is
             // not dispatched virtually (IEEE 1800-2023 8.23)
             if (VN_IS(nodep->classOrPackagep(), Class)) nodep->superReference(true);
-            // Keep the cell path, so V3Param can relink the call to the cell's specialization
-            if (!m_ds.m_dotText.empty() && VN_IS(nodep->classOrPackagep(), Class)) {
-                std::string path;
-                for (const AstNode* np = nodep->classOrPackagep(); VN_IS(np, Class);
-                     np = np->aboveLoopp()) {
-                    path = path.empty() ? np->name() : np->name() + "." + path;
-                }
-                nodep->dotted(m_ds.m_dotText + "." + path);
-            }
             // Class/package :: HERE function() . method_called_on_function_return_value()
             m_ds.m_dotPos = DP_MEMBER;
         } else if (m_ds.m_dotp && m_ds.m_dotPos == DP_FINAL) {
@@ -7663,7 +7631,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
 
     // Resolve a chained class-scope operand (`pkg::outer::inner` in
     // `pkg::outer::inner::t`) and reduce it to its innermost ClassOrPackageRef.
-    // Returns false if resolution is deferred or a segment could not be resolved.
+    // Returns false, having reported, if a segment could not be resolved.
     bool reduceScopeDot(AstRefDType* nodep, AstDot* scopeDotp) {
         std::vector<AstClassOrPackageRef*> refps;
         collectScopeRefs(scopeDotp, refps);
@@ -7676,19 +7644,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                     "class/package reference")) {
                 return false;  // Error already reported
             }
-            if (m_statep->forPrimary() && isParamedClassRef(refp)) {
-                // Preserve parameter pins even when specialization occurs deeper in the chain.
-                iterate(scopeDotp);
-                return false;
-            }
-            AstTypedef* const tdefp = VN_CAST(refp->classOrPackageNodep(), Typedef);
-            if (tdefp && (tdefp->isHideLocal() || tdefp->isHideProtected())) {
-                // Keep restricted qualifiers for access checks after class specialization.
-                if (m_statep->forPrimary()) return false;
-                const VSymEnt* const symp = m_statep->getNodeSym(tdefp);
-                V3Class::checkMemberAccess(refp, tdefp, VN_CAST(symp->classOrPackagep(), Class),
-                                           VN_CAST(m_modp, Class));
-            }
             if (i + 1 == refps.size()) break;
             // A middle segment that resolved to a node with no reachable module
             // (e.g. a typedef alias of a not-yet-specialized parameterized class)
@@ -7697,9 +7652,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (!modp) {
                 refp->v3warn(E_UNSUPPORTED, "Unsupported: Multiple '::' package/class reference");
                 return false;
-            }
-            if (AstClass* const classp = VN_CAST(modp, Class)) {
-                if (!m_statep->forPrimary()) classExtendImport(classp);
             }
             scopeSymp = m_statep->getNodeSym(modp);
         }
@@ -7774,7 +7726,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         UINFO(5, indent() << "visit " << nodep);
         if (nodep->classOrPackageOpp()) {
             // Resolve a chained scope (`pkg::cls::t`, `pkg::cls#(P)::t`) from outside in.
-            // Stop before using the operand if resolution is deferred or an error is reported.
+            // On failure reduceScopeDot has reported, so stop before using the operand.
             if (AstDot* const scopeDotp = VN_CAST(nodep->classOrPackageOpp(), Dot)) {
                 if (!reduceScopeDot(nodep, scopeDotp)) return;
             }
@@ -7794,12 +7746,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         return;
                     }
                 }
-                {
-                    VL_RESTORER_COPY(m_ds);
-                    iterate(cpackagerefp);
-                    // Keep the qualifier for access checking after specialization.
-                    if (m_ds.m_unresolvedClass) return;
-                }
+                iterate(cpackagerefp);
                 const AstClass* const clsp = VN_CAST(cpackagerefp->classOrPackageNodep(), Class);
                 if (clsp && clsp->hasGParam()) {
                     // Unable to link before the instantiation of parameter classes.
