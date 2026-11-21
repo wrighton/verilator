@@ -17,6 +17,8 @@ module t (
   endclocking
 
   logic a;
+  sub_derived sub_derived (.clk);
+
   int cyc = 0;
 
   //PASSES:
@@ -57,8 +59,6 @@ module t (
   assert property (@(posedge clk) $changing_gclk(upper))
     count_upper_changing_gclk = count_upper_changing_gclk + 1;
 
-
-  sub_derived sub_derived (.clk);
 
   // A value that does not start at zero, so the first tick is checked against a real value
   logic [6:0] x = 7'h55;
