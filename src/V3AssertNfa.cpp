@@ -1892,7 +1892,7 @@ class SvaNfaBuilder final {
         if (it == checks.end()) return nullptr;
         AstNodeExpr* condp = nullptr;
         for (AstNodeExpr* const leafp : it->second) {
-            AstNodeExpr* const checkp = sampled(leafp->cloneTreePure(false));
+            AstNodeExpr* const checkp = sampled(newLeafCondp(leafp));
             condp = condp ? new AstLogAnd{flp, condp, checkp} : checkp;
         }
         return condp;
@@ -2271,7 +2271,7 @@ class SvaNfaBuilder final {
             const int offset = offsetChecks.first;
             AstNodeExpr* condp = nullptr;
             for (AstNodeExpr* const leafp : offsetChecks.second) {
-                AstNodeExpr* const clonep = leafp->cloneTreePure(false);
+                AstNodeExpr* const clonep = newLeafCondp(leafp);
                 if (!condp) {
                     condp = clonep;
                 } else {
@@ -3957,8 +3957,9 @@ class SvaNfaLowering final {
         // Exact counts always count failures, from zero
         if (c.exactCounts) sigs.threadFailCountp = newTypedConstp(c.flp, m_u32DTypep, 0);
         // Each terminal thread fails when the final condition is false. A final condition with
-        // a future value function is only known one global clock tick later, so its failures are
-        // not counted: several on one tick run the fail action once.
+        // a future value function is only known one global clock tick later (see
+        // unloweredFuturep), so its failures are not counted: several on one tick run the fail
+        // action once.
         AstNodeExpr* terminalCountp = nullptr;
         const bool needTerminalCount
             = needRejectCount && c.matchCondp
@@ -5240,8 +5241,19 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->exprp());
     }
+    // True if exprStmtp is a match item, not an ExprStmt that V3Width made assigning a
+    // temporary, e.g. for 'inside' with an impure left-hand side
+    static bool isMatchItem(const AstExprStmt* exprStmtp) {
+        const AstAssign* const assignp = VN_CAST(exprStmtp->stmtsp(), Assign);
+        const AstVarRef* const lhsRefp = assignp ? VN_CAST(assignp->lhsp(), VarRef) : nullptr;
+        return !lhsRefp || lhsRefp->varp()->varType() != VVarType::XTEMP;
+    }
     void visit(AstExprStmt* nodep) override {
         ++m_statWork;
+        if (!isMatchItem(nodep)) {
+            iterateChildren(nodep);
+            return;
+        }
         if (m_operandStart) {
             iterateSequentialOperand(nodep);
             return;
@@ -5787,7 +5799,8 @@ class AssertNfaVisitor final : public VNVisitor {
     }
 
     // Takes ownership of outputp, and of matchp, matchCountp, failCountp and passCountp if
-    // non-null
+    // non-null. failCountp and passCountp count the failures and passes on a tick, to replay
+    // their action blocks.
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* failCountp,
