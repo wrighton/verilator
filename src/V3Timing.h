@@ -32,10 +32,6 @@ public:
     // Scale a delay in the given time unit to time precision ticks, rounding real delays; #1step
     // is one tick
     static AstNodeExpr* delayToTicks(AstNodeExpr* valuep, VTimescale timeunit) VL_MT_DISABLED;
-    // Move timing control 'controlp' of 'nodep' (intra-assignment, or of '->>') to a statement
-    // holding 'nodep' after it; return that statement, or nullptr if there is no timing control
-    static AstNodeStmt* factorOutTimingControl(AstNodeStmt* nodep,
-                                               AstNode* controlp) VL_MT_DISABLED;
 };
 
 #endif  // Guard
