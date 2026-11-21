@@ -58,30 +58,294 @@ private:
     static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
     static bool isSimpleExpr(const AstNode* exprp) VL_MT_DISABLED;
     // Whether a reference may be null: a class reference or a virtual interface
-    static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
-    // Bases of member accesses and method calls through nullable references, in traversal
-    // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
-    static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) VL_MT_DISABLED;
-    static AstNodeExpr* makeNullGuard(FileLine* flp,
-                                      const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
-    // Wrap a statement with null checks: if (base1 != null && base2 != null) stmt
-    AstNodeStmt*
-    wrapStmtWithNullChecks(FileLine* flp, AstNodeStmt* stmtp,
-                           const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
-    // Wrap a trigger expression with null checks: (base1 != null && base2 != null) ? expr : 0
-    AstNodeExpr*
-    wrapExprWithNullChecks(FileLine* flp, AstNodeExpr* exprp,
-                           const std::vector<const AstNodeExpr*>& bases) VL_MT_DISABLED;
+    static bool isNullableRef(const AstNodeExpr* const refp) {
+        if (!refp->dtypep()) return false;
+        const AstNodeDType* const dtypep = refp->dtypep()->skipRefp();
+        const AstIfaceRefDType* const ifaceDtypep = VN_CAST(dtypep, IfaceRefDType);
+        return VN_IS(dtypep, ClassRefDType) || (ifaceDtypep && ifaceDtypep->isVirtual());
+    }
 
-    AstVarScope* createTemp(AstNodeExpr* exprp) VL_MT_DISABLED;
-    AstNodeExpr* getCurr(AstNodeExpr* exprp) VL_MT_DISABLED;
-    AstVarScope* getPrev(AstNodeExpr* exprp) VL_MT_DISABLED;
-    std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) VL_MT_DISABLED;
+    // Builds the condition under which evaluating an expression reads through no null class or
+    // virtual interface reference. Checks come innermost first, so that the short-circuit
+    // evaluation of their conjunction also guards the outer references themselves.
+    class NullGuardVisitor final : public VNVisitorConst {
+        AstNodeExpr* m_guardp = nullptr;  // Conjunction of the checks so far, nullptr if none
+        // Add a check to the conjunction
+        void addCheck(AstNodeExpr* const condp) {
+            if (!condp) return;
+            m_guardp = m_guardp ? new AstLogAnd{condp->fileline(), m_guardp, condp} : condp;
+        }
+        // Returns the checks of a subexpression, or nullptr if there are none
+        AstNodeExpr* newSubGuard(AstNode* const nodep) {
+            AstNodeExpr* const outerp = m_guardp;
+            m_guardp = nullptr;
+            iterateConst(nodep);
+            AstNodeExpr* const guardp = m_guardp;
+            m_guardp = outerp;
+            return guardp;
+        }
+        // The right operand of '&&' and '||' and the branches of '?:' are evaluated only when
+        // the expression selects them (IEEE 1800-2023 11.4.7, 11.4.11), so their checks apply
+        // only then. A check on an unselected operand would suppress the events of the others.
+        void visit(AstLogAnd* nodep) override {
+            addCheck(newSubGuard(nodep->lhsp()));
+            if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
+                FileLine* const flp = nodep->fileline();
+                addCheck(new AstLogOr{flp, new AstLogNot{flp, nodep->lhsp()->cloneTree(false)},
+                                      rhsGuardp});
+            }
+        }
+        void visit(AstLogOr* nodep) override {
+            addCheck(newSubGuard(nodep->lhsp()));
+            if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
+                addCheck(
+                    new AstLogOr{nodep->fileline(), nodep->lhsp()->cloneTree(false), rhsGuardp});
+            }
+        }
+        void visit(AstCond* nodep) override {
+            addCheck(newSubGuard(nodep->condp()));
+            AstNodeExpr* const thenGuardp = newSubGuard(nodep->thenp());
+            AstNodeExpr* const elseGuardp = newSubGuard(nodep->elsep());
+            if (!thenGuardp && !elseGuardp) return;
+            FileLine* const flp = nodep->fileline();
+            AstNodeExpr* const condp
+                = new AstCond{flp, nodep->condp()->cloneTree(false),
+                              thenGuardp ? thenGuardp : new AstConst{flp, AstConst::BitTrue{}},
+                              elseGuardp ? elseGuardp : new AstConst{flp, AstConst::BitTrue{}}};
+            condp->dtypeSetBit();
+            addCheck(condp);
+        }
+        void visit(AstMemberRef* nodep) override {
+            iterateChildrenConst(nodep);
+            AstNodeExpr* const fromp = nodep->fromp();
+            if (!isNullableRef(fromp)) return;
+            FileLine* const flp = fromp->fileline();
+            addCheck(
+                new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+        }
+        void visit(AstCMethodCall* nodep) override {
+            // A method call also reads through its receiver (as upstream #9318)
+            iterateChildrenConst(nodep);
+            AstNodeExpr* const fromp = nodep->fromp();
+            if (!isNullableRef(fromp)) return;
+            FileLine* const flp = fromp->fileline();
+            addCheck(
+                new AstNeq{flp, fromp->cloneTree(false), new AstConst{flp, AstConst::Null{}}});
+        }
+        void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    public:
+        // Returns the checks of 'exprp', or nullptr if there are none
+        static AstNodeExpr* newGuard(AstNodeExpr* const exprp) {
+            NullGuardVisitor visitor;
+            visitor.iterateConst(exprp);
+            return visitor.m_guardp;
+        }
+    };
+
+    // METHODS
+    AstVarScope* crateTemp(AstNodeExpr* exprp) {
+        // For readability, use the scoped signal name if the trigger is a simple AstVarRef
+        string name;
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            AstVarScope* const vscp = refp->varScopep();
+            name = "__" + vscp->scopep()->nameDotless() + "__" + vscp->varp()->name();
+            name = m_prevNames.get(name);
+        } else {
+            name = m_prevNames.get(exprp);
+        }
+        // Not shared between instances, as the users might move the variables into processes
+        FileLine* const flp = m_scopep->fileline();
+        AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, exprp->dtypep()};
+        varp->isInternal(true);
+        m_scopep->modp()->addStmtsp(varp);
+        AstVarScope* const vscp = new AstVarScope{flp, m_scopep, varp};
+        m_scopep->addVarsp(vscp);
+        m_results.m_vars.push_back(varp);
+        return vscp;
+    }
+
+    // Helper to guard a statement evaluating 'exprp' with a null check: if (guard) stmt
+    static AstNodeStmt* wrapStmtWithNullCheck(FileLine* flp, AstNodeStmt* stmtp,
+                                              AstNodeExpr* exprp) {
+        AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp);
+        if (!checkp) return stmtp;
+        return new AstIf{flp, checkp, stmtp};
+    }
+
+    // Helper to guard a trigger expression evaluating 'exprp' with a null check:
+    // guard ? trigger : 0
+    static AstNodeExpr* wrapExprWithNullCheck(FileLine* flp, AstNodeExpr* triggerp,
+                                              AstNodeExpr* exprp) {
+        AstNodeExpr* const checkp = NullGuardVisitor::newGuard(exprp);
+        if (!checkp) return triggerp;
+        AstNodeExpr* const falsep = new AstConst{flp, AstConst::BitFalse{}};
+        AstNodeExpr* const condp = new AstCond{flp, checkp, triggerp, falsep};
+        condp->dtypeSetBit();
+        return condp;
+    }
+
+    AstNodeExpr* getCurr(AstNodeExpr* exprp) {
+        // For simple expressions like varrefs or selects, just use them directly
+        if (isSimpleExpr(exprp)) return exprp->cloneTree(false);
+
+        // Create the 'current value' variable
+        FileLine* const flp = exprp->fileline();
+        auto result = m_curr.emplace(*exprp, nullptr);
+        if (result.second) result.first->second = crateTemp(exprp);
+        AstVarScope* const currp = result.first->second;
+
+        // Add pre update if it does not exist yet in this round
+        if (m_hasPreUpdate.emplace(*currp).second) {
+            m_results.m_preUpdates.push_back(
+                wrapStmtWithNullCheck(flp,
+                                      new AstAssign{flp, new AstVarRef{flp, currp, VAccess::WRITE},
+                                                    exprp->cloneTree(false)},
+                                      exprp));
+        }
+        return new AstVarRef{flp, currp, VAccess::READ};
+    }
+
+    AstVarScope* getPrev(AstNodeExpr* exprp) {
+        FileLine* const flp = exprp->fileline();
+        const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
+
+        AstNode* scopeExprp = exprp;
+        if (AstVarRef* const refp = VN_CAST(exprp, VarRef)) scopeExprp = refp->varScopep();
+        // Create the 'previous value' variable
+        const auto pair = m_prev.emplace(*scopeExprp, nullptr);
+        if (pair.second) {
+            AstVarScope* const prevp = crateTemp(exprp);
+            pair.first->second = prevp;
+            // Add the initializer init (guarded if through a nullable reference)
+            AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
+                                                   exprp->cloneTree(false)};
+            m_results.m_inits.push_back(wrapStmtWithNullCheck(flp, initp, exprp));
+        }
+
+        AstVarScope* const prevp = pair.first->second;
+
+        const auto wrPrev = [=]() { return new AstVarRef{flp, prevp, VAccess::WRITE}; };
+
+        // Add post update if it does not exist yet
+        if (m_hasPostUpdate.emplace(*exprp).second) {
+            AstNodeDType* const exprDtp = exprp->dtypep()->skipRefp();
+            if (!isSupportedDType(exprDtp)) {
+                exprp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: Cannot detect changes on expression of complex type "
+                        << exprDtp->prettyDTypeNameQ() << "\n"
+                        << exprp->warnMore()
+                        << "... May be caused by combinational cycles reported with UNOPTFLAT");
+                return prevp;
+            }
+            if (VN_IS(exprDtp, UnpackArrayDType)) {
+                AstCMethodHard* const cmhp
+                    = new AstCMethodHard{flp, wrPrev(), VCMethod::UNPACKED_ASSIGN, rdCurr()};
+                cmhp->dtypeSetVoid();
+                m_results.m_postUpdates.push_back(
+                    wrapStmtWithNullCheck(flp, cmhp->makeStmt(), exprp));
+            } else {
+                m_results.m_postUpdates.push_back(
+                    wrapStmtWithNullCheck(flp, new AstAssign{flp, wrPrev(), rdCurr()}, exprp));
+            }
+        }
+
+        return prevp;
+    }
+
+    std::pair<AstNodeExpr*, bool> createTerm(const AstSenItem* senItemp) {
+        FileLine* const flp = senItemp->fileline();
+        AstNodeExpr* const senp = senItemp->sensp();
+
+        const auto currp = [this, senp]() { return getCurr(senp); };
+        const auto prevp
+            = [this, flp, senp]() { return new AstVarRef{flp, getPrev(senp), VAccess::READ}; };
+        const auto lsb = [=](AstNodeExpr* opp) { return new AstSel{flp, opp, 0, 1}; };
+
+        // All event signals should be 1-bit at this point
+        switch (senItemp->edgeType()) {
+        case VEdgeType::ET_CHANGED:
+        case VEdgeType::ET_HYBRID: {
+            // If a change sense folded to a constant, run it once at time 0 only
+            if (VN_IS(senp, Const)) return {new AstConst{flp, AstConst::BitFalse{}}, true};
+            // Hybrid needs to run on startup
+            const bool fireAtInit = senItemp->edgeType() == VEdgeType::ET_HYBRID;
+            if (VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType)) {
+                // operand order reversed to avoid calling neq() method on non-VlUnpacked type, see
+                // issue #5125
+                AstCMethodHard* const resultp
+                    = new AstCMethodHard{flp, prevp(), VCMethod::UNPACKED_NEQ, currp()};
+                resultp->dtypeSetBit();
+                return {wrapExprWithNullCheck(flp, resultp, senp), fireAtInit};
+            }
+            return {wrapExprWithNullCheck(flp, new AstNeq{flp, currp(), prevp()}, senp),
+                    fireAtInit};
+        }
+        case VEdgeType::ET_BOTHEDGE:  //
+            return {wrapExprWithNullCheck(flp, lsb(new AstXor{flp, currp(), prevp()}), senp),
+                    false};
+        case VEdgeType::ET_POSEDGE:  //
+            return {wrapExprWithNullCheck(
+                        flp, lsb(new AstAnd{flp, currp(), new AstNot{flp, prevp()}}), senp),
+                    false};
+        case VEdgeType::ET_NEGEDGE:  //
+            return {wrapExprWithNullCheck(
+                        flp, lsb(new AstAnd{flp, new AstNot{flp, currp()}, prevp()}), senp),
+                    false};
+        case VEdgeType::ET_EVENT: {
+            UASSERT_OBJ(v3Global.hasEvents(), senItemp, "Inconsistent");
+
+            // Clear 'fired' state when done (guarded if through a nullable reference)
+            // The event is modified, so the select (e.g. assoc array) must be an lvalue
+            AstNodeExpr* const clearFromp = currp();
+            AstNodeExpr* const targetp = clearFromp->getVAccessTargetRecurse();
+            if (AstNodeVarRef* const refp = VN_CAST(targetp, NodeVarRef)) {
+                refp->access(VAccess::WRITE);
+            } else if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef)) {
+                // An event member itself is not written, only the container selected from
+                if (refp != clearFromp) refp->access(VAccess::WRITE);
+            }
+            AstCMethodHard* const clearp
+                = new AstCMethodHard{flp, clearFromp, VCMethod::EVENT_CLEAR_FIRED};
+            clearp->dtypeSetVoid();
+            AstNodeStmt* const clearStmtp = wrapStmtWithNullCheck(flp, clearp->makeStmt(), senp);
+            m_results.m_postUpdates.push_back(clearStmtp);
+            m_results.m_destructivePostUpdates.push_back(clearStmtp);
+
+            // Get 'fired' state
+            AstCMethodHard* const callp
+                = new AstCMethodHard{flp, currp(), VCMethod::EVENT_IS_FIRED};
+            callp->dtypeSetBit();
+            AstNodeExpr* const firedp = wrapExprWithNullCheck(flp, callp, senp);
+            // Do not trigger user named-event processes after $finish.
+            AstNodeExpr* const notFinishp
+                = new AstCExpr{flp,
+                               "VL_LIKELY(!vlSymsp->_vm_contextp__->gotFinish() && "
+                               "!vlSymsp->_vm_contextp__->finishPending())",
+                               1};
+            return {new AstLogAnd{flp, notFinishp, firedp}, false};
+        }
+        case VEdgeType::ET_TRUE:  //
+            return {currp(), false};
+        default:  // LCOV_EXCL_START
+            senItemp->v3fatalSrc("Unknown edge type");
+            return {nullptr, false};
+        }  // LCOV_EXCL_STOP
+    }
 
 public:
     // Returns the expression computing the trigger, and a bool indicating that
     // this trigger should be fired on the first evaluation (at initialization)
-    std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) VL_MT_DISABLED;
+    std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) {
+        auto term = createTerm(senItemp);
+        if (AstNodeExpr* const condp = senItemp->condp()) {
+            FileLine* const flp = senItemp->fileline();
+            term.first = new AstAnd{
+                flp, wrapExprWithNullCheck(flp, condp->cloneTreePure(false), condp), term.first};
+        }
+        return term;
+    }
 
     // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none
     AstNodeExpr* buildXInitialEdge(const AstSenItem* senItemp) {
@@ -113,7 +377,17 @@ public:
 
     // Guard an expression against nullable bases, for consumers that evaluate it
     // outside the trigger update statements.
-    AstNodeExpr* guardExpr(AstNodeExpr* exprp) VL_MT_DISABLED;
+    AstNodeExpr* guardExpr(AstNodeExpr* exprp) {
+        return wrapExprWithNullCheck(exprp->fileline(), exprp, exprp);
+    }
+
+    Results getResultsAndClearUpdates() {
+        m_hasPreUpdate.clear();
+        m_hasPostUpdate.clear();
+        Results ans = std::move(m_results);
+        m_results = {};
+        return ans;
+    }
 
     Results getResultsAndClearUpdates() VL_MT_DISABLED;
     Results getAndClearResults() VL_MT_DISABLED;
