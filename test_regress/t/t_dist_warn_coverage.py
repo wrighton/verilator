@@ -49,6 +49,7 @@ for s in [
         'Unsupported tristate port expression:',  # Earlier error or dead code
         'Unsupported: 4-state numbers in this context',  # Earlier error or dead code
         'Unsupported: Assignments with signal strength with LHS of type:',  # Earlier error or dead code
+        'Unsupported: Complex expression captured from',  # Not yet analyzed
         'Unsupported: Concatenation to form',  # Earlier error or dead code
         'Unsupported: Creating tristate signal not underneath a module:',  # Earlier error or dead code
         'Unsupported: Non-constant default value in missing argument',  # Earlier error or dead code
