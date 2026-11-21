@@ -45,6 +45,11 @@ module t;
       .b(inf_inst2),
       .lv(inf_inst2)
   );
+  virtual inf2 vinf;
+  GenericModule genericModule3 (
+      .a(vinf),
+      .b(inf_inst2)
+  );
   ifc inf_arr[2] ();
   TypedArrayModule typedArrayModule (.p(inf_arr));
   initial begin
