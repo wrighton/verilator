@@ -1,0 +1,8 @@
+%Error: t/t_constraint_disable_soft_call_bad.v:19:20: Expected a variable or an array's size() in disable soft (IEEE 1800-2023 18.5.13.2).
+   19 |     disable soft q.unique()[0].y;
+      |                    ^~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_disable_soft_call_bad.v:20:18: Expected a variable or an array's size() in disable soft (IEEE 1800-2023 18.5.13.2).
+   20 |     disable soft first().y;
+      |                  ^~~~~
+%Error: Exiting due to
