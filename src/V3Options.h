@@ -475,6 +475,8 @@ private:
     bool m_fHierParamStub = true;  // main switch: -fno-hier-param-stub: see V3LinkCells
     // main switch: -fno-ico-change-detect: input change detection optimization
     VOptionBool m_fIcoChangeDetect{VOptionBool::OPT_DEFAULT_TRUE};
+    // main switch: -fico-public-change-detect: change detection of public variables
+    bool m_fIcoPublicChangeDetect = false;
     bool m_fInline;      // main switch: -fno-inline: module inlining
     bool m_fInlineCFuncs;  // main switch: -fno-inline-cfuncs: inline small C functions
     bool m_fInlineFuncs = true;  // main switch: -fno-inline-funcs: function inlining
@@ -838,6 +840,7 @@ public:
     bool fGate() const { return m_fGate; }
     bool fHierParamStub() const { return m_fHierParamStub; }
     VOptionBool fIcoChangeDetect() const { return m_fIcoChangeDetect; }
+    bool fIcoPublicChangeDetect() const { return m_fIcoPublicChangeDetect; }
     bool fInline() const { return m_fInline; }
     bool fInlineCFuncs() const { return m_fInlineCFuncs; }
     bool fInlineFuncs() const { return m_fInlineFuncs; }
