@@ -10896,9 +10896,7 @@ private:
         }
         fromp = new AstExtend{fl, fromp, extWidth};
         fromp->user1(true);
-        // V3Width narrows a position to the bits that address the value, keeping its
-        // signedness, so only a full-width position may be negative
-        if (lsbp->isSigned() && lsbp->width() >= VL_IDATASIZE) {
+        if (lsbp->isSigned()) {
             lsbp = new AstExtendS{fl, lsbp, extWidth};
         } else {
             lsbp = new AstExtend{fl, lsbp, extWidth};
