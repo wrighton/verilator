@@ -33,6 +33,10 @@ public:
     // is one tick. With 'ticksPerUnitp', an integral delay is left for the caller to scale by it.
     static AstNodeExpr* delayToTicks(AstNodeExpr* valuep, VTimescale timeunit,
                                      uint64_t* ticksPerUnitp = nullptr) VL_MT_DISABLED;
+    // Move timing control 'controlp' of 'nodep' (intra-assignment, or of '->>') to a statement
+    // holding 'nodep' after it; return that statement, or nullptr if there is no timing control
+    static AstNodeStmt* factorOutTimingControl(AstNodeStmt* nodep,
+                                               AstNode* controlp) VL_MT_DISABLED;
 };
 
 #endif  // Guard

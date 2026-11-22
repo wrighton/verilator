@@ -58,6 +58,12 @@ class Soft;
   constraint c {soft d[5] == v;}
 endclass
 
+// verilator lint_off SELRANGE
+class Packed;
+  rand bit [3:0] v;
+  rand bit [7:0] p;
+  constraint c {p[9] == v[0];}
+endclass
 // verilator lint_on SELRANGE
 
 class Neighbor;
@@ -205,6 +211,18 @@ class SelectRandom;
   constraint c {
     if (force_g) g == 1;
     v == (g ? st[k] : 4'd0);
+  }
+endclass
+
+// Read only through a constant select out of range, so not randomized on a failure
+class ConstOnly;
+  rand bit [3:0] v;
+  rand bit [7:0] p;
+  constraint c {
+    // verilator lint_off SELRANGE
+    p[9] == v[0];
+    // verilator lint_on SELRANGE
+    v[0] == 1'b1;
   }
 endclass
 
@@ -366,6 +384,25 @@ class GuardRandomElse;
   }
 endclass
 
+// A packed part-select reads its bits in range, and zero out of range, also in a guard (IEEE
+// 1800-2023 11.5.1)
+// verilator lint_off SELRANGE
+class PackedSelect;
+  rand bit [7:0] p;
+  rand bit [3:0] v, w, x, y;
+  bit [7:0] sp = 8'hc5;
+  int k = 5;
+  constraint c {
+    p == 8'hc5;
+    v == p[9:6];
+    if (p[9:6] == 3) w == 7;
+    else w == 9;
+    if (sp[9:6] == 3) x == 7;
+    else x == 9;
+    if (p[k+4] == 0) y == 7;
+    else y == 9;
+  }
+endclass
 // verilator lint_on SELRANGE
 
 // Read by a guard condition through an element an index the solver picks selects, read as
@@ -503,6 +540,12 @@ module t;
       `checkd(soft_.v, 0);
     end
     begin
+      automatic Packed packed_ = new;
+      randomize_result = packed_.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(packed_.v[0], 0);
+    end
+    begin
       automatic Neighbor neighbor = new;
       randomize_result = neighbor.randomize();
       `checkd(randomize_result, 0);
@@ -584,6 +627,15 @@ module t;
       randomize_result = selectRandom.randomize();
       `checkd(randomize_result, 1);
       `checkd(selectRandom.v, 0);
+    end
+    begin
+      automatic ConstOnly constOnly = new;
+      constOnly.p = 11;
+      repeat (2) begin
+        randomize_result = constOnly.randomize();
+        `checkd(randomize_result, 0);
+        `checkd(constOnly.p, 11);
+      end
     end
     begin
       automatic GuardInRange guardInRange = new;
@@ -697,11 +749,18 @@ module t;
     begin
       automatic ValueCondSelect valueCondSelect = new;
       automatic GuardRandomElse guardRandomElse = new;
+      automatic PackedSelect packedSelect = new;
       randomize_result = valueCondSelect.randomize();
       `checkd(randomize_result, 1);
       `checkd(valueCondSelect.v, 4);
       randomize_result = guardRandomElse.randomize();
       `checkd(randomize_result, 0);
+      randomize_result = packedSelect.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(packedSelect.v, 3);
+      `checkd(packedSelect.w, 7);
+      `checkd(packedSelect.x, 7);
+      `checkd(packedSelect.y, 7);
     end
     begin
       automatic GuardRandomReceiver guardRandomReceiver = new;
