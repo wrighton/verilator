@@ -189,6 +189,13 @@ public:
     }
 };
 
+static void warnAssertControlHierarchy(AstNode* locationp, const AstCell* cellp,
+                                       const string& path) {
+    locationp->v3warn(E_UNSUPPORTED, "Unsupported: Assertion control across hierarchical instance "
+                                         << cellp->prettyNameQ() << ": '"
+                                         << AstNode::prettyName(path) << "'.");
+}
+
 // Assertion selection is done before V3Begin removes lexical scopes. The emitted
 // references use normal VarXRef/VarScope identity, never runtime path matching.
 class AssertControlTargetVisitor final : public VNVisitor {
@@ -201,8 +208,23 @@ class AssertControlTargetVisitor final : public VNVisitor {
     const bool m_optional;  // Sites of one of several elaborations reached by an upward name
     const bool m_absolute;  // Sites named by an absolute path, the same from every instance
     const AstNodeModule* m_classp = nullptr;  // Class whose code references the state
+    // A dynamic level may include the partition. Zero includes all depths.
+    bool reachesDepth(int depth) const {
+        const AstConst* const levelp = VN_CAST(m_argsp->levelp(), Const);
+        if (!levelp || levelp->num().isOpaque() || levelp->num().isFourState()) return true;
+        if (levelp->isSigned() && levelp->num().isNegative()) return false;
+        return levelp->num().isEqZero() || !levelp->num().fitsInUInt()
+               || levelp->toUInt() > static_cast<uint32_t>(depth);
+    }
     void visit(AstNodeModule*) override {}  // Not nested declarations or templates
     void visit(AstCell* nodep) override {
+        if (v3Global.opt.hierarchical() && nodep->modp()->hierBlock()) {
+            if (reachesDepth(m_depth + 1)) {
+                warnAssertControlHierarchy(m_argsp, nodep,
+                                           VString::dot(m_childPath, ".", nodep->name()));
+            }
+            return;
+        }
         VL_RESTORER_COPY(m_instancePath);
         VL_RESTORER_COPY(m_childPath);
         VL_RESTORER(m_depth);
@@ -9263,10 +9285,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             crossings.push_back(assertControlPortCrossing(flp, scopep, names));
             const AssertCtlPortCrossing& crossing = crossings.back();
             if (const AstCell* const boundaryp = crossing.boundaryp) {
-                itemp->v3warn(E_UNSUPPORTED,
-                              "Unsupported: Assertion control across hierarchical instance "
-                                  << boundaryp->prettyNameQ() << ": '" << AstNode::prettyName(path)
-                                  << "'.");
+                warnAssertControlHierarchy(itemp, boundaryp, path);
                 return true;
             }
             if (crossing.isVirtual) {
