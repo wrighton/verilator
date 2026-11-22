@@ -7,7 +7,7 @@
                                                      : ... note: In instance 't'
    27 |     $assertoff(0, u.checking.check_good);
       |                             ^
-%Error-UNSUPPORTED: t/t_assert_ctl_hier_unsup.v:28:5: Unsupported: Assertion control across hierarchical instance 'u': 'u'.
+%Error-UNSUPPORTED: t/t_assert_ctl_hier_unsup.v:28:5: Unsupported: Assertion control across hierarchical instance 'u': 't.u'.
                                                     : ... note: In instance 't'
    28 |     $assertoff(0, t);
       |     ^~~~~~~~~~
