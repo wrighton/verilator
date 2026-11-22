@@ -283,7 +283,7 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
             resultp->dtypeSetBit();
             return {guardExpr(resultp), fireAtInit};
         }
-        return {guardExpr(new AstNeq{flp, currp(), prevp()}), fireAtInit};
+        return {guardExpr(newChangedp(flp, currp(), prevp())), fireAtInit};
     }
     case VEdgeType::ET_BOTHEDGE:  //
         return {guardExpr(lsb(new AstXor{flp, currp(), prevp()})), false};
