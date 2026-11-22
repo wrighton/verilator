@@ -7695,7 +7695,6 @@ class AssertNfaVisitor final : public VNVisitor {
                          AstNodeExpr* passCountp, AstNodeExpr* antecedentEndp) {
         matchp = withoutMatchItemsp(matchp);
         failCountp = withoutMatchItemsp(failCountp);
-        assertp->nfaLowered(true);
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
