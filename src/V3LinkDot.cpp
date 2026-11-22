@@ -201,7 +201,7 @@ static void warnAssertControlHierarchy(AstNode* locationp, const AstCell* cellp,
 class AssertControlTargetVisitor final : public VNVisitor {
     LinkDotAssertCtlSites& m_sites;  // Indexed assertion declarations
     AstAssertCtlArgs* const m_argsp;  // Selector receiving the resolved targets
-    std::unordered_map<string, AstAssertCtlTarget*>& m_targets;
+    std::unordered_map<string, AstAssertCtlTarget*>& m_targets;  // Targets by concrete name
     string m_instancePath;  // Current module-instance path
     string m_childPath;  // Path including lexical/generate scopes for child traversal
     int m_depth = 0;  // Module-instance depth relative to the selected scope
@@ -9358,7 +9358,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (!constp || constp->num().isFourState()) {
                 if (nonconstantp) *nonconstantp = true;
             } else if (!base.empty()) {
-                path = base + "__BRA__" + cvtToStr(constp->toSInt()) + "__KET__";
+                path = base + "__BRA__" + AstNode::encodeNumber(constp->toSInt()) + "__KET__";
             }
             VL_DO_DANGLING(pushDeletep(indexp), indexp);
             return path;
