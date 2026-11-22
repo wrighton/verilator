@@ -200,12 +200,12 @@ public:
         AstNode* const nodep = symp->nodep();
         AstCell* const cellp = VN_CAST(nodep, Cell);
         if (!cellp && !VN_IS(nodep, Module)) return callerp(symp->parentp());
-        auto found = m_callers.find(symp);
+        const auto found = m_callers.find(symp);
         if (found != m_callers.end()) return found->second;
-        AstAssertCtlCaller* const parentp = callerp(symp->parentp());
-        AstNode* const anchorp = cellp && cellp->assertCtlIfaceOriginp()
-                                     ? static_cast<AstNode*>(cellp->assertCtlIfaceOriginp())
-                                     : nodep;
+        AstVar* const originp = cellp ? cellp->assertCtlIfaceOriginp() : nullptr;
+        // The placeholder above a top interface is not a physical parent occurrence.
+        AstAssertCtlCaller* const parentp = originp ? nullptr : callerp(symp->parentp());
+        AstNode* const anchorp = originp ? static_cast<AstNode*>(originp) : nodep;
         AstAssertCtlCaller* const resultp
             = new AstAssertCtlCaller{nodep->fileline(), parentp, anchorp};
         m_rootp->addMiscsp(resultp);
@@ -278,6 +278,7 @@ class AssertControlTargetVisitor final : public VNVisitor {
     int m_depth = 0;  // Module-instance depth relative to the selected scope
     const bool m_optional;  // Sites of one of several elaborations reached by an upward name
     const bool m_absolute;  // Sites named by an absolute path, the same from every instance
+    const bool m_moduleRelative;  // Paths normalized relative to the caller module
     const AstNodeModule* m_classp = nullptr;  // Class whose code references the state
     // A dynamic level may include the partition. Zero includes all depths.
     bool reachesDepth(int depth) const {
@@ -313,7 +314,8 @@ class AssertControlTargetVisitor final : public VNVisitor {
         if (AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt)) {
             AstNodeModule* ownerp = nullptr;
             if (AstVar* const varp = m_sites.select(stmtp, ownerp)) {
-                const string key = VString::dot(m_instancePath, ".", varp->name());
+                const string key = (m_moduleRelative ? "\x01"s : ""s)
+                                   + VString::dot(m_instancePath, ".", varp->name());
                 const auto pair = m_targets.emplace(key, nullptr);
                 if (pair.second) {
                     AstNodeVarRef* const refp
@@ -333,8 +335,8 @@ class AssertControlTargetVisitor final : public VNVisitor {
                         xrefp->assertCtlOptional(m_optional);
                         xrefp->assertCtlAbsolute(m_absolute);
                     }
-                    AstAssertCtlTarget* const targetp
-                        = new AstAssertCtlTarget{nodep->fileline(), refp, m_depth};
+                    AstAssertCtlTarget* const targetp = new AstAssertCtlTarget{
+                        nodep->fileline(), refp, m_depth, m_moduleRelative};
                     pair.first->second = targetp;
                     m_argsp->addTargetsp(targetp);
                 } else {
@@ -351,7 +353,7 @@ public:
                                const string& childPath,
                                std::unordered_map<string, AstAssertCtlTarget*>& targets,
                                bool optional = false, bool absolute = false,
-                               const AstNodeModule* classp = nullptr)
+                               const AstNodeModule* classp = nullptr, bool moduleRelative = false)
         : m_sites{sites}
         , m_argsp{argsp}
         , m_targets{targets}
@@ -361,6 +363,7 @@ public:
         , m_childPath{absolute && !childPath.empty() ? "$root." + childPath : childPath}
         , m_optional{optional}
         , m_absolute{absolute}
+        , m_moduleRelative{moduleRelative}
         , m_classp{classp} {
         if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
             iterateAndNextNull(cellp->modp()->stmtsp());
@@ -814,10 +817,8 @@ public:
         symp->parentp(rootEntp());  // Needed so backward search can find name of top module
         symp->fallbackp(dunitEntp());  // Needed so can find $unit stuff
         nodep->user1p(symp);
-        if (nodep->modp()) {
-            nodep->modp()->user1p(symp);
-            m_modInstanceSyms[nodep->modp()].push_back(symp);
-        }
+        // The dummy cell visit installs the populated occurrence for caller lookup.
+        if (nodep->modp()) nodep->modp()->user1p(symp);
         checkDuplicate(rootEntp(), nodep, nodep->origName());
         rootEntp()->insert(nodep->origName(), symp);
         if (forScopeCreation()) m_nameScopeSymMap.emplace(scopename, symp);
@@ -1231,7 +1232,8 @@ private:
 public:
     VSymEnt* findDotted(FileLine* refLocationp, VSymEnt* lookupSymp, const string& dotname,
                         string& baddot, VSymEnt*& okSymp, bool firstId,
-                        const AstCell** assertCtlBoundarypp = nullptr, bool* upwardp = nullptr) {
+                        const AstCell** assertCtlBoundarypp = nullptr, bool exactIndices = false,
+                        bool* upwardp = nullptr) {
         // Given a dotted hierarchy name, return where in scope it is
         // Note when dotname=="" we just fall through and return lookupSymp
         // If upwardp is given, set true when found above the instance (IEEE 1800-2023 23.8)
@@ -1311,14 +1313,14 @@ public:
                 // Move up and check cellname + modname
                 else {
                     bool crossedCell = false;  // Crossed a cell boundary
-                    const AstCell* fromCellp = nullptr;  // Instance first resolved outside of
                     bool leftCell = false;  // Left the instance, so an upwards reference
+                    const AstCell* fromCellp = nullptr;  // Instance first resolved outside of
                     while (lookupSymp) {
-                        if (!fromCellp) fromCellp = VN_CAST(lookupSymp->nodep(), Cell);
                         if (VN_IS(lookupSymp->nodep(), Cell)
                             || VN_IS(lookupSymp->nodep(), CellInline)) {
                             leftCell = true;
                         }
+                        if (!fromCellp) fromCellp = VN_CAST(lookupSymp->nodep(), Cell);
                         lookupSymp = lookupSymp->parentp();
                         cellp = lookupSymp ? VN_CAST(lookupSymp->nodep(), Cell)
                                            : nullptr;  // Replicated above
@@ -1344,10 +1346,10 @@ public:
                         }
                     }
                     if (!lookupSymp) return nullptr;  // Not found
+                    if (upwardp) *upwardp = leftCell;
                     if (fromCellp && !forScopeCreation() && !m_assertCtlLookup) {
                         markUpwardEscapes(fromCellp->modp(), ident, altIdent);
                     }
-                    if (upwardp) *upwardp = leftCell;
                 }
             } else {  // Searching for middle path component, must be a cell or interface port
                 VSymEnt* findSymp = findWithAltFlat(lookupSymp, ident, altIdent);
@@ -1467,9 +1469,10 @@ public:
     VSymEnt* findAssertCtlDotted(FileLine* flp, VSymEnt* scopep, const string& path,
                                  string& baddot, VSymEnt*& okSymp, bool firstId,
                                  const AstCell** boundarypp = nullptr) {
+        // Once elaborated, a missing array element must not fall back to its scalar name.
         VL_RESTORER(m_assertCtlLookup);
         m_assertCtlLookup = true;
-        return findDotted(flp, scopep, path, baddot, okSymp, firstId, boundarypp);
+        return findDotted(flp, scopep, path, baddot, okSymp, firstId, boundarypp, forParamed());
     }
 
     VSymEnt* findSymPrefixed(VSymEnt* lookupSymp, const string& dotname, string& baddot,
@@ -4484,6 +4487,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
     int m_modportNum = 0;  // Uniqueify modport numbers
     bool m_inAssertCtlTarget = false;  // Resolving the target's single state reference
     bool m_assertCtlTargetAbsent = false;  // This elaboration does not contain the site
+    bool m_assertCtlModuleRelative = false;  // Normalized selector path starts at module scope
     VDouble0 m_statAssertCtlDropped;  // Optional targets removed after concrete binding
     // Lexical children indexed by declaration identity for replay in another instance.
     std::unordered_map<const VSymEnt*, std::unordered_map<const AstNode*, VSymEnt*>>
@@ -4943,14 +4947,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
     }
     VSymEnt* findDottedRefSymp(AstNode* nodep, VSymEnt* lookupSymp, const string& dotted,
                                string& baddot, VSymEnt*& okSymp, bool* modportp = nullptr,
-                               bool* upwardp = nullptr) {
+                               bool firstId = true, bool* upwardp = nullptr) {
         // Return scope to search for a relinked hierarchical reference
         // (AstVarXRef or AstEnumItemRef), or nullptr after error if not found
         // If modportp is given, set true when the reference went through a modport
         // If upwardp is given, set true when the reference is an upwards reference
         if (modportp) *modportp = false;
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
-                                                okSymp, true, nullptr,
+                                                okSymp, firstId, nullptr, false,
                                                 upwardp);  // Maybe nullptr
         if (!dotSymp) {
             nodep->v3error(
@@ -7334,8 +7338,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void visit(AstAssertCtlTarget* nodep) override {
         VL_RESTORER(m_inAssertCtlTarget);
         VL_RESTORER(m_assertCtlTargetAbsent);
+        VL_RESTORER(m_assertCtlModuleRelative);
         m_inAssertCtlTarget = true;
         m_assertCtlTargetAbsent = false;
+        m_assertCtlModuleRelative = nodep->moduleRelative();
         iterateChildren(nodep);
         if (m_assertCtlTargetAbsent) {
             ++m_statAssertCtlDropped;
@@ -7360,15 +7366,16 @@ class LinkDotResolveVisitor final : public VNVisitor {
             UINFO(9, "Dead module for " << nodep);
             nodep->varp(nullptr);
         } else {
-            VSymEnt* lookupSymp = m_curSymp;  // Start search at current scope
-            if (nodep->inlinedDots() != "") {  // Correct for current post-inlined scope
+            VSymEnt* lookupSymp = m_assertCtlModuleRelative ? m_modSymp : m_curSymp;
+            if (!m_assertCtlModuleRelative && !nodep->inlinedDots().empty()) {
                 lookupSymp = findInlinedDotsSym(nodep, nodep->inlinedDots());
             }
+            const bool firstId = !m_assertCtlModuleRelative;
             if (nodep->assertCtlOptional()) {
                 string baddot;
                 VSymEnt* okSymp = nullptr;
                 if (!m_statep->findDotted(nodep->fileline(), lookupSymp, nodep->dotted(), baddot,
-                                          okSymp, true)) {
+                                          okSymp, firstId)) {
                     assertCtlSiteAbsent(nodep);
                     return;
                 }
@@ -7378,7 +7385,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             bool modport;
             bool upward;
             VSymEnt* const dotSymp = findDottedRefSymp(nodep, lookupSymp, nodep->dotted(), baddot,
-                                                       okSymp, &modport, &upward);
+                                                       okSymp, &modport, firstId, &upward);
             if (!dotSymp) return;
 
             if (!m_statep->forScopeCreation()) {
@@ -7840,7 +7847,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     dotSymp = findInlinedDotsSym(nodep, nodep->inlinedDots());
                 }
                 dotSymp = m_statep->findDotted(nodep->fileline(), dotSymp, nodep->dotted(), baddot,
-                                               okSymp, true, nullptr, &upward);  // Maybe nullptr
+                                               okSymp, true, nullptr, false,
+                                               &upward);  // Maybe nullptr
             }
             // Restricted 'with (id_list)': only id_list names bind into target class.
             // A 'super.' member, or a 'super.' call without arguments, binds in the base class
@@ -9567,8 +9575,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (assertControlThroughPort(itemp, argsp, path, targets)) return;
         string baddot;
         VSymEnt* okSymp = nullptr;
-        VSymEnt* const foundp
-            = m_statep->findDotted(itemp->fileline(), m_curSymp, path, baddot, okSymp, true);
+        VSymEnt* const foundp = m_statep->findAssertCtlDotted(itemp->fileline(), m_curSymp, path,
+                                                              baddot, okSymp, true);
         AstNode* const targetp = foundp ? foundp->nodep() : nullptr;
         // A bare $root resolves to the netlist, which is not a scope (IEEE 1800-2023
         // Syntax 20-12)
@@ -9606,13 +9614,15 @@ class LinkDotResolveVisitor final : public VNVisitor {
         string firstBaddot;
         VSymEnt* firstOkSymp = nullptr;
         const VSymEnt* const firstSymp
-            = firstName == "$root" ? nullptr
-                                   : m_statep->findDotted(itemp->fileline(), m_curSymp, firstName,
-                                                          firstBaddot, firstOkSymp, true);
+            = firstName == "$root"
+                  ? nullptr
+                  : m_statep->findAssertCtlDotted(itemp->fileline(), m_curSymp, firstName,
+                                                  firstBaddot, firstOkSymp, true);
         string instancePath;
         string childPath;
         string firstPath;
         bool absolute = false;
+        bool moduleRelative = false;
         // An upward search can find the instance whose symbols resolve this statement; that
         // is local only when named by the module's own name
         const bool firstLocal = firstSymp
@@ -9620,12 +9630,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                 && (firstSymp != m_modSymp || firstName == m_modp->origName());
         if (firstLocal && assertionRelativeScopePath(instanceSymp, m_modSymp, instancePath)
             && assertionRelativeScopePath(foundp, m_modSymp, childPath)) {
-            // Preserve an explicit module qualifier: a closer lexical scope may also
-            // contain an instance with the relative name.
-            if (firstSymp == m_modSymp) {
-                instancePath = VString::dot(firstName, ".", instancePath);
-                childPath = VString::dot(firstName, ".", childPath);
-            }
+            // These paths are normalized relative to the module, not the call's block.
+            moduleRelative = true;
         } else if (!firstLocal && firstSymp
                    && (VN_IS(firstSymp->nodep(), Cell) || upwardScopeInstance(firstSymp)
                        || assertControlFirstVaries(itemp->fileline(), firstName, firstSymp))) {
@@ -9646,7 +9652,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                    childPath,
                                    targets,
                                    false,
-                                   absolute};
+                                   absolute,
+                                   nullptr,
+                                   moduleRelative};
     }
     void visit(AstAssertCtlArgs* nodep) override {
         LINKDOT_VISIT_START();
@@ -9668,7 +9676,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     || (m_modp == topp && path == topp->origName())) {
                     string baddot;
                     VSymEnt* okp = nullptr;
-                    const VSymEnt* const foundp = m_statep->findDotted(
+                    const VSymEnt* const foundp = m_statep->findAssertCtlDotted(
                         itemp->fileline(), m_curSymp, path, baddot, okp, true);
                     if (foundp && foundp->nodep() == topp) {
                         m_statep->assertCtlSites().markWholeModel(nodep);
