@@ -19,6 +19,8 @@
 #include "V3Assert.h"
 
 #include "V3Const.h"
+#include "V3EmitCBase.h"
+#include "V3Hash.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
 #include "V3Task.h"
@@ -149,16 +151,142 @@ AstNodeExpr* V3AssertCommon::newAssertCtlGetp(FileLine* flp, VAssertCtlQuery que
     return new AstAssertCtlRead{flp, globalp, new AstVarRef{flp, statep, VAccess::READ}, query};
 }
 
+namespace {
+// Ordered selector ordinals and minimum depths encode every scoped update to a
+// state. States in the same concrete scope with equal masks and histories agree.
+using AssertCtlHistory = std::vector<std::pair<size_t, int>>;
+struct AssertCtlSignature final {
+    const AstScope* scopep;
+    uint32_t mask;
+    AssertCtlHistory history;
+    bool operator==(const AssertCtlSignature& other) const {
+        return scopep == other.scopep && mask == other.mask && history == other.history;
+    }
+};
+using AssertCtlTableKey = std::vector<std::pair<const AstVarScope*, int>>;
+struct AssertCtlTableKeyHash final {
+    size_t operator()(const AssertCtlTableKey& key) const {
+        V3Hash hash;
+        for (const auto& target : key) {
+            hash += target.first;
+            hash += target.second;
+        }
+        return hash.value();
+    }
+};
+struct AssertCtlBoundTable final {
+    AstVarScope* cachep = nullptr;
+    AstCFunc* bindp = nullptr;
+};
+struct AssertCtlSignatureHash final {
+    size_t operator()(const AssertCtlSignature& sig) const {
+        V3Hash hash{sig.scopep};
+        hash += sig.mask;
+        for (const auto& entry : sig.history) {
+            hash += static_cast<uint64_t>(entry.first);
+            hash += entry.second;
+        }
+        return hash.value();
+    }
+};
+
+// Each identical concrete selection shares one cache and one cold pointer binder.
+class AssertCtlTableBindings final {
+    AstNetlist* const m_rootp;
+    AstScope* const m_topScopep;  // Model scope storing all concrete table caches
+    V3SharedTmps m_tables{"__VassertCtlTable", VVarType::MODULETEMP};  // Cache variables
+    AstCDType* m_tableDtp = nullptr;  // Created with the first nonempty selection
+    size_t m_entries = 0;  // Number of concrete targets in the unique tables
+    std::unordered_map<AssertCtlTableKey, AssertCtlBoundTable, AssertCtlTableKeyHash> m_bound;
+
+public:
+    AssertCtlTableBindings(AstNetlist* rootp, AstScope* topScopep)
+        : m_rootp{rootp}
+        , m_topScopep{topScopep} {}
+
+    size_t size() const { return m_bound.size(); }
+    size_t entries() const { return m_entries; }
+
+    template <typename T_Rebind>
+    AstCStmt* newCallp(AstAssertCtlApply* applyp, const T_Rebind& rebind) {
+        FileLine* const flp = applyp->fileline();
+        AstCStmt* const callp = new AstCStmt{flp, "vlSymsp->_vm_contextp__->"};
+        if (!applyp->targetsp()) {
+            callp->add("assertCtlValid(");
+            callp->add(applyp->effectp()->unlinkFrBack());
+            callp->add(");\n");
+            return callp;
+        }
+        if (!m_tableDtp) {
+            m_tableDtp = new AstCDType{flp, "VlAssertCtlTable"};
+            m_rootp->typeTablep()->addTypesp(m_tableDtp);
+        }
+        AssertCtlTableKey key;
+        std::vector<AstNodeVarRef*> refs;
+        std::unordered_set<const AstVarScope*> emitted;
+        for (AstAssertCtlTarget* const targetp : applyp->targetspList()) {
+            AstNodeVarRef* const statep = targetp->statep();
+            rebind(statep);
+            if (!emitted.emplace(statep->varScopep()).second) continue;
+            key.emplace_back(statep->varScopep(), targetp->depth());
+            refs.push_back(statep);
+        }
+        const auto table = m_bound.try_emplace(key);
+        AssertCtlBoundTable& binding = table.first->second;
+        if (table.second) {
+            // The cache belongs to the model even if the selector is called
+            // from a class method with no model-owned class object.
+            binding.cachep = m_tables.make(flp, m_topScopep, m_tableDtp);
+            binding.cachep->varp()->noReset(true);
+            binding.cachep->varp()->isInternal(true);
+            binding.cachep->varp()->setIgnoreSchedWrite();
+            binding.bindp = new AstCFunc{
+                flp, "__VbindAssertCtlTable_" + std::to_string(m_bound.size()), m_topScopep};
+            binding.bindp->isStatic(true);
+            binding.bindp->isLoose(true);
+            binding.bindp->slow(true);
+            binding.bindp->argTypes(EmitCUtil::symClassVar()
+                                    + ", std::vector<VlAssertCtlTable::Target>& targets");
+            m_topScopep->addBlocksp(binding.bindp);
+            AstCStmt* const initp = new AstCStmt{flp, "targets = {\n"};
+            for (size_t i = 0; i < refs.size(); ++i) {
+                initp->add("{&");
+                initp->add(refs[i]->unlinkFrBack());
+                initp->add(", " + std::to_string(key[i].second) + "},\n");
+            }
+            initp->add("};\n");
+            binding.bindp->addStmtsp(initp);
+            m_entries += key.size();
+        }
+        callp->add("assertCtlTable(");
+        callp->add(applyp->effectp()->unlinkFrBack());
+        callp->add(", ");
+        callp->add(applyp->typesp()->unlinkFrBack());
+        callp->add(", " + std::to_string(applyp->directives()) + ", ");
+        callp->add(applyp->limitp()->unlinkFrBack());
+        callp->add(", ");
+        callp->add(new AstVarRef{flp, binding.cachep, VAccess::READWRITE});
+        callp->add(", [&](std::vector<VlAssertCtlTable::Target>& targets) { ");
+        AstCCall* const bindCallp = new AstCCall{flp, binding.bindp};
+        bindCallp->dtypeSetVoid();
+        bindCallp->argTypes("vlSymsp, targets");
+        callp->add(bindCallp);
+        callp->add("; });\n");
+        return callp;
+    }
+};
+}  // namespace
+
 void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
     // Scoped target writes identify the concrete states that a selector can reach.
     std::unordered_set<const AstVarScope*> selected;
     std::vector<AstVarScope*> selectedInOrder;
     std::vector<AstAssertCtlRead*> reads;
-    std::vector<std::pair<AstScope*, AstAssertCtlApply*>> applies;
+    std::vector<AstAssertCtlApply*> applies;
     rootp->foreach([&](AstScope* scopep) {
         if (!scopep->blocksp()) return;
         scopep->blocksp()->foreachAndNext([&](AstAssertCtlApply* applyp) {
-            applies.emplace_back(scopep, applyp);
+            applies.push_back(applyp);
             std::unordered_map<const AstVarScope*, AstAssertCtlTarget*> seen;
             std::vector<AstAssertCtlTarget*> duplicates;
             for (AstAssertCtlTarget* const targetp : applyp->targetspList()) {
@@ -181,6 +309,22 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
         });
     });
     rootp->foreach([&](AstAssertCtlRead* readp) { reads.push_back(readp); });
+    std::unordered_map<const AstVarScope*, AssertCtlHistory> histories;
+    for (size_t i = 0; i < applies.size(); ++i) {
+        for (const AstAssertCtlTarget* const targetp : applies[i]->targetspList()) {
+            histories[targetp->statep()->varScopep()].emplace_back(i, targetp->depth());
+        }
+    }
+    std::unordered_map<AssertCtlSignature, AstVarScope*, AssertCtlSignatureHash> groups;
+    std::unordered_map<const AstVarScope*, AstVarScope*> canonical;
+    std::vector<AstVarScope*> representatives;
+    for (AstVarScope* const statep : selectedInOrder) {
+        AssertCtlSignature signature{statep->scopep(), statep->varp()->assertCtlMask(),
+                                     std::move(histories.at(statep))};
+        const auto result = groups.emplace(std::move(signature), statep);
+        canonical.emplace(statep, result.first->second);
+        if (result.second) representatives.push_back(statep);
+    }
     // If only some instances use a declaration, allocate their state once in the
     // root rather than adding a dead object to every instance of its module.
     struct StateCounts final {
@@ -191,11 +335,11 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
     rootp->foreach([&](const AstVarScope* statep) {
         if (statep->varp()->assertCtlMask()) ++stateCounts[statep->varp()].declared;
     });
-    for (const AstVarScope* const statep : selectedInOrder) ++stateCounts[statep->varp()].selected;
+    for (const AstVarScope* const statep : representatives) ++stateCounts[statep->varp()].selected;
     V3SharedTmps concreteStates{"__VassertCtlState", VVarType::MODULETEMP};
     std::unordered_map<const AstVarScope*, AstVarScope*> replacements;
     AstScope* const topScopep = rootp->topScopep()->scopep();
-    for (AstVarScope* const oldp : selectedInOrder) {
+    for (AstVarScope* const oldp : representatives) {
         AstVar* const varp = oldp->varp();
         const StateCounts& counts = stateCounts.at(varp);
         if (counts.declared == counts.selected) continue;
@@ -207,10 +351,11 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
         replacements.emplace(oldp, newp);
     }
     const auto rebind = [&](AstNodeVarRef* refp) {
-        const auto it = replacements.find(refp->varScopep());
-        if (it == replacements.end()) return;
-        refp->varp(it->second->varp());
-        refp->varScopep(it->second);
+        AstVarScope* statep = canonical.at(refp->varScopep());
+        const auto it = replacements.find(statep);
+        if (it != replacements.end()) statep = it->second;
+        refp->varp(statep->varp());
+        refp->varScopep(statep);
     };
     // The assertion and violation nodes no longer own the state after query lowering.
     rootp->foreach([](AstNodeStmt* stmtp) { stmtp->controlVarp(nullptr); });
@@ -233,54 +378,16 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
         VL_DO_DANGLING(deleter.pushDeletep(readp), readp);
     }
 
-    V3SharedTmps tables{"__VassertCtlTable", VVarType::MODULETEMP};
-    AstCDType* tableDtp = nullptr;
-    size_t entries = 0;
-    for (const auto& apply : applies) {
-        AstAssertCtlApply* const applyp = apply.second;
-        FileLine* const flp = applyp->fileline();
-        AstCStmt* const callp = new AstCStmt{flp, "vlSymsp->_vm_contextp__->"};
-        if (!applyp->targetsp()) {
-            callp->add("assertCtlValid(");
-            callp->add(applyp->effectp()->unlinkFrBack());
-            callp->add(");\n");
-        } else {
-            if (!tableDtp) {
-                tableDtp = new AstCDType{flp, "VlAssertCtlTable"};
-                rootp->typeTablep()->addTypesp(tableDtp);
-            }
-            // Class methods can execute without a model-owned class object. Keep their
-            // statically resolved tables in the owning model, not in the C++ class.
-            AstScope* const storagep = VN_IS(apply.first->modp(), Class) ? topScopep : apply.first;
-            AstVarScope* const tablep = tables.make(flp, storagep, tableDtp);
-            tablep->varp()->noReset(true);
-            tablep->varp()->isInternal(true);
-            tablep->varp()->setIgnoreSchedWrite();
-            callp->add("assertCtlTable(");
-            callp->add(applyp->effectp()->unlinkFrBack());
-            callp->add(", ");
-            callp->add(applyp->typesp()->unlinkFrBack());
-            callp->add(", " + std::to_string(applyp->directives()) + ", ");
-            callp->add(applyp->limitp()->unlinkFrBack());
-            callp->add(", ");
-            callp->add(new AstVarRef{flp, tablep, VAccess::READWRITE});
-            callp->add(", [&](std::vector<VlAssertCtlTable::Target>& targets) { targets = {\n");
-            for (AstAssertCtlTarget* const targetp : applyp->targetspList()) {
-                AstNodeVarRef* const statep = targetp->statep();
-                rebind(statep);
-                callp->add("{&");
-                callp->add(statep->unlinkFrBack());
-                callp->add(", " + std::to_string(targetp->depth()) + "},\n");
-                ++entries;
-            }
-            callp->add("}; });\n");
-        }
-        applyp->replaceWith(callp);
+    AssertCtlTableBindings tables{rootp, topScopep};
+    for (AstAssertCtlApply* const applyp : applies) {
+        applyp->replaceWith(tables.newCallp(applyp, rebind));
         VL_DO_DANGLING(deleter.pushDeletep(applyp), applyp);
     }
     if (v3Global.opt.stats()) {
-        V3Stats::addStatSum("Assertions, Scoped state instances", selected.size());
-        V3Stats::addStatSum("Assertions, Scoped table entries", entries);
+        V3Stats::addStatSum("Assertions, Scoped selected sites", selected.size());
+        V3Stats::addStatSum("Assertions, Scoped state instances", representatives.size());
+        V3Stats::addStatSum("Assertions, Scoped tables", tables.size());
+        V3Stats::addStatSum("Assertions, Scoped table entries", tables.entries());
     }
 }
 
