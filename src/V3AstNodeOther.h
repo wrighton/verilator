@@ -2633,8 +2633,8 @@ class AstVar final : public AstNode {
     bool m_solverNative : 1;  // Rand array whose elements are sampled, not solved
     bool m_solverScalar : 1;  // Rand array the solver declares element by element
     bool m_processQueue : 1;  // Process queue variable
-    uint32_t m_assertCtlMask = 0;  // Type/directive bit of per-instance assertion control state
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
+    uint32_t m_assertCtlMask = 0;  // Type/directive bit of per-instance assertion control state
     void init() {
         m_libInoutEnable = false;
         m_ansi = false;

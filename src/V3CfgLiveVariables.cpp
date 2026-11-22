@@ -176,6 +176,7 @@ class CfgLiveVariables final : VNVisitorConst {
     }
 
     // Statements reading everything they reference, and definitely writing nothing
+    void visit(AstAssertCtlApply* nodep) override { references(nodep); }
     void visit(AstCStmt* nodep) override { references(nodep); }
     void visit(AstCStmtUser* nodep) override { references(nodep); }
     void visit(AstCoverInc* nodep) override { references(nodep); }

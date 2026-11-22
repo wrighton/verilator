@@ -93,6 +93,7 @@ class CfgBuilder final : public VNVisitorConst {
     // LCOV_EXCL_STOP
 
     // Simple non control-flow statements
+    void visit(AstAssertCtlApply* nodep) override { addStmt(nodep); }
     void visit(AstAssign* nodep) override { addStmt(nodep); }
     void visit(AstAssignW* nodep) override { addStmt(nodep); }
     void visit(AstCAwait* nodep) override { addStmt(nodep); }
