@@ -2153,9 +2153,11 @@ void AstCvtArrayToPacked::dumpJson(std::ostream& str) const {
 void AstDefParam::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromBind()) str << " [FROMBIND]";
+    if (checkTarget()) str << " [CHECKTARGET]";
 }
 void AstDefParam::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromBind);
+    dumpJsonBoolFuncIf(str, checkTarget);
     dumpJsonGen(str);
 }
 void AstDelay::dump(std::ostream& str) const {
@@ -4409,6 +4411,7 @@ void AstPin::dump(std::ostream& str) const {
     if (param()) str << " [PAR]";
     if (!paramPath().empty()) str << " paramPath=" << paramPath();
     if (defparamGenAlt()) str << " [GENALT]";
+    if (defparamSharedName()) str << " [SHAREDNAME]";
     if (svDotName()) str << " [.n]";
     if (svImplicit()) str << " [.SV]";
     if (explicitModport()) str << " [MODPORT]";
@@ -4418,6 +4421,7 @@ void AstPin::dump(std::ostream& str) const {
 void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, param);
     dumpJsonBoolFuncIf(str, defparamGenAlt);
+    dumpJsonBoolFuncIf(str, defparamSharedName);
     dumpJsonBoolFuncIf(str, svDotName);
     dumpJsonBoolFuncIf(str, svImplicit);
     dumpJsonBoolFuncIf(str, explicitModport);
