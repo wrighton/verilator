@@ -116,11 +116,14 @@ class LinkDotAssertCtlSites final : public VNVisitor {
     int m_number = 0;  // Next per-module control-state declaration number
     std::unordered_map<const AstNodeStmt*, Site> m_sites;
     std::vector<std::pair<AstNodeModule*, AstVar*>> m_declarations;
+    // Proven top selectors in encounter order, not expanded yet.
+    std::vector<std::pair<AstModule*, AstAssertCtlArgs*>> m_wholeModel;
     // Interned structural occurrences, independent of lexical blocks and flattened names.
     std::unordered_map<const VSymEnt*, AstAssertCtlCaller*> m_callers;
 
     void addSite(AstNodeStmt* nodep, VAssertType type, VAssertDirectiveType directive) {
-        if (type != VAssertType::INTERNAL) m_sites.emplace(nodep, Site{m_modp, type, directive});
+        if (type == VAssertType::INTERNAL) return;
+        m_sites.emplace(nodep, Site{m_modp, type, directive});
     }
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
@@ -174,15 +177,11 @@ public:
         m_callers.emplace(symp, resultp);
         return resultp;
     }
-    // Delay inserting declarations until LinkDot's current traversal has finished.
-    void attach() {
-        for (const auto& declaration : m_declarations) {
-            declaration.first->addStmtsp(declaration.second);
-        }
-        if (v3Global.opt.stats()) {
-            V3Stats::addStatSum("LinkDot, Assertion control states", m_declarations.size());
-        }
+    void deferWholeModel(AstModule* topp, AstAssertCtlArgs* argsp) {
+        m_wholeModel.emplace_back(topp, argsp);
     }
+    // Delay enumeration of proven whole-model scopes and insertion of state declarations.
+    void attach();
     AstVar* select(AstNodeStmt* nodep, AstNodeModule*& ownerpr) {
         const auto it = m_sites.find(nodep);
         if (it == m_sites.end()) return nullptr;
@@ -322,6 +321,34 @@ public:
         }
     }
 };
+
+void LinkDotAssertCtlSites::attach() {
+    // Explicit top selectors are model-local even if Verilator also emits a main.
+    std::unordered_map<const AstModule*, AstAssertCtlTargetSet*> shared;
+    for (const auto& selector : m_wholeModel) {
+        AstModule* const topp = selector.first;
+        AstAssertCtlArgs* const argsp = selector.second;
+        const auto entry = shared.try_emplace(topp, nullptr);
+        if (entry.second) {
+            const string& top = topp->name();
+            std::unordered_map<string, AstAssertCtlTarget*> targets;
+            AssertControlTargetVisitor{*this, topp, argsp, top, top, targets, false, true};
+            if (argsp->targetsp()) {
+                AstAssertCtlTargetSet* const setp = new AstAssertCtlTargetSet{
+                    argsp->fileline(), argsp->targetsp()->unlinkFrBackWithNext()};
+                m_rootp->addMiscsp(setp);
+                entry.first->second = setp;
+            }
+        }
+        argsp->sharedp(entry.first->second);
+    }
+    for (const auto& declaration : m_declarations) {
+        declaration.first->addStmtsp(declaration.second);
+    }
+    if (v3Global.opt.stats()) {
+        V3Stats::addStatSum("LinkDot, Assertion control states", m_declarations.size());
+    }
+}
 
 static string assertionScopePath(const VSymEnt* symp) {
     std::vector<string> names;
@@ -9686,6 +9713,31 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // Scope names must not resolve as ordinary value expressions. Resolve them after
         // parameter and generate expansion, but before assertion lowering removes labels.
         if (!m_statep->forParamed()) return;
+        // Resolve the top name at the statement, where a nearer declaration may shadow it.
+        // Partitioned designs use ordinary selection so each crossing reports its own error.
+        if (!v3Global.opt.hierarchical()) {
+            AstNodeExpr* const itemp = nodep->itemsp();
+            const AstConst* const levelp = VN_CAST(nodep->levelp(), Const);
+            if (nodep->scoped() && itemp && !itemp->nextp()
+                && (!nodep->levelp()
+                    || (levelp && !levelp->num().isOpaque() && levelp->num().isEqZero()))) {
+                const string path = assertControlPath(itemp);
+                const bool rootedTop = VString::startsWith(path, "$root.")
+                                       && path.find('.', sizeof("$root.") - 1) == string::npos;
+                if (rootedTop || (m_modp->isTop() && path == m_modp->origName())) {
+                    string baddot;
+                    VSymEnt* okp = nullptr;
+                    const VSymEnt* const foundp = m_statep->findAssertCtlDotted(
+                        itemp->fileline(), m_curSymp, path, baddot, okp, true);
+                    AstModule* const topp = foundp ? VN_CAST(foundp->nodep(), Module) : nullptr;
+                    if (topp && topp->isTop()) {
+                        m_statep->assertCtlSites().deferWholeModel(topp, nodep);
+                        VL_DO_DANGLING(pushDeletep(itemp->unlinkFrBack()), itemp);
+                        return;
+                    }
+                }
+            }
+        }
         std::unordered_map<string, AstAssertCtlTarget*> targets;
         if (!nodep->scoped()) {
             for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
