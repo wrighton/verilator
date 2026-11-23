@@ -64,10 +64,7 @@ class V3SharedTmps final {
     struct KeyHash final {
         size_t operator()(const AstNodeModule* modp, const std::string& name,
                           const AstNodeDType* dtypep) const {
-            V3Hash hash{modp};
-            hash += name;
-            hash += dtypep;
-            return hash.value();
+            return (V3Hash{modp} + name + dtypep).value();
         }
         size_t operator()(const Key& key) const {
             return (*this)(key.m_modp, key.m_name, key.m_dtypep);
