@@ -1065,28 +1065,6 @@ class TimingControlVisitor final : public VNVisitor {
             }
         }
     }
-    // Transform a statement with an intra timing control into a timing control with the
-    // statement under it
-    AstNodeStmt* factorOutTimingControl(AstNodeStmt* nodep, AstNode* controlp) const {
-        AstNodeStmt* stmtp = nodep;
-        if (AstDelay* const delayp = VN_CAST(controlp, Delay)) {
-            stmtp->replaceWith(delayp->unlinkFrBack());
-            delayp->addStmtsp(stmtp);
-            stmtp = delayp;
-        } else if (AstSenTree* const sentreep = VN_CAST(controlp, SenTree)) {
-            AstEventControl* const eventControlp
-                = new AstEventControl{sentreep->fileline(), sentreep->unlinkFrBack(), nullptr};
-            stmtp->replaceWith(eventControlp);
-            eventControlp->addStmtsp(stmtp);
-            stmtp = eventControlp;
-        } else if (AstEventControl* const eventControlp = VN_CAST(controlp, EventControl)) {
-            // Cycle delay from V3AssertPre
-            stmtp->replaceWith(eventControlp->unlinkFrBack());
-            eventControlp->addStmtsp(stmtp);
-            stmtp = eventControlp;
-        }
-        return stmtp == nodep ? nullptr : stmtp;
-    }
     static bool staticallyNonZeroDelay(const AstNodeExpr* valuep) {
         if (const AstConst* const constp = VN_CAST(valuep, Const)) return !constp->isZero();
         if (const AstCond* const condp = VN_CAST(valuep, Cond)) {
@@ -1829,6 +1807,7 @@ class TimingControlVisitor final : public VNVisitor {
             if (valuep->isZero()) {
                 // Statically known #0 delay exists, schedule for #0 support
                 v3Global.setUsesZeroDelay();
+                if (!v3Global.zeroDelayFlp()) v3Global.zeroDelayFlp(flp);
                 m_hasStaticZeroDelay = true;
                 // Don't warn on variable delays, as no point
                 m_unknownDelayFlps.clear();
@@ -2015,7 +1994,7 @@ class TimingControlVisitor final : public VNVisitor {
         if (nodep->user1SetOnce()) return;
         UINFO(9, "control-visit " << nodep);
         FileLine* const flp = nodep->fileline();
-        AstNodeStmt* controlp = factorOutTimingControl(nodep, nodep->timingControlp());
+        AstNodeStmt* controlp = V3Timing::factorOutTimingControl(nodep, nodep->timingControlp());
         const bool inAssignDly = VN_IS(nodep, AssignDly);
         // Handle the intra assignment timing control
         if (!controlp) {
@@ -2045,7 +2024,8 @@ class TimingControlVisitor final : public VNVisitor {
         if (inAssignDly) evaluateImpureDelayNow(nodep, controlp, timingp);
     }
     void visit(AstFireEvent* nodep) override {
-        AstNodeStmt* const controlp = factorOutTimingControl(nodep, nodep->timingControlp());
+        AstNodeStmt* const controlp
+            = V3Timing::factorOutTimingControl(nodep, nodep->timingControlp());
         if (!controlp) {
             iterateChildren(nodep);
             return;
@@ -2161,8 +2141,8 @@ class TimingControlVisitor final : public VNVisitor {
             = new AstVarRef{flp, m_netlistp->stlFirstIterationp(), VAccess::READ};
         AstNodeExpr* const schedCondp
             = new AstLogOr{flp,
-                           new AstNeq{flp, preAssignp->rhsp()->cloneTree(false),
-                                      new AstVarRef{flp, tmpVarp, VAccess::READ}},
+                           SenExprBuilder::newChangedp(flp, preAssignp->rhsp()->cloneTree(false),
+                                                       new AstVarRef{flp, tmpVarp, VAccess::READ}),
                            new AstLogAnd{flp, didNotInitp, firstIterp}};
         alwaysp->addStmtsp(new AstIf{flp, schedCondp, forkp->unlinkFrBack()});
     }
@@ -2804,6 +2784,27 @@ public:
 
 //######################################################################
 // Timing class functions
+
+AstNodeStmt* V3Timing::factorOutTimingControl(AstNodeStmt* nodep, AstNode* controlp) {
+    AstNodeStmt* stmtp = nodep;
+    if (AstDelay* const delayp = VN_CAST(controlp, Delay)) {
+        stmtp->replaceWith(delayp->unlinkFrBack());
+        delayp->addStmtsp(stmtp);
+        stmtp = delayp;
+    } else if (AstSenTree* const sentreep = VN_CAST(controlp, SenTree)) {
+        AstEventControl* const eventControlp
+            = new AstEventControl{sentreep->fileline(), sentreep->unlinkFrBack(), nullptr};
+        stmtp->replaceWith(eventControlp);
+        eventControlp->addStmtsp(stmtp);
+        stmtp = eventControlp;
+    } else if (AstEventControl* const eventControlp = VN_CAST(controlp, EventControl)) {
+        // Cycle delay from V3AssertPre
+        stmtp->replaceWith(eventControlp->unlinkFrBack());
+        eventControlp->addStmtsp(stmtp);
+        stmtp = eventControlp;
+    }
+    return stmtp == nodep ? nullptr : stmtp;
+}
 
 AstNodeExpr* V3Timing::delayToTicks(AstNodeExpr* valuep, VTimescale timeunit) {
     FileLine* const flp = valuep->fileline();
