@@ -1,3 +1,17 @@
+%Warning-WIDTHTRUNC: t/t_assert_ctl_scope_select_bad.v:42:26: Logical operator LOGAND expects 1 bit on the RHS, but RHS's VARREF 'i' generates 32 bits.
+                                                            : ... note: In instance 't'
+   42 |     $assertoff(0, g[1'b0 && i]);
+      |                          ^~
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_assert_ctl_scope_select_bad.v:43:26: Logical operator LOGOR expects 1 bit on the RHS, but RHS's VARREF 'i' generates 32 bits.
+                                                            : ... note: In instance 't'
+   43 |     $assertoff(0, g[1'b1 || i]);
+      |                          ^~
+%Warning-WIDTHTRUNC: t/t_assert_ctl_scope_select_bad.v:48:26: Logical operator LOGAND expects 1 bit on the RHS, but RHS's ADD generates 32 bits.
+                                                            : ... note: In instance 't'
+   48 |     $assertoff(0, g[1'b0 && ($bits(i) + i)]);
+      |                          ^~
 %Error: t/t_assert_ctl_scope_select_bad.v:32:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
                                                : ... note: In instance 't'
    32 |     $assertoff(0, g[i]);
@@ -35,5 +49,33 @@
 %Error: t/t_assert_ctl_scope_select_bad.v:40:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
                                                : ... note: In instance 't'
    40 |     $assertoff(0, g[(choice.IDX < 32'sd0) ? i : 0]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:42:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   42 |     $assertoff(0, g[1'b0 && i]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:43:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   43 |     $assertoff(0, g[1'b1 || i]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:44:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   44 |     $assertoff(0, g[i & 0]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:45:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   45 |     $assertoff(0, g[0 * i]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:46:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   46 |     $assertoff(0, g[1'b1 ? 0 : i]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:47:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   47 |     $assertoff(0, g[i ^ i]);
+      |                    ^
+%Error: t/t_assert_ctl_scope_select_bad.v:48:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
+                                               : ... note: In instance 't'
+   48 |     $assertoff(0, g[1'b0 && ($bits(i) + i)]);
       |                    ^
 %Error: Exiting due to
