@@ -67,10 +67,16 @@ class ProtectVisitor final : public VNVisitor {
     AstTextBlock* m_cSeqClksp = nullptr;  // Sequential clock copy list
     AstTextBlock* m_cSeqOutsp = nullptr;  // Sequential output copy list
     AstTextBlock* m_cIgnoreParamsp = nullptr;  // Combo ignore parameter list
+    // With --vpi, the emitted names of the wrapper's ports and local signals
+    std::unordered_set<std::string> m_usedNames;
+    std::string m_vpiWritesName;  // Count of writes through the VPI into the library module
+    std::string m_vpiWrittenName;  // Export counting them
     const string m_libName;
     const string m_topName;
     bool m_foundTop = false;  // Have seen the top module
-    bool m_hasClk = false;  // True if the top module has sequential logic
+    // True if the top module has sequential logic, or with --vpi, for the update after a write
+    // through the VPI into it
+    bool m_hasClk = false;
     std::map<int, InoutPorts> m_inouts;  // Lowered ports grouped by original inout
 
     // VISITORS
@@ -92,7 +98,20 @@ class ProtectVisitor final : public VNVisitor {
         }
         FileLine* const fl = nodep->fileline();
         // Need to know the existence of clk before createSvFile()
-        m_hasClk = checkIfClockExists(nodep);
+        m_hasClk = checkIfClockExists(nodep) || v3Global.opt.vpi();
+        if (v3Global.opt.vpi()) {
+            // The wrapper's own signals must not take the name of a port or local signal
+            for (const AstNode* const stmtp : nodep->stmtspList()) {
+                const AstVar* const varp = VN_CAST(stmtp, Var);
+                if (!varp || !varp->isIO()) continue;
+                m_usedNames.emplace(svPortName(varp));
+                for (const char* const suffixp : {"_combo__V", "_seq__V", "_tmp__V"}) {
+                    m_usedNames.emplace(AstNode::verilogIdent(varp->name() + suffixp));
+                }
+            }
+            m_vpiWritesName = uniqueName("vpi_writes__V");
+            m_vpiWrittenName = uniqueName(m_libName + "_protectlib_vpi_written");
+        }
         createSvFile(fl, nodep);
         createCppFile(fl);
 
@@ -105,6 +124,15 @@ class ProtectVisitor final : public VNVisitor {
         m_hashValuep->add(cvtToStr(hash.value()) + ";\n");
         m_cHashValuep->add(cvtToStr(hash.value()) + "U;\n");
         m_foundTop = true;
+    }
+
+    // 'base', or 'base' with a suffix, not the name of another port or signal of the wrapper
+    std::string uniqueName(const std::string& base) {
+        std::string name = base;
+        for (int suffix = 1; !m_usedNames.emplace(AstNode::verilogIdent(name)).second; ++suffix) {
+            name = base + "_" + std::to_string(suffix);
+        }
+        return name;
     }
 
     void addComment(AstTextBlock* txtp, FileLine* fl, const string& comment) {
@@ -250,6 +278,15 @@ class ProtectVisitor final : public VNVisitor {
 
         txtp->add("chandle handle__V;\n");
         txtp->add("time last_combo_seqnum__V;\n");
+        if (v3Global.opt.vpi()) {
+            // Written by the export, called after a write through the VPI into the library
+            // module, so the update below sees a change of this instance alone
+            txtp->add("export \"DPI-C\" function " + m_vpiWrittenName + ";\n");
+            txtp->add("int " + m_vpiWritesName + " = 0;\n");
+            txtp->add("function void " + m_vpiWrittenName + "();\n");
+            txtp->add(/**/ m_vpiWritesName + " = " + m_vpiWritesName + " + 1;\n");
+            txtp->add("endfunction\n");
+        }
         if (m_hasClk) {
             txtp->add("time last_seq_seqnum__V;\n");
             txtp->add("bit init__V = 1'b0;\n");
@@ -298,6 +335,8 @@ class ProtectVisitor final : public VNVisitor {
             addComment(txtp, fl, "Evaluate clock edges");
             m_clkSensp = new AstTextBlock{fl, "always @(", " or ", ")"};
             m_clkSensp->add("init__V");
+            // Also after a write through the VPI into the library module, updating all inputs
+            if (v3Global.opt.vpi()) m_clkSensp->add(m_vpiWritesName);
             txtp->add(m_clkSensp);
             txtp->add(" begin\n");
             m_comboIgnoreParamsp
@@ -368,6 +407,10 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("class " + m_topName + "_container: public " + m_topName + " {\n");
         txtp->add("public:\n");
         txtp->add("unsigned long long m_seqnum = 0;\n");
+        if (v3Global.opt.vpi()) {
+            txtp->add("void (*m_vpiWriteCbp)(VerilatedSyms*) = nullptr;\n");
+            txtp->add("VerilatedSyms* m_vpiWriteSymsp = nullptr;\n");
+        }
         txtp->add(m_topName + "_container(const char* scopep__V):\n");
         txtp->add(m_topName + "(Verilated::threadContextp(), scopep__V, false) {}\n");
         txtp->add("};\n\n");
@@ -416,6 +459,38 @@ class ProtectVisitor final : public VNVisitor {
         txtp->add("void* " + m_libName + "_protectlib_create(const char* scopep__V) {\n");
         txtp->add(/**/ "return " + m_libName + "_protectlib_create_under(scopep__V, nullptr);\n");
         txtp->add("}\n\n");
+
+        if (v3Global.opt.vpi()) {
+            addComment(txtp, fl, "Has the model using the library evaluate this instance again,");
+            addComment(txtp, fl, "after a write through the VPI into its model");
+            txtp->add("static void " + m_libName + "_protectlib_vpi_write(void* vhandlep__V) {\n");
+            castPtr(fl, txtp);
+            txtp->add(/**/ "handlep__V->m_vpiWriteCbp(handlep__V->m_vpiWriteSymsp);\n");
+            addComment(txtp, fl, "That model may itself be an instance of a library");
+            txtp->add(/**/ "const VerilatedSyms* const symsp__V = handlep__V->m_vpiWriteSymsp;\n");
+            txtp->add(/**/ "if (symsp__V->__Vm_vpiWriteCbp) "
+                           "symsp__V->__Vm_vpiWriteCbp(symsp__V->__Vm_vpiWriteCbDatap);\n");
+            txtp->add("}\n\n");
+            addComment(txtp, fl,
+                       "Called by a Verilator model using the library with the function");
+            addComment(txtp, fl,
+                       "of the instance that has it evaluate the instance again, or with");
+            addComment(txtp, fl, "none when that model is deleted");
+            txtp->add(
+                "void " + m_libName
+                + "_protectlib_on_vpi_write(void* vhandlep__V, void (*cbp__V)(VerilatedSyms*), "
+                  "VerilatedSyms* symsp__V) {\n");
+            castPtr(fl, txtp);
+            txtp->add(/**/ "handlep__V->m_vpiWriteCbp = cbp__V;\n");
+            txtp->add(/**/ "handlep__V->m_vpiWriteSymsp = symsp__V;\n");
+            txtp->add(/**/ "if (cbp__V) {\n");
+            txtp->add(/****/ "handlep__V->__VvpiOnWrite(" + m_libName
+                      + "_protectlib_vpi_write, handlep__V);\n");
+            txtp->add(/**/ "} else {\n");
+            txtp->add(/****/ "handlep__V->__VvpiOnWrite(nullptr, nullptr);\n");
+            txtp->add(/**/ "}\n");
+            txtp->add("}\n\n");
+        }
 
         // Updates
         comboComment(txtp, fl);
@@ -533,6 +608,13 @@ class ProtectVisitor final : public VNVisitor {
         m_cComboParamsp->add(varp->dpiArgType(true, false));
         m_cComboInsp->add(cInputConnection(varp));
         m_cIgnoreParamsp->add(varp->dpiArgType(true, false));
+        if (v3Global.opt.vpi() && m_hasClk) {
+            // The update of the clocks updates all inputs, as it follows writes through the VPI
+            m_seqPortsp->add(varp->cloneTree(false));
+            m_seqParamsp->add(svPortName(varp));
+            m_cSeqParamsp->add(varp->dpiArgType(true, false));
+            m_cSeqClksp->add(cInputConnection(varp));
+        }
     }
 
     static bool restoreInout(const AstVar* varp) {
