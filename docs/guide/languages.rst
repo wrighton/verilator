@@ -334,15 +334,33 @@ use the typical value.
 Array Out of Bounds
 -------------------
 
-Writing a memory element outside the bounds specified for the array may
-cause a different memory element inside the array to be written instead.
-For power-of-2 sized arrays, Verilator will give a width warning and the
-address. For non-power-of-2-sizes arrays, index 0 will be written.
+An index or part-select position outside the bounds of an array or vector
+selects no element or bit (IEEE 1800-2023 7.4.5, 11.5.1). Writing it is
+ignored, and a part-select written partly out of range writes only its bits
+in range.
 
-Reading a memory element outside the bounds specified for the array will
-give a width warning and wrap around the power-of-2 size. For
-non-power-of-2 sizes, it will return an unspecified constant of the
-appropriate width.
+Reading it gives the default value of the element type (IEEE 1800-2023
+7.4.5, Table 7-1): X for four-state bits, as set by :vlopt:`--x-assign`,
+zero for two-state bits, null for a class handle or virtual interface, an
+empty queue, dynamic or associative array, and for an unpacked structure
+the default value of each member, or its declaration initializer.
+
+Verilator does not yet do so when writing:
+
+- a part-select starting below the vector as the actual of an output or
+  inout argument of a task or function, which writes none of its bits;
+
+- at a constant index or position with X or Z bits, which is not supported.
+
+Verilator does not yet give the default value when reading:
+
+- a whole unpacked union element out of range, which reads element 0;
+
+- past the end of a non-empty queue or dynamic array whose elements have
+  member initializers, which reads zero for those members;
+
+- a missing key of an associative array of four-state elements, which reads
+  the value set by :vlopt:`--x-initial` instead of X.
 
 
 Assertions
