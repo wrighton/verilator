@@ -105,10 +105,12 @@ class ScopeVisitor final : public VNVisitor {
         std::unordered_map<const AstAssertCtlCaller*, AssertCtlCallerRoutes> byCaller;
         size_t sourceUses = 0;  // Surviving operation templates before scoping clones them
         AstAssertCtlTargetSet* sharedp = nullptr;  // Absolute targets common to all callers
+        std::unordered_map<AssertCtlComponents, size_t, AssertCtlComponentsHash> cohortUses;
         std::unordered_map<AssertCtlComponents, AstAssertCtlTargetSet*, AssertCtlComponentsHash>
             unions;  // One absolute target list per distinct combination of components
     };
     std::vector<AstAssertCtlTargetSet*> m_assertCtlTargetSets;  // Awaiting attachment to top
+    std::unordered_map<const AstAssertCtlTargetSet*, size_t> m_assertCtlRows;  // Base sizes
     // Lookup of the structural child occurrence by (parent occurrence, declaration).
     std::unordered_map<const AstAssertCtlCaller*,
                        std::unordered_map<const AstNode*, AstAssertCtlCaller*>>
@@ -149,6 +151,9 @@ class ScopeVisitor final : public VNVisitor {
                         }
                     }
                     ++ordinal;
+                }
+                for (const auto& entry : index.byCaller) {
+                    if (!entry.second.cohorts.empty()) ++index.cohortUses[entry.second.cohorts];
                 }
             }
         }
@@ -321,12 +326,49 @@ class ScopeVisitor final : public VNVisitor {
         }
     }
 
+    size_t assertionTargetRows(const AstAssertCtlTargetSet* setp) {
+        if (!setp) return 0;
+        const auto entry = m_assertCtlRows.try_emplace(setp, 0);
+        if (entry.second) {
+            for (const AstAssertCtlTarget* const targetp : setp->targetspList()) {
+                (void)targetp;
+                ++entry.first->second;
+            }
+        }
+        return entry.first->second;
+    }
+
     AstAssertCtlTargetSet* shareAssertionTargets(AstAssertCtlApply* applyp,
                                                  AssertCtlPlanIndex& index,
                                                  const AssertCtlComponents& cohorts) {
         AstAssertCtlTargetSet* const sourcep = applyp->targetSetp();
         AstAssertCtlTargetSet* const commonp = index.sharedp;
         if (cohorts.empty() && !(sourcep && commonp)) return sourcep ? sourcep : commonp;
+
+        const size_t sourceRows = assertionTargetRows(sourcep);
+        const size_t commonRows = assertionTargetRows(commonp);
+        if (!cohorts.empty() && (sourceRows || commonRows)) {
+            const bool preferSource = sourceRows >= commonRows;
+            const size_t baseRows = preferSource ? sourceRows : commonRows;
+            size_t overlayRows = preferSource ? commonRows : sourceRows;
+            for (const AstAssertCtlTargetSet* const routep : cohorts) {
+                overlayRows += assertionTargetRows(routep);
+            }
+            // Compare one base copy in the interned union against the extra private
+            // copies of the overlay if the base stays separate.
+            const size_t copies = index.cohortUses.at(cohorts);
+            if (baseRows / overlayRows >= copies - 1) {
+                const AstAssertCtlTargetSet* const residualp = preferSource ? commonp : sourcep;
+                if (residualp && residualp->targetsp()) {
+                    applyp->addTargetsp(residualp->targetsp()->cloneTree(true));
+                }
+                for (const AstAssertCtlTargetSet* const routep : cohorts) {
+                    if (routep->targetsp())
+                        applyp->addTargetsp(routep->targetsp()->cloneTree(true));
+                }
+                return preferSource ? sourcep : commonp;
+            }
+        }
 
         AssertCtlComponents components;
         components.reserve(cohorts.size() + 2);
