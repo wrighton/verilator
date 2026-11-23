@@ -18,11 +18,13 @@ module t;
   int a0[0:511];
   int a5[5:516];
   int an[-300:300];
+  bit [516:5][15:0] pk;
 
   initial begin
     foreach (a0[k]) a0[k] = k + 1000;
     foreach (a5[k]) a5[k] = k + 1000;
     foreach (an[k]) an[k] = k + 1000;
+    foreach (pk[k]) pk[k] = 16'(k + 1000);
   end
 
   // Signed index: 8'hfc >> 1 is 8'h7e, 126; 8'hfc >>> 1 is -2; 8'hfc << 1 is -8
@@ -32,6 +34,7 @@ module t;
     `checkd(a0[r >> 1], 1126);
     `checkd(a5[r >> 1], 1126);
     `checkd(an[r >> 1], 1126);
+    `checkd(int'(pk[r >> 1]), 1126);
     `checkd(an[r >>> 1], 998);
     `checkd(a5[r >>> 1], 0);
     `checkd(an[r << 1], 992);
@@ -39,6 +42,8 @@ module t;
     `checkd(a5[r], 0);
     a5[r >> 1] = 7;
     `checkd(a5[126], 7);
+    pk[r >> 1] = 16'd8;
+    `checkd(int'(pk[126]), 8);
   end
 
   // Signed arithmetic: 8'sd100 + 8'sd100 is -56; 4'sb1110 + 4'sb1110 is -4; its square is 4
@@ -89,14 +94,17 @@ module t;
     $finish;
   end
 
-  // Zero-based: a negative index reads the default value
+  // Zero-based and packed: a negative index, and a packed element below the range, read the
+  // default value
   initial begin
     automatic byte r = -4;
     automatic byte a = 100;
     automatic byte b = 100;
+    automatic bit [7:0] u = 8'h80;
     #4;
     `checkd(a0[r], 0);
     `checkd(a0[a + b], 0);
+    `checkd(int'(pk[u << 1]), 0);
   end
   // verilator lint_on WIDTH
 endmodule
