@@ -9618,7 +9618,21 @@ class LinkDotResolveVisitor final : public VNVisitor {
             return lhs.empty() || rhs.empty() ? "" : VString::dot(lhs, ".", rhs);
         }
         if (AstSelBit* const selp = VN_CAST(nodep, SelBit)) {
+            const int errors = V3Error::errorCount();
             symIterateNull(selp->bitp(), m_curSymp);
+            if (V3Error::errorCount() != errors) return "";
+            if (selp->bitp()->exists([](const AstEnumItemRef* refp) {
+                    return refp->containsGenBlock() && !refp->dotted().empty();
+                })) {
+                // Unlike parameter names, enum names in a constant primary do not take
+                // a generate hierarchy prefix.
+                if (m_statep->forParamed()) {
+                    selp->bitp()->v3error(
+                        "Generate-qualified enum item in assertion control scope index "
+                        "(IEEE 1800-2023 A.8.4, 11.2.1).");
+                }
+                return "";
+            }
             AstNodeExpr* const indexp = V3Const::constifyEdit(selp->bitp()->cloneTree(false));
             const AstConst* const constp = VN_CAST(indexp, Const);
             const string base = assertControlPath(selp->fromp(), nonconstantp);
@@ -9669,7 +9683,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void resolveAssertCtlItem(AstNodeExpr* itemp, AstAssertCtlArgs* argsp,
                               std::unordered_map<string, AstAssertCtlTarget*>& targets) {
         bool nonconstant = false;
+        const int errors = V3Error::errorCount();
         const string path = assertControlPath(itemp, &nonconstant);
+        if (V3Error::errorCount() != errors) return;
         if (path.empty()) {
             const bool runtimeIndex = itemp->exists([](const AstNodeVarRef* refp) {
                 return !refp->varp() || !refp->varp()->isParam();
