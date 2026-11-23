@@ -82,7 +82,7 @@
       |                    ^
 %Error: t/t_assert_ctl_scope_select_bad.v:54:20: Nonconstant index in assertion control scope (IEEE 1800-2023 20.11).
                                                : ... note: In instance 't'
-   54 |     $assertoff(0, g[1'b0 && $test$plusargs("SELECT")]);
+   54 |     $assertoff(0, g[1'b0 && ($test$plusargs("SELECT") != 0)]);
       |                    ^
 %Error: t/t_assert_ctl_scope_select_bad.v:56:21: Assertion control scope index is outside the signed 32-bit hierarchy range.
                                                : ... note: In instance 't'
