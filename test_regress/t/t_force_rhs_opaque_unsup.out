@@ -3,28 +3,36 @@
    10 |     #2 force t.n = unrepresented_value();
       |                    ^~~~~~~~~~~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:28:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:33:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   28 |   initial #1 force selected = source[$urandom&1];
+   33 |   initial #1 force selected = source[next_index()];
       |                                     ^
-%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:35:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:34:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   35 |   initial #1 force selected = source[random_index()];
+   34 |   initial #1 force selected = source[$urandom&1];
       |                                     ^
-%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:36:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:41:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   36 |   initial #1 force selected = source[nested_random_index()];
+   41 |   initial #1 force selected = source[random_index()];
       |                                     ^
 %Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:42:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   42 |   initial #1 force selected = source[mirrored_index(position)];
+   42 |   initial #1 force selected = source[nested_random_index()];
       |                                     ^
-%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:44:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:48:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   44 |   initial #1 force selected = source[dpi_index(position)];
+   48 |   initial #1 force selected = source[mirrored_index(position)];
       |                                     ^
-%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:60:31: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:50:37: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
                                                       : ... note: In instance 't'
-   60 |     #1 force selected = source[handle.pick()];
+   50 |   initial #1 force selected = source[dpi_index(position)];
+      |                                     ^
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:66:31: Unsupported: Force of tristate net with a value that may be high impedance: 'selected'
+                                                      : ... note: In instance 't'
+   66 |     #1 force selected = source[handle.pick()];
       |                               ^
+%Error-UNSUPPORTED: t/t_force_rhs_opaque_unsup.v:78:31: Unsupported: Force of tristate net with a value that may be high impedance: 'indirect'
+                                                      : ... note: In instance 't'
+   78 |   initial #1 force indirect = indirect_value();
+      |                               ^~~~~~~~~~~~~~
 %Error: Exiting due to

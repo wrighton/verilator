@@ -25,6 +25,12 @@ module t;
   assign source = enabled ? 7'h11 : 7'bz;
   wire selected;
   assign selected = enabled ? 1'b1 : 1'bz;
+  int count = 0;
+  function automatic int next_index();
+    count = count + 1;
+    return count % 7;
+  endfunction
+  initial #1 force selected = source[next_index()];
   initial #1 force selected = source[$urandom&1];
   function automatic int random_index();
     random_index = $urandom & 1;
@@ -59,4 +65,15 @@ module t;
     handle = derived;
     #1 force selected = source[handle.pick()];
   end
+
+  function automatic void set_z(output logic value);
+    value = 1'bz;
+  endfunction
+  function automatic logic indirect_value();
+    indirect_value = 1'b1;
+    set_z(indirect_value);
+  endfunction
+  wire indirect;
+  assign indirect = enabled ? 1'b1 : 1'bz;
+  initial #1 force indirect = indirect_value();
 endmodule
