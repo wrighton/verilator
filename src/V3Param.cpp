@@ -327,9 +327,7 @@ class ParamProcessor final {
         explicit ModInfo(AstNodeModule* modp)
             : m_modp{modp} {}
     };
-    // Hash of created module flavors by source class (nullptr for a module) and name. Only looked
-    // up by key, never iterated, so the pointer does not affect output order.
-    std::map<std::pair<const AstNodeModule*, std::string>, ModInfo> m_modNameMap;
+    std::map<const std::string, ModInfo> m_modNameMap;  // Hash of created module flavors by name
 
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
@@ -527,11 +525,13 @@ class ParamProcessor final {
                     // consumed) before cellPinCleanup calls paramValueString.
                     classRefp->v3fatalSrc(  // LCOV_EXCL_LINE
                         "ClassRefDType still has paramsp in paramValueString");
+                } else if (isSpecialized) {
+                    // Already specialized class (e.g., c1__Tz1_TBz1) - use full name
+                    // This ensures different specializations are distinguished
+                    key = className;
                 } else {
-                    // A specialized class is named in full, to distinguish specializations,
-                    // else by origName. Scope distinguishes same-named different classes.
-                    key = VString::dot(classRefp->classp()->dtypeNameScope(),
-                                       "::", isSpecialized ? className : origName);
+                    // Unspecialized class with no params - use origName
+                    key = origName;
                 }
             } else {
                 // classp() should always be set; unresolved class refs
@@ -740,16 +740,9 @@ class ParamProcessor final {
                                             << AstNode::prettyNameQ(modp->origName()));
         }
     }
-    // Key in m_modNameMap of flavor 'name' of 'srcModp'. Same-named classes of different packages
-    // have different flavors, while the clones of a recursive module share the flavors of a
-    // module.
-    static std::pair<const AstNodeModule*, string> modFlavorKey(const AstNodeModule* srcModp,
-                                                                const string& name) {
-        return {VN_IS(srcModp, Class) ? srcModp : nullptr, name};
-    }
-    bool moduleExists(const AstNodeModule* srcModp, const string& modName) const {
+    bool moduleExists(const string& modName) const {
         if (m_allModuleNames.find(modName) != m_allModuleNames.end()) return true;
-        if (m_modNameMap.find(modFlavorKey(srcModp, modName)) != m_modNameMap.end()) return true;
+        if (m_modNameMap.find(modName) != m_modNameMap.end()) return true;
         return false;
     }
 
@@ -839,7 +832,7 @@ class ParamProcessor final {
                 // Don't use '__' not to be encoded when this module is loaded later by Verilator
                 if (newName.at(newName.size() - 1) != '_') newName += '_';
                 newName += hashStr.substr(0, i);
-                if (!moduleExists(modp, newName)) {
+                if (!moduleExists(newName)) {
                     m_longMap.emplace(longname, newName);
                     return newName;
                 }
@@ -1033,78 +1026,7 @@ class ParamProcessor final {
         V3Stats::addStatSum("IfaceCapture, Ledger fixups in V3Param", fixedCount);
     }
 
-    class PinRelinkVisitor final : public VNVisitor {
-        const AstNodeModule* const m_rootp;  // module being cloned
-
-        void visit(AstCell* nodep) override {
-            UINFO(9, "PinRelinkVisitor::visit " << nodep);
-            // Don't relink Pins of the AstCell as:
-            // 1. It's not possible to define module inside another module-like node, so the
-            //   situation this Visitor is fixing cannot occur
-            // 2. Recursive modules are handled elsewhere.
-            //
-            // Although, those pins may internally have pins that need relinking,
-            // so we `iterateChildren`
-            iterateChildren(nodep);
-        }
-
-        void relinkPins(const AstNode* const parentp, VNList<AstPin> list,
-                        bool relinkRoot = false) {
-            if (parentp && (relinkRoot || parentp != m_rootp) && parentp->clonep()) {
-                for (AstPin* const pinp : list) {
-                    UINFO(9, "[PinRelinkVisitor] Relinking: " << pinp);
-                    pinp->cloneRelinkGen();
-                }
-            }
-        }
-
-        void visit(AstClassRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp << " parent=" << refp->classp());
-            relinkPins(refp->classp(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstIfaceRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp << " parent=" << refp->ifacep());
-            relinkPins(refp->ifacep(), refp->paramspList(), true);
-            iterateChildren(refp);
-        }
-
-        void visit(AstClassOrPackageRef* refp) override {
-            UINFO(9,
-                  "PinRelinkVisitor::visit " << refp << " parent=" << refp->classOrPackageNodep());
-            relinkPins(refp->classOrPackageNodep(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstRefDType* refp) override {
-            UINFO(9, "PinRelinkVisitor::visit " << refp);
-            relinkPins(refp->classOrPackagep(), refp->paramspList());
-            iterateChildren(refp);
-        }
-
-        void visit(AstConfigUse* nodep) override {  // LCOV_EXCL_START
-            // For now this is impossible (as config with params is unsupported, but developer that
-            // will implement them, should stop here and think about this edge case
-            UINFO(9, "PinRelinkVisitor::visit " << nodep);
-            UASSERT_OBJ(!nodep->paramsp(), nodep,
-                        "Parametrized ConfigUse should be rejected by parser");
-        }  // LCOV_EXCL_STOP
-
-        void visit(AstNode* nodep) override { iterateChildren(nodep); }
-
-        explicit PinRelinkVisitor(AstNodeModule* modp)
-            : m_rootp{modp} {
-            UINFO(9, "PinRelinkVisitor::apply root=" << modp);
-            iterate(modp);
-        }
-
-    public:
-        static void apply(AstNodeModule* modp) { PinRelinkVisitor{modp}; }
-    };
-
-    // Return true on success, false on error
-    bool deepCloneModule(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
+    void deepCloneModule(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
                          const string& newname, const IfaceRefRefs& ifaceRefRefs) {
         // Deep clone of new module
         // Note all module internal variables will be re-linked to the new modules by clone
@@ -1116,10 +1038,11 @@ class ParamProcessor final {
             newModp = srcModp->cloneTree(false);
         }
         // AstPin normally retains links to external module formals across cloning. For a cloned
-        // module nodes, relink parameter pins whose formals were cloned with that module node
-        // while clonep() is still valid, so nested parameterized classes link to original
-        // module node's parameter formals.
-        PinRelinkVisitor::apply(newModp);
+        // interface, relink pins whose formals were cloned with the interface while clonep() is
+        // still valid, so nested parameterized classes use the cloned interface parameters.
+        if (AstIface* const newIfacep = VN_CAST(newModp, Iface)) {
+            newIfacep->foreach([](AstPin* pinp) { pinp->cloneRelinkGen(); });
+        }
 
         // Mark the source module as a parameterized template now that a specialized
         // clone exists.  This suppresses width/type errors on the unresolved template
@@ -1141,7 +1064,8 @@ class ParamProcessor final {
             ifErrorp->v3error("Exceeded maximum --module-recursion-depth of "
                               << v3Global.opt.moduleRecursionDepth());
             VL_DO_DANGLING(newModp->deleteTree(), newModp);
-            return false;
+            // The instance tree cannot be completed, so elaborating further is pointless
+            V3Error::abortIfErrors();
         }
 
         if (AstClass* const newClassp = VN_CAST(newModp, Class)) {
@@ -1159,8 +1083,8 @@ class ParamProcessor final {
         }
         insertp->addNextHere(newModp);
 
-        m_modNameMap.emplace(modFlavorKey(srcModp, newModp->name()), ModInfo{newModp});
-        const auto iter = m_modNameMap.find(modFlavorKey(srcModp, newname));
+        m_modNameMap.emplace(newModp->name(), ModInfo{newModp});
+        const auto iter = m_modNameMap.find(newname);
         CloneMap* const clonemapp = &(iter->second.m_cloneMap);
         UINFO(4, "     De-parameterize to new: " << newModp);
 
@@ -1238,20 +1162,16 @@ class ParamProcessor final {
                 }
             }
         }
-
-        return true;
     }
     const ModInfo* moduleFindOrClone(AstNodeModule* srcModp, AstNode* ifErrorp, AstPin* paramsp,
                                      const string& newname, const IfaceRefRefs& ifaceRefRefs) {
         // Already made this flavor?
-        auto it = m_modNameMap.find(modFlavorKey(srcModp, newname));
+        auto it = m_modNameMap.find(newname);
         if (it != m_modNameMap.end()) {
             UINFO(4, "     De-parameterize to prev: " << it->second.m_modp);
         } else {
-            if (!deepCloneModule(srcModp, ifErrorp, paramsp, newname, ifaceRefRefs)) {
-                return nullptr;
-            }
-            it = m_modNameMap.find(modFlavorKey(srcModp, newname));
+            deepCloneModule(srcModp, ifErrorp, paramsp, newname, ifaceRefRefs);
+            it = m_modNameMap.find(newname);
             UASSERT(it != m_modNameMap.end(), "should find just-made module");
         }
         const ModInfo* const modInfop = &(it->second);
@@ -2312,7 +2232,6 @@ class ParamProcessor final {
                 = srcModp->hierBlock() ? longname : moduleCalcName(srcModp, longname);
             const ModInfo* const modInfop
                 = moduleFindOrClone(srcModp, nodep, paramsp, newname, ifaceRefRefs);
-            if (!modInfop) return nullptr;
             // We need to relink the pins to the new module
             relinkPinsByName(pinsp, modInfop->m_modp);
             UINFO(8, "     Done with " << modInfop->m_modp);
@@ -2841,12 +2760,6 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
     std::unordered_map<std::string, AstClass*> m_origNameToClone;
     std::unordered_set<std::string> m_ambiguous;  // Original names that map to more than one clone
 
-    // Key of a class's template, as a specialization shares the origName and scope of the
-    // template, while same-named classes of different packages differ in scope
-    static string classKey(const AstClass* classp) {
-        return classp->dtypeNameScope() + classOrigName(classp);
-    }
-
     void ensureOwnerMap() {
         if (m_ownerMapForp == m_ownerModp) return;
         m_ownerMapForp = m_ownerModp;
@@ -2870,7 +2783,8 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
             // A typedef pointing at a still-generic template is a forward
             // declaration / unresolved reference, not ground truth.
             if (targetp->hasGParam()) continue;
-            const std::string origName = classKey(targetp);
+            const std::string origName
+                = targetp->origName().empty() ? targetp->name() : targetp->origName();
             const auto pair = m_origNameToClone.emplace(origName, targetp);
             // Two locally-resolved typedefs pointing at different
             // specializations of the same template -> ambiguous; we cannot
@@ -2943,7 +2857,8 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
 
         ensureOwnerMap();
         if (m_origNameToClone.empty()) return;
-        const std::string origName = classKey(oldOwnerp);
+        const std::string origName
+            = oldOwnerp->origName().empty() ? oldOwnerp->name() : oldOwnerp->origName();
         if (m_ambiguous.count(origName)) {
             // The owner has two locally-resolved typedefs pointing at
             // different specializations of the same template, e.g.:
