@@ -902,6 +902,11 @@ public:
     using const_iterator = typename Deque::const_iterator;
     template <typename T_Func>
     using WithFuncReturnType = decltype(std::declval<T_Func>()(0, std::declval<T_Value>()));
+    // Enables an overload for an element that converts to T_Value only explicitly
+    template <typename T_Arg>
+    using ConvertedElem =
+        typename std::enable_if<!std::is_convertible<const T_Arg&, T_Value>::value
+                                && std::is_constructible<T_Value, const T_Arg&>::value>::type;
 
 protected:
     // MEMBERS
@@ -972,6 +977,15 @@ public:
     template <typename T_Subclass>
     VL_ATTR_NOINLINE VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&&);
 
+    // Conversion from a queue of another bound, e.g. a bounded queue pushed into a queue of
+    // queues; explicit, so that operators taking a queue do not convert and truncate operands
+    template <size_t N_RhsMaxSize>
+    explicit VlQueue(const VlQueue<T_Value, N_RhsMaxSize>& rhs)
+        : m_deque{rhs.privateDeque()}
+        , m_defaultValue{rhs.atDefault()} {
+        applyBound();
+    }
+
     // Verilog: '{a, b} or {a, q}
     template <typename... T_Args>
     explicit VlQueue(const T_Args&... args) {
@@ -1006,6 +1020,24 @@ public:
             if (m_deque[index] < rhs.m_deque[index]) return true;
         }
         return false;
+    }
+
+    // Standard copy constructor works. Verilog: assoca = assocb
+    // Also must allow conversion from a different N_MaxSize queue
+    template <size_t N_RhsMaxSize = 0>
+    VlQueue operator=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
+        m_deque = rhs.privateDeque();
+        applyBound();
+        return *this;
+    }
+    // Comparison with a queue of another bound (IEEE 1800-2023 6.22.2)
+    template <size_t N_RhsMaxSize>
+    bool operator==(const VlQueue<T_Value, N_RhsMaxSize>& rhs) const {
+        return m_deque == rhs.privateDeque();
+    }
+    template <size_t N_RhsMaxSize>
+    bool operator!=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) const {
+        return m_deque != rhs.privateDeque();
     }
 
     // METHODS
@@ -1066,7 +1098,17 @@ public:
         m_deque.push_back(value);
         applyBound(maxSize);
     }
-
+    // An element given as a queue of another bound, converted to the element type
+    template <typename T_Elem, size_t N_ElemMaxSize,
+              typename = ConvertedElem<VlQueue<T_Elem, N_ElemMaxSize>>>
+    void push_front(const VlQueue<T_Elem, N_ElemMaxSize>& value) {
+        push_front(T_Value{value});
+    }
+    template <typename T_Elem, size_t N_ElemMaxSize,
+              typename = ConvertedElem<VlQueue<T_Elem, N_ElemMaxSize>>>
+    void push_back(const VlQueue<T_Elem, N_ElemMaxSize>& value) {
+        push_back(T_Value{value});
+    }
     // function value_t q.pop_front();
     VL_ATTR_NOINLINE T_Value pop_front() {
         if (m_deque.empty()) return m_defaultValue;
@@ -1124,6 +1166,12 @@ public:
         if (VL_UNLIKELY(index < 0 || index > m_deque.size())) return;
         m_deque.insert(m_deque.begin() + index, value);
         applyBound(maxSize);
+    }
+
+    template <typename T_Elem, size_t N_ElemMaxSize,
+              typename = ConvertedElem<VlQueue<T_Elem, N_ElemMaxSize>>>
+    void insert(int32_t index, const VlQueue<T_Elem, N_ElemMaxSize>& value) {
+        insert(index, T_Value{value});
     }
 
     // inside (set membership operator)
