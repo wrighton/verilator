@@ -1177,7 +1177,8 @@ private:
             ifErrorp->v3error("Exceeded maximum --module-recursion-depth of "
                               << v3Global.opt.moduleRecursionDepth());
             VL_DO_DANGLING(newModp->deleteTree(), newModp);
-            return nullptr;
+            // The instance tree cannot be completed, so elaborating further is pointless
+            V3Error::abortIfErrors();
         }
 
         if (AstClass* const newClassp = VN_CAST(newModp, Class)) {
@@ -2931,7 +2932,8 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
     // Key of a class's template, as a specialization shares the origName and scope of the
     // template, while same-named classes of different packages differ in scope
     static string classKey(const AstClass* classp) {
-        return classp->dtypeNameScope() + classOrigName(classp);
+        return classp->dtypeNameScope()
+               + (classp->origName().empty() ? classp->name() : classp->origName());
     }
 
     void ensureOwnerMap() {
