@@ -2700,9 +2700,15 @@ class TristateVisitor final : public TristateBaseVisitor {
         while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
         return VN_CAST(lhsp, NodeVarRef);
     }
+    static bool isRepeatableForceIndex(AstNodeExpr* const indexp) {
+        return indexp->isRepeatable()
+               && !indexp->exists([](const AstNodeFTaskRef*) { return true; });
+    }
     static AstNodeVarRef* forceRhsRefp(AstNodeExpr* rhsp) {
         while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
-            if (!VN_IS(selp->lsbp(), Const)) return nullptr;
+            // DATA and ENABLE each evaluate the index, so it must give the same value each
+            // time. A call is not followed into its function body, so none is accepted.
+            if (!isRepeatableForceIndex(selp->lsbp())) return nullptr;
             rhsp = selp->fromp();
         }
         return VN_CAST(rhsp, NodeVarRef);
@@ -3203,7 +3209,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             const auto it = m_valueReaders.find(pendingps[index]);
             if (it == m_valueReaders.end()) continue;
             for (AstVar* const destp : it->second) {
-                if (!destp->dtypep()->skipRefp()->isIntegralOrPacked()) continue;
+                if (!destp->isNet() || !destp->dtypep()->skipRefp()->isIntegralOrPacked())
+                    continue;
                 if (!visitedps.emplace(destp).second) continue;
                 m_tgraph.setTristate(destp);
                 pendingps.push_back(destp);
@@ -4560,7 +4567,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_tgraph.setTristate(forceNetVarp);
                 forceNetVarp->setForcedByCode();
                 forceNetVarp->isContinuously(true);
-                getCreateEnVarp(forceNetVarp, false)->setForcedByCode();
+                getCreateEnVarp(forceNetVarp, false, m_modp)->setForcedByCode();
             }
             const bool unconnected = !nodep->exprp();
             const bool bufferInput
@@ -5975,14 +5982,18 @@ public:
         }
         // Before any module is processed, give each forced port the enable of its connection,
         // so every reader finds it
+        const bool haveForce = netlistp->exists([](const AstNode* nodep) {
+            return VN_IS(nodep, AssignForce) || VN_IS(nodep, Release);
+        });
         const TristateForcedInputVisitor::Eligible eligible
-            = TristateForcedInputVisitor::eligible(netlistp);
+            = haveForce ? TristateForcedInputVisitor::eligible(netlistp)
+                        : TristateForcedInputVisitor::Eligible{};
         std::unordered_set<const AstVar*> inputps;
         for (const AstVar* const varp : eligible.inputps) {
             if (varp->isForced()) inputps.emplace(varp);
         }
         for (AstNode* const nodep : netlistp->modulespList()) {
-            if (VN_IS(nodep, Iface)) continue;
+            if (!haveForce || VN_IS(nodep, Iface)) continue;
             VL_RESTORER(m_modp);
             m_modp = VN_AS(nodep, NodeModule);
             for (AstNode* const stmtp : m_modp->stmtspList()) {
@@ -5992,7 +6003,7 @@ public:
         // Incoming enables must exist before parent pins are expanded.
         const std::unordered_set<const AstVar*>& aliasps = eligible.aliasps;
         for (AstNode* const nodep : netlistp->modulespList()) {
-            if (VN_IS(nodep, Iface)) continue;
+            if (!haveForce || VN_IS(nodep, Iface)) continue;
             VL_RESTORER(m_modp);
             m_modp = VN_AS(nodep, NodeModule);
             m_modp->foreach([this, &eligible, &aliasps](const AstAssignForce* forcep) {

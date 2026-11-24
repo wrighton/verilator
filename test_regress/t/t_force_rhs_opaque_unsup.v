@@ -20,4 +20,43 @@ module t;
     #1 force n = 1'bz;
     #4 enabled = 0;
   end
+
+  wire [6:0] source;
+  assign source = enabled ? 7'h11 : 7'bz;
+  wire selected;
+  assign selected = enabled ? 1'b1 : 1'bz;
+  initial #1 force selected = source[$urandom&1];
+  function automatic int random_index();
+    random_index = $urandom & 1;
+  endfunction
+  function automatic int nested_random_index();
+    return random_index();
+  endfunction
+  initial #1 force selected = source[random_index()];
+  initial #1 force selected = source[nested_random_index()];
+  // A selector index calling a function or method is unsupported
+  function automatic int mirrored_index(int position);
+    return 6 - position;
+  endfunction
+  int position = 1;
+  initial #1 force selected = source[mirrored_index(position)];
+  import "DPI-C" pure function int dpi_index(input int position);
+  initial #1 force selected = source[dpi_index(position)];
+  class Base;
+    virtual function int pick();
+      return 0;
+    endfunction
+  endclass
+  class Derived extends Base;
+    virtual function int pick();
+      return $urandom & 1;
+    endfunction
+  endclass
+  Base handle;
+  initial begin
+    Derived derived;
+    derived = new;
+    handle = derived;
+    #1 force selected = source[handle.pick()];
+  end
 endmodule

@@ -32,6 +32,17 @@ module middle (
   );
 endmodule
 
+module registered_leaf (
+    inout wire [6:0] p,
+    input bit clk
+);
+  logic [6:0] state;
+  logic [6:0] continuously_sampled;
+  assign continuously_sampled = p;
+  initial state = 7'h40;
+  always @(posedge clk) state <= p;
+endmodule
+
 module t;
   logic external_en = 1;
   logic external_partial = 0;
@@ -85,6 +96,34 @@ module t;
       .local_en(1'b0),
       .forwarded(pulled_low_forwarded)
   );
+
+  bit sample_clk = 0;
+  wire [6:0] sampled_net = 7'h03;
+  registered_leaf sampler (
+      .p(sampled_net),
+      .clk(sample_clk)
+  );
+  initial begin
+    #1 force sampler.p = 7'h01;
+    #0.5;
+    `checkh(sampler.continuously_sampled, 7'h01);
+    #0.5 sample_clk = 1;
+    #1;
+    `checkh(sampler.state, 7'h01);
+    release sampler.p;
+    sample_clk = 0;
+    #1 sample_clk = 1;
+    #1;
+    `checkh(sampler.state, 7'h03);
+    `checkh(sampler.continuously_sampled, 7'h03);
+    force sampler.p = 7'bzzzzzzz;
+    #1;
+    `checkh(sampler.p === 7'bzzzzzzz, 1'b1);
+    release sampler.p;
+    #1;
+    `checkh(sampler.p === 7'bzzzzzzz, 1'b0);
+    `checkh(sampler.continuously_sampled, 7'h03);
+  end
 
   task automatic check_ordinary(logic [6:0] expected);
     `checkh(ordinary.p, expected);
