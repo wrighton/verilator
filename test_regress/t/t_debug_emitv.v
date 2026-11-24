@@ -864,6 +864,8 @@ module t (/*AUTOARG*/
   wire dump_net = clk ? in : 1'bz;
   dump_value_input dump_return (.p({dump_net}), .value(in));
   dump_value_input dump_value (.p({1{in}}), .value(in));
+  wire dump_forced_net;
+  dump_forced_inout dump_forced (.p(dump_forced_net));
 
   assert property (@(posedge clk) first_match(in ##[1:$] sum[0]) ##1 in);
 
@@ -1093,6 +1095,10 @@ class ClsForkLocal;
     join_none
   endtask
 endclass
+
+module dump_forced_inout(inout wire p);
+  initial force p = 1'b0;
+endmodule
 
 `verilator_config
 threads_group -module "sub"
