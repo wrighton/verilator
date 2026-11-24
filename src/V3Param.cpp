@@ -1948,8 +1948,14 @@ private:
                     pinp->v3error("Can't convert defparam value to constant: Param "
                                   << pinp->prettyNameQ() << " of " << nodep->prettyNameQ());
                     AstNode* const pinExprp = pinp->exprp();
-                    pinExprp->replaceWith(new AstConst{pinp->fileline(), AstConst::WidthedValue{},
-                                                       modvarp->width(), 0});
+                    // A zero of the parameter's width, or, as templates are not widthed, an
+                    // unsized zero, which fits any width
+                    AstConst* const zerop
+                        = modvarp->dtypep()
+                              ? new AstConst{pinp->fileline(), AstConst::WidthedValue{},
+                                             modvarp->width(), 0}
+                              : new AstConst{pinp->fileline(), AstConst::Unsized32{}, 0};
+                    pinExprp->replaceWith(zerop);
                     VL_DO_DANGLING(pinExprp->deleteTree(), pinExprp);
                 } else if (defaultp ? normedNamep->num().isCaseEq(defaultp->num())
                                     : sameScalarDefault(exprp, modvarp)) {
@@ -2260,6 +2266,11 @@ private:
             }
             const AstPin* const valuePinp = paramPins.at(paramp);
             if (!valuePinp) return nullptr;
+            // A type given for a value parameter, or the reverse, is reported when the pin is
+            // applied, so leave the default to the specialization
+            if (VN_IS(valuePinp->exprp(), NodeDType) != VN_IS(paramp, ParamTypeDType)) {
+                return nullptr;
+            }
             refps.push_back(refs[i].first);
             valuePinps.push_back(valuePinp);
         }
