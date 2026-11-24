@@ -68,7 +68,11 @@ class LocalizeVisitor final : public VNVisitor {
     // METHODS
     bool isOptimizable(AstVarScope* nodep) {
         // Don't want to malloc/free the backing store all the time
-        if (nodep->varp()->basicp() && nodep->varp()->basicp()->isNbaGenericQueue()) return false;
+        if (const AstBasicDType* const basicp = nodep->varp()->basicp()) {
+            if (basicp->isNbaGenericQueue()) return false;
+            // The model retains a non-assignable event's address until the next evaluation.
+            if (basicp->isEvent() && !v3Global.assignsEvents()) return false;
+        }
         if (VN_IS(nodep->dtypep()->skipRefp(), ClosurePoolDType)) return false;
         // Variables used in super constructor call can't be localized, because
         // in C++ there is no way to declare them before base class constructor call
