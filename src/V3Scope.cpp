@@ -412,6 +412,12 @@ class ScopeVisitor final : public VNVisitor {
         std::vector<AstAssertCtlApply*> applies;
         rootp->foreach([&](AstAssertCtlApply* applyp) { applies.push_back(applyp); });
         std::unordered_map<AstAssertCtlTargetSet*, uint32_t> sourceSets;
+        // Selected from outside the model, by a control above this hierarchical block
+        if (AstAssertCtlTargetSet* const setp = rootp->assertCtlExportp()) {
+            setp->user3(true);
+            m_assertCtlTargetSets.push_back(setp);
+            separateAbsoluteTargets(setp->targetsp(), sourceSets[setp], nullptr);
+        }
         for (AstAssertCtlApply* const applyp : applies) {
             AstAssertCtlTargetSet* const sourcep = applyp->targetSetp();
             uint32_t ordinal = 0;
@@ -590,9 +596,6 @@ class ScopeVisitor final : public VNVisitor {
                 }
             }
         }
-        // A class has one scope, also when declared in a module with several instances, as
-        // it has one copy of its code. Its methods are moved, not cloned, into the first one.
-        if (m_classOrPackageScopes.count(nodep)) return;
         // Create required blocks and add to module
         VL_RESTORER(m_scopep);
         VL_RESTORER(m_aboveCellp);
