@@ -1188,9 +1188,16 @@ private:
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
-        UASSERT(v3Global.rootp()->stdPackagep(), "Should be imported");
         UASSERT_OBJ(!nodep->loBoundp(), nodep,
                     "Ranged eventually should be removed by V3AssertNfa");
+        // Tracking of active attempts uses std::process
+        if (!v3Global.rootp()->stdPackageProcessp()) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: " << nodep->verilogKwd()
+                                                         << " without the std package (--no-std)");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
 
         AstSenTree* const sentreep = newSenTree(nodep);
         if (!sentreep->sensesp()) {
