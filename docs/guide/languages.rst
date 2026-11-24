@@ -478,6 +478,9 @@ connection is unsupported when a force or release targets that instance's
 port. An unconnected forced inout port is supported only without local
 drivers; release leaves it floating.
 
+A forced net with a pull reads its pull, not high impedance, on its
+undriven bits while it is not forced (IEEE 1800-2023 6.6.5, 28.10).
+
 An input net port that is only forced or released can share that domain
 with its eligible wire connections (IEEE 1800-2023 23.3.3.7). This optional
 collapse applies only when all instances have compatible whole-net
