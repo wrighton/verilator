@@ -665,7 +665,7 @@ static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
 //######################################################################
 // Forced input net ports that may be one net with all their connections
 
-// Read-only module input whose incoming enable can supply a whole force RHS.
+// Read-only module input used as a whole force value, a candidate for Eligible::rhsInputps
 static AstVar* forceInputRhsVarp(const AstNodeExpr* exprp) {
     const AstVarRef* const refp = VN_CAST(exprp, VarRef);
     AstVar* const varp = refp ? refp->varp() : nullptr;
@@ -683,12 +683,18 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     std::unordered_map<const AstVar*, bool> m_plainps;
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_netps;  // Its connections
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_rhsInputps;  // Force RHS ports
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>>
+        m_rhsVarps;  // Local RHS variables
+    std::unordered_set<const AstVar*> m_cellOutputps;  // Variables written by instance outputs
     // Pulls on a formal propagate to the nets connected to its instances.
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
     // Written other than by a force or release, or forced with a value of an enable not known
     // before V3Tristate processes the module
     std::unordered_set<const AstVar*> m_writtenps;
     std::unordered_set<const AstVar*> m_pulledps;  // Nets with a pull
+    // Input or inout ports reading each variable through a connection of theirs
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_readerps;
+    std::unordered_set<const AstVar*> m_aliasedps;  // Variables of an alias
 
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
@@ -700,19 +706,30 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
         while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
         // A constant, or a variable of the module of the force
         const AstNodeExpr* rhsp = nodep->rhsp();
-        while (const AstSel* const selp = VN_CAST(rhsp, Sel)) rhsp = selp->fromp();
+        bool constantSelect = true;
+        while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
+            constantSelect &= VN_IS(selp->lsbp(), Const);
+            rhsp = selp->fromp();
+        }
         const AstVarRef* const rhsRefp = VN_CAST(rhsp, VarRef);
         AstVar* const inputRhsp = forceInputRhsVarp(nodep->rhsp());
-        const bool known = VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp)
-                           || (VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isNet()
-                               && !rhsRefp->varp()->isIO() && !rhsRefp->varp()->isForced());
+        const bool localVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isNet()
+                              && !rhsRefp->varp()->isIO() && !rhsRefp->varp()->isForced();
+        const bool known
+            = constantSelect
+              && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || localVar);
         if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
             if (!known) m_writtenps.emplace(refp->varp());
             if (inputRhsp) m_rhsInputps[refp->varp()].push_back(inputRhsp);
+            if (localVar) m_rhsVarps[refp->varp()].push_back(rhsRefp->varp());
         }
         iterateAndNextConstNull(nodep->rhsp());
     }
     void visit(AstRelease*) override {}
+    void visit(AstAlias* nodep) override {
+        nodep->foreach([&](const AstNodeVarRef* refp) { m_aliasedps.emplace(refp->varp()); });
+        iterateChildrenConst(nodep);
+    }
     void visit(AstPull* nodep) override {
         nodep->lhsp()->foreach(
             [&](const AstNodeVarRef* refp) { m_pulledps.emplace(refp->varp()); });
@@ -746,7 +763,18 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     }
     void visit(AstPin* nodep) override {
         const AstVar* const portp = nodep->modVarp();
-        if (portp && nodep->exprp()) { addPullActuals(VN_AS(nodep->exprp(), NodeExpr), portp); }
+        if (portp && nodep->exprp()) {
+            if (portp->declDirection().isWritable()) {
+                nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) m_cellOutputps.emplace(refp->varp());
+                });
+            }
+            addPullActuals(VN_AS(nodep->exprp(), NodeExpr), portp);
+            if (portp->isNonOutput()) {
+                nodep->exprp()->foreach(
+                    [&](const AstNodeVarRef* refp) { m_readerps[refp->varp()].push_back(portp); });
+            }
+        }
         if (portp && portp->isInput() && portp->isNet() && !portp->isForceable()) {
             const AstVar* const netp = forceNetp(nodep, m_modp);
             const auto pair = m_plainps.emplace(portp, true);
@@ -758,11 +786,19 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
-    // Forced input net ports nothing but a force writes, each connection of which is a plain
-    // wire with no pull, forced in their module with a constant or a variable of the module, and
-    // from another module with a constant. Collapsing them is optional coercion (IEEE 1800-2023
-    // 23.3.3.1, 23.3.3.7).
-    static std::unordered_set<const AstVar*> eligibleps(AstNetlist* netlistp) {
+    struct Eligible final {
+        // Input net ports nothing but a force writes, each connection of which is a plain wire
+        // with no pull or alias, forced in their module with a constant, a variable of the
+        // module, or an input of rhsInputps, and from another module with a constant.
+        // Collapsing them is optional coercion (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
+        std::unordered_set<const AstVar*> inputps;
+        // Whole force values of inputs nothing writes, reading no pull through any connection,
+        // so their incoming enable is their drive state
+        std::unordered_set<const AstVar*> rhsInputps;
+        std::unordered_set<const AstVar*>
+            aliasps;  // Explicit alias membership for RHS preparation
+    };
+    static Eligible eligible(AstNetlist* netlistp) {
         TristateForcedInputVisitor visitor;
         visitor.iterateConst(netlistp);
         // Visit each pulled net once; repeated instances or port chains need no rescans.
@@ -772,29 +808,42 @@ public:
                 if (visitor.m_pulledps.emplace(actualp).second) pulledps.push_back(actualp);
             }
         }
-        std::unordered_set<const AstVar*> resultps;
+        // A port reading a pull or alias cannot use only its incoming drive enable.
+        pulledps.insert(pulledps.end(), visitor.m_aliasedps.begin(), visitor.m_aliasedps.end());
+        std::unordered_set<const AstVar*> unsafeReadps{pulledps.begin(), pulledps.end()};
+        for (size_t index = 0; index < pulledps.size(); ++index) {
+            for (const AstVar* const portp : visitor.m_readerps[pulledps[index]]) {
+                if (unsafeReadps.emplace(portp).second) pulledps.push_back(portp);
+            }
+        }
+        Eligible result;
+        for (const auto& pair : visitor.m_rhsInputps) {
+            for (const AstVar* const rhsp : pair.second) {
+                if (!visitor.m_writtenps.count(rhsp) && !unsafeReadps.count(rhsp)) {
+                    result.rhsInputps.emplace(rhsp);
+                }
+            }
+        }
         for (const auto& pair : visitor.m_plainps) {
             bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
-                      && !visitor.m_pulledps.count(pair.first);
+                      && !visitor.m_pulledps.count(pair.first)
+                      && !visitor.m_aliasedps.count(pair.first);
             for (const AstVar* const netp : visitor.m_netps[pair.first]) {
-                if (visitor.m_pulledps.count(netp)) ok = false;
+                if (visitor.m_pulledps.count(netp) || visitor.m_aliasedps.count(netp)) ok = false;
             }
             for (const AstVar* const rhsp : visitor.m_rhsInputps[pair.first]) {
-                if (visitor.m_writtenps.count(rhsp) || visitor.m_pulledps.count(rhsp)) ok = false;
+                if (!result.rhsInputps.count(rhsp)) ok = false;
             }
-            if (ok) resultps.emplace(pair.first);
+            for (const AstVar* const rhsp : visitor.m_rhsVarps[pair.first]) {
+                if (rhsp->dtypep()->skipRefp()->isFourstate()
+                    && visitor.m_cellOutputps.count(rhsp)) {
+                    ok = false;
+                }
+            }
+            if (ok) result.inputps.emplace(pair.first);
         }
-        return resultps;
-    }
-    static std::unordered_set<const AstVar*> collapsibleps(AstNetlist* netlistp) {
-        std::unordered_set<const AstVar*> resultps = eligibleps(netlistp);
-        for (auto it = resultps.begin(); it != resultps.end();) {
-            if (!(*it)->isForced())
-                it = resultps.erase(it);
-            else
-                ++it;
-        }
-        return resultps;
+        result.aliasps = std::move(visitor.m_aliasedps);
+        return result;
     }
 };
 
@@ -824,7 +873,7 @@ class TristatePrepareForceVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
     explicit TristatePrepareForceVisitor(AstNetlist* nodep)
-        : m_inputps{TristateForcedInputVisitor::eligibleps(nodep)} {
+        : m_inputps{TristateForcedInputVisitor::eligible(nodep).inputps} {
         iterate(nodep);
         std::unordered_set<AstVar*> expandedps;
         for (size_t index = 0; index < m_pendingps.size(); ++index) {
@@ -5810,8 +5859,12 @@ public:
         });
         // Before any module is processed, give each forced port the enable of its connection,
         // so every reader finds it
-        const std::unordered_set<const AstVar*> inputps
-            = TristateForcedInputVisitor::collapsibleps(netlistp);
+        const TristateForcedInputVisitor::Eligible eligible
+            = TristateForcedInputVisitor::eligible(netlistp);
+        std::unordered_set<const AstVar*> inputps;
+        for (const AstVar* const varp : eligible.inputps) {
+            if (varp->isForced()) inputps.emplace(varp);
+        }
         for (AstNode* const nodep : netlistp->modulespList()) {
             if (VN_IS(nodep, Iface)) continue;
             VL_RESTORER(m_modp);
@@ -5821,23 +5874,18 @@ public:
             }
         }
         // Incoming enables must exist before parent pins are expanded.
-        std::unordered_set<const AstVar*> aliasps;
-        netlistp->foreach([&aliasps](const AstAlias* aliasp) {
-            aliasp->foreach(
-                [&aliasps](const AstNodeVarRef* refp) { aliasps.emplace(refp->varp()); });
-        });
+        const std::unordered_set<const AstVar*>& aliasps = eligible.aliasps;
         for (AstNode* const nodep : netlistp->modulespList()) {
             if (VN_IS(nodep, Iface)) continue;
             VL_RESTORER(m_modp);
             m_modp = VN_AS(nodep, NodeModule);
-            m_modp->foreach([this, &aliasps](const AstAssignForce* forcep) {
+            m_modp->foreach([this, &eligible, &aliasps](const AstAssignForce* forcep) {
                 AstNodeVarRef* const targetp = forceTargetRefp(forcep->lhsp());
                 if (!targetp || !isForceOverrideNet(targetp->varp())) return;
-                if (!m_modp->isTop()) {
-                    if (AstVar* const varp = forceInputRhsVarp(forcep->rhsp())) {
-                        getCreateEnVarp(varp, false);
-                        m_varAux(varp).forceRhsReadEn = true;
-                    }
+                const AstVarRef* const rhsRefp = VN_CAST(forcep->rhsp(), VarRef);
+                if (!m_modp->isTop() && rhsRefp && eligible.rhsInputps.count(rhsRefp->varp())) {
+                    getCreateEnVarp(rhsRefp->varp(), false);
+                    m_varAux(rhsRefp->varp()).forceRhsReadEn = true;
                 }
                 if (const AstNodeVarRef* const refp = forceRhsRefp(forcep->rhsp())) {
                     AstVar* const varp = refp->varp();
