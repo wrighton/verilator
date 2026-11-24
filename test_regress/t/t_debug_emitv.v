@@ -911,5 +911,14 @@ function int rand_reduce(Cls obj);
   return obj.randomize() with { rarray.sum() with (item + rmember1) > 0; };
 endfunction
 
+class ClsSize;
+  rand int rdyn[];
+  constraint dyn_size {rdyn.size() == 2;}
+endclass
+
+function int rand_size(ClsSize obj);
+  return obj.randomize();
+endfunction
+
 `verilator_config
 threads_group -module "sub"
