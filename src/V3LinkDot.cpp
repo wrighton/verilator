@@ -7375,7 +7375,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
             const bool thisRandWith = nodep->name() == "randomize" && nodep->withp()
                                       && VN_IS(m_modp, Class)
                                       && !VN_IS(nodep->classOrPackagep(), Package)  // std::
-                                      && (!m_ds.m_dotp || isDotThisReference(m_ds.m_dotp));
+                                      && (!m_ds.m_dotp || isDotThisReference(m_ds.m_dotp)
+                                          || isDotSuperReference(m_ds.m_dotp));
             VL_RESTORER_COPY(m_ds);
             VL_RESTORER(m_randSymp);
             m_ds.init(m_curSymp);
