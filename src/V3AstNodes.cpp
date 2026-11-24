@@ -4561,7 +4561,8 @@ void AstPin::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, explicitModport);
     dumpJsonBoolFuncIf(str, returnWrittenInput);
     dumpJsonBoolFuncIf(str, eventExpr);
-    if (const char* const statusp = forcePinName(forcePin())) dumpJsonStr(str, "forcePin", statusp);
+    if (const char* const statusp = forcePinName(forcePin()))
+        dumpJsonStr(str, "forcePin", statusp);
     if (!paramPath().empty()) dumpJsonStr(str, "paramPath", paramPath());
     dumpJsonGen(str);
 }
