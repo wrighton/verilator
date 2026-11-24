@@ -636,6 +636,30 @@ public:
 
 //######################################################################
 
+// V3LinkLevel puts the wrapper at level 1 and the wrapped design tops at level 2. These
+// retain their primary-INOUT ABI.
+static constexpr int DESIGN_TOP_LEVEL = 2;
+
+// Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
+// packed and of the same type, with no delay, drive strength, or public access, the net not
+// forceable or folded to a constant, else nullptr
+static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
+    const auto plainNet = [](const AstVar* varp) {
+        return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE)
+               && !varp->delayp() && !varp->hasStrengthAssignment() && !varp->isSigPublic();
+    };
+    const AstVar* const portp = pinp->modVarp();
+    const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+    AstVar* const netp = refp ? refp->varp() : nullptr;
+    const bool plain = netp && plainNet(netp) && plainNet(portp) && !netp->isIO()
+                       && portp->dtypep()->skipRefp()->isIntegralOrPacked()
+                       && netp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())
+                       && !netp->isForceable() && !netp->isConst();
+    return plain ? netp : nullptr;
+}
+
+//######################################################################
+
 class TristateVisitor final : public TristateBaseVisitor {
     // NODE STATE
     //   *::user1p              -> pointer to output enable __en expressions
@@ -676,6 +700,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
         bool assigned = false;  // Written as a whole other than by a cell's port connection
+        bool hasLocalInoutDriver = false;  // INOUT has a driver before adding a floating default
         std::vector<bool> selBits;  // Bits written by constant selects
         int selBitCount = 0;  // Number of bits set in selBits
         bool cellOutput = false;  // Written by a cell's port connection, so may carry a z the
@@ -687,6 +712,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool xrefCaseEn = false;  // A port compared through a hierarchical reference
         bool pulled = false;  // Has a pull, known once graphed
         bool inIface = false;  // Variable of an interface
+        // Forced port: the enable of the net it connects to, which its force also forces
+        AstVar* resolvedEnVarp = nullptr;
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -971,22 +998,25 @@ class TristateVisitor final : public TristateBaseVisitor {
         return VN_AS(invarp->user1p(), Var);
     }
     AstVarRef* newEnVarRefp(const AstVarRef* origp) {
-        // Read of the __en variable of origp, which lives beside the original, e.g. in a package
-        AstVarRef* const refp = new AstVarRef{
-            origp->fileline(), getCreateEnVarp(origp->varp(), false), VAccess::READ};
+        // Read of the enable of origp, which lives beside the original, e.g. in a package; of a
+        // forced inout port, the enable of the net it connects to
+        AstVarRef* const refp
+            = new AstVarRef{origp->fileline(), getCreateForceEnVarp(origp->varp()), VAccess::READ};
         refp->classOrPackagep(origp->classOrPackagep());
         return refp;
     }
     // Whether reads of varp in this module take its enable from the instance's connection: an
     // input or inout port of a module instantiated by another module. Its __en is otherwise
     // only the enable of drivers in this module, such as a pull, not of what drives the port.
-    bool readsConnectionEn(const AstNodeVarRef* refp) const {
+    // A forced port with a resolved enable already reads the enable of its connection.
+    bool readsConnectionEn(const AstNodeVarRef* refp) {
         return VN_IS(refp, VarRef) && readsConnectionEn(refp->varp());
     }
-    bool readsConnectionEn(const AstVar* varp) const {
+    bool readsConnectionEn(AstVar* varp) {
         return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
                && (!varp->declDirection().isWritable()
-                   || varp->declDirection() == VDirection::INOUT);
+                   || varp->declDirection() == VDirection::INOUT)
+               && !m_varAux(varp).resolvedEnVarp;
     }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
@@ -1172,7 +1202,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                     return newAllZerosOrOnes(xrefp, true);
                 }
             }
-            AstVar* const enVarp = getCreateEnVarp(varp, false);
+            AstVar* const enVarp = getCreateForceEnVarp(varp);
             return newReadEnp(xrefp, newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(),
                                                 VAccess::READ, xrefp->inlinedDots()));
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
@@ -1489,7 +1519,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto varp : vars) {
             if (!m_tgraph.isTristate(varp)) continue;
             const auto it = m_lhsmap.find(varp);
-            if (it != m_lhsmap.end()) continue;
+            if (it != m_lhsmap.end()) {
+                if (varp->isInout()) m_varAux(varp).hasLocalInoutDriver = true;
+                continue;
+            }
             // Such an input drives nothing, unless it has a pull
             if (m_zInputs.count(varp) && !m_varAux(varp).pullp
                 && m_varAux(varp).bitPulls.empty()) {
@@ -2396,15 +2429,25 @@ class TristateVisitor final : public TristateBaseVisitor {
                && (aux.assigned || !varp->isNet());
     }
     // Net a force or release of which overrides its drivers rather than driving it (IEEE
-    // 1800-2023 10.6.2): an interface strength net, or a net of a module that is not a port
+    // 1800-2023 10.6.2): an interface strength net, a net of a module that is not a port, or a
+    // forced port with the enable of the net it connects to
     bool isForceOverrideNet(AstVar* varp) {
-        return isIfaceStrengthNet(varp)
-               || (varp->isNet() && !varp->isIO() && !m_varAux(varp).inIface);
+        const AuxAstVar& aux = m_varAux(varp);
+        return isIfaceStrengthNet(varp) || (varp->isNet() && !varp->isIO() && !aux.inIface)
+               || aux.resolvedEnVarp;
+    }
+    // Enable forced with a net: of a forced port, the enable of the net it connects to
+    AstVar* getCreateForceEnVarp(AstVar* varp) {
+        AstVar* const resolvedEnVarp = m_varAux(varp).resolvedEnVarp;
+        return resolvedEnVarp ? resolvedEnVarp : getCreateEnVarp(varp, false);
     }
     // Whether a force of a net also forces its enable, known once every module is processed:
-    // an interface strength net, or a net of a module that is not a port and has an enable
+    // an interface strength net, a net of a module that is not a port and has an enable, or a
+    // forced port with the enable of its connection
     bool isForcedEnableNet(AstVar* varp) {
-        return isIfaceStrengthNet(varp) || (isForceOverrideNet(varp) && varp->user1p());
+        const AuxAstVar& aux = m_varAux(varp);
+        return isIfaceStrengthNet(varp) || aux.resolvedEnVarp
+               || (isForceOverrideNet(varp) && varp->user1p());
     }
     // Reference under the constant selects of a force/release target, else nullptr. V3Const
     // already split concatenated targets.
@@ -2412,10 +2455,23 @@ class TristateVisitor final : public TristateBaseVisitor {
         while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
         return VN_CAST(lhsp, NodeVarRef);
     }
-    // Clone of a reference under constant selects, with the reference retargeted to its __en
+    // Give a forced inout port a new input for the enable of the net it connects to
+    void createResolvedEnVarp(AstVar* varp) {
+        if (m_modp->level() <= DESIGN_TOP_LEVEL || !varp->isInout() || !varp->isForced()
+            || varp->isForceable() || !varp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return;
+        }
+        AstVar* const newp
+            = new AstVar{varp->fileline(), VVarType::MODULETEMP, varp->name() + "__ren", varp};
+        newp->varType2In();
+        m_modp->addStmtsp(newp);
+        m_varAux(varp).resolvedEnVarp = newp;
+    }
+    // Clone of a reference under constant selects, with the reference retargeted to the enable
+    // forced with it
     AstNodeExpr* newEnSelp(AstNodeExpr* exprp, AstNodeVarRef* refp, VAccess access) {
         FileLine* const flp = refp->fileline();
-        AstVar* const enVarp = getCreateEnVarp(refp->varp(), false);
+        AstVar* const enVarp = getCreateForceEnVarp(refp->varp());
         AstNodeVarRef* enRefp;
         if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
             enRefp = newVarXRef(flp, enVarp, xrefp->dotted(), access, xrefp->inlinedDots());
@@ -3720,7 +3776,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                         AstNodeExpr* enValuep) {
         // The enable has a continuous driver, so its release restores the driven value; being
         // forced, it must not be folded into its readers
-        AstVar* const enVarp = getCreateEnVarp(refp->varp(), false);
+        AstVar* const enVarp = getCreateForceEnVarp(refp->varp());
         enVarp->isContinuously(true);
         enVarp->setForcedByCode();
         // A release of a net restores the resolved value of its drivers.
@@ -4178,9 +4234,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                                            // to have this.
                                            && !nodep->modVarp()->declDirection().isWritable());
             const bool resolveWritten = nodep->modVarp()->resolveWrittenInput();
+            // A forced inout port and a plain wire it connects to are one net, see
+            // connectForcedInout
+            const AuxAstVar& portAux = m_varAux(nodep->modVarp());
+            AstVar* const forceNetVarp
+                = portAux.resolvedEnVarp ? forceNetp(nodep, m_modp) : nullptr;
+            const bool unconnected = !nodep->exprp();
             const bool bufferInput = inDeclProcessing && !nodep->returnWrittenInput();
             AstVar* inVarp = nullptr;  // Tristate variable connected to an input port
-            const bool unconnected = !nodep->exprp();
             if (unconnected) {  // No-connect; covert to empty connection
                 UINFO(5, "Unconnected pin terminate " << nodep);
                 AstVar* const ucVarp = getCreateUnconnVarp(nodep, nodep->modVarp()->dtypep());
@@ -4232,6 +4293,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, "       newpin " << enpinp);
             enpinp->user2Or(U2_BOTH);  // don't iterate the pin later
             nodep->addNextHere(enpinp);
+            if (portAux.resolvedEnVarp) {
+                connectForcedInout(nodep, forceNetVarp, enVarp, unconnected);
+            }
             if (!inOnly) m_modp->addStmtsp(enVarp);
             UINFOTREE(9, enpinp, "", "pin-ena");
 
@@ -4411,6 +4475,41 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         own.otherDriver = true;
     }
+    // An eligible port and its whole local connection share DATA and resolved ENABLE aliases
+    // (IEEE 1800-2023 23.3.3.7). Otherwise lower the ordinary pin and defer any rejection until
+    // the force or release target is bound to a concrete instance.
+    void connectForcedInout(AstPin* pinp, AstVar* forceNetVarp, AstVar* enVarp, bool unconnected) {
+        if (forceNetVarp) {
+            AstVarRef* const enRefp = new AstVarRef{
+                pinp->fileline(), getCreateEnVarp(forceNetVarp, false), VAccess::READ};
+            addResolvedEnPin(pinp, enRefp)->setForceNet();
+            pinp->setForceNet();
+            return;
+        }
+
+        const AuxAstVar& aux = m_varAux(pinp->modVarp());
+        if (!unconnected) {
+            pinp->forcePin(VForcePin::UNSUPPORTED_CONNECTION);
+        } else if (aux.hasLocalInoutDriver || aux.pullp || !aux.bitPulls.empty()) {
+            pinp->forcePin(VForcePin::UNSUPPORTED_OPEN_DRIVER);
+        } else {
+            addResolvedEnPin(pinp, newAllZerosOrOnes(pinp->modVarp(), false));
+            return;
+        }
+        // Ordinary instances still read their local drive state, not an absent force-domain
+        // enable.
+        addResolvedEnPin(pinp, new AstVarRef{pinp->fileline(), enVarp, VAccess::READ});
+    }
+    AstPin* addResolvedEnPin(AstPin* pinp, AstNodeExpr* enExprp) {
+        AstVar* const enVarp = m_varAux(pinp->modVarp()).resolvedEnVarp;
+        AstPin* const enPinp
+            = new AstPin{pinp->fileline(), pinp->pinNum(), enVarp->name(), enExprp};
+        enPinp->modVarp(enVarp);
+        enPinp->user2Or(U2_BOTH);  // Don't iterate the pin later
+        pinp->addNextHere(enPinp);
+        return enPinp;
+    }
+
     void handleNodeVarRef(AstNodeVarRef* nodep) {
         UINFO(9, dbgState() << nodep);
         UASSERT_OBJ(nodep->varp(), nodep, "Unlinked");
@@ -5449,6 +5548,16 @@ public:
                 }
             });
         });
+        // Before any module is processed, give each forced port the enable of its connection,
+        // so every reader finds it
+        for (AstNode* const nodep : netlistp->modulespList()) {
+            if (VN_IS(nodep, Iface)) continue;
+            VL_RESTORER(m_modp);
+            m_modp = VN_AS(nodep, NodeModule);
+            for (AstNode* const stmtp : m_modp->stmtspList()) {
+                if (AstVar* const varp = VN_CAST(stmtp, Var)) createResolvedEnVarp(varp);
+            }
+        }
         // Process interface modules first, so an interface tristate net is recorded
         // (AuxAstVar::ifaceTristate) before any module that drives it across hierarchy is
         // graphed. A module driving such a net with a plain (non-Z) assign has no Z in its
