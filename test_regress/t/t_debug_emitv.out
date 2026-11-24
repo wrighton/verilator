@@ -1783,6 +1783,7 @@ module t;
             $display("nested");
         end
     end : p_nested
+    wire logic dump_forced_net;
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_273__0;
@@ -2292,6 +2293,12 @@ endpackage
 module dump_value_input;
     input logic p;
     input logic value;
+endmodule
+module dump_forced_inout;
+    inout logic p;
+    initial begin
+        force p = 1'h0;
+    end
 endmodule
 module sub__Zz461fae86;
     input logic clk;
