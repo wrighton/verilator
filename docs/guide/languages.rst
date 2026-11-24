@@ -473,6 +473,14 @@ unchanged. An ineligible connection is unsupported when a force or release
 targets that instance's port. An unconnected forced inout port is supported
 only without local drivers; release leaves it floating.
 
+An input net port that is only forced or released can share that domain
+with its eligible wire connections (IEEE 1800-2023 23.3.3.7). This optional
+collapse applies only when all instances have compatible whole-net
+connections without pulls and each force has a supported drive state. When
+the force is released, the shared net immediately takes the value of its
+drivers again, or high impedance if it has none (IEEE 1800-2023 10.6.2).
+Otherwise, the input remains a separate port.
+
 A continuously written net input that any instance connects to a value,
 such as a variable, a hierarchical reference to a variable, a select by a
 runtime position, or a value expression, can also return a drive through
