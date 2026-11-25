@@ -419,6 +419,14 @@ class V3DfgPeephole final : public DfgVisitor {
             m_movedSinks.push_back(&dst);
             return false;
         });
+        // Whether the replacement has just one sink, other than the original vertex, see below
+        bool singleOtherSink = false;
+        if (resp->hasSinks() && !resp->hasMultipleSinks()) {
+            resp->foreachSink([&](const DfgVertex& dst) {
+                singleOtherSink = &dst != m_vtxp;
+                return true;
+            });
+        }
         // Replace vertex with the replacement
         m_vtxp->replaceWith(resp);
         // The replacement itself might be an existing vertex that was cached, so it might
@@ -431,12 +439,23 @@ class V3DfgPeephole final : public DfgVisitor {
 
         // Add new vertex to iter list to consider neighborhood
         addToIterList(resp);
-        // Add new vertex and sinks to work list as likely to match
+        // Add new vertex and the sinks moved to it to work list as likely to match, in the order
+        // of 'resp->foreachSink', which has the moved sinks first, reversed. Its other sinks see
+        // it get more sinks, which matters to a pattern only if it had just one, so add that one
+        // if so, the sink after the moved ones, unless it was deleted with the original vertex.
+        // A variable sink made removable by the original vertex going is revisited from the
+        // iter list. Adding all its sinks each time would be quadratic when many vertices are
+        // replaced with the same one that has other sinks, e.g. along a chain with taps.
         addToWorkList(resp);
-        resp->foreachSink([&](DfgVertex& dst) {
-            addToWorkList(&dst);
-            return false;
-        });
+        for (DfgVertex* const vtxp : vlstd::reverse_view(m_movedSinks)) addToWorkList(vtxp);
+        if (singleOtherSink) {
+            size_t nMoved = 0;
+            resp->foreachSink([&](DfgVertex& dst) {
+                if (nMoved++ < m_movedSinks.size()) return false;
+                addToWorkList(&dst);
+                return true;
+            });
+        }
     }
 
     // Create a 32-bit DfgConst vertex
@@ -578,6 +597,18 @@ class V3DfgPeephole final : public DfgVisitor {
         return true;
     }
 
+    // Whether 'vtxp' is 'a OP (a OP b)', 'a OP (b OP a)', '(a OP b) OP a' or '(b OP a) OP a',
+    // which REMOVE_ACI_BINARY_* replace with the inner operation
+    template <typename Vertex>
+    static bool isAciRedundant(const Vertex* vtxp) {
+        const DfgVertex* const lhsp = vtxp->lhsp();
+        const DfgVertex* const rhsp = vtxp->rhsp();
+        const Vertex* const lSamep = lhsp->template cast<Vertex>();
+        const Vertex* const rSamep = rhsp->template cast<Vertex>();
+        return (lSamep && (isSame(lSamep->lhsp(), rhsp) || isSame(lSamep->rhsp(), rhsp)))
+               || (rSamep && (isSame(lhsp, rSamep->lhsp()) || isSame(lhsp, rSamep->rhsp())));
+    }
+
     // Generic transformations that apply to binary vertices. Returns true if vtxp was replaced,
     // or was put back on the work list to be processed later.
     template <typename Vertex>
@@ -621,12 +652,24 @@ class V3DfgPeephole final : public DfgVisitor {
             // Also commutative and idempotent
             if VL_CONSTEXPR_CXX17 (IsCommutative<Vertex>::value && IsIdempotent<Vertex>::value) {
                 if (lSamep && (isSame(lSamep->lhsp(), rhsp) || isSame(lSamep->rhsp(), rhsp))) {
+                    // Replace after 'lSamep' if it is replaced the same way, along a chain
+                    if (isAciRedundant(lSamep)
+                        && deferToOperand(vtxp, lSamep,
+                                          VDfgPeepholePattern::REMOVE_ACI_BINARY_LHS)) {
+                        return true;
+                    }
                     APPLYING(REMOVE_ACI_BINARY_LHS) {
                         replace(lSamep);
                         return true;
                     }
                 }
                 if (rSamep && (isSame(lhsp, rSamep->lhsp()) || isSame(lhsp, rSamep->rhsp()))) {
+                    // Replace after 'rSamep' if it is replaced the same way, along a chain
+                    if (isAciRedundant(rSamep)
+                        && deferToOperand(vtxp, rSamep,
+                                          VDfgPeepholePattern::REMOVE_ACI_BINARY_RHS)) {
+                        return true;
+                    }
                     APPLYING(REMOVE_ACI_BINARY_RHS) {
                         replace(rSamep);
                         return true;
