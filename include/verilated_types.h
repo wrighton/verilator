@@ -390,6 +390,7 @@ class VlProcess final {
     VlProcess* m_nextKilledp = nullptr;  // Next process on the killed chain of that list
     size_t m_waitIndex = 0;  // Slot of its handle on that list
     bool m_waitEvaluates = false;  // Waits on that list to evaluate its trigger
+    std::unique_ptr<VlEvent> m_forkDonep;  // Fired as a child completes, if 'wait fork' waited
 
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
@@ -420,26 +421,7 @@ public:
         m_parentp->attach(this);
     }
 
-    ~VlProcess() {
-        if (m_parentp) m_parentp->detach(this);
-        if (t_currentp == this) currentp(m_parentp.get());
-        // Releasing the last reference to the parent destroys it, which releases its own parent, and
-        // so on up a chain of nested forks, so the outermost destructor releasing a last reference
-        // releases them in turn
-        if (!m_parentp || m_parentp.use_count() > 1) return;
-        if (t_releasingp) {
-            if (!*t_releasingp) *t_releasingp = std::move(m_parentp);
-            return;
-        }
-        VlProcessRef releasing = std::move(m_parentp);
-        t_releasingp = &releasing;
-        while (releasing) {
-            // reset() empties 'releasing' before dropping the parent, so the parent's destructor,
-            // if this destroys it, refills 'releasing'
-            releasing.reset();
-        }
-        t_releasingp = nullptr;
-    }
+    inline ~VlProcess();
 
 private:
     // Kills this process if 'kill', and its descendants that have not completed, recursing
@@ -485,6 +467,8 @@ public:
             if (!childp->completed()) return false;
         return true;
     }
+    /// Event a 'wait fork' of this process waits on, which a child fires as it completes
+    inline VlEvent& forkDoneEvent();
     // Implements std::process::self(): set 'selfRef' to the std::process object of 'processp',
     // creating it if needed.
     template <typename T_Class, typename T_Syms>
@@ -811,6 +795,31 @@ struct VlIsEvent final : std::is_base_of<VlEventBase, T_Element> {};
 template <typename T_Element, std::size_t N_Depth>
 struct VlIsEvent<VlUnpacked<T_Element, N_Depth>> final
     : std::integral_constant<bool, VlIsEvent<T_Element>::value> {};
+
+inline VlProcess::~VlProcess() {
+    if (m_parentp) m_parentp->detach(this);
+    if (t_currentp == this) currentp(m_parentp.get());
+    // Releasing the last reference to the parent destroys it, which releases its own parent, and
+    // so on up a chain of nested forks, so the outermost destructor releasing a last reference
+    // releases them in turn
+    if (!m_parentp || m_parentp.use_count() > 1) return;
+    if (t_releasingp) {
+        if (!*t_releasingp) *t_releasingp = std::move(m_parentp);
+        return;
+    }
+    VlProcessRef releasing = std::move(m_parentp);
+    t_releasingp = &releasing;
+    while (releasing) {
+        // reset() empties 'releasing' before dropping the parent, so the parent's destructor,
+        // if this destroys it, refills 'releasing'
+        releasing.reset();
+    }
+    t_releasingp = nullptr;
+}
+VlEvent& VlProcess::forkDoneEvent() {
+    if (!m_forkDonep) m_forkDonep.reset(new VlEvent);
+    return *m_forkDonep;
+}
 
 // The triggered state is relative to the evaluation of the model, which is not known here
 inline std::string VL_TO_STRING(const VlEventBase&) { return "event"s; }
