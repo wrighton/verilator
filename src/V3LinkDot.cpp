@@ -2594,10 +2594,12 @@ class LinkDotParamVisitor final : public VNVisitor {
         AstPin* pinp;  // Pin made for the last defparam
         const VSymEnt* cellSymp;  // Symbol of the instance its path resolved to
         AstDefParam* defParamp;  // That defparam, if kept for V3Param to give the pin's value
+        AstDefParam* ownValuep;  // Else that defparam, kept in case a later one drops it
     };
     // Defparam pins made, by cell, parameter and recorded path
     std::map<std::tuple<const AstCell*, std::string, const AstVar*, std::string>, DefParamPin>
         m_defParamPins;
+    std::vector<AstDefParam*> m_ownValueDefParams;  // Defparams kept as ownValuep
 
     void pinImplicitExprRecurse(AstNode* nodep) {
         // Under a pin, Check interconnect expression for a pin reference or a concat.
@@ -2817,7 +2819,7 @@ class LinkDotParamVisitor final : public VNVisitor {
                 const bool below = symp
                                    && belowDepth >= static_cast<size_t>(
                                           std::count(cellPath.begin(), cellPath.end(), '.'));
-                AstNodeExpr* const exprp = below ? nullptr : nodep->rhsp()->unlinkFrBack();
+                AstNodeExpr* const exprp = below ? nullptr : nodep->rhsp()->cloneTree(false);
                 for (VSymEnt* const altp : altps) {
                     AstCell* const altCellp = VN_AS(altp->nodep(), Cell);
                     DefParamPin& prevr = m_defParamPins[pinKey(altCellp)];
@@ -2826,11 +2828,9 @@ class LinkDotParamVisitor final : public VNVisitor {
                     if (prevr.pinp) {
                         VL_DO_DANGLING(prevr.pinp->unlinkFrBack()->deleteTree(), prevr.pinp);
                     }
-                    // Kept once for all alternatives, so maybe deleted for another already
-                    if (prevr.defParamp && prevr.defParamp->backp()) {
-                        VL_DO_DANGLING(pushDeletep(prevr.defParamp->unlinkFrBack()),
-                                       prevr.defParamp);
-                    }
+                    // Its value must still be constant, which V3Param checks
+                    if (prevr.defParamp) prevr.defParamp->valueCheck(true);
+                    if (prevr.ownValuep) prevr.ownValuep->valueCheck(true);
                     AstNodeExpr* const altExprp
                         = (exprp && altCellp != cellp) ? exprp->cloneTree(false) : exprp;
                     UINFO(9, "Defparam cell " << path << "." << name << " attach-to " << altCellp
@@ -2843,18 +2843,19 @@ class LinkDotParamVisitor final : public VNVisitor {
                     pinp->paramPath(anchoredPath);
                     pinp->modVarp(scopedVarp);
                     altCellp->addParamsp(pinp);
-                    prevr = DefParamPin{pinp, altp, exprp ? nullptr : nodep};
+                    prevr = DefParamPin{pinp, altp, exprp ? nullptr : nodep,
+                                        exprp ? nodep : nullptr};
                     // For the value, see ResolveVisitor::visit(AstPin)
                     if (altExprp) pinp->user1p(defSymp);
                 }
-                if (!exprp) {
-                    pushDeletep(nodep->pathp()->unlinkFrBack());
-                    targetp->replaceWith(new AstVarXRef{targetp->fileline(), name,
-                                                        VString::dot(belowPath, ".", scopePath),
-                                                        VAccess::WRITE});
-                    VL_DO_DANGLING(pushDeletep(targetp), targetp);
-                    return;
-                }
+                pushDeletep(nodep->pathp()->unlinkFrBack());
+                targetp->replaceWith(new AstVarXRef{
+                    targetp->fileline(), name,
+                    exprp ? path : VString::dot(belowPath, ".", scopePath), VAccess::WRITE});
+                VL_DO_DANGLING(pushDeletep(targetp), targetp);
+                if (!exprp) return;
+                m_ownValueDefParams.push_back(nodep);
+                return;
             }
         }
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
@@ -2964,6 +2965,9 @@ public:
         : m_statep{statep} {
         UINFO(4, __FUNCTION__ << ": ");
         iterate(rootp);
+        for (AstDefParam* const nodep : m_ownValueDefParams) {
+            if (!nodep->valueCheck()) VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        }
     }
     ~LinkDotParamVisitor() override = default;
 };
