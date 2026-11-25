@@ -883,11 +883,13 @@ class TaskVisitor final : public VNVisitor {
     // Create variable of type 'dtypep' for the call 'refp', named after the called task and
     // 'suffix', of the process or call the call is in
     AstVarScope* createCallVarScope(const AstNodeFTaskRef* refp, FileLine* flp,
-                                    AstNodeDType* dtypep, const std::string& suffix) {
+                                    AstNodeDType* dtypep, const std::string& suffix,
+                                    AstVar* invarp = nullptr) {
         const std::string name = refp->taskp()->shortName() + suffix;
-        if (m_forkItemp) {
+        if (m_forkItemp && (!invarp || !invarp->isPastValue())) {
             // Each process the fork item starts, such as in a loop, has its own automatic
-            // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item
+            // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item. Not a
+            // copy of the register of a sampled value function, which is sampled outside it.
             AstVarScope* const newvscp = createLocalVarScope(
                 flp, "__Vforkitem_" + name + "_" + std::to_string(m_forkVarNum++), dtypep);
             m_forkItemp->addDeclsp(newvscp->varp());
@@ -916,7 +918,7 @@ class TaskVisitor final : public VNVisitor {
     AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
                                 const std::string& suffix) {
         AstVarScope* const newvscp
-            = createCallVarScope(refp, invarp->fileline(), invarp->dtypep(), suffix);
+            = createCallVarScope(refp, invarp->fileline(), invarp->dtypep(), suffix, invarp);
         AstVar* const newvarp = newvscp->varp();
         newvarp->propagateAttrFrom(invarp);
         newvarp->lifetime(invarp->lifetime());
