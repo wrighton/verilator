@@ -80,24 +80,30 @@ void addTriggerIndices(ProcessList& procList, const TriggerKit& trigKit, bool pr
     }
 }
 
-// Add the VIF triggers that a given VarScope should be sensitive to.
+// Add the VIF triggers that a given VarScope should be sensitive to, if any.
 // Case 2 (non-virtual interface read): sensitive to that specific VarScope's trigger only
 // Case 3 (virtual interface read): sensitive to all member triggers of the same interface type
 void addTriggeredIface(const AstVarScope* vscp, const VirtIfaceTriggers::VscpTrigMap& vscpToTrig,
+                       const VirtIfaceTriggers::IfaceTrigMap& ifaceToTrig,
                        const VirtIfaceTriggers& virtIfaceTriggers, std::set<uint32_t>& triggers) {
+    // Add all member triggers of the given interface type
+    const auto addIface = [&](const AstIface* ifacep) {
+        const auto it = ifaceToTrig.find(ifacep);
+        if (it != ifaceToTrig.end()) triggers.insert(it->second.begin(), it->second.end());
+    };
     if (vscp->varp()->isVirtIface()) {
         // Virtual interface variable -- sensitive to all member triggers of this interface type
-        const AstIface* const ifacep = VN_AS(vscp->varp()->dtypep(), IfaceRefDType)->ifacep();
-        for (const auto& entry : virtIfaceTriggers.m_triggers) {
-            if (entry.m_ifacep == ifacep) {
-                const auto it = vscpToTrig.find(entry.m_vscp);
-                if (it != vscpToTrig.end()) triggers.insert(it->second);
-            }
-        }
+        addIface(VN_AS(vscp->varp()->dtypep(), IfaceRefDType)->ifacep());
     } else {
         // Non-virtual interface member -- sensitive to this VarScope's trigger only
         const auto it = vscpToTrig.find(vscp);
         if (it != vscpToTrig.end()) triggers.insert(it->second);
+    }
+    // Selects virtual interfaces read by combinational logic -- sensitive to all member
+    // triggers of their interface types
+    const auto rootIt = virtIfaceTriggers.m_combReadRoots.find(vscp);
+    if (rootIt != virtIfaceTriggers.m_combReadRoots.end()) {
+        for (const AstIface* const ifacep : rootIt->second) addIface(ifacep);
     }
     // May add none if sensIfacep() is set but no VIF write targets this member
 }
@@ -116,11 +122,12 @@ void createEvalRegion(
     // Index of the region's 'first iteration' extra trigger, if it has one, otherwise ignored
     uint32_t firstIterTrigger,
     const TriggerKit& trigKit,  // The trigger kit
-    AstVarScope* trigp,  // The trigger vector - may be nullptr if no triggers
-    AstNodeExpr* condp,  // Explicit condition to also run 'phaseWorkp' - may be nullptr
+    AstVarScope* trigp,  // The trigger vector - may be nullptr if no triggers or using 'condp'
+    AstNodeExpr* condp,  // Explicit condition that must be true to run 'phaseWorkp'
     AstNodeStmt* phasePrepp,  // Prep statements run before checking triggers
     AstNodeStmt* phaseWorkp  // The work to do if anything triggered
 ) {
+    UASSERT(!trigp || !condp, "Cannot use both 'trigp' and 'condp' in 'createEvalRegion'");
     UASSERT(!eval.firstIteration() || trigp,
             "Region without triggers cannot need a first iteration flag");
 
@@ -171,13 +178,9 @@ void createEvalRegion(
         // If there is work in this region, execute it if any triggers fired
         if (phaseWorkp) {
             AstNodeExpr* const lhsp = new AstVarRef{flp, executeFlagp, VAccess::WRITE};
-            // Execute if any triggers are fired, or the explicit condition holds
-            AstNodeExpr* rhsp = condp;
-            if (trigp) {
-                AstNodeExpr* const anySetp = trigKit.newAnySetCall(trigp);
-                rhsp = condp ? new AstLogOr{flp, anySetp, condp} : anySetp;
-            }
-            UASSERT_OBJ(rhsp, funcp, "Region with work needs triggers or a condition");
+            // If using explicit condition, that directly determines whether to execute,
+            // otherwise check if any triggers are fired
+            AstNodeExpr* const rhsp = condp ? condp : trigKit.newAnySetCall(trigp);
             funcp->addStmtsp(new AstAssign{flp, lhsp, rhsp});
 
             // Add the work
@@ -507,6 +510,8 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
 
     const auto& vifVscpToTrigIco
         = virtIfaceTriggers.makeVscpToTrigMap(trigKit, firstVifTriggerIndex);
+    const auto& vifIfaceToTrigIco
+        = virtIfaceTriggers.makeIfaceToTrigMap(trigKit, firstVifTriggerIndex);
 
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
@@ -524,9 +529,8 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
             // Add other triggers
             if (varp->isWrittenByDpi())
                 triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
-            if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
-                addTriggeredIface(vscp, vifVscpToTrigIco, virtIfaceTriggers, triggers);
-            }
+            addTriggeredIface(vscp, vifVscpToTrigIco, vifIfaceToTrigIco, virtIfaceTriggers,
+                              triggers);
         });
     util::splitCheck(icoFuncp);
 
@@ -571,13 +575,12 @@ void createEval(AstNetlist* netlistp,  //
                 const EvalKit& nbaKit,  //
                 const EvalKit& obsKit,  //
                 const EvalKit& reactKit,  //
-                TimingKit& timingKit,  //
-                AstVarScope* reactResumedVscp  // Set when program threads resumed, if any
+                TimingKit& timingKit  //
 ) {
     FileLine* const flp = netlistp->fileline();
 
     // Grab the delay scheduler variable, if any
-    AstVarScope* const delaySchedVscp = TimingKit::getDelayScheduler(netlistp);
+    AstVarScope* const delaySchedVscp = timingKit.getDelayScheduler(netlistp);
 
     // 'createResume' consumes the contents that 'createReady' needs, so do the right order
     AstCCall* const timingReadyp = timingKit.createReady(trigKit.vscp());
@@ -714,42 +717,20 @@ void createEval(AstNetlist* netlistp,  //
             return workp;
         }());
 
-    // Create the 'react' region, which also runs if program threads are pending
-    AstNodeExpr* awaitingReactivep = nullptr;
-    if (reactResumedVscp) {
-        AstCMethodHard* const callp
-            = new AstCMethodHard{flp, new AstVarRef{flp, delaySchedVscp, VAccess::READ},
-                                 VCMethod::SCHED_AWAITING_REACTIVE};
-        callp->dtypeSetBit();
-        awaitingReactivep = callp;
-    }
+    // Create the 'react' region
     createEvalRegion(  //
         netlistp, VEval::REACT, 0, trigKit,
         // Use trigger
-        reactKit.m_vscp,
-        // Also run if program threads are pending in the delay scheduler
-        awaitingReactivep,
+        reactKit.m_vscp, nullptr,
         // Prep statements
         nullptr,
         // Work statements
         [&]() -> AstNodeStmt* {
-            AstNodeStmt* workp = nullptr;
-            if (!reactKit.empty()) {
-                // Invoke the 'react' function
-                workp = util::callVoidFunc(reactKit.m_funcp);
-                // Clear the 'react' triggers
-                workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
-            }
-            if (reactResumedVscp) {
-                // Resume pending program threads, noting if any
-                AstCMethodHard* const callp = new AstCMethodHard{
-                    flp, new AstVarRef{flp, delaySchedVscp, VAccess::READWRITE},
-                    VCMethod::SCHED_RESUME_REACTIVE};
-                callp->dtypeSetBit();
-                workp = AstNode::addNext(
-                    workp, new AstAssign{flp, new AstVarRef{flp, reactResumedVscp, VAccess::WRITE},
-                                         callp});
-            }
+            if (reactKit.empty()) return nullptr;
+            // Invoke the 'react' function
+            AstNodeStmt* workp = util::callVoidFunc(reactKit.m_funcp);
+            // Clear the 'react' triggers
+            workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
             return workp;
         }());
 }
@@ -765,6 +746,17 @@ VirtIfaceTriggers::VscpTrigMap VirtIfaceTriggers::makeVscpToTrigMap(const Trigge
     uint32_t index = firstIndex;
     for (const auto& entry : m_triggers) {
         map.emplace(entry.m_vscp, trigKit.extraTriggerIndex(index));
+        ++index;
+    }
+    return map;
+}
+
+VirtIfaceTriggers::IfaceTrigMap VirtIfaceTriggers::makeIfaceToTrigMap(const TriggerKit& trigKit,
+                                                                      uint32_t firstIndex) const {
+    IfaceTrigMap map;
+    uint32_t index = firstIndex;
+    for (const auto& entry : m_triggers) {
+        map[entry.m_ifacep].push_back(trigKit.extraTriggerIndex(index));
         ++index;
     }
     return map;
@@ -866,13 +858,6 @@ void schedule(AstNetlist* netlistp) {
     const uint32_t dpiExportTriggerIndex = dpiExportTriggerVscp
                                                ? extraTriggers.allocate("DPI export trigger")
                                                : std::numeric_limits<uint32_t>::max();
-    // Program threads resumed in the 'react' region write variables after the triggers they
-    // awaited fired in 'act', so their writes need an extra trigger
-    AstVarScope* const reactResumedVscp
-        = v3Global.usesReactiveTiming() ? topScopep->createTemp("__VreactResumed", 1) : nullptr;
-    const uint32_t reactResumedTriggerIndex
-        = reactResumedVscp ? extraTriggers.allocate("program threads resumed")
-                           : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
         extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
@@ -895,9 +880,6 @@ void schedule(AstNetlist* netlistp) {
     if (dpiExportTriggerVscp) {
         trigKit.addExtraTriggerAssignment(dpiExportTriggerVscp, dpiExportTriggerIndex);
     }
-    if (reactResumedVscp) {
-        trigKit.addExtraTriggerAssignment(reactResumedVscp, reactResumedTriggerIndex);
-    }
     addVirtIfaceTriggerAssignments(netlistp, staticp, virtIfaceTriggers, firstVifTriggerIndex,
                                    trigKit);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-triggers");
@@ -919,6 +901,8 @@ void schedule(AstNetlist* netlistp) {
     const std::map<const AstVarScope*, std::vector<uint32_t>> timingTriggers
         = timingKit.externalTriggerIndices(trigKit);
     const auto& vifVscpToTrig = virtIfaceTriggers.makeVscpToTrigMap(trigKit, firstVifTriggerIndex);
+    const auto& vifIfaceToTrig
+        = virtIfaceTriggers.makeIfaceToTrigMap(trigKit, firstVifTriggerIndex);
     const V3Order::ExternalTriggersProvider externalTriggers
         = [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
               auto it = timingTriggers.find(vscp);
@@ -927,12 +911,7 @@ void schedule(AstNetlist* netlistp) {
               if (vscp->varp()->isWrittenByDpi()) {
                   triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
               }
-              if (reactResumedVscp && vscp->varp()->isWrittenBySuspendable()) {
-                  triggers.insert(trigKit.extraTriggerIndex(reactResumedTriggerIndex));
-              }
-              if (vscp->varp()->sensIfacep() || vscp->varp()->isVirtIface()) {
-                  addTriggeredIface(vscp, vifVscpToTrig, virtIfaceTriggers, triggers);
-              }
+              addTriggeredIface(vscp, vifVscpToTrig, vifIfaceToTrig, virtIfaceTriggers, triggers);
           };
 
     AstCFunc* const actFuncp
@@ -985,7 +964,7 @@ void schedule(AstNetlist* netlistp) {
     createPostponed(netlistp, logicClasses);
 
     // Step 16: Populate the eval entry point function of each region of a time step
-    createEval(netlistp, trigKit, actKit, nbaKit, obsKit, reactKit, timingKit, reactResumedVscp);
+    createEval(netlistp, trigKit, actKit, nbaKit, obsKit, reactKit, timingKit);
 
     // Step 17: Add neccessary evaluation before awaits
     beforeTrigVisitor(netlistp, senExprBuilder, trigKit);
