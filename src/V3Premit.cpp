@@ -513,6 +513,10 @@ class PremitVisitor final : public VNVisitor {
             m_assignLhs = false;
             iterateAndNextNull(nodep->bitp());
         }
+        // An element passed by reference must not be copied
+        const AstDynArraySel* const dynSelp = VN_CAST(nodep, DynArraySel);
+        const AstQueueSel* const queueSelp = VN_CAST(nodep, QueueSel);
+        if ((dynSelp && dynSelp->refPin()) || (queueSelp && queueSelp->refPin())) return;
         checkNode(nodep);
     }
     void visit(AstNodeCons* nodep) override {
