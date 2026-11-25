@@ -374,11 +374,11 @@ class VlProcess final {
     VlForkSyncOnKillRef m_forkSyncOnKillp;  // Optional fork..join counter to decrement on kill
     bool m_forkSyncOnKillDone = false;  // Ensure on-kill callback fires only once
     VlRNG m_rng;  // Per-process RNG (IEEE 1800-2023 18.14)
-    VlClass* m_selfp = nullptr;  // std::process object of this process, not owned
     VlEventWaitLink* m_waitListp = nullptr;  // Event wait list it waits on, if any
     VlProcess* m_nextKilledp = nullptr;  // Next process on the killed chain of that list
     size_t m_waitIndex = 0;  // Slot of its handle on that list
     bool m_waitEvaluates = false;  // Waits on that list to evaluate its trigger
+    std::unique_ptr<VlEvent> m_forkDonep;  // Fired as a child completes, if 'wait fork' waited
 
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
@@ -407,10 +407,7 @@ public:
         m_parentp->attach(this);
     }
 
-    ~VlProcess() {
-        if (m_parentp) m_parentp->detach(this);
-        if (t_currentp == this) currentp(m_parentp.get());
-    }
+    inline ~VlProcess();
 
     void attach(VlProcess* childp) {
         // A killed process runs on until it suspends, so it may fork after leaving its parent.
@@ -452,6 +449,8 @@ public:
             if (!childp->completed()) return false;
         return true;
     }
+    /// Event a 'wait fork' of this process waits on, which a child fires as it completes
+    inline VlEvent& forkDoneEvent();
     // Implements std::process::self(): set 'selfRef' to the std::process object of 'processp',
     // creating it if needed.
     template <typename T_Class, typename T_Syms>
@@ -459,11 +458,15 @@ public:
         // std::process with 0 references may be waiting in VlDeleter, so don't assign it to avoid
         // use-after-free. This can happen if self() gets called after the current std::process
         // loses all references to it and gets queued for deletion.
-        T_Class* const selfp = dynamic_cast<T_Class*>(m_selfp);
-        if (!selfp || selfp->refCount() == 0) return;
-        selfRef = VlClassRef<T_Class>{selfp};
+        T_Class* const selfp = dynamic_cast<T_Class*>(processp->m_selfp);
+        if (selfp && selfp->refCount() != 0) {
+            selfRef = VlClassRef<T_Class>{selfp};
+            return;
+        }
+        // As VL_NEW, but process::new() takes the process first
+        selfRef = VlClassRef<T_Class>{symsp->__Vm_deleter, processp, symsp};
+        processp->m_selfp = &*selfRef;
     }
-    void setSelf(VlClass* selfp) { m_selfp = selfp; }
     /// Set the event wait list this process waits on, or nullptr once it no longer waits there
     void waitListp(VlEventWaitLink* listp) { m_waitListp = listp; }
     /// Whether it waits on the event wait list to evaluate its trigger, not to resume
@@ -474,13 +477,6 @@ public:
     /// Next process on the killed chain of the event wait list it waits on
     VlProcess* nextKilledp() const { return m_nextKilledp; }
     void nextKilledp(VlProcess* const processp) { m_nextKilledp = processp; }
-
-    // Called from the std::process destructor.
-    // The destroyed object may have waited in VlDeleter while self() returned null and a newer
-    // object was created, so only clear m_selfp if it points to the destroyed object.
-    void clearSelf(const VlClass* selfp) {
-        if (m_selfp == selfp) m_selfp = nullptr;
-    }
     bool isKilled() const { return state() == KILLED; }
 
     // Random state (IEEE 1800-2023 9.7, 18.14)
@@ -762,12 +758,14 @@ public:
     void clearTriggered() override { (*this)->m_triggered = false; }
 };
 
-// Type trait: whether T is an event, or an unpacked array of events
-template <typename T_Element>
-struct VlIsEvent final : std::is_base_of<VlEventBase, T_Element> {};
-template <typename T_Element, std::size_t N_Depth>
-struct VlIsEvent<VlUnpacked<T_Element, N_Depth>> final
-    : std::integral_constant<bool, VlIsEvent<T_Element>::value> {};
+inline VlProcess::~VlProcess() {
+    if (m_parentp) m_parentp->detach(this);
+    if (t_currentp == this) currentp(m_parentp.get());
+}
+VlEvent& VlProcess::forkDoneEvent() {
+    if (!m_forkDonep) m_forkDonep.reset(new VlEvent);
+    return *m_forkDonep;
+}
 
 inline std::string VL_TO_STRING(const VlEventBase& e);
 
