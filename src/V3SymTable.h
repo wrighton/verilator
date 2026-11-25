@@ -35,6 +35,7 @@
 
 class VSymGraph;
 class VSymEnt;
+struct VSymWildIndex;
 
 //######################################################################
 // Symbol table
@@ -48,13 +49,18 @@ class VSymEnt final {
     // Most entries (variables, imported symbols) never get children, so only allocate on insert
     struct Names final {
         IdNameMap m_idName;  // Hash of variables by name
-        std::unordered_set<std::string> m_idNameSimilar;  // Variables by name with same case
+        // Case-folded hashes (see similarHash) of the names of checkSimilarname entries, to
+        // quickly rule out names with no similar entry
+        std::unordered_set<uint64_t> m_idNameSimilar;
     };
     std::unique_ptr<Names> m_namesp;
     // Packages imported with 'import pkg::*', in import order. Per IEEE 1800-2023 26.3 their
     // symbols are only candidates, imported into the name map on first lookup, as copying
     // every symbol is O(package size) per importing scope.
     std::vector<const VSymEnt*> m_wildImportps;
+    VSymWildIndex* m_wildIndexp = nullptr;  // Index of m_wildImportps, see VSymGraph::wildIndexp
+    // Some table wildcard imports this one. Mutable, as being imported does not change the table.
+    mutable bool m_wildSource = false;
     VSymGraph* const m_graphp;  // Graph that owns this entry
     AstNode* m_nodep;  // Node that entry belongs to
     VSymEnt* m_fallbackp = nullptr;  // Table "above" this in name scope, for fallback resolution
@@ -179,39 +185,41 @@ public:
     bool referenced() const { return m_referenced; }
     void hidesWildcard(bool flag) { m_hidesWildcard = flag; }
     VSymEnt* insert(const string& name, VSymEnt* entp) {
-        UINFO(9, "     SymInsert se" << cvtToHex(this) << " '" << name << "' se" << cvtToHex(entp)
-                                     << "  " << entp->nodep());
-        const IdNameMap& nameMapr = idNameMap();
-        if (name != "" && nameMapr.find(name) != nameMapr.end()) {
+        IdNameMap& nameMap = namesWritable().m_idName;
+        if (name.empty()) return insertAt(nameMap.end(), name, entp);
+        const auto it = nameMap.lower_bound(name);
+        if (it != nameMap.end() && it->first == name) {
+            UINFO(9, "     SymInsert se" << cvtToHex(this) << " '" << name << "' se"
+                                         << cvtToHex(entp) << "  " << entp->nodep());
             // If didn't already report warning
             if (!V3Error::errorCount()) {  // LCOV_EXCL_START
                 if (debug() >= 9 || V3Error::debugDefault())
                     dumpSelf(std::cout, "- err-dump: ", 1);
                 entp->nodep()->v3fatalSrc("Inserting two symbols with same name: " << name);
             }  // LCOV_EXCL_STOP
-        } else {
-            namesWritable().m_idName.emplace(name, entp);
+            if (name.find("__DOT__") == std::string::npos && checkSimilarname(entp->nodep())) {
+                m_namesp->m_idNameSimilar.insert(similarHash(name));
+            }
+            return entp;
         }
-        if (!name.empty() && name.find("__DOT__") == std::string::npos  // ignore hierarchical
-            && checkSimilarname(entp->nodep())) {
-            string lc = name;
-            for (auto& c : lc) c = (char)tolower(c);
-            namesWritable().m_idNameSimilar.insert(lc);
-        }
-
-        return entp;
+        return insertAt(it, name, entp);
     }
     VSymEnt* reinsert(const string& name, VSymEnt* entp) {  // Returns entry replaced, if any
         IdNameMap& nameMap = namesWritable().m_idName;
-        const auto it = nameMap.find(name);
-        if (name != "" && it != nameMap.end()) {
+        if (name.empty()) {
+            insertAt(nameMap.end(), name, entp);
+            return nullptr;
+        }
+        const auto it = nameMap.lower_bound(name);
+        if (it != nameMap.end() && it->first == name) {
             UINFO(9, "     SymReinsert se" << cvtToHex(this) << " '" << name << "' se"
                                            << cvtToHex(entp) << "  " << entp->nodep());
             VSymEnt* const replacedp = it->second;
             it->second = entp;  // Replace
+            noteWildSourceEdit();
             return replacedp;
         }
-        insert(name, entp);
+        insertAt(it, name, entp);
         return nullptr;
     }
     VSymEnt* findIdFlat(const string& name) {
@@ -237,16 +245,11 @@ public:
         return importWildCandidate(name);
     }
     // Whether name is, or on lookup would be, imported here through a wildcard import
-    bool wildImportable(const string& name) const {
+    bool wildImportable(const string& name) {
         const IdNameMap& nameMapr = idNameMap();
         const auto it = nameMapr.find(name);
         if (it != nameMapr.end()) return it->second->m_wildImported;
-        for (const VSymEnt* const pkgSymp : m_wildImportps) {
-            const IdNameMap& pkgNameMapr = pkgSymp->idNameMap();
-            const auto pkgIt = pkgNameMapr.find(name);
-            if (pkgIt != pkgNameMapr.end() && pkgIt->second->exported()) return true;
-        }
-        return false;
+        return wildImportSourcep(name);
     }
     VSymEnt* findIdFlatOrShadowed(const string& name) {
         // Find identifier without looking upward, also in the same-named entries of earlier
@@ -274,9 +277,9 @@ public:
         // caring about case, but that are not the same name
         if (name.find("__DOT__") != std::string::npos)  // ignore hierarchical equivalents
             return nullptr;
+        if (!m_namesp || !m_namesp->m_idNameSimilar.count(similarHash(name))) return nullptr;
         string s = name;
         for (auto& c : s) c = (char)tolower(c);
-        if (!m_namesp || !m_namesp->m_idNameSimilar.count(s)) return nullptr;
         for (const auto& itr : idNameMap()) {
             // Only report a declaration that is itself checked, otherwise we
             // might point at e.g. a localparam that merely sorts first
@@ -320,6 +323,34 @@ public:
     }
 
 private:
+    // Insert name, not yet in the map unless empty, at the map position hint (emplace_hint)
+    VSymEnt* insertAt(IdNameMap::iterator hint, const string& name, VSymEnt* entp) {
+        UINFO(9, "     SymInsert se" << cvtToHex(this) << " '" << name << "' se" << cvtToHex(entp)
+                                     << "  " << entp->nodep());
+        Names& names = namesWritable();
+        if (name.empty()) {
+            // Several entries may have no name, each inserted after those already in the map
+            names.m_idName.emplace(name, entp);
+            noteWildSourceEdit();
+            return entp;
+        }
+        names.m_idName.emplace_hint(hint, name, entp);
+        noteWildSourceEdit();
+        if (name.find("__DOT__") == std::string::npos  // ignore hierarchical
+            && checkSimilarname(entp->nodep())) {
+            names.m_idNameSimilar.insert(similarHash(name));
+        }
+        return entp;
+    }
+    // Hash of name ignoring case, equal for names that only differ in case
+    static uint64_t similarHash(const string& name) {
+        uint64_t hash = 14695981039346656037ULL;  // FNV-1a
+        for (const char c : name) {
+            hash ^= static_cast<unsigned char>(tolower(c));
+            hash *= 1099511628211ULL;
+        }
+        return hash;
+    }
     static void candidateId(VSpellCheck* spellerp, const VNodeMatcher* matcherp, bool includeType,
                             const AstNode* itemp) {
         if (itemp && (!matcherp || matcherp->nodeMatch(itemp))) {
@@ -342,18 +373,21 @@ private:
     }
     VSymEnt* importWildCandidate(const string& name) {
         // Import name from the first wildcard imported package that exports it
-        for (const VSymEnt* const pkgSymp : m_wildImportps) {
-            const IdNameMap& pkgNameMapr = pkgSymp->idNameMap();
-            const auto pkgIt = pkgNameMapr.find(name);
-            if (pkgIt == pkgNameMapr.end() || !pkgIt->second->exported()) continue;
-            VSymEnt* const symp = insert(name, newImportedSymbol(pkgIt->second, pkgSymp));
-            symp->m_wildImported = true;
-            for (const VSymEnt* const otherp : m_wildImportps) checkWildImport(otherp, name, symp);
-            return symp;
-        }
-        return nullptr;
+        const VSymEnt* const pkgSymp = wildImportSourcep(name);
+        if (!pkgSymp) return nullptr;
+        VSymEnt* const symp
+            = insert(name, newImportedSymbol(pkgSymp->idNameMap().find(name)->second, pkgSymp));
+        symp->m_wildImported = true;
+        checkWildImports(name, symp);
+        return symp;
     }
     // Update wildcard imported entry symp for package pkgSymp also wildcard imported
+    inline void noteWildSourceEdit();
+    inline void releaseWildIndex();
+    inline const VSymWildIndex* builtWildIndexp() const;
+    inline void checkWildImports(const string& name, VSymEnt* symp) const;
+    inline const VSymEnt* wildImportSourcep(const string& name);
+    inline bool exportsName(const VSymEnt* pkgSymp, const string& name) const;
     void checkWildImport(const VSymEnt* pkgSymp, const string& name, VSymEnt* symp) const {
         const IdNameMap& pkgNameMapr = pkgSymp->idNameMap();
         const auto it = pkgNameMapr.find(name);
@@ -371,7 +405,9 @@ private:
             != m_wildImportps.end()) {
             return;
         }
+        releaseWildIndex();
         m_wildImportps.push_back(pkgSymp);
+        pkgSymp->m_wildSource = true;
         // Names imported by earlier lookups are not looked up again
         for (const auto& itr : idNameMap()) {
             if (itr.second->m_wildImported) checkWildImport(pkgSymp, itr.first, itr.second);
@@ -419,11 +455,7 @@ private:
                     = !wildcard || (it != nameMapr.end() && it->second->m_referenced);
                 reinsert(name, symp);
                 // A wildcard export, unlike a named one, does not pick this package's item
-                if (wildcard) {
-                    for (const VSymEnt* const otherp : m_wildImportps) {
-                        checkWildImport(otherp, name, symp);
-                    }
-                }
+                if (wildcard) checkWildImports(name, symp);
                 return;
             }
         }
@@ -528,6 +560,29 @@ public:
 };
 
 //######################################################################
+// Index of the names of a list of wildcard imported packages, shared by the tables importing the
+// same list. Built once lookups that missed have done as many package lookups as building it
+// costs, so a list with few misses never pays for it; emptied when a wildcard imported table
+// changes. Whether a package exports a name is checked on lookup, as it may change.
+
+struct VSymWildIndex final {
+    struct NameHash final {
+        size_t operator()(const std::string* namep) const {
+            return std::hash<std::string>{}(*namep);
+        }
+    };
+    struct NameEqual final {
+        bool operator()(const std::string* ap, const std::string* bp) const { return *ap == *bp; }
+    };
+    // Names to the positions of the packages having each. Keys point to the packages' names.
+    std::unordered_multimap<const std::string*, uint32_t, NameHash, NameEqual> m_positions;
+    bool m_built = false;  // m_positions holds every name
+    uint64_t m_edits = 0;  // VSymGraph::m_wildSourceEdits when built
+    size_t m_lookups = 0;  // Package lookups by misses since emptied
+    size_t m_users = 0;  // Tables using this index
+};
+
+//######################################################################
 // Symbol tables
 
 class VSymGraph final {
@@ -538,6 +593,13 @@ class VSymGraph final {
     // MEMBERS
     VSymEnt* m_symRootp;  // Root symbol table
     SymStack m_symsp;  // All symbol tables, to cleanup
+    uint64_t m_wildSourceEdits = 0;  // Count of edits of wildcard imported tables
+    // Indexes of wildcard imported packages, by the list of packages. Not iterated.
+    std::map<std::vector<const VSymEnt*>, std::unique_ptr<VSymWildIndex>> m_wildIndexes;
+    size_t m_wildIndexBuilds = 0;  // Count of VSymWildIndex builds, for statistics
+    size_t m_wildIndexEntries = 0;  // Entries in the built indexes
+    size_t m_wildIndexEntriesPeak = 0;  // Maximum of m_wildIndexEntries, for statistics
+    size_t m_wildPackageLookups = 0;  // Count of name lookups in packages, for statistics
 
     // CONSTRUCTORS
     VL_UNCOPYABLE(VSymGraph);
@@ -552,6 +614,9 @@ public:
 
     // METHODS
     VSymEnt* rootp() const { return m_symRootp; }
+    size_t wildIndexBuilds() const { return m_wildIndexBuilds; }
+    size_t wildIndexEntriesPeak() const { return m_wildIndexEntriesPeak; }
+    size_t wildPackageLookups() const { return m_wildPackageLookups; }
     size_t importedCount() const {
         return std::count_if(m_symsp.begin(), m_symsp.end(),
                              [](const VSymEnt* const entp) { return entp->imported(); });
@@ -585,6 +650,22 @@ public:
 protected:
     friend class VSymEnt;
     void pushNewEnt(VSymEnt* entp) { m_symsp.push_back(entp); }
+    VSymWildIndex* wildIndexp(const std::vector<const VSymEnt*>& pkgps) {
+        std::unique_ptr<VSymWildIndex>& indexpr = m_wildIndexes[pkgps];
+        if (!indexpr) indexpr = std::make_unique<VSymWildIndex>();
+        ++indexpr->m_users;
+        return indexpr.get();
+    }
+    // A table using the index of pkgps no longer does. Deletes an index no table uses, as a
+    // table adding wildcard imports one by one would otherwise keep one for each prefix.
+    void releaseWildIndex(const std::vector<const VSymEnt*>& pkgps) {
+        const auto it = m_wildIndexes.find(pkgps);
+        UASSERT(it != m_wildIndexes.end() && it->second->m_users,
+                "Releasing a wildcard import index not in use");
+        if (--it->second->m_users) return;
+        m_wildIndexEntries -= it->second->m_positions.size();
+        m_wildIndexes.erase(it);
+    }
 };
 
 //######################################################################
@@ -607,6 +688,96 @@ inline VSymEnt::VSymEnt(VSymGraph* graphp, const VSymEnt* symp)
     , m_exported{symp->m_exported}
     , m_imported{symp->m_imported} {
     graphp->pushNewEnt(this);
+}
+
+void VSymEnt::noteWildSourceEdit() {
+    if (m_wildSource) ++m_graphp->m_wildSourceEdits;
+}
+
+void VSymEnt::releaseWildIndex() {
+    if (!m_wildIndexp) return;
+    m_graphp->releaseWildIndex(m_wildImportps);
+    m_wildIndexp = nullptr;
+}
+
+bool VSymEnt::exportsName(const VSymEnt* pkgSymp, const string& name) const {
+    ++m_graphp->m_wildPackageLookups;
+    const IdNameMap& pkgNameMapr = pkgSymp->idNameMap();
+    const auto it = pkgNameMapr.find(name);
+    return it != pkgNameMapr.end() && it->second->exported();
+}
+
+// The index of m_wildImportps if it holds every name, or nullptr
+const VSymWildIndex* VSymEnt::builtWildIndexp() const {
+    if (!m_wildIndexp || !m_wildIndexp->m_built) return nullptr;
+    if (m_wildIndexp->m_edits != m_graphp->m_wildSourceEdits) return nullptr;
+    return m_wildIndexp;
+}
+
+// Update wildcard imported entry symp for the wildcard imported packages having name
+void VSymEnt::checkWildImports(const string& name, VSymEnt* symp) const {
+    const VSymWildIndex* const indexp = builtWildIndexp();
+    if (!indexp) {
+        for (const VSymEnt* const otherp : m_wildImportps) checkWildImport(otherp, name, symp);
+        return;
+    }
+    // Order does not matter, as each package only adds to symp's state
+    const auto range = indexp->m_positions.equal_range(&name);
+    for (auto it = range.first; it != range.second; ++it) {
+        checkWildImport(m_wildImportps[it->second], name, symp);
+    }
+}
+
+// The first wildcard imported package that exports name, or nullptr
+const VSymEnt* VSymEnt::wildImportSourcep(const string& name) {
+    // Few packages are searched faster than an index is built
+    static constexpr size_t WILD_INDEX_MIN_PACKAGES = 4;
+    if (m_wildImportps.size() >= WILD_INDEX_MIN_PACKAGES) {
+        if (!m_wildIndexp) m_wildIndexp = m_graphp->wildIndexp(m_wildImportps);
+        VSymWildIndex& index = *m_wildIndexp;
+        if (index.m_built && index.m_edits != m_graphp->m_wildSourceEdits) {
+            m_graphp->m_wildIndexEntries -= index.m_positions.size();
+            index.m_positions.clear();
+            index.m_built = false;
+            index.m_lookups = 0;
+        }
+        if (!index.m_built) {
+            index.m_lookups += m_wildImportps.size();
+            size_t names = 0;
+            for (const VSymEnt* const pkgSymp : m_wildImportps) {
+                names += pkgSymp->idNameMap().size();
+            }
+            if (index.m_lookups > names) {
+                index.m_positions.reserve(names);
+                for (uint32_t pos = 0; pos < m_wildImportps.size(); ++pos) {
+                    for (const auto& itr : m_wildImportps[pos]->idNameMap()) {
+                        index.m_positions.emplace(&itr.first, pos);
+                    }
+                }
+                index.m_built = true;
+                index.m_edits = m_graphp->m_wildSourceEdits;
+                ++m_graphp->m_wildIndexBuilds;
+                m_graphp->m_wildIndexEntries += index.m_positions.size();
+                m_graphp->m_wildIndexEntriesPeak
+                    = std::max(m_graphp->m_wildIndexEntriesPeak, m_graphp->m_wildIndexEntries);
+            }
+        }
+        if (index.m_built) {
+            // Packages having the name, in no particular order
+            const auto range = index.m_positions.equal_range(&name);
+            size_t firstPos = m_wildImportps.size();
+            for (auto it = range.first; it != range.second; ++it) {
+                if (it->second < firstPos && exportsName(m_wildImportps[it->second], name)) {
+                    firstPos = it->second;
+                }
+            }
+            return firstPos < m_wildImportps.size() ? m_wildImportps[firstPos] : nullptr;
+        }
+    }
+    for (const VSymEnt* const pkgSymp : m_wildImportps) {
+        if (exportsName(pkgSymp, name)) return pkgSymp;
+    }
+    return nullptr;
 }
 
 #endif  // guard
