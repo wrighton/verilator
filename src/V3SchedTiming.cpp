@@ -273,8 +273,10 @@ class TransformForksVisitor final : public VNVisitor {
             resp = AstNode::addNext(resp, stmtsp->unlinkFrBackWithNext());
         }
         while (AstForkItem* const itemp = nodep->forksp()) {
-            // The locals of a branch run in place are locals of the function
+            // The fork item runs in this function, so its variables are locals of it, declared
+            // before the forks that follow
             if (AstVar* const declsp = itemp->declsp()) {
+                for (AstVar* const varp : VNList<AstVar>{declsp}) varp->user1(true);
                 m_funcp->addVarsp(declsp->unlinkFrBackWithNext());
             }
             if (AstNode* const stmtsp = itemp->stmtsp()) {
