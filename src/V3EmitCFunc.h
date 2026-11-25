@@ -870,10 +870,11 @@ public:
     }
     void visit(AstAssocSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
-        const std::string atFunc = nodep->writesAccessor() ? ".atWrite(" : ".at(";
-        putns(nodep, atFunc);
+        std::string atFunc = nodep->writesAccessor() ? ".atWrite" : ".at";
+        if (nodep->refPin()) atFunc += "Ref";
+        putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
-        puts(")");
+        puts(nodep->refPin() ? ").elem()" : ")");
     }
     void visit(AstDynArraySel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
@@ -905,10 +906,11 @@ public:
     }
     void visit(AstWildcardSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
-        const std::string atFunc = nodep->writesAccessor() ? ".atWrite(" : ".at(";
-        putns(nodep, atFunc);
+        std::string atFunc = nodep->writesAccessor() ? ".atWrite" : ".at";
+        if (nodep->refPin()) atFunc += "Ref";
+        putns(nodep, atFunc + "(");
         iterateAndNextConstNull(nodep->bitp());
-        puts(")");
+        puts(nodep->refPin() ? ").elem()" : ")");
     }
     void visit(AstCCall* nodep) override {
         const AstCFunc* const funcp = nodep->funcp();
