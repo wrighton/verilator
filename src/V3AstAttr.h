@@ -1168,7 +1168,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_READY,                        "ready",                  false,  CLEAN,  false,      "r") \
     macro(SCHED_MOVE_TO_RESUME_QUEUE,         "moveToResumeQueue",      false,  CLEAN,  false,      "r") \
     macro(SCHED_COLLECT_FORK_STARTS,          "collectForkStarts",      false,  CLEAN,  false,      "") \
-    macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrr") \
+    macro(SCHED_DELAY,                        "delay",                  false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_DO_POST_UPDATES,              "doPostUpdates",          false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATE,                     "evaluate",               false,  CLEAN,  false,      "") \
     macro(SCHED_EVALUATION,                   "evaluation",             false,  CLEAN,  AWAITABLE,  "rrrr") \
