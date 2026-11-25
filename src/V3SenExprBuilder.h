@@ -57,6 +57,19 @@ private:
 
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
+    // The drivers of kept ports (see V3Inst) and of variables computed from them, which a
+    // 'previous value' starts from
+    const std::unordered_map<const AstVarScope*, AstNodeExpr*>* const m_keptPortDriversp;
+    size_t m_keptPortInits = 0;  // Number of 'previous value' initializers using them
+    // Largest initializer read through to the connections, against reconverging paths
+    static constexpr int MAX_CONNECTION_NODES = 1000;
+
+    // A kept port is a copy of its connection, and so are the variables computed from it only
+    // once the logic is first evaluated. A 'previous value' is initialized before that, so read
+    // through to the connections, as the instance would without the copy. Returns the given
+    // expression when this does not end in a small expression reading a variable.
+    AstNodeExpr* keptPortConnection(AstNodeExpr* exprp) VL_MT_DISABLED;
+
 public:
     // Whether changes of a value of the given type can be detected
     static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
@@ -124,11 +137,16 @@ public:
     Results getResultsAndClearUpdates() VL_MT_DISABLED;
     Results getAndClearResults() VL_MT_DISABLED;
 
+    size_t keptPortInits() const { return m_keptPortInits; }
+
     // CONSTRUCTOR
     // The prefix must differ between builders that add temporaries to the same module
-    SenExprBuilder(AstScope* scopep, const std::string& prevNamePrefix)
+    SenExprBuilder(AstScope* scopep, const std::string& prevNamePrefix,
+                   const std::unordered_map<const AstVarScope*, AstNodeExpr*>* keptPortDriversp
+                   = nullptr)
         : m_scopep{scopep}
-        , m_prevNames{prevNamePrefix} {}
+        , m_prevNames{prevNamePrefix}
+        , m_keptPortDriversp{keptPortDriversp} {}
 };
 
 #endif  // Guard
