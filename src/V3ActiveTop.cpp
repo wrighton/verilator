@@ -28,6 +28,7 @@
 #include "V3ActiveTop.h"
 
 #include "V3Const.h"
+#include "V3Sched.h"
 #include "V3SenTree.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
