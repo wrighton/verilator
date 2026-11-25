@@ -403,6 +403,22 @@ void TriggerKit::addExtraTriggerAssignment(AstVarScope* vscp, uint32_t index) co
     m_compVecp->prependStmtsp(setp);
 }
 
+bool TriggerKit::supportsValueChange(const AstNodeDType* dtypep) {
+    // A virtual interface compares as a handle, but an interface port or cell is not a variable
+    if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
+        return !bdtypep->isEvent();
+    }
+    // (Nested) dynamic containers compare element by element
+    if (VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+        || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
+        return true;
+    }
+    const AstIfaceRefDType* const ifaceDtypep = VN_CAST(dtypep, IfaceRefDType);
+    return VN_IS(dtypep, PackArrayDType) || VN_IS(dtypep, UnpackArrayDType)
+           || VN_IS(dtypep, NodeUOrStructDType) || VN_IS(dtypep, ClassRefDType)
+           || (ifaceDtypep && ifaceDtypep->isVirtual());
+}
+
 // Value-change detection for a single interface member VarScope written through a VIF.
 // Creates: trigger[bit] = (vscp != prev); prev = vscp;
 void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc* initFuncp,
@@ -415,27 +431,15 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
     FileLine* const flp = netlistp->fileline();
     AstNodeDType* const dtypep = instVscp->dtypep()->skipRefp();
 
-    // Reject types that do not support value-change comparison. A virtual interface compares as
-    // a handle, but an interface port or cell is not a variable.
-    const AstIfaceRefDType* const ifaceDtypep = VN_CAST(dtypep, IfaceRefDType);
+    // Reject types that do not support value-change comparison
     const AstNodeDType* elemDtp = dtypep;  // Element compared by (nested) dynamic containers
     while (VN_IS(elemDtp, QueueDType) || VN_IS(elemDtp, DynArrayDType)
            || VN_IS(elemDtp, AssocArrayDType) || VN_IS(elemDtp, WildcardArrayDType)) {
         elemDtp = elemDtp->subDTypep()->skipRefp();
     }
-    if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
-        if (bdtypep->isEvent()) {
-            instVscp->v3warn(E_UNSUPPORTED, "Unsupported: virtual interface trigger on "
-                                                << dtypep->prettyDTypeNameQ() << " type");
-            return;
-        }
-    } else if (elemDtp == dtypep && !VN_IS(dtypep, PackArrayDType)
-               && !VN_IS(dtypep, UnpackArrayDType) && !VN_IS(dtypep, NodeUOrStructDType)
-               && !VN_IS(dtypep, ClassRefDType) && !(ifaceDtypep && ifaceDtypep->isVirtual())) {
-        instVscp->v3warn(E_UNSUPPORTED, "Unsupported: virtual interface trigger on "
-                                            << dtypep->prettyDTypeNameQ() << " type");
-        return;
-    }
+    // Writes and reads of members without value-change comparison, i.e. events, are not tracked
+    UASSERT_OBJ(supportsValueChange(dtypep), instVscp,
+                "Virtual interface trigger on a type without value-change comparison");
     // Events in a container are compared as handles, so must be assignable (shared) events
     if (elemDtp->isEvent()) v3Global.setAssignsEvents();
 

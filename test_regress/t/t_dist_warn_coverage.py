@@ -55,7 +55,6 @@ for s in [
         'Unsupported: Non-constant default value in missing argument',  # Earlier error or dead code
         'Unsupported: implication inside another property',  # Not yet reached by a test
         'Unsupported: Only one PSL clock allowed per assertion',  # Earlier error or dead code
-        'Unsupported: virtual interface trigger on',  # Earlier error or dead code
         'Unsupported: Interface port connected to an',  # Earlier error or dead code
         'Unsupported: [] dimensions',  # Earlier error or dead code
         'Unsupported: don\'t know how to deal with',  # Earlier error or dead code
