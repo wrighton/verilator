@@ -347,7 +347,7 @@ void V3Class::checkMemberAccess(AstNode* nodep, AstNode* defp, const AstClass* d
             // V3Width reports these (see WidthVisitor::mailboxInternalCheck)
             const AstVar* const varp = VN_CAST(defp, Var);
             UASSERT_OBJ(!varp || !varp->isInternal() || !varp->isHideLocal(), nodep,
-                        "Internal member of std::mailbox used outside it");
+                        "Internal member of std::mailbox or std::semaphore used outside it");
             nodep->v3warn(ENCAPSULATED, nodep->prettyNameQ()
                                             << " is hidden as " << how
                                             << " within this context (IEEE 1800-2023 8.18)\n"
