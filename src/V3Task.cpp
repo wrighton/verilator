@@ -887,7 +887,7 @@ class TaskVisitor final : public VNVisitor {
                                     AstVar* invarp = nullptr) {
         // Each process of the branch needs its own variable, so make it a local of the branch,
         // which becomes a local of the forked process
-        if (invarp && refp->taskp()->forkTask()) {
+        if (invarp && refp->taskp()->forkTask() && !invarp->isPastValue()) {
             UASSERT_OBJ(m_forkItemp, refp, "Fork task called outside of its fork branch");
             AstVar* const newvarp
                 = new AstVar{invarp->fileline(), VVarType::BLOCKTEMP,
@@ -901,9 +901,10 @@ class TaskVisitor final : public VNVisitor {
             return newvscp;
         }
         const std::string name = refp->taskp()->shortName() + suffix;
-        if (m_forkItemp) {
+        if (m_forkItemp && (!invarp || !invarp->isPastValue())) {
             // Each process the fork item starts, such as in a loop, has its own automatic
-            // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item
+            // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item. Not a
+            // copy of the register of a sampled value function, which is sampled outside it.
             AstVarScope* const newvscp = createLocalVarScope(
                 flp, "__Vforkitem_" + name + "_" + std::to_string(m_forkVarNum++), dtypep);
             m_forkItemp->addDeclsp(newvscp->varp());
