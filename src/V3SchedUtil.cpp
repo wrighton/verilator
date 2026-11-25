@@ -20,12 +20,11 @@
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
-#include "V3Cfg.h"
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
 #include "V3Order.h"
 #include "V3Sched.h"
-#include "V3StaticPrefix.h"
+#include "V3SenTree.h"
 #include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -224,40 +223,308 @@ void splitCheck(AstCFunc* const ofuncp) {
     if (subFuncp) splitCheckFinishSubFunc(ofuncp, subFuncp, argVscps);
 }
 
-std::unordered_set<const AstVarScope*> computeImplicitSensitivities(AstNodeProcedure* procp) {
-    std::unordered_set<const AstVarScope*> implicitSensitivities;
-    const AstAlways* const alwaysp = VN_CAST(procp, Always);
-    if (alwaysp
-        && (alwaysp->keyword() == VAlwaysKwd::ALWAYS_COMB
-            || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH)) {
-        // The longest static prefixes read, except those also written (IEEE 1800-2023 9.2.2.2.1),
-        // approximated, as optimizations may have changed the prefixes since elaboration
-        const V3StaticPrefix prefixes{procp};
-        for (const auto& pair : prefixes.varRefs()) {
-            AstVarScope* const vscp = pair.first;
-            const V3StaticPrefix::Refs& refs = pair.second;
-            if (vscp->varp()->ignoreSchedWrite()) {
-                // Writes of these do not count, so any read is a sensitivity
-                if (refs.m_mayRd.empty() && refs.m_mayRw.empty()) continue;
+//######################################################################
+// Visit the variable accesses of logic, following calls into the called functions
+
+class SchedLogicAccessVisitor final : public VNVisitorConst {
+    // STATE
+    const LogicRefFunc& m_f;  // Called on each access
+    std::unordered_set<const AstCFunc*> m_calledps;  // Functions already followed
+    bool m_inCallee = false;  // Under a called function
+    bool m_readsOnly = false;  // Under a called static class method
+
+    // VISITORS
+    void visit(AstVarRef* nodep) override {
+        // Variables declared in a called function are excluded (IEEE 1800-2023 9.2.2.2.1)
+        if (m_inCallee && nodep->varp()->isFuncLocal()) return;
+        if (!m_readsOnly) {
+            m_f(nodep, nodep->access());
+        } else if (nodep->access().isReadOrRW()) {
+            m_f(nodep, VAccess::READ);
+        }
+    }
+    void visit(AstCCall* nodep) override {
+        iterateChildrenConst(nodep);
+        followCall(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit SchedLogicAccessVisitor(const LogicRefFunc& f)
+        : m_f{f} {}
+
+    // METHODS
+    void iterateLogic(AstNode* nodep) { iterateConst(nodep); }
+    void followCall(const AstCCall* callp) {
+        AstCFunc* const funcp = callp->funcp();
+        if (!isLogicCallee(funcp)) return;
+        // Each function is visited once per logic, like a once-inlined body: linear in the
+        // total size of the called functions, as inlining all calls would be.
+        if (!m_calledps.emplace(funcp).second) return;
+        VL_RESTORER(m_inCallee);
+        VL_RESTORER(m_readsOnly);
+        m_inCallee = true;
+        // Static class methods often update static state shared by all callers, such as call
+        // counters, which as writes of every caller would make them combinational loops
+        if (VN_IS(funcp->scopep()->modp(), ClassPackage)) m_readsOnly = true;
+        iterateChildrenConst(funcp);
+    }
+};
+
+void foreachLogicAccess(AstNode* nodep, const LogicAccessFunc& f) {
+    const LogicRefFunc reff
+        = [&f](const AstVarRef* refp, VAccess access) { f(refp->varScopep(), access); };
+    SchedLogicAccessVisitor{reff}.iterateLogic(nodep);
+}
+
+void foreachLogicRef(AstNode* nodep, const LogicRefFunc& f) {
+    SchedLogicAccessVisitor{f}.iterateLogic(nodep);
+}
+
+void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f) {
+    const LogicRefFunc reff
+        = [&f](const AstVarRef* refp, VAccess access) { f(refp->varScopep(), access); };
+    SchedLogicAccessVisitor{reff}.followCall(callp);
+}
+
+namespace {
+
+// The largest value an expression of a select position can have, or -1 if not known to be small
+int64_t maxPositionOf(const AstNodeExpr* nodep) {
+    constexpr int64_t LIMIT = std::numeric_limits<int32_t>::max();
+    if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+        if (constp->isWide() || constp->num().isFourState()) return -1;
+        const uint64_t value = constp->toUQuad();
+        return value <= static_cast<uint64_t>(LIMIT) ? static_cast<int64_t>(value) : -1;
+    }
+    if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+        return maxPositionOf(extendp->lhsp());
+    }
+    if (const AstAdd* const addp = VN_CAST(nodep, Add)) {
+        const int64_t lhs = maxPositionOf(addp->lhsp());
+        const int64_t rhs = maxPositionOf(addp->rhsp());
+        if (lhs < 0 || rhs < 0 || lhs + rhs > LIMIT) return -1;
+        // The sum must not wrap around in the width of the addition
+        if (nodep->width() < 31 && lhs + rhs >= (int64_t{1} << nodep->width())) return -1;
+        return lhs + rhs;
+    }
+    if (nodep->width() < 31) return (int64_t{1} << nodep->width()) - 1;
+    return -1;
+}
+
+// The smallest value an expression of a select position can have, with a known largest value
+int64_t minPositionOf(const AstNodeExpr* nodep) {
+    if (const AstConst* const constp = VN_CAST(nodep, Const)) return maxPositionOf(constp);
+    if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+        return minPositionOf(extendp->lhsp());
+    }
+    if (const AstAdd* const addp = VN_CAST(nodep, Add)) {
+        return minPositionOf(addp->lhsp()) + minPositionOf(addp->rhsp());
+    }
+    return 0;
+}
+
+// The number of bits of a value of the data type, with those of the elements of an unpacked
+// array in order, or 0 if it is of another, unpacked type
+int flatWidthOf(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+        const int64_t width = int64_t{flatWidthOf(arrayp->subDTypep())} * arrayp->elementsConst();
+        return width <= std::numeric_limits<int32_t>::max() ? static_cast<int>(width) : 0;
+    }
+    return dtypep->isIntegralOrPacked() ? dtypep->width() : 0;
+}
+
+}  // namespace
+
+BitRange accessedBits(const AstVarRef* refp, bool* exactp) {
+    if (exactp) *exactp = true;
+    const AstNodeDType* dtypep = refp->varScopep()->dtypep()->skipRefp();
+    const int width = flatWidthOf(dtypep);
+    if (!width) {
+        // A value without a flat bit layout, such as an unpacked structure: the grains of it (see
+        // AstNodeDType::grains()) that constant selects of elements and members of it access
+        const uint64_t grains = dtypep->grains();
+        // One grain other than an aggregate, such as a dynamic array: any access is of it whole
+        if (grains == 1 && !VN_IS(dtypep, StructDType) && !VN_IS(dtypep, UnpackArrayDType)) {
+            return {0, 1};
+        }
+        if (grains > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            if (exactp) *exactp = false;
+            return {0, 1};  // As a whole
+        }
+        uint64_t lo = 0;
+        uint64_t hi = grains;
+        const auto select = [&](uint64_t offset, uint64_t count) {
+            lo = std::min(lo + offset, hi);
+            hi = std::min(lo + count, hi);
+        };
+        const AstNode* fromp = refp;
+        while (true) {
+            const AstNode* const backp = fromp->backp();
+            if (const AstArraySel* const selp = VN_CAST(backp, ArraySel)) {
+                const AstConst* const idxp = VN_CAST(selp->bitp(), Const);
+                if (selp->fromp() != fromp || !idxp || !idxp->num().fitsInUInt()
+                    || !VN_IS(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType)) {
+                    break;
+                }
+                const uint64_t elemGrains = selp->dtypep()->grains();
+                select(idxp->num().toUInt() * elemGrains, elemGrains);
+            } else if (const AstStructSel* const selp = VN_CAST(backp, StructSel)) {
+                const AstMemberDType* const memberp = selp->memberp();
+                if (selp->fromp() != fromp || !VN_IS(memberp->parentp(), StructDType)) break;
+                select(memberp->firstGrain(), memberp->grains());
             } else {
-                // The read of a read-write reference is covered by its own write
-                if (refs.m_mayRd.minus(refs.m_mayWr).minus(refs.m_mayRw).empty()) continue;
+                break;
             }
+            fromp = backp;
+        }
+        // All of what is selected only if assigned as a whole, not at an unknown position,
+        // through a further select or method, or as an argument
+        if (exactp) {
+            const AstNodeAssign* const assignp = VN_CAST(fromp->backp(), NodeAssign);
+            *exactp = lo < hi && assignp && assignp->lhsp() == fromp;
+        }
+        if (lo >= hi) return {0, static_cast<int>(grains)};  // Out of range: anywhere
+        return {static_cast<int>(lo), static_cast<int>(hi)};
+    }
+    int64_t lo = 0;
+    int64_t hi = width;
+    const AstNode* fromp = refp;
+    // Elements of unpacked arrays: each index selects an element of 'elemWidth' bits
+    while (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+        const AstArraySel* const aselp = VN_CAST(fromp->backp(), ArraySel);
+        if (!aselp || aselp->fromp() != fromp) {
+            // A slice selects some of the elements
+            if (exactp && VN_IS(fromp->backp(), SliceSel)) *exactp = false;
+            return {lo, hi};
+        }
+        if (exactp) *exactp = false;
+        const int64_t maxIndex = maxPositionOf(aselp->bitp());
+        const int64_t minIndex = minPositionOf(aselp->bitp());
+        const int64_t elemWidth = flatWidthOf(arrayp->subDTypep());
+        if (maxIndex < 0 || minIndex >= arrayp->elementsConst()) return {lo, hi};
+        hi = lo + std::min<int64_t>(maxIndex + 1, arrayp->elementsConst()) * elemWidth;
+        lo += minIndex * elemWidth;
+        if (minIndex != maxIndex) return {lo, hi};
+        if (exactp) *exactp = true;
+        dtypep = arrayp->subDTypep()->skipRefp();
+        fromp = aselp;
+    }
+    // Zero extensions of the value keep the positions of its bits
+    while (const AstExtend* const extendp = VN_CAST(fromp->backp(), Extend)) {
+        if (extendp->lhsp() != fromp) break;
+        fromp = extendp;
+    }
+    const AstSel* const selp = VN_CAST(fromp->backp(), Sel);
+    if (!selp || selp->fromp() != fromp) return {lo, hi};
+    // Positions not known to be small may be anywhere in the value
+    const int64_t valueWidth = hi - lo;
+    const int64_t maxLsb = maxPositionOf(selp->lsbp());
+    const int64_t minLsb = maxLsb < 0 ? 0 : minPositionOf(selp->lsbp());
+    const int64_t selLo = std::min<int64_t>(std::max<int64_t>(minLsb, 0), valueWidth);
+    const int64_t selHi
+        = maxLsb < 0 ? valueWidth : std::min<int64_t>(maxLsb + selp->widthConst(), valueWidth);
+    if (selLo >= selHi) {
+        if (exactp) *exactp = false;
+        return {lo, hi};
+    }
+    if (exactp) *exactp = *exactp && maxLsb >= 0 && minLsb == maxLsb;
+    return {static_cast<int>(lo + selLo), static_cast<int>(lo + selHi)};
+}
+
+AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
+                          const std::unordered_set<const AstVarScope*>& vscps) {
+    FileLine* const flp = procp->fileline();
+    AstSenItem* senItemsp = nullptr;
+    std::unordered_set<const AstVarScope*> added;
+    foreachLogicAccess(procp, [&](AstVarScope* vscp, VAccess) {
+        if (!vscps.count(vscp) || !added.emplace(vscp).second) return;
+        AstVarRef* const newRefp = new AstVarRef{flp, vscp, VAccess::READ};
+        senItemsp
+            = AstNode::addNext(senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, newRefp});
+    });
+    AstSenTree* const senTreep = new AstSenTree{flp, senItemsp};
+    AstSenTree* const resultp = finder.getSenTree(senTreep);
+    // SenTreeFinder::getSenTree clones, so clean up
+    VL_DO_DANGLING(senTreep->deleteTree(), senTreep);
+    return resultp;
+}
+
+SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
+    SoleWriterMap soleWriters;
+    // Static initializers run before any process, so do not count as writers
+    netlistp->foreach([&](const AstActive* activep) {
+        if (activep->sentreep()->hasStatic()) return;
+        for (AstNodeProcedure* const procp : activep->procspList()) {
+            foreachLogicAccess(procp, [&](const AstVarScope* vscp, VAccess access) {
+                if (!access.isWriteOrRW()) return;
+                const auto pair = soleWriters.emplace(vscp, procp);
+                if (pair.second) return;
+                if (pair.first->second != procp) pair.first->second = nullptr;
+            });
+        }
+    });
+    // Writes in functions called other than as logic, and outside the model, are other writers
+    netlistp->foreach([&](AstCFunc* funcp) {
+        if (isLogicCallee(funcp)) return;  // Of the processes calling it
+        foreachLogicAccess(funcp, [&](const AstVarScope* vscp, VAccess access) {
+            if (access.isWriteOrRW()) soleWriters[vscp] = nullptr;
+        });
+    });
+    for (auto& pair : soleWriters) {
+        const AstVar* const varp = pair.first->varp();
+        if (varp->isForceable() || varp->isSigPublic() || varp->isWrittenByDpi()
+            || varp->isInout()) {
+            pair.second = nullptr;
+        }
+    }
+    return soleWriters;
+}
+
+std::unordered_set<const AstVarScope*>
+computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
+                             size_t& excludedr) {
+    // Dangerous assumption:
+    // A variable read after the process assigned it earlier (in tree order, with a read-write
+    // reference counting as an assignment) is not an implicit sensitivity, considering it
+    // something like:
+    //      foo = 1
+    //      foo = foo + 1
+    // Note this will break though:
+    //      if (sometimes) foo = 1
+    //      foo = foo + 1
+    // TODO: Do this properly with liveness analysis (i.e.: if live, it's an implicit sensitivity)
+    // The assignment covers only the bits it may write, so a read of other bits of the variable,
+    // such as of another member of a packed structure written by another process, still is one.
+    std::unordered_set<const AstVarScope*> implicitSensitivities;
+    std::unordered_map<const AstVarScope*, BitRanges> assigned;  // Bits it may assign so far
+    // A process with timing controls, even if only in forked processes, keeps considering whole
+    // variables
+    const bool precise = !procp->isSuspendable() && !procp->exists([](const AstNode* nodep) {
+        return VN_IS(nodep, Fork) || VN_IS(nodep, CAwait);
+    });
+    const BitRange wholeBits{0, std::numeric_limits<int>::max()};
+    foreachLogicRef(procp, [&](const AstVarRef* refp, VAccess access) {
+        AstVarScope* const vscp = refp->varScopep();
+        const BitRange bits = precise ? accessedBits(refp) : wholeBits;
+        if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) assigned[vscp].add(bits);
+        if (access.isReadOrRW() && !assigned[vscp].covers(bits)) {
             implicitSensitivities.emplace(vscp);
         }
-    } else {
-        // The variables live on entry, as the process might read them before assigning them
-        const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(procp->stmtsp());
-        if (cfgp->infiniteLoop()) {
-            // Liveness is not computed for an infinite loop, so any variable read might be live
-            const V3StaticPrefix prefixes{procp};
-            for (const auto& pair : prefixes.varRefs()) {
-                if (pair.second.m_mayRd.empty() && pair.second.m_mayRw.empty()) continue;
-                implicitSensitivities.emplace(pair.first);
-            }
-        } else {
-            for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
-                implicitSensitivities.emplace(pair.first);
+    });
+    // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
+    // not wake itself. Only the whole variables it alone writes are excluded, as another process
+    // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined.
+    const AstAlways* const alwaysp = VN_CAST(procp, Always);
+    if (alwaysp && alwaysp->userComb()) {
+        for (const auto& pair : assigned) {
+            const AstVarScope* const vscp = pair.first;
+            const auto it = soleWriters.find(vscp);
+            if (!pair.second.empty() && it != soleWriters.end() && it->second == procp
+                && implicitSensitivities.erase(vscp)) {
+                ++excludedr;
             }
         }
     }

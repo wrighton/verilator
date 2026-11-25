@@ -641,6 +641,7 @@ class AstCFunc final : public AstNode {
     bool m_isCovergroupSample : 1;  // Automatic covergroup sample() function
     bool m_isProcessKill : 1;  // std::process::kill() method
     bool m_voidSelf : 1;  // Loose method taking its 'self' pointer as 'void* vlVoidSelf'
+    bool m_verilogFunction : 1;  // Made from a Verilog function (versus a task or internal)
     int m_cost;  // Function call cost
 public:
     AstCFunc(FileLine* fl, const string& name, AstScope* scopep, const string& rtnType = "")
@@ -674,6 +675,7 @@ public:
         m_isCovergroupSample = false;
         m_isProcessKill = false;
         m_voidSelf = false;
+        m_verilogFunction = false;
         m_cost = v3Global.opt.instrCountDpi();  // As proxy for unknown general DPI cost
     }
     ASTGEN_MEMBERS_AstCFunc;
@@ -755,6 +757,8 @@ public:
     bool noLife() const { return m_noLife; }
     bool isCovergroupSample() const { return m_isCovergroupSample; }
     void isCovergroupSample(bool flag) { m_isCovergroupSample = flag; }
+    bool verilogFunction() const { return m_verilogFunction; }
+    void verilogFunction(bool flag) { m_verilogFunction = flag; }
     bool voidSelf() const { return m_voidSelf; }
     void voidSelf(bool flag) { m_voidSelf = flag; }
     void cost(int cost) { m_cost = cost; }
@@ -3759,6 +3763,7 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
+    bool m_userComb = false;  // A user's always_comb, not sensitive to what it writes
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3774,6 +3779,8 @@ public:
     void dumpJson(std::ostream& str) const override;
     VAlwaysKwd keyword() const { return m_keyword; }
     void keyword(VAlwaysKwd keyword) { m_keyword = keyword; }
+    bool userComb() const { return m_userComb; }
+    void userComb(bool flag) { m_userComb = flag; }
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
     // Like always but Observed scheduling region
