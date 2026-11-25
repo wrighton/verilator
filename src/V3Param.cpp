@@ -4516,18 +4516,6 @@ class ParamTop final : VNDeleter {
         }
     }
 
-    static bool needsHierRelink(AstNetlist* rootp, AstNode* refp, AstNode* targetp) {
-        if (!targetp) return false;
-        const AstNodeModule* ownerp = rootp->containingModule(targetp);
-        // A class nested in a module belongs to that module's specialization
-        while (VN_IS(ownerp, Class) && ownerp->aboveLoopp()) {
-            ownerp = rootp->containingModule(ownerp->aboveLoopp());
-        }
-        if (!ownerp || !ownerp->dead() || !ownerp->parameterizedTemplate()) return false;
-        const AstNodeModule* const refOwnerp = rootp->containingModule(refp);
-        return !refOwnerp || !refOwnerp->dead();
-    }
-
     void fixLevel(AstNodeModule* modp) {
         // Fix up level of module, based on who instantiates it
         if (modp->user1SetOnce()) return;  // Already fixed
@@ -4598,10 +4586,12 @@ public:
             if (!ftaskp || !ftaskp->classMethod()) return;
             // Find the nearest containing (ancestor) class for a node.
             // Uses aboveLoopp() which correctly skips sibling links
-            // (e.g. covergroup classes) to find the true parent.
+            // (e.g. covergroup classes) to find the true parent. A class is a module, so the
+            // nearest module is it, if any: stop there, as aboveLoopp() of a module is linear in
+            // the number of modules before it.
             const auto ancestorClassOf = [](AstNode* startp) -> AstClass* {
                 for (AstNode* np = startp->aboveLoopp(); np; np = np->aboveLoopp()) {
-                    if (AstClass* const cp = VN_CAST(np, Class)) return cp;
+                    if (VN_IS(np, NodeModule)) return VN_CAST(np, Class);
                 }
                 return nullptr;
             };
@@ -4660,20 +4650,30 @@ public:
         }
         // Drop stale hierarchical bindings before handing the live design to LinkDot.
         netlistp->clearContainingModules();
-        netlistp->foreach([netlistp](AstNode* const nodep) {
+        const VNUser1InUse user1InUse;  // In a dead module: 1 a retired template, 2 another
+        for (AstNodeModule* const modp : netlistp->modulespList()) {
+            if (!modp->dead()) continue;
+            const int inDead = modp->parameterizedTemplate() ? 1 : 2;
+            modp->foreach([inDead](AstNode* const nodep) { nodep->user1(inDead); });
+        }
+        // A live reference to a node in a retired template, also in a class nested in one
+        const auto needsHierRelink = [](const AstNode* refp, const AstNode* targetp) {
+            return targetp && targetp->user1() == 1 && !refp->user1();
+        };
+        netlistp->foreach([&](AstNode* const nodep) {
             // LinkDot resolves dotted names against the selected instance in the next pass.
             if (AstVarXRef* const refp = VN_CAST(nodep, VarXRef)) {
-                if (needsHierRelink(netlistp, refp, refp->varp())) refp->varp(nullptr);
+                if (needsHierRelink(refp, refp->varp())) refp->varp(nullptr);
             } else if (AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef)) {
-                if (!refp->dotted().empty() && needsHierRelink(netlistp, refp, refp->taskp())) {
+                if (!refp->dotted().empty() && needsHierRelink(refp, refp->taskp())) {
                     refp->taskp(nullptr);
                     refp->classOrPackagep(nullptr);
                 }
             } else if (AstEnumItemRef* const refp = VN_CAST(nodep, EnumItemRef)) {
-                if (!refp->dotted().empty() && needsHierRelink(netlistp, refp, refp->itemp()))
+                if (!refp->dotted().empty() && needsHierRelink(refp, refp->itemp()))
                     refp->itemp(nullptr);
             } else if (AstModportVarRef* const refp = VN_CAST(nodep, ModportVarRef)) {
-                if (needsHierRelink(netlistp, refp, refp->varp())) refp->varp(nullptr);
+                if (needsHierRelink(refp, refp->varp())) refp->varp(nullptr);
             }
             nodep->foreachLink([&](AstNode** const linkpp, const char* namep) {
                 if (*linkpp && (*linkpp)->user3()) {
