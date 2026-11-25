@@ -439,10 +439,11 @@ class BeginVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
-        if (nodep->varp()->isParam()) {
-            m_paramRefps.push_back(nodep);
-        } else {
+        if (!nodep->varp()->isParam()) {
             m_staticVarRefps.push_back(nodep);
+        } else if (!nodep->upward()) {
+            // V3LinkDot replaces an upwards reference to a parameter once resolved per scope
+            m_paramRefps.push_back(nodep);
         }
     }
     void visit(AstMemberRef* nodep) override {
