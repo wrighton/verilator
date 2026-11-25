@@ -1855,23 +1855,6 @@ module t;
     end
 
     begin
-      // Test: bits above a signed 2-state value read as zeros, not as copies of its sign bit
-      bit signed [15:0] sv;
-      bit signed [14:1] so;
-      int k;
-      sv = 16'shf2b7 ^ 16'(pos[0] - 9);
-      so = 14'sh32b7 ^ 14'(pos[0] - 9);
-      k = pos[0] - 1;
-      // verilator lint_off SELRANGE
-      `checkh(sv[8+:16], 16'h00f2);
-      `checkh(sv[23:8], 16'h00f2);
-      `checkh(sv[k+:16], 16'h00f2);
-      `checkh(so[8+:15], 15'h0065);
-      `checkh(so[22:8], 15'h0065);
-      // verilator lint_on SELRANGE
-    end
-
-    begin
       // Test: a part-select written partly out of range writes only its bits in range, with
       // the matching bits of the value (IEEE 1800-2023 11.5.1)
       int k1;
@@ -2044,6 +2027,22 @@ module t;
       `checkh(arr[2], 4'h0);
     end
 
+    begin
+      // Test: bits above a signed 2-state value read as zeros, not as copies of its sign bit
+      bit signed [15:0] sv;
+      bit signed [14:1] so;
+      int k;
+      sv = 16'shf2b7 ^ 16'(pos[0] - 9);
+      so = 14'sh32b7 ^ 14'(pos[0] - 9);
+      k = pos[0] - 1;
+      // verilator lint_off SELRANGE
+      `checkh(sv[8+:16], 16'h00f2);
+      `checkh(sv[23:8], 16'h00f2);
+      `checkh(sv[k+:16], 16'h00f2);
+      `checkh(so[8+:15], 15'h0065);
+      `checkh(so[22:8], 15'h0065);
+      // verilator lint_on SELRANGE
+    end
     begin
       // Test: an output argument writes only the bits of its part-select in range
       bit [6:0] s7;
@@ -2430,5 +2429,21 @@ module t;
 
     $write("*-* All Finished *-*\n");
     $finish;
+  end
+
+  // A wide part-select written partly out of range from its own vector reads the vector before
+  // the write
+  bit self_clk = 0;
+  int self_p;
+  bit [129:0] self_v;
+  always @(posedge self_clk) self_v[self_p+:130] = self_v;
+  initial begin
+    bit [129:0] init;
+    init = 130'h3_123abc67_8ff56122_fa637873_11223344;
+    self_v = init;
+    self_p = pos[0] - 8;
+    #1 self_clk = 1;
+    #1;
+    `checkh(self_v, {init[128:0], init[0]});
   end
 endmodule
