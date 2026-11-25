@@ -212,6 +212,43 @@ AstNodeExpr* SenExprBuilder::getCurr(AstNodeExpr* exprp) {
     return new AstVarRef{flp, currp, VAccess::READ};
 }
 
+AstNodeExpr* SenExprBuilder::keptPortConnection(AstNodeExpr* exprp) {
+    if (!m_keptPortDriversp) return exprp;
+    const auto isDriven
+        = [this](AstVarRef* refp) { return m_keptPortDriversp->count(refp->varScopep()) != 0; };
+    if (!exprp->exists(isDriven)) return exprp;
+    AstNodeExpr* connp = exprp->cloneTree(false);
+    // Each round reads through one variable or port of the paths to the connections
+    for (size_t round = 0; round <= m_keptPortDriversp->size(); ++round) {
+        std::vector<AstVarRef*> refps;
+        connp->foreach([&](AstVarRef* refp) {
+            if (isDriven(refp)) refps.push_back(refp);
+        });
+        if (refps.empty()) {
+            // A constant is an edge from the initial value, as for an unconnected
+            // variable that would be set to it
+            const auto anyVarRef = [](const AstNodeVarRef*) { return true; };
+            if (!connp->exists(anyVarRef)) break;
+            ++m_keptPortInits;
+            VL_DO_DANGLING(exprp->deleteTree(), exprp);
+            return connp;
+        }
+        for (AstVarRef* const refp : refps) {
+            AstNodeExpr* const driverp
+                = m_keptPortDriversp->at(refp->varScopep())->cloneTree(false);
+            if (refp == connp) {
+                connp = driverp;
+            } else {
+                refp->replaceWith(driverp);
+            }
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        if (connp->nodeCount() > MAX_CONNECTION_NODES) break;
+    }
+    VL_DO_DANGLING(connp->deleteTree(), connp);
+    return exprp;
+}
+
 AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
     FileLine* const flp = exprp->fileline();
     const auto rdCurr = [this, exprp]() { return getCurr(exprp); };
@@ -225,7 +262,7 @@ AstVarScope* SenExprBuilder::getPrev(AstNodeExpr* exprp) {
         pair.first->second = prevp;
         // Add the initializer init (guarded if through a nullable reference)
         AstAssign* const initp = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE},
-                                               exprp->cloneTree(false)};
+                                               keptPortConnection(exprp->cloneTree(false))};
         m_results.m_inits.push_back(guardStmt(initp));
     }
 
