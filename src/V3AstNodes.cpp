@@ -653,6 +653,14 @@ const char* AstAnd::widthMismatch() const VL_MT_STABLE {
     BROKEN_RTN(lhsp()->widthMin() != widthMin());
     return nullptr;
 }
+void AstArg::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (defaulted()) str << " [DEFAULTED]";
+}
+void AstArg::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, defaulted);
+    dumpJsonGen(str);
+}
 const char* AstArraySel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), UnpackArrayDType));
     BROKEN_RTN(writer());  // Only of dynamically sized arrays
