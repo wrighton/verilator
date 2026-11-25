@@ -23,6 +23,8 @@
 //   read.
 //   Sample a class property read through a handle by evaluating it at sampling time.
 //   Capture whole-signal force reads by value, before sampling their children.
+//   Make a process computing a value marked to follow the time read a new variable holding the
+//   time, so it is computed at each evaluation.
 //   Assign the new variables in the 'sample' eval function.
 //   Remove SAMPLED.
 //
@@ -83,6 +85,9 @@ class SampledVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     AstScope* m_scopep = nullptr;  // Current scope
     bool m_inSampled = false;  // True inside a sampled expression
+    bool m_inProcedure = false;  // True inside a process
+    bool m_timedFound = false;  // True once a value following the time is found in the process
+    AstVarScope* m_timeVscp = nullptr;  // Variable holding the time in the current scope
 
     // METHODS
 
@@ -153,9 +158,9 @@ class SampledVisitor final : public VNVisitor {
     // no side effect (IEEE 1800-2023 16.5.1)
     static bool readsSampledOnly(AstNodeExpr* nodep) {
         return nodep->forall([](AstNode* np) {
-            // Automatic variables are not sampled
+            // Automatic variables and values following the time are not sampled
             if (const AstSampled* const sampledp = VN_CAST(np, Sampled)) {
-                return VN_IS(sampledp->exprp(), VarRef);
+                return !sampledp->timed() && VN_IS(sampledp->exprp(), VarRef);
             }
             if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
                 return VN_IS(refp->backp(), Sampled) && !refp->varp()->isFuncLocal();
@@ -185,9 +190,10 @@ class SampledVisitor final : public VNVisitor {
                 const AstSel* const selp = selectOf(refp);
                 int lsb = 0;
                 int width = 0;
-                // Automatic variables are not sampled
+                // Automatic variables and values following the time are not sampled
                 if (refp->width() <= VL_QUADSIZE || !selp || !constRange(selp, refp, lsb, width)
-                    || underForceRead(refp, sampledp) || refp->varp()->isFuncLocal()) {
+                    || underForceRead(refp, sampledp) || refp->varp()->isFuncLocal()
+                    || sampledp->timed()) {
                     ranges.m_whole = true;
                 } else {
                     ranges.m_ranges.push_back(Range{lsb, width, nullptr});
@@ -348,7 +354,7 @@ class SampledVisitor final : public VNVisitor {
             = VN_CAST(sampledp ? sampledp->exprp() : nodep->fromp(), VarRef);
         int lsb = 0;
         int width = 0;
-        if (!refp || refp->user1() || !(m_inSampled || sampledp)
+        if (!refp || refp->user1() || !(m_inSampled || (sampledp && !sampledp->timed()))
             || !constRange(nodep, refp, lsb, width)) {
             iterateChildren(nodep);
             return;
@@ -387,8 +393,29 @@ class SampledVisitor final : public VNVisitor {
     }
     void visit(AstScope* nodep) override {
         VL_RESTORER(m_scopep);
+        VL_RESTORER(m_timeVscp);
         m_scopep = nodep;
+        m_timeVscp = nullptr;
         iterateChildren(nodep);
+    }
+    void visit(AstNodeProcedure* nodep) override {
+        VL_RESTORER(m_inProcedure);
+        VL_RESTORER(m_timedFound);
+        m_inProcedure = true;
+        m_timedFound = false;
+        iterateChildren(nodep);
+        if (!m_timedFound) return;
+        // Its time functions, also in functions it calls, are read at its evaluation, as
+        // V3Sched evaluates logic reading a sampled variable at the first iteration of each
+        // evaluation. The empty 'if' reading it is removed after scheduling.
+        FileLine* const flp = nodep->fileline();
+        if (!m_timeVscp) {
+            m_timeVscp = createSampledVar(m_sampledTmps,
+                                          new AstTime{flp, m_scopep->modp()->timeunit()}, "time");
+        }
+        AstVarRef* const refp = new AstVarRef{flp, m_timeVscp, VAccess::READ};
+        refp->user1SetOnce();  // Don't sample this one
+        nodep->addStmtsp(new AstIf{flp, refp});
     }
     void visit(AstSampled* nodep) override {
         // A class property read through a handle (V3Assert)
@@ -396,7 +423,12 @@ class SampledVisitor final : public VNVisitor {
             sampleMember(memberRefp);
         }
         VL_RESTORER(m_inSampled);
-        m_inSampled = true;
+        // A value following the time reads the current value of the temps it reads
+        m_inSampled = !nodep->timed();
+        if (nodep->timed()) {
+            UASSERT_OBJ(m_inProcedure, nodep, "Value following the time outside a process");
+            m_timedFound = true;
+        }
         iterateChildren(nodep);
         nodep->replaceWith(nodep->exprp()->unlinkFrBack());
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
