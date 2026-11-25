@@ -5281,12 +5281,16 @@ public:
     int instrCount() const override { return widthInstrs(); }
 };
 class AstAssocSel final : public AstNodeSel {
+    bool m_refPin = false;  // Keep the element alive while a reference argument is in use
+
 public:
     AstAssocSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : ASTGEN_SUPER_AssocSel(fl, fromp, bitp) {
         dtypeFrom(VN_AS(fromp->dtypep()->skipRefp(), AssocArrayDType)->subDTypep());
     }
     ASTGEN_MEMBERS_AstAssocSel;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     const char* broken() const override;
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
@@ -5298,13 +5302,20 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     // Writes can insert
-    bool isGateOptimizable() const override { return !isLValue() && !impureAccessor(); }
+    bool isGateOptimizable() const override {
+        return !m_refPin && !isLValue() && !impureAccessor();
+    }
     bool isPredictOptimizable() const override { return false; }
     // Writing a missing element creates it
-    bool isPure() override { return AstNodeSel::isPure() && !isLValue() && !impureAccessor(); }
-    bool sameNode(const AstNode* samep) const override {
-        return sameAccessor(VN_DBG_AS(samep, AssocSel));
+    bool isPure() override {
+        return !m_refPin && AstNodeSel::isPure() && !isLValue() && !impureAccessor();
     }
+    bool sameNode(const AstNode* samep) const override {
+        return m_refPin == VN_DBG_AS(samep, AssocSel)->m_refPin
+               && sameAccessor(VN_DBG_AS(samep, AssocSel));
+    }
+    bool refPin() const { return m_refPin; }
+    void refPin(bool flag) { m_refPin = flag; }
     int instrCount() const override { return widthInstrs(); }
 };
 class AstDynArraySel final : public AstNodeSel {
@@ -5378,12 +5389,16 @@ public:
     void refPin(bool flag) { m_refPin = flag; }
 };
 class AstWildcardSel final : public AstNodeSel {
+    bool m_refPin = false;  // Keep the element alive while a reference argument is in use
+
 public:
     AstWildcardSel(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* bitp)
         : ASTGEN_SUPER_WildcardSel(fl, fromp, bitp) {
         dtypeFrom(VN_AS(fromp->dtypep()->skipRefp(), WildcardArrayDType)->subDTypep());
     }
     ASTGEN_MEMBERS_AstWildcardSel;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
     const char* broken() const override;
     void numberOperate(V3Number&, const V3Number&, const V3Number&) override { V3ERROR_NA; }
     string emitVerilog() override { return "%k(%l%f[%r])"; }
@@ -5395,13 +5410,20 @@ public:
     bool sizeMattersLhs() const override { return false; }
     bool sizeMattersRhs() const override { return false; }
     // Writes can insert
-    bool isGateOptimizable() const override { return !isLValue() && !impureAccessor(); }
+    bool isGateOptimizable() const override {
+        return !m_refPin && !isLValue() && !impureAccessor();
+    }
     bool isPredictOptimizable() const override { return false; }
     // Writing a missing element creates it
-    bool isPure() override { return AstNodeSel::isPure() && !isLValue() && !impureAccessor(); }
-    bool sameNode(const AstNode* samep) const override {
-        return sameAccessor(VN_DBG_AS(samep, WildcardSel));
+    bool isPure() override {
+        return !m_refPin && AstNodeSel::isPure() && !isLValue() && !impureAccessor();
     }
+    bool sameNode(const AstNode* samep) const override {
+        return m_refPin == VN_DBG_AS(samep, WildcardSel)->m_refPin
+               && sameAccessor(VN_DBG_AS(samep, WildcardSel));
+    }
+    bool refPin() const { return m_refPin; }
+    void refPin(bool flag) { m_refPin = flag; }
     int instrCount() const override { return widthInstrs(); }
 };
 class AstWordSel final : public AstNodeSel {

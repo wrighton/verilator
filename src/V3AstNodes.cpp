@@ -722,6 +722,16 @@ const char* AstAssocSel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), AssocArrayDType));
     return nullptr;
 }
+void AstAssocSel::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (refPin()) str << " [REFPIN]";
+}
+void AstAssocSel::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, writer);
+    dumpJsonBoolFuncIf(str, writerPure);
+    dumpJsonBoolFuncIf(str, refPin);
+    dumpJsonGen(str);
+}
 void AstAttrOf::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << attrType().ascii() << "]";
@@ -5790,6 +5800,16 @@ bool AstWildcardArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
 const char* AstWildcardSel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), WildcardArrayDType));
     return nullptr;
+}
+void AstWildcardSel::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (refPin()) str << " [REFPIN]";
+}
+void AstWildcardSel::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, writer);
+    dumpJsonBoolFuncIf(str, writerPure);
+    dumpJsonBoolFuncIf(str, refPin);
+    dumpJsonGen(str);
 }
 void AstWith::dump(std::ostream& str) const {
     Super::dump(str);

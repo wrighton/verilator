@@ -875,9 +875,8 @@ class TaskVisitor final : public VNVisitor {
         return assp;
     }
 
-    // Pass the element of a queue or dynamic array that ref argument 'pinp' is, or selects a
-    // member or element within, as a pin, which keeps a removed element alive while the call
-    // runs (IEEE 1800-2023 13.5.2)
+    // Pin the queue, dynamic or associative array element that ref argument 'pinp' is or
+    // selects within, keeping a removed element alive for the call (IEEE 1800-2023 13.5.2)
     static void pinElement(AstNodeExpr* pinp) {
         while (true) {
             if (const AstArraySel* const selp = VN_CAST(pinp, ArraySel)) {
@@ -892,6 +891,10 @@ class TaskVisitor final : public VNVisitor {
             if (selp->isLValue()) selp->refPin(true);
         } else if (AstQueueSel* const selp = VN_CAST(pinp, QueueSel)) {
             if (selp->isLValue()) selp->refPin(true);
+        } else if (AstAssocSel* const selp = VN_CAST(pinp, AssocSel)) {
+            selp->refPin(true);
+        } else if (AstWildcardSel* const selp = VN_CAST(pinp, WildcardSel)) {
+            selp->refPin(true);
         }
     }
 
