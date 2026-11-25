@@ -114,13 +114,14 @@
 //
 // Ordinary non-wired, non-I/O interface NETs also retain each driver's computed DATA/EN and
 // captured strength0/strength1. Asymmetric continuous drivers first split their enable into
-// EN&~DATA at strength0 and EN&DATA at strength1. Within one module/target/dotted/inlined/modport
+// EN&~DATA at strength0 and EN&DATA at strength1. Within one module/target/instance/modport
 // source context, actual-rank buckets then OR DATA&EN and EN, emitting one pair per occupied rank.
 // Local rank pairs live in the interface; external pairs write interface contribution slots.
 // The receiver masks weaker contributions per bit with cumulative higher-rank active enables.
 // Equal-rank DATA uses the existing two-state OR approximation, not general X resolution.
-// Distinct inlined contexts, including generate iterations, are not coalesced; repeated instances
-// of one driving module on one target can still share template slots.
+// An instance is identified by its path from the module as V3LinkDot resolved it, so drivers in
+// different named blocks or generate iterations reaching one instance share a source context;
+// repeated instances of one driving module on one target can still share template slots.
 //
 // There is a possible problem with equally strong assignments, because multiple assignments with
 // the same strength, but different values should result in x value, but these values are
