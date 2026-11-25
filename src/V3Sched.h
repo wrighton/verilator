@@ -24,12 +24,14 @@
 
 #include <array>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
 
 class SenExprBuilder;
+class SenTreeFinder;
 
 //============================================================================
 
@@ -81,8 +83,66 @@ inline void collectForceReadEdgeIgnores(const AstNodeProcedure* nodep, VarScopeS
     });
 }
 
-// Compute the implicit sensitivities of the given combinational process
-std::unordered_set<const AstVarScope*> computeImplicitSensitivities(AstNodeProcedure* procp);
+// Whether the accesses in the body of a called function are accesses of the calling logic:
+// the Verilog functions V3Task did not inline, but not tasks (IEEE 1800-2023 9.2.2.2.1)
+inline bool isLogicCallee(const AstCFunc* funcp) { return funcp->verilogFunction(); }
+// A variable access of logic
+using LogicAccessFunc = std::function<void(AstVarScope* vscp, VAccess access)>;
+// Call 'f' on each variable access in 'nodep', in tree order, and at each call of a logic
+// callee (see isLogicCallee), on its accesses of non-local variables. Of a static class
+// method, only its reads are accesses of the caller.
+void foreachLogicAccess(AstNode* nodep, const LogicAccessFunc& f);
+// A variable access of logic, by the reference
+using LogicRefFunc = std::function<void(const AstVarRef* refp, VAccess access)>;
+// As foreachLogicAccess, calling 'f' with the reference
+void foreachLogicRef(AstNode* nodep, const LogicRefFunc& f);
+// Call 'f' on each access of a non-local variable in the function 'callp' calls, if a logic
+// callee, and in the logic callees it calls, as foreachLogicAccess
+void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f);
+// Bits [first, second) of a variable
+using BitRange = std::pair<int, int>;
+// The bits of its variable a reference may access: those of the selects of elements of an
+// unpacked array and of packed selects of it, if any, with the bits of the elements of an
+// unpacked array in order. '*exactp' is set to whether it accesses all those bits, as at
+// constant positions.
+BitRange accessedBits(const AstVarRef* refp, bool* exactp = nullptr);
+// Disjoint bit ranges of a variable, in order
+class BitRanges final {
+    std::map<int, int> m_ranges;  // Disjoint, not adjacent ranges, by first bit
+
+public:
+    bool empty() const { return m_ranges.empty(); }
+    void add(BitRange range) {
+        auto it = m_ranges.upper_bound(range.first);
+        if (it != m_ranges.begin() && std::prev(it)->second >= range.first) {
+            --it;
+            range = {it->first, std::max(it->second, range.second)};
+            it = m_ranges.erase(it);
+        }
+        while (it != m_ranges.end() && it->first <= range.second) {
+            range.second = std::max(range.second, it->second);
+            it = m_ranges.erase(it);
+        }
+        m_ranges.emplace(range);
+    }
+    bool covers(const BitRange& range) const {
+        const auto it = m_ranges.upper_bound(range.first);
+        return it != m_ranges.begin() && std::prev(it)->second >= range.second;
+    }
+};
+// The sensitivity tree, from 'finder', of a hybrid process run by a change of any of 'vscps',
+// in the order 'procp' reads them
+AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
+                          const std::unordered_set<const AstVarScope*>& vscps);
+
+// The only process writing each variable, or nullptr if it has other writers
+using SoleWriterMap = std::unordered_map<const AstVarScope*, const AstNodeProcedure*>;
+SoleWriterMap computeSoleWriters(AstNetlist* netlistp);
+// Compute the implicit sensitivities of the given combinational process. 'excludedr' counts
+// the variables excluded as written by a user's always_comb.
+std::unordered_set<const AstVarScope*>
+computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
+                             size_t& excludedr);
 }  // namespace util
 
 //============================================================================
@@ -176,6 +236,7 @@ struct LogicClasses final {
     ProcessList m_comb;  // Combinational logic (logic with implicit sensitivities)
     ProcessList m_clocked;  // Clocked (or sequential) logic (logic with explicit sensitivities)
     ProcessList m_hybrid;  // Hybrid logic (combinational logic with some explicit sensitivities)
+    ProcessList m_changed;  // Hybrid logic run only by changes, not settled in 'stl'
     ProcessList m_postponed;  // Postponed logic ($strobe)
     ProcessList m_observed;  // Observed logic (contains AstAlwaysObserved)
     ProcessList m_reactive;  // Reactive logic (contains AstAlwaysReactive)
