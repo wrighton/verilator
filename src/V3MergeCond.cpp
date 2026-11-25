@@ -82,7 +82,6 @@
 #include "V3VNUserAllocator.h"
 
 #include <queue>
-#include <set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -106,46 +105,83 @@ AstCond* extractCondFromRhs(AstNode* rhsp) {
     return nullptr;
 }
 
-// Predicate to check if two sets are disjoint. This is stable, as we only need
-// to determine if the sets contain a shared element, which is a boolean
-// property. It is also efficient as we use sorted sets, and therefore can
-// enumerate elements in order (what the ordering is, is unimportant), meaning
-// the worst case complexity is O(size of smaller set).
-bool areDisjoint(const std::set<const AstVar*>& a, const std::set<const AstVar*>& b) {
-    if (a.empty() || b.empty()) return true;
-    const auto endA = a.end();
-    const auto endB = b.end();
-    auto itA = a.begin();
-    auto itB = b.begin();
-    while (true) {
-        if (*itA == *itB) return false;
-        if (std::less<const AstVar*>{}(*itA, *itB)) {
-            itA = std::lower_bound(++itA, endA, *itB);
-            if (itA == endA) return true;
-        } else {
-            itB = std::lower_bound(++itB, endB, *itA);
-            if (itB == endB) return true;
-        }
-    }
-}
-
 //######################################################################
 // Structure containing information required for code motion/merging
 
+// The variable references under the statements analyzed, in visit order, so the references
+// under a statement are a contiguous range. Storing ranges rather than variable sets of every
+// statement keeps memory linear in the tree size, as a statement's sets would also hold all of
+// its sub-statements' variables. Whether two statements access a variable in conflicting ways
+// is found by testing the references of the smaller range against the work-item-wide read and
+// write indices of their variables, restricted to the other range.
+struct StmtVarRefs final {
+    using Indices = std::unordered_map<const AstVar*, std::vector<size_t>>;
+    std::vector<std::pair<const AstVar*, VAccess>> m_refs;  // References, in visit order
+    Indices m_reads;  // Indices into m_refs of the reads of each variable, in increasing order
+    Indices m_writes;  // Indices into m_refs of the writes of each variable, in increasing order
+    // References charged for range tests, as an entry count for statistics; the binary searches
+    // of the indices are not counted
+    mutable size_t m_work = 0;
+    // Whether indices has an index of varp in [begin, end)
+    static bool inRange(const Indices& indices, const AstVar* varp, size_t begin, size_t end) {
+        const auto it = indices.find(varp);
+        if (it == indices.end()) return false;
+        const auto posIt = std::lower_bound(it->second.begin(), it->second.end(), begin);
+        return posIt != it->second.end() && *posIt < end;
+    }
+    // Whether a reference in [begin, end) writes varp
+    bool writes(const AstVar* varp, size_t begin, size_t end) const {
+        return inRange(m_writes, varp, begin, end);
+    }
+    // Whether a reference in one range writes a variable a reference in the other range reads or
+    // writes. Tests the references of the smaller range against the indices restricted to the
+    // other range.
+    bool conflict(size_t aBegin, size_t aEnd, size_t bBegin, size_t bEnd) const {
+        if (aEnd - aBegin > bEnd - bBegin) {
+            std::swap(aBegin, bBegin);
+            std::swap(aEnd, bEnd);
+        }
+        m_work += aEnd - aBegin;
+        for (size_t i = aBegin; i < aEnd; ++i) {
+            const AstVar* const varp = m_refs[i].first;
+            const VAccess access = m_refs[i].second;
+            if (access.isWriteOrRW()
+                && (inRange(m_reads, varp, bBegin, bEnd)
+                    || inRange(m_writes, varp, bBegin, bEnd))) {
+                return true;
+            }
+            if (access.isReadOrRW() && inRange(m_writes, varp, bBegin, bEnd)) return true;
+        }
+        return false;
+    }
+};
+
 struct StmtProperties final {
     AstNodeExpr* m_condp = nullptr;  // The condition expression, if a conditional node
-    std::set<const AstVar*> m_rdVars;  // Variables read by this statement
-    std::set<const AstVar*> m_wrVars;  // Variables written by this statement
+    size_t m_refBegin = 0;  // Start of the StmtVarRefs::m_refs of this statement
+    size_t m_refEnd = 0;  // End of the StmtVarRefs::m_refs of this statement, exclusive
     bool m_isFence = false;  // Nothing should move across this statement, nor should it be merged
     bool m_sideEffect = false;  // Statement may have side effect, without access to model state
     bool m_implPubRd = false;  // Statement may implicitly read public state (without VarRef)
     bool m_implPubWr = false;  // Statement may implicitly write public state (without VarRef)
     bool m_explPubRef = false;  // Statement explicitly references public state via VarRef
     AstNodeStmt* m_prevWithSameCondp = nullptr;  // Previous node in same list, with same condition
-    bool writesConditionVar(bool condPubWritable) const {
-        // This relies on MarkVarsVisitor having been called on the condition node
-        for (const AstVar* const varp : m_wrVars) {
-            if (varp->user1()) return true;
+    // Whether this statement writes one of condVarps, the variables of a condition, which have
+    // user1 set. Searches the write indices of condVarps, or tests the statement's references if
+    // fewer.
+    bool writesConditionVar(const StmtVarRefs& refs, const std::vector<const AstVar*>& condVarps,
+                            bool condPubWritable) const {
+        if (condVarps.size() < m_refEnd - m_refBegin) {
+            refs.m_work += condVarps.size();
+            for (const AstVar* const varp : condVarps) {
+                if (refs.writes(varp, m_refBegin, m_refEnd)) return true;
+            }
+        } else {
+            refs.m_work += m_refEnd - m_refBegin;
+            for (size_t i = m_refBegin; i < m_refEnd; ++i) {
+                const std::pair<const AstVar*, VAccess>& ref = refs.m_refs[i];
+                if (ref.second.isWriteOrRW() && ref.first->user1()) return true;
+            }
         }
         // If the condition contains a public variable, check if it might be written
         if (condPubWritable && m_implPubWr) return true;
@@ -172,6 +208,7 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
     // AstNode::user4       -> Used by V3Hasher
 
     StmtPropertiesAllocator& m_stmtProperties;  // Properties of each statement
+    StmtVarRefs& m_refs;  // References under the statements
 
     // MEMBERS
     V3Hasher m_hasher;  // Used by V3DupFinder
@@ -230,14 +267,14 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
             }
         }
 
-        // Analyze this statement
+        // Analyze this statement. Its references, including those of nested statements, are
+        // added to m_refs while analyzing it.
+        m_propsp->m_refBegin = m_refs.m_refs.size();
         analyzeNode(nodep);
+        m_propsp->m_refEnd = m_refs.m_refs.size();
 
         // If there is an enclosing statement, propagate properties upwards
         if (outerPropsp) {
-            // Add all rd/wr vars to outer statement
-            outerPropsp->m_rdVars.insert(m_propsp->m_rdVars.cbegin(), m_propsp->m_rdVars.cend());
-            outerPropsp->m_wrVars.insert(m_propsp->m_wrVars.cbegin(), m_propsp->m_wrVars.cend());
             // Propagate flags to enclosing statement
             outerPropsp->m_isFence |= m_propsp->m_isFence;
             outerPropsp->m_sideEffect |= m_propsp->m_sideEffect;
@@ -251,8 +288,9 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
         const VAccess access = nodep->access();
         AstVar* const varp = nodep->varp();
         // Gather read and written variables
-        if (access.isReadOrRW()) m_propsp->m_rdVars.insert(varp);
-        if (access.isWriteOrRW()) m_propsp->m_wrVars.insert(varp);
+        if (access.isReadOrRW()) m_refs.m_reads[varp].push_back(m_refs.m_refs.size());
+        if (access.isWriteOrRW()) m_refs.m_writes[varp].push_back(m_refs.m_refs.size());
+        m_refs.m_refs.emplace_back(varp, access);
         if (varp->isSigPublic() || varp->isWrittenByDpi() || varp->isReadByDpi()) {
             m_propsp->m_explPubRef = true;
         }
@@ -319,15 +357,18 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
     }
 
     // CONSTRUCTOR
-    CodeMotionAnalysisVisitor(AstNode* nodep, StmtPropertiesAllocator& stmtProperties)
-        : m_stmtProperties{stmtProperties} {
+    CodeMotionAnalysisVisitor(AstNode* nodep, StmtPropertiesAllocator& stmtProperties,
+                              StmtVarRefs& refs)
+        : m_stmtProperties{stmtProperties}
+        , m_refs{refs} {
         iterateAndNextConstNull(nodep);
     }
 
 public:
-    // Analyze the statement list starting at nodep, filling in stmtProperties.
-    static void analyze(AstNode* nodep, StmtPropertiesAllocator& stmtProperties) {
-        CodeMotionAnalysisVisitor{nodep, stmtProperties};
+    // Analyze the statement list starting at nodep, filling in stmtProperties and refs.
+    static void analyze(AstNode* nodep, StmtPropertiesAllocator& stmtProperties,
+                        StmtVarRefs& refs) {
+        CodeMotionAnalysisVisitor{nodep, stmtProperties, refs};
     }
 };
 
@@ -344,6 +385,7 @@ class CodeMotionOptimizeVisitor final : public VNVisitor {
     VNUser4InUse m_user4InUse;
 
     const StmtPropertiesAllocator& m_stmtProperties;  // Properties of each statement
+    const StmtVarRefs& m_refs;  // References under the statements
 
     // MEMBERS
 
@@ -361,11 +403,12 @@ class CodeMotionOptimizeVisitor final : public VNVisitor {
         if (aProps.m_implPubWr && bPubRef) return false;
         const bool aPubRef = aProps.m_implPubWr || aProps.m_implPubRd || aProps.m_explPubRef;
         if (aPubRef && bProps.m_implPubWr) return false;
-        // If either statement writes a variable that the other reads, they are not swappable
-        if (!areDisjoint(aProps.m_rdVars, bProps.m_wrVars)) return false;
-        if (!areDisjoint(bProps.m_rdVars, aProps.m_wrVars)) return false;
-        // If they both write to the same variable, they are not swappable
-        if (!areDisjoint(aProps.m_wrVars, bProps.m_wrVars)) return false;
+        // If either statement writes a variable that the other reads or writes, they are not
+        // swappable
+        if (m_refs.conflict(aProps.m_refBegin, aProps.m_refEnd, bProps.m_refBegin,
+                            bProps.m_refEnd)) {
+            return false;
+        }
         // Otherwise good to go
         return true;
     }
@@ -449,8 +492,10 @@ class CodeMotionOptimizeVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override {}  // Ignore all non-statements
 
     // CONSTRUCTOR
-    CodeMotionOptimizeVisitor(AstNode* nodep, const StmtPropertiesAllocator& stmtProperties)
-        : m_stmtProperties{stmtProperties} {
+    CodeMotionOptimizeVisitor(AstNode* nodep, const StmtPropertiesAllocator& stmtProperties,
+                              const StmtVarRefs& refs)
+        : m_stmtProperties{stmtProperties}
+        , m_refs{refs} {
         // We assert the given node is at the head of the list otherwise we might move a node
         // before the given node. This is easy to fix in the above iteration with a check on a
         // boundary node we should not move past, if we ever need to do so.
@@ -463,8 +508,9 @@ class CodeMotionOptimizeVisitor final : public VNVisitor {
 public:
     // Given an AstNode list (held via AstNode::nextp()), move conditional statements as close
     // together as possible
-    static AstNode* optimize(AstNode* nodep, const StmtPropertiesAllocator& stmtProperties) {
-        { CodeMotionOptimizeVisitor{nodep, stmtProperties}; }
+    static AstNode* optimize(AstNode* nodep, const StmtPropertiesAllocator& stmtProperties,
+                             const StmtVarRefs& refs) {
+        { CodeMotionOptimizeVisitor{nodep, stmtProperties, refs}; }
         // It is possible for the head of the list to be moved later such that it is no longer
         // in head position. If so, rewind the list and return the new head.
         while (nodep->backp()->nextp() == nodep) nodep = nodep->backp();
@@ -477,7 +523,7 @@ public:
 
 class MergeCondVisitor final : public VNVisitor {
     // NODE STATE
-    // AstVar::user1        -> bool: Set for variables referenced by m_mgCondp
+    // AstVar::user1        -> bool: Set for variables referenced by m_mgCondp, in m_mgCondVarps
     //                         (Only below MergeCondVisitor::process).
     // AstNode::user2       -> bool: Marking node as included in merge because cheap to duplicate
     //                         (Only below MergeCondVisitor::process).
@@ -492,6 +538,7 @@ class MergeCondVisitor final : public VNVisitor {
     VDouble0 m_statMergedItems;  // Statistic tracking
     VDouble0 m_statCandidateItems;  // Statistic tracking
     VDouble0 m_statLongestList;  // Statistic tracking
+    VDouble0 m_statVarEntries;  // Variable references recorded, and StmtVarRefs::m_work
 
     AstNode* m_mgFirstp = nullptr;  // First node in merged sequence
     AstNodeExpr* m_mgCondp = nullptr;  // The condition of the first node
@@ -503,6 +550,8 @@ class MergeCondVisitor final : public VNVisitor {
     std::queue<AstNode*>* m_workQueuep = nullptr;  // Node lists (via AstNode::nextp()) to merge
     // Statement properties for code motion and merging
     StmtPropertiesAllocator* m_stmtPropertiesp = nullptr;
+    const StmtVarRefs* m_refsp = nullptr;  // References under the statements
+    std::vector<const AstVar*> m_mgCondVarps;  // Variables of m_mgCondp
 
     // METHODS
 
@@ -522,16 +571,18 @@ class MergeCondVisitor final : public VNVisitor {
             // then memory is released immediately.
             StmtPropertiesAllocator stmtProperties;
             m_stmtPropertiesp = &stmtProperties;
+            StmtVarRefs refs;
+            m_refsp = &refs;
 
             // Pop off current work item
             AstNode* currp = m_workQueuep->front();
             m_workQueuep->pop();
 
             // Analyze sub-tree list for code motion and conditional merging
-            CodeMotionAnalysisVisitor::analyze(currp, stmtProperties);
+            CodeMotionAnalysisVisitor::analyze(currp, stmtProperties, refs);
             // Perform the code motion within the whole sub-tree list
             if (v3Global.opt.fMergeCondMotion()) {
-                currp = CodeMotionOptimizeVisitor::optimize(currp, stmtProperties);
+                currp = CodeMotionOptimizeVisitor::optimize(currp, stmtProperties, refs);
             }
 
             // Merge conditionals in the whole sub-tree list (this might create new work items)
@@ -540,9 +591,17 @@ class MergeCondVisitor final : public VNVisitor {
             // Close pending merge, if there is one at the end of the whole sub-tree list
             if (m_mgFirstp) mergeEnd();
             m_stmtPropertiesp = nullptr;
+            m_refsp = nullptr;
+            m_statVarEntries += refs.m_refs.size() + refs.m_work;
         } while (!m_workQueuep->empty());
 
         m_workQueuep = nullptr;
+    }
+
+    // Whether nodep writes a variable of the pending merge's condition
+    bool writesConditionVar(const AstNodeStmt* nodep) {
+        return (*m_stmtPropertiesp)(nodep).writesConditionVar(*m_refsp, m_mgCondVarps,
+                                                              m_mgCondPubWritable);
     }
 
     // Skip past AstArraySel and AstWordSel with const index
@@ -777,6 +836,7 @@ class MergeCondVisitor final : public VNVisitor {
         m_mgNextp = nullptr;
         m_mgCondPubWritable = false;
         AstNode::user1ClearTree();  // Clear marked variables
+        m_mgCondVarps.clear();
         AstNode::user2ClearTree();
         // Merge recursively within the branches of an un-merged AstNodeIF
         if (recursivep) {
@@ -815,15 +875,16 @@ class MergeCondVisitor final : public VNVisitor {
             // Mark variable references in the condition, record if a public variable is involved
             condp->foreach([&](const AstVarRef* nodep) {
                 AstVar* const varp = nodep->varp();
-                varp->user1(1);
+                if (!varp->user1SetOnce()) m_mgCondVarps.push_back(varp);
                 if (varp->isSigPublic() || varp->isWrittenByDpi()) m_mgCondPubWritable = true;
             });
             // Now check again if mergeable. We need this to pick up assignments to conditions,
             // e.g.: 'c = c ? a : b' at the beginning of the list, which is in fact not mergeable
             // because it updates the condition. We simply bail on these.
-            if ((*m_stmtPropertiesp)(nodep).writesConditionVar(m_mgCondPubWritable)) {
+            if (writesConditionVar(nodep)) {
                 // Clear marked variables
                 AstNode::user1ClearTree();
+                m_mgCondVarps.clear();
                 m_mgCondPubWritable = false;
                 // We did not add to the list
                 return false;
@@ -837,7 +898,7 @@ class MergeCondVisitor final : public VNVisitor {
                 AstNodeStmt* const backp = VN_CAST(m_mgFirstp->backp(), NodeStmt);
                 if (!backp || backp->nextp() != m_mgFirstp) break;  // Don't move up the tree
                 const StmtProperties& props = (*m_stmtPropertiesp)(backp);
-                if (props.m_isFence || props.writesConditionVar(m_mgCondPubWritable)) break;
+                if (props.m_isFence || writesConditionVar(backp)) break;
                 if (isSimplifiableNode(backp)) {
                     ++m_listLenght;
                     m_mgFirstp = backp;
@@ -888,7 +949,7 @@ class MergeCondVisitor final : public VNVisitor {
         if (props.m_isFence) return false;  // Fence node never mergeable
         // If the statement writes a condition variable of a pending merge,
         // we must end the pending merge
-        if (m_mgFirstp && props.writesConditionVar(m_mgCondPubWritable)) mergeEnd();
+        if (m_mgFirstp && writesConditionVar(nodep)) mergeEnd();
         return true;  // Now surely mergeable
     }
 
@@ -950,6 +1011,7 @@ public:
         V3Stats::addStat("Optimizations, MergeCond candidate items", m_statCandidateItems);
         V3Stats::addStat("Optimizations, MergeCond merged items", m_statMergedItems);
         V3Stats::addStat("Optimizations, MergeCond longest merge", m_statLongestList);
+        V3Stats::addStat("Optimizations, MergeCond variable entries", m_statVarEntries);
     }
 };
 
