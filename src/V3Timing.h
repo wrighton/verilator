@@ -30,8 +30,9 @@ public:
     // Choose whether std::mailbox waits on its wait queues, while calls tell if they are pure
     static void chooseMailboxWaits(AstNetlist* nodep) VL_MT_DISABLED;
     // Scale a delay in the given time unit to time precision ticks, rounding real delays; #1step
-    // is one tick
-    static AstNodeExpr* delayToTicks(AstNodeExpr* valuep, VTimescale timeunit) VL_MT_DISABLED;
+    // is one tick. With 'ticksPerUnitp', an integral delay is left for the caller to scale by it.
+    static AstNodeExpr* delayToTicks(AstNodeExpr* valuep, VTimescale timeunit,
+                                     uint64_t* ticksPerUnitp = nullptr) VL_MT_DISABLED;
     // Move timing control 'controlp' of 'nodep' (intra-assignment, or of '->>') to a statement
     // holding 'nodep' after it; return that statement, or nullptr if there is no timing control
     static AstNodeStmt* factorOutTimingControl(AstNodeStmt* nodep,
