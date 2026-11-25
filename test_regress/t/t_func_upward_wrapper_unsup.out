@@ -1,0 +1,7 @@
+%Error-UNSUPPORTED: t/t_func_upward_wrapper_unsup.v:17:33: Unsupported: Upwards reference to parameter 'P' with a different data type in each instance.
+                                                         : ... note: In instance 't.wb.m.l'
+                                                         : ... Suggest declaring the parameter with an explicit data type
+   17 |   initial sized = int'(wide_mid.P);   
+      |                                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
