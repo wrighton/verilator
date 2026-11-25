@@ -8,18 +8,47 @@
 // specializations of a wrapper
 
 module t;
+  wrapper #(.P(3)) a ();
+  wrapper #(.P(5)) b ();
   wide_wrapper #(.P(4'd3)) wa ();
   wide_wrapper #(.P(8'd5)) wb ();
 endmodule
 
+module leaf;
+  int got;
+  initial got = mid.read();  // Default value differs
+endmodule
+
+module mid #(
+    parameter int P = 3
+);
+  function automatic int read(input int v = P);
+    return v;
+  endfunction
+  leaf l ();
+endmodule
+
+module wrapper #(
+    parameter int P = 3
+);
+  mid #(.P(P)) m ();
+endmodule
+
 module wide_leaf;
   int sized;
-  initial sized = int'(wide_mid.P);  // Width differs
+  int got;
+  initial begin
+    sized = int'(wide_mid.P);  // Width differs
+    got = wide_mid.read();  // Default value differs
+  end
 endmodule
 
 module wide_mid #(
     parameter P = 4'd3
 );
+  function automatic int read(input int v = int'(P));
+    return v;
+  endfunction
   wide_leaf l ();
 endmodule
 
