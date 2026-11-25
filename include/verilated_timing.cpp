@@ -73,6 +73,9 @@ void VlCoroutineHandle::resume() {
     // Only null if we have a fork..join_any and one of the other child processes resumed the
     // main process
     if (VL_LIKELY(m_coro)) {
+#ifdef VL_DEBUG
+        VerilatedEvalLoop::t_lastResumed = m_fileline;
+#endif
         VL_DEBUG_IF(VL_DBG_MSGF("             Resuming: "); dump(););
         VlDelayScheduler* const prevReactivep = t_reactivep;
         t_reactivep = m_reactivep;
