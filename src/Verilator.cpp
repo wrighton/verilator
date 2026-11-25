@@ -694,7 +694,8 @@ static void process() {
         if (v3Global.usesReactiveTiming()) {
             // Program threads are held by the delay scheduler
             v3warn(E_UNSUPPORTED, "Unsupported: --lib-create with --timing and program blocks");
-        } else if (v3Global.rootp()->delaySchedulerp()) {
+        } else if (V3Timing::delaysReachable(v3Global.rootp())) {
+            // Delays in classes or packages the library never calls are not run
             v3warn(E_UNSUPPORTED, "Unsupported: --lib-create with --timing and delays");
         }
         V3ProtectLib::protect();
