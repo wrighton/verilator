@@ -403,6 +403,15 @@ void TriggerKit::addExtraTriggerAssignment(AstVarScope* vscp, uint32_t index) co
     m_compVecp->prependStmtsp(setp);
 }
 
+bool TriggerKit::supportsValueChange(const AstNodeDType* dtypep) {
+    if (const AstBasicDType* const bdtypep = VN_CAST(dtypep, BasicDType)) {
+        return !bdtypep->isEvent() && !bdtypep->isString()
+               && bdtypep->keyword() != VBasicDTypeKwd::CHANDLE;
+    }
+    return VN_IS(dtypep, PackArrayDType) || VN_IS(dtypep, UnpackArrayDType)
+           || VN_IS(dtypep, NodeUOrStructDType) || VN_IS(dtypep, ClassRefDType);
+}
+
 // Value-change detection for a single interface member VarScope written through a VIF.
 // Creates: trigger[bit] = (vscp != prev); prev = vscp;
 void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc* initFuncp,
@@ -415,19 +424,7 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
     FileLine* const flp = netlistp->fileline();
     AstNodeDType* const dtypep = instVscp->dtypep()->skipRefp();
 
-    // Queues and dynamic arrays compare element by element, so check their element type
-    const AstNodeDType* elemDtypep = dtypep;
-    while (VN_IS(elemDtypep, QueueDType) || VN_IS(elemDtypep, DynArrayDType)) {
-        elemDtypep = elemDtypep->subDTypep()->skipRefp();
-    }
-    // Events cannot be compared, also when nested deeper, e.g. in a queue of event arrays
-    const AstNodeDType* leafDtypep = elemDtypep;
-    while (leafDtypep->isNonPackedArray()) leafDtypep = leafDtypep->subDTypep()->skipRefp();
-    // Reject types that do not support value-change comparison
-    const AstBasicDType* const bdtypep = VN_CAST(elemDtypep, BasicDType);
-    if (leafDtypep->isEvent() || (bdtypep && bdtypep->keyword() == VBasicDTypeKwd::CHANDLE)
-        || (!bdtypep && !VN_IS(elemDtypep, PackArrayDType) && !VN_IS(elemDtypep, UnpackArrayDType)
-            && !VN_IS(elemDtypep, NodeUOrStructDType) && !VN_IS(elemDtypep, ClassRefDType))) {
+    if (!supportsValueChange(dtypep)) {
         instVscp->v3warn(E_UNSUPPORTED, "Unsupported: virtual interface trigger on "
                                             << dtypep->prettyDTypeNameQ() << " type");
         return;
@@ -461,7 +458,7 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
         cmhp->dtypeSetBit();
         neqp = cmhp;
     } else {
-        neqp = AstNeq::newTyped(flp, rdInst(instVscp), rdPrev(prevVscp));
+        neqp = new AstNeq{flp, rdInst(instVscp), rdPrev(prevVscp)};
     }
 
     // Build post-update: prev = inst
