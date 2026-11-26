@@ -174,12 +174,15 @@ class UndrivenVarEntry final {
     std::vector<bool> m_bitFlags;  // Used/Driven on each subbit
     const AstNode* m_usedNotDrivenp = nullptr;  // First read before any write
     bool m_usedWhole = false;  // Whole variable has been read/observed
+    // Driven by other than a constant z, which drives nothing, also through output ports
+    bool m_valueDriven = false;
 
     // Driver counts for the port-connection MULTIDRIVEN check
     const AstNode* m_initDriverp = nullptr;  // Lowered declaration initial value
     int m_contDriverCount = 0;  // Real user continuous-assign drivers
     const AstNode* m_contDriverp = nullptr;  // First of them
     std::vector<const AstPin*> m_pinps;  // Whole-net output pin connections
+    std::vector<const AstPin*> m_valuePinps;  // All output pin connections writing it
 
     enum : uint8_t {
         FLAG_USED = 0,  // Bit has been read/observed
@@ -213,13 +216,6 @@ private:
         return isDrivenWhole() || m_bitFlags[bit * FLAGS_PER_BIT + FLAG_DRIVEN];
     }
     int bitCount() const { return m_bitFlags.size() / FLAGS_PER_BIT; }
-    bool anyBitDriven() const {
-        if (isDrivenWhole()) return true;
-        for (int bit = 0; bit < bitCount(); ++bit) {
-            if (m_bitFlags[bit * FLAGS_PER_BIT + FLAG_DRIVEN]) return true;
-        }
-        return false;
-    }
     void recordUsedNotDriven(const AstNode* nodep) {
         if (!m_usedNotDrivenp) m_usedNotDrivenp = nodep;
     }
@@ -276,6 +272,9 @@ public:
         UINFO(9, "set d[*] " << m_varp->name() << " " << nodep);
         m_driver.drivenWhole();
     }
+    void valueDriven() { m_valueDriven = true; }
+    bool isValueDriven() const { return m_valueDriven; }
+    const std::vector<const AstPin*>& valuePinps() const { return m_valuePinps; }
     UndrivenDriver& driver() { return m_driver; }
     UndrivenDriver& leafDriver(int leaf, int leafCount) {
         if (m_leafDrivers.empty()) m_leafDrivers.resize(leafCount);
@@ -299,6 +298,7 @@ public:
     const AstNode* contDriverp() const { return m_contDriverp; }
     // Whole-net output pin; counted as a driver at report time
     void addPinDriver(const AstPin* const pinp) { m_pinps.push_back(pinp); }
+    void addValuePin(const AstPin* const pinp) { m_valuePinps.push_back(pinp); }
     bool isDrivenWhole() const { return m_driver.isDrivenWhole(); }
     void usedBit(int bit, int width, const AstNode* nodep) {
         UINFO(9, "set u[" << (bit + width - 1) << ":" << bit << "] " << m_varp->name());
@@ -397,9 +397,9 @@ public:
             const AstNode* drivingPin2p = nullptr;
             for (const AstPin* const pinp : m_pinps) {
                 const AstVar* const childVarp = pinp->modVarp();
-                const UndrivenVarEntry* const childEntry
+                UndrivenVarEntry* const childEntry
                     = reinterpret_cast<UndrivenVarEntry*>(childVarp->user1p());
-                if (!childEntry || !childEntry->anyBitDriven()) continue;
+                if (!childEntry || !childEntry->isValueDriven()) continue;
                 if (!drivingPin1p)
                     drivingPin1p = pinp->exprp();
                 else if (!drivingPin2p)
@@ -574,7 +574,9 @@ class UndrivenVisitor final : public VNVisitorConst {
     bool m_inFTaskRef = false;  // In function or task call
     bool m_inInoutOrRefPin = false;  // Connected to pin that is inout
     const AstPin* m_drivingPinp = nullptr;  // In a pin of an output port, which drives its net
+    bool m_primitiveCell = false;  // In an instance of a user-defined primitive
     bool m_contAssignZExempt = false;  // Current continuous assign RHS may be all-Z (open-drain)
+    bool m_contAssignZ = false;  // Current continuous assign RHS is a constant z
     bool m_inSelLhs = false;  // Iterating the fromp of a select (a partial write target)
     int m_memberSelLsb = 0;  // Bit offset through nested packed selections of a member
     int m_memberSelWidth = 0;  // Selected member width, or zero for a whole-member access
@@ -768,6 +770,15 @@ class UndrivenVisitor final : public VNVisitorConst {
     static bool isZExemptDriver(AstNodeExpr* nodep) {
         if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().isAllZ();
         return isZDataPath(nodep);
+    }
+    // Record a write in an output port connection, which drives with the port's drivers, else
+    // whether a write other than of a constant z drives a value, as a primitive's output does
+    void valueWrite(UndrivenVarEntry* entryp, int usr) const {
+        if (m_drivingPinp && !m_primitiveCell) {
+            if (usr == 1) entryp->addValuePin(m_drivingPinp);
+        } else if (!m_contAssignZ) {
+            entryp->valueDriven();
+        }
     }
     // A continuous-assign write to a driver net, not Z-exempt and not the
     // net's own lowered declaration initializer, counts as a driver. The
@@ -1087,13 +1098,17 @@ class UndrivenVisitor final : public VNVisitorConst {
                 || nodep->hasUserInit() || nodep->isSigUserRWPublic()
                 || (m_taskp && (m_taskp->dpiImport() || m_taskp->dpiExport()))) {
                 entryp->drivenWhole(nodep);
+                entryp->valueDriven();
             }
             if ((nodep->isWritable() && !funcInout) || nodep->isSigPublic()
                 || nodep->isSigUserRWPublic() || nodep->isSigUserRdPublic()
                 || (m_taskp && (m_taskp->dpiImport() || m_taskp->dpiExport()))) {
                 entryp->usedWhole(nodep);
             }
-            if (nodep->valuep()) entryp->drivenWhole(nodep->valuep());
+            if (nodep->valuep()) {
+                entryp->drivenWhole(nodep->valuep());
+                entryp->valueDriven();
+            }
         }
         // Discover variables used in bit definitions, etc
         iterateChildrenConst(nodep);
@@ -1156,6 +1171,7 @@ class UndrivenVisitor final : public VNVisitorConst {
             } else {
                 entryp->drivenWhole(nodep);
             }
+            if (!m_contAssignZ) entryp->valueDriven();
         }
         if (m_inBBox || nodep->access().isReadOrRW()) {
             if (m_memberSelWidth) {
@@ -1196,6 +1212,7 @@ class UndrivenVisitor final : public VNVisitorConst {
                         warnAlwCombOrder(varrefp, entryp->firstUsedNotDrivenp());
                     }
                     entryp->drivenBit(lsb, nodep->width());
+                    valueWrite(entryp, usr);
                     // Partial-range continuous assigns count as drivers too
                     if (usr == 1 && isContDriver(varrefp)) entryp->addContDriver(varrefp);
                 }
@@ -1247,7 +1264,9 @@ class UndrivenVisitor final : public VNVisitorConst {
             if (m_inUncheckedWrite && nodep->access().isWriteOrRW()) {
                 // An override or preload drives the variable but is not a competing writer.
                 entryp->drivenWhole(nodep);
+                valueWrite(entryp, usr);
             } else if (m_inBBox || nodep->access().isWriteOrRW()) {
+                if (!m_inInitialSetup || nodep->varp()->hasUserInit()) valueWrite(entryp, usr);
                 if (usr == 2 && m_alwaysCombp && entryp->isUsedNotDrivenAny()) {
                     UINFO(9, " Full bus.  Entryp=" << cvtToHex(entryp));
                     warnAlwCombOrder(nodep, entryp->firstUsedNotDrivenp());
@@ -1302,8 +1321,10 @@ class UndrivenVisitor final : public VNVisitorConst {
                     else if (isContDriver(nodep))  // always true: caller gated all conditions
                         entryp->addContDriver(nodep);
                 }
-                if (m_drivingPinp && m_drivingPinp->exprp() == nodep)
-                    entryp->addPinDriver(m_drivingPinp);
+            }
+            if (usr == 1 && nodep->access().isWriteOrRW() && m_drivingPinp
+                && m_drivingPinp->exprp() == nodep && isDriverNet(nodep->varp())) {
+                entryp->addPinDriver(m_drivingPinp);
             }
         }
     }
@@ -1350,6 +1371,9 @@ class UndrivenVisitor final : public VNVisitorConst {
         m_inContAssign = true;
         VL_RESTORER(m_contAssignZExempt);
         m_contAssignZExempt = isZExemptDriver(nodep->rhsp());
+        VL_RESTORER(m_contAssignZ);
+        const AstConst* const constp = VN_CAST(nodep->rhsp(), Const);
+        m_contAssignZ = constp && constp->num().isAllZ();
         // The flagged assign is the net's lowered declaration initializer
         VL_RESTORER(m_inDeclInitAssign);
         m_inDeclInitAssign = nodep->declInit();
@@ -1469,6 +1493,11 @@ class UndrivenVisitor final : public VNVisitorConst {
         m_taskp = nodep;
         iterateChildrenConst(nodep);
     }
+    void visit(AstCell* nodep) override {
+        VL_RESTORER(m_primitiveCell);
+        m_primitiveCell = VN_IS(nodep->modp(), Primitive);
+        iterateChildrenConst(nodep);
+    }
     void visit(AstPin* nodep) override {
         VL_RESTORER(m_inInoutOrRefPin);
         m_inInoutOrRefPin = nodep->modVarp()->isInoutOrRef();
@@ -1498,7 +1527,36 @@ public:
         iterateConst(nodep);
     }
 
+    // An output port connection drives a value if its port does, see valueWrite
+    void propagateValueDriven() {
+        // Entries of variables written by each output port connection, so visited once each
+        std::unordered_map<const UndrivenVarEntry*, std::vector<UndrivenVarEntry*>> parentps;
+        std::vector<UndrivenVarEntry*> work;
+        for (UndrivenVarEntry* const entryp : m_entryps[1]) {
+            if (entryp->isValueDriven()) work.push_back(entryp);
+            for (const AstPin* const pinp : entryp->valuePinps()) {
+                V3Global::opCountInc();
+                const UndrivenVarEntry* const childp
+                    = reinterpret_cast<UndrivenVarEntry*>(pinp->modVarp()->user1p());
+                if (childp) parentps[childp].push_back(entryp);
+            }
+        }
+        while (!work.empty()) {
+            const UndrivenVarEntry* const entryp = work.back();
+            work.pop_back();
+            const auto it = parentps.find(entryp);
+            if (it == parentps.end()) continue;
+            for (UndrivenVarEntry* const parentp : it->second) {
+                V3Global::opCountInc();
+                if (parentp->isValueDriven()) continue;
+                parentp->valueDriven();
+                work.push_back(parentp);
+            }
+        }
+    }
+
     ~UndrivenVisitor() override {
+        propagateValueDriven();
         for (UndrivenVarEntry* ip : m_entryps[1]) ip->reportViolations();
         for (int usr = 1; usr < 3; ++usr) {
             for (UndrivenVarEntry* ip : m_entryps[usr]) delete ip;
