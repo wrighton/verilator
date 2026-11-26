@@ -299,6 +299,11 @@ class DeadVisitor final : public VNVisitor {
 
     // cppcheck-suppress constParameterPointer
     void checkAll(AstNode* nodep) {
+        // A block keeps the count of its disables, also where nothing else references it, as
+        // in a specialization of its module whose block another module disables elsewhere
+        if (const AstBegin* const beginp = VN_CAST(nodep, Begin)) {
+            if (AstVar* const countp = beginp->disableCountp()) countp->user1Inc();
+        }
         if (AstNode* const subnodep = nodep->dtypep()) {
             if (nodep != subnodep  // Not NodeDTypes reference themselves
                 && m_curDTypep != subnodep) {  // Not EnumItem referencing parent Enum
