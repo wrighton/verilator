@@ -28,7 +28,7 @@
 //              OPTIMIZE: Must not collapse this initial back into the equation.
 //      Dynamic array and queue element indices:
 //          Convert to the runtime's 32-bit signed index, keeping an index whose value does
-//          not fit invalid
+//          not fit, or with X or Z bits, invalid
 //
 //   KnownVisitor:
 //      Variables and expressions:
@@ -706,6 +706,7 @@ class UnknownVisitor final : public VNVisitor {
         indexp->unlinkFrBack(&relinkHandle);
         relinkHandle.relink(newDynIndexp(indexp));
     }
+    void visit(AstCMethodHard* nodep) override { iterateChildren(nodep); }
     //--------------------
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
