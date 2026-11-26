@@ -827,6 +827,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!memberVarp->rand().isRandomizable()) return;
             const AstClassRefDType* const memberClassRefp
                 = VN_CAST(memberVarp->dtypep()->skipRefp(), ClassRefDType);
+            // Others are randomized by their own randomize()
+            if (memberClassRefp && !memberVarp->globalConstrained()) return;
             std::vector<AstVar*> newPath = pathToClass;
             newPath.push_back(memberVarp);
             if (!memberClassRefp) {
