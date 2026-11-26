@@ -319,9 +319,28 @@ class WidthSelVisitor final : public VNVisitor {
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
             AstNodeExpr* subp = rhsp;
+            const bool exactIndex = m_exactPosition;
             VL_RESTORER(m_exactPosition);
             m_exactPosition = false;  // Not a bit position
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
+                // A constraint keeps the whole index (see WidthVisitor), so it is extended as it
+                // is signed to 64 bits before the low bound is taken off, which then neither
+                // wraps an index out of range into range nor extends a negative index without
+                // its sign. A constant is folded as before.
+                if (exactIndex && !VN_IS(subp, Const) && subp->width() < VL_QUADSIZE) {
+                    FileLine* const fl = subp->fileline();
+                    const VSigning signing = VSigning::fromBool(subp->isSigned());
+                    if (subp->isSigned()) {
+                        AstExtendS* const extendp = new AstExtendS{fl, subp, VL_QUADSIZE};
+                        extendp->indexExtension(true);
+                        subp = extendp;
+                    } else {
+                        AstExtend* const extendp = new AstExtend{fl, subp, VL_QUADSIZE};
+                        extendp->indexExtension(true);
+                        subp = extendp;
+                    }
+                    subp->dtypeSetLogicSized(VL_QUADSIZE, signing);
+                }
                 subp = newSubNeg(subp, fromRange.lo());
             }
             AstArraySel* const newp = new AstArraySel{nodep->fileline(), fromp, subp};
