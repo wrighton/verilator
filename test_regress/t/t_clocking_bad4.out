@@ -47,4 +47,8 @@
                                  : ... note: In instance 't'
    46 |   always {cb1.out, cb3.out3} <= ##1 2'b11;
       |                                 ^~
+%Error: t/t_clocking_bad4.v:51:13: Skew must be constant (IEEE 1800-2023 14.4)
+                                 : ... note: In instance 't'
+   51 |     output #cyc out5;
+      |             ^~~
 %Error: Exiting due to

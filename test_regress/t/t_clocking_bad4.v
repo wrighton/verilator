@@ -44,4 +44,12 @@ module t (
     output out3;
   endclocking
   always {cb1.out, cb3.out3} <= ##1 2'b11;
+
+  // Clockvars with a non-constant skew are still usable after the error
+  logic out5;
+  clocking cb5 @(posedge clk);
+    output #cyc out5;
+  endclocking
+  assert property (@(posedge clk) cb2.in);
+  always @(cb5) cb5.out5 <= 1;
 endmodule
