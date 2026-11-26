@@ -23,6 +23,13 @@ test.execute(
 
 test.file_grep(solver_log, '# Verilator solver log')
 
+# Without array variables the solver gets QF_BV, which z3 solves incrementally faster,
+# unless two variables are multiplied, which z3 solves faster with QF_ABV. A session
+# is found by the first variable it declares.
+session = r'^  \(set-logic (\S+)\)\n(?:  \(define-fun .*\n)*  \(declare-fun '
+test.file_grep(solver_log, session + r'tripled ', 'QF_BV')
+test.file_grep(solver_log, session + r'factor_a ', 'QF_ABV')
+
 # Each command and reply is logged whole, however the pipe split it
 longest = 0
 entries = []
@@ -62,8 +69,13 @@ ite = r'\(ite \(__Vbool sel\) +\(__Vbv \(= '
 test.file_grep(solver_log, ite + r'\(select fixed #x00000000\) #b0000101\)\) #b1\)')
 test.file_grep(solver_log,
                ite + r'\(select \(select grid #x00000000\) #x00000000\) #b0000110\)\) #b1\)')
-# Without array variables the solver gets QF_BV, which z3 solves incrementally faster
-test.file_grep(solver_log, r'\(set-logic QF_BV\)')
+
+# Without array variables the solver gets QF_BV, which z3 solves incrementally faster,
+# unless two variables are multiplied, which z3 solves faster with QF_ABV. A session
+# is found by the first variable it declares.
+session = r'^  \(set-logic (\S+)\)\n(?:  \(define-fun .*\n)*  \(declare-fun '
+test.file_grep(solver_log, session + r'tripled ', 'QF_BV')
+test.file_grep(solver_log, session + r'factor_a ', 'QF_ABV')
 
 # The solver log is the output under test: each command and reply is one whole line
 test.file_grep(solver_log, r'^# Open: \S+\n  ; sampler: default$')
