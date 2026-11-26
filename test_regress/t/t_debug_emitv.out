@@ -395,7 +395,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1a2, SUB_B, 2'h1);
+                               32'sh1a4, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1598,6 +1598,7 @@ class Cls;
     rand int rmember2;
     randc bit [1:0]  rcmember;
     rand int rarray[0:2];
+    rand int rneg[-1:1];
     constraint array_values {
 
         ???? // CONSTRAINTBEFORE
@@ -1608,7 +1609,11 @@ class Cls;
         rarrayint i;
 
         ???? // CONSTRAINTEXPR
-        ((rarray[i[1:0]]) == (rmember1 + i))}
+        ((rarray[i]) == (rmember1 + i))}
+    constraint neg_index_c {
+
+        ???? // CONSTRAINTEXPR
+        ((rneg[(rmember2 + 64'h1)]) == 32'sh0)}
     static constraint static_c {
 
         ???? // CONSTRAINTEXPR

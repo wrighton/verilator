@@ -5860,6 +5860,10 @@ public:
 class AstExtend final : public AstNodeUniop {
     // Expand a value into a wider entity by 0 extension.  Width is implied from nodep->width()
     // @astgen makeDfgVertex
+    // An element index V3WidthSel extended in a constraint, whose width V3Width checks as written
+    // (not compared by sameNode(): only V3Width reads it, before passes merge equal nodes)
+    bool m_indexExtension = false;
+
 public:
     AstExtend(FileLine* fl, AstNodeExpr* lhsp)
         : ASTGEN_SUPER_Extend(fl, lhsp) {}
@@ -5869,6 +5873,10 @@ public:
                                   lhsp->isFourstateOrNoDtype());
     }
     ASTGEN_MEMBERS_AstExtend;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool indexExtension() const { return m_indexExtension; }
+    void indexExtension(bool flag) { m_indexExtension = flag; }
     void numberOperate(V3Number& out, const V3Number& lhs) override { out.opAssign(lhs); }
     string emitVerilog() override { return "%l"; }
     string emitC() override { return "VL_EXTEND_%nq%lq(%nw,%lw, %P, %li)"; }
@@ -5885,6 +5893,10 @@ public:
 class AstExtendS final : public AstNodeUniop {
     // Expand a value into a wider entity by sign extension.  Width is implied from nodep->width()
     // @astgen makeDfgVertex
+    // An element index V3WidthSel extended in a constraint, whose width V3Width checks as written
+    // (not compared by sameNode(): only V3Width reads it, before passes merge equal nodes)
+    bool m_indexExtension = false;
+
 public:
     AstExtendS(FileLine* fl, AstNodeExpr* lhsp)
         : ASTGEN_SUPER_ExtendS(fl, lhsp) {}
@@ -5894,6 +5906,10 @@ public:
         dtypeSetBitOrLogicSized(width, VSigning::UNSIGNED, lhsp->isFourstateOrNoDtype());
     }
     ASTGEN_MEMBERS_AstExtendS;
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool indexExtension() const { return m_indexExtension; }
+    void indexExtension(bool flag) { m_indexExtension = flag; }
     void numberOperate(V3Number& out, const V3Number& lhs) override {
         out.opExtendS(lhs, lhsp()->widthMinV());
     }

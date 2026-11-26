@@ -31,10 +31,12 @@ class Cls;
   rand int rmember2;
   randc bit [1:0] rcmember;
   rand int rarray[3];
+  rand int rneg[-1:1];
   constraint array_values {
     solve rarray[0] before rmember1;
     foreach (rarray[i]) rarray[i] == rmember1 + i;
   }
+  constraint neg_index_c {rneg[rmember2] == 0;}
   static constraint static_c {rmember2 > 0;}
   constraint :initial init_c {rmember1 > 0;}
   constraint :final final_c {rmember2 != 7;}

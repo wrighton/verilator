@@ -1619,13 +1619,26 @@ class WidthVisitor final : public VNVisitor {
             AstNodeDType* const selwidthDTypep = nodep->findBitOrLogicDType(
                 selwidth, selwidth, nodep->bitp()->dtypep()->numeric(),
                 nodep->bitp()->isFourstateOrNoDtype());
-            if (widthBad(nodep->bitp(), selwidthDTypep) && nodep->bitp()->width() != 32) {
-                nodep->v3widthWarn(selwidth, nodep->bitp()->width(),
+            // An index V3WidthSel extended in a constraint before taking the low bound off is
+            // checked as written, as the low bound is taken off at 32 bits otherwise
+            AstNodeExpr* writtenp = nodep->bitp();
+            if (const AstNodeBiop* const offsetp = VN_CAST(nodep->bitp(), NodeBiop)) {
+                if (const AstExtend* const extendp = VN_CAST(offsetp->lhsp(), Extend)) {
+                    if (extendp->indexExtension()) writtenp = extendp->lhsp();
+                } else if (const AstExtendS* const extendSp = VN_CAST(offsetp->lhsp(), ExtendS)) {
+                    if (extendSp->indexExtension()) writtenp = extendSp->lhsp();
+                }
+            }
+            const int indexWidth = writtenp == nodep->bitp()
+                                       ? writtenp->width()
+                                       : std::max(writtenp->width(), VL_IDATASIZE);
+            if (widthBad(writtenp, selwidthDTypep) && indexWidth != 32) {
+                nodep->v3widthWarn(selwidth, indexWidth,
                                    "Bit extraction of array["
                                        << frommsb << ":" << fromlsb << "] requires " << selwidth
-                                       << " bit index, not " << nodep->bitp()->width()
-                                       << (nodep->bitp()->width() != nodep->bitp()->widthMin()
-                                               ? " or " + cvtToStr(nodep->bitp()->widthMin())
+                                       << " bit index, not " << indexWidth
+                                       << (indexWidth != writtenp->widthMin()
+                                               ? " or " + cvtToStr(writtenp->widthMin())
                                                : "")
                                        << " bits.");
                 if (!nodep->fileline()->warnIsOff(V3ErrorCode::WIDTH)) {
@@ -1654,8 +1667,14 @@ class WidthVisitor final : public VNVisitor {
                         }
                     }
                 }
-                widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep, EXTEND_EXP,
-                                false /*NOWARN*/);
+                // A constraint keeps the whole index into an array of integral elements, as there
+                // it reads zero out of range
+                const AstNodeDType* elemDtp = nodep->dtypep()->skipRefp();
+                while (elemDtp->isNonPackedArray()) elemDtp = elemDtp->subDTypep()->skipRefp();
+                if (!m_constraintItem || !elemDtp->isIntegralOrPacked()) {
+                    widthCheckSized(nodep, "Extract Range", nodep->bitp(), selwidthDTypep,
+                                    EXTEND_EXP, false /*NOWARN*/);
+                }
             }
         }
     }

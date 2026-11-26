@@ -1,0 +1,11 @@
+%Warning-WIDTHTRUNC: t/t_constraint_array_select_index_width.v:20:13: Bit extraction of array[5:-2] requires 3 bit index, not 40 bits.
+                                                                    : ... note: In instance 't'
+   20 |     c == lut[u40];
+      |             ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Warning-WIDTHTRUNC: t/t_constraint_array_select_index_width.v:21:13: Bit extraction of array[5:-2] requires 3 bit index, not 64 bits.
+                                                                    : ... note: In instance 't'
+   21 |     d == lut[u64];
+      |             ^
+%Error: Exiting due to
