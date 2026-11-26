@@ -28,7 +28,7 @@
 //              OPTIMIZE: Must not collapse this initial back into the equation.
 //      Dynamic array and queue element indices:
 //          Convert to the runtime's 32-bit signed index, keeping an index whose value does
-//          not fit invalid
+//          not fit, or with X or Z bits, invalid
 //
 //   KnownVisitor:
 //      Variables and expressions:
@@ -707,11 +707,20 @@ class UnknownVisitor final : public VNVisitor {
         relinkHandle.relink(newDynIndexp(indexp));
     }
     void visit(AstCMethodHard* nodep) override {
-        iterateChildren(nodep);
-        if (!nodep->method().isDynElementAccess()) return;
         // An associative array element is also selected with these methods, by its key
-        const AstNodeDType* const fromDtypep = nodep->fromp()->dtypep()->skipRefp();
-        if (!VN_IS(fromDtypep, DynArrayDType) && !VN_IS(fromDtypep, QueueDType)) return;
+        const bool dynElement = nodep->method().isDynElementAccess()
+                                && (VN_IS(nodep->fromp()->dtypep()->skipRefp(), DynArrayDType)
+                                    || VN_IS(nodep->fromp()->dtypep()->skipRefp(), QueueDType));
+        // An index with X or Z bits selects no element: a read gives the default value and a
+        // write is ignored (IEEE 1800-2023 7.4.6)
+        if (AstConst* const constp = dynElement ? VN_CAST(nodep->pinsp(), Const) : nullptr) {
+            if (constp->num().isFourState()) {
+                constp->replaceWith(newInvalidDynIndexp(constp->fileline()));
+                VL_DO_DANGLING(pushDeletep(constp), constp);
+            }
+        }
+        iterateChildren(nodep);
+        if (!dynElement) return;
         AstNodeExpr* const indexp = nodep->pinsp();
         // A narrower unsigned index is zero extended by the C++ conversion
         if (indexp->width() < VL_IDATASIZE ? !indexp->isSigned()
