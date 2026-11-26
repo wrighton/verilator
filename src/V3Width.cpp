@@ -4751,7 +4751,7 @@ class WidthVisitor final : public VNVisitor {
             if (!inewp) continue;
             // The replacement is not always iterated, so type the comparisons now
             if (perItem) {
-                waiveInsideWidth(inewp);
+                waiveCopyWidth(inewp);
                 inewp = VN_AS(userIterateSubtreeReturnEdits(inewp, WidthVP{SELF, BOTH}.p()),
                               NodeExpr);
             }
@@ -4842,17 +4842,14 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
-    // Width warnings of an inside come from its common type; turn them off on the
-    // comparisons of an item
-    static void waiveInsideWidth(AstNodeExpr* nodep) {
-        if (AstLogAnd* const andp = VN_CAST(nodep, LogAnd)) {
-            waiveInsideWidth(andp->lhsp());
-            waiveInsideWidth(andp->rhsp());
-        } else if (VN_IS(nodep, NodeBiop)) {
-            nodep->fileline(new FileLine{nodep->fileline()});
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
-        }
+    // Width warnings of an inside come from the common type of its operands; turn them off on
+    // a tree built from copies of the operands
+    static void waiveCopyWidth(AstNode* nodep) {
+        nodep->foreach([](AstNode* np) {
+            np->fileline(new FileLine{np->fileline()});
+            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
+            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
+        });
     }
     // Whether an inside item or range bound is integral, by element for an unpacked array
     static bool insideOperandIntegral(const AstNode* valuep) {
@@ -4905,11 +4902,7 @@ class WidthVisitor final : public VNVisitor {
                 // A narrower value's operators are sized by the elements, as in '==?'
                 // (IEEE 1800-2023 11.4.13, 11.6.1), also for a parameter value folded by V3Const.
                 // The value is a copy, whose width warnings are those of the common type.
-                exprp->foreach([](AstNode* np) {
-                    np->fileline(new FileLine{np->fileline()});
-                    np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
-                    np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
-                });
+                waiveCopyWidth(exprp);
                 iterateCheck(nodep, "inside value", exprp, CONTEXT_DET, FINAL,
                              itemDtp->subDTypep(), EXTEND_EXP);
             } else if (!folded) {
