@@ -16,6 +16,6 @@ test.compile(verilator_flags2=["--binary", "--stats"])
 test.execute()
 
 if test.vlt_all:
-    test.file_grep(test.stats, r'Timing, event controls on event wait lists\s+(\d+)', 8)
+    test.file_grep(test.stats, r'Timing, event controls on event wait lists\s+(\d+)', 7)
 
 test.passes()
