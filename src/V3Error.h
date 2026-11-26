@@ -81,6 +81,7 @@ public:
         ASSIGNDLY,      // Assignment delays
         ASSIGNEQEXPR,   // Assignment equal (=) in expression
         ASSIGNIN,       // Assigning to input
+        ASYNCABORT,     // Asynchronous abort condition evaluated at clock ticks
         BADSTDPRAGMA,   // Any error related to pragmas
         BADVLTPRAGMA,   // Unknown Verilator pragma
         BLKANDNBLK,     // Blocked and non-blocking assignments to same variable
@@ -235,7 +236,7 @@ public:
             "TASKNSVAR", "UNSUPPORTED",
             // Warnings
             " EC_FIRST_WARN", "ALWCOMBORDER", "ALWNEVER", "ALWNOWAIT", "ASCRANGE", "ASSIGNDLY",
-            "ASSIGNEQEXPR", "ASSIGNIN", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
+            "ASSIGNEQEXPR", "ASSIGNIN", "ASYNCABORT", "BADSTDPRAGMA", "BADVLTPRAGMA", "BLKANDNBLK",
             "BLKLOOPINIT", "BLKSEQ", "BSSPACE", "CASEINCOMPLETE", "CASEOVERLAP", "CASEWITHX",
             "CASEX", "CASTCONST", "CDCRSTLOGIC", "CLKDATA", "CMPCONST", "COLONPLUS", "COMBDLY",
             "COMBDLYCALL", "CONSTRAINTIGN", "CONTASSREG", "COVERIGN", "DECLFILENAME",
