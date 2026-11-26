@@ -595,6 +595,131 @@ module t;
       `checkh(ka[1], 30);
       `checkh(ka[2], 20);
     end
+    // Reductions without 'with' return the element type (IEEE 1800-2023 7.12.3)
+    begin
+      typedef bit [6:0] elem_t;
+      localparam bit [6:0] P[3] = '{100, 100, 1};
+      localparam int PSUM = int'(P.sum());
+      elem_t f[3:1];
+      elem_t d[];
+      elem_t q[$];
+      elem_t a[int];
+      f = '{100, 100, 1};
+      d = '{100, 100, 1};
+      q = '{100, 100, 1};
+      a = '{1: 100, 2: 100, 3: 1};
+      `checkh(int'(f.sum()), 73);
+      `checkh($bits(f.sum()), 7);
+      `checkh(int'(f.product()), 16);
+      `checkh(PSUM, 73);
+      `checkh(int'(f.sum()), int'(d.sum()));
+      `checkh(int'(f.sum()), int'(q.sum()));
+      `checkh(int'(f.sum()), int'(a.sum()));
+      `checkh(int'(f.product()), int'(d.product()));
+      `checkh(int'(f.product()), int'(q.product()));
+      `checkh(f.sum() with (int'(item)), 201);
+    end
+    begin
+      byte s[3];
+      byte b[2];
+      s = '{-100, -100, -100};
+      `checkh(int'(s.sum()), -44);
+      b = '{-2, 1};
+      `checkh(int'(b.or()), -1);
+      `checkh(int'(b.and()), 0);
+      `checkh(int'(b.xor()), -1);
+    end
+    begin
+      bit [64:0] w[2];
+      w = '{'1, 2};
+      `checkh(96'(w.sum()), 96'h1);
+      `checkh(96'(w.product()), 96'h1_ffff_ffff_ffff_fffe);
+    end
+    begin
+      typedef enum bit [1:0] {E0, E1, E2, E3} enum_t;
+      enum_t e[3];
+      enum_t ev;
+      e = '{E3, E2, E1};
+      ev = e.sum();
+      `checkh(ev, E2);
+      `checkh(int'(e.sum()), 2);
+    end
+    begin
+      typedef struct packed {
+        bit [2:0] hi;
+        bit [3:0] lo;
+      } struct_t;
+      struct_t ps[3];
+      ps = '{'{7, 15}, '{7, 15}, '{0, 2}};
+      `checkh(int'(ps.sum()), 0);
+    end
+    begin
+      bit [6:0] m[2][1:3];
+      m = '{'{1, 1, 1}, '{100, 100, 1}};
+      `checkh(int'(m[1].sum()), 73);
+    end
+    begin
+      // Assigned to a wider variable, a reduction wraps at the element width
+      bit [64:0] w65[2];
+      bit [95:0] w96[2];
+      bit [7:0] n8[2];
+      bit [95:0] r96;
+      bit [127:0] r128;
+      bit [15:0] r16;
+      w65 = '{'1, 65'd2};
+      w96 = '{'1, 96'd2};
+      n8 = '{'1, 8'd2};
+      // verilator lint_off WIDTHEXPAND
+      r96 = w65.sum();
+      `checkh(r96, 96'h1);
+      r96 = w65.product();
+      `checkh(r96, 96'h1_ffff_ffff_ffff_fffe);
+      r96 = w65.and();
+      `checkh(r96, 96'h2);
+      r96 = w65.or();
+      `checkh(r96, 96'h1_ffff_ffff_ffff_ffff);
+      r96 = w65.xor();
+      `checkh(r96, 96'h1_ffff_ffff_ffff_fffd);
+      r128 = w96.sum();
+      `checkh(r128, 128'h1);
+      r128 = w96.product();
+      `checkh(r128, 128'hffff_ffff_ffff_ffff_ffff_fffe);
+      r16 = n8.sum();
+      `checkh(r16, 16'h1);
+      r16 = n8.product();
+      // verilator lint_on WIDTHEXPAND
+      `checkh(r16, 16'hfe);
+    end
+    // A reduction as a self-determined operand of a logical operator, ?: and if
+    begin
+      bit b[3];
+      bit [6:0] m[2];
+      bit r;
+      b = '{1'b0, 1'b1, 1'b0};
+      m = '{7'd100, 7'd28};
+      r = b.or() && b.xor();
+      `checkh(r, 1'b1);
+      r = b.and() || !b.or();
+      `checkh(r, 1'b0);
+      r = !b.and();
+      `checkh(r, 1'b1);
+      r = b.sum() -> b.product();
+      `checkh(r, 1'b0);
+      `checkh(b.or() ? 7'd5 : 7'd6, 7'd5);
+      // A multi-bit value as a logical operand
+      // verilator lint_off WIDTHTRUNC
+      if (m.sum() || m.and()) r = 1;
+      else r = 0;
+      `checkh(r, 1'b1);
+      if (m.sum() && m.and()) r = 1;
+      else r = 0;
+      `checkh(r, 1'b0);
+      r = m.or() && m.xor() && !m.sum();
+      `checkh(r, 1'b1);
+      `checkh(m.product() ? 7'd3 : 7'd4, 7'd3);
+      // verilator lint_on WIDTHTRUNC
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
