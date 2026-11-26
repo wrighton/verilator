@@ -612,8 +612,8 @@ class CaseVisitor final : public VNVisitor {
             for (AstNode* const condp : cip->condspList()) {
                 // Count conditions that can actually match.
                 if (!neverItem(nodep, VN_AS(condp, NodeExpr))) ++m_caseNConditions;
-                // Mark opaque if non-constant condition
-                if (!VN_IS(condp, Const)) {
+                // Mark opaque if non-constant condition, or case inside item of another width
+                if (!VN_IS(condp, Const) || condp->width() != caseExprp->width()) {
                     m_caseOpaque = true;
                     canBeDecoder = false;  // Can't be a decoder if opaque
                 }
@@ -951,10 +951,32 @@ class CaseVisitor final : public VNVisitor {
         AstNodeExpr* const caseExprp = casep->exprp()->cloneTreePure(false);
         // InsideRange: Similar logic in V3Width::visit(AstInside)
         if (AstInsideRange* const itemRangep = VN_CAST(itemExprp, InsideRange)) {
-            AstNodeExpr* const resultp = itemRangep->newAndFromInside(
-                caseExprp, itemRangep->lhsp()->unlinkFrBack(), itemRangep->rhsp()->unlinkFrBack());
+            AstNodeExpr* const resultp
+                = itemRangep->newAndFromInside(caseExprp, itemRangep->lhsp()->unlinkFrBack(),
+                                               itemRangep->rhsp()->unlinkFrBack(), true);
             VL_DO_DANGLING2(pushDeletep(itemExprp), itemExprp, itemRangep);
             return resultp;
+        }
+
+        // A case inside item keeps its own width if signedness differs (see V3Width)
+        if (itemExprp->width() != caseExprp->width()) {
+            const AstConst* const itemConstp = VN_CAST(itemExprp, Const);
+            if (!itemConstp || !itemConstp->num().isFourState()) {
+                return AstNodeBiop::newTypedCompare(VNType::Eq, flp, caseExprp, itemExprp);
+            }
+            // X and Z bits of the item, extended to the pair, match any bit, as for an item of
+            // the expression's width below
+            AstNodeBiop* const eqp
+                = AstNodeBiop::newTypedCompare(VNType::Eq, flp, caseExprp, itemExprp);
+            AstNodeExpr* const lhsp = eqp->lhsp()->unlinkFrBack();
+            AstConst* const constp = VN_AS(eqp->rhsp()->unlinkFrBack(), Const);
+            VL_DO_DANGLING(pushDeletep(eqp), eqp);
+            const auto& match = matchPattern(casep, constp);
+            AstNodeExpr* const newp
+                = AstEq::newTyped(flp, new AstConst{flp, match.second},
+                                  new AstAnd{flp, lhsp, new AstConst{flp, match.first}});
+            VL_DO_DANGLING(pushDeletep(constp), constp);
+            return newp;
         }
 
         if (AstConst* const itemConstp = VN_CAST(itemExprp, Const)) {
