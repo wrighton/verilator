@@ -647,9 +647,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         xrefp->inlinedDots(inlinedDots);
         return xrefp;
     }
-    // Return the path from the module to the instance a reference starts from. Like V3LinkDot's
-    // findInlinedDotsSym and findDotted, look up the first dotted component in the innermost
-    // block in inlinedDots, else in the module, else in the nearest enclosing block declaring it.
+    // Return the path from the module to the instance a reference starts from, to group the
+    // drivers of one instance. Like V3LinkDot's findInlinedDotsSym and findDotted, look up the
+    // first dotted component in the innermost block in inlinedDots, else in the module, else in
+    // the nearest enclosing block declaring it.
     string ifaceInstancePath(const AstVarXRef* xrefp) const {
         const string dotted = xrefp->dotted();
         const string first = dotted.substr(0, dotted.find('.'));
@@ -1745,7 +1746,8 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
     // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
-    // empty for local drivers within the interface itself.
+    // empty for local drivers within the interface itself. ifaceDottedPath is the interface
+    // instance path relative to nodep, recorded by V3LinkDot.
     void insertTristatesSignal(AstNodeModule* nodep, AstVar* const invarp, RefStrengthVec* refsp,
                                bool isIfaceTri, const string& ifaceDottedPath,
                                AstModport* ifaceModportp) {
