@@ -1,0 +1,10 @@
+%Error: t/t_task_xref_block_bad.v:18:15: Can't find definition of 'c'
+                                       : ... note: In instance 't'
+   18 |         r = c.y;   
+      |               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_task_xref_block_bad.v:27:16: Can't find definition of 'e'
+                                       : ... note: In instance 't'
+   27 |       return e.z;   
+      |                ^
+%Error: Exiting due to

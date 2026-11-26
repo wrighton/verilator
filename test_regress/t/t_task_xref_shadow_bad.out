@@ -1,0 +1,20 @@
+%Error: t/t_task_xref_shadow_bad.v:28:7: Can't find varpin scope of 'w' in dotted signal: 'g.w'
+                                       : ... note: In instance 't.u'
+   28 |     g.w = 4;   
+      |       ^
+        ... Known scopes under 'w': <no instances found>
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_task_xref_shadow_bad.v:17:8: Can't find definition of 'cg'
+                                       : ... note: In instance '$unit::C'
+   17 |     cg.w = 4;   
+      |        ^
+%Error: t/t_task_xref_shadow_bad.v:39:7: Can't find varpin scope of 'w' in dotted signal: 'g.w'
+                                       : ... note: In instance 't'
+   39 |     g.w = 4;   
+      |       ^
+        ... Known scopes under 'w': <no instances found>
+%Error: t/t_task_xref_shadow_bad.v:45:8: Can't find definition of 'pg'
+                                       : ... note: In instance 't'
+   45 |     pg.w = 4;   
+      |        ^
+%Error: Exiting due to
