@@ -126,9 +126,9 @@ module t (
   assign SHIFTRS_6 = shiftrs_6;
   // verilator lint_on
 
-  `signal(SHIFTRS_5_A, 10);  // UNOPTFLAT
-  wire logic [9:0] SHIFTRS_5_B = signed'(SHIFTRS_5_A) >>> 40'h1_0000_0002;
-  assign SHIFTRS_5_A = {rand_a[1:0], SHIFTRS_5_B[9:2]};
+  `signal(SHIFTRS_7_A, 10);  // UNOPTFLAT
+  wire logic [9:0] SHIFTRS_7_B = signed'(SHIFTRS_7_A) >>> 40'h1_0000_0002;
+  assign SHIFTRS_7_A = {rand_a[1:0], SHIFTRS_7_B[9:2]};
 
   `signal(SHIFTRS_VARIABLE, 2);  // UNOPTFLAT
   assign SHIFTRS_VARIABLE = signed'(rand_a[1:0] ^ ({1'b0, SHIFTRS_VARIABLE[1]}) >>> rand_b[0]);
@@ -452,7 +452,7 @@ module t (
   `signal(PACKED_0_LSB, 1);
   assign PACKED_0_LSB = packed_0_lsb;
 
-  logic [3:0] packed_1;  // UNOPTFLAT, bit 3 deliberately undriven
+  logic [3:0] packed_1;  // Bit 3 deliberately undriven
   assign packed_1[1] = rand_a[0];
   always_comb begin
     packed_1[2] = rand_a[1];
@@ -466,7 +466,7 @@ module t (
   //////////////////////////////////////////////////////////////////////////
 
   // verilator lint_off UNOPTFLAT
-  logic array_5[0:6];  // UNOPTFLAT
+  logic array_5[0:6];
   // Unconnected d[0:3]
   assign array_5[4] = array_5[0] ? array_5[0] : array_5[1];
   assign array_5[5] = array_5[2] ? array_5[2] : array_5[3];
