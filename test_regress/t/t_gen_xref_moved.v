@@ -35,6 +35,12 @@
     cover property (@(posedge t.clk) X[0] ##1 X[0]) ncover++; \
     assert property (@(posedge t.clk) $future_gclk(X) == X) nfuture++; else; \
     initial forever @(s_x(X[0])) nseq++; \
+    initial begin \
+      static int k = 10; \
+      fork begin automatic int a = k; \
+        @(posedge t.clk iff X == 3) nfork = a + int'(X); \
+      end join_none \
+    end \
     always @(posedge t.clk) $strobe("%0d", (nstb += int'(X)));
 `define CHECKS(A, B) \
     `checkd(A.npast, B.npast); \
