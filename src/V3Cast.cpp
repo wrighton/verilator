@@ -260,6 +260,10 @@ class CastVisitor final : public VNVisitor {
         }
         nodep->user1(1);
     }
+    void visit(AstLambdaArgRef* nodep) override {
+        // A lambda argument is declared with the C type of its value, so is of known size
+        nodep->user1(1);
+    }
     void visit(AstNodeCCall* nodep) override {
         markCallArgs(nodep->argsp());
         iterateChildren(nodep);
