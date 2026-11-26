@@ -4887,11 +4887,8 @@ class WidthVisitor final : public VNVisitor {
             nodep->addItemsp(prelimp->itemsp()->unlinkFrBackWithNext());
         }
         VL_DO_DANGLING(prelimp->deleteTree(), prelimp);
-        nodep->foreach([](AstNode* np) {
-            np->fileline(new FileLine{np->fileline()});
-            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
-            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
-        });
+        waiveCopyWidth(nodep->exprp());
+        for (AstDistItem* const ditemp : nodep->itemspList()) waiveCopyWidth(ditemp);
         nodep->dtypeSetBit();
 
         // Inside a constraint, V3Randomize handles dist lowering with proper weights,
@@ -4974,26 +4971,7 @@ class WidthVisitor final : public VNVisitor {
     }
     // Type a dist expression and its items as one common type
     void widthDistCommon(AstDist* nodep) {
-        const AstBasicDType* const dtypep = VN_CAST(nodep->exprp()->dtypep(), BasicDType);
-        AstNodeDType* subDTypep;
-        if (dtypep && dtypep->isString()) {
-            subDTypep = nodep->findStringDType();
-        } else if (dtypep && dtypep->isDouble()) {
-            subDTypep = nodep->findDoubleDType();
-        } else {
-            // Take width as maximum across all items
-            int width = nodep->exprp()->width();
-            int mwidth = nodep->exprp()->widthMin();
-            bool isFourstate = nodep->exprp()->dtypep()->isFourstate();
-            for (const AstDistItem* const itemp : nodep->itemspList()) {
-                const AstNodeExpr* const rangep = itemp->rangep();
-                width = std::max(width, rangep->width());
-                mwidth = std::max(mwidth, rangep->widthMin());
-                isFourstate |= rangep->dtypep()->isFourstate();
-            }
-            subDTypep = nodep->findBitOrLogicDType(
-                width, mwidth, nodep->exprp()->dtypep()->numeric(), isFourstate);
-        }
+        AstNodeDType* const subDTypep = distCommonDTypep(nodep);
         iterateCheck(nodep, "Dist expression", nodep->exprp(), CONTEXT_DET, FINAL, subDTypep,
                      EXTEND_EXP);
         for (AstDistItem* const ditemp : nodep->itemspList()) {
@@ -5043,14 +5021,14 @@ class WidthVisitor final : public VNVisitor {
 
         AstBasicDType* dtypep = VN_CAST(nodep->exprp()->dtypep()->skipRefp(), BasicDType);
         AstNodeDType* expDTypep = nullptr;
-        const bool realValue = nodep->exprp()->isDouble();
+        // Any real operand makes the comparisons real (IEEE 1800-2023 11.3.1)
+        bool anyDouble = dtypep && dtypep->isDouble();
+        for (const AstNode* const itemp : nodep->itemspList()) anyDouble |= itemp->isDouble();
         // An integral expression is compared with each integral item by that item's own '==?',
         // '>=' or '<=', which sizes and signs the pair of operands (IEEE 1800-2023 11.4.13,
         // 11.4.4)
         bool perItem = false;
-        // Any real operand makes the comparisons real (IEEE 1800-2023 11.3.1)
-        bool anyDouble = dtypep && dtypep->isDouble();
-        for (const AstNode* const itemp : nodep->itemspList()) anyDouble |= itemp->isDouble();
+        const bool realValue = nodep->exprp()->isDouble();
 
         if (dtypep && dtypep->isString()) {
             nodep->dtypeSetString();
@@ -5081,7 +5059,7 @@ class WidthVisitor final : public VNVisitor {
         }
 
         // A tolerance range is the range of bounds of its center's type (IEEE 1800-2023 11.4.13),
-        // so made before the items are typed in the common type
+        // so made before the copies of the items the comparisons are typed from
         for (AstNode* itemp = nodep->itemsp(); itemp;) {
             AstNode* const nextp = itemp->nextp();
             if (VN_IS(itemp, InsideTolerance)) {
@@ -5149,7 +5127,7 @@ class WidthVisitor final : public VNVisitor {
             if (!inewp) continue;
             // The replacement is not always iterated, so type the comparisons now
             if (perItem) {
-                waiveInsideWidth(inewp);
+                waiveCopyWidth(inewp);
                 inewp = VN_AS(userIterateSubtreeReturnEdits(inewp, WidthVP{SELF, BOTH}.p()),
                               NodeExpr);
             }
@@ -5240,17 +5218,14 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
-    // Width warnings of an inside come from its common type; turn them off on the
-    // comparisons of an item
-    static void waiveInsideWidth(AstNodeExpr* nodep) {
-        if (AstLogAnd* const andp = VN_CAST(nodep, LogAnd)) {
-            waiveInsideWidth(andp->lhsp());
-            waiveInsideWidth(andp->rhsp());
-        } else if (VN_IS(nodep, NodeBiop)) {
-            nodep->fileline(new FileLine{nodep->fileline()});
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
-        }
+    // Width warnings of an inside come from the common type of its operands; turn them off on
+    // a tree built from copies of the operands
+    static void waiveCopyWidth(AstNode* nodep) {
+        nodep->foreach([](AstNode* np) {
+            np->fileline(new FileLine{np->fileline()});
+            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
+            np->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
+        });
     }
     // Whether an inside item or range bound is integral, by element for an unpacked array
     static bool insideOperandIntegral(const AstNode* valuep) {
