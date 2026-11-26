@@ -949,6 +949,7 @@ class CaptureVisitor final : public VNVisitor {
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
+    bool m_staticContext = false;  // True when capturing from a static function context
     const bool m_randomizesThis;  // True for randomize() in class method
 
     // METHODS
@@ -1021,16 +1022,16 @@ class CaptureVisitor final : public VNVisitor {
         if (varIsParam) return CaptureMode::CAP_VALUE;
         // Static var in function (will not be inlined, because it's in class)
         if (callerIsClass && varIsFuncLocal) return CaptureMode::CAP_VALUE;
-        // Static class members don't need 'this' capture;
-        // V3Class will move both the function and the member to __Vclpkg
-        if (varIsFieldOfCaller && varRefp->varp()->lifetime().isStatic())
-            return CaptureMode::CAP_NO;
-        if (callerIsClass && varIsFieldOfCaller) return CaptureMode::CAP_THIS;
-        // Static member of a different class: V3Width replaces AstMemberRef with a bare
-        // AstVarRef (classOrPackagep set). Capture current value as a function argument.
-        if (callerIsClass && varClassp && !varIsFieldOfCaller
-            && varRefp->varp()->lifetime().isStatic())
+        if (varClassp && varRefp->varp()->lifetime().isStatic()) {
+            // A static member is not reached through 'this'. One of the class the randomize
+            // function is created in, or of a base, is referenced directly, which keeps the
+            // object's static rand members random (IEEE 1800-2023 18.4). Any other is captured
+            // by value.
+            const AstClass* const funcClassp = m_targetp ? m_targetp : callerClassp;
+            if (AstClass::isClassExtendedFrom(funcClassp, varClassp)) return CaptureMode::CAP_NO;
             return CaptureMode::CAP_VALUE;
+        }
+        if (callerIsClass && varIsFieldOfCaller) return CaptureMode::CAP_THIS;
         UASSERT_OBJ(!callerIsClass, varRefp, "Invalid reference?");
         return CaptureMode::CAP_VALUE;
     }
@@ -1042,6 +1043,10 @@ class CaptureVisitor final : public VNVisitor {
         if (!hasFlags(capModeFlags, CaptureMode::CAP_F_SET_CLASSORPACKAGEP)) {
             // Keeping classOrPackagep will cause a broken link after inlining
             nodep->classOrPackagep(nullptr);  // AstScope will figure this out
+        }
+        // A static member of another class is then a variable of the caller, so a state value
+        if (VN_IS(nodep->varp()->user2p(), Class) && nodep->varp()->lifetime().isStatic()) {
+            nodep->user1(false);
         }
         nodep->varp(newVarp);
         if (!newCapture) return;
@@ -1168,9 +1173,10 @@ class CaptureVisitor final : public VNVisitor {
 
 public:
     explicit CaptureVisitor(AstNode* const nodep, AstNodeModule* callerp, AstClass* const targetp,
-                            bool randomizesThis = false)
+                            bool staticContext = false, bool randomizesThis = false)
         : m_callerp{callerp}
         , m_targetp{targetp}
+        , m_staticContext{staticContext}
         , m_randomizesThis{randomizesThis} {
         iterateAndNextNull(nodep);
     }
@@ -2716,7 +2722,8 @@ class RandomizeVisitor final : public VNVisitor {
             if (basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
                 FileLine* const fl = nodep->fileline();
-                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr);
+                withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr,
+                                                                inStaticContext);
                 withCapturep->addFunctionArguments(randomizeFuncp);
                 AstNodeExpr* const solverCallp = m_solverp->lowerStdRandomizeWith(
                     nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp);
@@ -2803,7 +2810,8 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
-        const CaptureVisitor captured{withp->exprp(), m_modp, classp, !VN_IS(nodep, MethodCall)};
+        const CaptureVisitor captured{withp->exprp(), m_modp, classp, false,
+                                      !VN_IS(nodep, MethodCall)};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
 
