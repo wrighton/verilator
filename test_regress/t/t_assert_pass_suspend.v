@@ -39,8 +39,7 @@ module t;
 
   initial begin
     #101;
-    // Interim: the action is not started again before it has ended, so not on every tick yet
-    `checkd(suspend_passes > 0, 1);
+    `checkd(suspend_passes, 10);
     `checkd(suspend_off_tick, 0);
     `checkd(passes, 10);
     `checkd(local_passes, 10);
