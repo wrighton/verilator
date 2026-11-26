@@ -65,6 +65,7 @@ public:
     VDouble0 m_representable;  // Number of combinational equations representable
     VDouble0 m_nonRepCfg;  // Non-representable due to an infinite loop
     VDouble0 m_nonRepVar;  // Non-representable due to unsupported variable properties
+    VDouble0 m_nonRepSelfRead;  // Non-representable always_comb reading what it writes
 
 private:
     V3DfgAstToDfgContext()
@@ -74,8 +75,9 @@ private:
         addStat("representable", m_representable);
         addStat("non-representable (cfg)", m_nonRepCfg);
         addStat("non-representable (var)", m_nonRepVar);
+        addStat("non-representable (self read)", m_nonRepSelfRead);
         // Check the stats are consistent
-        UASSERT(m_representable + m_nonRepCfg + m_nonRepVar == m_inputs,
+        UASSERT(m_representable + m_nonRepCfg + m_nonRepVar + m_nonRepSelfRead == m_inputs,
                 "Inconsistent statistics");
     }
 };
