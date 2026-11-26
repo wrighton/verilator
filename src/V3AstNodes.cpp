@@ -1959,6 +1959,22 @@ bool AstExprStmt::isPure() {
     if (AstNode::afterCommentp(stmtsp())) return false;
     return resultp()->isPure();
 }
+void AstExtend::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (indexExtension()) str << " [INDEXEXT]";
+}
+void AstExtend::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, indexExtension);
+    dumpJsonGen(str);
+}
+void AstExtendS::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (indexExtension()) str << " [INDEXEXT]";
+}
+void AstExtendS::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, indexExtension);
+    dumpJsonGen(str);
+}
 void AstFireEvent::dump(std::ostream& str) const {
     Super::dump(str);
     if (isDelayed()) str << " [DLY]";
