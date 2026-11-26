@@ -410,7 +410,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1a3, SUB_B, 2'h1);
+                               32'sh1ae, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1588,6 +1588,20 @@ module t;
             end
         end
     end
+    initial begin
+        begin : unnamedblk5
+            IfcRng ifc;
+            ImplRng impl;
+            string state;
+            ifc = /*CRESET*/;
+            impl = /*CRESET*/;
+            state = /*CRESET*/;
+            impl = new();
+            ifc = impl;
+            state = ifc.__Vrng().get_randstate();
+            ifc.__Vrng().set_randstate(state);
+        end
+    end
     class ProcessKiller;
         function new(input process victim);
             kill_virtual(victim);
@@ -1597,7 +1611,7 @@ module t;
         endtask
     endclass
     initial begin
-        begin : unnamedblk5
+        begin : unnamedblk6
             ProcessKiller killer;
             killer = /*CRESET*/;
             killer = new(self());
@@ -1607,7 +1621,7 @@ module t;
         begin
             fork
             begin
-                begin : unnamedblk6
+                begin : unnamedblk7
                     int snapshot;
                     snapshot = 32'sh1;
                     #1;
@@ -1816,16 +1830,33 @@ class VDer extends VBase;
     virtual function bit signed [31:0]  randomize();
     endfunction
 endclass
+class IfcRng;
+    pure virtual function int ifunc();
+    function new();
+    endfunction
+endclass
+class ImplRng implements IfcRng;
+    rand int iv;
+    virtual function int ifunc();
+        begin : label8
+            ifunc = /*CRESET*/;
+            ifunc = iv;
+            disable label8;
+        end
+    endfunction
+    function new();
+    endfunction
+endclass
 class ClsExt extends Cls;
     constraint :extends init_c {
 
         ???? // CONSTRAINTEXPR
         (rmember1 < 32'sh64)}
     function int inherited();
-        begin : label8
+        begin : label9
             inherited = /*CRESET*/;
             inherited = (rmember1 + member);
-            disable label8;
+            disable label9;
         end
     endfunction
     function new();
@@ -1848,11 +1879,11 @@ class ClsParam2__Tzc7cce3e0_P1_PB2;
     endfunction
 endclass
 function int rand_restricted(input Cls obj, input int member);
-    begin : label9
+    begin : label10
         rand_restricted = obj.randomize() with (
             ???? // CONSTRAINTEXPR
             (__Vrandwith_obj.rmember1 < member)) ;
-        disable label9;
+        disable label10;
     end
 endfunction
 typedef enum int{
@@ -1873,7 +1904,7 @@ class \Cls.c__Tzc7cce3e0_P2 ;
     endfunction
 endclass
 function int rand_reduce(input Cls obj);
-    begin : label10
+    begin : label11
         rand_reduce = obj.randomize() with (
             ???? // CONSTRAINTEXPR
             (__Vrandwith_obj.rarray.r_sum() with ((
@@ -1881,7 +1912,7 @@ function int rand_reduce(input Cls obj);
                                                    + 
                                                    __Vrandwith_obj.rmember1))  
              > 32'sh0)) ;
-        disable label10;
+        disable label11;
     end
 endfunction
 class ClsSize;
@@ -1896,9 +1927,9 @@ class ClsSize;
     endfunction
 endclass
 function int rand_size(input ClsSize obj);
-    begin : label11
+    begin : label12
         rand_size = obj.randomize();
-        disable label11;
+        disable label12;
     end
 endfunction
 package __Vconstpool;
@@ -1925,13 +1956,13 @@ module sub;
         o = ({32'h1{{1'h0, i[31:1]}}} + 32'h1);
     endtask
     function int f(input int v);
-        begin : label12
+        begin : label13
             if ((v == 32'sh0)) begin
                 f = 32'sh21;
-                disable label12;
+                disable label13;
             end
             f = ({32'h1{{31'h0, v[2]}}} + 32'h1);
-            disable label12;
+            disable label13;
         end
     endfunction
     real r;
@@ -2140,22 +2171,22 @@ package std;
         endfunction
         static function process self();
             process p;
-            begin : label13
+            begin : label14
                 self = /*CRESET*/;
                 p = /*CRESET*/;
                 $c(VlProcess::self(p, vlProcess, vlSymsp););
                 self = p;
-                disable label13;
+                disable label14;
             end
         endfunction
         protected task set_status(input int s);
             $c(m_process->state(s););
         endtask
         function int status();
-            begin : label14
+            begin : label15
                 status = /*CRESET*/;
                 status = $c(m_process->state());
-                disable label14;
+                disable label15;
             end
         endfunction
         protected task disable_process();
@@ -2198,12 +2229,12 @@ package std;
         endtask
         function string get_randstate();
             string s;
-            begin : label15
+            begin : label16
                 get_randstate = /*CRESET*/;
                 s = string'($c(0));
                 $c(s = m_process->randstate(););
                 get_randstate = s;
-                disable label15;
+                disable label16;
             end
         endfunction
         task set_randstate(input string s);
@@ -2238,7 +2269,7 @@ package std;
             m_keyCount = (m_keyCount + keyCount);
         endtask
         task get(input int keyCount);
-            begin : label16
+            begin : label17
                 dropKilled();
                 if (((m_keyCount >= keyCount) && ((
                                                    m_queue.size() 
@@ -2252,7 +2283,7 @@ package std;
                     begin
                         m_keyCount = (m_keyCount - 
                                       keyCount);
-                        disable label16;
+                        disable label17;
                     end
                 end
                 m_queue.push_back(
@@ -2277,15 +2308,15 @@ package std;
             end
         endtask
         function int try_get(input int keyCount);
-            begin : label17
+            begin : label18
                 try_get = /*CRESET*/;
                 if ((m_keyCount < keyCount)) begin
                     try_get = 32'sh0;
-                    disable label17;
+                    disable label18;
                 end
                 m_keyCount = (m_keyCount - keyCount);
                 try_get = 32'sh1;
-                disable label17;
+                disable label18;
             end
         endfunction
     endclass
