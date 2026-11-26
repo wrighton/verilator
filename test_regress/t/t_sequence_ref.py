@@ -14,7 +14,7 @@ test.scenarios('vlt_all')
 test.compile(verilator_flags2=['--binary', '--stats'])
 
 test.file_grep(test.stats, r'Assertions, inlined property instances\s+(\d+)', 25)
-test.file_grep(test.stats, r'Assertions, inlined sequence instances\s+(\d+)', 22)
+test.file_grep(test.stats, r'Assertions, inlined sequence instances\s+(\d+)', 25)
 
 test.execute()
 
