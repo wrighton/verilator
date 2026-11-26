@@ -173,6 +173,12 @@ static bool isRandIndex(const AstNodeExpr* indexp) {
     });
 }
 
+// Whether an index reads the size variable of a size-constrained array
+static bool isSizeIndex(const AstNodeExpr* indexp) {
+    return indexp->exists(
+        [](const AstNodeVarRef* const vrefp) { return vrefp->varp()->isRandSizeVar(); });
+}
+
 // A direct rand struct container whose size has a solver proxy.
 static bool isSizeBackedStructContainer(const AstVar* varp) {
     const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -3392,8 +3398,8 @@ private:
 
         addStringNamePart(nodep->bitp(), "%x");
         const bool indexIsRand = isRandIndex(nodep->bitp());
-        // An element of a dynamic array or queue of objects, as by at() below
-        if (indexIsRand && m_structSel && nodep->fromp()->user1()
+        // An index of a solved size is known only after the setup of the constraints
+        if ((indexIsRand || isSizeIndex(nodep->bitp())) && m_structSel && nodep->fromp()->user1()
             && VN_IS(RandomizeUtil::arrayElementDTypep(nodep->dtypep()), ClassRefDType)) {
             unsupportedObjectRandIndex(nodep);
             return;
@@ -3487,15 +3493,22 @@ private:
                 }
             }
             const int elemWidth = nodep->width();
+            // A copy, as formatting the index may replace and delete it
+            AstNodeExpr* const originalBitp
+                = m_structSel ? nodep->bitp()->cloneTreePure(false) : nullptr;
             if (indexIsRand) {
                 // A negative index stays out of range when sign extended
                 AstNodeExpr* const bitp = nodep->bitp()->unlinkFrBack();
                 nodep->bitp(newSmtIndexp(bitp, bitp->isSigned()));
             }
-            AstNodeExpr* const originalBitp = nodep->bitp();
             iterateChildren(nodep);
-            AstNodeExpr* const bitp = nodep->bitp()->unlinkFrBack();
+            AstNodeExpr* bitp = nodep->bitp()->unlinkFrBack();
             AstSFormatF* newp;
+            if (m_structSel && !indexIsRand) {
+                // The value of a state index, as an expression is formatted as SMT terms
+                VL_DO_DANGLING(bitp->deleteTree(), bitp);
+                bitp = new AstSFormatF{fl, "%x", false, originalBitp->cloneTreePure(false)};
+            }
             if (m_structSel) {
                 if (AstSFormatF* const sformatfp = VN_CAST(bitp, SFormatF)) {
                     sformatfp->name("%x");
@@ -3525,6 +3538,7 @@ private:
                                 rangeIndexp->cloneTreePure(false)},
                     new AstLtS{fl, rangeIndexp, rangeSizep}};
                 m_conditionp = m_conditionp ? new AstLogAnd{fl, m_conditionp, condp} : condp;
+                VL_DO_DANGLING(originalBitp->deleteTree(), originalBitp);
                 newp = new AstSFormatF{fl, "%s.%s", false, argsp};
             } else {
                 if (sizeTextp) {
