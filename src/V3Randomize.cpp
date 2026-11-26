@@ -1272,18 +1272,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
               || (withIt != m_inlineWithps.end()
                   && std::any_of(withIt->second.begin(), withIt->second.end(), referencesp));
         if (!referenced) return;
-        // A constraint of a derived class overrides the one of the same name of a base class
-        // (IEEE 1800-2023 18.5.2), which is visited first
-        std::vector<AstConstraint*> allps;
-        std::unordered_map<std::string, AstConstraint*> effective;  // Most-derived of each name
-        elemDtp->classp()->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
-            allps.push_back(constrp);
-            effective[constrp->name()] = constrp;
-        });
-        std::vector<AstConstraint*> constrps;
-        for (AstConstraint* const constrp : allps) {
-            if (effective.at(constrp->name()) == constrp) constrps.push_back(constrp);
-        }
+        const std::vector<AstConstraint*> constrps = constraints(elemDtp->classp());
         FileLine* const fl = arrVarp->fileline();
         // Rand fields that are arrays or objects are not solver variables of the elements (see
         // createWriteVarForClassFields), so the items of the constraints on them are ignored.
