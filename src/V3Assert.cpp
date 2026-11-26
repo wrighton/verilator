@@ -362,6 +362,15 @@ class AssertVisitor final : public VNVisitor {
     AstVar* m_obsEventp = nullptr;  // Current module event to run deferred calls
     AstAlwaysReactive* m_obsReactivep = nullptr;  // Current module block running deferred calls
     AstAlwaysObserved* m_obsMaturep = nullptr;  // Current module block maturing deferred calls
+    AstAlwaysPostponed* m_finalPostponedp = nullptr;  // Current module block running final calls
+    std::vector<AstAlwaysPostponed*> m_finalRunnersp;  // All modules' blocks running final calls
+    // $unit variables of the $assertkill counts of final deferred assertions, by directive type,
+    // when the Postponed region of the time step in m_finalKillTimep began
+    std::map<int, AstVar*> m_finalKillBasesp;
+    AstVar* m_finalKillTimep = nullptr;  // $unit variable of the time of m_finalKillBasesp
+    AstVar* m_finalKillTimeSetp = nullptr;  // $unit variable of whether m_finalKillTimep is set
+    std::string m_genScope;  // Scope names of the named AstGenBlocks around, as V3Begin adds them
+    std::string m_beginScope;  // Scope names of the named AstBegins around, as V3Begin adds them
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
     AstAlways* m_assertCoverp = nullptr;  // Process of the current concurrent assertion
     VDouble0 m_statCover;  // Statistic tracking
@@ -533,6 +542,67 @@ class AssertVisitor final : public VNVisitor {
         FileLine* const flp = nodep->fileline();
         return new AstAssign{flp, newMonitorPendingVarRefp(nodep, VAccess::WRITE),
                              new AstConst{flp, AstConst::BitTrue{}}};
+    }
+    // A reference to a variable of $unit, made there named 'name' if varpr is not set
+    static AstVarRef* newUnitVarRefp(FileLine* flp, AstVar*& varpr, const string& name,
+                                     AstNodeDType* dtypep, VAccess access) {
+        AstPackage* const unitp = v3Global.rootp()->dollarUnitPkgp();
+        if (!varpr) {
+            varpr = new AstVar{flp, VVarType::MODULETEMP, name, dtypep};
+            varpr->setIgnoreSchedWrite();
+            unitp->addStmtsp(varpr);
+        }
+        AstVarRef* const refp = new AstVarRef{flp, varpr, access};
+        refp->classOrPackagep(unitp);
+        return refp;
+    }
+    // The $assertkill count of final deferred assertions of the directive type when the current
+    // Postponed region began, which a final call that kills them does not change for the others
+    AstVarRef* newFinalKillBaseRefp(FileLine* flp, VAssertDirectiveType directive,
+                                    VAccess access) {
+        return newUnitVarRefp(flp, m_finalKillBasesp[static_cast<int>(directive)],
+                              "__VfinalKillBase" + std::to_string(static_cast<int>(directive)),
+                              v3Global.rootp()->findUInt32DType(), access);
+    }
+    // At the start of each block running final calls, unless the Postponed region already set it,
+    // set the $assertkill counts the final calls of every module check against
+    void addFinalKillBases() {
+        for (AstAlwaysPostponed* const runnerp : m_finalRunnersp) {
+            FileLine* const flp = runnerp->fileline();
+            AstNodeDType* const timeDTypep = v3Global.rootp()->findUInt64DType();
+            AstNodeDType* const bitDTypep = v3Global.rootp()->findBitDType();
+            const auto newTimep
+                = [&]() { return new AstTime{flp, v3Global.rootp()->timeprecision()}; };
+            AstNodeStmt* const setsp
+                = new AstAssign{flp,
+                                newUnitVarRefp(flp, m_finalKillTimeSetp, "__VfinalKillTimeSet",
+                                               bitDTypep, VAccess::WRITE),
+                                new AstConst{flp, AstConst::BitTrue{}}};
+            setsp->addNext(new AstAssign{flp,
+                                         newUnitVarRefp(flp, m_finalKillTimep, "__VfinalKillTime",
+                                                        timeDTypep, VAccess::WRITE),
+                                         newTimep()});
+            for (const auto& pair : m_finalKillBasesp) {
+                const VAssertDirectiveType directive{
+                    static_cast<VAssertDirectiveType::en>(pair.first)};
+                setsp->addNext(new AstAssign{
+                    flp, newFinalKillBaseRefp(flp, directive, VAccess::WRITE),
+                    new AstCExpr{
+                        flp, AstCExpr::Pure{},
+                        V3AssertCommon::assertCtlGetCall(
+                            "ASSERT_CTL_KILL", VAssertType::FINAL_DEFERRED_IMMEDIATE, directive),
+                        32}});
+            }
+            AstNodeExpr* const setp
+                = new AstLogAnd{flp,
+                                newUnitVarRefp(flp, m_finalKillTimeSetp, "__VfinalKillTimeSet",
+                                               bitDTypep, VAccess::READ),
+                                new AstEq{flp,
+                                          newUnitVarRefp(flp, m_finalKillTimep, "__VfinalKillTime",
+                                                         timeDTypep, VAccess::READ),
+                                          newTimep()}};
+            runnerp->stmtsp()->addHereThisAsNext(new AstIf{flp, new AstLogNot{flp, setp}, setsp});
+        }
     }
     static AstVar* newModuleTemp(FileLine* flp, const string& name, AstNodeDType* dtypep,
                                  AstNodeModule* ownerp) {
@@ -802,14 +872,17 @@ class AssertVisitor final : public VNVisitor {
         return varpr;
     }
 
-    // Lower observed deferred action into a pending call with its input arguments snapshotted.
-    // Pending calls run in the Reactive region unless a flush of their process clears them
-    // (IEEE 1800-2023 16.4.1).
+    // Lower deferred action into a pending call with its input arguments snapshotted. Pending
+    // calls run in the Reactive region, or for a final deferred assertion in the Postponed
+    // region, unless a flush of their process clears them (IEEE 1800-2023 16.4.1).
     AstNodeStmt* newObservedDeferredAction(FileLine* flp, AstNodeStmt* actionsp,
                                            const AstNodeCoverOrAssert* assertp) {
+        const std::string kind
+            = assertp->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE ? "Final" : "Observed";
         if (!(actionsp->isOutputter() || VN_IS(actionsp, SFormat) || VN_IS(actionsp, StmtExpr))) {
-            actionsp->v3error("Observed deferred immediate assertion action block must be a "
-                              "single subroutine call (IEEE 1800-2023 16.4).");
+            actionsp->v3error(kind
+                              + " deferred immediate assertion action block must be a "
+                                "single subroutine call (IEEE 1800-2023 16.4).");
             VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
             return nullptr;
         }
@@ -819,7 +892,7 @@ class AssertVisitor final : public VNVisitor {
         if (!(VN_IS(actionsp, Display) || VN_IS(actionsp, SFormat) || VN_IS(actionsp, SystemT)
               || VN_IS(actionsp, Stop) || VN_IS(actionsp, Finish) || refp)) {
             actionsp->v3warn(E_UNSUPPORTED,
-                             "Unsupported: Observed deferred immediate assertion action.");
+                             "Unsupported: " << kind << " deferred immediate assertion action.");
             VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
             return nullptr;
         }
@@ -844,15 +917,17 @@ class AssertVisitor final : public VNVisitor {
                                    || varrefp->varp()->dtypep()->skipRefp()->isDynamicallySized();
                         })) {
                         argp->exprp()->v3error(
-                            "Observed deferred immediate assertion ref action argument cannot "
-                            "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
+                            kind
+                            + " deferred immediate assertion ref action argument cannot "
+                              "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
                     }
                 } else if (portp->isNonOutput()) {
                     snapshotObservedExpr(argp->exprp(), queuesp);
                 } else {
-                    argp->exprp()->v3error("Observed deferred immediate assertion action "
-                                           "argument must be input, ref, or const ref "
-                                           "(IEEE 1800-2023 16.4).");
+                    argp->exprp()->v3error(kind
+                                           + " deferred immediate assertion action argument "
+                                             "must be input, ref, or const ref "
+                                             "(IEEE 1800-2023 16.4).");
                 }
             }
         }
@@ -862,6 +937,13 @@ class AssertVisitor final : public VNVisitor {
     // before an $assertkill of its assertion is not run (IEEE 1800-2023 20.11).
     AstNodeStmt* newObservedDeferredCall(FileLine* flp, AstNodeStmt* callsp, AstNodeStmt* queuesp,
                                          const AstNodeCoverOrAssert* assertp) {
+        // The calls run in a block of the module, so keep the scope of the named blocks, which
+        // V3Begin would have added
+        const std::string scope = m_genScope + m_beginScope;
+        if (!scope.empty()) {
+            callsp->foreachAndNext(
+                [&](AstScopeName* namep) { namep->scopeAttr(scope + namep->scopeAttr()); });
+        }
         AstVar* const pendingp
             = newModuleTemp(flp, m_obsNames.get("Pending"), m_modp->findUInt32DType(), m_modp);
         pendingp->setIgnoreSchedWrite();
@@ -908,7 +990,14 @@ class AssertVisitor final : public VNVisitor {
         };
         const auto refp
             = [&](AstVar* varp, VAccess access) { return new AstVarRef{flp, varp, access}; };
-        const auto newKillCheck = [&]() {
+        // As of the start of the Postponed region if atPostponed
+        const auto newKillCheck = [&](bool atPostponed) {
+            const auto newCountp = [&]() -> AstNodeExpr* {
+                if (atPostponed) {
+                    return newFinalKillBaseRefp(flp, assertp->directive(), VAccess::READ);
+                }
+                return newKillCount();
+            };
             // The pending calls after the matured ones
             AstNodeExpr* const unmaturedp = new AstSub{
                 flp, new AstSub{flp, refp(pendingp, VAccess::READ), refp(killedp, VAccess::READ)},
@@ -917,11 +1006,11 @@ class AssertVisitor final : public VNVisitor {
                 flp, refp(maturedp, VAccess::READ),
                 new AstAssign{flp, refp(killedLatep, VAccess::WRITE), unmaturedp},
                 new AstAssign{flp, refp(killedp, VAccess::WRITE), refp(pendingp, VAccess::READ)}};
-            stmtsp->addNext(new AstAssign{flp, refp(killSeenp, VAccess::WRITE), newKillCount()});
-            return new AstIf{flp, new AstNeq{flp, newKillCount(), refp(killSeenp, VAccess::READ)},
+            stmtsp->addNext(new AstAssign{flp, refp(killSeenp, VAccess::WRITE), newCountp()});
+            return new AstIf{flp, new AstNeq{flp, newCountp(), refp(killSeenp, VAccess::READ)},
                              stmtsp};
         };
-        queuesp = AstNode::addNext(queuesp, newKillCheck());
+        queuesp = AstNode::addNext(queuesp, newKillCheck(false));
         const auto newDecrp = [&](AstVar* varp) {
             return new AstAssign{flp, refp(varp, VAccess::WRITE),
                                  new AstSub{flp, refp(varp, VAccess::READ), new AstConst{flp, 1}}};
@@ -941,28 +1030,39 @@ class AssertVisitor final : public VNVisitor {
                       new AstIf{flp, refp(killedLatep, VAccess::READ), newDecrp(killedLatep)}}});
         countsp->addNext(new AstIf{flp, refp(dropp, VAccess::READ), dropsp, callsp});
         callsp = countsp;
-        if (!m_obsEventp) {
-            m_obsEventp = newModuleTemp(flp, m_obsNames.get("Event"),
-                                        m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
-            v3Global.setHasEvents();
-            v3Global.setUsesTiming();
-            const auto newEventSenTreep = [&]() {
-                return new AstSenTree{
-                    flp, new AstSenItem{flp, VEdgeType::ET_EVENT,
-                                        new AstVarRef{flp, m_obsEventp, VAccess::READ}}};
-            };
-            m_obsMaturep = new AstAlwaysObserved{flp, newEventSenTreep(), nullptr};
-            m_modp->addStmtsp(m_obsMaturep);
-            m_obsReactivep = new AstAlwaysReactive{flp, newEventSenTreep(), nullptr};
-            m_modp->addStmtsp(m_obsReactivep);
-        }
         queuesp = AstNode::addNext(
             queuesp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
                                    new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
                                               new AstConst{flp, 1}}});
-        queuesp = AstNode::addNext(
-            queuesp,
-            new AstFireEvent{flp, new AstVarRef{flp, m_obsEventp, VAccess::WRITE}, false});
+        AstNodeProcedure* runnerp;
+        if (assertp->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE) {
+            if (!m_finalPostponedp) {
+                m_finalPostponedp = new AstAlwaysPostponed{flp, nullptr};
+                m_modp->addStmtsp(m_finalPostponedp);
+                m_finalRunnersp.push_back(m_finalPostponedp);
+            }
+            runnerp = m_finalPostponedp;
+        } else {
+            if (!m_obsEventp) {
+                m_obsEventp = newModuleTemp(flp, m_obsNames.get("Event"),
+                                            m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
+                v3Global.setHasEvents();
+                v3Global.setUsesTiming();
+                const auto newEventSenTreep = [&]() {
+                    return new AstSenTree{
+                        flp, new AstSenItem{flp, VEdgeType::ET_EVENT,
+                                            new AstVarRef{flp, m_obsEventp, VAccess::READ}}};
+                };
+                m_obsMaturep = new AstAlwaysObserved{flp, newEventSenTreep(), nullptr};
+                m_modp->addStmtsp(m_obsMaturep);
+                m_obsReactivep = new AstAlwaysReactive{flp, newEventSenTreep(), nullptr};
+                m_modp->addStmtsp(m_obsReactivep);
+            }
+            runnerp = m_obsReactivep;
+            queuesp = AstNode::addNext(
+                queuesp,
+                new AstFireEvent{flp, new AstVarRef{flp, m_obsEventp, VAccess::WRITE}, false});
+        }
 
         AstLoop* const reactLoopp = new AstLoop{flp};
         reactLoopp->addStmtsp(
@@ -971,26 +1071,71 @@ class AssertVisitor final : public VNVisitor {
             flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
             new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
         reactLoopp->addStmtsp(callsp);
-        // A report pending in the Observed region matures there, so a later kill, as by an action
-        // of any module in the Reactive region, does not drop it (IEEE 1800-2023 16.4.1)
-        m_obsMaturep->addStmtsp(newKillCheck());
-        m_obsMaturep->addStmtsp(new AstAssign{
-            flp, refp(maturedp, VAccess::WRITE),
-            new AstSub{flp, refp(pendingp, VAccess::READ), refp(killedp, VAccess::READ)}});
-        // Calls pending in the Reactive region but made after it matured are dropped if killed
-        AstIf* const checkp = newKillCheck();
-        if (m_obsReactivep->stmtsp()) {
-            m_obsReactivep->stmtsp()->addHereThisAsNext(checkp);
-        } else {
-            m_obsReactivep->addStmtsp(checkp);
+        if (runnerp == m_obsReactivep) {
+            // A report pending in the Observed region matures there, so a later kill, as by an
+            // action of any module in the Reactive region, does not drop it (IEEE 1800-2023
+            // 16.4.1)
+            m_obsMaturep->addStmtsp(newKillCheck(false));
+            m_obsMaturep->addStmtsp(new AstAssign{
+                flp, refp(maturedp, VAccess::WRITE),
+                new AstSub{flp, refp(pendingp, VAccess::READ), refp(killedp, VAccess::READ)}});
         }
-        m_obsReactivep->addStmtsp(reactLoopp);
+        // Calls pending when the region runs that a kill since removes are dropped: those made
+        // after the matured ones, and the final deferred ones, which mature in the Postponed
+        // region, so a kill by a final call does not drop those of other modules
+        AstIf* const checkp = newKillCheck(runnerp == m_finalPostponedp);
+        if (runnerp->stmtsp()) {
+            runnerp->stmtsp()->addHereThisAsNext(checkp);
+        } else {
+            runnerp->addStmtsp(checkp);
+        }
+        runnerp->addStmtsp(reactLoopp);
         return queuesp;
+    }
+
+    // Whether nodep, or a subroutine it calls, makes a nonblocking assignment or event trigger.
+    // A call to a virtual method may run an override, which is not looked at, so may make one.
+    static bool hasNonblocking(const AstNode* nodep,
+                               std::unordered_set<const AstNodeFTask*>& visitedr) {
+        return nodep->exists([&](const AstNode* np) {
+            if (VN_IS(np, AssignDly)) return true;
+            if (const AstFireEvent* const firep = VN_CAST(np, FireEvent)) {
+                return firep->isDelayed();
+            }
+            const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+            const AstNodeFTask* const taskp = refp ? refp->taskp() : nullptr;
+            if (!taskp) return false;
+            if (taskp->isVirtual()) return true;
+            return visitedr.insert(taskp).second && hasNonblocking(taskp, visitedr);
+        });
     }
 
     void visitAssertionIterate(AstNodeCoverOrAssert* nodep, AstNodeStmt* failsp) {
         FileLine* const flp = nodep->fileline();
         const bool obsDeferred = nodep->userType() == VAssertType::OBSERVED_DEFERRED_IMMEDIATE;
+        // A final deferred assertion runs its action immediately without --timing, in a task or
+        // function or under a fork, sharing no queue between processes, and in a final
+        // procedure, after which no Postponed region runs (IEEE 1800-2023 9.2.3), and when its
+        // action calls a subroutine making a nonblocking assignment or event trigger, which the
+        // Postponed region, followed by no NBA region, cannot make (IEEE 1800-2023 4.4.2.9). Its
+        // condition is evaluated at once anyway.
+        const auto actionHasNonblocking = [nodep]() {
+            std::unordered_set<const AstNodeFTask*> visited;
+            const AstAssert* const assertp = VN_CAST(nodep, Assert);
+            for (const AstNode* stmtp = nodep->passsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (hasNonblocking(stmtp, visited)) return true;
+            }
+            for (const AstNode* stmtp = assertp ? assertp->failsp() : nullptr; stmtp;
+                 stmtp = stmtp->nextp()) {
+                if (hasNonblocking(stmtp, visited)) return true;
+            }
+            return false;
+        };
+        const bool deferred
+            = obsDeferred
+              || (nodep->userType() == VAssertType::FINAL_DEFERRED_IMMEDIATE
+                  && v3Global.opt.timing().isSetTrue() && !m_ftaskp && !m_inSpawnedFork
+                  && !VN_IS(m_procedurep, Final) && !actionHasNonblocking());
         if (obsDeferred && (!v3Global.opt.timing().isSetTrue() || m_ftaskp || m_inSpawnedFork)) {
             if (v3Global.opt.timing().isSetFalse()) {
                 nodep->v3warn(E_NOTIMING,
@@ -1081,7 +1226,7 @@ class AssertVisitor final : public VNVisitor {
                 if (message != "") covincp->declp()->comment(AstNode::prettyName(message));
                 // IEEE 1800-2023 16.4.2: Deferred coverage is flushed like a pending report
                 AstNodeStmt* creditsp = covincp;
-                if (obsDeferred) {
+                if (deferred) {
                     creditsp = newObservedDeferredCall(flp, covincp, nullptr, nodep);
                     if (passsp) passsp = newObservedDeferredAction(flp, passsp, nodep);
                 }
@@ -1103,7 +1248,7 @@ class AssertVisitor final : public VNVisitor {
             if (!passsp && !failsp)
                 failsp = newFireAssertUnchecked(
                     nodep, VN_IS(nodep, AssertIntrinsic) ? "'$cast' failed." : "'assert' failed.");
-            if (obsDeferred) {
+            if (deferred) {
                 if (passsp) passsp = newObservedDeferredAction(flp, passsp, nodep);
                 if (failsp) failsp = newObservedDeferredAction(flp, failsp, nodep);
             }
@@ -1845,6 +1990,7 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_obsEventp);
         VL_RESTORER(m_obsReactivep);
         VL_RESTORER(m_obsMaturep);
+        VL_RESTORER(m_finalPostponedp);
         VL_RESTORER(m_modPastNum);
         VL_RESTORER(m_modStrobeNum);
         VL_RESTORER(m_finalp);
@@ -1858,6 +2004,7 @@ class AssertVisitor final : public VNVisitor {
         m_obsEventp = nullptr;
         m_obsReactivep = nullptr;
         m_obsMaturep = nullptr;
+        m_finalPostponedp = nullptr;
         m_modStrobeNum = 0;
         m_finalp = nullptr;
         iterateChildren(nodep);
@@ -1907,14 +2054,18 @@ class AssertVisitor final : public VNVisitor {
         // This code is needed rather than a visitor in V3Begin,
         // because V3Assert is called before V3Begin
         VL_RESTORER(m_beginp);
+        VL_RESTORER_COPY(m_genScope);
         m_beginp = nodep;
+        if (!nodep->name().empty()) m_genScope += "__DOT__" + nodep->name();
         iterateChildren(nodep);
     }
     void visit(AstBegin* nodep) override {
         // This code is needed rather than a visitor in V3Begin,
         // because V3Assert is called before V3Begin
         VL_RESTORER(m_beginp);
+        VL_RESTORER_COPY(m_beginScope);
         m_beginp = nodep;
+        if (!nodep->name().empty()) m_beginScope += "__DOT__" + nodep->name();
         iterateChildren(nodep);
         // If the body is a single assertOn check, bubble it up for combining
         if (!nodep->declsp()) {
@@ -1933,7 +2084,10 @@ class AssertVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit AssertVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit AssertVisitor(AstNetlist* nodep) {
+        iterate(nodep);
+        addFinalKillBases();
+    }
     ~AssertVisitor() override {
         V3Stats::addStat("Assertions, assert non-immediate statements", m_statAsNotImm);
         V3Stats::addStat("Assertions, assert immediate statements", m_statAsImm);
