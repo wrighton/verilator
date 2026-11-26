@@ -6856,7 +6856,8 @@ sequence_declaration<sequencep>:  // ==IEEE: sequence_declaration
 
 sequence_declarationFront<sequencep>:  // IEEE: part of sequence_declaration
                 ySEQUENCE idAny/*new_sequence*/
-                        { $$ = new AstSequence{$<fl>2, *$2}; }
+                        { $$ = new AstSequence{$<fl>2, *$2};
+                          GRAMMARP->m_typedPropertyPort = false; }
         ;
 
 sequence_port_listE<nodep>:  // IEEE: [ ( [ sequence_port_list ] ) ]
