@@ -3592,7 +3592,7 @@ stmt<nodeStmtp>:                    // IEEE: statement_or_null
 stmtNonNull<nodeStmtp>:             // IEEE: statement + seq_block + par_block
                 statement_item                          { $$ = $1; }
         //                      // S05 block creation rule
-        |       id/*block_identifier*/ ':' statement_item       { $$ = new AstBegin{$<fl>1, *$1, $3, false}; }
+        |       id/*block_identifier*/ ':' statement_item       { $$ = new AstBegin{$<fl>1, *$1, $3, false, true}; }
         //                      // labeled par_block/seq_block with leading ':'
         |       seq_blockPreId                          { $$ = $1; }
         |       par_blockPreId                          { $$ = $1; }

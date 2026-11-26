@@ -34,6 +34,7 @@
 #include "V3LinkJump.h"
 
 #include "V3Error.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 #include "V3VNUserAllocator.h"
 
@@ -41,6 +42,50 @@
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
+
+//######################################################################
+// The module and the innermost generate loop around each block and task, found in one pass, as
+// walking up to them passes every statement before each level
+
+class LinkJumpOwnersVisitor final : public VNVisitorConst {
+public:
+    struct Owner final {
+        AstNodeModule* m_modp = nullptr;  // Module around the node
+        AstGenFor* m_genForp = nullptr;  // Innermost generate loop around the node, if any
+    };
+
+private:
+    std::unordered_map<const AstNode*, Owner> m_owners;  // Of each block and task
+    Owner m_curr;  // Of the nodes under iteration
+
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_curr);
+        m_curr = Owner{nodep, nullptr};
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstGenFor* nodep) override {
+        VL_RESTORER(m_curr);
+        m_curr.m_genForp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeBlock* nodep) override {
+        m_owners.emplace(nodep, m_curr);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        m_owners.emplace(nodep, m_curr);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    explicit LinkJumpOwnersVisitor(AstNetlist* nodep) { iterateConst(nodep); }
+    // The owner of 'nodep', a block or task present before lowering, or nullptr
+    const Owner* ownerp(const AstNode* nodep) const {
+        const auto it = m_owners.find(nodep);
+        return it == m_owners.end() ? nullptr : &it->second;
+    }
+};
 
 //######################################################################
 
@@ -58,6 +103,7 @@ class LinkJumpVisitor final : public VNVisitor {
 
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module
+    const LinkJumpOwnersVisitor m_owners;  // Module and generate loop around each block and task
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     AstNode* m_loopp = nullptr;  // Current loop
     AstRandSequence* m_randsequencep = nullptr;  // Current randsequence
@@ -75,6 +121,10 @@ class LinkJumpVisitor final : public VNVisitor {
         m_taskDisableItems;  // Per-task process wrappers
     std::unordered_map<const AstBegin*, AstForkItem*>
         m_beginDisableItems;  // Per-begin process wrappers
+    V3UniqueNames m_disableCountNames{"__VdisableCount"};  // Names for disable counts
+    // Blocks whose disables need no count, found at their first disable
+    std::unordered_set<const AstBegin*> m_uncountedBegins;
+    VDouble0 m_statSearched;  // Blocks searched for statements making deferred reports
 
     // METHODS
     // Get (and create if necessary) the JumpBlock for this statement
@@ -163,12 +213,12 @@ class LinkJumpVisitor final : public VNVisitor {
         }
         return false;
     }
-    static AstNodeModule* findOwnerModulep(AstNode* nodep) {
-        for (AstNode* curp = nodep; curp; curp = curp->aboveLoopp()) {
-            if (AstNodeModule* const modp = VN_CAST(curp, NodeModule)) return modp;
-        }
-        nodep->v3fatalSrc("Disable target is not under a module");
-        return nullptr;  // LCOV_EXCL_LINE
+    AstNodeModule* findOwnerModulep(AstNode* nodep) const {
+        // Disable targets are blocks and tasks present when this pass starts; it only adds
+        // unnamed blocks, which nothing disables
+        const LinkJumpOwnersVisitor::Owner* const ownerp = m_owners.ownerp(nodep);
+        UASSERT_OBJ(ownerp, nodep, "Disable target not found before lowering");
+        return ownerp->m_modp;
     }
     static std::string targetInstancePath(const AstDisable* const nodep) {
         if (const AstVarXRef* const xrefp = VN_CAST(nodep->targetRefp(), VarXRef)) {
@@ -363,6 +413,54 @@ class LinkJumpVisitor final : public VNVisitor {
         }
         m_forkDisableQueues.emplace(forkp, processQueuep);
         return processQueuep;
+    }
+    static bool isDeferredAssertion(const AstNode* nodep) {
+        const AstNodeCoverOrAssert* const assertp = VN_CAST(nodep, NodeCoverOrAssert);
+        return assertp
+               && assertp->userType().containsAny(VAssertType::OBSERVED_DEFERRED_IMMEDIATE
+                                                  | VAssertType::FINAL_DEFERRED_IMMEDIATE);
+    }
+    // Count the disables of a block that may own deferred assertion reports: the outermost
+    // scope of a process, or the label of a deferred assertion. V3Assert drops the reports
+    // pending at a disable of either (IEEE 1800-2023 16.4.4).
+    void countDisable(AstDisable* const nodep, AstBegin* const beginp, bool outermost) {
+        if (!beginp->disableCountp()) {
+            // Searching the block for each of its disables would take time quadratic in its size
+            if (m_uncountedBegins.count(beginp)) return;
+            const bool label = beginp->stmtLabel() && isDeferredAssertion(beginp->stmtsp());
+            const auto isDeferred
+                = [](const AstNodeCoverOrAssert* np) { return isDeferredAssertion(np); };
+            if (!label && outermost) ++m_statSearched;
+            if (!label && !(outermost && beginp->exists(isDeferred))) {
+                m_uncountedBegins.emplace(beginp);
+                return;
+            }
+            // Packages and classes have no process with such reports
+            AstNodeModule* const ownerp = findOwnerModulep(beginp);
+            if (VN_IS(ownerp, Package) || VN_IS(ownerp, Class)) return;
+            FileLine* const fl = beginp->fileline();
+            AstVar* const countp
+                = new AstVar{fl, VVarType::MODULETEMP, m_disableCountNames.get(beginp->name()),
+                             beginp->findUInt32DType()};
+            countp->lifetime(VLifetime::STATIC_EXPLICIT);
+            countp->setIgnoreSchedWrite();
+            // In the generate loop around it, if any, so each of its iterations has its own
+            const LinkJumpOwnersVisitor::Owner* const ownersp = m_owners.ownerp(beginp);
+            UASSERT_OBJ(ownersp, beginp, "Disabled block not found before lowering");
+            AstGenFor* const genp = ownersp->m_genForp;
+            if (genp) {
+                genp->addItemsp(countp);
+            } else {
+                ownerp->addStmtsp(countp);
+            }
+            beginp->disableCountp(countp);
+        }
+        FileLine* const fl = nodep->fileline();
+        AstVar* const countp = beginp->disableCountp();
+        const std::string dotted = targetInstancePath(nodep);
+        nodep->addHereThisAsNext(new AstAssign{
+            fl, newQueueRefp(fl, countp, VAccess::WRITE, dotted),
+            new AstAdd{fl, newQueueRefp(fl, countp, VAccess::READ, dotted), new AstConst{fl, 1}}});
     }
     AstStmtExpr* insertKillStmtp(AstDisable* const nodep, AstVar* const processQueuep) {
         FileLine* const fl = nodep->fileline();
@@ -601,16 +699,17 @@ class LinkJumpVisitor final : public VNVisitor {
             // A block directly under a procedure or fork item may be a process's outermost
             // scope. Wrap its body before the disable is lowered below, so later passes can tell
             // whether the block ran to its end.
-            if (!beginp->user4SetOnce() && beginp->stmtsp()) {
-                const AstNode* const abovep = beginp->aboveLoopp();
-                // A disable wrapper runs part of the enclosing process
-                const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
-                if (VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper())) {
-                    // Relinked, as the body may be under iteration
-                    VNRelinker relinker;
-                    AstNodeStmt* const stmtsp = beginp->stmtsp()->unlinkFrBackWithNext(&relinker);
-                    relinker.relink(new AstDisableTargetBody{beginp->fileline(), stmtsp});
-                }
+            const AstNode* const abovep = beginp->aboveLoopp();
+            // A disable wrapper runs part of the enclosing process
+            const AstForkItem* const itemp = VN_CAST(abovep, ForkItem);
+            const bool outermost
+                = VN_IS(abovep, NodeProcedure) || (itemp && !itemp->disableWrapper());
+            if (beginp->stmtsp()) countDisable(nodep, beginp, outermost);
+            if (outermost && beginp->stmtsp() && !beginp->user4SetOnce()) {
+                // Relinked, as the body may be under iteration
+                VNRelinker relinker;
+                AstNodeStmt* const stmtsp = beginp->stmtsp()->unlinkFrBackWithNext(&relinker);
+                relinker.relink(new AstDisableTargetBody{beginp->fileline(), stmtsp});
             }
             if (existsBlockAbove(beginp->name())) {
                 if (!beginp->user3()) {
@@ -666,8 +765,13 @@ class LinkJumpVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit LinkJumpVisitor(AstNetlist* nodep) { iterate(nodep); }
-    ~LinkJumpVisitor() override = default;
+    explicit LinkJumpVisitor(AstNetlist* nodep)
+        : m_owners{nodep} {
+        iterate(nodep);
+    }
+    ~LinkJumpVisitor() override {
+        V3Stats::addStat("Link jump, blocks searched for deferred reports", m_statSearched);
+    }
 };
 
 //######################################################################
