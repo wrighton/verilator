@@ -20,4 +20,7 @@
 %Error-UNSUPPORTED: t/t_sequence_triggered_unsup.v:66:39: Unsupported: sequence method 'triggered' on a sequence instance referencing a non-module-scope declaration.
    66 |   always @(posedge clk) if (u_if.s_if.triggered) $display("s_if");
       |                                       ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_sequence_triggered_unsup.v:70:34: Unsupported: sequence method 'matched' on a sequence instance referencing a non-module-scope declaration.
+   70 |     @(posedge clk) 1'b1 |-> s(y).matched;
+      |                                  ^~~~~~~
 %Error: Exiting due to
