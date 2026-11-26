@@ -2101,6 +2101,38 @@ private:
         handle.relink(m_inGuardPredicate ? formatStateGuardValue(nodep) : getConstFormat(nodep));
         return true;
     }
+    // The size proxy of 'memberRefp', an array of a member object, if this solve resizes it
+    AstVar* memberSizeVarp(const AstMemberRef* memberRefp) const {
+        // Only a member select chain from a variable has a path; an array element of
+        // objects, e.g. objs[i].q, is not gated
+        const AstNodeExpr* rootp = memberRefp;
+        while (const AstMemberRef* const ownerp = VN_CAST(rootp, MemberRef)) {
+            rootp = ownerp->fromp();
+        }
+        if (!VN_IS(rootp, VarRef)) return nullptr;
+        const auto it = m_memberSizeVars.find(memberRefp->varp());
+        if (it == m_memberSizeVars.end()) return nullptr;
+        // A type's size proxy is used only for the particular instances this solve resizes.
+        const std::string path = buildMemberPath(memberRefp);
+        return m_sizedMemberPaths.count(path) ? it->second : nullptr;
+    }
+    // A read of 'sizeVarp', the size proxy of 'memberRefp' (see memberSizeVarp), whose array
+    // is then resized between the solves
+    AstMemberRef* newMemberSizeRefp(const AstMemberRef* memberRefp, AstVar* sizeVarp) {
+        FileLine* const fl = memberRefp->fileline();
+        if (m_gatedMemberPathsp) {
+            const std::string path = buildMemberPath(memberRefp);
+            if (!m_gatedMemberPathsp->count(path)) {
+                m_gatedMemberPathsp->emplace(
+                    path, new AstMemberRef{fl, memberRefp->fromp()->cloneTreePure(false),
+                                           memberRefp->varp()});
+            }
+        }
+        AstMemberRef* const refp
+            = new AstMemberRef{fl, memberRefp->fromp()->cloneTreePure(false), sizeVarp};
+        refp->access(VAccess::READ);
+        return refp;
+    }
     // Make the current constraint hold only while a solver-sized array keeps its size
     void gateOnCurrentSize(AstNodeExpr* arrayp) {
         // A reduction of the array, or an 'inside' it, is expanded over the elements the array
@@ -2109,28 +2141,45 @@ private:
         // are solved before iterative ones) while it still has its previous size, then resized
         // and solved with the size pinned. So the expansion is only right in the first solve
         // if that keeps the previous size, and must not constrain any other.
+        if (VN_IS(arrayp->dtypep()->skipRefp(), AssocArrayDType)) return;
+        FileLine* const fl = arrayp->fileline();
+        AstVar* sizeVarp = nullptr;
+        AstNodeExpr* sizeRefp = nullptr;
+        AstNodeExpr* ownersActivep = nullptr;
         AstVarRef* const arrRefp = VN_CAST(arrayp, VarRef);
-        if (!arrRefp) return;
-        AstVar* const arrVarp = arrRefp->varp();
-        AstVar* const sizeVarp = VN_CAST(arrVarp->user4p(), Var);
-        if (!sizeVarp || VN_IS(arrVarp->dtypep()->skipRefp(), AssocArrayDType)) return;
-        FileLine* const fl = arrRefp->fileline();
-        AstVarRef* const sizeRefp
-            = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule), sizeVarp, VAccess::READ};
+        if (arrRefp) {
+            sizeVarp = VN_CAST(arrRefp->varp()->user4p(), Var);
+            if (!sizeVarp) return;
+            sizeRefp = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule), sizeVarp,
+                                     VAccess::READ};
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(arrayp, MemberRef)) {
+            sizeVarp = memberSizeVarp(memberRefp);
+            if (!sizeVarp) return;
+            sizeRefp = newMemberSizeRefp(memberRefp, sizeVarp);
+            ownersActivep = newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true);
+        } else {
+            return;
+        }
         sizeRefp->user1(true);
         AstCMethodHard* const curSizep
-            = new AstCMethodHard{fl, arrRefp->cloneTree(false), VCMethod::DYN_SIZE};
+            = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
         curSizep->dtypeFrom(sizeVarp);
-        AstEq* const eqp = new AstEq{fl, sizeRefp, curSizep};
-        eqp->user1(true);
+        AstNodeExpr* gatep = new AstEq{fl, sizeRefp, curSizep};
+        gatep->user1(true);
+        if (ownersActivep) {
+            // The generated layout test is irrelevant without an owner. Source receiver
+            // errors still belong to their original value/guard expressions.
+            gatep = new AstLogOr{fl, new AstLogNot{fl, ownersActivep}, gatep};
+            gatep->user1(true);
+        }
         if (m_sizeGatep) {
-            m_sizeGatep = new AstLogAnd{fl, m_sizeGatep, eqp};
+            m_sizeGatep = new AstLogAnd{fl, m_sizeGatep, gatep};
             m_sizeGatep->user1(true);
         } else {
-            m_sizeGatep = eqp;
+            m_sizeGatep = gatep;
         }
         // Solve twice even if no element is referenced, e.g. with only 'item.index'
-        if (m_sizeConstrainedArraysp) m_sizeConstrainedArraysp->insert(arrVarp);
+        if (arrRefp && m_sizeConstrainedArraysp) m_sizeConstrainedArraysp->insert(arrRefp->varp());
     }
     AstNodeExpr* wrapWithCond(AstNodeExpr* const exprp, AstNodeExpr* const condp,
                               const int width) {
@@ -6849,11 +6898,32 @@ private:
         }
         return true;
     }
-    // The size variable of 'exprp' if it is a dynamic array or queue whose size is solved
-    static AstVar* solvedSizeVarp(const AstNodeExpr* exprp) {
-        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
-        if (!refp || VN_IS(exprp->dtypep()->skipRefp(), AssocArrayDType)) return nullptr;
-        return VN_CAST(refp->varp()->user4p(), Var);
+    // The size variable of 'exprp' if it is a dynamic array or queue whose size is solved: of
+    // the class, or of a member object that this solve resizes (see memberSizeVarp)
+    AstVar* solvedSizeVarp(const AstNodeExpr* exprp) const {
+        if (VN_IS(exprp->dtypep()->skipRefp(), AssocArrayDType)) return nullptr;
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            return VN_CAST(refp->varp()->user4p(), Var);
+        }
+        const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef);
+        return memberRefp ? memberSizeVarp(memberRefp) : nullptr;
+    }
+    // The text of the size of 'exprp', whose size variable is 'sizeVarp' (see
+    // solvedSizeVarp), in the solver; the array is then resized between the solves, even if
+    // it has no element yet
+    AstNodeExpr* newSolvedSizeTextp(const AstNodeExpr* exprp, AstVar* sizeVarp) {
+        AstNodeExpr* sizeRefp;
+        if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+            sizeRefp = newMemberSizeRefp(memberRefp, sizeVarp);
+        } else {
+            if (m_sizeConstrainedArraysp) {
+                m_sizeConstrainedArraysp->insert(VN_AS(exprp, VarRef)->varp());
+            }
+            sizeRefp = new AstVarRef{exprp->fileline(), VN_AS(sizeVarp->user2p(), NodeModule),
+                                     sizeVarp, VAccess::READ};
+        }
+        sizeRefp->user1(true);
+        return VN_AS(iterateSubtreeReturnEdits(sizeRefp), NodeExpr);
     }
     // Listing of the leaf elements of a uniqueness constraint
     struct UniqueLeaves final {
@@ -6864,13 +6934,6 @@ private:
         int tagWidth = 0;
         AstVar* fixedVarp = nullptr;  // If tagged, number of terms not beyond a solved size
     };
-    // The text of the variable 'varp' in the solver
-    AstNodeExpr* newSolverVarTextp(FileLine* fl, AstVar* varp) {
-        AstVarRef* const refp
-            = new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, VAccess::READ};
-        refp->user1(true);
-        return VN_AS(iterateSubtreeReturnEdits(refp), NodeExpr);
-    }
     // Statements appending the SMT terms of the leaf elements of 'exprp', a member of a
     // uniqueness constraint, to 'leaves'; 'inRangep' is the text of the condition for them to
     // be within the solved size of the array they are in, if any
@@ -6886,14 +6949,7 @@ private:
         }
         if (isUniqueArrayDType(dtypep)) {
             AstVar* const sizeVarp = leaves.tagWidth ? solvedSizeVarp(exprp) : nullptr;
-            if (sizeVarp) {
-                // Solve twice even if the array has no element yet
-                if (m_sizeConstrainedArraysp) {
-                    m_sizeConstrainedArraysp->insert(VN_AS(exprp, VarRef)->varp());
-                }
-            } else {
-                gateOnCurrentSize(exprp);
-            }
+            if (!sizeVarp) gateOnCurrentSize(exprp);
             const AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType);
             AstNodeDType* const idxDtypep = adtypep ? adtypep->keyDTypep() : exprp->findIntDType();
             AstVar* const idxVarp
@@ -6922,7 +6978,7 @@ private:
                 inRangep = new AstSFormatF{fl, "(bvult #x%8x %s)", false,
                                            AstNode::addNext<AstNodeExpr, AstNodeExpr>(
                                                new AstVarRef{fl, idxVarp, VAccess::READ},
-                                               newSolverVarTextp(fl, sizeVarp))};
+                                               newSolvedSizeTextp(exprp, sizeVarp))};
             }
             return new AstForeach{fl, headerp, newUniqueLeafAppendsp(selp, leaves, inRangep)};
         }
@@ -7018,7 +7074,7 @@ private:
             if (itemp->dtypep()->skipRefp()->subDTypep()->isNonPackedArray()) continue;
             sizeSump = new AstSFormatF{fl, "(bvadd %s ((_ zero_extend 32) %s))", false,
                                        AstNode::addNext<AstNodeExpr, AstNodeExpr>(
-                                           sizeSump, newSolverVarTextp(fl, sizeVarp))};
+                                           sizeSump, newSolvedSizeTextp(itemp, sizeVarp))};
         }
         for (AstVar* const varp : {leaves.countVarp, leaves.fixedVarp}) {
             if (!varp) continue;
