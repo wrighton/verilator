@@ -54,6 +54,8 @@ class CastVisitor final : public VNVisitor {
 
     // STATE
     const AstNodeDType* m_consArrayElemDTypep = nullptr;  // Current array constructor element type
+    // Arguments of enclosing 'with' clauses, by name, index arguments in [1]
+    std::map<std::string, const AstLambdaArgRef*> m_argps[2];
 
     // METHODS
 
@@ -82,6 +84,13 @@ class CastVisitor final : public VNVisitor {
         }
     }
     static int castSize(const AstNode* nodep) { return castSize(nodep->width()); }
+    // The widthMin of the argument of an enclosing 'with' clause that a reference is to
+    int declWidthMin(const AstLambdaArgRef* refp) const {
+        const auto& argps = m_argps[refp->index()];
+        const auto it = argps.find(refp->name());
+        UASSERT_OBJ(it != argps.end(), refp, "Lambda argument outside its 'with' clause");
+        return it->second->widthMin();
+    }
     void ensureCast(AstNodeExpr* nodep) {
         if (castSize(nodep->backp()) != castSize(nodep) || !nodep->user1()) {
             if (!nodep->isNull() && !nodep->isString() && !nodep->isDouble())
@@ -250,6 +259,35 @@ class CastVisitor final : public VNVisitor {
             && backp->width() && castSize(nodep) != castSize(nodep->varp())) {
             // Cast vars to IData first, else below has upper bits wrongly set
             //  CData x=3; out = (QData)(x<<30);
+            insertCast(nodep, castSize(nodep));
+        }
+        nodep->user1(1);
+    }
+    // Bind the arguments of 'with' clause 'nodep' for its expression, restoring after
+    // each name alone, as copying the whole map per clause costs memory quadratic in depth
+    void visit(AstWith* nodep) override {
+        const AstLambdaArgRef* const argps[2] = {nodep->valueArgRefp(), nodep->indexArgRefp()};
+        const AstLambdaArgRef* prevps[2] = {nullptr, nullptr};
+        for (int i = 0; i < 2; ++i) {
+            const AstLambdaArgRef*& boundp = m_argps[i][argps[i]->name()];
+            prevps[i] = boundp;
+            boundp = argps[i];
+        }
+        iterateChildren(nodep);
+        for (int i = 0; i < 2; ++i) {
+            if (prevps[i]) {
+                m_argps[i][argps[i]->name()] = prevps[i];
+            } else {
+                m_argps[i].erase(argps[i]->name());
+            }
+        }
+    }
+    void visit(AstLambdaArgRef* nodep) override {
+        // A lambda argument is declared as its 'with' clause's argument is, so like a variable,
+        // cast it where it is used wider, else C++ promotes a 16-bit one to a signed int
+        const AstNode* const abovep = nodep->firstAbovep();
+        if (VN_IS(abovep, NodeExpr) && !VN_IS(abovep, CCast)
+            && castSize(nodep) != castSize(declWidthMin(nodep))) {
             insertCast(nodep, castSize(nodep));
         }
         nodep->user1(1);
