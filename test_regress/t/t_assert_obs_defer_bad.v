@@ -27,5 +27,7 @@ module t;
     else x++;
     assert #0 (0)
     else report_output(x);
+    assert final (0)
+    else x = 1;
   end
 endmodule
