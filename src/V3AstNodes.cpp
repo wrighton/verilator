@@ -2120,7 +2120,15 @@ void AstImplication::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFollowedBy);
 }
 AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp,
-                                              AstNodeExpr* rhsp) {
+                                              AstNodeExpr* rhsp, bool typed) {
+    const auto newCompare = [&](VNType type, AstNodeExpr* ap, AstNodeExpr* bp) -> AstNodeExpr* {
+        if (typed && ap->dtypep()->skipRefp()->isIntegralOrPacked()
+            && bp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return AstNodeBiop::newTypedCompare(type, fileline(), ap, bp);
+        }
+        if (type == VNType::Gte) return AstGte::newTyped(fileline(), ap, bp);
+        return AstLte::newTyped(fileline(), ap, bp);
+    };
     const bool lhsUnbounded = VN_IS(lhsp, Unbounded);
     const bool rhsUnbounded = VN_IS(rhsp, Unbounded);
 
@@ -2137,26 +2145,27 @@ AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* l
         // [$:N] - only check expr <= rhs
         // Use exprp directly (not cloned) so ExprStmt side effects are preserved
         VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
-        AstNodeExpr* const bp = AstLte::newTyped(fileline(), exprp, rhsp);
+        AstNodeExpr* const bp = newCompare(VNType::Lte, exprp, rhsp);
         bp->fileline()->modifyWarnOff(V3ErrorCode::CMPCONST, true);
         return bp;
     } else if (rhsUnbounded) {
         // [N:$] - only check expr >= lhs
         VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
-        AstNodeExpr* const ap = AstGte::newTyped(fileline(), exprp, lhsp);
+        AstNodeExpr* const ap = newCompare(VNType::Gte, exprp, lhsp);
         ap->fileline()->modifyWarnOff(V3ErrorCode::UNSIGNED, true);
         return ap;
     }
 
     // Normal case: [N:M] - check expr >= lhs && expr <= rhs
-    AstNodeExpr* const ap = AstGte::newTyped(fileline(), exprp, lhsp);
+    // Copy expr first, as a typed compare may replace and delete a constant operand
     AstNodeExpr* lteLhsp;
     if (const AstExprStmt* const exprStmtp = VN_CAST(exprp, ExprStmt)) {
         lteLhsp = exprStmtp->resultp()->cloneTreePure(true);
     } else {
         lteLhsp = exprp->cloneTreePure(true);
     }
-    AstNodeExpr* const bp = AstLte::newTyped(fileline(), lteLhsp, rhsp);
+    AstNodeExpr* const ap = newCompare(VNType::Gte, exprp, lhsp);
+    AstNodeExpr* const bp = newCompare(VNType::Lte, lteLhsp, rhsp);
     ap->fileline()->modifyWarnOff(V3ErrorCode::UNSIGNED, true);
     bp->fileline()->modifyWarnOff(V3ErrorCode::CMPCONST, true);
     return new AstLogAnd{fileline(), ap, bp};
@@ -2626,6 +2635,37 @@ const char* AstNodeBiop::broken() const {
 bool AstNodeBiop::isPure() {
     if (!m_purity.isCached()) m_purity.set(getPurityRecurse());
     return m_purity.get();
+}
+AstNodeBiop* AstNodeBiop::newTypedCompare(VNType type, FileLine* fl, AstNodeExpr* lhsp,
+                                          AstNodeExpr* rhsp) {
+    const int width = std::max(lhsp->width(), rhsp->width());
+    const bool isSigned = lhsp->isSigned() && rhsp->isSigned();
+    // Extend an operand to the width; a constant stays a constant
+    const auto extend = [&](AstNodeExpr* nodep) -> AstNodeExpr* {
+        if (nodep->width() == width) return nodep;
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) {
+            V3Number num{nodep, width, constp->num()};
+            if (isSigned) num.opExtendS(constp->num(), constp->width());
+            num.isSigned(isSigned);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return new AstConst{fl, num};
+        }
+        if (isSigned) return new AstExtendS{fl, nodep, width};
+        return new AstExtend{fl, nodep, width};
+    };
+    lhsp = extend(lhsp);
+    rhsp = extend(rhsp);
+    if (type == VNType::Gte) {
+        if (isSigned) return new AstGteS{fl, lhsp, rhsp};
+        return new AstGte{fl, lhsp, rhsp};
+    }
+    if (type == VNType::Lte) {
+        if (isSigned) return new AstLteS{fl, lhsp, rhsp};
+        return new AstLte{fl, lhsp, rhsp};
+    }
+    if (type == VNType::EqWild) return new AstEqWild{fl, lhsp, rhsp};
+    UASSERT_OBJ(type == VNType::Eq, lhsp, "Unexpected comparison type");
+    return new AstEq{fl, lhsp, rhsp};
 }
 void AstNodeBlock::dump(std::ostream& str) const {
     Super::dump(str);
