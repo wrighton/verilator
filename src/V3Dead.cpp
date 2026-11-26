@@ -730,7 +730,10 @@ class DeadVisitor final : public VNVisitor {
         if (nodep->isSigPublic()) return false;  // Can't elim publics!
         if (nodep == v3Global.rootp()->activityp()) return false;  // Read by the runtime
         if (nodep->isPrimaryIO() || nodep->isClassMember() || nodep->sensIfacep()) return false;
-        if (nodep->isTemp() && !nodep->isTrace()) return true;
+        // Before V3Scope a block points to the count of its disables, and an upwards reference in
+        // a disable (IEEE 1800-2023 23.8) is linked to the count in one instance, but V3LinkDot
+        // relinks it to the count in each instance. So counts can only go when user variables can.
+        if (nodep->isTemp() && !nodep->isTrace() && !nodep->disableCount()) return true;
         return m_elimUserVars;  // Post-Trace can kill most anything
     }
 

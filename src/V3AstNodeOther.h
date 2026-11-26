@@ -2634,6 +2634,7 @@ class AstVar final : public AstNode {
     bool m_solverNative : 1;  // Rand array whose elements are sampled, not solved
     bool m_solverScalar : 1;  // Rand array the solver declares element by element
     bool m_processQueue : 1;  // Process queue variable
+    bool m_disableCount : 1;  // Count of disables of a block with deferred reports
     bool m_mtaskCacheLineAlign : 1;  // Start MTask affinity group on a cache line
     uint32_t m_assertCtlMask = 0;  // Type/directive bit of per-instance assertion control state
     void init() {
@@ -2716,6 +2717,7 @@ class AstVar final : public AstNode {
         m_solverNative = false;
         m_solverScalar = false;
         m_processQueue = false;
+        m_disableCount = false;
         m_mtaskCacheLineAlign = false;
     }
 
@@ -2904,6 +2906,8 @@ public:
     void keepPort(bool flag) { m_keepPort = flag; }
     bool processQueue() const { return m_processQueue; }
     void processQueue(bool flag) { m_processQueue = flag; }
+    bool disableCount() const { return m_disableCount; }
+    void setDisableCount() { m_disableCount = true; }
     bool sampled() const { return m_sampled; }
     void sampled(bool flag) { m_sampled = flag; }
     bool isAssertLocal() const { return m_assertLocal; }
