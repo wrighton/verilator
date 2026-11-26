@@ -13117,8 +13117,7 @@ class WidthVisitor final : public VNVisitor {
         // (IEEE 1800-2023 16.9.3, 16.9.4). V3AssertPre also allows an unpacked array or
         // structure for $past, $sampled and $stable.
         underp = userIterateSubtreeReturnEdits(underp, WidthVP{SELF, PRELIM}.p());
-        if (underp->dtypep()->skipRefp()->isDouble()
-            || V3AssertCommon::isSampledType(underp->dtypep())) {
+        if (V3AssertCommon::isSampledType(underp->dtypep())) {
             iterateCheck(parentp, "LHS", underp, SELF, FINAL, underp->dtypep(), EXTEND_EXP);
         } else {
             iterateCheckSizedSelf(parentp, "LHS", underp, SELF, FINAL, /* deferUntyped */ true);
