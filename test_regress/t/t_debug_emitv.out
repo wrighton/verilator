@@ -741,10 +741,18 @@ module t;
     end
     always  begin
         begin : assert_observed_deferred_immediate
-            assert #0 (1'h0) begin
+            fork
+            begin
+                __VprocessQueue_assert_observed_deferred_immediate__0.push_back(
+                                                                                self());
+
+                ???? // DISABLETARGETBODY
+                assert #0 (1'h0) begin
+                end
+                else begin
+                end
             end
-            else begin
-            end
+            join
         end
     end
     always  begin
@@ -1759,7 +1767,16 @@ module t;
     assign dump_net = (clk ? in : 1'bz);
     assign __Vcellinp__dump_value__p = in;
     logic __Vcellinp__dump_value__p;
+    initial begin
+        __VdisableCount_assert_observed_deferred_immediate__0 = (
+                                                                 __VdisableCount_assert_observed_deferred_immediate__0 
+                                                                 + 
+                                                                 32'h1);
+        killQueue(__VprocessQueue_assert_observed_deferred_immediate__0);
+    end
     Iface bound_iface ();
+    IData __VdisableCount_assert_observed_deferred_immediate__0;
+    process __VprocessQueue_assert_observed_deferred_immediate__0[$];
 
     ???? // CDTYPE 'VlAssertControl'
      __VassertControl0
