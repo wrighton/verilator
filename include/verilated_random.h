@@ -415,6 +415,8 @@ class VlRandomizer VL_NOT_FINAL {
     // The tables being built, innermost last, as an entry's value may read another
     struct TableBuilder final {
         std::string head;  // See m_tableHeads
+        int indexWidth;  // Of the key
+        bool positional;  // Whether the keys are the positions 0, 1, ... in order, none missing
         uint8_t needs;  // See TableNeeds
         std::vector<std::string> keys;
         std::vector<std::string> values;
@@ -1614,7 +1616,7 @@ public:
     // Build an SMT function of the indexWidth-bit '?i' to valueWidth bits: the value of each
     // key, then the value of other keys, which table_end() returns the name of. It is defined in
     // every solver session until clearConstraints(), once for every equal one.
-    void table_begin(int indexWidth, int valueWidth, uint8_t needs);
+    void table_begin(int indexWidth, int valueWidth, bool positional, uint8_t needs);
     void table_entry(const std::string& key, std::string value);
     std::string table_end(const std::string& otherwise);
     // Name the tables of an object merged into 'into' (see merge_nested) apart from the tables

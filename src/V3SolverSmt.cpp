@@ -4185,8 +4185,15 @@ private:
                 = existing   ? defaultp
                   : assocDtp ? getConstFormat(defaultp)
                              : VN_AS(iterateSubtreeReturnEdits(defaultp), NodeExpr);
+            // The keys are the positions in order, but for an associative array, an array
+            // declared high to low or an element that may be skipped
+            const AstUnpackArrayDType* const udtypep
+                = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+            const bool positional
+                = !assocDtp && !nonNullp && (!udtypep || udtypep->declRange().ascending());
             AstNodeExpr* const argsp = new AstConst{fl, static_cast<uint32_t>(idxWidth)};
             argsp->addNext(new AstConst{fl, static_cast<uint32_t>(width)});
+            argsp->addNext(new AstConst{fl, AstConst::BitTrue{}, positional});
             argsp->addNext(new AstConst{
                 fl, AstConst::WidthedValue{}, 8,
                 static_cast<uint32_t>(textNeeds(valueTextp) | textNeeds(otherwisep))});
