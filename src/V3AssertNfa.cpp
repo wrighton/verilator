@@ -5342,6 +5342,7 @@ class AssertNfaVisitor final : public VNVisitor {
     V3UniqueNames m_localValueNames{"__VnfaLocalValue"};  // Local variable value temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
     V3UniqueNames m_actionNames{"__VnfaAction"};  // Automatics of cloned actions
+    size_t m_statShortenedReps = 0;  // Repetitions of 'and' operands shortened
 
     template <typename T_Node>
     void visitSampledValue(T_Node* const nodep) {
@@ -5884,6 +5885,36 @@ class AssertNfaVisitor final : public VNVisitor {
         return false;
     }
 
+    // A sequence of a property decides an attempt at its first match, so an operand of an 'and'
+    // of it may match its shortest way: with a match of an operand, the 'and' matches no later
+    // with a shorter match of the other (IEEE 1800-2023 16.9.5). So a repetition of a boolean
+    // without a bound at the end of such an operand repeats it the fewest times, as it would
+    // otherwise keep threads of attempts already matched, paired with those of other attempts.
+    void shortenAndOperands(AstNodeExpr* nodep, bool inAnd) {
+        if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            shortenAndOperands(implp->rhsp(), false);
+        } else if (AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            shortenAndOperands(notp->lhsp(), inAnd);
+        } else if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            shortenAndOperands(andp->lhsp(), true);
+            shortenAndOperands(andp->rhsp(), true);
+        } else if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            shortenAndOperands(orp->lhsp(), inAnd);
+            shortenAndOperands(orp->rhsp(), inAnd);
+        } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            shortenAndOperands(sexprp->exprp(), inAnd);
+        } else if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            // A match item runs on each repetition (IEEE 1800-2023 16.10, 16.11)
+            if (!inAnd || !repp->unbounded() || VN_AS(repp->countp(), Const)->isZero()
+                || repp->exprp()->isMultiCycleSva()
+                || repp->exprp()->exists([](const AstExprStmt*) { return true; })) {
+                return;
+            }
+            repp->unbounded(false);
+            ++m_statShortenedReps;
+        }
+    }
+
     // A sequence 'and', 'intersect' or 'within' of booleans is the logical 'and', and an 'or'
     // of booleans the logical 'or' where its two matches are one, as in an operand of a boolean
     // operator like 'not' (IEEE 1800-2023 16.9.5-16.9.7, 16.9.10), which the lowering of a
@@ -6137,6 +6168,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // repetition, not at each failing match, but does not support it with a cycle delay or
         // in an abort operator. Left after the module defaults are inherited, which
         // V3AssertPre relies on.
+        if (!countsMatches(assertp)) shortenAndOperands(propp->propp(), false);
         // Likewise it runs the pass action of a procedural assertion once per match of an antecedent
         // that is a goto repetition, not at each tick, but does not support a range of counts
         const AstSGotoRep* const gotoAntep
@@ -6284,6 +6316,10 @@ class AssertNfaVisitor final : public VNVisitor {
 
 public:
     explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~AssertNfaVisitor() override {
+        V3Stats::addStatSum("Assertions, NFA 'and' operand repetitions shortened",
+                            m_statShortenedReps);
+    }
 };
 
 //######################################################################
