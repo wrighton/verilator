@@ -12,7 +12,7 @@
 // A cover of an implication whose consequent has matches of several lengths, as of a repetition
 // range, also of an empty match, counts an attempt once, at its first match (IEEE 1800-2023
 // 16.14.3), and runs its pass statement for it. The counts are those of a per-attempt reference.
-// Without --coverage-user a cover is removed, so its pass statement does not run.
+// Without --coverage-user, the pass statements run as with it.
 
 module t (
     input clk
@@ -41,16 +41,6 @@ module t (
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == 210) begin
-`ifdef NO_COVERAGE
-      `checkd(runs[0], 0);
-      `checkd(runs[1], 0);
-      `checkd(runs[2], 0);
-      `checkd(runs[3], 0);
-      `checkd(runs[4], 0);
-      `checkd(runs[5], 0);
-      `checkd(runs[6], 0);
-      `checkd(seqRuns, 0);
-`else
       `checkd(runs[0], 96);
       `checkd(runs[1], 92);
       `checkd(runs[2], 96);
@@ -59,7 +49,6 @@ module t (
       `checkd(runs[5], 79);
       `checkd(runs[6], 135);
       `checkd(seqRuns, 231);
-`endif
       $write("*-* All Finished *-*\n");
       $finish;
     end
