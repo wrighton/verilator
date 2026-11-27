@@ -1993,7 +1993,9 @@ class WidthVisitor final : public VNVisitor {
                 = VN_AS(nodep->fromp()->dtypep()->skipRefp(), WildcardArrayDType);
             checkWildcardKey(nodep, nodep->bitp());
             userIterateAndNext(nodep->bitp(), WidthVP{SELF, BOTH}.p());
-            convertWildcardKey(nodep->bitp());
+            // An index with X or Z bits has no key form; V3Unknown reads it as invalid
+            const AstConst* const constp = VN_CAST(nodep->bitp(), Const);
+            if (!constp || !constp->num().isFourState()) convertWildcardKey(nodep->bitp());
             nodep->dtypeFrom(adtypep->subDTypep());
         }
     }
