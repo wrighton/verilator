@@ -3668,7 +3668,7 @@ class WidthVisitor final : public VNVisitor {
             // Packed values cast to byte arrays use the existing packed-to-array lowering.
             if (isByteArrayDType(toDtp, false) && fromDtp->isIntegralOrPacked()
                 && !VN_IS(nodep->fromp(), NodeStream)) {
-                AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
+                AstNodeExpr* const fromp = padToWholeElements(nodep->fromp()->unlinkFrBack(), 8);
                 AstNodeExpr* const newp
                     = new AstCvtPackedToArray{nodep->fileline(), fromp, nodep->dtypep()};
                 newp->didWidth(true);
@@ -3776,6 +3776,8 @@ class WidthVisitor final : public VNVisitor {
                     if (AstStreamR* const streamp = VN_CAST(fromp, StreamR)) {
                         fromp = streamp->lhsp()->unlinkFrBack();
                         VL_DO_DANGLING(pushDeletep(streamp), streamp);
+                    } else {
+                        fromp = padToWholeElements(fromp, toDtp->subDTypep()->width());
                     }
                     newp = new AstCvtPackedToArray{nodep->fileline(), fromp, toDtp};
                 } else if (VN_IS(fromDtp, QueueDType) || VN_IS(fromDtp, StreamDType)) {
@@ -3977,6 +3979,17 @@ class WidthVisitor final : public VNVisitor {
         }
         const AstNodeDType* const elemp = arrayp->subDTypep()->skipRefp();
         return elemp->isIntegralOrPacked() && elemp->width() == 8;
+    }
+    // A bit-stream cast of a packed value to a dynamically sized array whose element width does
+    // not divide the value's width is an error (IEEE 1800-2023 6.24.3), but is accepted; keep
+    // its value by zero-extending the value to whole elements before they are unpacked
+    static AstNodeExpr* padToWholeElements(AstNodeExpr* fromp, int elemWidth) {
+        const int width = fromp->width();
+        if (elemWidth <= 0 || width % elemWidth == 0) return fromp;
+        const int padded = (width / elemWidth + 1) * elemWidth;
+        AstNodeExpr* const newp = new AstExtend{fromp->fileline(), fromp, padded};
+        newp->dtypeSetLogicSized(padded, VSigning::UNSIGNED);
+        return newp;
     }
     // An unpacked array, struct or union, which has a fixed size
     static bool isUnpackedArrayOrUOrStruct(const AstNodeDType* const dtypep) {
