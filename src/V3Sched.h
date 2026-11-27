@@ -96,6 +96,11 @@ void foreachLogicAccess(AstNode* nodep, const LogicAccessFunc& f);
 using LogicRefFunc = std::function<void(const AstVarRef* refp, VAccess access)>;
 // As foreachLogicAccess, calling 'f' with the reference
 void foreachLogicRef(AstNode* nodep, const LogicRefFunc& f);
+// A variable access of logic, by the reference, and whether in an assertion action block
+using LogicActionRefFunc
+    = std::function<void(const AstVarRef* refp, VAccess access, bool inAction)>;
+// As foreachLogicRef, also telling whether an access is in an assertion action block
+void foreachLogicActionRef(AstNode* nodep, const LogicActionRefFunc& f);
 // Call 'f' on each access of a non-local variable in the function 'callp' calls, if a logic
 // callee, and in the logic callees it calls, as foreachLogicAccess
 void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f);

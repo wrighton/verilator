@@ -256,6 +256,7 @@ class AstNodeCCall VL_NOT_FINAL : public AstNodeExpr {
     // A coroutine called without co_await in the process of the caller, see V3Timing
     bool m_inCallerProcess = false;
     bool m_mayEnqueueGlobalNBA = false;  // May enqueue an NBA to the global queue (see V3Delayed)
+    bool m_inAssertAction = false;  // In the action block of an immediate assertion
 
 protected:
     AstNodeCCall(VNType t, FileLine* fl, AstCFunc* funcp, AstNodeExpr* argsp = nullptr)
@@ -293,6 +294,8 @@ public:
     void inCallerProcess(bool flag) { m_inCallerProcess = flag; }
     bool mayEnqueueGlobalNBA() const { return m_mayEnqueueGlobalNBA; }
     void setMayEnqueueGlobalNBA() { m_mayEnqueueGlobalNBA = true; }
+    bool inAssertAction() const { return m_inAssertAction; }
+    void inAssertAction(bool flag) { m_inAssertAction = flag; }
     // Passes the VlProcess of the caller, rather than a new one, to the called function
     bool passesVlProcess() const;
 };
@@ -331,6 +334,7 @@ private:
     bool m_containsGenBlock = false;  // Contains gen block reference
     bool m_pli = false;  // Pli system call ($name)
     bool m_superReference = false;  // Called with super reference
+    bool m_inAssertAction = false;  // In the action block of an immediate assertion
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -361,6 +365,8 @@ public:
     void pli(bool flag) { m_pli = flag; }
     bool superReference() const { return m_superReference; }
     void superReference(bool flag) { m_superReference = flag; }
+    bool inAssertAction() const { return m_inAssertAction; }
+    void inAssertAction(bool flag) { m_inAssertAction = flag; }
     bool isPure() override;
     bool isUnlikely() const override { return m_taskp && m_taskp->isUnlikely(); }
     bool sameNode(const AstNode* samep) const override {
@@ -580,6 +586,7 @@ class AstNodeVarRef VL_NOT_FINAL : public AstNodeExpr {
     ASTGEN_MEMBERS_AstNodeVarRef;  // Gen pointers before other members for performance
 private:
     VAccess m_access;  // Left hand side assignment
+    bool m_inAssertAction = false;  // In the action block of an immediate assertion
     // Written by a release or deassign keeping the value, of a procedural continuous assignment
     bool m_releaseWrite = false;
     VSelfPointerText m_selfPointer
@@ -599,6 +606,8 @@ public:
     int instrCount() const override { return widthInstrs(); }
     VAccess access() const { return m_access; }
     void access(const VAccess& flag) { m_access = flag; }  // Avoid using this; Set in constructor
+    bool inAssertAction() const { return m_inAssertAction; }
+    void inAssertAction(bool flag) { m_inAssertAction = flag; }
     bool releaseWrite() const { return m_releaseWrite; }
     void releaseWrite(bool flag) { m_releaseWrite = flag; }
     AstVar* varp() const VL_MT_STABLE { return m_varp; }  // [After Link] Pointer to variable
