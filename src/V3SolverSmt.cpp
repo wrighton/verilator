@@ -2839,15 +2839,6 @@ private:
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         return varp;
     }
-    // Copy of translated solver text 'textp'. A block building text in it, as of a held array
-    // (see newIndexedArrayp), only sets its own variables, so may run once for each copy, and
-    // is named anew, so its variables are declared in each.
-    AstNodeExpr* cloneTextp(AstNodeExpr* textp) {
-        AstNodeExpr* const clonep = textp->cloneTree(false);
-        clonep->foreach(
-            [this](AstBegin* const beginp) { beginp->name(m_uniqueNames.get(beginp->name())); });
-        return clonep;
-    }
     // Statement appending 'exprp' to the text in 'varp'
     static AstStmtExpr* newTextAppendp(FileLine* flp, AstVar* varp, AstNodeExpr* exprp) {
         AstCFuncHard* const callp = new AstCFuncHard{flp, VCFunction::STRING_APPEND,
@@ -3969,6 +3960,14 @@ private:
         return true;
     }
 
+    // Whether selp is the member select of a variable captured by captureRefByThis()
+    static bool isCapturedThisSel(const AstMemberRef* selp) {
+        return VN_IS(selp->fromp(), VarRef)
+               && selp->fromp()->user1()  // Depending on a randomized variable
+               && selp->user2p()  // Pointer to containing module
+               && VN_AS(selp->user2p(), NodeModule) == selp->varp()->user2p();
+    }
+
     // Element of a dynamic array or queue, counted from the front
     void visitElementSel(AstNodeSel* nodep) {
         if (editFormat(nodep)) return;
@@ -4008,7 +4007,7 @@ private:
             AstNodeExpr* const origp = indexIsRand ? nullptr : nodep->cloneTree(false);
             const AstVarRef* const baseRefp
                 = m_structSel ? VN_CAST(nodep->fromp()->baseFromp(true), VarRef) : nullptr;
-            if (baseRefp && VN_IS(nodep->bitp(), Const)
+            if (baseRefp && !m_stagingField && VN_IS(nodep->bitp(), Const)
                 && VN_IS(baseRefp->varp()->dtypep()->skipRefp(), DynArrayDType)
                 && m_prepareConstrainedArraysp) {
                 AstNodeExpr* const indexp = nodep->bitp()->cloneTreePure(false);
@@ -4041,6 +4040,7 @@ private:
                                  && !isForeachElement(nodep->fromp(), nodep->bitp());
             AstNodeExpr* sizeTextp = nullptr;  // For a solved index, after translation
             AstNodeExpr* nullTextp = nullptr;  // Of the read through a null class handle
+            std::string keyName;  // Bound to a solved index, see editLetBound
             if (guarded) {
                 AstNodeExpr* const arrayp = nodep->fromp();
                 AstNodeExpr* const indexp = nodep->bitp();
@@ -4116,20 +4116,13 @@ private:
                 }
                 AstNodeExpr* const argsp = AstNode::addNext(nodep->fromp()->unlinkFrBack(), bitp);
                 sizep->dtypeSetInt();
-                // A state index is compared at the wider of its width and the size's, sign
-                // extended if signed
                 const int rangeWidth = indexIsRand
                                            ? originalBitp->width()
                                            : std::max(originalBitp->width(), sizep->width());
-                AstNodeExpr* rangeIndexp = originalBitp->cloneTreePure(false);
-                if (rangeWidth > rangeIndexp->width()) {
-                    AstNodeExpr* const extendedp
-                        = rangeIndexp->isSigned() ? static_cast<AstNodeExpr*>(new AstExtendS{
-                                                        fl, rangeIndexp, rangeWidth})
-                                                  : new AstExtend{fl, rangeIndexp, rangeWidth};
-                    extendedp->dtypeChgSigned(rangeIndexp->dtypep()->skipRefp()->numeric());
-                    rangeIndexp = extendedp;
-                }
+                AstNodeExpr* const rangeIndexp
+                    = indexIsRand
+                          ? originalBitp->cloneTreePure(false)
+                          : newFieldIndexWidthp(originalBitp->cloneTreePure(false), rangeWidth);
                 AstNodeExpr* const rangeSizep
                     = indexIsRand ? sizep
                                   : adjustWidth(fl, sizep, rangeWidth, sizep->dtypep()->numeric());
@@ -4142,13 +4135,16 @@ private:
                 VL_DO_DANGLING(originalBitp->deleteTree(), originalBitp);
                 newp = new AstSFormatF{fl, "%s.%s", false, argsp};
             } else {
+                AstNodeExpr* indexTextp = bitp;
                 if (sizeTextp) {
-                    AstSFormatF* const guardp = new AstSFormatF{
-                        fl, "(bvult ((_ zero_extend 1) %s) %s)", false, cloneTextp(bitp)};
-                    guardp->addExprsp(sizeTextp);
-                    smtGuardp = guardp;
+                    // The index is bound once, as its text may be long, e.g. of a select by
+                    // an index that is itself a guarded select
+                    keyName = m_uniqueNames.get("__Vk");
+                    indexTextp = new AstSFormatF{fl, keyName, false, nullptr};
+                    smtGuardp = new AstSFormatF{
+                        fl, "(bvult ((_ zero_extend 1) " + keyName + ") %s)", false, sizeTextp};
                 }
-                newp = createSolverArrDerefp(fl, nodep->fromp()->unlinkFrBack(), bitp);
+                newp = createSolverArrDerefp(fl, nodep->fromp()->unlinkFrBack(), indexTextp);
             }
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -4158,8 +4154,11 @@ private:
             }
             if (scalarIndexp) VL_DO_DANGLING(scalarIndexp->deleteTree(), scalarIndexp);
             // The state guard is outermost, as the solver guard reads the array's size
-            AstSFormatF* const guardedp
-                = smtGuardp ? editSmtInRange(newp, smtGuardp, elemWidth) : newp;
+            AstSFormatF* guardedp = newp;
+            if (smtGuardp) {
+                guardedp = editSmtInRange(newp, smtGuardp, elemWidth);
+                guardedp = editLetBound(guardedp, keyName, bitp);
+            }
             if (stateGuardp) editStateInRange(guardedp, stateGuardp, elemWidth, nullTextp);
             if (origp && !hoistRandModeOverSelectAndMember(newp, origp)) {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
@@ -4172,13 +4171,6 @@ private:
             UASSERT_OBJ(editFormat(nodep), nodep,
                         "editFormat should return true when user1 is false");
         }
-    }
-    // Whether selp is the member select of a variable captured by captureRefByThis()
-    static bool isCapturedThisSel(const AstMemberRef* selp) {
-        return VN_IS(selp->fromp(), VarRef)
-               && selp->fromp()->user1()  // Depending on a randomized variable
-               && selp->user2p()  // Pointer to containing module
-               && VN_AS(selp->user2p(), NodeModule) == selp->varp()->user2p();
     }
 
     // VISITORS
@@ -6669,10 +6661,8 @@ private:
         if (!refp || !m_foreachDims.count(refp->varp())) return false;
         const ForeachDim& foreachDim = m_foreachDims.at(refp->varp());
         for (int dim = foreachDim.dim; dim > 0; --dim) {
-            if (const AstArraySel* const selp = VN_CAST(fromp, ArraySel)) {
+            if (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
                 fromp = selp->fromp();
-            } else if (const AstCMethodHard* const atp = VN_CAST(fromp, CMethodHard)) {
-                fromp = atp->fromp();
             } else {
                 return false;
             }
@@ -6924,6 +6914,18 @@ private:
         }
         return new AstSFormatF{fl, fmt, false, argsp};
     }
+    // Bind 'name' to the solver term 'valuep' in the translated term 'termp'
+    static AstSFormatF* editLetBound(AstSFormatF* termp, const std::string& name,
+                                     AstNodeExpr* valuep) {
+        FileLine* const fl = termp->fileline();
+        VNRelinker handle;
+        termp->unlinkFrBack(&handle);
+        AstSFormatF* const newp
+            = new AstSFormatF{fl, "(let ((" + name + " %s)) %s)", false, valuep};
+        newp->addExprsp(termp);
+        handle.relink(newp);
+        return newp;
+    }
     // Make the translated element select 'selp' of 'width' bits read zero unless 'guardp', a
     // solver term, holds
     AstSFormatF* editSmtInRange(AstSFormatF* selp, AstNodeExpr* guardp, int width) {
@@ -6997,6 +6999,23 @@ private:
         }
         return condp;
     }
+    // Whether the random index of the select 'selp' may be out of range
+    static bool isGuardedRandIndex(const AstArraySel* selp) {
+        const uint32_t elements
+            = VN_AS(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
+        const int width = selp->bitp()->width();
+        return isRandIndex(selp->bitp()) && (width >= 32 || (1U << width) > elements);
+    }
+    // Whether 'fromp', an array a random index selects from, can have rand_mode() off, which
+    // editHeldArraySel then reads as state
+    static bool isModeArray(const AstNodeExpr* fromp) {
+        const AstMemberRef* const memberRefp = VN_CAST(fromp, MemberRef);
+        const AstNodeVarRef* const varRefp = VN_CAST(fromp, NodeVarRef);
+        if (!(memberRefp && VN_IS(memberRefp->fromp(), NodeVarRef)) && !varRefp) return false;
+        const AstVar* const varp = memberRefp ? memberRefp->varp() : varRefp->varp();
+        const RandomizeMode randMode = {.asUQuad = varp->user1()};
+        return randMode.usesMode;
+    }
     // Return SMT condition that the rand indices of select chain 'nodep' are in range, or nullptr
     static AstNodeExpr* newIndexInRangep(const AstArraySel* nodep) {
         AstNodeExpr* condp = nullptr;
@@ -7004,7 +7023,7 @@ private:
             const uint32_t elements
                 = VN_AS(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
             const int width = selp->bitp()->width();
-            if (!isRandIndex(selp->bitp()) || (width < 32 && (1U << width) <= elements)) continue;
+            if (!isGuardedRandIndex(selp)) continue;
             FileLine* const fl = selp->fileline();
             AstNodeExpr* const gtep
                 = new AstGte{fl, new AstConst{fl, AstConst::WidthedValue{}, width, elements - 1},
@@ -7027,9 +7046,19 @@ private:
             return;
         }
         FileLine* const fl = nodep->fileline();
+        // Of an array of objects, or of arrays of them
+        const bool objectElem
+            = VN_IS(RandomizeUtil::arrayElementDTypep(nodep->dtypep()), ClassRefDType);
         // An element selected by an out-of-range index reads the default value
-        // (IEEE 1800-2023 7.4.5); only an integral element has one to read instead
-        if (nodep != m_inRangeSelp && nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
+        // (IEEE 1800-2023 7.4.5); only an integral element has one to read instead. The random
+        // index of a select of a solved array is bound once then, as its text may be long, e.g.
+        // of a select by an index that is itself such a select (see editLetBound).
+        const bool inRangeSel
+            = nodep != m_inRangeSelp && nodep->dtypep()->skipRefp()->isIntegralOrPacked();
+        const bool letBound = inRangeSel && !m_structSel && !m_nestedAccessp && !objectElem
+                              && nodep->fromp()->user1() && !VN_IS(nodep->fromp(), ArraySel)
+                              && !isModeArray(nodep->fromp()) && isGuardedRandIndex(nodep);
+        if (inRangeSel && !letBound) {
             if (AstNodeExpr* const inRangep = newIndexInRangep(nodep)) {
                 VNRelinker condHandle;
                 nodep->unlinkFrBack(&condHandle);
@@ -7054,9 +7083,6 @@ private:
                       && (!indexIsRand || nodep->fromp()->user1())
                   ? newStateIndexInRangep(nodep)
                   : nullptr;
-        // Of an array of objects, or of arrays of them
-        const bool objectElem
-            = VN_IS(RandomizeUtil::arrayElementDTypep(nodep->dtypep()), ClassRefDType);
         VNRelinker handle;
         const std::string elemFormat
             = m_structSel && !objectElem && !indexIsRand
@@ -7115,6 +7141,29 @@ private:
             unsupportedStateArraySel(nodep);
         } else if (indexIsRand && objectElem && m_structSel) {
             unsupportedObjectRandIndex(nodep);
+        } else if (indexIsRand && letBound) {
+            // The index, bound to a name, reads zero above the last element; a narrower index
+            // is zero extended into the index sort, and a wider one is in range in it there
+            const int width = nodep->bitp()->width();
+            const uint32_t elements
+                = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
+            AstNodeExpr* const indexTextp
+                = VN_AS(iterateSubtreeReturnEdits(nodep->bitp()->unlinkFrBack(&handle)), NodeExpr);
+            const std::string keyName = m_uniqueNames.get("__Vk");
+            const std::string sortName
+                = width < VL_IDATASIZE
+                      ? "((_ zero_extend " + cvtToStr(VL_IDATASIZE - width) + ") " + keyName + ")"
+                  : width > VL_IDATASIZE ? "((_ extract 31 0) " + keyName + ")"
+                                         : keyName;
+            handle.relink(new AstSFormatF{fl, sortName, false, nullptr});
+            AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), nodep->bitp());
+            renameArrayExpr(newp, objectElem);
+            AstSFormatF* const lastp
+                = getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, elements - 1});
+            AstSFormatF* const guardedp = editSmtInRange(
+                newp, new AstSFormatF{fl, "(bvuge %s " + keyName + ")", false, lastp}, elemWidth);
+            AstSFormatF* const boundp = editLetBound(guardedp, keyName, indexTextp);
+            if (stateInRangep) editStateInRange(boundp, stateInRangep, elemWidth);
         } else if (indexIsRand) {
             // Index depends on rand variable -- keep as SMT symbol.
             // The offset from the low bound is unsigned, even when computed as signed
@@ -8319,47 +8368,6 @@ private:
         nodep->replaceWith(stmtp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
-    void visit(AstDynArraySel* nodep) override { visitElementSel(nodep); }
-    void visit(AstQueueSel* nodep) override {
-        if (!nodep->fromBack()) {
-            visitElementSel(nodep);
-            return;
-        }
-        if ((nodep->fromp()->user1() || nodep->bitp()->user1()) && !isLastObjectSel(nodep)) {
-            // q[$ - k] of a random queue, or at a random k, the element k before its last: at
-            // the size this solve gives the queue if it solves it, else at the size it has
-            FileLine* const fl = nodep->fileline();
-            AstNodeExpr* const arrayp = nodep->fromp()->unlinkFrBack();
-            AstNodeExpr* sizep = newSolvedSizeRefp(arrayp);
-            const bool solved = sizep;
-            if (!solved) {
-                sizep = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
-                sizep->dtypeSetInt();
-            }
-            AstNodeExpr* const offsetp = newBackOffsetp(nodep->bitp()->unlinkFrBack());
-            AstNodeExpr* const lastp = new AstSub{fl, sizep, new AstConst{fl, 1}};
-            AstNodeExpr* const indexp = new AstSub{fl, lastp, offsetp};
-            lastp->dtypeFrom(sizep);
-            indexp->dtypeFrom(sizep);
-            // A solved size is a solver term, and the index with it, as with a random offset
-            sizep->user1(solved);
-            lastp->user1(solved);
-            indexp->user1(solved || offsetp->user1());
-            AstQueueSel* const selp = new AstQueueSel{fl, arrayp, indexp};
-            selp->dtypeFrom(nodep);
-            selp->user1(nodep->user1());
-            nodep->replaceWith(selp);
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            iterate(selp);
-            return;
-        }
-        if (nodep->user1()) {
-            nodep->v3warn(CONSTRAINTIGN,
-                          "Unsupported: randomizing this expression, treating as state");
-            nodep->user1(false);
-        }
-        editFormat(nodep);
-    }
     // C++ initializer list of the current item's function argument names
     AstCExpr* newNameListp(FileLine* fl) const {
         std::string list;
@@ -8414,6 +8422,50 @@ private:
         newp->dtypeSetBitSized(VL_IDATASIZE, VSigning::SIGNED);
         newp->user1(rand);
         return newp;
+    }
+    void visit(AstDynArraySel* nodep) override { visitElementSel(nodep); }
+    void visit(AstQueueSel* nodep) override {
+        if (!nodep->fromBack()) {
+            visitElementSel(nodep);
+            return;
+        }
+        if ((nodep->fromp()->user1() || nodep->bitp()->user1()) && !isLastObjectSel(nodep)) {
+            // q[$ - k] of a random queue, or at a random k, the element k before its last: at
+            // the size this solve gives the queue if it solves it, else at the size it has
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* const arrayp = nodep->fromp()->unlinkFrBack();
+            AstNodeExpr* sizep = newSolvedSizeRefp(arrayp);
+            const bool solved = sizep;
+            if (!solved) {
+                sizep = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
+                sizep->dtypeSetInt();
+            }
+            AstNodeExpr* const offsetp = newBackOffsetp(nodep->bitp()->unlinkFrBack());
+            AstNodeExpr* const lastp = new AstSub{fl, sizep, new AstConst{fl, 1}};
+            AstNodeExpr* const indexp = new AstSub{fl, lastp, offsetp};
+            lastp->dtypeFrom(sizep);
+            indexp->dtypeFrom(sizep);
+            // A solved size is a solver term, and the index with it, as with a random offset
+            sizep->user1(solved);
+            lastp->user1(solved);
+            indexp->user1(solved || offsetp->user1());
+            AstQueueSel* const selp = new AstQueueSel{fl, arrayp, indexp};
+            selp->dtypeFrom(nodep);
+            selp->user1(nodep->user1());
+            nodep->replaceWith(selp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(selp);
+            return;
+        }
+        // As for the other methods of an array (see visit(AstCMethodHard))
+        VL_RESTORER(m_objIndexRejectp);
+        if (!m_objIndexRejectp) m_objIndexRejectp = "in an array method";
+        if (nodep->user1()) {
+            nodep->v3warn(CONSTRAINTIGN,
+                          "Unsupported: randomizing this expression, treating as state");
+            nodep->user1(false);
+        }
+        editFormat(nodep);
     }
     void visit(AstCMethodHard* nodep) override {
         const bool positiveInside = m_positiveInsides.erase(nodep);
