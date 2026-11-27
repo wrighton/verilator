@@ -1,0 +1,11 @@
+%Warning-MULTIDRIVEN: t/t_port_coerce_drive_var_bad.v:32:14: Variable driven by multiple continuous assignments or output ports (IEEE 1800-2023 6.5): 'a'
+                                                           : ... note: In instance 't'
+                      t/t_port_coerce_drive_var_bad.v:32:14: 
+   32 |   sub s1 (.x(a));
+      |              ^
+                      t/t_port_coerce_drive_var_bad.v:28:14: ... Location of other driver
+   28 |   sub s0 (.x(a));
+      |              ^
+                      ... For warning description see https://verilator.org/warn/MULTIDRIVEN?v=latest
+                      ... Use "/* verilator lint_off MULTIDRIVEN */" and lint_on around source to disable this message.
+%Error: Exiting due to
