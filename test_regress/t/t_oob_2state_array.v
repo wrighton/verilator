@@ -136,6 +136,26 @@ module t;
     `checkh(m3[idx + 2][$urandom_range(1, 1)][$urandom_range(0, 0)], idx == 0 ? 211 : 0);
   end
 
+  // An out-of-range element of a class handle, queue or dynamic array type reads a null handle
+  // or an empty queue or array
+  class C;
+    int x = 5;
+  endclass
+  C ch[3];
+  int qd[3][$];
+  int dd[3][];
+  initial begin
+    foreach (ch[i]) ch[i] = new;
+    foreach (qd[i]) qd[i] = '{i + 1};
+    foreach (dd[i]) dd[i] = '{i + 1, i + 2};
+  end
+  always @(posedge clk) begin
+    `checkh(ch[idx + 2] == null, idx != 0);
+    if (idx == 0) `checkh(ch[idx + 2].x, 5);
+    `checkh(qd[idx + 2].size(), idx == 0 ? 1 : 0);
+    `checkh(dd[idx + 2].size(), idx == 0 ? 2 : 0);
+  end
+
   // A whole out-of-range sub-array reads the default value
   int row[4];
   int plane[1:3][4];
@@ -173,9 +193,9 @@ module t;
     srows = sa2[idx + 1];
     `checkh(srows[1].f, idx == 0 ? 3 : 0);
     `checkh(sa2[idx + 1][1].f, idx == 0 ? 3 : 0);
-    // No default value of a struct with a queue is built, so element 0 is read
+    // So does one of a struct with a queue
     qrow = q2[idx + 1];
-    `checkh(qrow[1].q.size(), idx == 0 ? 2 : 1);
+    `checkh(qrow[1].q.size(), idx == 0 ? 2 : 0);
   end
 
   // A constant index wider than 32 bits into a range with a negative low bound
