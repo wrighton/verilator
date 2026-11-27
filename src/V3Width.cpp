@@ -4453,7 +4453,7 @@ class WidthVisitor final : public VNVisitor {
             // Reverse the blocks of bits before packing them left-justified
             AstNodeDType* const arrayDtp = srcp->dtypep()->skipRefp();
             const int elementBits = arrayDtp->subDTypep()->width();
-            const int blockSize = VN_AS(streamp->rhsp(), Const)->toSInt();
+            const uint32_t blockSize = VN_AS(streamp->rhsp(), Const)->toUInt();
             srcp = new AstCvtArrayToArray{srcp->fileline(), srcp,        arrayDtp,   true,
                                           blockSize,        elementBits, elementBits};
         }
