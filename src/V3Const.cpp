@@ -2996,6 +2996,20 @@ class ConstVisitor final : public VNVisitor {
                     flp, fromp, new AstConst{flp, AstConst::WidthedValue{}, padWidth, 0}});
             }
             return true;
+        } else if (m_doV && VN_IS(nodep->rhsp(), CvtPackedToArray)
+                   && VN_IS(nodep->rhsp()->dtypep()->skipRefp(), UnpackArrayDType)
+                   && VN_AS(nodep->rhsp(), CvtPackedToArray)->fromp()->width()
+                          < nodep->rhsp()->dtypep()->widthStream()) {
+            // An unpack needing more bits than its source provides, an error that is warned
+            // (IEEE 1800-2023 11.4.14.3), takes zero bits for the rest, as a narrower stream
+            // assigned to the array does (IEEE 1800-2023 11.4.14)
+            AstCvtPackedToArray* const cvtp = VN_AS(nodep->rhsp(), CvtPackedToArray);
+            FileLine* const flp = cvtp->fileline();
+            const int padWidth = cvtp->dtypep()->widthStream() - cvtp->fromp()->width();
+            AstNodeExpr* const fromp = cvtp->fromp()->unlinkFrBack();
+            cvtp->fromp(new AstConcat{flp, fromp,
+                                      new AstConst{flp, AstConst::WidthedValue{}, padWidth, 0}});
+            return true;
         } else if (m_doV && VN_IS(nodep->rhsp(), StreamR)
                    && (!VN_IS(nodep->lhsp()->dtypep()->skipRefp(), QueueDType)
                        || isDynamicArray(VN_AS(nodep->rhsp(), StreamR)->lhsp()->dtypep()))) {
@@ -3101,6 +3115,14 @@ class ConstVisitor final : public VNVisitor {
                 if (neededWidth > 0 && neededWidth < srcp->width()) {
                     srcp = new AstSel{srcp->fileline(), srcp, srcp->width() - neededWidth,
                                       neededWidth};
+                } else if (neededWidth > srcp->width()) {
+                    // A narrower source, an error that is warned (IEEE 1800-2023 11.4.14.3), is
+                    // zero-filled on the right to the bits needed before it is reordered, as a
+                    // dynamically sized one is
+                    FileLine* const flp = srcp->fileline();
+                    srcp = new AstConcat{flp, srcp,
+                                         new AstConst{flp, AstConst::WidthedValue{},
+                                                      neededWidth - srcp->width(), 0}};
                 }
             }
             const int sWidth = srcp->width();
