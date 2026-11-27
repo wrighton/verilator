@@ -246,45 +246,6 @@ private:
 };
 
 //######################################################################
-// Fork async procedures visitor: finds in one pass each task, function and block with a fork not
-// joining all its processes, or an NBA, under it, as searching each one would take time growing
-// with the square of the depth of blocks nested in each other
-
-class ForkAsyncProcsVisitor final : public VNVisitorConst {
-    std::unordered_set<const AstNode*> m_procps;  // Those found
-    bool m_async = false;  // Under the current task, function or block
-
-    void visitProc(AstNode* nodep) {
-        const bool outerAsync = m_async;
-        m_async = false;
-        iterateChildrenConst(nodep);
-        if (m_async) m_procps.emplace(nodep);
-        m_async = m_async || outerAsync;
-    }
-
-    // VISITORS
-    void visit(AstNodeFTask* nodep) override { visitProc(nodep); }
-    void visit(AstBegin* nodep) override { visitProc(nodep); }
-    void visit(AstFork* nodep) override {
-        if (!nodep->joinType().join()) m_async = true;
-        iterateChildrenConst(nodep);
-    }
-    void visit(AstAssignDly* nodep) override {
-        m_async = true;
-        iterateChildrenConst(nodep);
-    }
-    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
-
-public:
-    // CONSTRUCTORS
-    explicit ForkAsyncProcsVisitor(AstNetlist* const nodep) { iterateConst(nodep); }
-    // The tasks, functions and blocks found under nodep
-    static std::unordered_set<const AstNode*> procps(AstNetlist* const nodep) {
-        return ForkAsyncProcsVisitor{nodep}.m_procps;
-    }
-};
-
-//######################################################################
 // Find the variables that can change after their initialization, which forked processes
 // therefore cannot copy (see DynScopeVisitor::shareWrittenVars)
 
@@ -356,6 +317,45 @@ static bool nbaUsesLocal(const AstNodeExpr* const nodep, const bool delayed) {
         return refp->access().isWriteOrRW() && refp->varp()->isFuncLocal();
     });
 }
+
+//######################################################################
+// Fork async procedures visitor: finds in one pass each task, function and block with a fork not
+// joining all its processes, or an NBA, under it, as searching each one would take time growing
+// with the square of the depth of blocks nested in each other
+
+class ForkAsyncProcsVisitor final : public VNVisitorConst {
+    std::unordered_set<const AstNode*> m_procps;  // Those found
+    bool m_async = false;  // Under the current task, function or block
+
+    void visitProc(AstNode* nodep) {
+        const bool outerAsync = m_async;
+        m_async = false;
+        iterateChildrenConst(nodep);
+        if (m_async) m_procps.emplace(nodep);
+        m_async = m_async || outerAsync;
+    }
+
+    // VISITORS
+    void visit(AstNodeFTask* nodep) override { visitProc(nodep); }
+    void visit(AstBegin* nodep) override { visitProc(nodep); }
+    void visit(AstFork* nodep) override {
+        if (!nodep->joinType().join()) m_async = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAssignDly* nodep) override {
+        m_async = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit ForkAsyncProcsVisitor(AstNetlist* const nodep) { iterateConst(nodep); }
+    // The tasks, functions and blocks found under nodep
+    static std::unordered_set<const AstNode*> procps(AstNetlist* const nodep) {
+        return ForkAsyncProcsVisitor{nodep}.m_procps;
+    }
+};
 
 //######################################################################
 // Dynamic scope visitor, creates classes and objects for dynamic scoping of variables and
@@ -831,7 +831,8 @@ class ForkAutomaticXRefVisitor final : public VNVisitor {
             if (m_scopes[index - 1].m_name != dotted.substr(begin, end - begin)) return false;
             if (!begin) return true;
             end = begin - 1;
-            --index;
+            // Unnamed blocks are not in paths
+            do { --index; } while (index && m_scopes[index - 1].m_name.empty());
         }
     }
 
@@ -1019,7 +1020,6 @@ class ForkVisitor final : public VNVisitor {
         // before the task
         m_tasksp = AstNode::addNext(taskp, m_tasksp);
         if (itemp->declsp()) taskp->addDeclsp(itemp->declsp()->unlinkFrBackWithNext());
-        if (itemp->stmtsp()) taskp->addStmtsp(itemp->stmtsp()->unlinkFrBackWithNext());
         AstTaskRef* const callp = new AstTaskRef{flp, taskp, m_capturedArgsp};
         AstNodeStmt* callStmtp = nullptr;
         AstBegin* const beginp
