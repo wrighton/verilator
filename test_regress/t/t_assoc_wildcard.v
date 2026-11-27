@@ -247,4 +247,29 @@ module t (
     $write("*-* All Finished *-*\n");
     $finish;
   end
+  // A key with X or Z bits is invalid: a read returns the default value, a write is ignored,
+  // no element exists there, and deleting there does nothing (IEEE 1800-2023 7.8.6)
+  // verilator lint_off SELRANGE
+  localparam logic [7:0] ZK = 8'hz1;  // Also a named constant
+  initial begin : key_x_wildcard
+    int w[*];
+    w[0] = 30;
+    w[1] = 31;
+    `checkh(w[8'bx1], 0);
+    `checkh(w[8'hzC], 0);
+    `checkh(w[8'bx | 8'h1], 0);
+    w[8'bx] = 95;
+    w[8'hx1] = 9;
+    `checkh(w.exists(8'bx1), 0);
+    `checkh(w.exists(4'bz), 0);
+    `checkh(w.exists(8'bx | 8'h1), 0);
+    `checkh(w.exists(ZK), 0);
+    `checkh(w[ZK], 0);
+    w[ZK] = 8;
+    w.delete(ZK);
+    w.delete(8'bz);
+    `checkh(w[1], 31);
+    `checkh(w.size(), 2);
+  end
+  // verilator lint_on SELRANGE
 endmodule

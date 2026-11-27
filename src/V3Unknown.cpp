@@ -1752,10 +1752,12 @@ class UnknownVisitor final : public VNVisitor {
         }
     }
     // Whether associative array index 'indexp' is a constant with X or Z bits, also under its
-    // cast to the key type
+    // cast to the key type or its conversion to a wildcard key
     static bool isFourStateAssocIndex(const AstNodeExpr* indexp) {
         while (const AstNodeUniop* const castp = VN_CAST(indexp, NodeUniop)) {
-            if (!VN_IS(castp, Extend) && !VN_IS(castp, ExtendS) && !VN_IS(castp, CCast)) break;
+            if (!VN_IS(castp, Extend) && !VN_IS(castp, ExtendS) && !VN_IS(castp, CCast)
+                && !VN_IS(castp, CvtWildcardKey))
+                break;
             indexp = castp->lhsp();
         }
         const AstConst* const constp = VN_CAST(indexp, Const);

@@ -11187,10 +11187,12 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // Default: Just iterate
     // A constant index of a dynamic, queue or associative array element drives nothing, so its
-    // Z bits are left to V3Unknown, which reads such an index as invalid
+    // Z bits are left to V3Unknown, which reads such an index as invalid; likewise a constant
+    // converted to the key of a wildcard associative array
     void visitDynElement(AstNode* nodep, AstNodeExpr* fromp, AstNodeExpr* indexp) {
         iterateAndNextNull(fromp);
-        if (!VN_IS(indexp, Const)) iterate(indexp);
+        const AstCvtWildcardKey* const cvtp = VN_CAST(indexp, CvtWildcardKey);
+        if (!VN_IS(cvtp ? cvtp->lhsp() : indexp, Const)) iterate(indexp);
         iterateAndNextNull(indexp->nextp());
         checkUnhandled(nodep);
     }

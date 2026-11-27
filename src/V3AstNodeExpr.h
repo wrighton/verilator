@@ -6393,6 +6393,11 @@ public:
     bool cleanOut() const override { return true; }
     bool cleanLhs() const override { return true; }
     bool sizeMattersLhs() const override { return false; }
+    // A key with X or Z bits is invalid and has no key form; V3Unknown reads it as invalid
+    bool isPredictOptimizable() const override {
+        const AstConst* const constp = VN_CAST(lhsp(), Const);
+        return !constp || !constp->num().isFourState();
+    }
 };
 class AstExtend final : public AstNodeUniop {
     // Expand a value into a wider entity by 0 extension.  Width is implied from nodep->width()
