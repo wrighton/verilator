@@ -24,6 +24,11 @@ module t;
   int pos = 1;
   int big = 32'sh7fff_ffff;
   int least = 32'sh8000_0000;
+  longint wide = 64'sh1_0000_0000;
+  byte neg = -1;
+  longint wide_hi = 64'sd6442450943;
+  longint wide_lo = -64'sd6442450943;
+  bit [31:0] u31 = 32'h8000_0000;
   longint wide_one = 1;
   int calls = 0;
   function int pos_call();
@@ -294,17 +299,62 @@ module t;
       `checkp(ri, "'{'h0, 'h0}");
       ri = d[least-:2];
       `checkp(ri, "'{'h0, 'h0}");
+      // A position that does not fit in 32 bits selects no element, a narrow one keeps its sign
       d = '{20, 21};
+      ri = d[wide+:2];
+      `checkp(ri, "'{'h0, 'h0}");
+      ri = d[wide+1-:2];
+      `checkp(ri, "'{'h0, 'h0}");
+      ri = d[64'sh1_0000_0000:64'sh1_0000_0001];
+      `checkp(ri, "'{'h0, 'h0}");
+      ri = d[64'h1_0000_0000:64'h1_0000_0001];
+      `checkp(ri, "'{'h0, 'h0}");
+      // Constant positions without a 64-bit value give no constant size
+      ri = d[0:64'hffff_ffff_ffff_ffff];
+      `checkp(ri, "'{'h14, 'h15}");
+      ri = d[neg+:2];
+      `checkp(ri, "'{'h0, 'h14}");
+      ri = iq[wide+:2];
+      `checkp(ri, "'{}");
+      // A queue slice bound past either end is limited to the queue
+      iq = '{10, 11, 12};
+      ri = iq[0:wide_hi];
+      `checkp(ri, "'{'ha, 'hb, 'hc}");
+      ri = iq[wide_lo:1];
+      `checkp(ri, "'{'ha, 'hb}");
+      ri = iq[wide_hi:wide_hi];
+      `checkp(ri, "'{}");
       // A bound relative to '$' may be wider than '$'
       // verilator lint_off WIDTHEXPAND
-      iq = '{10, 11, 12};
+      ri = iq[$-wide_hi:$];
+      `checkp(ri, "'{'ha, 'hb, 'hc}");
+      ri = iq[$-wide_lo:$];
+      `checkp(ri, "'{}");
+      ri = iq[$-wide:$];
+      `checkp(ri, "'{'ha, 'hb, 'hc}");
       ri = iq[$-wide_one:$];
       `checkp(ri, "'{'hb, 'hc}");
+      ri = iq[wide_lo:$-wide_one];
+      `checkp(ri, "'{'ha, 'hb}");
+      ri = iq[0:$-wide_hi];
+      `checkp(ri, "'{}");
+      ri = iq[0:$-wide_lo];
+      `checkp(ri, "'{'ha, 'hb, 'hc}");
+      ri = iq[$-wide_hi:$-wide_one];
+      `checkp(ri, "'{'ha, 'hb}");
+      `checkh(iq[$-wide_hi], 0);
+      `checkh(iq[$-wide_lo], 0);
+      `checkh(iq[$-wide], 0);
       `checkh(iq[$-wide_one], 'hb);
       iq[$-wide_one] = 99;
       `checkp(iq, "'{'ha, 'h63, 'hc}");
+      iq[$-wide_hi] = 98;
+      iq[$-wide_lo] = 97;
+      `checkp(iq, "'{'ha, 'h63, 'hc}");
       iq[$-wide_one:$] = '{7, 8};
       `checkp(iq, "'{'ha, 'h7, 'h8}");
+      iq[$-wide_hi:$] = '{1, 2, 3};
+      `checkp(iq, "'{'h1, 'h2, 'h3}");
       // verilator lint_on WIDTHEXPAND
       // A 32-bit bound relative to '$' needs no extension
       iq = '{10, 11, 12};
@@ -313,7 +363,42 @@ module t;
       ri = iq[$-big:$];
       `checkp(ri, "'{'ha, 'hb, 'hc}");
       `checkh(iq[$-big], 0);
+      iq = '{10, 11, 12};
+      // A slice with an X or Z position selects no element
+      ri = iq[4'bx000:1];
+      `checkp(ri, "'{}");
+      ri = iq[0:4'bx001];
+      `checkp(ri, "'{}");
+      // verilator lint_off WIDTHEXPAND
+      ri = iq[$-4'bx001:$];
+      `checkp(ri, "'{}");
+      ri = iq[1:$-4'bx000];
+      `checkp(ri, "'{}");
+      // verilator lint_on WIDTHEXPAND
+      iq = '{11, 22, 33};
+      ri = iq[1:wide];
+      `checkp(ri, "'{'h16, 'h21}");
+      // A dynamic array slice of variable size is limited to the array too
+      ri = d[0:wide_hi];
+      `checkp(ri, "'{'h14, 'h15}");
+      ri = d[wide_lo:1];
+      `checkp(ri, "'{'h14, 'h15}");
+      ri = d[pos:wide];
+      `checkp(ri, "'{'h15}");
+      // So is an unsigned 32-bit one past the int range
+      ri = iq[u31:5];
+      `checkp(ri, "'{}");
+      ri = iq[1:u31];
+      `checkp(ri, "'{'h16, 'h21}");
+      ri = d[1:u31];
+      `checkp(ri, "'{'h15}");
+      ri = d[u31+:2];
+      `checkp(ri, "'{'h0, 'h0}");
+      `checkh(iq[u31], 0);
+      `checkh(d[u31], 0);
       iq = '{10, 11, 12, 13};
+      d[wide+:2] = '{1, 2};
+      `checkp(d, "'{'h14, 'h15}");
       // A slice of variable size is limited to the array
       ri = d[pos-1:pos+999999999];
       `checkp(ri, "'{'h14, 'h15}");
