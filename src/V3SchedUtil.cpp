@@ -24,6 +24,7 @@
 #include "V3EmitV.h"
 #include "V3Order.h"
 #include "V3Sched.h"
+#include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
 #include "V3Stats.h"
 
@@ -551,6 +552,13 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // "Expressions used in assertion action blocks do not contribute to the implicit sensitivity
     // list of an always_comb" (IEEE 1800-2023 9.2.2.2.1). Variables read only there:
     std::unordered_set<const AstVarScope*> actionReads;
+    // Internal variables whose writes scheduling ignores, such as the pending reports of a
+    // deferred assertion, wake no combinational logic. What they hold is the process's own state
+    // between runs, so an always_comb reading one is not idempotent. Not so one of a C++ type,
+    // such as the cache of a DPI import reusing its results, which keeps no state of what the
+    // process does.
+    std::unordered_set<const AstVarScope*> internalReads;
+    const size_t excludedBefore = excludedr;
     // A process with timing controls, even if only in forked processes, keeps considering whole
     // variables
     const bool precise = !procp->isSuspendable() && !procp->exists([](const AstNode* nodep) {
@@ -562,7 +570,10 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
         const BitRange bits = precise ? accessedBits(refp) : wholeBits;
         if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) assigned[vscp].add(bits);
         if (access.isReadOrRW() && !assigned[vscp].covers(bits)) {
-            if (userComb && inAction) {
+            if (vscp->varp()->isInternal() && vscp->varp()->ignoreSchedWrite()
+                && !VN_IS(vscp->dtypep()->skipRefp(), CDType)) {
+                internalReads.emplace(vscp);
+            } else if (userComb && inAction) {
                 actionReads.emplace(vscp);
             } else {
                 implicitSensitivities.emplace(vscp);
@@ -572,10 +583,15 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     for (const AstVarScope* const vscp : actionReads) {
         if (!implicitSensitivities.count(vscp)) ++excludedr;
     }
+    excludedr += userComb ? internalReads.size() : 0;
+    std::unordered_set<const AstVarScope*> unexcluded;  // Before anything is left out
     // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
     // not wake itself. Only the whole variables it alone writes are excluded, as another process
     // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined.
     if (userComb) {
+        unexcluded = implicitSensitivities;
+        unexcluded.insert(actionReads.begin(), actionReads.end());
+        unexcluded.insert(internalReads.begin(), internalReads.end());
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
@@ -584,6 +600,21 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
                 ++excludedr;
             }
         }
+    }
+    // A user's always_comb leaving a variable out is run only by changes of the rest (see
+    // V3Sched). If a change of one of those cannot be detected, is of a variable whose writes
+    // scheduling ignores, or is of a public variable, which may be written from outside the model
+    // and whose readers the 'ico' region runs, leave nothing out: it then stays as before, a
+    // cycle that is reported, rather than logic silently running more often than IEEE allows.
+    if (excludedr != excludedBefore
+        && !std::all_of(implicitSensitivities.begin(), implicitSensitivities.end(),
+                        [](const AstVarScope* vscp) {
+                            return SenExprBuilder::isSupportedDType(vscp->dtypep())
+                                   && !vscp->varp()->ignoreSchedWrite()
+                                   && !vscp->varp()->isSigPublic();
+                        })) {
+        excludedr = excludedBefore;
+        implicitSensitivities = std::move(unexcluded);
     }
     // Reads through forced values the process computes itself do not trigger it either
     VarScopeSet forceReadEdgeIgnores;
