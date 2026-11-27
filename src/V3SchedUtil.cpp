@@ -258,19 +258,22 @@ void splitCheck(AstCFunc* const ofuncp) {
 
 class SchedLogicAccessVisitor final : public VNVisitorConst {
     // STATE
-    const LogicRefFunc& m_f;  // Called on each access
+    const LogicActionRefFunc& m_f;  // Called on each access
     std::unordered_set<const AstCFunc*> m_calledps;  // Functions already followed
+    std::unordered_set<const AstCFunc*> m_calledActionps;  // Followed only from action blocks
     bool m_inCallee = false;  // Under a called function
     bool m_readsOnly = false;  // Under a called static class method
+    bool m_inAction = false;  // Under a call in an assertion action block
 
     // VISITORS
     void visit(AstVarRef* nodep) override {
         // Variables declared in a called function are excluded (IEEE 1800-2023 9.2.2.2.1)
         if (m_inCallee && nodep->varp()->isFuncLocal()) return;
+        const bool inAction = m_inAction || nodep->inAssertAction();
         if (!m_readsOnly) {
-            m_f(nodep, nodep->access());
+            m_f(nodep, nodep->access(), inAction);
         } else if (nodep->access().isReadOrRW()) {
-            m_f(nodep, VAccess::READ);
+            m_f(nodep, VAccess::READ, inAction);
         }
     }
     void visit(AstCCall* nodep) override {
@@ -281,7 +284,7 @@ class SchedLogicAccessVisitor final : public VNVisitorConst {
 
 public:
     // CONSTRUCTORS
-    explicit SchedLogicAccessVisitor(const LogicRefFunc& f)
+    explicit SchedLogicAccessVisitor(const LogicActionRefFunc& f)
         : m_f{f} {}
 
     // METHODS
@@ -289,9 +292,16 @@ public:
     void followCall(const AstCCall* callp) {
         AstCFunc* const funcp = callp->funcp();
         if (!isLogicCallee(funcp)) return;
+        VL_RESTORER(m_inAction);
+        m_inAction = m_inAction || callp->inAssertAction();
         // Each function is visited once per logic, like a once-inlined body: linear in the
-        // total size of the called functions, as inlining all calls would be.
-        if (!m_calledps.emplace(funcp).second) return;
+        // total size of the called functions, as inlining all calls would be. One called from
+        // an action block is visited again if also called from elsewhere.
+        if (m_calledps.count(funcp)) return;
+        if (m_inAction ? !m_calledActionps.emplace(funcp).second
+                       : !m_calledps.emplace(funcp).second) {
+            return;
+        }
         VL_RESTORER(m_inCallee);
         VL_RESTORER(m_readsOnly);
         m_inCallee = true;
@@ -303,19 +313,25 @@ public:
 };
 
 void foreachLogicAccess(AstNode* nodep, const LogicAccessFunc& f) {
-    const LogicRefFunc reff
-        = [&f](const AstVarRef* refp, VAccess access) { f(refp->varScopep(), access); };
-    SchedLogicAccessVisitor{reff}.iterateLogic(nodep);
+    const LogicActionRefFunc actionf
+        = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp->varScopep(), access); };
+    SchedLogicAccessVisitor{actionf}.iterateLogic(nodep);
 }
 
 void foreachLogicRef(AstNode* nodep, const LogicRefFunc& f) {
+    const LogicActionRefFunc actionf
+        = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp, access); };
+    SchedLogicAccessVisitor{actionf}.iterateLogic(nodep);
+}
+
+void foreachLogicActionRef(AstNode* nodep, const LogicActionRefFunc& f) {
     SchedLogicAccessVisitor{f}.iterateLogic(nodep);
 }
 
 void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f) {
-    const LogicRefFunc reff
-        = [&f](const AstVarRef* refp, VAccess access) { f(refp->varScopep(), access); };
-    SchedLogicAccessVisitor{reff}.followCall(callp);
+    const LogicActionRefFunc actionf
+        = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp->varScopep(), access); };
+    SchedLogicAccessVisitor{actionf}.followCall(callp);
 }
 
 namespace {
@@ -528,27 +544,38 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // TODO: Do this properly with liveness analysis (i.e.: if live, it's an implicit sensitivity)
     // The assignment covers only the bits it may write, so a read of other bits of the variable,
     // such as of another member of a packed structure written by another process, still is one.
+    const AstAlways* const alwaysp = VN_CAST(procp, Always);
+    const bool userComb = alwaysp && alwaysp->userComb();
     std::unordered_set<const AstVarScope*> implicitSensitivities;
     std::unordered_map<const AstVarScope*, BitRanges> assigned;  // Bits it may assign so far
+    // "Expressions used in assertion action blocks do not contribute to the implicit sensitivity
+    // list of an always_comb" (IEEE 1800-2023 9.2.2.2.1). Variables read only there:
+    std::unordered_set<const AstVarScope*> actionReads;
     // A process with timing controls, even if only in forked processes, keeps considering whole
     // variables
     const bool precise = !procp->isSuspendable() && !procp->exists([](const AstNode* nodep) {
         return VN_IS(nodep, Fork) || VN_IS(nodep, CAwait);
     });
     const BitRange wholeBits{0, std::numeric_limits<int>::max()};
-    foreachLogicRef(procp, [&](const AstVarRef* refp, VAccess access) {
+    foreachLogicActionRef(procp, [&](const AstVarRef* refp, VAccess access, bool inAction) {
         AstVarScope* const vscp = refp->varScopep();
         const BitRange bits = precise ? accessedBits(refp) : wholeBits;
         if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) assigned[vscp].add(bits);
         if (access.isReadOrRW() && !assigned[vscp].covers(bits)) {
-            implicitSensitivities.emplace(vscp);
+            if (userComb && inAction) {
+                actionReads.emplace(vscp);
+            } else {
+                implicitSensitivities.emplace(vscp);
+            }
         }
     });
+    for (const AstVarScope* const vscp : actionReads) {
+        if (!implicitSensitivities.count(vscp)) ++excludedr;
+    }
     // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
     // not wake itself. Only the whole variables it alone writes are excluded, as another process
     // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined.
-    const AstAlways* const alwaysp = VN_CAST(procp, Always);
-    if (alwaysp && alwaysp->userComb()) {
+    if (userComb) {
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
