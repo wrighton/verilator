@@ -816,7 +816,7 @@ class WidthSelVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "", "SELPM3");
         // Now replace it with an AstSel
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
-        AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+        AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
         AstNodeExpr* const widthp = nodep->thsp()->unlinkFrBack();
         warnTri(rhsp);
         const int width = VN_AS(widthp, Const)->toSInt();
@@ -828,6 +828,13 @@ class WidthSelVisitor final : public VNVisitor {
         const FromData fromdata = fromDataForArray(nodep, fromp);
         const AstNodeDType* const ddtypep = fromdata.m_dtypep;
         const VNumRange fromRange = fromdata.m_fromRange;
+        if (VN_IS(rhsp, Const) && VN_AS(rhsp, Const)->num().isFourState()) {
+            // warnTri reported it. Select from the low bound instead, as no integer gives this
+            // position.
+            VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
+            const int32_t lsb = fromRange.lo() + (VN_IS(nodep, SelMinus) ? width - 1 : 0);
+            rhsp = new AstConst{nodep->fileline(), AstConst::Signed32{}, lsb};
+        }
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // Slice +: and -: extraction
             if (fromRange.elements() == width && VN_IS(rhsp, Const)

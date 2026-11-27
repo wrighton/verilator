@@ -31,6 +31,7 @@ module t;
   int arr8[8] = '{10, 11, 12, 13, 14, 15, 16, 17};
   int arr10[10] = '{20, 21, 22, 23, 24, 25, 26, 27, 28, 29};
   int wr8[8];
+  localparam logic [2:0] KZ = 3'b0z1;
   int an[-2:5] = '{98, 99, 100, 101, 102, 103, 104, 105};
   int a12[-4:7] = '{-4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7};
   localparam int TBL[4] = '{1, 2, 3, 4};
@@ -68,6 +69,8 @@ module t;
     `checkh(an[3'bx01], 0);
     `checkh(arr8[3'bz01], 0);
     `checkh(an[3'b1z1], 0);
+    `checkh(arr8[KZ], 0);  // Also a parameter with Z bits
+    `checkh(an[KZ], 0);
     // verilator lint_on SELRANGE
     // Adding the offset of the low bound -2 must not wrap these to a valid element
     `checkh(an[uidx], idx >= 2 ? 98 + idx : 0);
@@ -78,6 +81,7 @@ module t;
     // verilator lint_off SELRANGE
     wr8[2'bx1] = 4;
     wr8[2'bz1] = 5;
+    wr8[KZ] = 6;
     // verilator lint_on SELRANGE
     `checkh(wr8[1], 0);
     `checkh(wr8[3], 0);
