@@ -4742,8 +4742,18 @@ class ConstVisitor final : public VNVisitor {
         }
         iterateChildren(actualp);
     }
+    // An index with Z bits selects no element, as one with X bits does (IEEE 1800-2023 7.4.6,
+    // 7.10.1). One folded here, e.g. from a parameter, is made X, so V3Tristate does not take it
+    // for a tristate value.
+    static void zIndexToX(const AstNodeSel* nodep) {
+        if (AstConst* const constp = VN_CAST(nodep->bitp(), Const)) {
+            if (constp->num().hasZ()) constp->num().setAllBitsX();
+        }
+    }
+
     void visit(AstArraySel* nodep) override {
         iterateAndNextNull(nodep->bitp());
+        zIndexToX(nodep);
         if (VN_IS(nodep->bitp(), Const)
             && VN_IS(nodep->fromp(), VarRef)
             // Need to make sure it's an array object so don't mis-allow a constant (bug509.)
