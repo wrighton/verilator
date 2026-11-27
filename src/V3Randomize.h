@@ -20,12 +20,37 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
 class AstClass;
 class AstFunc;
+class AstMemberRef;
 class AstNetlist;
 class AstNodeModule;
+class AstVar;
 
 class VMemberMap;
+
+// The functions V3Randomize::getCreateHandleFunc makes in one randomization of the netlist, by
+// class and the variables on the path, and the number of them in each family of classes, which
+// names them
+class V3RandomizeHandleFuncs final {
+    friend class V3Randomize;
+    using Key = std::pair<const AstClass*, std::vector<const AstVar*>>;
+    struct KeyHash final {
+        size_t operator()(const Key& key) const {
+            size_t hash = std::hash<const void*>{}(key.first);
+            for (const AstVar* const varp : key.second) {
+                hash = hash * 31 + std::hash<const void*>{}(varp);
+            }
+            return hash;
+        }
+    };
+    std::unordered_map<Key, AstFunc*, KeyHash> m_funcps;  // Looked up, never iterated
+    std::unordered_map<const AstClass*, size_t> m_counts;  // By base-most class; looked up only
+};
 
 class V3Randomize final {
 public:
@@ -38,6 +63,15 @@ public:
     static AstFunc* newRandomizeStdFunc(AstNodeModule* nodep,
                                         const std::string& name) VL_MT_DISABLED;
     static AstFunc* newSRandomFunc(VMemberMap& memberMap, AstClass* nodep) VL_MT_DISABLED;
+    // Handles on a path from which its null checks read the object through getCreateHandleFunc:
+    // below, checking each handle from the variable takes less code than the functions of a path
+    // no other read shares
+    static constexpr size_t HANDLE_FUNC_MIN = 8;
+    // Function of classp returning the object of handle pathp, a member read through the class
+    // handles of a path from a member variable of classp, or null if a handle on the path is
+    // null; nullptr if pathp is not such a path
+    static AstFunc* getCreateHandleFunc(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
+                                        AstClass* classp, AstMemberRef* pathp) VL_MT_DISABLED;
 };
 
 #endif  // Guard
