@@ -32,6 +32,7 @@
 #include <unordered_map>
 #include <vector>
 
+class V3RandomizeHandleFuncs;
 class V3UniqueNames;
 class VMemberMap;
 
@@ -91,14 +92,16 @@ class V3SolverLowering VL_NOT_FINAL {
 protected:
     // MEMBERS, shared with the front end for one V3Randomize pass
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
+    V3RandomizeHandleFuncs& m_handleFuncs;  // See V3Randomize::getCreateHandleFunc
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     const RandModeVars& m_modeVars;  // rand_mode/constraint_mode state arrays
     VNDeleter& m_deleter;  // Deferred deletion of nodes removed by the back-end
 
     // CONSTRUCTORS
-    V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                     const RandModeVars& modeVars, VNDeleter& deleter)
+    V3SolverLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
+                     V3UniqueNames& uniqueNames, const RandModeVars& modeVars, VNDeleter& deleter)
         : m_memberMap{memberMap}
+        , m_handleFuncs{handleFuncs}
         , m_uniqueNames{uniqueNames}
         , m_modeVars{modeVars}
         , m_deleter{deleter} {}
@@ -164,7 +167,8 @@ public:
 
     // Lowering for one V3Randomize pass, sharing the given state with the front end
     virtual std::unique_ptr<V3SolverLowering>
-    newLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
+    newLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
+                V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
                 VNDeleter& deleter) const VL_MT_DISABLED
         = 0;
 };
