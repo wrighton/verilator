@@ -323,6 +323,7 @@ static AstIf* newPassOnIf(AstVar* statep, FileLine* flp, AstNodeExpr* firep, Ast
         = new AstLogAnd{flp, firep, assertPassOnCond(statep, flp, type, directiveType, vacuous)};
     AstIf* const ifp = new AstIf{flp, condp, bodyp};
     ifp->isBoundsCheck(true);
+    ifp->isAssertPassGate(true);
     ifp->user1(true);
     return ifp;
 }
