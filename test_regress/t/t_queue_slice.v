@@ -24,6 +24,7 @@ module t;
   int pos = 1;
   int big = 32'sh7fff_ffff;
   int least = 32'sh8000_0000;
+  longint wide_one = 1;
   int calls = 0;
   function int pos_call();
     ++calls;
@@ -294,6 +295,25 @@ module t;
       ri = d[least-:2];
       `checkp(ri, "'{'h0, 'h0}");
       d = '{20, 21};
+      // A bound relative to '$' may be wider than '$'
+      // verilator lint_off WIDTHEXPAND
+      iq = '{10, 11, 12};
+      ri = iq[$-wide_one:$];
+      `checkp(ri, "'{'hb, 'hc}");
+      `checkh(iq[$-wide_one], 'hb);
+      iq[$-wide_one] = 99;
+      `checkp(iq, "'{'ha, 'h63, 'hc}");
+      iq[$-wide_one:$] = '{7, 8};
+      `checkp(iq, "'{'ha, 'h7, 'h8}");
+      // verilator lint_on WIDTHEXPAND
+      // A 32-bit bound relative to '$' needs no extension
+      iq = '{10, 11, 12};
+      ri = iq[$-pos:$];
+      `checkp(ri, "'{'hb, 'hc}");
+      ri = iq[$-big:$];
+      `checkp(ri, "'{'ha, 'hb, 'hc}");
+      `checkh(iq[$-big], 0);
+      iq = '{10, 11, 12, 13};
       // A slice of variable size is limited to the array
       ri = d[pos-1:pos+999999999];
       `checkp(ri, "'{'h14, 'h15}");
