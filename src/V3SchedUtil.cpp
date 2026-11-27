@@ -383,6 +383,43 @@ int flatWidthOf(const AstNodeDType* dtypep) {
     return dtypep->isIntegralOrPacked() ? dtypep->width() : 0;
 }
 
+// Call 'f' on each part of bits [lo, hi) of a value of the data type (see flatWidthOf), with
+// the indices of the elements of unpacked arrays holding it, and its data type and bits: a
+// whole value, or bits of a packed value
+void foreachBitsPart(
+    const AstNodeDType* dtypep, int lo, int hi, std::vector<int>& indices,
+    const std::function<void(const std::vector<int>&, const AstNodeDType*, int, int)>& f) {
+    dtypep = dtypep->skipRefp();
+    const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+    const int elemWidth = arrayp ? flatWidthOf(arrayp->subDTypep()) : 0;
+    if (elemWidth && (lo != 0 || hi != flatWidthOf(dtypep))) {
+        for (int index = lo / elemWidth; index * elemWidth < hi; ++index) {
+            const int elemLo = index * elemWidth;
+            indices.push_back(index);
+            foreachBitsPart(arrayp->subDTypep(), std::max(lo, elemLo) - elemLo,
+                            std::min(hi, elemLo + elemWidth) - elemLo, indices, f);
+            indices.pop_back();
+        }
+        return;
+    }
+    f(indices, dtypep, lo, hi);
+}
+
+// The number of parts foreachBitsPart calls its function on, counted up to just over 'limit'
+size_t countBitsParts(const AstNodeDType* dtypep, int lo, int hi, size_t limit) {
+    dtypep = dtypep->skipRefp();
+    const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType);
+    const int elemWidth = arrayp ? flatWidthOf(arrayp->subDTypep()) : 0;
+    if (!elemWidth || (lo == 0 && hi == flatWidthOf(dtypep))) return 1;
+    size_t count = 0;
+    for (int index = lo / elemWidth; index * elemWidth < hi && count <= limit; ++index) {
+        const int elemLo = index * elemWidth;
+        count += countBitsParts(arrayp->subDTypep(), std::max(lo, elemLo) - elemLo,
+                                std::min(hi, elemLo + elemWidth) - elemLo, limit - count);
+    }
+    return count;
+}
+
 }  // namespace
 
 BitRange accessedBits(const AstVarRef* refp, bool* exactp) {
@@ -481,8 +518,19 @@ BitRange accessedBits(const AstVarRef* refp, bool* exactp) {
     return {static_cast<int>(lo + selLo), static_cast<int>(lo + selHi)};
 }
 
+size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ranges,
+                        size_t limit) {
+    size_t count = 0;
+    for (const BitRange& bits : ranges) {
+        if (count > limit) break;
+        count += countBitsParts(vscp->dtypep(), bits.first, bits.second, limit - count);
+    }
+    return count;
+}
+
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
-                          const std::unordered_set<const AstVarScope*>& vscps) {
+                          const std::unordered_set<const AstVarScope*>& vscps,
+                          const ReadRangesList& triggers) {
     FileLine* const flp = procp->fileline();
     AstSenItem* senItemsp = nullptr;
     std::unordered_set<const AstVarScope*> added;
@@ -492,6 +540,25 @@ AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
         senItemsp
             = AstNode::addNext(senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, newRefp});
     });
+    std::vector<int> indices;
+    for (const auto& pair : triggers) {
+        AstVarScope* const vscp = pair.first;
+        for (const BitRange& bits : pair.second) {
+            foreachBitsPart(vscp->dtypep(), bits.first, bits.second, indices,
+                            [&](const std::vector<int>& elemIndices, const AstNodeDType* dtypep,
+                                int lo, int hi) {
+                                AstNodeExpr* exprp = new AstVarRef{flp, vscp, VAccess::READ};
+                                for (const int index : elemIndices) {
+                                    exprp = new AstArraySel{flp, exprp, index};
+                                }
+                                if (lo != 0 || hi != flatWidthOf(dtypep)) {
+                                    exprp = new AstSel{flp, exprp, lo, hi - lo};
+                                }
+                                senItemsp = AstNode::addNext(
+                                    senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, exprp});
+                            });
+        }
+    }
     AstSenTree* const senTreep = new AstSenTree{flp, senItemsp};
     AstSenTree* const resultp = finder.getSenTree(senTreep);
     // SenTreeFinder::getSenTree clones, so clean up
@@ -532,7 +599,7 @@ SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
 
 std::unordered_set<const AstVarScope*>
 computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleWriters,
-                             size_t& excludedr) {
+                             size_t& excludedr, ReadRangesList& triggersr) {
     // Dangerous assumption:
     // A variable read after the process assigned it earlier (in tree order, with a read-write
     // reference counting as an assignment) is not an implicit sensitivity, considering it
@@ -549,6 +616,11 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     const bool userComb = alwaysp && alwaysp->userComb();
     std::unordered_set<const AstVarScope*> implicitSensitivities;
     std::unordered_map<const AstVarScope*, BitRanges> assigned;  // Bits it may assign so far
+    std::unordered_map<const AstVarScope*, BitRanges> exactAssigned;  // Bits it assigns all of
+    std::unordered_map<const AstVarScope*, BitRanges> readFirst;  // Bits read, unassigned
+    std::vector<AstVarScope*> readOrder;  // Variables in 'readFirst', in order
+    std::unordered_set<const AstVarScope*> readBeforeAssigned;  // Read before assigning any bit
+    constexpr size_t MAX_BITS_SENSITIVITIES = 64;  // Of a variable, see below
     // "Expressions used in assertion action blocks do not contribute to the implicit sensitivity
     // list of an always_comb" (IEEE 1800-2023 9.2.2.2.1). Variables read only there:
     std::unordered_set<const AstVarScope*> actionReads;
@@ -559,16 +631,20 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // process does.
     std::unordered_set<const AstVarScope*> internalReads;
     const size_t excludedBefore = excludedr;
-    // A process with timing controls, even if only in forked processes, keeps considering whole
-    // variables
+    // A process with timing controls, even if only in forked processes, is not run on changes
+    // (see below), so for one keep considering whole variables
     const bool precise = !procp->isSuspendable() && !procp->exists([](const AstNode* nodep) {
         return VN_IS(nodep, Fork) || VN_IS(nodep, CAwait);
     });
     const BitRange wholeBits{0, std::numeric_limits<int>::max()};
     foreachLogicActionRef(procp, [&](const AstVarRef* refp, VAccess access, bool inAction) {
         AstVarScope* const vscp = refp->varScopep();
-        const BitRange bits = precise ? accessedBits(refp) : wholeBits;
-        if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) assigned[vscp].add(bits);
+        bool exact = true;
+        const BitRange bits = precise ? accessedBits(refp, &exact) : wholeBits;
+        if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) {
+            assigned[vscp].add(bits);
+            if (exact) exactAssigned[vscp].add(bits);
+        }
         if (access.isReadOrRW() && !assigned[vscp].covers(bits)) {
             if (vscp->varp()->isInternal() && vscp->varp()->ignoreSchedWrite()
                 && !VN_IS(vscp->dtypep()->skipRefp(), CDType)) {
@@ -576,7 +652,11 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
             } else if (userComb && inAction) {
                 actionReads.emplace(vscp);
             } else {
-                implicitSensitivities.emplace(vscp);
+                if (implicitSensitivities.emplace(vscp).second) readOrder.push_back(vscp);
+                if (assigned[vscp].empty()) readBeforeAssigned.emplace(vscp);
+                for (const BitRange& part : assigned[vscp].uncovered(bits)) {
+                    readFirst[vscp].add(part);
+                }
             }
         }
     });
@@ -620,6 +700,46 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     VarScopeSet forceReadEdgeIgnores;
     collectForceReadEdgeIgnores(procp, forceReadEdgeIgnores);
     for (const AstVarScope* const vscp : forceReadEdgeIgnores) implicitSensitivities.erase(vscp);
+    // A variable the process also writes is a combinational cycle through the process, unless
+    // the bits it reads are not ones it may write ('assigned' now has all of those): it then only
+    // reads bits other processes write. Instead of being ordered after its writers, the process
+    // is then run on changes of those bits. Not so for an unpacked array: processes each reading
+    // elements before writing others are cheaper as the cycle they are when considering whole
+    // variables, which is correct for them. A process that wrote bits of the variable before
+    // reading any, so was not sensitive to it when considering whole variables, which is the
+    // case this fixes, is run on changes of the bits it reads also if it may write some of them
+    // at a position not known, which would otherwise newly be a cycle. It is run on changes of
+    // the bits it reads other than those it writes at known positions, as it is not sensitive to
+    // what it writes itself (IEEE 1800-2023 9.2.2.2.1), though it is to the bits a write at an
+    // unknown position may write, unlike with the longest static prefix of IEEE, which changes
+    // when it runs, not what it computes. Such processes in a cycle through bits of variables
+    // are not reported as one, but fail to converge when run.
+    for (AstVarScope* const vscp : readOrder) {
+        const BitRanges& writtenBits = assigned[vscp];
+        const BitRanges& readBits = readFirst[vscp];
+        if (!precise || !implicitSensitivities.count(vscp) || writtenBits.empty()) continue;
+        // One without a flat layout stays sensitive as a whole
+        if (!flatWidthOf(vscp->dtypep())) continue;
+        if (readBeforeAssigned.count(vscp)
+            && (writtenBits.intersects(readBits)
+                || VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType))) {
+            continue;
+        }
+        std::vector<BitRange> bits;
+        for (const BitRange& range : readBits.ranges()) {
+            for (const BitRange& part : exactAssigned[vscp].uncovered(range)) {
+                bits.push_back(part);
+            }
+        }
+        implicitSensitivities.erase(vscp);
+        if (bits.empty()) continue;
+        // Too many to check one by one, as across many elements of an unpacked array: run it on
+        // a change of any bit, so also again after a change it makes itself
+        if (bitsSenItemCount(vscp, bits, MAX_BITS_SENSITIVITIES) > MAX_BITS_SENSITIVITIES) {
+            bits = {{0, flatWidthOf(vscp->dtypep())}};
+        }
+        triggersr.emplace_back(vscp, std::move(bits));
+    }
     return implicitSensitivities;
 }
 
