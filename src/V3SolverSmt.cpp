@@ -159,6 +159,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
+    V3RandomizeHandleFuncs& m_handleFuncs;  // See V3Randomize::getCreateHandleFunc
     bool m_structSel = false;  // Marks when inside structSel
                                // (used to format "%s.%s" for struct arrays and nested structs)
     bool m_deferRandModeHoist = false;  // Wait for the complete struct member path
@@ -176,6 +177,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     struct SelGuards final {
         std::vector<AstNodeExpr*> smtps;  // Of random indices, as solver terms
         AstNodeExpr* statep = nullptr;  // Of other indices, evaluated when randomize() is called
+        AstNodeExpr* nullTextp = nullptr;  // Read through a null class handle, see statep
     };
     SelGuards* m_selGuardsp = nullptr;  // Those of the integral element select being translated
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
@@ -555,8 +557,86 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
-        handle.relink(getConstFormat(nodep));
+        // Nothing is read through a null class handle
+        AstNodeExpr* pathp = nullptr;
+        AstNodeExpr* const handlesp = nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                          ? newReadHandlesNonNullp(nodep, pathp)
+                                          : nullptr;
+        if (!handlesp) {
+            handle.relink(getConstFormat(nodep));
+            return true;
+        }
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const nullTextp
+            = newNullReadTextp(handlesp->cloneTreePure(false), pathp, nodep->width());
+        handle.relink(new AstSFormatF{
+            fl, "%s", false, new AstCond{fl, handlesp, getConstFormat(nodep), nullTextp}});
         return true;
+    }
+    // Members that 'nodep' reads through class handles, outermost first, not below a ?:, &&
+    // or ||, whose operands may be kept from being read by the others
+    static void collectMemberReads(AstNode* nodep, std::vector<AstMemberRef*>& refps) {
+        if (VN_IS(nodep, Cond) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
+            || VN_IS(nodep, LogIf)) {
+            return;
+        }
+        if (AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) refps.push_back(refp);
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                collectMemberReads(itemp, refps);
+            }
+        }
+    }
+    // Condition that no class handle expression 'exprp' reads a member through is null, each
+    // path from the variable outwards, and in 'pathpr' its outermost member read; nullptr if
+    // it reads none (see collectMemberReads)
+    AstNodeExpr* newReadHandlesNonNullp(AstNodeExpr* exprp, AstNodeExpr*& pathpr) const {
+        std::vector<AstMemberRef*> refps;
+        collectMemberReads(exprp, refps);
+        if (refps.empty()) return nullptr;
+        pathpr = refps.front();
+        // The handles of a path of HANDLE_FUNC_MIN or more, read by a member read not itself read
+        // through, are checked together, through the function returning the object the read is
+        // of (see newHandlesNonNullFuncp)
+        std::unordered_set<const AstMemberRef*> throughps;  // Reads another is read through
+        for (const AstMemberRef* const refp : refps) {
+            if (const AstMemberRef* const fromp = VN_CAST(refp->fromp(), MemberRef)) {
+                throughps.insert(fromp);
+            }
+        }
+        std::unordered_map<const AstMemberRef*, AstNodeExpr*> funcCondps;  // By outermost read
+        std::unordered_set<const AstMemberRef*> coveredps;  // Reads those check the path of
+        for (AstMemberRef* const refp : refps) {
+            if (throughps.count(refp)) continue;
+            std::vector<const AstMemberRef*> pathps;  // From the outermost
+            for (const AstNodeExpr* pathp = refp;
+                 const AstMemberRef* const memberp = VN_CAST(pathp, MemberRef);
+                 pathp = memberp->fromp()) {
+                pathps.push_back(memberp);
+            }
+            if (pathps.size() < V3Randomize::HANDLE_FUNC_MIN) continue;
+            if (AstNodeExpr* const funcCondp = newHandlesNonNullFuncp(pathps)) {
+                funcCondps.emplace(refp, funcCondp);
+                coveredps.insert(pathps.begin(), pathps.end());
+            }
+        }
+        AstNodeExpr* condp = nullptr;
+        // A path's inner members follow its outer ones
+        for (size_t i = refps.size(); i > 0; --i) {
+            const AstMemberRef* const refp = refps[i - 1];
+            AstNodeExpr* termp = nullptr;
+            const auto it = funcCondps.find(refp);
+            if (it != funcCondps.end()) {
+                termp = it->second;
+            } else if (!coveredps.count(refp)) {
+                FileLine* const fl = refp->fileline();
+                termp = new AstNeq{fl, refp->fromp()->cloneTreePure(false),
+                                   new AstConst{fl, AstConst::Null{}}};
+            }
+            if (termp) condp = condp ? new AstLogAnd{termp->fileline(), condp, termp} : termp;
+        }
+        return condp;
     }
     AstNodeExpr* wrapWithCond(AstNodeExpr* const exprp, AstNodeExpr* const condp,
                               const int width) {
@@ -807,15 +887,15 @@ class ConstraintExprVisitor final : public VNVisitor {
         return new AstCond{flp, isEmptyp, new AstConst{flp, AstConst::String{}, identity},
                            appliedp};
     }
-    // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init'
+    // The text 'resultp', after the loop 'loopp' built it in 'varp', starting from 'init'
     AstSFormatF* newTextBuildp(FileLine* flp, AstVar* varp, const std::string& init,
-                               AstForeach* foreachp, AstNodeExpr* resultp) {
+                               AstNodeStmt* loopp, AstNodeExpr* resultp) {
         AstBegin* const blockp
             = new AstBegin{flp, m_uniqueNames.get("__VrandBlock"), nullptr, true};
         blockp->addDeclsp(varp);
         blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                                         new AstConst{flp, AstConst::String{}, init}});
-        blockp->addStmtsp(foreachp);
+        blockp->addStmtsp(loopp);
         return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, resultp}};
     }
 
@@ -1090,7 +1170,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
-                               AstNodeModule* const classp, AstBegin* const initp) {
+                               AstNodeModule* const classp, AstBegin* initp) {
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -1131,7 +1211,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         // A foreignMode variable with rand_mode is always registered (keeps it in the
         // solver for constraint evaluation), with its disabled state toggled so the
-        // solver skips write-back when rand_mode is off.
+        // solver skips write-back when rand_mode is off. A member of a null handle is not.
+        if (AstNodeExpr* const handlesp = memberRefp ? newHandlesNonNullp(memberRefp) : nullptr) {
+            AstBegin* const guardedp = new AstBegin{varp->fileline(), "", nullptr, true};
+            initp->addStmtsp(new AstIf{varp->fileline(), handlesp, guardedp});
+            initp = guardedp;
+        }
         initp->addStmtsp(methodp->makeStmt());
         if (varp->lifetime().isStatic() && randMode.usesMode) {
             AstCMethodHard* const markp = new AstCMethodHard{
@@ -1283,6 +1368,17 @@ class ConstraintExprVisitor final : public VNVisitor {
                     addStateSelGuard(
                         new AstLt{fl, newGuardedIndexp(indexp->cloneTreePure(false)),
                                   new AstExtend{fl, newArraySizep(arrayp), guardWidth}});
+                }
+                // An element through a null class handle reads zero, checked first, as the
+                // checks above read through the handles
+                if (AstNodeExpr* const handlesp = newHandlesNonNullp(arrayp)) {
+                    // The outermost select's, of the whole path, visited first
+                    if (!m_selGuardsp->nullTextp) {
+                        m_selGuardsp->nullTextp
+                            = newNullReadTextp(handlesp->cloneTreePure(false), arrayp, elemWidth);
+                    }
+                    AstNodeExpr*& statep = m_selGuardsp->statep;
+                    statep = statep ? new AstLogAnd{fl, handlesp, statep} : handlesp;
                 }
                 // In the solver's 32-bit index sort, in range when selected
                 if (!sizeTextp && indexp->width() != VL_IDATASIZE) {
@@ -1868,8 +1964,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         editSMT(nodep, nodep->lhsp(), nodep->rhsp(), nodep->thsp());
     }
     void visit(AstCond* nodep) override {
+        // Already text: the null class handle check of one, visited again (see below)
+        if (nodep->isString()) return;
         if (editFormat(nodep)) return;
         if (!nodep->condp()->user1()) {
+            const int width = nodep->width();
             // Do not burden the solver if cond computable: (cond ? "then" : "else")
             iterate(nodep->thenp());
             iterate(nodep->elsep());
@@ -1877,6 +1976,15 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
+            // Nor is the condition read through a null class handle (see newNullReadTextp)
+            AstNodeExpr* pathp = nullptr;
+            if (AstNodeExpr* const handlesp = newReadHandlesNonNullp(nodep->condp(), pathp)) {
+                VNRelinker handle;
+                nodep->unlinkFrBack(&handle);
+                AstNodeExpr* const newp = newNullReadTextp(handlesp, pathp, width, nodep);
+                newp->user1(nodep->user1());  // Translated text exactly when the conditional is
+                handle.relink(newp);
+            }
             return;
         }
         // Fall back to "(ite cond then else)"
@@ -2159,8 +2267,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (guards.statep) {
             VNRelinker handle;
             resultp->unlinkFrBack(&handle);
-            handle.relink(new AstSFormatF{fl, "%s", false,
-                                          new AstCond{fl, guards.statep, resultp, newZerop()}});
+            handle.relink(
+                new AstSFormatF{fl, "%s", false,
+                                new AstCond{fl, guards.statep, resultp,
+                                            guards.nullTextp ? guards.nullTextp : newZerop()}});
         }
     }
     // Whether the elements of queue or dynamic array 'arrayp' can be counted where its element
@@ -2191,29 +2301,120 @@ class ConstraintExprVisitor final : public VNVisitor {
             return vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg();
         });
     }
-    // Number of elements of queue or dynamic array 'arrayp' when randomize() is called, zero if a
-    // class handle on the path to it is null
-    static AstNodeExpr* newArraySizep(AstNodeExpr* arrayp) {
-        FileLine* const fl = arrayp->fileline();
-        AstNodeExpr* nonNullp = nullptr;
-        for (const AstNodeExpr* pathp = arrayp; !VN_IS(pathp, VarRef);) {
+    // Condition that no class handle on the path to 'exprp' is null, from the variable outwards,
+    // so no member of a null handle is read; nullptr if the path has no handle
+    AstNodeExpr* newHandlesNonNullp(const AstNodeExpr* exprp) {
+        // The member reads on the path, from the outermost
+        std::vector<const AstMemberRef*> refps;
+        for (const AstNodeExpr* pathp = exprp; pathp;) {
             if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
-                AstNodeExpr* const neqp = new AstNeq{fl, refp->fromp()->cloneTreePure(false),
-                                                     new AstConst{fl, AstConst::Null{}}};
-                // From the variable outwards, so no member of a null handle is read
-                nonNullp = nonNullp ? new AstLogAnd{fl, neqp, nonNullp} : neqp;
+                refps.push_back(refp);
                 pathp = refp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                pathp = selp->fromp();
             } else {
-                pathp = VN_AS(pathp, NodeSel)->fromp();
+                pathp = nullptr;
             }
         }
-        AstCMethodHard* const sizep
-            = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
-        sizep->dtypeSetInt();
-        if (!nonNullp) return sizep;
-        AstCond* const condp = new AstCond{fl, nonNullp, sizep, new AstConst{fl, 0}};
-        condp->dtypeSetInt();
+        if (refps.size() >= V3Randomize::HANDLE_FUNC_MIN) {
+            if (AstNodeExpr* const funcCondp = newHandlesNonNullFuncp(refps)) return funcCondp;
+        }
+        AstNodeExpr* condp = nullptr;
+        for (const AstMemberRef* const refp : refps) {
+            FileLine* const fl = refp->fileline();
+            AstNodeExpr* const neqp = new AstNeq{fl, refp->fromp()->cloneTreePure(false),
+                                                 new AstConst{fl, AstConst::Null{}}};
+            condp = condp ? new AstLogAnd{fl, neqp, condp} : neqp;
+        }
         return condp;
+    }
+    // As newHandlesNonNullp, for the member reads 'refps' of a path, from the outermost: through
+    // the function returning the object read (see V3Randomize::getCreateHandleFunc), as reading
+    // each handle from the variable would take code growing with the square of the depth of the
+    // path; nullptr if that is not a path of class handle members of a member variable of
+    // m_classp
+    AstNodeExpr* newHandlesNonNullFuncp(const std::vector<const AstMemberRef*>& refps) const {
+        AstMemberRef* const objp = VN_CAST(refps.front()->fromp(), MemberRef);
+        AstFunc* const funcp
+            = objp ? V3Randomize::getCreateHandleFunc(m_memberMap, m_handleFuncs, m_classp, objp)
+                   : nullptr;
+        if (!funcp) return nullptr;
+        FileLine* const fl = objp->fileline();
+        return new AstNeq{fl, new AstFuncRef{fl, funcp}, new AstConst{fl, AstConst::Null{}}};
+    }
+    // Number of elements of queue or dynamic array 'arrayp' when randomize() is called, read
+    // when no class handle on the path to it is null (see newHandlesNonNullp)
+    static AstNodeExpr* newArraySizep(AstNodeExpr* arrayp) {
+        AstCMethodHard* const sizep = new AstCMethodHard{
+            arrayp->fileline(), arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
+        sizep->dtypeSetInt();
+        return sizep;
+    }
+    // Call recording, for the runtime, a read of 'pathp' through a null class handle: a
+    // constraint whose text has the name it returns is an evaluation error that fails
+    // randomize() (IEEE 1800-2023 18.5.12, see VlRandomizer::null_read)
+    AstCMethodHard* newNullReadp(AstNodeExpr* pathp) {
+        FileLine* const fl = pathp->fileline();
+        std::string fmt;
+        AstNodeExpr* argsp = nullptr;
+        addPathName(pathp, fmt, argsp);
+        AstSFormatF* const namep = new AstSFormatF{fl, fmt, false, argsp};
+        namep->dtypeSetString();
+        // A read, so the text formatting the call is in stays pure
+        AstCMethodHard* const readp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
+            VCMethod::RANDOMIZER_NULL_READ, namep};
+        // A name standing in for the read, which only the text of that constraint has
+        readp->addPinsp(new AstConst{fl, AstConst::String{}, m_uniqueNames.get("__Vnull")});
+        readp->dtypeSetString();
+        return readp;
+    }
+    // Condition that the state guards the current expression is under hold; nullptr if there is
+    // none (see newNullCheckedReadp). A guard reading through a null class handle is an
+    // evaluation error itself, so is not read, and keeps nothing out.
+    AstNodeExpr* newStateGuardsHoldp(FileLine* fl) const {
+        AstNodeExpr* guardsp = nullptr;
+        for (size_t i = 0; i < m_stateGuardps.size(); ++i) {
+            AstNodeExpr* holdp = m_stateGuardps[i]->cloneTree(false);
+            AstNodeExpr* pathp = nullptr;
+            if (AstNodeExpr* const handlesp = newReadHandlesNonNullp(holdp, pathp)) {
+                holdp = new AstLogOr{fl, new AstLogNot{fl, handlesp}, holdp};
+            }
+            guardsp = guardsp ? new AstLogAnd{fl, guardsp, holdp} : holdp;
+        }
+        return guardsp;
+    }
+    // Text of a 'width' bit read of 'pathp' when the class handles on its path, 'handlesp', are
+    // null: zero, but an evaluation error if a constraint has the read, not kept out by a guard
+    // (see newNullReadp and newNullCheckedReadp)
+    AstNodeExpr* newNullReadTextp(AstNodeExpr* handlesp, AstNodeExpr* pathp, int width,
+                                  AstNodeExpr* textp = nullptr) {
+        FileLine* const fl = handlesp->fileline();
+        const auto newZerop = [&]() {
+            return getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0});
+        };
+        AstNodeExpr* nullTextp = newNullReadp(pathp);
+        // Nor is one a false guard keeps out, which then reads as zero
+        if (AstNodeExpr* const guardsp = newStateGuardsHoldp(fl)) {
+            nullTextp = new AstCond{fl, guardsp, nullTextp, newZerop()};
+        }
+        // 'textp', if given, is the text when the handles are not null
+        AstCond* const condp = new AstCond{fl, handlesp, textp ? textp : newZerop(), nullTextp};
+        condp->dtypeSetString();
+        return condp;
+    }
+    // Statement making randomize() fail as an evaluation error, as a constraint at 'fl' reads
+    // 'pathp' through a null class handle (see newNullReadp)
+    AstNodeStmt* newNullReadFailp(FileLine* fl, AstNodeExpr* pathp) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_HARD, newNullReadp(pathp)};
+        callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "{}"});
+        callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + fl->filename() + "\""});
+        callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->lineno())});
+        callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"\""});
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
     }
     // Number of elements of queue or dynamic array 'arrayp', as a 'width' bit solver term: its
     // size variable if its size is constrained, as that is solved with the elements
@@ -2507,12 +2708,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         // Nor is one a false guard keeps out, which then reads as zero
         AstNodeExpr* nullTextp = readp;
-        if (!m_stateGuardps.empty()) {
-            AstNodeExpr* guardsp = nullptr;
-            for (AstNodeExpr* const guardp : m_stateGuardps) {
-                guardsp = guardsp ? new AstLogAnd{fl, guardsp, guardp->cloneTree(false)}
-                                  : guardp->cloneTree(false);
-            }
+        if (AstNodeExpr* const guardsp = newStateGuardsHoldp(fl)) {
             nullTextp = new AstCond{
                 fl, guardsp, readp,
                 getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0})};
@@ -2577,11 +2773,20 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstVar* const constrainedVarp = varRefp->varp();
                 if (constrainedVarp->globalConstrained()) {
                     bool const beforeIterate = m_nestedAccessp;
+                    // A member of a null handle is not registered (see createSolverVarHandle),
+                    // and reading it is an evaluation error (see newNullCheckedReadp)
+                    AstNodeExpr* const nonNullp
+                        = beforeIterate ? nullptr : newHandlesNonNullp(nodep);
+                    AstMemberRef* const namep = nonNullp ? nodep->cloneTree(false) : nullptr;
                     // Global constraint - unwrap the MemberRef
                     iterateChildren(nodep);
                     if (beforeIterate) {
                         nodep->replaceWith(new AstSFormatF{fl, "%s." + nodep->name(), false,
                                                            nodep->fromp()->unlinkFrBack()});
+                    } else if (namep) {
+                        nodep->replaceWith(
+                            newNullCheckedReadp(namep, nonNullp, nodep->fromp()->unlinkFrBack()));
+                        VL_DO_DANGLING(namep->deleteTree(), namep);
                     } else {
                         nodep->replaceWith(nodep->fromp()->unlinkFrBack());
                     }
@@ -2759,6 +2964,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             ++dim;
         }
 
+        // An array through a null class handle is not iterated: reading it is an evaluation
+        // error (see newNullReadp)
+        AstNodeExpr* const arrayp = nodep->headerp()->fromp();
         if (!nodep->bodyp()) {
             nodep->unlinkFrBack();
         } else if (m_wantSingle) {
@@ -2766,9 +2974,20 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstVar* const textVarp = newTextVarp(nodep);
                 AstNodeStmt* const bodyp
                     = prependDistPreamble(nodep, newTermAppendp(fl, textVarp, itemp));
-                nodep->replaceWith(newTextBuildp(
-                    fl, textVarp, "", new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp},
-                    newTextApplyp(fl, textVarp, "bvand", "#b1")));
+                AstNodeStmt* loopp = new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp};
+                if (AstNodeExpr* const handlesp = newHandlesNonNullp(arrayp)) {
+                    // Unless a false guard keeps it out, see newNullReadTextp
+                    AstNodeExpr* nullTermp = newNullReadp(arrayp);
+                    if (AstNodeExpr* const guardsp = newStateGuardsHoldp(fl)) {
+                        nullTermp = new AstCond{fl, guardsp, nullTermp,
+                                                new AstConst{fl, AstConst::String{}, "#b1"}};
+                        nullTermp->dtypeSetString();
+                    }
+                    loopp
+                        = new AstIf{fl, handlesp, loopp, newTermAppendp(fl, textVarp, nullTermp)};
+                }
+                nodep->replaceWith(newTextBuildp(fl, textVarp, "", loopp,
+                                                 newTextApplyp(fl, textVarp, "bvand", "#b1")));
             } else {
                 nodep->unlinkFrBack();  // The body folded to nothing, e.g. only empty sets.
             }
@@ -2782,9 +3001,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                 = SmtUtil::newItemsHolderp(fl, nodep->bodyp()->unlinkFrBackWithNext());
             m_foreachBodyp = holderp;
             AstNodeStmt* const bodyp = prependDistPreamble(nodep, holderp);
-            nodep->replaceWith(
-                new AstBegin{fl, m_uniqueNames.get("__VrandBlock"),
-                             new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp}, true});
+            AstNodeStmt* loopp = new AstForeach{fl, nodep->headerp()->unlinkFrBack(), bodyp};
+            if (AstNodeExpr* const handlesp = newHandlesNonNullp(arrayp)) {
+                loopp = new AstIf{fl, handlesp, loopp, newNullReadFailp(fl, arrayp)};
+            }
+            nodep->replaceWith(new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), loopp, true});
             iterateAndNextNull(holderp->declsp());
             SmtUtil::replaceWithLowered(holderp);
         }
@@ -3554,7 +3775,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap, AstNode* nodep,
+    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
+                                   V3RandomizeHandleFuncs& handleFuncs, AstNode* nodep,
                                    AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
                                    std::set<std::string>& writtenVars,
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
@@ -3567,6 +3789,7 @@ public:
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
+        , m_handleFuncs{handleFuncs}
         , m_writtenVars{writtenVars}
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
@@ -4572,9 +4795,9 @@ class SolverSmtLowering final : public V3SolverLowering {
 
 public:
     // CONSTRUCTORS
-    SolverSmtLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                      const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter} {}
+    SolverSmtLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
+                      V3UniqueNames& uniqueNames, const RandModeVars& modeVars, VNDeleter& deleter)
+        : V3SolverLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter} {}
     ~SolverSmtLowering() override = default;
 
     // V3SolverLowering
@@ -4661,10 +4884,19 @@ public:
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
                     taskp->addStmtsp(wrapIfConstraintMode(nodep, constrp, holderp));
-                    ConstraintExprVisitor{
-                        classp,        m_memberMap,  holderp->declsp(), nullptr,
-                        genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
-                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp};
+                    ConstraintExprVisitor{classp,
+                                          m_memberMap,
+                                          m_handleFuncs,
+                                          holderp->declsp(),
+                                          nullptr,
+                                          genp,
+                                          randModeVarp,
+                                          m_writtenVars,
+                                          &m_uniqueConstraintId,
+                                          m_uniqueNames,
+                                          randomizep,
+                                          &sizeArrays,
+                                          prepareArraysTaskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
@@ -4944,9 +5176,9 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            classp,        m_memberMap,  holderp->declsp(), setupBlockp,
-            localGenp,     randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
-            m_uniqueNames, nullptr,      &allSizeArrays};
+            classp,    m_memberMap,   m_handleFuncs, holderp->declsp(),     setupBlockp,
+            localGenp, randModeVarp,  m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
+            nullptr,   &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -5098,6 +5330,7 @@ public:
             randomizeFuncp->addStmtsp(elementSetupBlockp);
             ConstraintExprVisitor{classp,
                                   m_memberMap,
+                                  m_handleFuncs,
                                   capturedClonep->declsp(),
                                   elementSetupBlockp,
                                   localGenp,
@@ -5156,9 +5389,10 @@ public:
         randomizeFuncp->addStmtsp(setupBlockp);
         {
             expandUniqueElementList(holderp->declsp());
-            ConstraintExprVisitor{
-                nullptr, m_memberMap,   holderp->declsp(),     setupBlockp,   stdrandp,
-                nullptr, m_writtenVars, &m_uniqueConstraintId, m_uniqueNames, nullptr};
+            ConstraintExprVisitor{nullptr,           m_memberMap,   m_handleFuncs,
+                                  holderp->declsp(), setupBlockp,   stdrandp,
+                                  nullptr,           m_writtenVars, &m_uniqueConstraintId,
+                                  m_uniqueNames,     nullptr};
             SmtUtil::replaceWithLowered(holderp);
         }
         AstCExpr* const solverCallp = new AstCExpr{fl};
@@ -5188,11 +5422,12 @@ public:
 // V3SolverSmt class functions
 
 std::unique_ptr<V3SolverLowering> V3SolverSmt::newLowering(VMemberMap& memberMap,
+                                                           V3RandomizeHandleFuncs& handleFuncs,
                                                            V3UniqueNames& uniqueNames,
                                                            const RandModeVars& modeVars,
                                                            VNDeleter& deleter) const {
     return std::unique_ptr<V3SolverLowering>{
-        new SolverSmtLowering{memberMap, uniqueNames, modeVars, deleter}};
+        new SolverSmtLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter}};
 }
 
 std::vector<std::string> V3SolverSmt::runtimeCFlags() const {
