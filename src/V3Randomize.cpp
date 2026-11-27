@@ -2867,10 +2867,10 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeVisitor(AstNetlist* nodep)
+    RandomizeVisitor(AstNetlist* nodep, V3RandomizeHandleFuncs& handleFuncs)
         : m_inlineUniqueNames{"__Vrandwith"}
-        , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
-                                                           deleter())} {
+        , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, handleFuncs, m_uniqueNames,
+                                                           m_modeVars, deleter())} {
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -2903,9 +2903,10 @@ public:
 
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    V3RandomizeHandleFuncs handleFuncs;  // For getCreateHandleFunc
     {
         const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep};
+        const RandomizeVisitor randomizeVisitor{nodep, handleFuncs};
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }
@@ -2977,5 +2978,71 @@ AstFunc* V3Randomize::newSRandomFunc(VMemberMap& memberMap, AstClass* nodep) {
         cstmtp->add(");");
         funcp->addStmtsp(cstmtp);
     }
+    return funcp;
+}
+
+AstFunc* V3Randomize::getCreateHandleFunc(VMemberMap& memberMap,
+                                          V3RandomizeHandleFuncs& handleFuncs, AstClass* classp,
+                                          AstMemberRef* pathp) {
+    // One per path, reading its last handle from the object the function of the path before
+    // returns, so checking the handles of a path takes code linear in its depth, and the paths
+    // of all reads of classp's constraints, and of the constraints cloned into it, share them
+    std::vector<const AstVar*> varps;  // On the path, from the outermost
+    AstNodeExpr* fromp = pathp;
+    for (; AstMemberRef* const refp = VN_CAST(fromp, MemberRef); fromp = refp->fromp()) {
+        if (!VN_IS(refp->fromp()->dtypep()->skipRefp(), ClassRefDType)
+            || !VN_IS(refp->dtypep()->skipRefp(), ClassRefDType)) {
+            return nullptr;
+        }
+        varps.push_back(refp->varp());
+    }
+    AstVarRef* const rootRefp = VN_CAST(fromp, VarRef);
+    if (!rootRefp || !rootRefp->varp()->isClassMember()
+        || rootRefp->varp()->lifetime().isStatic()) {
+        return nullptr;
+    }
+    varps.push_back(rootRefp->varp());
+    // classp's own, or that of a class it extends, as its members are inherited
+    for (AstClass* hierp = classp; hierp;
+         hierp = hierp->extendsp() ? hierp->extendsp()->classp() : nullptr) {
+        const auto it = handleFuncs.m_funcps.find({hierp, varps});
+        if (it != handleFuncs.m_funcps.end()) return it->second;
+    }
+    FileLine* const fl = pathp->fileline();
+    // The object holding the handle: the variable's, or the one of the path before
+    AstNodeExpr* holderp;
+    if (AstMemberRef* const prevp = VN_CAST(pathp->fromp(), MemberRef)) {
+        AstFunc* const prevFuncp = getCreateHandleFunc(memberMap, handleFuncs, classp, prevp);
+        UASSERT_OBJ(prevFuncp, prevp, "Path of handles without the function of its prefix");
+        holderp = new AstFuncRef{fl, prevFuncp};
+    } else {
+        AstVarRef* const rootReadp = rootRefp->cloneTree(false);
+        rootReadp->access(VAccess::READ);
+        holderp = rootReadp;
+    }
+    // Named in order of creation, apart from those of the classes it extends or is extended by
+    const std::string name
+        = "__Vhandle" + cvtToStr(handleFuncs.m_counts[classp->baseMostClassp()]++);
+    AstFunc* const funcp = new AstFunc{fl, name, pathp->dtypep()};
+    funcp->classMethod(true);
+    funcp->fileline()->warnOff(V3ErrorCode::NORETURN, true);
+    AstVar* const holderVarp
+        = new AstVar{fl, VVarType::BLOCKTEMP, "__Vholder", pathp->fromp()->dtypep()};
+    holderVarp->funcLocal(true);
+    holderVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+    funcp->addDeclsp(holderVarp);
+    funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, holderVarp, VAccess::WRITE}, holderp});
+    funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                   new AstConst{fl, AstConst::Null{}}});
+    AstMemberRef* const readp
+        = new AstMemberRef{fl, new AstVarRef{fl, holderVarp, VAccess::READ}, pathp->varp()};
+    funcp->addStmtsp(
+        new AstIf{fl,
+                  new AstNeq{fl, new AstVarRef{fl, holderVarp, VAccess::READ},
+                             new AstConst{fl, AstConst::Null{}}},
+                  new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, readp}});
+    classp->addMembersp(funcp);
+    memberMap.insert(classp, funcp);
+    handleFuncs.m_funcps.emplace(V3RandomizeHandleFuncs::Key{classp, varps}, funcp);
     return funcp;
 }
