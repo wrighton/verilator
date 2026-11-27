@@ -81,6 +81,34 @@ endclass
 class OuterDerived extends Outer;
 endclass
 
+// A class randomized through a base class handle, while a derived class is
+// randomized directly
+class BhPoint;
+  rand bit [2:0] x;
+endclass
+
+class BhInner;
+  rand BhPoint a;
+  constraint c_fix {a.x == 3'd5;}
+  function new();
+    a = new;
+  endfunction
+endclass
+
+class BhBase;
+  rand int unsigned id;
+endclass
+
+class BhCfg extends BhBase;
+  rand BhInner p;
+  function new();
+    p = new;
+  endfunction
+endclass
+
+class BhCfgDerived extends BhCfg;
+endclass
+
 module t;
   function automatic void check_segment(Outer c);
     `checkd(c.m_segment.m_first.m_point.m_x < 8, 1'b1);
@@ -98,6 +126,9 @@ module t;
     automatic Outer sc = new;
     automatic OuterDerived dc = new;
     automatic OuterBase sb;
+    automatic BhCfg bc = new;
+    automatic BhBase bb = bc;
+    automatic BhCfgDerived bd = new;
     automatic int ok;
     automatic int changed = 0;
     automatic bit [7:0] prev;
@@ -121,6 +152,12 @@ module t;
       ok = dc.randomize();
       `checkd(ok, 1);
       check_segment(dc);
+      ok = bd.randomize();
+      `checkd(ok, 1);
+      `checkd(bd.p.a.x, 5);
+      ok = bb.randomize();
+      `checkd(ok, 1);
+      `checkd(bc.p.a.x, 5);
     end
     `checkd(changed > 10, 1'b1);
     $write("*-* All Finished *-*\n");
