@@ -31,6 +31,7 @@ module t;
   int arr8[8] = '{10, 11, 12, 13, 14, 15, 16, 17};
   int arr10[10] = '{20, 21, 22, 23, 24, 25, 26, 27, 28, 29};
   int wr8[8];
+  localparam logic [2:0] KZ = 3'b0z1;
   int an[-2:5] = '{98, 99, 100, 101, 102, 103, 104, 105};
   int a12[-4:7] = '{-4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 6, 7};
   localparam int TBL[4] = '{1, 2, 3, 4};
@@ -67,6 +68,8 @@ module t;
     `checkh(an[3'bx01], 0);
     `checkh(arr8[3'bz01], 0);
     `checkh(an[3'b1z1], 0);
+    `checkh(arr8[KZ], 0);  // Also a parameter with Z bits
+    `checkh(an[KZ], 0);
     // verilator lint_on SELRANGE
     // Adding the offset of the low bound -2 must not wrap these to a valid element
     `checkh(an[uidx], idx >= 2 ? 98 + idx : 0);
@@ -77,6 +80,7 @@ module t;
     // verilator lint_off SELRANGE
     wr8[2'bx1] = 4;
     wr8[2'bz1] = 5;
+    wr8[KZ] = 6;
     // verilator lint_on SELRANGE
     `checkh(wr8[1], 0);
     `checkh(wr8[3], 0);
@@ -159,6 +163,48 @@ module t;
     `checkh(dd[idx + 2].size(), idx == 0 ? 2 : 0);
   end
 
+  // A whole out-of-range sub-array reads the default value
+  int row[4];
+  int plane[1:3][4];
+  string srow[2];
+  logic [7:0] lrow[4];
+  logic [7:0] l2[3][4];
+  initial l2[2][1] = 8'h66;
+  real rrow[2];
+  int crow[4];
+  assign crow = m2[idx+2];
+  s_t sa2[2][2] = '{'{'{0, 0}, '{1, 0}}, '{'{2, 0}, '{3, 0}}};
+  s_t srows[2];
+  typedef struct {int q[$];} sq_t;
+  sq_t q2[2][2];
+  sq_t qrow[2];
+  initial begin
+    q2[0][1].q = '{1};
+    q2[1][1].q = '{2, 3};
+  end
+  always @(posedge clk) begin
+    row = m2[idx + 2];
+    `checkh(row[0], idx == 0 ? 21 : 0);
+    `checkh(row[3], idx == 0 ? 24 : 0);
+    plane = m3[idx + 2];
+    `checkh(plane[1][0], idx == 0 ? 211 : 0);
+    `checkh(plane[3][3], idx == 0 ? 234 : 0);
+    srow = ss[idx + 1];
+    if (srow[1] != (idx == 0 ? "d" : "")) `stop;
+    `checkh(m2[idx + 2] == '{0, 0, 0, 0}, idx != 0);
+    lrow = l2[idx + 2];  // 4-state, X is 1 with --x-assign 1
+    `checkh(lrow[1], idx == 0 ? 8'h66 : 8'hff);
+    rrow = rr[idx + 1];
+    if (rrow[1] != (idx == 0 ? 4.5 : 0.0)) `stop;
+    `checkh(crow[0], idx == 0 ? 21 : 0);
+    srows = sa2[idx + 1];
+    `checkh(srows[1].f, idx == 0 ? 3 : 0);
+    `checkh(sa2[idx + 1][1].f, idx == 0 ? 3 : 0);
+    // So does one of a struct with a queue
+    qrow = q2[idx + 1];
+    `checkh(qrow[1].q.size(), idx == 0 ? 2 : 0);
+  end
+
   // A constant index wider than 32 bits into a range with a negative low bound
   // verilator lint_off WIDTH
   bit [3:-4] nv = 8'b1010_0110;
@@ -226,46 +272,4 @@ module t;
     `checkh(swr[3], 0);
   end
   // verilator lint_on WIDTH
-
-  // A whole out-of-range sub-array reads the default value
-  int row[4];
-  int plane[1:3][4];
-  string srow[2];
-  logic [7:0] lrow[4];
-  logic [7:0] l2[3][4];
-  initial l2[2][1] = 8'h66;
-  real rrow[2];
-  int crow[4];
-  assign crow = m2[idx+2];
-  s_t sa2[2][2] = '{'{'{0, 0}, '{1, 0}}, '{'{2, 0}, '{3, 0}}};
-  s_t srows[2];
-  typedef struct {int q[$];} sq_t;
-  sq_t q2[2][2];
-  sq_t qrow[2];
-  initial begin
-    q2[0][1].q = '{1};
-    q2[1][1].q = '{2, 3};
-  end
-  always @(posedge clk) begin
-    row = m2[idx + 2];
-    `checkh(row[0], idx == 0 ? 21 : 0);
-    `checkh(row[3], idx == 0 ? 24 : 0);
-    plane = m3[idx + 2];
-    `checkh(plane[1][0], idx == 0 ? 211 : 0);
-    `checkh(plane[3][3], idx == 0 ? 234 : 0);
-    srow = ss[idx + 1];
-    if (srow[1] != (idx == 0 ? "d" : "")) `stop;
-    `checkh(m2[idx + 2] == '{0, 0, 0, 0}, idx != 0);
-    lrow = l2[idx + 2];  // 4-state, X is 1 with --x-assign 1
-    `checkh(lrow[1], idx == 0 ? 8'h66 : 8'hff);
-    rrow = rr[idx + 1];
-    if (rrow[1] != (idx == 0 ? 4.5 : 0.0)) `stop;
-    `checkh(crow[0], idx == 0 ? 21 : 0);
-    srows = sa2[idx + 1];
-    `checkh(srows[1].f, idx == 0 ? 3 : 0);
-    `checkh(sa2[idx + 1][1].f, idx == 0 ? 3 : 0);
-    // So does one of a struct with a queue
-    qrow = q2[idx + 1];
-    `checkh(qrow[1].q.size(), idx == 0 ? 2 : 0);
-  end
 endmodule
