@@ -3967,6 +3967,16 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstQueueSel* nodep) override {
         visitDynElement(nodep, nodep->fromp(), nodep->bitp());
     }
+    void visit(AstCMethodHard* nodep) override {
+        // Likewise a constant key of an associative array method
+        if (nodep->method() != VCMethod::ASSOC_EXISTS
+            && nodep->method() != VCMethod::ASSOC_ERASE) {
+            iterateChildren(nodep);
+            checkUnhandled(nodep);
+            return;
+        }
+        visitDynElement(nodep, nodep->fromp(), nodep->pinsp());
+    }
     void visit(AstNode* nodep) override {
         iterateChildren(nodep);
         checkUnhandled(nodep);
