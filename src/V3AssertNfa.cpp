@@ -4660,9 +4660,9 @@ class AssertNfaVisitor final : public VNVisitor {
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
         }
-        // A cover without coverage is removed; the replays of an assertion in a class would run
-        // outside the class
-        if (coverp && !v3Global.opt.coverageUser()) return false;
+        // A cover without coverage and without a pass statement is removed; the replays of an
+        // assertion in a class would run outside the class
+        if (coverp && !v3Global.opt.coverageUser() && !assertp->passsp()) return false;
         if (parts.isFollowedBy || VN_IS(m_modp, Class)) return false;
         if (effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
             != VPropStrength::WEAK) {
@@ -5049,7 +5049,9 @@ class AssertNfaVisitor final : public VNVisitor {
                                      " may run once per tick rather than once per attempt"
                                      " (IEEE 1800-2023 16.14.1).");
         }
-        if (countMatches && !v3Global.opt.coverageUser()) {
+        // Without coverage collection, a cover sequence counts matches only for its pass
+        // statement
+        if (countMatches && !v3Global.opt.coverageUser() && !assertp->passsp()) {
             SvaNfaBuilder::freeUnlinkedCondp(result.finalCondp);
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             AstNode* const innerPropp = propp->propp();
