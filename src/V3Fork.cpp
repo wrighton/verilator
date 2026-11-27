@@ -291,6 +291,7 @@ public:
 class ForkWrittenVisitor final : public VNVisitorConst {
     // NODE STATE
     // AstVar::user4()          -> bool.  Written other than by its initialization (set here)
+    // AstVarRef::user4()       -> bool.  Handle of a member access (set here)
 
     // VISITORS
     void visit(AstInitialAutomaticStmt* nodep) override {
@@ -307,6 +308,7 @@ class ForkWrittenVisitor final : public VNVisitorConst {
     void visit(AstMemberRef* nodep) override {
         // A write to a member of an object changes the object, not the variable with its handle
         AstNodeExpr* fromp = nodep->fromp();
+        if (AstVarRef* const refp = VN_CAST(fromp, VarRef)) refp->user4(true);
         while (const AstNodeSel* const selp = VN_CAST(fromp, NodeSel)) {
             iterateAndNextConstNull(selp->bitp());
             fromp = selp->fromp();
@@ -336,6 +338,7 @@ class DynScopeVisitor final : public VNVisitor {
     //                                    (ForkWrittenVisitor)
     // AstVarRef::user2()       -> bool.  Reads in a process of a fork, which may use a copy
     // AstVarRef::user3p()      -> AstFork*.  Fork that captures values, whose process reads here
+    // AstVarRef::user4()       -> bool.  Handle of a member access (ForkWrittenVisitor)
     // AstAssignDly::user2()    -> bool.  Already visited
     // AstFork::user1p()        -> AstNodeModule*.  Module of a fork that captures values
     const VNUser1InUse m_inuser1;
@@ -418,6 +421,12 @@ class DynScopeVisitor final : public VNVisitor {
     bool inCapturingFork(const AstVarRef* refp) const {
         return m_capturesDepth > refp->varp()->user1();
     }
+    // Whether a reference in a process of a fork that captures values writes its variable. The
+    // handle of a member access is read, as the target of an NBA is evaluated when the statement
+    // runs (IEEE 1800-2023 10.4.2).
+    static bool capturingWrites(const AstVarRef* refp) {
+        return refp->access().isWriteOrRW() && !refp->user4();
+    }
     // Whether the reference needs the variable itself, through the dynamic scope, rather than a
     // copy made when its process is spawned: to write it, or, conservatively, to read a variable
     // of a task or function after a timing control or call. A process of a fork that captures
@@ -427,7 +436,7 @@ class DynScopeVisitor final : public VNVisitor {
     bool needsDynScope(const AstVarRef* refp) const {
         if (!inForkProcess(refp)) return false;
         const bool funcLocal = refp->varp()->isFuncLocal();
-        if (inCapturingFork(refp)) return funcLocal && refp->access().isWriteOrRW();
+        if (inCapturingFork(refp)) return funcLocal && capturingWrites(refp);
         return refp->access().isWriteOrRW() || (funcLocal && m_afterTimingControl);
     }
 
@@ -605,7 +614,7 @@ class DynScopeVisitor final : public VNVisitor {
         } else if (inForkProcess(nodep)) {
             if (!inCapturingFork(nodep)) {
                 nodep->user2(true);
-            } else if (!nodep->access().isWriteOrRW()) {
+            } else if (!capturingWrites(nodep)) {
                 nodep->user3p(m_capturesForkp);
             }
         }
@@ -1094,6 +1103,13 @@ class ForkVisitor final : public VNVisitor {
     void visit(AstVar* nodep) override {
         if (m_inFork) m_forkLocalsp.insert(nodep);
     }
+    // A class handle or a virtual interface: writing through it writes the object or the
+    // interface instance it designates, not the variable that holds it
+    static bool isHandleValue(const AstNodeExpr* const nodep) {
+        if (nodep->isClassHandleValue()) return true;
+        const AstIfaceRefDType* const dtypep = VN_CAST(nodep->dtypep()->skipRefp(), IfaceRefDType);
+        return dtypep && dtypep->isVirtual();
+    }
     void visit(AstVarRef* nodep) override {
         if (!m_inFork) return;
         AstVar* const varp = nodep->varp();
@@ -1106,7 +1122,7 @@ class ForkVisitor final : public VNVisitor {
         // If this ref is to a variable that will move into the task, then nothing to do
         if (m_forkLocalsp.count(varp)) return;
 
-        if (nodep->access().isWriteOrRW() && (!nodep->isClassHandleValue() || nodep->user2())
+        if (nodep->access().isWriteOrRW() && (!isHandleValue(nodep) || nodep->user2())
             && !m_inInitStmt) {
             nodep->v3warn(
                 E_LIFETIME,
@@ -1123,7 +1139,7 @@ class ForkVisitor final : public VNVisitor {
         nodep->varp(capture(nodep));
     }
     void visit(AstAssign* nodep) override {
-        if (VN_IS(nodep->lhsp(), VarRef) && nodep->lhsp()->isClassHandleValue()) {
+        if (VN_IS(nodep->lhsp(), VarRef) && isHandleValue(nodep->lhsp())) {
             nodep->lhsp()->user2(true);
         }
         iterateChildren(nodep);
