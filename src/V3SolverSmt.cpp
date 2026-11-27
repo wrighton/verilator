@@ -7819,6 +7819,34 @@ private:
             visitElementSel(nodep);
             return;
         }
+        if ((nodep->fromp()->user1() || nodep->bitp()->user1()) && !isLastObjectSel(nodep)) {
+            // q[$ - k] of a random queue, or at a random k, the element k before its last: at
+            // the size this solve gives the queue if it solves it, else at the size it has
+            FileLine* const fl = nodep->fileline();
+            AstNodeExpr* const arrayp = nodep->fromp()->unlinkFrBack();
+            AstNodeExpr* sizep = newSolvedSizeRefp(arrayp);
+            const bool solved = sizep;
+            if (!solved) {
+                sizep = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
+                sizep->dtypeSetInt();
+            }
+            AstNodeExpr* const offsetp = newBackOffsetp(nodep->bitp()->unlinkFrBack());
+            AstNodeExpr* const lastp = new AstSub{fl, sizep, new AstConst{fl, 1}};
+            AstNodeExpr* const indexp = new AstSub{fl, lastp, offsetp};
+            lastp->dtypeFrom(sizep);
+            indexp->dtypeFrom(sizep);
+            // A solved size is a solver term, and the index with it, as with a random offset
+            sizep->user1(solved);
+            lastp->user1(solved);
+            indexp->user1(solved || offsetp->user1());
+            AstQueueSel* const selp = new AstQueueSel{fl, arrayp, indexp};
+            selp->dtypeFrom(nodep);
+            selp->user1(nodep->user1());
+            nodep->replaceWith(selp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            iterate(selp);
+            return;
+        }
         if (nodep->user1()) {
             nodep->v3warn(CONSTRAINTIGN,
                           "Unsupported: randomizing this expression, treating as state");
@@ -7833,6 +7861,53 @@ private:
             list += (list.empty() ? "{\"" : ", \"") + name + "\"";
         }
         return new AstCExpr{fl, AstCExpr::Pure{}, list + "}"};
+    }
+    // The offset k of q[$ - k] in the 32 bits of an index. A wider one is saturated to the
+    // int range, past which it reaches no element of a queue either way, as a wide dynamic
+    // array index does.
+    static AstNodeExpr* newBackOffsetp(AstNodeExpr* offsetp) {
+        FileLine* const fl = offsetp->fileline();
+        const int width = offsetp->width();
+        const bool isSigned = offsetp->isSigned();
+        const bool rand = offsetp->user1();
+        AstNodeExpr* newp;
+        if (width < VL_IDATASIZE) {
+            newp = isSigned ? static_cast<AstNodeExpr*>(new AstExtendS{fl, offsetp, VL_IDATASIZE})
+                            : new AstExtend{fl, offsetp, VL_IDATASIZE};
+        } else if (width > VL_IDATASIZE) {
+            V3Number maxNum{offsetp, width};
+            maxNum.setQuad(0x7fffffffULL);
+            AstNodeExpr* const abovep
+                = isSigned
+                      ? static_cast<AstNodeExpr*>(new AstGtS{fl, offsetp->cloneTreePure(false),
+                                                             new AstConst{fl, maxNum}})
+                      : new AstGt{fl, offsetp->cloneTreePure(false), new AstConst{fl, maxNum}};
+            AstNodeExpr* const lowp
+                = new AstSel{fl, offsetp->cloneTreePure(false), 0, VL_IDATASIZE};
+            abovep->user1(rand);
+            lowp->user1(rand);
+            newp = new AstCond{
+                fl, abovep, new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, 0x7fffffffU},
+                lowp};
+            if (isSigned) {
+                V3Number minNum{offsetp, width};
+                minNum.opNegate(V3Number{offsetp, width}.setQuad(0x80000000ULL));
+                AstNodeExpr* const belowp = new AstLtS{fl, offsetp, new AstConst{fl, minNum}};
+                belowp->user1(rand);
+                newp->user1(rand);
+                newp->dtypeSetBitSized(VL_IDATASIZE, VSigning::SIGNED);
+                newp = new AstCond{
+                    fl, belowp,
+                    new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE, 0x80000000U}, newp};
+            } else {
+                VL_DO_DANGLING(offsetp->deleteTree(), offsetp);
+            }
+        } else {
+            return offsetp;
+        }
+        newp->dtypeSetBitSized(VL_IDATASIZE, VSigning::SIGNED);
+        newp->user1(rand);
+        return newp;
     }
     void visit(AstCMethodHard* nodep) override {
         const bool positiveInside = m_positiveInsides.erase(nodep);
