@@ -242,6 +242,17 @@ class ProcessControlVisitor final : public VNVisitorConst {
             m_funcVtxp->m_control = true;
         }
     }
+    void visit(AstCMethodHard* nodep) override {
+        // Starting the processes the logic forked runs them, so what they may control
+        if (nodep->method() == VCMethod::SCHED_RESUME_FORK_STARTS) {
+            if (m_funcVtxp) {
+                m_funcVtxp->m_control = true;
+            } else {
+                m_logicControl = true;
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
     void visit(AstNodeCCall* nodep) override {
         iterateChildrenConst(nodep);
         Vertex* const calleep = calleeVtxp(nodep);
