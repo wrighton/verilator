@@ -403,6 +403,11 @@ class SvaNfaBuilder final {
     // Building the consequent of an antecedent with a zero-minimum repetition, whose empty
     // match is not filtered (see buildImplicationEdges)
     bool m_inEmptyMatchConsequent = false;
+    // Building a sequence 'or' that only records matches (see buildOrMerge)
+    bool m_inMergeOr = false;
+    // Building the end of a property body, after any sequence concatenation or implication, and
+    // inside no other property operator (see buildExpr)
+    bool m_atSeqEnd = true;
     bool m_trackVacuous = false;  // Record vacuous successes (they fail a negated assertion)
 
     struct RangeDelayRejectInfo final {
@@ -1251,20 +1256,298 @@ class SvaNfaBuilder final {
         return {mergeVtxp, nullptr, {}};
     }
 
+    // Collect the operands of nested sequence 'or's
+    static void collectOrOperands(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& out) {
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            collectOrOperands(orp->lhsp(), out);
+            collectOrOperands(orp->rhsp(), out);
+        } else {
+            out.push_back(nodep);
+        }
+    }
+    // Operand of a sequence 'or' of fixed-length sequences of boolean leaves
+    struct FixedOrOperand final {
+        std::map<int, std::vector<AstNodeExpr*>> checks;  // Leaf checks by clock offset
+        int length = 0;  // Offset of its last clock tick
+    };
+    static constexpr size_t MAX_FIXED_OR_OPERANDS = 4;  // Limits the 2^n operand sets tracked
+    static constexpr size_t MAX_FIXED_OR_TRANSITIONS = 1024;  // Limits their transitions
+    // Sampled checks of an operand at clock offset 'offset', true if it has none there
+    static AstNodeExpr* newOperandCondp(const FixedOrOperand& op, int offset, FileLine* flp) {
+        const auto it = op.checks.find(offset);
+        if (it == op.checks.end()) return new AstConst{flp, AstConst::BitTrue{}};
+        AstNodeExpr* condp = nullptr;
+        for (AstNodeExpr* const leafp : it->second) {
+            AstNodeExpr* const clonep = sampled(newLeafCondp(leafp));
+            condp = condp ? new AstLogAnd{flp, condp, clonep} : clonep;
+        }
+        return condp;
+    }
+    // Whether any operand in 'mask' holds at clock offset 'offset'
+    static AstNodeExpr* newAnyHoldsp(const std::vector<FixedOrOperand>& ops, unsigned mask,
+                                     int offset, FileLine* flp) {
+        AstNodeExpr* condp = nullptr;
+        for (size_t i = 0; i < ops.size(); ++i) {
+            if (!(mask & (1U << i))) continue;
+            AstNodeExpr* const opp = newOperandCondp(ops[i], offset, flp);
+            condp = condp ? new AstLogOr{flp, condp, opp} : opp;
+        }
+        return condp;
+    }
+    // Whether every operand in 'mask' holds at clock offset 'offset', or fails if not 'holds'
+    static AstNodeExpr* newAllHoldp(const std::vector<FixedOrOperand>& ops, unsigned mask,
+                                    int offset, bool holds, FileLine* flp) {
+        AstNodeExpr* condp = nullptr;
+        for (size_t i = 0; i < ops.size(); ++i) {
+            if (!(mask & (1U << i))) continue;
+            AstNodeExpr* opp = newOperandCondp(ops[i], offset, flp);
+            if (!holds) opp = new AstLogNot{flp, opp};
+            condp = condp ? new AstLogAnd{flp, condp, opp} : opp;
+        }
+        return condp;
+    }
+    // `s ##N (s1 or s2 ...)` with a fixed cycle delay distributed over the operands of the 'or',
+    // or nullptr for other sequences. The caller owns the result.
+    static AstNodeExpr* newDistributedOrp(AstSExpr* sexprp) {
+        AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay() || delayp->isRangeDelay()) return nullptr;
+        if (!VN_IS(sexprp->exprp(), SOr)) return nullptr;
+        std::vector<AstNodeExpr*> opps;
+        collectOrOperands(sexprp->exprp(), opps);
+        AstNodeExpr* resultp = nullptr;
+        for (AstNodeExpr* const opp : opps) {
+            FileLine* const flp = opp->fileline();
+            AstNodeExpr* const preExprp = sexprp->preExprp();
+            AstNodeExpr* const termp
+                = new AstSExpr{flp, preExprp ? preExprp->cloneTreePure(false) : nullptr,
+                               delayp->cloneTree(false), opp->cloneTreePure(false)};
+            resultp = resultp ? new AstSOr{sexprp->fileline(), resultp, termp} : termp;
+        }
+        return resultp;
+    }
+    // Build `s1 or s2 ...` at the end of an asserted property, with fixed-length sequences of
+    // boolean leaves as operands, or return an invalid result for other operands
+    BuildResult buildFixedSeqOrProp(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
+                                    SvaStateVertex* entryVtxp, FileLine* flp) {
+        // It holds when any operand matches, and fails once all have failed (IEEE 1800-2023
+        // 16.9.7, 16.12.2). The operands of an attempt start together and have fixed lengths, so
+        // at each clock offset track the set of operands of the attempt still matching. Offsets
+        // with no check and no end leave the set unchanged, so a delay ring skips them.
+        std::vector<AstNodeExpr*> opps;
+        collectOrOperands(lhsp, opps);
+        collectOrOperands(rhsp, opps);
+        if (opps.size() > MAX_FIXED_OR_OPERANDS) return BuildResult::fail();
+        std::vector<FixedOrOperand> ops(opps.size());
+        std::set<int> offsets{0};  // Offsets of the start, and where an operand checks or ends
+        for (size_t i = 0; i < opps.size(); ++i) {
+            if (!flattenFixedSeq(opps[i], 0, ops[i].checks)) return BuildResult::fail();
+            ops[i].length = fixedLength(opps[i]);
+            for (const auto& offsetChecks : ops[i].checks) offsets.insert(offsetChecks.first);
+            offsets.insert(ops[i].length);
+        }
+        SvaStateVertex* const matchVtxp = scopedCreateVertex();
+        SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
+        sinkVtxp->m_isRejectSink = true;
+        // The operand sets an attempt can move to number up to 3^n per checked offset, so their
+        // transitions are bounded
+        size_t transitions = 0;
+        // Vertices of the current offset, by the set of operands still matching
+        std::map<unsigned, SvaStateVertex*> livep;
+        livep[(1U << ops.size()) - 1] = entryVtxp;
+        for (auto it = offsets.begin(); !livep.empty(); ++it) {
+            const int offset = *it;
+            unsigned checkedMask = 0;
+            for (size_t i = 0; i < ops.size(); ++i) {
+                if (ops[i].checks.count(offset)) checkedMask |= 1U << i;
+            }
+            // Vertices entering the delay to the next offset, by the set of operands holding
+            std::map<unsigned, SvaStateVertex*> holdp;
+            for (const auto& maskVtx : livep) {
+                const unsigned mask = maskVtx.first;
+                SvaStateVertex* const fromp = maskVtx.second;
+                // The attempt fails when no operand still matching holds
+                m_graph.addLink(fromp, sinkVtxp, newAnyHoldsp(ops, mask, offset, flp))
+                    ->m_rejectOnFail
+                    = true;
+                // It matches when an operand ending here holds
+                unsigned endedMask = 0;
+                for (size_t i = 0; i < ops.size(); ++i) {
+                    if ((mask & (1U << i)) && ops[i].length == offset) endedMask |= 1U << i;
+                }
+                if (endedMask) {
+                    guardedLink(fromp, matchVtxp, newAnyHoldsp(ops, endedMask, offset, flp));
+                }
+                // Otherwise it continues with the operands that hold. An operand with no check
+                // here holds.
+                const unsigned contMask = mask & ~endedMask;
+                const unsigned uncheckedMask = contMask & ~checkedMask;
+                for (unsigned checkedSub = contMask & checkedMask;;
+                     checkedSub = (checkedSub - 1) & contMask & checkedMask) {
+                    const unsigned sub = checkedSub | uncheckedMask;
+                    if (sub) {
+                        if (++transitions > MAX_FIXED_OR_TRANSITIONS) {
+                            flp->v3warn(E_UNSUPPORTED,
+                                        "Unsupported: sequence 'or' with more than "
+                                            << MAX_FIXED_OR_TRANSITIONS
+                                            << " transitions between the sets of operands still"
+                                               " matching in an asserted property"
+                                               " (IEEE 1800-2023 16.9.7)");
+                            return BuildResult::failWithError();
+                        }
+                        AstNodeExpr* condp = newAllHoldp(ops, sub, offset, true, flp);
+                        if (const unsigned failMask = (contMask & ~sub) | endedMask) {
+                            condp = new AstLogAnd{flp, condp,
+                                                  newAllHoldp(ops, failMask, offset, false, flp)};
+                        }
+                        SvaStateVertex*& toVtxp = holdp[sub];
+                        if (!toVtxp) toVtxp = scopedCreateVertex();
+                        guardedLink(fromp, toVtxp, condp);
+                    }
+                    if (!checkedSub) break;
+                }
+            }
+            std::map<unsigned, SvaStateVertex*> nextp;
+            for (const auto& subVtx : holdp) {
+                const unsigned gap = static_cast<unsigned>(*std::next(it) - offset);
+                nextp[subVtx.first] = addDelayChain(subVtx.second, gap, flp);
+            }
+            livep = std::move(nextp);
+        }
+        V3Stats::addStatSum("Assertions, NFA 'or' operand set transitions", transitions);
+        return {matchVtxp, nullptr, {}};
+    }
+
+    // The conjunction of the checks of a sequence of boolean leaves with no cycle delay, or
+    // nullptr for other sequences
+    static AstNodeExpr* newZeroLengthCondp(AstNodeExpr* nodep, FileLine* flp) {
+        std::map<int, std::vector<AstNodeExpr*>> checks;
+        if (!flattenFixedSeq(nodep, 0, checks) || checks.size() != 1 || checks.count(0) != 1) {
+            return nullptr;
+        }
+        AstNodeExpr* condp = nullptr;
+        for (AstNodeExpr* const leafp : checks[0]) {
+            AstNodeExpr* const clonep = newLeafCondp(leafp);
+            condp = condp ? new AstLogAnd{flp, condp, clonep} : clonep;
+        }
+        return condp;
+    }
+    // Whether an operand of 'or' is a property rather than a sequence (IEEE 1800-2023 16.12)
+    static bool isPropertyOperand(const AstNode* const nodep) {
+        return nodep->exists([](const AstNodeExpr* const np) {
+            const AstLogNot* const notp = VN_CAST(np, LogNot);
+            return VN_IS(np, Implication) || VN_IS(np, Until) || VN_IS(np, PropAlways)
+                   || VN_IS(np, Eventually) || VN_IS(np, AbortOn)
+                   || (notp && hasMultiCycleExpr(notp->lhsp()));
+        });
+    }
+    // Whether a property operand detects failures without the 'or' merge vertex
+    static bool hasOwnFailure(const AstNode* const nodep) {
+        return nodep->exists([](const AstNodeExpr* const np) {
+            const AstAbortOn* const abortp = VN_CAST(np, AbortOn);
+            return VN_IS(np, PropAlways) || (abortp && !abortp->kind().isAccept());
+        });
+    }
+    // Describe an asserted 'or' that buildFixedSeqOrProp does not handle
+    static std::string orUnsupportedContext(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
+                                            bool wantBoolLeaf) {
+        if (!wantBoolLeaf) {
+            return "sequence 'or' with a multi-cycle operand inside another operator of an"
+                   " asserted property (IEEE 1800-2023 16.9.7)";
+        }
+        if (isPropertyOperand(lhsp) || isPropertyOperand(rhsp)) {
+            return "property 'or' with a property operand in an asserted property"
+                   " (IEEE 1800-2023 16.12.4)";
+        }
+        std::vector<AstNodeExpr*> opps;
+        collectOrOperands(lhsp, opps);
+        collectOrOperands(rhsp, opps);
+        if (opps.size() > MAX_FIXED_OR_OPERANDS) {
+            return "sequence 'or' with more than " + std::to_string(MAX_FIXED_OR_OPERANDS)
+                   + " operands in an asserted property (IEEE 1800-2023 16.9.7)";
+        }
+        return "sequence 'or' with an operand that is not a fixed-length sequence of boolean"
+               " expressions in an asserted property (IEEE 1800-2023 16.9.7)";
+    }
+
+    // Whether an operand of a sequence 'or' holds only booleans, cycle delays, concatenation,
+    // nested 'or's and repetitions of booleans, whose matches the merge vertex records exactly
+    static bool isMergeableOperand(const AstNodeExpr* nodep) {
+        if (isPlainBoolean(nodep)) return true;
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return isMergeableOperand(orp->lhsp()) && isMergeableOperand(orp->rhsp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            return (!sexprp->preExprp() || isMergeableOperand(sexprp->preExprp()))
+                   && isMergeableOperand(sexprp->exprp());
+        }
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return isPlainBoolean(repp->exprp());
+        }
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return isPlainBoolean(repp->exprp());
+        }
+        return false;
+    }
+    // Whether `lhsp or rhsp` is a sequence 'or' of mergeable operands, some multi-cycle, with
+    // more operands than buildFixedSeqOrProp tracks
+    static bool isMergeOr(AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+        std::vector<AstNodeExpr*> opps;
+        collectOrOperands(lhsp, opps);
+        collectOrOperands(rhsp, opps);
+        if (opps.size() <= MAX_FIXED_OR_OPERANDS) return false;
+        bool multiCycle = false;
+        for (const AstNodeExpr* const opp : opps) {
+            if (!isMergeableOperand(opp)) return false;
+            multiCycle |= !isPlainBoolean(opp);
+        }
+        return multiCycle;
+    }
+    // Whether nodep is a sequence 'or' with more operands than buildFixedSeqOrProp tracks
+    static bool hasManyOrOperands(AstNodeExpr* nodep) {
+        if (!VN_IS(nodep, SOr)) return false;
+        std::vector<AstNodeExpr*> opps;
+        collectOrOperands(nodep, opps);
+        return opps.size() > MAX_FIXED_OR_OPERANDS;
+    }
     // Build merge vertex for SOr / LogOr: both branches feed into one vertex.
     BuildResult buildOrMerge(AstNodeExpr* lhsp, AstNodeExpr* rhsp, SvaStateVertex* entryVtxp,
                              FileLine* flp, bool wantBoolLeaf) {
         // A disjunction operand of a body disjunction is a body leaf too, e.g. x || y || z
         VL_RESTORER(m_wantBoolLeaf);
         m_wantBoolLeaf = wantBoolLeaf;
+        // A sequence 'or' with more operands than buildFixedSeqOrProp tracks, and every 'or'
+        // and '||' nested in it, only records matches: an attempt in which every operand fails
+        // is not reported, and each matching operand end passes. It is a merge only at the end
+        // of a property body, as a sequence prefix a later step would reject after one operand
+        // matched while another may still match, and another operator would see every operand
+        // end. A plain boolean operand is first split off by buildBoolOrProp, which fails
+        // exactly. Quadratic in the length of a source 'or' chain that is not a merge, as each
+        // nesting level rescans its operands, like isPropertyOperand and newZeroLengthCondp.
+        VL_RESTORER(m_inMergeOr);
+        m_inMergeOr = m_inMergeOr
+                      || (m_atSeqEnd && !m_inSequencePrefix && !m_noEosFailure && !m_inAntecedent
+                          && !(wantBoolLeaf && (isPlainBoolean(lhsp) || isPlainBoolean(rhsp)))
+                          && isMergeOr(lhsp, rhsp));
         // An attempt fails when every operand fails, which the merge vertex does not see
-        const bool canFail = !m_noEosFailure && !m_inAntecedent;
+        const bool canFail = !m_noEosFailure && !m_inAntecedent && !m_inMergeOr;
         if (canFail && wantBoolLeaf) {
             if (isPlainBoolean(lhsp) && hasMultiCycleExpr(rhsp)) {
                 return buildBoolOrProp(lhsp, rhsp, entryVtxp, flp);
             }
             if (isPlainBoolean(rhsp) && hasMultiCycleExpr(lhsp)) {
                 return buildBoolOrProp(rhsp, lhsp, entryVtxp, flp);
+            }
+            if (!isPlainBoolean(lhsp) && !isPlainBoolean(rhsp)) {
+                const BuildResult fixedOr = buildFixedSeqOrProp(lhsp, rhsp, entryVtxp, flp);
+                if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
+                // A property operand reports its own unsupported forms when built
+                if (!m_isNegated && !m_isSeqEvent && !isPropertyOperand(lhsp)
+                    && !isPropertyOperand(rhsp)) {
+                    // The merge vertex below would drop an attempt in which every operand fails
+                    flp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: " << orUnsupportedContext(lhsp, rhsp, true));
+                    return BuildResult::failWithError();
+                }
             }
         }
         const BuildResult lhs = buildExpr(lhsp, entryVtxp);
@@ -1496,9 +1779,46 @@ class SvaNfaBuilder final {
             }
             return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out);
         }
+        if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
+            // Over a single-cycle sequence, both conditions hold at that tick (IEEE 1800-2023
+            // 16.9.9)
+            if (fixedLength(throughp->rhsp()) != 0 || !isPlainBoolean(throughp->lhsp())
+                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out)) {
+                return false;
+            }
+            out[baseOffset].push_back(throughp->lhsp());
+            return true;
+        }
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            // A boolean leaf if single-cycle, see newLeafCondp
+            std::map<int, std::vector<AstNodeExpr*>> lhsChecks;
+            std::map<int, std::vector<AstNodeExpr*>> rhsChecks;
+            if (!implp->isOverlapped() || implp->isFollowedBy()
+                || !flattenFixedSeq(implp->lhsp(), 0, lhsChecks)
+                || !flattenFixedSeq(implp->rhsp(), 0, rhsChecks) || lhsChecks.size() != 1
+                || !lhsChecks.count(0) || rhsChecks.size() != 1 || !rhsChecks.count(0)) {
+                return false;
+            }
+            out[baseOffset].push_back(nodep);
+            return true;
+        }
         if (!isPlainBoolean(nodep)) return false;
         out[baseOffset].push_back(nodep);
         return true;
+    }
+    // Condition of a leaf that flattenFixedSeq collected
+    static AstNodeExpr* newLeafCondp(AstNodeExpr* leafp) {
+        const AstImplication* const implp = VN_CAST(leafp, Implication);
+        if (!implp) return leafp->cloneTreePure(false);
+        // A single-cycle overlapped implication holds unless its antecedent holds and its
+        // consequent does not (IEEE 1800-2023 16.12.7)
+        FileLine* const flp = implp->fileline();
+        AstNodeExpr* const notAntp = new AstLogNot{flp, newZeroLengthCondp(implp->lhsp(), flp)};
+        notAntp->dtypeSetBit();
+        AstNodeExpr* const condp
+            = new AstLogOr{flp, notAntp, newZeroLengthCondp(implp->rhsp(), flp)};
+        condp->dtypeSetBit();
+        return condp;
     }
 
     // Conjoin two fixed-length sequences starting together into one sequence, or null
@@ -2122,7 +2442,12 @@ public:
         VL_RESTORER(m_wantBoolLeaf);
         const bool wantBoolLeaf = m_wantBoolLeaf;
         m_wantBoolLeaf = false;
+        // Only a sequence concatenation, 'or' or implication keeps the end of a property body
+        VL_RESTORER(m_atSeqEnd);
+        const bool atSeqEnd = m_atSeqEnd;
+        m_atSeqEnd = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            m_atSeqEnd = atSeqEnd;
             return buildSExpr(sexprp, entryVtxp, isTopLevelStep, wantBoolLeaf);
         }
         if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
@@ -2148,6 +2473,7 @@ public:
             return buildThroughout(throughoutp, entryVtxp, isTopLevelStep, wantBoolLeaf);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            m_atSeqEnd = atSeqEnd;
             return buildOrMerge(orp->lhsp(), orp->rhsp(), entryVtxp, orp->fileline(),
                                 wantBoolLeaf);
         }
@@ -2208,6 +2534,7 @@ public:
                                 isTopLevelStep, wantBoolLeaf);
         }
         if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            m_atSeqEnd = atSeqEnd;
             // A vacuous success is a success of the whole property only when nothing follows
             // the implication
             const bool trackVacuous = m_trackVacuous && !implp->isFollowedBy();
@@ -2343,8 +2670,10 @@ public:
         // repetition's empty match is not handled here; keep the merge vertex for those
         VL_RESTORER(m_wantBoolLeaf);
         VL_RESTORER(m_inEmptyMatchConsequent);
+        VL_RESTORER(m_atSeqEnd);
         m_inEmptyMatchConsequent = hasZeroMinRep(antExprp);
         m_wantBoolLeaf = !m_inEmptyMatchConsequent;
+        m_atSeqEnd = m_atSeqEnd && m_wantBoolLeaf;
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
     }
 
@@ -3462,12 +3791,11 @@ public:
             if (matchCondp) matchp = new AstLogAnd{flp, matchp, sampledClone(matchCondp)};
             if (sigs.vacuousp) matchp = new AstLogOr{flp, matchp, sigs.vacuousp};
             if (outMatchpp) {
+                // Without a final condition, reaching a terminal is a match, not a rejection
                 AstNodeExpr* notPMatchp = nullptr;
                 if (matchCondp && rejectBasep) {
                     notPMatchp = new AstLogAnd{flp, rejectBasep->cloneTreePure(false),
                                                new AstLogNot{flp, sampledClone(matchCondp)}};
-                } else if (rejectBasep) {
-                    notPMatchp = rejectBasep->cloneTreePure(false);
                 }
                 if (throughoutRejectp)
                     notPMatchp = orExprs(flp, notPMatchp, throughoutRejectp->cloneTreePure(false));
