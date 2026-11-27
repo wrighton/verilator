@@ -15,7 +15,8 @@ test.sim_time = 10000
 
 test.top_filename = "t/t_assert_attempt_groups_cover_lengths.v"
 
-test.compile(verilator_flags2=['--assert', '+define+NO_COVERAGE'])
+# Without --coverage-user, the pass statements run as with it
+test.compile(verilator_flags2=['--assert'])
 
 test.execute()
 
