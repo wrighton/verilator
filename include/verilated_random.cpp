@@ -2997,7 +2997,7 @@ static constexpr int uniqueLazyRounds = 2;
 
 bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const bool sizeSolve) {
     m_unsat = false;
-    for (const auto& keySet : m_keySets) keySet.second.record();
+    for (const auto& keySet : m_keySets) keySet.second.record(*this);
     // A native array is not solved: checked before the solve, or sampled once it succeeds
     if (checkOnly && !nativeCheck()) return false;
     if (!m_guardedDisables.empty() && !checkOnly && !sizeSolve) {
