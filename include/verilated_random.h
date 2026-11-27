@@ -335,6 +335,8 @@ class VlRandomizer VL_NOT_FINAL {
     // Arrays of the array elements that solve-before pairs name
     std::map<std::string, const VlRandomVar*> m_solveBeforeArrays;
     bool m_checkOnly = false;  // Set for randomize(null)
+    bool m_spreadFailed = false;  // A solver failure cut this call's spreading short
+    bool m_warnedSpreadFailed = false;  // Warned of a spreading cut short
     bool m_sizeSolve = false;  // Set for the solve of array sizes before the final solve
     bool m_sizeSolved = false;  // The sizes are solved, so the final solve is next
     // Function argument variable solved in an earlier round (IEEE 1800-2023 18.5.11)
