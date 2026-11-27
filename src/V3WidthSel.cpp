@@ -548,15 +548,9 @@ class WidthSelVisitor final : public VNVisitor {
         }
     }
 
-    // Report a selection index that is a constant with X or Z bits, and replace it with zero
-    AstNodeExpr* checkTri(AstNodeExpr* nodep) {
-        const AstConst* const constp = VN_CAST(nodep, Const);
-        if (!constp || !constp->num().isFourState()) return nodep;
+    // Report a selection index that is a constant with X or Z bits
+    static void warnTri(const AstNodeExpr* nodep) {
         nodep->v3error("Selection index is constantly unknown or tristated: " << nodep->name());
-        AstNodeExpr* const newp
-            = new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->width(), 0};
-        VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        return newp;
     }
 
     // VISITORS
@@ -923,7 +917,7 @@ class WidthSelVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "", "SELPM3");
         // Now replace it with an AstSel
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
-        AstNodeExpr* const rhsp = checkTri(nodep->rhsp()->unlinkFrBack());
+        AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
         AstNodeExpr* const widthp = nodep->thsp()->unlinkFrBack();
         const int width = VN_AS(widthp, Const)->toSInt();
         if (width > (1 << 28)) {
@@ -934,6 +928,14 @@ class WidthSelVisitor final : public VNVisitor {
         const FromData fromdata = fromDataForArray(nodep, fromp);
         const AstNodeDType* const ddtypep = fromdata.m_dtypep;
         const VNumRange fromRange = fromdata.m_fromRange;
+        if (VN_IS(rhsp, Const) && VN_AS(rhsp, Const)->num().isFourState()) {
+            // Reported, then selected from the low bound instead, as no integer gives this
+            // position.
+            warnTri(rhsp);
+            VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
+            const int32_t lsb = fromRange.lo() + (VN_IS(nodep, SelMinus) ? width - 1 : 0);
+            rhsp = new AstConst{nodep->fileline(), AstConst::Signed32{}, lsb};
+        }
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // Slice +: and -: extraction
             if (fromRange.elements() == width && VN_IS(rhsp, Const)
