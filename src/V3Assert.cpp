@@ -2642,24 +2642,54 @@ class AssertVisitor final : public VNVisitor {
     // Lower deferred action into a pending call with its input arguments snapshotted. Pending
     // calls run in the Reactive region, or for a final deferred assertion in the Postponed
     // region, unless a flush of their process clears them (IEEE 1800-2023 16.4.1).
+    // The subroutine call of a deferred action, or nullptr if it is not one; false if it cannot be
+    // a deferred action, which is reported (IEEE 1800-2023 16.4)
+    bool checkObservedDeferredAction(AstNodeStmt* actionsp, AstNodeFTaskRef*& refp) {
+        refp = nullptr;
+        if (!(actionsp->isOutputter() || VN_IS(actionsp, SFormat) || VN_IS(actionsp, StmtExpr))) {
+            actionsp->v3error("Observed deferred immediate assertion action block must be a "
+                              "single subroutine call (IEEE 1800-2023 16.4).");
+            return false;
+        }
+        AstStmtExpr* const stmtexprp = VN_CAST(actionsp, StmtExpr);
+        refp = stmtexprp ? VN_CAST(stmtexprp->exprp(), NodeFTaskRef) : nullptr;
+        if (!(VN_IS(actionsp, Display) || VN_IS(actionsp, SFormat) || VN_IS(actionsp, SystemT)
+              || VN_IS(actionsp, Stop) || VN_IS(actionsp, Finish) || refp)) {
+            actionsp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: Observed deferred immediate assertion action.");
+            return false;
+        }
+        if (!refp) return true;
+        const V3TaskConnects tconnects
+            = V3Task::taskConnects(refp, refp->taskp()->declsp(), nullptr, false);
+        for (const auto& tconnect : tconnects) {
+            const AstVar* const portp = tconnect.first;
+            const AstArg* const argp = tconnect.second;
+            if (portp->isRef() || portp->isConstRef()) {
+                if (argp->exprp()->exists([](const AstNodeVarRef* varrefp) {
+                        return varrefp->varp()->lifetime().isAutomatic()
+                               || varrefp->varp()->dtypep()->skipRefp()->isDynamicallySized();
+                    })) {
+                    argp->exprp()->v3error(
+                        "Observed deferred immediate assertion ref action argument cannot "
+                        "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
+                }
+            } else if (!portp->isNonOutput() || portp->isInout()) {
+                argp->exprp()->v3error("Observed deferred immediate assertion action "
+                                       "argument must be input, ref, or const ref "
+                                       "(IEEE 1800-2023 16.4).");
+            }
+        }
+        return true;
+    }
+
     AstNodeStmt* newObservedDeferredAction(FileLine* flp, AstNodeStmt* actionsp,
                                            const AstNodeCoverOrAssert* assertp) {
         // The null statement of an 'else;', an empty implied block, has no call to defer
         const AstBegin* const beginp = VN_CAST(actionsp, Begin);
         if (beginp && beginp->implied() && !beginp->stmtsp()) return actionsp;
-        if (!(actionsp->isOutputter() || VN_IS(actionsp, SFormat) || VN_IS(actionsp, StmtExpr))) {
-            actionsp->v3error("Observed deferred immediate assertion action block must be a "
-                              "single subroutine call (IEEE 1800-2023 16.4).");
-            VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
-            return nullptr;
-        }
-        AstStmtExpr* const stmtexprp = VN_CAST(actionsp, StmtExpr);
-        AstNodeFTaskRef* const refp
-            = stmtexprp ? VN_CAST(stmtexprp->exprp(), NodeFTaskRef) : nullptr;
-        if (!(VN_IS(actionsp, Display) || VN_IS(actionsp, SFormat) || VN_IS(actionsp, SystemT)
-              || VN_IS(actionsp, Stop) || VN_IS(actionsp, Finish) || refp)) {
-            actionsp->v3warn(E_UNSUPPORTED,
-                             "Unsupported: Observed deferred immediate assertion action.");
+        AstNodeFTaskRef* refp;
+        if (!checkObservedDeferredAction(actionsp, refp)) {
             VL_DO_DANGLING(pushDeletep(actionsp), actionsp);
             return nullptr;
         }
@@ -2676,23 +2706,13 @@ class AssertVisitor final : public VNVisitor {
             const V3TaskConnects tconnects
                 = V3Task::taskConnects(refp, refp->taskp()->declsp(), nullptr, false);
             for (const auto& tconnect : tconnects) {
-                AstVar* const portp = tconnect.first;
+                // A ref argument is read when the call runs; checkObservedDeferredAction rejects
+                // an output or inout one
+                const AstVar* const portp = tconnect.first;
                 AstArg* const argp = tconnect.second;
-                if (portp->isRef() || portp->isConstRef()) {
-                    if (argp->exprp()->exists([](const AstNodeVarRef* varrefp) {
-                            return varrefp->varp()->lifetime().isAutomatic()
-                                   || varrefp->varp()->dtypep()->skipRefp()->isDynamicallySized();
-                        })) {
-                        argp->exprp()->v3error(
-                            "Observed deferred immediate assertion ref action argument cannot "
-                            "have automatic or dynamic storage (IEEE 1800-2023 16.4).");
-                    }
-                } else if (portp->isNonOutput()) {
+                if (!portp->isRef() && !portp->isConstRef() && portp->isNonOutput()
+                    && !portp->isInout()) {
                     snapshotObservedExpr(argp->exprp(), queuesp);
-                } else {
-                    argp->exprp()->v3error("Observed deferred immediate assertion action "
-                                           "argument must be input, ref, or const ref "
-                                           "(IEEE 1800-2023 16.4).");
                 }
             }
         }
@@ -3038,10 +3058,9 @@ class AssertVisitor final : public VNVisitor {
     AstNodeStmt* newQueuedAction(FileLine* flp, AstNodeStmt* actionsp) {
         // Without timing, assertBody rejects the PExpr
         if (!v3Global.opt.timing().isSetTrue()) return actionsp;
-        // A sequence event control resumes its waiters from the cover action, and without
-        // coverage the cover statement is deleted
+        // A sequence event control resumes its waiters from the cover action
         const AstCover* const coverp = VN_CAST(m_assertp, Cover);
-        if (coverp && (coverp->isSeqEvent() || !v3Global.opt.coverageUser())) return actionsp;
+        if (coverp && coverp->isSeqEvent()) return actionsp;
         if (actionStaysInline(actionsp)) {
             m_inlineAction = true;
             return actionsp;
@@ -3503,11 +3522,8 @@ class AssertVisitor final : public VNVisitor {
     // The action lists of a concurrent assertion that run in a process of their own: a jump that
     // V3LinkJump made to a block outside them cannot leave that process. The loop exit after a
     // $finish in a loop of the procedure only ends that loop, so it is dropped and the $finish
-    // stays; any other such jump is reported as unsupported. A cover deleted without coverage
-    // takes its actions along, so it is left alone.
+    // stays; any other such jump is reported as unsupported.
     void dropOutwardActionJumps(AstNodeCoverOrAssert* nodep) {
-        const AstCover* const coverp = VN_CAST(nodep, Cover);
-        if (coverp && !coverp->isSeqEvent() && !v3Global.opt.coverageUser()) return;
         // Only for concurrent assertions; an AstAssertIntrinsic is always immediate
         UASSERT_OBJ(!nodep->immediate(), nodep, "Immediate assertion");
         AstNode* failsp = nullptr;
@@ -3852,7 +3868,20 @@ class AssertVisitor final : public VNVisitor {
             if (seqEvent) {
                 // Keep the event-fire action, with no coverage bucket
             } else if (!v3Global.opt.coverageUser()) {
-                selfDestruct = true;
+                // Without coverage collection, only the pass statement runs, gated as the pass
+                // action of an assertion is (IEEE 1800-2023 16.14.3); with none, or without
+                // assertions, nothing does
+                if (!passsp || !v3Global.opt.assertOn()) {
+                    // A deferred pass statement is still checked, as with assertions on
+                    AstNodeFTaskRef* refp;
+                    if (passsp && deferred) checkObservedDeferredAction(passsp, refp);
+                    selfDestruct = true;
+                } else {
+                    if (deferred) passsp = newObservedDeferredAction(flp, passsp, nodep);
+                    if (actionSenTreep && !nodep->nfaLowered() && !passPast) {
+                        passsp = newReactiveAction(nodep, actionSenTreep, passsp);
+                    }
+                }
             } else {
                 // V3Coverage assigned us a bucket to increment.
                 AstCoverInc* const covincp = VN_AS(coverp->coverincsp(), CoverInc);
