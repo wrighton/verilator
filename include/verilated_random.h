@@ -809,7 +809,9 @@ class VlRandomizerState VL_NOT_FINAL {
     struct KeySet final {  // An associative array read, see key_set()
         int keyWidth;
         int valueWidth;
-        std::function<void()> record;  // Records the array's current elements
+        // Records the array's current elements into a randomizer state, this one or a copy, as
+        // for a randomize() with clause or an object copied with 'new'
+        std::function<void(VlRandomizerState&)> record;
     };
     std::map<std::string, KeySet> m_keySets;  // By array, ordered for a deterministic solver text
     // Associative arrays of integral elements, named in the constraints also when their
@@ -2071,11 +2073,13 @@ public:
     void key_set(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, const std::string& name,
                  int keyWidth, int valueWidth) {
         VlAssocArray<T_Key, T_Value, T_KeyLess>* const varp = &var;
-        m_keySets[name] = KeySet{keyWidth, valueWidth, [this, varp, name]() {
-                                     m_index = 0;
-                                     clear_arr_table(name);
-                                     record_arr_table(*varp, name, 1, {}, {});
+        m_keySets[name] = KeySet{keyWidth, valueWidth, [varp, name](VlRandomizerState& state) {
+                                     state.m_index = 0;
+                                     state.clear_arr_table(name);
+                                     state.record_arr_table(*varp, name, 1, {}, {});
                                  }};
+        // Now too, as a copy updating the array's registration reads the elements it has
+        m_keySets[name].record(*this);
     }
     // Start the values a hard constraint, registered next, allows every element of an array
     void unique_domain(const std::string& name, uint32_t width, bool isSigned) {
