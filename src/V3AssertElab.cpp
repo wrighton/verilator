@@ -48,6 +48,11 @@
 //  V3Coverage does not cover declarations.
 //  The body of a property instance that is itself a property instance is
 //  marked as an instance chain, which V3AssertNfa leaves to V3AssertPre.
+//  A sequence method in a declaration of an unclocked sequence takes its clock
+//  from where the declaration is instanced (IEEE 1800-2023 16.13.6): V3LinkDot
+//  gave its internal cover sequence no clock, so in an inlined body under a
+//  clock it reads instead the variable of a copy of that cover on the clock.
+//  The original is removed when nothing else reads its variable.
 //
 //*************************************************************************
 
@@ -191,6 +196,41 @@ public:
 };
 
 //######################################################################
+// Collect the variables read outside property and sequence declarations, other than by the
+// internal cover sequence setting them
+
+class AssertElabMethodReadVisitor final : public VNVisitorConst {
+    // STATE
+    std::unordered_set<const AstVar*>& m_readps;  // The variables
+    const AstVar* m_setVarp = nullptr;  // Variable the current internal cover sequence sets
+
+    // VISITORS
+    void visit(AstCover* nodep) override {
+        VL_RESTORER(m_setVarp);
+        if (nodep->isSeqEvent()) {
+            nodep->passsp()->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) m_setVarp = refp->varp();
+            });
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (nodep->access().isReadOrRW() && nodep->varp() != m_setVarp) {
+            m_readps.emplace(nodep->varp());
+        }
+    }
+    void visit(AstProperty*) override {}
+    void visit(AstSequence*) override {}
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    AssertElabMethodReadVisitor(AstNetlist* nodep, std::unordered_set<const AstVar*>& readps)
+        : m_readps{readps} {
+        iterateConst(nodep);
+    }
+};
+
+//######################################################################
 
 class AssertElabVisitor final : public VNVisitor {
     // STATE
@@ -204,8 +244,26 @@ class AssertElabVisitor final : public VNVisitor {
     V3UniqueNames m_propVarNames{"__Vpropvar"};  // Property-local variable names
     // Declaration file line -> its copy with coverage off, for inlined bodies
     std::unordered_map<FileLine*, FileLine*> m_noCoverFileLines;
+    // Unclocked internal cover sequence of a sequence method, from V3LinkDot: its variable ->
+    // its always block, and an unlinked copy made before its instance was inlined
+    struct MethodCover final {
+        AstAlways* alwaysp;  // The original
+        AstAlways* copyp;  // The copy
+    };
+    std::unordered_map<const AstVar*, MethodCover> m_methodCovers;
+    struct MethodClockVar final {
+        const AstSenItem* clockp;  // The clock, in the cover of the variable
+        AstVar* varp;  // Variable a copy of a method's cover sets on that clock
+    };
+    // Per variable of m_methodCovers, by a hash of the clock, then by the clock
+    std::unordered_map<const AstVar*, std::unordered_map<V3Hash, std::vector<MethodClockVar>>>
+        m_methodClockVars;
+    V3UniqueNames m_methodVarNames{"__VmethodClock"};  // Names of those variables
+    AstSenItem* m_propClockp = nullptr;  // Clock of the current property expression
+    AstSenItem* m_alwaysClockp = nullptr;  // Clock inferred for the current procedure
     VDouble0 m_statPropInlined;  // Statistic tracking
     VDouble0 m_statSeqInlined;  // Statistic tracking
+    VDouble0 m_statMethodClockCompares;  // Statistic tracking method clock comparisons
 
     // METHODS
     // Fold and validate ranged eventually bounds after substituting property arguments.
@@ -562,12 +620,76 @@ class AssertElabVisitor final : public VNVisitor {
         ++m_statSeqInlined;
     }
 
+    // Record the unclocked internal cover sequence of a sequence method in alwaysp, if any
+    void recordMethodCover(AstAlways* alwaysp) {
+        const AstCover* const coverp = VN_CAST(alwaysp->stmtsp(), Cover);
+        if (!coverp || !coverp->isSeqEvent()) return;
+        const AstPropSpec* const specp = VN_AS(coverp->propp(), PropSpec);
+        const AstSchemaRef* const schemaRefp = VN_CAST(specp->propp(), SchemaRef);
+        if (specp->sensesp() || !schemaRefp) return;
+        // An event control has one, and a clocked sequence its own clock
+        if (VN_IS(VN_AS(schemaRefp->schemap(), Sequence)->exprp(), SClocked)) return;
+        coverp->passsp()->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW()) {
+                m_methodCovers.emplace(refp->varp(),
+                                       MethodCover{alwaysp, alwaysp->cloneTree(false)});
+            }
+        });
+    }
+    // True if clock clockp is the clock of the current property expression
+    bool isPropClock(const AstSenItem* clockp) {
+        ++m_statMethodClockCompares;
+        return V3AssertCommon::sameClock(clockp, m_propClockp);
+    }
+    // The variable for method variable origVarp of cover methodCover on the current clock
+    AstVar* methodClockVar(AstVar* origVarp, const MethodCover& methodCover) {
+        std::vector<MethodClockVar>& varsr
+            = m_methodClockVars[origVarp][V3AssertCommon::clockHash(m_propClockp)];
+        for (const MethodClockVar& var : varsr)
+            if (isPropClock(var.clockp)) return var.varp;
+        AstVar* const varp = origVarp->cloneTree(false);
+        varp->name(m_methodVarNames.get(origVarp->name()));
+        m_modp->addStmtsp(varp);
+        AstAlways* const alwaysp = methodCover.copyp->cloneTree(false);
+        AstCover* const coverp = VN_AS(alwaysp->stmtsp(), Cover);
+        coverp->passsp()->foreach([&](AstVarRef* refp) {
+            if (refp->varp() == origVarp) refp->varp(varp);
+        });
+        AstPropSpec* const specp = VN_AS(coverp->propp(), PropSpec);
+        specp->addSensesp(m_propClockp->cloneTree(true));
+        varsr.push_back({specp->sensesp(), varp});
+        // Iterated with the statements of the module, which inlines its instance
+        m_modp->addStmtsp(alwaysp);
+        return varp;
+    }
+    // Remove the original covers whose variable nothing reads but declarations
+    void removeUnreadMethodCovers(AstNetlist* nodep) {
+        std::unordered_set<const AstVar*> readps;
+        AssertElabMethodReadVisitor{nodep, readps};
+        for (const auto& itr : m_methodCovers)
+            deleteMethodCover(itr.second, readps.count(itr.first));
+    }
+    // Delete the copy of methodCover, and its original if nothing reads its variable
+    void deleteMethodCover(const MethodCover& methodCover, bool read) {
+        if (!read) pushDeletep(methodCover.alwaysp->unlinkFrBack());
+        pushDeletep(methodCover.copyp);
+    }
+
     // VISITORS
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
         VL_RESTORER_COPY(m_propVarNames);
+        VL_RESTORER_COPY(m_methodVarNames);
         m_modp = nodep;
         m_propVarNames.reset();
+        m_methodVarNames.reset();
+        iterateChildren(nodep);
+    }
+    void visit(AstAlways* nodep) override {
+        // The clock inferred for a procedure (IEEE 1800-2023 16.14.6)
+        VL_RESTORER(m_alwaysClockp);
+        AstSenItem* const itemp = nodep->sentreep() ? nodep->sentreep()->sensesp() : nullptr;
+        m_alwaysClockp = itemp && !itemp->nextp() && itemp->edgeType().anEdge() ? itemp : nullptr;
         iterateChildren(nodep);
     }
     void visit(AstPropSpec* nodep) override {
@@ -585,8 +707,15 @@ class AssertElabVisitor final : public VNVisitor {
             iterateAndNextNull(nodep->disablep());
         }
         VL_RESTORER(m_inPropExpr);
+        VL_RESTORER(m_propClockp);
         m_inPropExpr = true;
+        m_propClockp = nodep->sensesp() ? nodep->sensesp() : m_alwaysClockp;
         iterateAndNextNull(nodep->propp());
+    }
+    void visit(AstVarRef* nodep) override {
+        if (m_inPropExpr && m_propClockp && m_methodCovers.count(nodep->varp())) {
+            nodep->varp(methodClockVar(nodep->varp(), m_methodCovers.at(nodep->varp())));
+        }
     }
     void visit(AstEventually* nodep) override {
         if (nodep->loBoundp() && !checkSvaEventuallyBounds(nodep)) {
@@ -679,10 +808,18 @@ class AssertElabVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit AssertElabVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit AssertElabVisitor(AstNetlist* nodep) {
+        // Before inlining: a cover follows the declarations that read its variable, and inlining
+        // its instance edits the cover to copy
+        nodep->foreach([&](AstAlways* alwaysp) { recordMethodCover(alwaysp); });
+        iterate(nodep);
+        removeUnreadMethodCovers(nodep);
+    }
     ~AssertElabVisitor() override {
         V3Stats::addStat("Assertions, inlined property instances", m_statPropInlined);
         V3Stats::addStat("Assertions, inlined sequence instances", m_statSeqInlined);
+        V3Stats::addStat("Assertions, sequence method clock comparisons",
+                         m_statMethodClockCompares);
     }
 };
 
