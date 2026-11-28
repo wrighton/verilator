@@ -78,13 +78,10 @@ class Elem;
   rand bit [3:0] w;
   rand bit [3:0] vals[2];
   rand bit [3:0] dq[$];
-  // Read by constraints of the objects, which the solve of the containing object does not solve
-  // on it: kept with its values, as before
+  // A fixed-size array read by constraints of the objects: solved with them
   rand bit [7:0] cvals[2];
-  /* verilator lint_off CONSTRAINTIGN */
   constraint c_cvals {foreach (cvals[k]) cvals[k] < 10;}
   constraint c_cross {8'(w) + cvals[0] < 200;}
-  /* verilator lint_on CONSTRAINTIGN */
   function new();
     e = new;
     g = new;
@@ -137,6 +134,8 @@ module t;
     int randomize_result;
     int e_ones, g_ones, x_changes, vals_changes, dq_changes;
     bit [7:0] x_prev;
+    bit [7:0] last_cval;
+    int cval_changes;
     bit [7:0] last_x;
     bit [3:0] last_val, last_dq;
 
@@ -152,8 +151,8 @@ module t;
         if (h.arr[i].g.f.y) `checkd(h.arr[i].g.f.x, 0);
         foreach (h.arr[i].cvals[k]) `checkd(h.arr[i].cvals[k] < 10, 1);
         `checkd(8'(h.arr[i].w) + h.arr[i].cvals[0] < 200, 1);
-        `checkd(h.arr[i].cvals[0], 7);
-        `checkd(h.arr[i].cvals[1], 5);
+        if (h.arr[i].cvals[0] != last_cval) ++cval_changes;
+        last_cval = h.arr[i].cvals[0];
       end
       `checkd(h.arr[2].vals[0], 9);
       e_ones += int'(h.arr[0].e.y);
@@ -167,6 +166,7 @@ module t;
     end
     // Randomized, and y first: without the ordering y is 1 for one x value in 256
     `check_range(x_changes, 20, 40);
+    `checkd(cval_changes > 10, 1);
     `check_range(vals_changes, 20, 40);
     `check_range(dq_changes, 20, 40);
     `check_range(e_ones, 8, 32);
