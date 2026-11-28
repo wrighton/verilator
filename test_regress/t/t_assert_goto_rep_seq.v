@@ -35,6 +35,7 @@ module t (
   int fail_cons[CYCLES];
   int fail_cons_eq[CYCLES];
   int fail_cons_nonover[CYCLES];
+  int fail_cons_now[CYCLES];
 
   // The first occurrence may be on the tick the repetition starts
   assert property (@(posedge clk) a ##1 b [-> 1] |-> c)
@@ -50,6 +51,9 @@ module t (
   else fail_cons_eq[$sampled(cyc)]++;
   assert property (@(posedge clk) a |=> b [-> 1] ##2 c)
   else fail_cons_nonover[$sampled(cyc)]++;
+  // Attempts waiting for one b fail on one tick, each on its own
+  assert property (@(posedge clk) a |-> b [-> 1] ##0 c)
+  else fail_cons_now[$sampled(cyc)]++;
 
   // Tick of the n'th b at or after 'from', or -1
   function automatic int nthB(int from, int n);
@@ -62,6 +66,10 @@ module t (
   // Mark a failure at 'at' if it is inside the checked window and 'ok' is false
   function automatic void expectFail(ref int exp[CYCLES], input int at, input bit ok);
     if (at >= 0 && at < CYCLES - 1 && !ok) exp[at] = 1;
+  endfunction
+  // Count a failure of an attempt, as one waiting in a consequent repetition fails on its own
+  function automatic void expectAttemptFail(ref int exp[CYCLES], input int at, input bit ok);
+    if (at >= 0 && at < CYCLES - 1 && !ok) ++exp[at];
   endfunction
 
   always @(posedge clk) begin
@@ -76,7 +84,8 @@ module t (
       int exp_range[CYCLES];
       int exp_cons[CYCLES];
       int exp_cons_nonover[CYCLES];
-      int nexp[5];
+      int exp_cons_now[CYCLES];
+      int nexp[6];
       for (int s = 0; s < CYCLES; ++s) begin
         if (hist_a[s]) begin
           int t;
@@ -89,9 +98,11 @@ module t (
             expectFail(exp_range, t, t >= 0 && hist_c[t]);
           end
           t = nthB(s, 2);
-          if (t >= 0) expectFail(exp_cons, t + 1, hist_c[t+1]);
+          if (t >= 0) expectAttemptFail(exp_cons, t + 1, hist_c[t+1]);
           t = nthB(s + 1, 1);
-          if (t >= 0) expectFail(exp_cons_nonover, t + 2, hist_c[t+2]);
+          if (t >= 0) expectAttemptFail(exp_cons_nonover, t + 2, hist_c[t+2]);
+          t = nthB(s, 1);
+          if (t >= 0) expectAttemptFail(exp_cons_now, t, hist_c[t]);
         end
       end
       nexp = '{default: 0};
@@ -102,18 +113,22 @@ module t (
         `checkd(fail_cons[i], exp_cons[i]);
         `checkd(fail_cons_eq[i], exp_cons[i]);
         `checkd(fail_cons_nonover[i], exp_cons_nonover[i]);
+        `checkd(fail_cons_now[i], exp_cons_now[i]);
         nexp[0] += exp_delay1[i];
         nexp[1] += exp_delay2[i];
         nexp[2] += exp_range[i];
         nexp[3] += exp_cons[i];
         nexp[4] += exp_cons_nonover[i];
+        nexp[5] += exp_cons_now[i];
       end
-      // Failing ticks expected from the model, so each check above is exercised
+      // Failing ticks, or failures of a consequent, expected from the model, so each check
+      // above is exercised
       `checkd(nexp[0], 14);
       `checkd(nexp[1], 16);
       `checkd(nexp[2], 20);
-      `checkd(nexp[3], 16);
-      `checkd(nexp[4], 19);
+      `checkd(nexp[3], 24);
+      `checkd(nexp[4], 28);
+      `checkd(nexp[5], 24);
       $write("*-* All Finished *-*\n");
       $finish;
     end
