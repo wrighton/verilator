@@ -50,6 +50,9 @@ module t;
       `checkp(q8, i == 0 ? "'{'h55, 'h44, 'h33, 'h11}" : "'{'h55, 'h44, 'h33, 'h21}");
       w7 = 7'h5a + 7'(i);
       q4 = '{4'h1, 4'h2};
+      q8 = '{8'haa, 8'hbb, 8'hcc + 8'(i), 8'hdd};
+      p40 = {>>{dyn with [0:i], q8 with [1:2]}};  // Selected items
+      `checkh(p40, i == 0 ? 40'h33bbcc0000 : 40'h3344bbcd00);
       p40 = {>>{hdr, {<<8{dyn}}, 8'h66}};  // A stream of a dynamically sized operand
       `checkh(p40, {hdr, 32'h55443366});
       p40 = {>>{hdr, {<<{dyn}}}};
@@ -98,6 +101,18 @@ module t;
       {>>{w12, n4}} = src;
       `checkh(w12, 12'hdea);
       `checkp(n4, i == 0 ? "'{'hd, 'hb, 'he, 'h0, 'h0}" : "'{'hd, 'hb, 'he, 'h0, 'h1}");
+    end
+    // A slice size not dividing the bits: the inverse of the packing slices the value from the
+    // left (IEEE 1800-2023 11.4.14.2, 11.4.14.3)
+    begin
+      automatic bit [2:0] a3;
+      automatic bit [3:0] q4[$];
+      automatic bit [6:0] p7;
+      {<<5{a3, q4}} = 7'b0110110;
+      `checkh(a3, 3'b100);
+      `checkp(q4, "'{'hd}");
+      p7 = {<<5{a3, q4}};
+      `checkh(p7, 7'b0110110);
     end
     $write("*-* All Finished *-*\n");
     $finish;
