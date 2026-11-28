@@ -115,6 +115,9 @@ using ReadRangesList = std::vector<std::pair<AstVarScope*, std::vector<BitRange>
 // unpacked array in order. '*exactp' is set to whether it accesses all those bits, as at
 // constant positions.
 BitRange accessedBits(const AstVarRef* refp, bool* exactp = nullptr);
+// Whether a write through the reference hides later reads of the bits accessedBits gave it:
+// not if it writes some of a value without a flat bit layout, such as an unpacked structure
+bool writeCoversReads(const AstVarRef* refp, bool exact);
 // The number of sensitivities changeSenTree makes of the bits 'ranges' of a variable, counted
 // only up to just over 'limit'
 size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ranges,
@@ -170,11 +173,12 @@ public:
         return false;
     }
 };
-// The sensitivity tree, from 'finder', of a hybrid process run by a change of any of 'vscps',
-// in the order 'procp' reads them, or of the bits 'triggers' lists
+// The sensitivity tree, from 'finder', of a process run by a change of any of 'vscps', in the
+// order 'procp' reads them, or of the bits 'triggers' lists: a hybrid one, also run at time zero,
+// or for 'edge' ET_CHANGED, a clocked one
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
-                          const ReadRangesList& triggers);
+                          const ReadRangesList& triggers, VEdgeType edge = VEdgeType::ET_HYBRID);
 
 // Call 'f' with each scope. V3Scope puts each in the statements of its module, the top one in
 // the AstTopScope there, so its logic is found without walking the bodies of the logic.
