@@ -30,11 +30,12 @@ module t (
   wire e = (crc[29] & crc[33]) && live;
   int passes[NPROP];
   int fails[NPROP];
-  // Known limit: 181 passes and no failure, where attempts pass 195 times and fail 6 times
+  // Known limit: 175 passes and 6 failures, where attempts pass 195 times and fail 6 times:
+  // passes of attempts of different lengths ending together count once
   assert property (@(posedge clk) disable iff (cyc > END) a |-> (##[1:2] b) or (##3 c))
     ++passes[0];
   else ++fails[0];
-  // Known limit: 204 passes and no failure, where attempts pass 187 times and fail 14 times
+  // Known limit: 177 passes and 14 failures, where attempts pass 187 times and fail 14 times
   assert property (@(posedge clk) disable iff (cyc > END) a |-> (b [*1:2]) or (c ##1 a))
     ++passes[1];
   else ++fails[1];
@@ -101,7 +102,7 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) c or (a |-> always [0:2] b))
     ++passes[15];
   else ++fails[15];
-  // Known limit: 96 passes and 96 failures, where attempts pass 82 times and fail 119 times
+  // Known limit: 82 passes and 104 failures, where attempts pass 82 times and fail 119 times
   assert property (@(posedge clk) disable iff (cyc > END) not ((a ##1 b) or (a ##[2:3] c)))
     ++passes[16];
   else ++fails[16];
@@ -172,10 +173,10 @@ module t (
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == END + 2) begin
-      `checkd(passes[0], 181);
-      `checkd(fails[0], 0);
-      `checkd(passes[1], 204);
-      `checkd(fails[1], 0);
+      `checkd(passes[0], 175);
+      `checkd(fails[0], 6);
+      `checkd(passes[1], 177);
+      `checkd(fails[1], 14);
       `checkd(passes[2], 233);
       `checkd(fails[2], 0);
       `checkd(passes[3], 173);
@@ -204,8 +205,8 @@ module t (
       `checkd(fails[14], 0);
       `checkd(passes[15], 139);
       `checkd(fails[15], 65);
-      `checkd(passes[16], 96);
-      `checkd(fails[16], 96);
+      `checkd(passes[16], 82);
+      `checkd(fails[16], 104);
       `checkd(passes[17], 77);
       `checkd(fails[17], 0);
       `checkd(passes[18], 0);
