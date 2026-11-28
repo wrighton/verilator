@@ -548,6 +548,8 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
+            // Iterating removes the sensitivity, so keep that it was one
+            nodep->comboStar(true);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
