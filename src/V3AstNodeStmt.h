@@ -429,6 +429,7 @@ public:
     bool caseMatches() const { return m_caseType == VCaseType::CT_CASEMATCHES; }
     bool caseSimple() const { return m_caseType == VCaseType::CT_CASE; }
     void caseInsideSet() { m_caseType = VCaseType::CT_CASEINSIDE; }
+    void caseSimpleSet() { m_caseType = VCaseType::CT_CASE; }
     void caseMatchesSet() { m_caseType = VCaseType::CT_CASEMATCHES; }
     bool fullPragma() const { return m_fullPragma; }
     void fullPragma(bool flag) { m_fullPragma = flag; }
