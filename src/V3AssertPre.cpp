@@ -1627,9 +1627,39 @@ private:
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }  // LCOV_EXCL_STOP
-        if (AstLogNot* const notp = VN_CAST(nodep->backp(), LogNot)) {
-            notp->replaceWith(nodep->unlinkFrBack());
-            VL_DO_DANGLING(pushDeletep(notp), notp);
+        // 'not p' passes where p fails, and fails where p passes, also vacuously (IEEE 1800-2023
+        // 16.12.3): the 'not's are dropped, an odd number of them swapping the clauses of p. At
+        // the end of simulation only failures are reported, so there p failing is dropped.
+        if (VN_IS(nodep->backp(), LogNot)) {
+            bool negated = false;
+            while (AstLogNot* const notp = VN_CAST(nodep->backp(), LogNot)) {
+                notp->replaceWith(nodep->unlinkFrBack());
+                VL_DO_DANGLING(pushDeletep(notp), notp);
+                negated = !negated;
+            }
+            if (negated) {
+                std::vector<AstPExprClause*> clauseps;
+                nodep->bodyp()->foreach(
+                    [&](AstPExprClause* clausep) { clauseps.push_back(clausep); });
+                for (AstPExprClause* const clausep : clauseps) {
+                    clausep->replaceWith(
+                        new AstPExprClause{clausep->fileline(), !clausep->pass()});
+                    VL_DO_DANGLING(pushDeletep(clausep), clausep);
+                }
+                clauseps.clear();
+                if (nodep->finalp()) {
+                    nodep->finalp()->foreach(
+                        [&](AstPExprClause* clausep) { clauseps.push_back(clausep); });
+                }
+                for (AstPExprClause* const clausep : clauseps) {
+                    if (clausep->pass()) {
+                        clausep->replaceWith(new AstPExprClause{clausep->fileline(), false});
+                    } else {
+                        clausep->unlinkFrBack();
+                    }
+                    VL_DO_DANGLING(pushDeletep(clausep), clausep);
+                }
+            }
             iterate(nodep);
             return;
         }
