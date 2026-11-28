@@ -1188,6 +1188,10 @@ class SvaNfaBuilder final {
         int length = 0;  // Offset of its last clock tick
     };
     static constexpr size_t MAX_FIXED_OR_OPERANDS = 4;  // Limits the 2^n operand sets tracked
+    // Limits the operands with the alternatives of their ranges, see newFixedAlternatives
+    static constexpr size_t MAX_FIXED_OR_ALTERNATIVES = 8;
+    // Limits the count of a repetition range so expanded, decided before any is built
+    static constexpr unsigned MAX_FIXED_OR_REPETITION = 32;
     static constexpr size_t MAX_FIXED_OR_TRANSITIONS = 1024;  // Limits their transitions
     // Sampled checks of an operand at clock offset 'offset', true if it has none there
     static AstNodeExpr* newOperandCondp(const FixedOrOperand& op, int offset, FileLine* flp) {
@@ -1257,6 +1261,87 @@ class SvaNfaBuilder final {
         }
         return transitions;
     }
+    // The alternatives of a sequence of bounded length, each a sequence of fixed length of boolean
+    // leaves, appended to alts as new trees: a ranged cycle delay `##[m:n]` matches as each of
+    // `##m` to `##n`, and a consecutive repetition range `x[*m:n]` as each of `x[*m]` to `x[*n]`
+    // (IEEE 1800-2023 16.9.2), and a sequence 'or' as each of its operands (16.9.7). False if
+    // there would be more than limit alternatives, or for another sequence.
+    static bool newFixedAlternatives(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& alts,
+                                     size_t limit) {
+        std::map<int, std::vector<AstNodeExpr*>> checks;
+        if (flattenFixedSeq(nodep, 0, checks)) {
+            alts.push_back(nodep->cloneTreePure(false));
+            return alts.size() <= limit;
+        }
+        const auto freeAll = [](std::vector<AstNodeExpr*>& ps) {
+            for (AstNodeExpr*& p : ps) VL_DO_DANGLING(p->deleteTree(), p);
+            ps.clear();
+        };
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return newFixedAlternatives(orp->lhsp(), alts, limit)
+                   && newFixedAlternatives(orp->rhsp(), alts, limit);
+        }
+        if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            const AstConst* const minp = VN_CAST(repp->countp(), Const);
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            if (!minp || !maxp || !isPlainBoolean(repp->exprp())) return false;
+            const unsigned minCount = minp->toUInt();
+            const unsigned maxCount = maxp->toUInt();
+            if (!minCount || maxCount > MAX_FIXED_OR_REPETITION
+                || maxCount - minCount + 1 + alts.size() > limit) {
+                return false;
+            }
+            FileLine* const flp = repp->fileline();
+            for (unsigned count = minCount; count <= maxCount; ++count) {
+                // `x[*k]` is `x ##1 x ... ##1 x`
+                AstNodeExpr* chainp = repp->exprp()->cloneTreePure(false);
+                for (unsigned i = 1; i < count; ++i) {
+                    chainp
+                        = new AstSExpr{flp, chainp, new AstDelay{flp, new AstConst{flp, 1U}, true},
+                                       repp->exprp()->cloneTreePure(false)};
+                }
+                alts.push_back(chainp);
+            }
+            return true;
+        }
+        AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        if (!sexprp) return false;
+        const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) return false;
+        const unsigned minCount = getConstUInt(delayp->lhsp());
+        const unsigned maxCount = delayp->isRangeDelay() ? getConstUInt(delayp->rhsp()) : minCount;
+        std::vector<AstNodeExpr*> preAlts;
+        std::vector<AstNodeExpr*> exprAlts;
+        if (sexprp->preExprp() && !newFixedAlternatives(sexprp->preExprp(), preAlts, limit)) {
+            freeAll(preAlts);
+            return false;
+        }
+        if (!newFixedAlternatives(sexprp->exprp(), exprAlts, limit)) {
+            freeAll(preAlts);
+            freeAll(exprAlts);
+            return false;
+        }
+        const size_t count
+            = (maxCount - minCount + 1) * std::max<size_t>(preAlts.size(), 1) * exprAlts.size();
+        bool fits = count + alts.size() <= limit;
+        FileLine* const flp = sexprp->fileline();
+        for (unsigned delay = minCount; fits && delay <= maxCount; ++delay) {
+            for (size_t i = 0; i < std::max<size_t>(preAlts.size(), 1); ++i) {
+                for (AstNodeExpr* const exprAltp : exprAlts) {
+                    AstDelay* const newDelayp = new AstDelay{flp, new AstConst{flp, delay}, true};
+                    AstNodeExpr* const exprp = exprAltp->cloneTreePure(false);
+                    alts.push_back(preAlts.empty()
+                                       ? new AstSExpr{flp, newDelayp, exprp}
+                                       : new AstSExpr{flp, preAlts[i]->cloneTreePure(false),
+                                                      newDelayp, exprp});
+                }  // LCOV_EXCL_LINE -- closing a range-for body, instrumented in debug only
+            }
+        }
+        freeAll(preAlts);
+        freeAll(exprAlts);
+        return fits;
+    }
+
     BuildResult buildFixedSeqOrProp(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                     SvaStateVertex* entryVtxp, FileLine* flp) {
         // It holds when any operand matches, and fails once all have failed (IEEE 1800-2023
@@ -1267,6 +1352,37 @@ class SvaNfaBuilder final {
         collectOrOperands(lhsp, opps);
         collectOrOperands(rhsp, opps);
         if (opps.size() > MAX_FIXED_OR_OPERANDS) return BuildResult::fail();
+        // An operand of bounded length is an 'or' of the alternatives of its ranges, also of a
+        // ranged delay at its end; those of an operand fail with it. The new trees are deleted
+        // below once their checks are built.
+        std::vector<AstNodeExpr*> altps;
+        {
+            std::vector<AstNodeExpr*> expanded;
+            bool fits = true;
+            for (AstNodeExpr* const opp : opps) {
+                std::map<int, std::vector<AstNodeExpr*>> checks;
+                if (flattenFixedSeq(opp, 0, checks)) {
+                    expanded.push_back(opp);
+                    continue;
+                }
+                const size_t first = altps.size();
+                if (VN_IS(opp, PropAlways) || isPropertyOperand(opp)
+                    || !newFixedAlternatives(
+                        opp, altps, MAX_FIXED_OR_ALTERNATIVES - expanded.size() + first)) {
+                    fits = false;
+                    break;
+                }
+                for (size_t i = first; i < altps.size(); ++i) expanded.push_back(altps[i]);
+            }
+            if (!fits || expanded.size() > MAX_FIXED_OR_ALTERNATIVES) {
+                for (AstNodeExpr*& altp : altps) VL_DO_DANGLING(altp->deleteTree(), altp);
+                return BuildResult::fail();
+            }
+            opps = std::move(expanded);
+        }
+        const auto freeAlts = [&]() {
+            for (AstNodeExpr*& altp : altps) VL_DO_DANGLING(altp->deleteTree(), altp);
+        };
         std::vector<FixedOrOperand> ops(opps.size());
         std::set<int> offsets{0};  // Offsets of the start, and where an operand checks or ends
         // A strong always also fails at the end of simulation before its last tick (IEEE
@@ -1276,15 +1392,20 @@ class SvaNfaBuilder final {
             const AstPropAlways* const alwaysp = VN_CAST(opps[i], PropAlways);
             // cppcheck-suppress knownConditionTrueFalse
             if (alwaysp && alwaysp->isStrong() && !m_noEosFailure) strongMask |= 1U << i;
-            if (!flattenFixedSeq(opps[i], 0, ops[i].checks)) return BuildResult::fail();
+            if (!flattenFixedSeq(opps[i], 0, ops[i].checks)) {
+                freeAlts();  // LCOV_EXCL_LINE
+                return BuildResult::fail();  // LCOV_EXCL_LINE
+            }
             for (const auto& offsetChecks : ops[i].checks) offsets.insert(offsetChecks.first);
             // The offset of the last check, also of an implication of one tick
             ops[i].length = ops[i].checks.empty() ? 0 : ops[i].checks.rbegin()->first;
             offsets.insert(ops[i].length);
         }
         // More transitions keep the merge vertex, as an 'or' that is not of fixed-length operands
-        if (fixedOrTransitions(ops, offsets) > MAX_FIXED_OR_TRANSITIONS)
+        if (fixedOrTransitions(ops, offsets) > MAX_FIXED_OR_TRANSITIONS) {
+            freeAlts();
             return BuildResult::fail();
+        }
         SvaStateVertex* const matchVtxp = scopedCreateVertex();
         SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
         sinkVtxp->m_isRejectSink = true;
@@ -1354,6 +1475,7 @@ class SvaNfaBuilder final {
             livep = std::move(nextp);
         }
         V3Stats::addStatSum("Assertions, NFA 'or' operand set transitions", transitions);
+        freeAlts();
         return {matchVtxp, nullptr, {}};
     }
     // The conjunction of the checks of a sequence of boolean leaves with no cycle delay, or
