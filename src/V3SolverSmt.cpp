@@ -2101,6 +2101,27 @@ class ConstraintExprVisitor final : public VNVisitor {
         const AstClass* const classp = VN_CAST(varp->user2p(), Class);
         return classp && classp->user2p() == varp;
     }
+    // A clone of the text textp of a member read without its rand_mode choices, which read the
+    // object holding the member: the member's solver name, read also through a null handle
+    static AstNodeExpr* newSolverNamep(AstNodeExpr* textp) {
+        AstNodeExpr* namep = textp->cloneTree(false);
+        std::vector<AstCond*> gatesp;
+        namep->foreach([&](AstCond* condp) {
+            if (isRandModeGate(condp->condp())) gatesp.push_back(condp);
+        });
+        // Inner choices first, as an outer one's branches may hold them
+        for (auto it = gatesp.rbegin(); it != gatesp.rend(); ++it) {
+            AstCond* const condp = *it;
+            AstNodeExpr* const thenp = condp->thenp()->unlinkFrBack();
+            if (condp == namep) {
+                namep = thenp;
+            } else {
+                condp->replaceWith(thenp);
+            }
+            VL_DO_DANGLING(condp->deleteTree(), condp);
+        }
+        return namep;
+    }
     // Lift a rand_mode Cond above the (select ...) chain of a frozen array element.
     bool hoistRandModeOverSelectAndMember(AstSFormatF* newp, AstNodeExpr* origp) {
         if (m_deferRandModeHoist) return false;
@@ -2221,7 +2242,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstCMethodHard* const readp = new AstCMethodHard{
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
             VCMethod::RANDOMIZER_NULL_READ, namep};
-        readp->addPinsp(textp->cloneTree(false));
+        readp->addPinsp(newSolverNamep(textp));
         readp->dtypeSetString();
         // A nonexistent element, like an index out of bounds, is not read, see m_conditionp
         if (m_conditionp) {
