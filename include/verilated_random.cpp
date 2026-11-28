@@ -1176,6 +1176,11 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
 bool VlRandomizer::unigen2(VlRNG& rngr, VlSolverSession& sess,
                            const std::vector<std::string>& uniqueExprs) VL_REQUIRES(sess.m_mutex) {
     if (!m_softConstraints.empty()) return false;
+    // A variable of no width, as a class handle compared in a constraint, has no values to
+    // enumerate, and makes a query the solver rejects, which the plain solve reports
+    for (const auto& var : m_vars) {
+        if (VL_UNLIKELY(!var.second->width())) return false;
+    }
 
     const size_t currentHash = hashConstraints(uniqueExprs);
     // Params and batch are computed for specific constraint set, so drop them
@@ -1784,6 +1789,7 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
 void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
                         const char* filename, uint32_t linenum, const char* source) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    if (VL_UNLIKELY(!m_unsupportedRead.empty())) unsupportedReadFail(filename, linenum);
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
     // before markRandc() marks its randc variables, so whether the names are needed isn't
@@ -1806,6 +1812,7 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 void VlRandomizer::soft(std::string constraint, const char* filename, uint32_t linenum,
                         const char* /*source*/) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    if (VL_UNLIKELY(!m_unsupportedRead.empty())) unsupportedReadFail(filename, linenum);
     m_softConstraints.emplace_back(std::move(constraint));
 }
 
@@ -1843,8 +1850,24 @@ std::string VlRandomizer::null_read(const std::string& name, const std::string& 
     return smtName;
 }
 
+void VlRandomizer::unsupported_read(const std::string& name) {
+    if (m_unsupportedRead.empty()) m_unsupportedRead = name;
+}
+
+void VlRandomizer::unsupportedReadFail(const char* filename, uint32_t linenum) {
+    if (m_nullRead.empty()) {
+        m_nullRead = "randomize() constraint reads '" + m_unsupportedRead
+                     + "' through a class handle in a rand unpacked struct, which is not "
+                       "supported yet, so randomize() returns 0; warned once per constraint";
+        m_nullReadFilename = filename;
+        m_nullReadLinenum = linenum;
+    }
+    m_unsupportedRead.clear();
+}
+
 void VlRandomizer::clearConstraints() {
     m_nullReads.clear();
+    m_unsupportedRead.clear();
     m_nullRead.clear();
     m_nullReadFilename = nullptr;
     m_constraints.clear();
