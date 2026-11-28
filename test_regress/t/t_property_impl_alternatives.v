@@ -32,7 +32,8 @@ module t (
 
   // Test: an antecedent of two lengths
   int fails0 = 0;
-  assert property (@(posedge clk) (a ##[0:1] b) |-> ##1 c)
+  int passes0 = 0;
+  assert property (@(posedge clk) (a ##[0:1] b) |-> ##1 c) ++passes0;
   else ++fails0;
   function automatic int failTick0(int t);
     int ft;
@@ -46,7 +47,8 @@ module t (
 
   // Test: a ranged delay of three lengths, non-overlapped
   int fails1 = 0;
-  assert property (@(posedge clk) (a ##[1:3] b) |=> c ##1 d)
+  int passes1 = 0;
+  assert property (@(posedge clk) (a ##[1:3] b) |=> c ##1 d) ++passes1;
   else ++fails1;
   function automatic int failTick1(int t);
     int ft;
@@ -68,7 +70,8 @@ module t (
 
   // Test: a repetition range, and a repetition in the consequent
   int fails2 = 0;
-  assert property (@(posedge clk) (a [*1:3]) |-> c [*2])
+  int passes2 = 0;
+  assert property (@(posedge clk) (a [*1:3]) |-> c [*2]) ++passes2;
   else ++fails2;
   function automatic int failTick2(int t);
     int ft;
@@ -90,7 +93,8 @@ module t (
 
   // Test: a sequence 'or'
   int fails3 = 0;
-  assert property (@(posedge clk) ((a ##1 b) or e) |-> c)
+  int passes3 = 0;
+  assert property (@(posedge clk) ((a ##1 b) or e) |-> c) ++passes3;
   else ++fails3;
   function automatic int failTick3(int t);
     int ft;
@@ -104,7 +108,8 @@ module t (
 
   // Test: two ranged delays
   int fails4 = 0;
-  assert property (@(posedge clk) (a ##[1:2] b ##[0:1] e) |-> ##2 c ##1 d)
+  int passes4 = 0;
+  assert property (@(posedge clk) (a ##[1:2] b ##[0:1] e) |-> ##2 c ##1 d) ++passes4;
   else ++fails4;
   function automatic int failTick4(int t);
     int ft;
@@ -188,6 +193,46 @@ module t (
   assert property (@(posedge clk) (a ##[0:1] b) |-> not (c ##1 d))
   else ++failsNegated;
 
+  // Test: with a disable condition, passing
+  int fails8 = 0;
+  int passes8 = 0;
+  assert property (@(posedge clk) disable iff (rst) (a ##[0:1] b) |=> c) ++passes8;
+  else ++fails8;
+  function automatic int failTick8(int t);
+    int ft;
+    ft = -1;
+    if (ha[t + 0] && hb[t + 0] && !hc[t + 1] && (ft < 0 || t + 1 < ft))
+      ft = t + 1;
+    if (ha[t + 0] && hb[t + 1] && !hc[t + 2] && (ft < 0 || t + 2 < ft))
+      ft = t + 2;
+    // A disable condition during the attempt ends it
+    if (ft >= 0) for (int k = t; k <= ft; ++k) if (hrst[k]) return -1;
+    return ft;
+  endfunction
+  // Whether an attempt starting on tick t that does not fail is disabled before it passes:
+  // on the end of the consequent of each alternative matching its antecedent, or on the
+  // failing antecedent check of each other one
+  function automatic bit disabledPass8(int t);
+    int pt;
+    pt = t;
+    begin
+      int at;
+      at = t + 1;
+      if (!hb[t + 0]) at = t + 0;
+      if (!ha[t + 0]) at = t + 0;
+      if (at > pt) pt = at;
+    end
+    begin
+      int at;
+      at = t + 2;
+      if (!hb[t + 1]) at = t + 1;
+      if (!ha[t + 0]) at = t + 0;
+      if (at > pt) pt = at;
+    end
+    for (int k = t; k <= pt; ++k) if (hrst[k]) return 1;
+    return 0;
+  endfunction
+
   // Test: an implication of more transitions between such sets than are tracked, here never
   // failing
   int failsOverLimit = 0;
@@ -208,7 +253,8 @@ module t (
 
   always @(negedge clk) begin
     if (cyc == 220) begin
-      automatic int expFails[8] = '{default: 0};
+      automatic int expFails[9] = '{default: 0};
+      automatic int expPasses[9] = '{default: 0};
       for (int t = 0; t < 200; ++t) begin
         if (failTick0(t) >= 0) ++expFails[0];
         if (failTick1(t) >= 0) ++expFails[1];
@@ -218,15 +264,32 @@ module t (
         if (failTick5(t) >= 0) ++expFails[5];
         if (failTick6(t) >= 0) ++expFails[6];
         if (failTick7(t) >= 0) ++expFails[7];
+        if (failTick8(t) >= 0) ++expFails[8];
+      end
+      // An attempt that does not fail passes once, those from cycle 200 on vacuously as they start
+      for (int t = 0; t < 220; ++t) begin
+        if (failTick0(t) < 0) ++expPasses[0];
+        if (failTick1(t) < 0) ++expPasses[1];
+        if (failTick2(t) < 0) ++expPasses[2];
+        if (failTick3(t) < 0) ++expPasses[3];
+        if (failTick4(t) < 0) ++expPasses[4];
+        if (failTick8(t) < 0 && !disabledPass8(t)) ++expPasses[8];
       end
       `checkd(fails0, expFails[0]);
+      `checkd(passes0, expPasses[0]);
       `checkd(fails1, expFails[1]);
+      `checkd(passes1, expPasses[1]);
       `checkd(fails2, expFails[2]);
+      `checkd(passes2, expPasses[2]);
       `checkd(fails3, expFails[3]);
+      `checkd(passes3, expPasses[3]);
       `checkd(fails4, expFails[4]);
+      `checkd(passes4, expPasses[4]);
       `checkd(fails5, expFails[5]);
       `checkd(fails6, expFails[6]);
       `checkd(fails7, expFails[7]);
+      `checkd(fails8, expFails[8]);
+      `checkd(passes8, expPasses[8]);
       `checkd(failsNegated, 14);
       `checkd(failsOverLimit, 0);
       $write("*-* All Finished *-*\n");
