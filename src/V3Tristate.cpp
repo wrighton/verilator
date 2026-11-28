@@ -2232,6 +2232,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
             return enabledValueReads(extendp->lhsp(), varps);
         }
+        if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
+            return enabledValueReads(extendp->lhsp(), varps);
+        }
         return VN_IS(nodep, Const);
     }
     void markTristateValueAssigns(AstNodeModule* nodep) {
@@ -2503,6 +2506,19 @@ class TristateVisitor final : public TristateBaseVisitor {
             FileLine* const fl = nodep->fileline();
             nodep->lhsp()->user1p(nullptr);
             nodep->user1p(new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, nodep->width()}});
+            m_tgraph.didProcess(nodep);
+        }
+    }
+    void visit(AstExtendS* nodep) override {
+        iterateChildren(nodep);
+        if (m_graphing) {
+            associateLogic(nodep->lhsp(), nodep);
+        } else if (AstNodeExpr* const enp = VN_CAST(nodep->lhsp()->user1p(), NodeExpr)) {
+            UINFO(9, dbgState() << nodep);
+            // The bits a sign extension adds copy the sign bit, so its enable too
+            FileLine* const fl = nodep->fileline();
+            nodep->lhsp()->user1p(nullptr);
+            nodep->user1p(new AstExtendS{fl, enp, nodep->width()});
             m_tgraph.didProcess(nodep);
         }
     }
