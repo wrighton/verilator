@@ -94,7 +94,7 @@ module t;
   else ++fails[14];
   assert property (@(posedge clk) bu |-> (##[0:1] cu [* 3:$]))
   else ++fails[15];
-  // Too long to monitor: rejected once its last candidate could end (known limit)
+  // Too long to monitor, so counted, see t_sequence_range_rep_long
   assert property (@(posedge clk) b |-> (##[0:1] c [* 33]))
   else ++fails[16];
   assert property (@(posedge clk) bm |-> (##[0:1] cm [* 9]))
