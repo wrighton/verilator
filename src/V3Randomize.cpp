@@ -261,6 +261,53 @@ static bool reachesThroughRandHandle(const AstClass* classp, const AstClass* dec
 //######################################################################
 // Visitor that marks classes needing a randomize() method
 
+// Whether a constraint item of the objects of a rand handle array, solved by the object holding
+// the array, reads a rand field of the objects that is not a solver variable of them: an object,
+// unless arraysOnly, or an array, unless an element of one that is (see
+// createWriteVarForClassFields), not the array as a whole, as unique or the array's methods read
+
+class NonSolverFieldReadVisitor final : public VNVisitorConst {
+    const bool m_arraysOnly;  // Only arrays count
+    const bool m_solvesArrays;  // The solve has the arrays V3Randomize::isSolverElemArray
+    bool m_selected = false;  // Under an element select, as its array
+    bool m_found = false;  // Such a read found
+
+    void visit(AstArraySel* nodep) override {
+        {
+            VL_RESTORER(m_selected);
+            m_selected = true;
+            iterateConst(nodep->fromp());
+        }
+        VL_RESTORER(m_selected);
+        m_selected = false;
+        iterateConst(nodep->bitp());
+    }
+    void visit(AstVarRef* nodep) override {
+        const AstVar* const varp = nodep->varp();
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        if (!varp->isClassMember() || !varp->rand().isRandomizable()) return;
+        if (!m_arraysOnly && VN_IS(dtypep, ClassRefDType)) m_found = true;
+        if (dtypep->isNonPackedArray()
+            && !(m_selected && m_solvesArrays && V3Randomize::isSolverElemArray(dtypep))) {
+            m_found = true;
+        }
+    }
+    void visit(AstNode* nodep) override {
+        VL_RESTORER(m_selected);
+        m_selected = false;
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    NonSolverFieldReadVisitor(AstNode* nodep, bool arraysOnly, bool solvesArrays)
+        : m_arraysOnly{arraysOnly}
+        , m_solvesArrays{solvesArrays} {
+        iterateConst(nodep);
+    }
+    ~NonSolverFieldReadVisitor() override = default;
+    bool found() const { return m_found; }
+};
+
 class RandomizeMarkVisitor final : public VNVisitor {
     // NODE STATE
     // Cleared on Netlist
@@ -291,6 +338,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstClass*> m_elemMemberClassps;
     // Dropped constraint items already reported
     std::unordered_set<const AstNode*> m_droppedReportedps;
+    bool m_solvesElemArrays
+        = false;  // Array members of the objects are solved, see dropNonSolverItems
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -650,23 +699,17 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // Whether nodep reads a rand field that is an array or object, which is not a solver
     // variable of the elements of a rand handle array (see createWriteVarForClassFields)
-    static bool readsNonSolverField(const AstNode* const nodep, bool arraysOnly = false) {
-        return nodep->exists([arraysOnly](const AstVarRef* const refp) {
-            const AstVar* const varp = refp->varp();
-            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            return varp->isClassMember() && varp->rand().isRandomizable()
-                   && ((!arraysOnly && VN_IS(dtypep, ClassRefDType))
-                       || dtypep->isNonPackedArray());
-        });
+    bool readsNonSolverField(AstNode* const nodep, bool arraysOnly = false) const {
+        return NonSolverFieldReadVisitor{nodep, arraysOnly, m_solvesElemArrays}.found();
     }
     // Whether constraint item origp, dropped, reads an array that is not a solver variable of
     // the elements itself, not only through the items of an if or a foreach. Its constraint is
     // then not solved on the array, which is not randomized either, a silent wrong result.
-    static bool dropsArrayConstraint(const AstNode* const origp) {
-        if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
+    bool dropsArrayConstraint(AstNode* const origp) const {
+        if (AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
             return readsNonSolverField(ifp->condp(), true);
         }
-        if (const AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
+        if (AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
             // Over a fixed-size array the loop does not read the array's values
             const AstNodeExpr* const fromp = foreachp->headerp()->fromp();
             const bool fixedFrom
@@ -678,15 +721,15 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
     // which stays ignored. Of an if or a foreach that does not in its condition or header,
     // only the items that do are dropped, and their other items are solved.
-    bool isDroppedItem(const AstNode* const origp, AstNode* const clonep) {
-        if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
+    bool isDroppedItem(AstNode* const origp, AstNode* const clonep) {
+        if (AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
             if (readsNonSolverField(ifp->condp())) return true;
             AstConstraintIf* const cloneIfp = VN_AS(clonep, ConstraintIf);
             dropNonSolverItems(ifp->thensp(), cloneIfp->thensp());
             dropNonSolverItems(ifp->elsesp(), cloneIfp->elsesp());
             return !cloneIfp->thensp() && !cloneIfp->elsesp();
         }
-        if (const AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
+        if (AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
             // Over a fixed-size array the loop does not read the array's values
             const AstNodeExpr* const fromp = foreachp->headerp()->fromp();
             const bool fixedFrom
@@ -699,7 +742,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return readsNonSolverField(origp);
     }
     // Drop such items of the clones clonesp of the items origsp, in the same order
-    void dropNonSolverItems(const AstNode* origp, AstNode* clonep) {
+    void dropNonSolverItems(AstNode* origp, AstNode* clonep) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
             if (isDroppedItem(origp, clonep)) {
@@ -803,7 +846,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
             elemp->dtypep(elemRefDtp);
             AstConstraint* const cloneConstrp
                 = cloneObjectConstraint(constrp, elemp, prefix, targetClassp);
-            if (cloneConstrp) dropNonSolverItems(constrp->itemsp(), cloneConstrp->itemsp());
+            if (cloneConstrp) {
+                // The array members of the objects of an array of this object are solved with
+                // them; those of an array reached through a member object are not
+                VL_RESTORER(m_solvesElemArrays);
+                m_solvesElemArrays = !arrSelp;
+                dropNonSolverItems(constrp->itemsp(), cloneConstrp->itemsp());
+            }
             if (!cloneConstrp || !cloneConstrp->itemsp()) {
                 if (cloneConstrp) VL_DO_DANGLING(cloneConstrp->deleteTree(), cloneConstrp);
                 VL_DO_DANGLING(elemp->deleteTree(), elemp);
@@ -1718,7 +1767,7 @@ class RandomizeVisitor final : public VNVisitor {
                                                  // mode state var names
     V3UniqueNames m_inlineUniqueStdName{"__VStdrand"};
     V3UniqueNames m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
-    std::unordered_set<const AstVar*> m_constraintReadps;  // Variables constraints read
+    std::unordered_set<const AstVar*> m_constraintReadps;  // Variables read by constraints, inline
     std::map<const AstClass*, AstFunc*> m_elemObjsFuncps;  // See getCreateElemObjsFunc
     std::unordered_set<const AstClass*> m_globalOwnerClassps;  // See classOwnsGlobalConstraint
     VMemberMap m_memberMap;  // Member names cached for fast lookup
@@ -3532,12 +3581,7 @@ public:
         nodep->foreach([&](const AstClass* const classp) {
             if (classOwnsGlobalConstraint(classp)) m_globalOwnerClassps.insert(classp);
         });
-        nodep->foreach([&](const AstConstraint* const constrp) {
-            constrp->foreach(
-                [&](const AstNodeVarRef* const refp) { m_constraintReadps.insert(refp->varp()); });
-            constrp->foreach(
-                [&](const AstMemberRef* const refp) { m_constraintReadps.insert(refp->varp()); });
-        });
+        V3Randomize::constraintReadVars(nodep, m_constraintReadps);
 
         iterate(nodep);
         nodep->foreach([&](AstConstraint* constrp) {
@@ -3550,14 +3594,171 @@ public:
 //######################################################################
 // Randomize method class functions
 
+//######################################################################
+// Inline constraints of randomize() calls read the members of the object randomized through its
+// lambda argument; other variables they read are state
+
+// What an access path starts from, through members and selects
+static const AstNode* pathRootp(const AstNode* nodep) {
+    while (true) {
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            nodep = refp->fromp();
+        } else if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            nodep = selp->fromp();
+        } else {
+            return nodep;
+        }
+    }
+}
+
+//######################################################################
+// Drop the constraint items of a class reading as a whole an array member of the objects of a
+// rand handle array it holds, before any constraint of those objects is cloned into it
+
+class RandomizeElemArrayWholeFilter final : public VNVisitorConst {
+    const bool m_inline;  // Of inline constraints, reading the members of the object randomized
+    bool m_selected = false;  // Under an element select, as its array
+    bool m_found = false;  // Such a read found
+
+    void visit(AstArraySel* nodep) override {
+        {
+            VL_RESTORER(m_selected);
+            m_selected = true;
+            iterateConst(nodep->fromp());
+        }
+        VL_RESTORER(m_selected);
+        m_selected = false;
+        iterateConst(nodep->bitp());
+    }
+    void visit(AstMemberRef* nodep) override {
+        // A rand array of the objects of a rand handle array, that the solve has as a variable
+        // held by this object, or by the object randomized of inline constraints, through its
+        // lambda argument (other variables inline constraints read are state)
+        const AstNodeSel* const elemp = VN_CAST(nodep->fromp(), NodeSel);
+        const AstNodeExpr* const arrp = elemp ? elemp->fromp() : nullptr;
+        const AstVarRef* const arrRefp = VN_CAST(arrp, VarRef);
+        const AstMemberRef* const arrMemberp = VN_CAST(arrp, MemberRef);
+        const AstVar* arrVarp = nullptr;
+        if (!m_inline && arrRefp) {
+            arrVarp = arrRefp->varp();
+        } else if (m_inline && arrMemberp && VN_IS(arrMemberp->fromp(), LambdaArgRef)) {
+            arrVarp = arrMemberp->varp();
+        }
+        if (!m_selected && arrVarp && arrVarp->rand().isRandomizable()
+            && nodep->varp()->rand().isRandomizable()
+            && V3Randomize::isSolverElemArray(nodep->varp()->dtypep())) {
+            m_found = true;
+        }
+        VL_RESTORER(m_selected);
+        m_selected = false;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        VL_RESTORER(m_selected);
+        m_selected = false;
+        iterateChildrenConst(nodep);
+    }
+    RandomizeElemArrayWholeFilter(AstNode* nodep, bool inlined)
+        : m_inline{inlined} {
+        iterateConst(nodep);
+    }
+
+    // Whether nodep reads such an array as a whole, as unique or the array's methods do, which
+    // the solve does not support
+    static bool readsElemArrayWhole(AstNode* nodep, bool inlined) {
+        return RandomizeElemArrayWholeFilter{nodep, inlined}.m_found;
+    }
+    // Whether constraint item itemp is dropped as it reads such an array as a whole (reported), or
+    // is left empty by dropping its items: of an if or a foreach that does not in its condition or
+    // header, only the items that do are dropped
+    static bool isElemArrayWholeItem(AstNode* const itemp, bool inlined, bool& reportr,
+                                     VNDeleter& deleter) {
+        reportr = false;
+        if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
+            if (readsElemArrayWhole(ifp->condp(), inlined)) return reportr = true;
+            const bool dropped = dropElemArrayWholeItems(ifp->thensp(), inlined, deleter)
+                                 | dropElemArrayWholeItems(ifp->elsesp(), inlined, deleter);
+            return dropped && !ifp->thensp() && !ifp->elsesp();
+        }
+        if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+            // Its header reads the size of such an array only, which is fixed
+            return dropElemArrayWholeItems(foreachp->bodyp(), inlined, deleter)
+                   && !foreachp->bodyp();
+        }
+        return reportr = readsElemArrayWhole(itemp, inlined);
+    }
+    // Drop and report such items of itemsp; whether any is
+    static bool dropElemArrayWholeItems(AstNode* itemsp, bool inlined, VNDeleter& deleter) {
+        bool dropped = false;
+        for (AstNode* nextp; itemsp; itemsp = nextp) {
+            nextp = itemsp->nextp();
+            bool report;
+            if (!isElemArrayWholeItem(itemsp, inlined, report, deleter)) continue;
+            dropped = true;
+            if (report) {
+                itemsp->v3warn(CONSTRAINTIGN,
+                               "Unsupported: Constraint item reading an array member of"
+                               " an element of a rand class handle array as a whole,"
+                               " as unique or an array method does; ignored.");
+            }
+            deleter.pushDeletep(itemsp->unlinkFrBack());
+        }
+        return dropped;
+    }
+
+public:
+    ~RandomizeElemArrayWholeFilter() override = default;
+    // Drop such items of the constraints of nodep
+    static void apply(AstNetlist* nodep) {
+        VNDeleter deleter;
+        nodep->foreach([&](AstConstraint* const constrp) {
+            dropElemArrayWholeItems(constrp->itemsp(), false, deleter);
+        });
+        // And of the inline constraints of randomize() calls; of none left, as randomize()
+        nodep->foreach([&](AstNodeFTaskRef* const refp) {
+            AstWith* const withp = refp->withp();
+            if (!withp || !dropElemArrayWholeItems(withp->exprp(), true, deleter)) return;
+            if (!withp->exprp()) {
+                FileLine* const fl = withp->fileline();
+                withp->addExprp(new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}});
+            }
+        });
+    }
+};
+
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     V3RandomizeHandleFuncs handleFuncs;  // For getCreateHandleFunc
     {
+        RandomizeElemArrayWholeFilter::apply(nodep);
         const RandomizeMarkVisitor markVisitor{nodep};
         const RandomizeVisitor randomizeVisitor{nodep, handleFuncs};
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
+}
+
+void V3Randomize::constraintReadVars(AstNetlist* nodep,
+                                     std::unordered_set<const AstVar*>& readpsr) {
+    const auto addReads = [&](const AstNode* const constraintsp) {
+        constraintsp->foreach(
+            [&](const AstNodeVarRef* const refp) { readpsr.insert(refp->varp()); });
+        constraintsp->foreach(
+            [&](const AstMemberRef* const refp) { readpsr.insert(refp->varp()); });
+    };
+    nodep->foreach([&](const AstConstraint* const constrp) { addReads(constrp); });
+    // And the inline constraints of randomize() calls, of the members of the object randomized
+    nodep->foreach([&](const AstNodeFTaskRef* const refp) {
+        const AstWith* const withp = refp->withp();
+        if (!withp) return;
+        withp->foreach([&](const AstMemberRef* const mrefp) {
+            if (VN_IS(pathRootp(mrefp), LambdaArgRef)) readpsr.insert(mrefp->varp());
+        });
+    });
+}
+
+bool V3Randomize::isSolverElemArray(const AstNodeDType* dtypep) {
+    const AstUnpackArrayDType* const arrp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
+    return arrp && arrp->subDTypep()->skipRefp()->isIntegralOrPacked();
 }
 
 AstFunc* V3Randomize::newRandomizeFunc(VMemberMap& memberMap, AstClass* nodep,
