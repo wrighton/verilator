@@ -3449,6 +3449,46 @@ class RandomizeVisitor final : public VNVisitor {
         }
         if (guard.m_enter) ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::exit();"});
     }
+    // After a successful solve of classp: its objects stamped, then the others randomized
+    AstNodeStmt* newSolvedObjsp(FileLine* fl, AstClass* classp, AstVar* fvarp) {
+        std::set<const AstClass*> visited;
+        return AstNode::addNextNull(
+            newSolvedStampsp(fl, classp, nullptr, visited),
+            newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
+    }
+    // Stamp the objects of the rand handles of classp, through fromp if a member object, that a
+    // successful solve of classp randomized, as their handles are selected through by
+    // constraints, so a member call reaching one through another handle skips it
+    AstNodeStmt* newSolvedStampsp(FileLine* fl, AstClass* classp, AstNodeExpr* fromp,
+                                  std::set<const AstClass*>& visitedr) {
+        if (!visitedr.insert(classp).second) return nullptr;
+        AstNodeStmt* stmtsp = nullptr;
+        classp->foreachMember([&](AstClass* ownerp, AstVar* const varp) {
+            const AstClassRefDType* const refDtp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            if (!refDtp || !varp->rand().isRandomizable() || !varp->globalConstrained()) return;
+            AstClass* const memberClassp = refDtp->classp();
+            if (memberClassp->isInterfaceClass() || !isRandTarget(memberClassp)) return;
+            const RandomizeMode rmode = {.asUQuad = varp->user1()};
+            if (fromp && rmode.usesMode) return;  // Then randomized through other handles too
+            const auto newRefp = [&]() -> AstNodeExpr* {
+                if (fromp) return new AstMemberRef{fl, fromp->cloneTree(false), varp};
+                return new AstVarRef{fl, ownerp, varp, VAccess::READ};
+            };
+            AstMemberRef* const stampRefp
+                = new AstMemberRef{fl, newRefp(), getCreateStampVar(memberClassp, "rand")};
+            stampRefp->access(VAccess::WRITE);
+            AstNodeStmt* thensp = new AstAssign{fl, stampRefp, newCallStampp(fl)};
+            AstNodeExpr* const objp = newRefp();
+            thensp
+                = AstNode::addNextNull(thensp, newSolvedStampsp(fl, memberClassp, objp, visitedr));
+            AstNodeStmt* const stmtp
+                = new AstIf{fl, new AstNeq{fl, objp, new AstConst{fl, AstConst::Null{}}}, thensp};
+            stmtsp = AstNode::addNext(stmtsp, fromp ? stmtp : wrapIfRandMode(classp, varp, stmtp));
+        });
+        visitedr.erase(classp);
+        return stmtsp;
+    }
     // Whether classp extends or implements class ifacep, directly or not
     static bool implementsIface(const AstClass* classp, const AstClass* ifacep) {
         for (const AstClassExtends* extp = classp->extendsp(); extp;
@@ -4248,8 +4288,12 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeStmt* afterp = nullptr;
         AstNodeStmt* failp = nullptr;
         if (split && !globalOwner) {
-            afterp = newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FUNC_NAME, fvarp);
-            afterp->addNext(newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
+            std::set<const AstClass*> visited;
+            afterp = newSolvedStampsp(fl, nodep, nullptr, visited);
+            afterp = AstNode::addNextNull(
+                afterp, newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FUNC_NAME, fvarp));
+            afterp = AstNode::addNextNull(
+                afterp, newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
             failp = newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME, fvarp);
             failp->addNext(
                 newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FAIL_PRE_FUNC_NAME, fvarp));
@@ -4625,7 +4669,7 @@ class RandomizeVisitor final : public VNVisitor {
             captured.getThisp(), basicp, elemsp,
             split ? newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_ELEMS_FAIL_PRE_FUNC_NAME, fvarp)
                   : nullptr,
-            split ? newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp) : nullptr,
+            split ? newSolvedObjsp(fl, classp, fvarp) : nullptr,
             split ? newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME, fvarp)
                   : nullptr);
         if (restoresp) randomizeFuncp->addStmtsp(restoresp);
