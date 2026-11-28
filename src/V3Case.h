@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 class AstNetlist;
+class AstCase;
 class AstGenCase;
 
 //============================================================================
