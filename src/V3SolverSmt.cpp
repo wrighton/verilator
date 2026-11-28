@@ -328,9 +328,16 @@ class ConstraintExprVisitor final : public VNVisitor {
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
+    // Conditions of the enclosing guards without random variables, unlowered, which keep the
+    // reads of the constraints they guard from being evaluated when false (IEEE 1800-2023
+    // 18.5.12)
+    std::vector<AstNodeExpr*> m_stateGuardps;
     size_t m_nullCheckNodes = 0;  // Statistic: nodes of the null checks of member paths
     NullPathTrie* const m_nullPathsp;  // Paths of the functions registering variables
     std::unordered_set<const AstCond*> m_nullReadConds;  // Of newNullCheckedReadp
+    // Of each type of a member read by editNullSafeReads that is not integral or a handle, a
+    // member of the class never written, holding the type's default value
+    std::unordered_map<const AstNodeDType*, AstVar*> m_nullDefaultps;
     std::vector<AstIf*> m_nullCheckedIfps;  // Of newNullCheckedStmtp, in order
     size_t m_nullCheckedGroups = 0;  // Statistic: checks of runs of constraints, merged
     // The functions of the blocks of newInitBlockp
@@ -706,11 +713,100 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return false;
+        nodep = editNullSafeReads(nodep);
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
         handle.relink(getConstFormat(nodep));
         return true;
+    }
+    // Of state expression nodep, computed as the constraint is set up, make each read of a
+    // member through rand class handles, which may be null, read the member only while the
+    // handles are not null. While one is null, the read, if evaluated, is an evaluation error
+    // (IEEE 1800-2023 18.5.12), see newNullCheckedReadp, unless a false guard keeps it out;
+    // either way it reads zeros. Return the expression, replacing nodep if it is such a read.
+    AstNodeExpr* editNullSafeReads(AstNodeExpr* nodep) {
+        std::vector<AstMemberRef*> readps;
+        nodep->foreach([&](AstMemberRef* refp) {
+            // Of a path, only the last read, whose check is of all handles before it
+            if (const AstMemberRef* const outerp = VN_CAST(refp->backp(), MemberRef)) {
+                if (outerp->fromp() == refp) return;
+            }
+            if (throughRandHandle(refp->fromp())) readps.push_back(refp);
+        });
+        for (AstMemberRef* const refp : readps) {
+            FileLine* const fl = refp->fileline();
+            const AstNodeDType* const dtypep = refp->dtypep()->skipRefp();
+            const bool other = !VN_IS(dtypep, ClassRefDType) && !dtypep->isIntegralOrPacked();
+            // Another type's default is of a member never written, of a class only
+            if (other && !VN_IS(m_genp->user2p(), Class)) continue;
+            const auto newZerop = [&]() -> AstNodeExpr* {
+                if (other) { return newNullDefaultp(fl, refp->dtypep()); }
+                AstConst* const zerop
+                    = VN_IS(dtypep, ClassRefDType)
+                          ? new AstConst{fl, AstConst::Null{}}
+                          : new AstConst{fl, AstConst::WidthedValue{}, refp->width(), 0};
+                zerop->dtypeFrom(refp);
+                return zerop;
+            };
+            // No handle to check, as on the path of the object of a cloned constraint
+            AstNodeExpr* const nonNullp = newNonNullp(refp->fromp());
+            if (!nonNullp) continue;
+            AstCMethodHard* const readp = new AstCMethodHard{
+                fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
+                VCMethod::RANDOMIZER_NULL_READ,
+                new AstConst{fl, AstConst::String{}, pathNameQ(refp)}};
+            readp->addPinsp(new AstConst{fl, AstConst::String{}, ""});
+            readp->dtypeSetString();
+            AstNodeExpr* nullp = new AstExprStmt{fl, readp->makeStmt(), newZerop()};
+            if (AstNodeExpr* const guardsp = newStateGuardsp(fl)) {
+                nullp = new AstCond{fl, guardsp, nullp, newZerop()};
+                nullp->dtypeFrom(refp);
+            }
+            VNRelinker handle;
+            refp->unlinkFrBack(&handle);
+            AstCond* const condp = new AstCond{fl, nonNullp, refp, nullp};
+            condp->dtypeFrom(refp);
+            handle.relink(condp);
+            if (refp == nodep) nodep = condp;
+        }
+        return nodep;
+    }
+    // Read of the default value of type dtypep, of a member of the class never written
+    AstNodeExpr* newNullDefaultp(FileLine* fl, AstNodeDType* dtypep) {
+        AstClass* const classp = VN_AS(m_genp->user2p(), Class);
+        AstVar*& varpr = m_nullDefaultps[dtypep];
+        if (!varpr) {
+            varpr = new AstVar{fl, VVarType::MEMBER, m_uniqueNames.get("__VnullDefault"), dtypep};
+            classp->addMembersp(varpr);
+        }
+        return new AstVarRef{fl, classp, varpr, VAccess::READ};
+    }
+    // Conjunction of the enclosing guards without random variables, nullptr if none
+    AstNodeExpr* newStateGuardsp(FileLine* fl) const {
+        if (m_stateGuardps.empty()) return nullptr;
+        AstNodeExpr* guardsp = m_stateGuardps.front()->cloneTree(false);
+        for (size_t i = 1; i < m_stateGuardps.size(); ++i)
+            guardsp = new AstLogAnd{fl, guardsp, m_stateGuardps[i]->cloneTree(false)};
+        return guardsp;
+    }
+    // Whether the path of handles objp reads through a rand class handle, or an element of an
+    // array of them, whose object may be null
+    static bool throughRandHandle(const AstNodeExpr* objp) {
+        for (; objp;
+             objp = VN_IS(objp, NodeSel) ? VN_AS(objp, NodeSel)->fromp() : getFromp(objp)) {
+            const AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const refp = VN_CAST(objp, NodeVarRef)) varp = refp->varp();
+            if (const AstMemberRef* const selp = VN_CAST(objp, MemberRef)) varp = selp->varp();
+            if (!varp || !varp->rand().isRandomizable()) continue;
+            const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+            while (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, DynArrayDType)
+                   || VN_IS(dtypep, QueueDType) || VN_IS(dtypep, AssocArrayDType)) {
+                dtypep = dtypep->subDTypep()->skipRefp();
+            }
+            if (VN_IS(dtypep, ClassRefDType)) return true;
+        }
+        return false;
     }
     AstNodeExpr* wrapWithCond(AstNodeExpr* const exprp, AstNodeExpr* const condp,
                               const int width) {
@@ -2332,8 +2428,21 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstCond* hoistp = new AstCond{fl, modep, activep, getConstFormat(origp)};
         hoistp->user1(true);  // Mark as formatted
         if (nullCondp) {
-            hoistp = new AstCond{fl, nullCondp->condp()->unlinkFrBack(), hoistp,
-                                 new AstSFormatF{fl, nullText, false, nullptr}};
+            // Of the read while a handle is null, the zeros are of the element; a recorded
+            // read, an evaluation error, is kept
+            AstNodeExpr* nullp = nullCondp->elsep()->unlinkFrBack();
+            AstNodeExpr* zerosp = nullp;
+            if (AstCond* const guardedp = VN_CAST(nullp, Cond)) zerosp = guardedp->elsep();
+            if (VN_IS(zerosp, SFormatF)) {
+                AstNodeExpr* const elemZerosp = new AstSFormatF{fl, nullText, false, nullptr};
+                if (zerosp == nullp) {
+                    nullp = elemZerosp;
+                } else {
+                    zerosp->replaceWith(elemZerosp);
+                }
+                VL_DO_DANGLING(pushDeletep(zerosp), zerosp);
+            }
+            hoistp = new AstCond{fl, nullCondp->condp()->unlinkFrBack(), hoistp, nullp};
             hoistp->user1(true);  // Mark as formatted
         }
         newp->replaceWith(hoistp);
@@ -2460,14 +2569,43 @@ class ConstraintExprVisitor final : public VNVisitor {
         return "(Array (_ BitVec " + std::to_string(indexWidth) + ") "
                + sortText(dtypep->subDTypep()) + ")";
     }
-    // Text of a read of member nodep, whose text is textp, through handles that are null unless
-    // nonNullp: while one is null, the read is of zeros, nullText, as no variable of the object
-    // of a null handle is known to the solver
+    // Name of the member path objp, as named in the source, protected with --protect-ids
+    static std::string pathName(const AstNodeExpr* objp) {
+        if (const AstMemberRef* const selp = VN_CAST(objp, MemberRef)) {
+            return pathName(selp->fromp()) + "." + VIdProtect::protectWordsIf(selp->name());
+        }
+        if (const AstArraySel* const selp = VN_CAST(objp, ArraySel)) {
+            const AstConst* const indexp = VN_CAST(selp->bitp(), Const);
+            return pathName(selp->fromp()) + "[" + (indexp ? indexp->num().ascii(false) : "")
+                   + "]";
+        }
+        return VIdProtect::protectWordsIf(objp->name());
+    }
+    // Quoted name of the member path objp, for a message
+    static std::string pathNameQ(const AstNodeExpr* objp) {
+        return AstNode::prettyNameQ(pathName(objp));
+    }
+    // Text of a read of rand member nodep, whose text is textp, through handles that are null
+    // unless nonNullp. While one is null, the read is an evaluation error that fails
+    // randomize() (IEEE 1800-2023 18.5.12), recorded as the constraint text is built, standing
+    // in by the solver name of the member, as the text may read the member's rand_mode; unless
+    // a false guard keeps it out, the read then being of zeros, nullText, as no variable of the
+    // object of a null handle is known to the solver.
     AstNodeExpr* newNullCheckedReadp(const AstMemberRef* nodep, AstNodeExpr* nonNullp,
                                      AstNodeExpr* textp, const std::string& nullText) {
         FileLine* const fl = nodep->fileline();
-        AstCond* const condp
-            = new AstCond{fl, nonNullp, textp, new AstSFormatF{fl, nullText, false, nullptr}};
+        AstCMethodHard* const readp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
+            VCMethod::RANDOMIZER_NULL_READ,
+            new AstConst{fl, AstConst::String{}, pathNameQ(nodep)}};
+        readp->addPinsp(new AstConst{fl, AstConst::String{}, buildMemberPath(nodep)});
+        readp->dtypeSetString();
+        AstNodeExpr* nullTextp = readp;
+        if (AstNodeExpr* const guardsp = newStateGuardsp(fl)) {
+            nullTextp
+                = new AstCond{fl, guardsp, readp, new AstSFormatF{fl, nullText, false, nullptr}};
+        }
+        AstCond* const condp = new AstCond{fl, nonNullp, textp, nullTextp};
         condp->user1(true);  // Mark as formatted
         m_nullReadConds.insert(condp);
         return condp;
@@ -2610,6 +2748,44 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
     void visit(AstSFormatF* nodep) override {}
+    // Whether exprp is a guard without random variables
+    static bool isStateGuard(const AstNodeExpr* exprp) { return !exprp->user1(); }
+    // Push clones of the conjuncts of exprp that are state guards onto m_stateGuardps,
+    // returning how many
+    size_t pushStateGuards(AstNodeExpr* exprp, bool negate) {
+        if (negate) {
+            if (!isStateGuard(exprp)) return 0;
+            m_stateGuardps.push_back(new AstLogNot{exprp->fileline(), exprp->cloneTree(false)});
+            return 1;
+        }
+        if (AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
+            return pushStateGuards(andp->lhsp(), false) + pushStateGuards(andp->rhsp(), false);
+        }
+        if (!isStateGuard(exprp)) return 0;
+        m_stateGuardps.push_back(exprp->cloneTree(false));
+        return 1;
+    }
+    void popStateGuards(size_t count) {
+        for (; count; --count) {
+            AstNodeExpr* const guardp = m_stateGuardps.back();
+            m_stateGuardps.pop_back();
+            VL_DO_DANGLING(guardp->deleteTree(), guardp);
+        }
+    }
+    // editSingle of itemsp, under the state guards of the condition condp, if any
+    AstNodeExpr* editStateGuarded(FileLine* fl, AstNode* itemsp, AstNodeExpr* condp, bool negate) {
+        if (!itemsp) return nullptr;
+        const size_t pushed = pushStateGuards(condp, negate);
+        AstNodeExpr* const resultp = editSingle(fl, itemsp);
+        popStateGuards(pushed);
+        return resultp;
+    }
+    void visit(AstLogIf* nodep) override {
+        // Its antecedent guards its consequent
+        const size_t pushed = pushStateGuards(nodep->lhsp(), false);
+        visit(static_cast<AstNodeBiop*>(nodep));
+        popStateGuards(pushed);
+    }
     void visit(AstConstraintIf* nodep) override {
         // Outside a fold, this if's branches are folded here and m_constraintVars collects
         // their names for the constraint replacing it; a nested if adds to its parent's fold
@@ -2618,8 +2794,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                     "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
-        AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
-        AstNodeExpr* const elsep = editSingle(fl, nodep->elsesp());
+        AstNodeExpr* const thenp = editStateGuarded(fl, nodep->thensp(), nodep->condp(), false);
+        AstNodeExpr* const elsep = editStateGuarded(fl, nodep->elsesp(), nodep->condp(), true);
         if (thenp && elsep) {
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
         } else if (thenp) {
