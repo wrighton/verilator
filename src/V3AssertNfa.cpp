@@ -8312,6 +8312,8 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
     // 1800-2023 16.9.8). It is replaced with seq where seq has one length, or ends a sequence
     // that is a property or an operand of a property operator, as such a property is decided
     // by its first match; elsewhere with a sequence of only that end, or reported unsupported.
+    // A cycle delay range of one count is first made that delay, which the lowering takes as
+    // of one length.
 
     // NODE STATE
     //  AstNode::user1()  -> bool.  Visited; an operand put in place of a first_match is not
@@ -8332,6 +8334,7 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
     size_t m_statRemoved = 0;  // first_match replaced with its operand, deciding the same
     size_t m_statVisits = 0;  // Nodes visited, again or not, bounding the work of the pass
     size_t m_statCoverTails = 0;  // Sequences ending a cover property replaced by first_match
+    size_t m_statDelayRanges = 0;  // Cycle delay ranges of one count made that delay
 
     // METHODS
     // True if nodep is a property operator, whose operands are properties
@@ -8464,6 +8467,25 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
         iterateWith(nodep->rhsp(), true, false);
         iterateWith(nodep->sentreep(), false, false);
     }
+    void visit(AstDelay* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        // ##[m:m] is ##m (IEEE 1800-2023 16.9.2), whatever the widths and signs of the bounds
+        const AstConst* const minp = VN_CAST(nodep->lhsp(), Const);
+        const AstConst* const maxp
+            = nodep->isRangeDelay() ? VN_CAST(nodep->rhsp(), Const) : nullptr;
+        if (minp && maxp && minp->toUInt() == maxp->toUInt()) {
+            ++m_statDelayRanges;
+            VL_DO_DANGLING(pushDeletep(nodep->rhsp()->unlinkFrBack()), maxp);
+        }
+        VL_RESTORER(m_propSpec);
+        VL_RESTORER(m_endsProperty);
+        VL_RESTORER(m_followed);
+        m_propSpec = false;
+        m_endsProperty = false;
+        m_followed = false;
+        iterateChildren(nodep);
+    }
     void visit(AstSFirstMatch* nodep) override {
         ++m_statVisits;
         if (nodep->user1SetOnce()) return;
@@ -8508,6 +8530,7 @@ public:
         V3Stats::addStatSum("Assertions, NFA first_match removed", m_statRemoved);
         V3Stats::addStatSum("Assertions, NFA first_match visits", m_statVisits);
         V3Stats::addStatSum("Assertions, NFA cover property tails lowered", m_statCoverTails);
+        V3Stats::addStatSum("Assertions, NFA cycle delay ranges of one count", m_statDelayRanges);
         V3Stats::addStatSum("Assertions, NFA first_match lengths found", m_lengths.size());
     }
 };
