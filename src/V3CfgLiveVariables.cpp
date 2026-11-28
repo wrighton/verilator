@@ -191,6 +191,7 @@ class CfgLiveVariables final : VNVisitorConst {
     void visit(AstPrintTimeScale* nodep) override { references(nodep); }
     void visit(AstStackTraceT* nodep) override { references(nodep); }
     void visit(AstStop* nodep) override { references(nodep); }
+    void visit(AstStreamCheck* nodep) override { references(nodep); }
     void visit(AstSystemT* nodep) override { references(nodep); }
     void visit(AstTimeFormat* nodep) override { references(nodep); }
     void visit(AstWaitFork* nodep) override { references(nodep); }

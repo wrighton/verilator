@@ -115,6 +115,7 @@ class CfgBuilder final : public VNVisitorConst {
     void visit(AstStackTraceT* nodep) override { addStmt(nodep); }
     void visit(AstStmtExpr* nodep) override { addStmt(nodep); }
     void visit(AstStop* nodep) override { addStmt(nodep); }
+    void visit(AstStreamCheck* nodep) override { addStmt(nodep); }
     void visit(AstSystemT* nodep) override { addStmt(nodep); }
     void visit(AstTimeFormat* nodep) override { addStmt(nodep); }
     void visit(AstWaitFork* nodep) override { addStmt(nodep); }
