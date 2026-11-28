@@ -3078,10 +3078,7 @@ class AstConstraintExpr final : public AstNodeConstraintItem {
     // @astgen op1 := exprp : AstNodeExpr
     bool m_isDisableSoft = false;  // Disable soft constraint expression
     bool m_isSoft = false;  // Soft constraint expression
-    // Soft pick of a dist, below every other soft constraint. Set and read only within the
-    // solver lowering of V3Randomize, so no dump ever sees it.
-    // dist-ast-dump-suppress  // Never reaches a dump
-    bool m_isDistPick = false;
+    bool m_isDistPick = false;  // Soft pick of a dist, below every other soft constraint
 
 public:
     AstConstraintExpr(FileLine* fl, AstNodeExpr* exprp)
@@ -3091,6 +3088,11 @@ public:
     ASTGEN_MEMBERS_AstConstraintExpr;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        const AstConstraintExpr* const asamep = VN_DBG_AS(samep, ConstraintExpr);
+        return isDisableSoft() == asamep->isDisableSoft() && isSoft() == asamep->isSoft()
+               && isDistPick() == asamep->isDistPick();
+    }
     bool isDisableSoft() const { return m_isDisableSoft; }
     void isDisableSoft(bool flag) { m_isDisableSoft = flag; }
     bool isSoft() const { return m_isSoft; }

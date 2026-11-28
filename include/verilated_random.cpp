@@ -1803,13 +1803,12 @@ void VlRandomizer::softDist(std::string constraint, const char* /*filename*/, ui
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
-    // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
+    // IEEE 1800-2023 18.5.13.2: Remove all soft constraints referencing the variable. The
+    // picks of a dist are not soft constraints, so its weights stay
     const auto refers = [&](const std::string& c) { return c.find(varName) != std::string::npos; };
-    m_distSoftCount -= static_cast<size_t>(std::count_if(
-        m_softConstraints.begin(), m_softConstraints.begin() + m_distSoftCount, refers));
-    m_softConstraints.erase(
-        std::remove_if(m_softConstraints.begin(), m_softConstraints.end(), refers),
-        m_softConstraints.end());
+    m_softConstraints.erase(std::remove_if(m_softConstraints.begin() + m_distSoftCount,
+                                           m_softConstraints.end(), refers),
+                            m_softConstraints.end());
 }
 
 void VlRandomizer::clearConstraints() {
