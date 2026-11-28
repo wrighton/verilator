@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -1355,6 +1356,7 @@ class RandomizeVisitor final : public VNVisitor {
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
+    VDouble0 m_statPrePostHierClasses;  // Classes of the hierarchies searched for pre/post
     std::unordered_set<const AstClass*> m_globalOwnerClassps;  // Classes solving sub-objects
     // Directly derived classes of each class
     std::unordered_map<const AstClass*, std::vector<AstClass*>> m_derivedClassps;
@@ -2006,11 +2008,15 @@ class RandomizeVisitor final : public VNVisitor {
     std::pair<bool, bool> buildPrePostVirtualWrappers(AstClass* const classp) {
         const auto cachedIt = m_prePostWrap.find(classp);
         if (cachedIt != m_prePostWrap.end()) return cachedIt->second;
+        // The derived classes, by the map of directly derived classes, not a walk of the netlist
+        // for each class reaching here
         std::vector<AstClass*> hierp{classp};
-        v3Global.rootp()->foreach([&](AstClass* subp) {
-            if (subp != classp && AstClass::isClassExtendedFrom(subp, classp))
-                hierp.push_back(subp);
-        });
+        for (size_t i = 0; i < hierp.size(); ++i) {
+            const auto it = m_derivedClassps.find(hierp[i]);
+            if (it == m_derivedClassps.end()) continue;
+            for (AstClass* const derivedp : it->second) hierp.push_back(derivedp);
+        }
+        m_statPrePostHierClasses += hierp.size();
         bool hasPre = false;
         bool hasPost = false;
         for (AstClass* const cp : hierp) {
@@ -3163,7 +3169,9 @@ public:
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
     }
-    ~RandomizeVisitor() override = default;
+    ~RandomizeVisitor() override {
+        V3Stats::addStat("Randomize, pre/post hierarchy classes", m_statPrePostHierClasses);
+    }
 };
 
 //######################################################################
