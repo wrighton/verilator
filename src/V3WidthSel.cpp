@@ -192,6 +192,68 @@ class WidthSelVisitor final : public VNVisitor {
             return newp;
         }
     }
+    // Return the position of a packed select at an index with X or Z bits, which selects no bit
+    // (IEEE 1800-2023 11.5.1): one far above the value. The caller deletes the index.
+    static AstNodeExpr* newUnknownPosition(const AstConst* indexp) {
+        return new AstConst{indexp->fileline(), AstConst::WidthedValue{}, VL_IDATASIZE,
+                            0xffffffffU};
+    }
+    // The constant value of parameter 'refp', else nullptr
+    static AstConst* paramValuep(AstVarRef* refp) {
+        if (!refp->varp()->isParam()) return nullptr;
+        return VN_CAST(refp->varp()->valuep(), Const);
+    }
+    // Return constant index 'indexp' as its value, if a parameter in it has X or Z bits, so that
+    // it selects nothing also when no V3Const pass folds it first (-fno-const-before-dfg) if the
+    // value has X or Z bits. The value is folded on a copy with the values of its parameters,
+    // which keep their Z bits, e.g. for case equality (IEEE 1800-2023 11.4.5); its Z bits are
+    // then made X, as an index takes them alike and V3Tristate would take them for tristate. An
+    // index that also reads a variable, or does not fold, is kept.
+    AstNodeExpr* newUnknownParamsFolded(AstNodeExpr* indexp) {
+        bool unknown = false;
+        bool constant = indexp->isPure();
+        indexp->foreach([&](AstNodeVarRef* refp) {
+            AstVarRef* const varRefp = VN_CAST(refp, VarRef);
+            const AstConst* const valuep = varRefp ? paramValuep(varRefp) : nullptr;
+            if (!valuep) {
+                constant = false;
+            } else if (valuep->num().isFourState()) {
+                unknown = true;
+            }
+        });
+        if (!unknown || !constant) return indexp;
+        AstNodeExpr* clonep = indexp->cloneTree(false);
+        std::vector<AstVarRef*> refps;
+        clonep->foreach([&](AstVarRef* refp) { refps.push_back(refp); });
+        for (AstVarRef* const refp : refps) {
+            AstConst* const newp = paramValuep(refp)->cloneTree(false);
+            if (refp == clonep) {
+                clonep = newp;
+            } else {
+                refp->replaceWith(newp);
+            }
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        clonep = V3Const::constifyEdit(clonep);
+        AstConst* const constp = VN_CAST(clonep, Const);
+        if (!constp) {
+            VL_DO_DANGLING(clonep->deleteTree(), clonep);
+            return indexp;
+        }
+        for (int bit = 0; bit < constp->width(); ++bit) {
+            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, 'x');
+        }
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+        return constp;
+    }
+    // A select at an index with X or Z bits, out of range, is not reported as such
+    static void unknownIndexNoSelRange(AstNode* nodep, const AstNodeExpr* indexp) {
+        const AstConst* const constp = VN_CAST(indexp, Const);
+        if (!constp || !constp->num().isFourState()) return;
+        FileLine* const flp = new FileLine{nodep->fileline()};
+        flp->warnOff(V3ErrorCode::SELRANGE, true);
+        nodep->fileline(flp);
+    }
     // Return an unsigned index one bit wider
     static AstNodeExpr* newIndexExtendp(AstNodeExpr* indexp) {
         // Adding the offset of a negative low bound to an index near its maximum would
@@ -291,6 +353,7 @@ class WidthSelVisitor final : public VNVisitor {
             if (!constp->num().isFourState()) {
                 return newConstPosition(constp, negate, addend, scale);
             }
+            return newUnknownPosition(constp);
         }
         int64_t lo = 0;
         int64_t hi = 0;
@@ -508,7 +571,10 @@ class WidthSelVisitor final : public VNVisitor {
     }
     // Return the bit position of bit 'indexp' of a vector with range 'fromRange'
     AstNodeExpr* newBitPosition(AstNodeExpr* indexp, const VNumRange& fromRange, int width) {
-        if (!fromRange.ranged()) return indexp;
+        if (!fromRange.ranged()) {
+            const AstConst* const constp = VN_CAST(indexp, Const);
+            return constp && constp->num().isFourState() ? newUnknownPosition(constp) : indexp;
+        }
         return newElementPosition(indexp, fromRange, 1, width);
     }
 
@@ -564,11 +630,16 @@ class WidthSelVisitor final : public VNVisitor {
         UINFOTREE(9, nodep->backp(), "", "SELBT0");
         // lhsp/rhsp do not need to be constant
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
-        AstNodeExpr* const rhsp = nodep->bitp()->unlinkFrBack();  // bit we're extracting
+        // bit we're extracting
+        AstNodeExpr* const rhsp = newUnknownParamsFolded(nodep->bitp()->unlinkFrBack());
         UINFOTREE(9, nodep, "", "SELBT2");
         const FromData fromdata = fromDataForArray(nodep, fromp);
         AstNodeDType* const ddtypep = fromdata.m_dtypep;
         const VNumRange fromRange = fromdata.m_fromRange;
+        // An associative array key with X or Z bits keeps its own warning (V3Unknown)
+        if (!VN_IS(ddtypep, AssocArrayDType) && !VN_IS(ddtypep, WildcardArrayDType)) {
+            unknownIndexNoSelRange(nodep, rhsp);
+        }
         UINFO(6, "  ddtypep " << ddtypep);
         if (VN_IS(ddtypep, UnpackArrayDType)) {
             // SELBIT(array, index) -> ARRAYSEL(array, index)
@@ -774,6 +845,15 @@ class WidthSelVisitor final : public VNVisitor {
                                "First value of [a:b] isn't a constant, maybe you want +: or -:");
         checkConstantOrReplace(nodep->rightp(),
                                "Second value of [a:b] isn't a constant, maybe you want +: or -:");
+        // A bound with X or Z bits gives no width; it is reported, then taken as the low bound
+        for (AstNodeExpr* const boundp : {nodep->leftp(), nodep->rightp()}) {
+            if (VN_AS(boundp, Const)->num().isFourState()) {
+                warnTri(boundp);
+                boundp->replaceWith(
+                    new AstConst{boundp->fileline(), AstConst::Signed32{}, fromRange.lo()});
+                VL_DO_DANGLING(pushDeletep(boundp), boundp);
+            }
+        }
         AstNodeExpr* msbp = nodep->leftp()->unlinkFrBack();
         AstNodeExpr* lsbp = nodep->rightp()->unlinkFrBack();
         // A bound of a packed select beyond an integer is out of range like any other
@@ -925,6 +1005,7 @@ class WidthSelVisitor final : public VNVisitor {
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
         AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
         AstNodeExpr* const widthp = nodep->thsp()->unlinkFrBack();
+        unknownIndexNoSelRange(nodep, rhsp);
         const int width = VN_AS(widthp, Const)->toSInt();
         if (width > (1 << 28)) {
             nodep->v3error("Width of :+ or :- is huge; vector of over 1 billion bits: "
@@ -934,9 +1015,11 @@ class WidthSelVisitor final : public VNVisitor {
         const FromData fromdata = fromDataForArray(nodep, fromp);
         const AstNodeDType* const ddtypep = fromdata.m_dtypep;
         const VNumRange fromRange = fromdata.m_fromRange;
-        if (VN_IS(rhsp, Const) && VN_AS(rhsp, Const)->num().isFourState()) {
-            // Reported, then selected from the low bound instead, as no integer gives this
-            // position.
+        if (VN_IS(ddtypep, UnpackArrayDType) && VN_IS(rhsp, Const)
+            && VN_AS(rhsp, Const)->num().isFourState()) {
+            // A slice at a position with X or Z bits is reported. Select from the low bound
+            // instead, as no integer gives this position. A packed select keeps it, and so
+            // selects no bit.
             warnTri(rhsp);
             VL_DO_DANGLING(pushDeletep(rhsp), rhsp);
             const int32_t lsb = fromRange.lo() + (VN_IS(nodep, SelMinus) ? width - 1 : 0);
