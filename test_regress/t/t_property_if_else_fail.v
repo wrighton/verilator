@@ -42,11 +42,10 @@ module t (
     if (cyc == 9) `checkd(fails, 1);
     if (cyc == 20) begin
       `checkd(fails, 2);
-      // The attempt at cycle 2 fails at once. The one at cycle 10 has no candidate left
-      // after cycle 12, but its failure is reported at cycle 13, as for a ranged cycle delay
-      // outside an if/else.
+      // The attempt at cycle 2 fails at once, and the one at cycle 10 once it has no
+      // candidate left, at cycle 12
       `checkd(fail_ticks[0], 2);
-      `checkd(fail_ticks[1], 13);
+      `checkd(fail_ticks[1], 12);
       $write("*-* All Finished *-*\n");
       $finish;
     end
