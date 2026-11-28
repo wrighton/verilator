@@ -2474,6 +2474,8 @@ void AstNetlist::deleteContents() {
     m_dpiExportTriggerp = nullptr;
     m_delaySchedulerp = nullptr;
     m_nbaQueuep = nullptr;
+    m_reNbaQueuep = nullptr;
+    m_inReactivep = nullptr;
     m_topScopep = nullptr;
     m_containingModules.clear();
     m_evalFuncps.fill(nullptr);
@@ -2490,6 +2492,8 @@ void AstNetlist::dump(std::ostream& str) const {
     str << " [" << timeunit() << "/" << timeprecision() << "]";
     if (resolvedTopModuleName() != "") str << " top=" << resolvedTopModuleName();
     for (const std::string& name : l2Names()) str << " l2Name=" << name;
+    if (reNbaQueuep()) str << " reNbaQueue=" << nodeAddr(reNbaQueuep());
+    if (inReactivep()) str << " inReactive=" << nodeAddr(inReactivep());
 }
 void AstNetlist::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "timescaleSpecified", timescaleSpecified());

@@ -199,6 +199,13 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
     LogicClasses result;
     VNDeleter deleter;  // Deletes the AstActives once their processes are moved
 
+    // The commit of the Re-NBAs (see V3Delayed) is post logic of the reactive region
+    const auto isReNbaCommit = [netlistp](const AstActive* activep) {
+        const AstAlwaysPost* const postp = VN_CAST(activep->procsp(), AlwaysPost);
+        const AstNbaCommit* const commitp = postp ? VN_CAST(postp->stmtsp(), NbaCommit) : nullptr;
+        return commitp && commitp->queuep()->varScopep() == netlistp->reNbaQueuep();
+    };
+
     netlistp->foreach([&](AstScope* scopep) {
         scopep->foreach([&](AstActive* activep) {
             AstSenTree* const senTreep = activep->sentreep();
@@ -229,7 +236,7 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                 UASSERT_OBJ(senTreep->hasClocked(), activep, "What else could it be?");
                 if (VN_IS(activep->procsp(), AlwaysObserved)) {
                     logicClassp = &result.m_observed;
-                } else if (VN_IS(activep->procsp(), AlwaysReactive)) {
+                } else if (VN_IS(activep->procsp(), AlwaysReactive) || isReNbaCommit(activep)) {
                     logicClassp = &result.m_reactive;
                 } else {
                     logicClassp = &result.m_clocked;
@@ -721,8 +728,11 @@ void createEval(AstNetlist* netlistp,  //
         // Work statements
         [&]() -> AstNodeStmt* {
             if (reactKit.empty()) return nullptr;
-            // Invoke the 'react' function
-            AstNodeStmt* workp = util::callVoidFunc(reactKit.m_funcp);
+            // Invoke the 'react' function, noting reactive logic runs for V3Delayed's Re-NBAs
+            AstVarScope* const inReactivep = netlistp->inReactivep();
+            AstNodeStmt* workp = inReactivep ? util::setVar(inReactivep, 1) : nullptr;
+            workp = AstNode::addNext(workp, util::callVoidFunc(reactKit.m_funcp));
+            if (inReactivep) workp = AstNode::addNext(workp, util::setVar(inReactivep, 0));
             // Clear the 'react' triggers
             workp = AstNode::addNext(workp, trigKit.newClearCall(reactKit.m_vscp));
             return workp;
@@ -955,6 +965,8 @@ void schedule(AstNetlist* netlistp) {
     // Step 18: Clean up
     netlistp->clearStlFirstIterationp();
     netlistp->nbaQueuep(nullptr);  // Finished with this here
+    netlistp->reNbaQueuep(nullptr);
+    netlistp->inReactivep(nullptr);
     if (AstSenTree* const senTreesp = topScopep->senTreesp()) {
         VL_DO_DANGLING(senTreesp->unlinkFrBackWithNext()->deleteTree(), senTreesp);
     }
