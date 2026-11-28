@@ -261,9 +261,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
     // Classes of handles in rand structs, whose members' constraints are cloned into them
     std::unordered_set<const AstClass*> m_structHandleClassps;
-    // Constraints of members cloned into the classes solving them
-    std::unordered_set<const AstConstraint*> m_cloneps;
-    ClonedConstraints& m_clonedConstraints;  // Clones with the object and constraint of each
+    // Constraints of members cloned into the classes solving them, with their objects' paths
+    ClonedConstraints& m_clonedConstraints;
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -482,7 +481,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::vector<AstConstraint*> constraintsToClone(AstClass* classp) const {
         std::vector<AstConstraint*> constrps;
         classp->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
-            if (!m_cloneps.count(constrp)) constrps.push_back(constrp);
+            if (!m_clonedConstraints.count(constrp)) constrps.push_back(constrp);
         });
         return constrps;
     }
@@ -508,7 +507,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
-        m_cloneps.insert(cloneConstrp);
         // A clone follows its constraint's constraint_mode() in the member object
         m_clonedConstraints.emplace(
             cloneConstrp, ClonedConstraint{buildMemberRefChain(rootVarRefp, newPath), constrp});
