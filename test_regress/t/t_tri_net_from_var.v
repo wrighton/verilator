@@ -18,6 +18,9 @@ module t;
   logic [1:0] tv2;
   always_comb tv = en ? a : 1'bz;
   always_comb tv2 = en ? 2'b10 : 2'bz1;
+  logic signed [1:0] ts2, ts2b;
+  always_comb ts2 = en ? 2'sb10 : 2'bz1;
+  always_comb ts2b = en ? 2'sb01 : 2'b1z;
 
   wire w_decl = tv;  // Declaration assignment
   wire w_assign;
@@ -27,6 +30,8 @@ module t;
   wire w_sel = tv2[1];
   wire w_cond = sel ? tv : 1'b1;
   wire [2:0] w_ext = 3'(tv2);  // Zero extended
+  wire signed [3:0] w_sext = 4'(ts2);  // Sign extended, the sign bit z
+  wire signed [3:0] w_sextb = 4'(ts2b);  // Sign extended, the sign bit driven
   tri1 pulled;
   assign pulled = en ? 1'b0 : 1'bz;
   // The pulled net resolved as before. Known limit: as the assignment also reads a tristate
@@ -51,6 +56,8 @@ module t;
     `checkh(w_sel, 1'bz);
     `checkh(w_cond, 1'bz);
     `checkh(w_ext, 3'b0z1);
+    `checkh(w_sext, 4'bzzz1);
+    `checkh(w_sextb, 4'b111z);
     `checkh(w_pull[0], 1'b1);
     `checkh(w_mix[1], 1'b1);
     `checkh(w_res, 1'b1);
@@ -68,6 +75,8 @@ module t;
     `checkh(w_sel, 1'b1);
     `checkh(w_cond, 1'b0);
     `checkh(w_ext, 3'b010);
+    `checkh(w_sext, 4'b1110);
+    `checkh(w_sextb, 4'b0001);
     `checkh(w_pull[0], 1'b0);
     `checkh(w_mix[1], 1'b0);
     `checkh(w_res, 1'b0);
