@@ -80,6 +80,18 @@ module t;
     return 7;
   endfunction
 
+  // Output arguments wider than the vectors whose part-selects they are connected to
+  task automatic set_wide(output bit [69:0] o);
+    o = {6'h2a, 64'h0123_4567_89ab_cdef};
+  endtask
+  function automatic int set_wide_ret(output bit [69:0] o);
+    o = {6'h2a, 64'h0123_4567_89ab_cdef};
+    return 3;
+  endfunction
+  task automatic add_one(inout bit [2:0] io);
+    io = io + 3'd1;
+  endtask
+
   logic [7:0] forced;
   logic [7:0] driver = 8'h00;
   wire [7:0] driven = driver;
@@ -1995,6 +2007,63 @@ module t;
       q40 = '0;
       q40[k+3+:70] = w70;
       `checkh(q40, 40'hcf_1357_9bde);
+      // verilator lint_on SELRANGE
+    end
+    begin
+      // Test: an output argument writes only the bits of its part-select in range
+      bit [6:0] s7;
+      logic [6:0] l7;
+      bit [39:0] q40;
+      bit [99:0] s100;
+      bit signed [64:0] k65;
+      longint lut[4];
+      int ki;
+      int r;
+      // verilator lint_off SELRANGE
+      s7 = '0;
+      set_wide(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h5e);
+      s7 = '0;
+      set_wide(s7[1+:70]);
+      `checkh(s7, 7'h5e);
+      s7 = '0;
+      set_wide(s7[next_pos(69)-:70]);
+      `checkh(s7, 7'h6f);
+      s7 = '0;
+      set_wide(s7[next_pos(-3)+:70]);
+      `checkh(s7, 7'h3d);
+      s7 = 7'h1f;
+      set_wide(s7[next_pos(5)+:70]);
+      `checkh(s7, 7'h7f);
+      s7 = 7'h11;
+      set_wide(s7[next_pos(7)+:70]);
+      `checkh(s7, 7'h11);
+      set_wide(s7[next_pos(-100)+:70]);
+      `checkh(s7, 7'h11);
+      l7 = '0;
+      set_wide(l7[next_pos(-3)+:70]);
+      `checkh(l7, 7'h3d);
+      q40 = '0;
+      set_wide(q40[next_pos(1)+:70]);
+      `checkh(q40, 40'hcf13579bde);
+      s100 = '0;
+      set_wide(s100[next_pos(40)+:70]);
+      `checkh(s100, 100'h123456789abcdef0000000000);
+      s7 = '0;
+      r = set_wide_ret(s7[next_pos(-3)+:70]);
+      `checkh(s7, 7'h3d);
+      `checkh(r, 3);
+      // An inout argument keeps its position check
+      s7 = 7'h05;
+      add_one(s7[next_pos(1)+:3]);
+      `checkh(s7, 7'h07);
+      // A wide position of many terms
+      k65 = 65'(next_pos(-3));
+      ki = next_pos(1);
+      lut = '{default: 0};
+      s7 = '0;
+      set_wide(s7[k65+lut[ki-1]+lut[ki]+lut[ki+1]+lut[ki+2]+lut[ki-1]+lut[ki]+lut[ki+1]+:70]);
+      `checkh(s7, 7'h3d);
       // verilator lint_on SELRANGE
     end
 
