@@ -1354,6 +1354,73 @@ class SvaNfaBuilder final {
         return fits;
     }
 
+    // Most ticks of a sequence a throughout over it after a ranged delay is folded into
+    static constexpr int MAX_THROUGHOUT_FOLD_TICKS = 32;
+    // Fold each `g throughout s` after a ranged delay in nodep, with g a plain boolean and s a
+    // fixed-length sequence of plain boolean checks of fewer than MAX_THROUGHOUT_FOLD_TICKS
+    // ticks, into s with g conjoined into the checks of each of its ticks, which matches on the
+    // same ticks (IEEE 1800-2023 16.9.9). True if any was folded.
+    static bool foldRangeThroughoutSeqs(AstNode* nodep) {
+        std::vector<AstSThroughout*> throughps;
+        nodep->foreach([&](AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isRangeDelay()) return;
+            AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+            if (throughp && isPlainBoolean(throughp->lhsp()) && VN_IS(throughp->rhsp(), SExpr)) {
+                throughps.push_back(throughp);
+            }
+        });
+        bool folded = false;
+        for (AstSThroughout* const throughp : throughps) {
+            folded = foldRangeThroughoutSeq(throughp) || folded;
+        }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+        return folded;
+    }
+    // Whether nodep has a throughout over a sequence after a ranged delay, see
+    // foldRangeThroughoutSeqs
+    static bool hasRangeThroughoutSeq(const AstNode* nodep) {
+        return nodep->exists([](const AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            const AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+            return delayp && delayp->isRangeDelay() && throughp && VN_IS(throughp->rhsp(), SExpr);
+        });
+    }
+    // Fold one `g throughout s`, see foldRangeThroughoutSeqs; false if s does not fit
+    static bool foldRangeThroughoutSeq(AstSThroughout* throughp) {
+        std::map<int, std::vector<AstNodeExpr*>> checks;
+        if (!flattenFixedSeq(throughp->rhsp(), 0, checks)) return false;
+        for (const auto& offsetChecks : checks) {
+            for (const AstNodeExpr* const leafp : offsetChecks.second) {
+                if (!isPlainBoolean(leafp)) return false;
+            }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+        }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+        const int length = fixedLength(throughp->rhsp());
+        if (length < 0 || length >= MAX_THROUGHOUT_FOLD_TICKS) return false;
+        FileLine* const flp = throughp->fileline();
+        AstNodeExpr* seqp = nullptr;
+        for (int offset = 0; offset <= length; ++offset) {
+            AstNodeExpr* condp = throughp->lhsp()->cloneTreePure(false);
+            const auto it = checks.find(offset);
+            if (it != checks.end()) {
+                for (AstNodeExpr* const leafp : it->second) {
+                    condp = new AstLogAnd{flp, leafp->cloneTreePure(false), condp};
+                    condp->dtypeSetBit();
+                }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+            }
+            if (!seqp) {
+                seqp = condp;
+                continue;
+            }
+            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true};
+            seqp = new AstSExpr{flp, seqp, delayp, condp};
+            seqp->dtypeSetBit();
+        }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+        throughp->replaceWith(seqp);
+        VL_DO_DANGLING(throughp->deleteTree(), throughp);
+        return true;
+    }
+
+    // rhsp is null for a single operand, as the alternatives of a ranged delay
     BuildResult buildFixedSeqOrProp(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                     SvaStateVertex* entryVtxp, FileLine* flp) {
         // It holds when any operand matches, and fails once all have failed (IEEE 1800-2023
@@ -1362,7 +1429,7 @@ class SvaNfaBuilder final {
         // with no check and no end leave the set unchanged, so a delay ring skips them.
         std::vector<AstNodeExpr*> opps;
         collectOrOperands(lhsp, opps);
-        collectOrOperands(rhsp, opps);
+        if (rhsp) collectOrOperands(rhsp, opps);
         if (opps.size() > MAX_FIXED_OR_OPERANDS) return BuildResult::fail();
         // An operand of bounded length is an 'or' of the alternatives of its ranges, also of a
         // ranged delay at its end; those of an operand fail with it. The new trees are deleted
@@ -2892,6 +2959,19 @@ public:
         m_atPropEnd = false;
         m_decidesProperty = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            // A ranged delay of a throughout over a fixed-length sequence, folded into the
+            // sequence, is the 'or' of its alternatives, which fails an attempt once, on the
+            // tick its last alternative fails
+            if (wantBoolLeaf && !m_noEosFailure && !m_isSeqEvent && !m_inAntecedent
+                && !m_inMergeFallback && hasRangeThroughoutSeq(sexprp)) {
+                AstNodeExpr* const foldedp = sexprp->cloneTree(false);
+                const BuildResult fixedOr
+                    = foldRangeThroughoutSeqs(foldedp)
+                          ? buildFixedSeqOrProp(foldedp, nullptr, entryVtxp, sexprp->fileline())
+                          : BuildResult::fail();
+                VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+                if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
+            }
             return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
         }
         if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
