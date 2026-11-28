@@ -1518,7 +1518,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
                                const std::string& smtName, AstNodeModule* const classOrPackagep,
-                               AstNodeModule* const classp, AstBegin* const initp) {
+                               AstNodeModule* const classp, AstBegin* initp) {
         uint32_t unpackedDims = 0;
         if (varp->dtypeSkipRefp()->isNonPackedArray()) {
             unpackedDims = varp->dtypep()->dimensions(false).second;
@@ -1550,6 +1550,14 @@ class ConstraintExprVisitor final : public VNVisitor {
         methodp->addPinsp(varnamep);
         methodp->addPinsp(
             new AstConst{varp->dtypep()->fileline(), AstConst::Unsized64{}, unpackedDims});
+        // A member of the object of a null handle is not registered, there being no object
+        if (memberRefp) {
+            if (AstNodeExpr* const nonNullp = newNonNullp(memberRefp->fromp())) {
+                AstBegin* const guardedp = new AstBegin{varp->fileline(), "", nullptr, true};
+                initp->addStmtsp(new AstIf{varp->fileline(), nonNullp, guardedp});
+                initp = guardedp;
+            }
+        }
         // The rand_mode of a globalConstrained sub-object member or of a foreign
         // static is not in this generator's rand_mode arrays
         const bool foreignMode = (isGlobalConstrained && memberRefp) || foreignStatic;
@@ -2254,6 +2262,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         editSMT(nodep, nodep->lhsp(), nodep->rhsp(), nodep->thsp());
     }
     void visit(AstCond* nodep) override {
+        // Already text: the null class handle check of one, visited again (see below)
+        if (nodep->isString()) return;
         if (editFormat(nodep)) return;
         if (!nodep->condp()->user1()) {
             // Do not burden the solver if cond computable: (cond ? "then" : "else")
@@ -2263,6 +2273,23 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
+            // Not evaluated where the condition would read a member through a null handle
+            AstMemberRef* readp = nullptr;
+            const ReadsCheck check = newReadsOkp(nodep->condp(), readp);
+            if (check.okp) {
+                VNRelinker relinker;
+                nodep->unlinkFrBack(&relinker);
+                AstMemberRef* const namep = readp->cloneTree(false);
+                AstNodeExpr* textp = newNullCheckedReadp(namep, check.okp, nodep, nodep->condp());
+                if (check.blockp) {
+                    // Text, which a second visit leaves as it is
+                    textp = new AstExprStmt{textp->fileline(), check.blockp, textp};
+                    textp = new AstSFormatF{textp->fileline(), "%s", false, textp};
+                    textp->dtypeSetString();
+                }
+                relinker.relink(textp);
+                VL_DO_DANGLING(namep->deleteTree(), namep);
+            }
             return;
         }
         // Fall back to "(ite cond then else)"
@@ -2774,11 +2801,20 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstVar* const constrainedVarp = varRefp->varp();
                 if (constrainedVarp->globalConstrained()) {
                     bool const beforeIterate = m_nestedAccessp;
+                    // A read through a null handle is an evaluation error (IEEE 1800-2023
+                    // 18.5.12), of the source path before it is edited
+                    AstNodeExpr* const nonNullp
+                        = beforeIterate ? nullptr : newNonNullp(nodep->fromp());
+                    AstMemberRef* const origp = nonNullp ? nodep->cloneTree(false) : nullptr;
                     // Global constraint - unwrap the MemberRef
                     iterateChildren(nodep);
                     if (beforeIterate) {
                         nodep->replaceWith(new AstSFormatF{fl, "%s." + nodep->name(), false,
                                                            nodep->fromp()->unlinkFrBack()});
+                    } else if (origp) {
+                        nodep->replaceWith(
+                            newNullCheckedReadp(origp, nonNullp, nodep->fromp()->unlinkFrBack()));
+                        VL_DO_DANGLING(origp->deleteTree(), origp);
                     } else {
                         nodep->replaceWith(nodep->fromp()->unlinkFrBack());
                     }
