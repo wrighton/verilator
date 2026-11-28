@@ -370,7 +370,9 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         if (m_sentreep) {
             iterateAndNextConstNull(m_sentreep);
         }  // In active
-        else {
+        else if (!nodep->sentreep() && nodep->comboStar()) {
+            puts("@*");
+        } else {
             iterateAndNextConstNull(nodep->sentreep());
         }
         putbs(" begin\n");
