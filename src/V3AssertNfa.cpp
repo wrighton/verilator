@@ -6221,14 +6221,16 @@ class SvaNfaLowering final {
         // Indexed by the vertex colors numbered in lower()
         std::vector<LinkVisit> visits(c.graph.m_graph.vertices().size(), LinkVisit::UNVISITED);
         // SAnd combiners read the state of their operand terminals, Links with a condition
-        // vertex its state, throughout and abort rejects the state of their vertex, and
-        // vacuous successes the state of their terminals
+        // vertex its state, throughout and abort rejects the state of their vertex, vacuous
+        // successes the state of their terminals, and the end of an antecedent without a match
+        // the state of its vertices (see newAntecedentEndCountp)
         std::vector<bool> pinned(c.graph.m_graph.vertices().size(), false);
         for (const SvaStateVertex* const vtxp : c.graph.m_vacuousVertices) {
             pinned[vtxp->color()] = true;
         }
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
+            if (c.trackAntecedentEnd && vtxp->m_isAntecedent) pinned[vtxp->color()] = true;
             if (vtxp->m_isAndCombiner) {
                 pinned[vtxp->m_andLhsTermp->color()] = true;
                 pinned[vtxp->m_andRhsTermp->color()] = true;
