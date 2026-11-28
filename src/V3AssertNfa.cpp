@@ -8775,14 +8775,15 @@ class AssertNfaVisitor final : public VNVisitor {
         return nullptr;
     }
 
-    // True if V3AssertPre lowers a chain of property instances with one fail per attempt
+    // True if V3AssertPre lowers a chain of property instances with one fail per attempt: one
+    // with a goto or nonconsecutive repetition, and without a cycle delay or an assertion local
+    // variable, which V3AssertPre does not lower in a clocked property
     static bool isPreChain(const AstPropSpec* specp) {
         bool repetition = false;
         const bool unsupported = specp->exists([&](const AstNode* np) {
             if (VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep)) repetition = true;
             const AstVarRef* const refp = VN_CAST(np, VarRef);
-            const AstDelay* const delayp = VN_CAST(np, Delay);
-            return (refp && refp->varp()->isAssertLocal()) || (delayp && delayp->isRangeDelay());
+            return (refp && refp->varp()->isAssertLocal()) || VN_IS(np, SExpr);
         });
         return repetition && !unsupported;
     }
