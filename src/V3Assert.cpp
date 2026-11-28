@@ -2413,6 +2413,7 @@ class AssertVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*> m_pastVarps;  // Registers of sampled value functions
     AstVar* m_obsEventp = nullptr;  // Current module event to run deferred calls
     AstAlwaysReactive* m_obsReactivep = nullptr;  // Current module block running deferred calls
+    AstAlwaysObserved* m_obsMaturep = nullptr;  // Current module block maturing deferred calls
     AstAlwaysPostponed* m_finalPostponedp = nullptr;  // Current module block running final calls
     AstVar* m_actionEventp = nullptr;  // Current process's event to run queued PExpr actions
     AstAlwaysReactive* m_actionReactivep = nullptr;  // Block running them, beside the process
@@ -3098,16 +3099,24 @@ class AssertVisitor final : public VNVisitor {
             });
         }
         // The calls pending when a change of the $assertkill count of the assertion is first seen
-        // were made before the kill, so are dropped. They are the first pending.
+        // were made before the kill, so are dropped, unless they matured in the Observed region
+        // before it (IEEE 1800-2023 16.4.1). They are the first pending, then the matured, then
+        // those killed after the matured.
+        const auto newTempp = [&](const char* namep) {
+            AstVar* const varp
+                = newModuleTemp(flp, m_obsNames.get(namep), m_modp->findUInt32DType(), m_modp);
+            varp->setIgnoreSchedWrite();
+            m_obsFlushp = AstNode::addNext(
+                m_obsFlushp, new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
+                                           new AstConst{flp, 0}});
+            return varp;
+        };
         AstVar* const killSeenp
             = newModuleTemp(flp, m_obsNames.get("KillSeen"), m_modp->findUInt32DType(), m_modp);
         killSeenp->setIgnoreSchedWrite();
-        AstVar* const killedp
-            = newModuleTemp(flp, m_obsNames.get("Killed"), m_modp->findUInt32DType(), m_modp);
-        killedp->setIgnoreSchedWrite();
-        m_obsFlushp = AstNode::addNext(
-            m_obsFlushp,
-            new AstAssign{flp, new AstVarRef{flp, killedp, VAccess::WRITE}, new AstConst{flp, 0}});
+        AstVar* const killedp = newTempp("Killed");
+        AstVar* const maturedp = newTempp("Matured");
+        AstVar* const killedLatep = newTempp("KilledLate");
         const auto newKillCount = [&]() {
             AstNodeExpr* countp = V3AssertCommon::newAssertCtlGetp(
                 flp, VAssertCtlQuery::KILL, assertType, directiveType, controlVarp);
@@ -3116,23 +3125,41 @@ class AssertVisitor final : public VNVisitor {
                 countp = new AstAdd{flp, countp, new AstVarRef{flp, varp, VAccess::READ}};
             return countp;
         };
+        const auto refp
+            = [&](AstVar* varp, VAccess access) { return new AstVarRef{flp, varp, access}; };
         const auto newKillCheck = [&]() {
-            AstNodeStmt* const stmtsp
-                = new AstAssign{flp, new AstVarRef{flp, killedp, VAccess::WRITE},
-                                new AstVarRef{flp, pendingp, VAccess::READ}};
-            stmtsp->addNext(
-                new AstAssign{flp, new AstVarRef{flp, killSeenp, VAccess::WRITE}, newKillCount()});
-            return new AstIf{
-                flp, new AstNeq{flp, newKillCount(), new AstVarRef{flp, killSeenp, VAccess::READ}},
-                stmtsp};
+            // The pending calls after the matured ones
+            AstNodeExpr* const unmaturedp = new AstSub{
+                flp, new AstSub{flp, refp(pendingp, VAccess::READ), refp(killedp, VAccess::READ)},
+                refp(maturedp, VAccess::READ)};
+            AstNodeStmt* const stmtsp = new AstIf{
+                flp, refp(maturedp, VAccess::READ),
+                new AstAssign{flp, refp(killedLatep, VAccess::WRITE), unmaturedp},
+                new AstAssign{flp, refp(killedp, VAccess::WRITE), refp(pendingp, VAccess::READ)}};
+            stmtsp->addNext(new AstAssign{flp, refp(killSeenp, VAccess::WRITE), newKillCount()});
+            return new AstIf{flp, new AstNeq{flp, newKillCount(), refp(killSeenp, VAccess::READ)},
+                             stmtsp};
         };
         queuesp = AstNode::addNext(queuesp, newKillCheck());
-        dropsp = AstNode::addNext(static_cast<AstNodeStmt*>(new AstAssign{
-                                      flp, new AstVarRef{flp, killedp, VAccess::WRITE},
-                                      new AstSub{flp, new AstVarRef{flp, killedp, VAccess::READ},
-                                                 new AstConst{flp, 1}}}),
-                                  dropsp);
-        callsp = new AstIf{flp, new AstVarRef{flp, killedp, VAccess::READ}, dropsp, callsp};
+        const auto newDecrp = [&](AstVar* varp) {
+            return new AstAssign{flp, refp(varp, VAccess::WRITE),
+                                 new AstSub{flp, refp(varp, VAccess::READ), new AstConst{flp, 1}}};
+        };
+        // Whether this call is dropped, before counting it off
+        AstVar* const dropp
+            = newModuleTemp(flp, m_obsNames.get("Drop"), m_modp->findBitDType(), m_modp);
+        dropp->setIgnoreSchedWrite();
+        AstNodeStmt* const countsp = new AstAssign{
+            flp, refp(dropp, VAccess::WRITE),
+            new AstLogOr{flp, refp(killedp, VAccess::READ),
+                         new AstLogAnd{flp, new AstLogNot{flp, refp(maturedp, VAccess::READ)},
+                                       refp(killedLatep, VAccess::READ)}}};
+        countsp->addNext(new AstIf{
+            flp, refp(killedp, VAccess::READ), newDecrp(killedp),
+            new AstIf{flp, refp(maturedp, VAccess::READ), newDecrp(maturedp),
+                      new AstIf{flp, refp(killedLatep, VAccess::READ), newDecrp(killedLatep)}}});
+        countsp->addNext(new AstIf{flp, refp(dropp, VAccess::READ), dropsp, callsp});
+        callsp = countsp;
         queuesp = AstNode::addNext(
             queuesp, new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
                                    new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ},
@@ -3150,12 +3177,14 @@ class AssertVisitor final : public VNVisitor {
                                             m_modp->findBasicDType(VBasicDTypeKwd::EVENT), m_modp);
                 v3Global.setHasEvents();
                 v3Global.setUsesTiming();
-                m_obsReactivep = new AstAlwaysReactive{
-                    flp,
-                    new AstSenTree{flp,
-                                   new AstSenItem{flp, VEdgeType::ET_EVENT,
-                                                  new AstVarRef{flp, m_obsEventp, VAccess::READ}}},
-                    nullptr};
+                const auto newEventSenTreep = [&]() {
+                    return new AstSenTree{
+                        flp, new AstSenItem{flp, VEdgeType::ET_EVENT,
+                                            new AstVarRef{flp, m_obsEventp, VAccess::READ}}};
+                };
+                m_obsMaturep = new AstAlwaysObserved{flp, newEventSenTreep(), nullptr};
+                m_modp->addStmtsp(m_obsMaturep);
+                m_obsReactivep = new AstAlwaysReactive{flp, newEventSenTreep(), nullptr};
                 m_obsReactivep->deferredReports(true);
                 m_modp->addStmtsp(m_obsReactivep);
             }
@@ -3172,8 +3201,18 @@ class AssertVisitor final : public VNVisitor {
             flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
             new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
         reactLoopp->addStmtsp(callsp);
-        // Every report pending when its region runs has matured, also if an action run before it
-        // kills its assertion, so the checks come before any of the calls
+        if (runnerp == m_obsReactivep) {
+            // A report pending in the Observed region matures there, so a later kill, as by an
+            // action of any module in the Reactive region, does not drop it (IEEE 1800-2023
+            // 16.4.1)
+            m_obsMaturep->addStmtsp(newKillCheck());
+            m_obsMaturep->addStmtsp(new AstAssign{
+                flp, refp(maturedp, VAccess::WRITE),
+                new AstSub{flp, refp(pendingp, VAccess::READ), refp(killedp, VAccess::READ)}});
+        }
+        // Calls pending when the region runs that a kill since removes are dropped: those made
+        // after the matured ones, and the final deferred ones, which mature in the Postponed
+        // region
         AstIf* const checkp = newKillCheck();
         if (runnerp->stmtsp()) {
             runnerp->stmtsp()->addHereThisAsNext(checkp);
@@ -5464,6 +5503,7 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsEventp);
         VL_RESTORER(m_obsReactivep);
+        VL_RESTORER(m_obsMaturep);
         VL_RESTORER(m_finalPostponedp);
         VL_RESTORER_COPY(m_actionNames);
         VL_RESTORER(m_actionEventp);
@@ -5482,6 +5522,7 @@ class AssertVisitor final : public VNVisitor {
         m_obsFlushp = nullptr;
         m_obsEventp = nullptr;
         m_obsReactivep = nullptr;
+        m_obsMaturep = nullptr;
         m_finalPostponedp = nullptr;
         m_actionNames.reset();
         m_actionEventp = nullptr;
