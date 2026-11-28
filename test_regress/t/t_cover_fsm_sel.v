@@ -30,8 +30,8 @@ module t (
   P::A a;
   logic done;
 
-  logic [7:0] va[int];
-  logic [7:0] va2d[int][int];
+  bit [7:0] va[int];
+  bit [7:0] va2d[int][int];
 
   logic b;
   logic c;
