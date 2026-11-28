@@ -92,7 +92,7 @@ module t;
 
   assert property (@(posedge clk) bu |-> (##[0:1] cu [* 3:$]))
   else ++fails[15];
-  // Too long to monitor, so a miss of one candidate rejects
+  // Too long to monitor, so counted, see t_sequence_range_rep_long
   assert property (@(posedge clk) b |-> (##[0:1] c [* 33]))
   else ++fails[16];
   assert property (@(posedge clk) bm |-> (##[0:1] cm [* 9]))
@@ -150,13 +150,12 @@ module t;
       `checkd(fails[17], 0);
       `checkd(fails[18], 0);
       `checkd(fails[15], 2);
-      `checkge(fails[16], 1);
+      `checkd(fails[16], 1);
       `checkd(fails[19], 0);
       // Known limit: each missing candidate is counted
       `checkd(fails[10], 3);
       `checkd(fails[11], 3);
       `checkd(fails[13], 3);
-      `checkd(fails[16], 2);
       $write("*-* All Finished *-*\n");
       $finish;
     end
