@@ -68,6 +68,12 @@ module t;
     `checkp(qv, "'{'h1}");
     qv = q.max;
     `checkp(qv, "'{'h4}");
+    qv = q.min with (-item);
+    `checkp(qv, "'{'h4}");
+    qv = q.max with (item.index == "a" ? 9 : item);
+    `checkp(qv, "'{'h1}");
+    qv = q.unique with (item % 2);
+    `checkp(qv, "'{'h1, 'h2}");
 
     qv = qe.min;
     `checkp(qv, "'{}");
