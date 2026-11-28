@@ -1582,6 +1582,13 @@ module t;
             killer = new(self());
         end
     end
+    assert property (@(posedge clk) first_match(in##
+                                                1 sum[0])##
+                     1 in
+    ) begin
+    end
+    else begin
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
