@@ -4019,13 +4019,23 @@ private:
         if (nonNullp) bodyp = new AstIf{fl, nonNullp, bodyp};
         const bool handleElem = VN_IS(selp->dtypep()->skipRefp(), ClassRefDType);
         AstNodeExpr* defaultp;  // Value of an element that does not exist
-        if (assocDtp && !handleElem) {
+        // Whether the handles on the path of a read through the default element are not null
+        AstNodeExpr* defaultNonNullp = nullptr;
+        if (assocDtp && (!handleElem || exprp != selp)) {
             // exprp with the element selp replaced by the default element
             defaultp = exprp->cloneTreePure(false);
             AstNode* const defaultSelp = selp->clonep();
-            AstCExpr* const atDefaultp = new AstCExpr{fl};
-            atDefaultp->add(arrayp->cloneTreePure(false));
-            atDefaultp->add(".atDefault()");
+            AstNodeExpr* atDefaultp;
+            if (handleElem) {
+                // Pure, as read again by the null checks
+                atDefaultp = new AstCMethodHard{fl, arrayp->cloneTreePure(false),
+                                                VCMethod::ASSOC_AT_DEFAULT};
+            } else {
+                AstCExpr* const cexprp = new AstCExpr{fl};
+                cexprp->add(arrayp->cloneTreePure(false));
+                cexprp->add(".atDefault()");
+                atDefaultp = cexprp;
+            }
             atDefaultp->dtypeFrom(selp);
             if (defaultSelp == defaultp) {
                 defaultp = atDefaultp;
@@ -4033,12 +4043,35 @@ private:
                 defaultSelp->replaceWith(atDefaultp);
             }
             VL_DO_DANGLING(defaultSelp->deleteTree(), defaultSelp);
+            // A member of a default object reads as of the elements, and as zero through a
+            // null handle (IEEE 1800-2023 7.8.6)
+            for (AstNode* nodep = defaultp;; nodep = nodep->op1p()) {
+                if (VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType)) {
+                    AstNodeExpr* const neqp
+                        = new AstNeq{fl, VN_AS(nodep, NodeExpr)->cloneTreePure(false),
+                                     new AstConst{fl, AstConst::Null{}}};
+                    // A handle nearer the default element is checked first
+                    defaultNonNullp
+                        = defaultNonNullp ? new AstLogAnd{fl, neqp, defaultNonNullp} : neqp;
+                }
+                if (nodep == atDefaultp) break;
+            }
+            if (defaultNonNullp && !existing) {
+                defaultp
+                    = new AstCond{fl, defaultNonNullp, defaultp, newIndexedDefaultp(exprp, selp)};
+                defaultNonNullp = nullptr;
+            }
         } else {
             defaultp = newIndexedDefaultp(exprp, selp);
         }
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
-        if (keyedDefault) {
+        if (keyedDefault && defaultNonNullp) {
+            // A read through the default element exists if its handles are not null
+            VL_DO_DANGLING(pushDeletep(defaultp), defaultp);
+            defaultp = newExistsTextp(fl, defaultNonNullp);
+            defaultNonNullp = nullptr;
+        } else if (keyedDefault) {
             VL_DO_DANGLING(pushDeletep(defaultp), defaultp);
             AstCMethodHard* const atDefaultp
                 = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::ASSOC_AT_DEFAULT};
@@ -4049,6 +4082,7 @@ private:
             VL_DO_DANGLING(pushDeletep(defaultp), defaultp);
             defaultp = new AstConst{fl, AstConst::String{}, "#b0"};
         }
+        if (defaultNonNullp) VL_DO_DANGLING(defaultNonNullp->deleteTree(), defaultNonNullp);
         if (selected) {
             AstNodeExpr* const otherwisep
                 = existing   ? defaultp
@@ -4171,7 +4205,7 @@ private:
         AstSFormatF* const existsp
             = m_inComparison && !m_inSoftItem && !m_objIndexRejectp && !m_inGuardCondition
                       && readsThroughHandle(nodep, selp)
-                  ? newIndexedArrayp(nodep, selp, true, "", IndexedTable::EXISTS)
+                  ? newIndexedArrayp(nodep, selp, true, "", IndexedTable::EXISTS_OR_DEFAULT)
                   : nullptr;
         const int sortWidth = smtIndexWidth(selp);
         AstNodeExpr* const indexp = selIndexp(selp)->unlinkFrBack();
