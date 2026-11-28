@@ -31,8 +31,8 @@
 %000002   P::A a;
 %000001   logic done;
         
-          logic [7:0] va[int];
-          logic [7:0] va2d[int][int];
+          bit [7:0] va[int];
+          bit [7:0] va2d[int][int];
         
 %000001   logic b;
 %000001   logic c;
