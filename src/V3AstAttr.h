@@ -949,7 +949,9 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_LAST,                         "last",                   false,  CLEAN,  false,      "m") \
     macro(ARRAY_MAP,                          "map",                    PURE,   CLEAN,  false,      "") \
     macro(ARRAY_MAX,                          "max",                    PURE,   CLEAN,  false,      "") \
+    macro(ARRAY_MAX_SIGNED,                   "max_signed",             PURE,   CLEAN,  false,      "") \
     macro(ARRAY_MIN,                          "min",                    PURE,   CLEAN,  false,      "") \
+    macro(ARRAY_MIN_SIGNED,                   "min_signed",             PURE,   CLEAN,  false,      "") \
     macro(ARRAY_NEXT,                         "next",                   false,  CLEAN,  false,      "m") \
     macro(ARRAY_POP_BACK,                     "pop_back",               false,  CLEAN,  false,      "") \
     macro(ARRAY_POP_FRONT,                    "pop_front",              false,  CLEAN,  false,      "") \
@@ -958,6 +960,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_PUSH_FRONT,                   "push_front",             false,  CLEAN,  false,      "r") \
     macro(ARRAY_REVERSE,                      "reverse",                false,  CLEAN,  false,      "") \
     macro(ARRAY_RSORT,                        "rsort",                  false,  CLEAN,  false,      "") \
+    macro(ARRAY_RSORT_SIGNED,                 "rsort_signed",           false,  CLEAN,  false,      "") \
     macro(ARRAY_R_AND,                        "r_and",                  PURE,   CLEAN,  false,      "") \
     macro(ARRAY_R_OR,                         "r_or",                   PURE,   CLEAN,  false,      "") \
     macro(ARRAY_R_PRODUCT,                    "r_product",              PURE,   false,  false,      "") \
@@ -967,6 +970,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_SLICE,                        "slice",                  PURE,   CLEAN,  false,      "r") \
     macro(ARRAY_SLICE_REF,                    "sliceRef",               false,  CLEAN,  false,      "r") \
     macro(ARRAY_SORT,                         "sort",                   false,  CLEAN,  false,      "") \
+    macro(ARRAY_SORT_SIGNED,                  "sort_signed",            false,  CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE,                       "unique",                 PURE,   CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE_INDEX,                 "unique_index",           PURE,   CLEAN,  false,      "") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "") \

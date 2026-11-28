@@ -967,6 +967,12 @@ public:
             const AstUnpackArrayDType* const adtypep
                 = VN_AS(nodep->dtypep()->skipRefp(), UnpackArrayDType);
             puts("<" + cvtToStr(adtypep->elementsConst()) + ">");
+        } else if (nodep->method() == VCMethod::ARRAY_MAX_SIGNED
+                   || nodep->method() == VCMethod::ARRAY_MIN_SIGNED
+                   || nodep->method() == VCMethod::ARRAY_RSORT_SIGNED
+                   || nodep->method() == VCMethod::ARRAY_SORT_SIGNED) {
+            // E.g. VlQueue::min_signed<N_Width>() - N_Width is the width of the signed elements
+            puts("<" + cvtToStr(nodep->fromp()->dtypep()->skipRefp()->subDTypep()->width()) + ">");
         } else if (nodep->method() == VCMethod::COVERGROUP_ADD_COVERPOINT) {
             // The hit-list bound is a template argument of the returned VlCoverpointT<>, and the
             // node's own dtype is that type, so it is the one source of truth for both.
