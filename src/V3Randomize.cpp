@@ -289,6 +289,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Classes of rand object members of the objects of rand handle arrays, whose members'
     // constraints are cloned into them
     std::unordered_set<const AstClass*> m_elemMemberClassps;
+    // Dropped constraint items already reported
+    std::unordered_set<const AstNode*> m_droppedReportedps;
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -648,18 +650,35 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // Whether nodep reads a rand field that is an array or object, which is not a solver
     // variable of the elements of a rand handle array (see createWriteVarForClassFields)
-    static bool readsNonSolverField(const AstNode* const nodep) {
-        return nodep->exists([](const AstVarRef* const refp) {
+    static bool readsNonSolverField(const AstNode* const nodep, bool arraysOnly = false) {
+        return nodep->exists([arraysOnly](const AstVarRef* const refp) {
             const AstVar* const varp = refp->varp();
             const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
             return varp->isClassMember() && varp->rand().isRandomizable()
-                   && (VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray());
+                   && ((!arraysOnly && VN_IS(dtypep, ClassRefDType))
+                       || dtypep->isNonPackedArray());
         });
+    }
+    // Whether constraint item origp, dropped, reads an array that is not a solver variable of
+    // the elements itself, not only through the items of an if or a foreach. Its constraint is
+    // then not solved on the array, which is not randomized either, a silent wrong result.
+    static bool dropsArrayConstraint(const AstNode* const origp) {
+        if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
+            return readsNonSolverField(ifp->condp(), true);
+        }
+        if (const AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
+            // Over a fixed-size array the loop does not read the array's values
+            const AstNodeExpr* const fromp = foreachp->headerp()->fromp();
+            const bool fixedFrom
+                = VN_IS(fromp, VarRef) && VN_IS(fromp->dtypep()->skipRefp(), UnpackArrayDType);
+            return !fixedFrom && readsNonSolverField(foreachp->headerp(), true);
+        }
+        return readsNonSolverField(origp, true);
     }
     // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
     // which stays ignored. Of an if or a foreach that does not in its condition or header,
     // only the items that do are dropped, and their other items are solved.
-    static bool isDroppedItem(const AstNode* const origp, AstNode* const clonep) {
+    bool isDroppedItem(const AstNode* const origp, AstNode* const clonep) {
         if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
             if (readsNonSolverField(ifp->condp())) return true;
             AstConstraintIf* const cloneIfp = VN_AS(clonep, ConstraintIf);
@@ -680,10 +699,17 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return readsNonSolverField(origp);
     }
     // Drop such items of the clones clonesp of the items origsp, in the same order
-    static void dropNonSolverItems(const AstNode* origp, AstNode* clonep) {
+    void dropNonSolverItems(const AstNode* origp, AstNode* clonep) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
             if (isDroppedItem(origp, clonep)) {
+                // Reported once for each location, also when cloned for several arrays
+                if (dropsArrayConstraint(origp) && m_droppedReportedps.insert(origp).second) {
+                    origp->v3warn(CONSTRAINTIGN,
+                                  "Unsupported: Constraint item on an array member of an element"
+                                  " of a rand class handle array, which the containing class"
+                                  " solves; ignored, and the array is not randomized.");
+                }
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
         }
