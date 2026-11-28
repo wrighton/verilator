@@ -152,17 +152,17 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) d or (reject_on(e) (a |-> ##1 b)))
     ++passes[24];
   else ++fails[24];
-  // Known limit: 160 passes and 67 failures, where attempts pass 160 times and fail 41 times
+  // 160 passes and 41 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END)
                    a or (reject_on(e) (reject_on(d) (c |-> b))))
     ++passes[25];
   else ++fails[25];
-  // Known limit: 160 passes and 67 failures, where attempts pass 160 times and fail 41 times
+  // 160 passes and 41 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END)
                    (reject_on(e) (sync_reject_on(d) (c |-> b))) or a)
     ++passes[26];
   else ++fails[26];
-  // Known limit: 154 passes and 52 failures, where attempts pass 154 times and fail 47 times
+  // 154 passes and 47 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END)
                    b or (reject_on(e) (sync_reject_on(d) (reject_on(a) (c |-> b)))))
     ++passes[27];
@@ -221,11 +221,11 @@ module t (
       `checkd(passes[24], 141);
       `checkd(fails[24], 64);
       `checkd(passes[25], 160);
-      `checkd(fails[25], 67);
+      `checkd(fails[25], 41);
       `checkd(passes[26], 160);
-      `checkd(fails[26], 67);
+      `checkd(fails[26], 41);
       `checkd(passes[27], 154);
-      `checkd(fails[27], 52);
+      `checkd(fails[27], 47);
       $write("*-* All Finished *-*\n");
       $finish;
     end
