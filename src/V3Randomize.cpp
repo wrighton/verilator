@@ -2080,6 +2080,66 @@ class RandomizeVisitor final : public VNVisitor {
         randomizeFuncp->addStmtsp(newVirtualPrePostCall(classp, which));
     }
     // Check if a class (including inherited members) has any rand class-type members
+    // Whether dtypep holds a class handle, also through arrays and rand unpacked struct members
+    static bool holdsClassHandle(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            if (structp->packed()) return false;
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (memberp->rand().isRandomizable() && holdsClassHandle(memberp->subDTypep())) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, DynArrayDType)
+            || VN_IS(dtypep, QueueDType) || VN_IS(dtypep, AssocArrayDType)
+            || VN_IS(dtypep, WildcardArrayDType)) {
+            return holdsClassHandle(dtypep->subDTypep());
+        }
+        return false;
+    }
+    // Copies, after statement beforeSolvep of randomizep, of the rand members of classp, if it
+    // holds an object, whose randomize() may fail after the solve or the basic randomization of
+    // other members, which then leaves them as they were (IEEE 1800-2023 18.6.3). Return the
+    // statements restoring them, if any.
+    AstNodeStmt* newRandValueCopies(AstFunc* randomizep, AstClass* classp, AstNode* beforeSolvep) {
+        if (!classp->existsMember([](const AstClass*, const AstVar* varp) {
+                return varp->rand().isRandomizable() && holdsClassHandle(varp->dtypep());
+            })) {
+            return nullptr;
+        }
+        FileLine* const fl = randomizep->fileline();
+        AstNodeStmt* copiesp = nullptr;
+        AstNodeStmt* restoresp = nullptr;
+        classp->foreachMember([&](AstClass* ownerp, AstVar* memberVarp) {
+            if (!memberVarp->rand().isRandomizable()) return;
+            AstVar* const copyp = new AstVar{
+                fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vrandval"), memberVarp->dtypep()};
+            copyp->funcLocal(true);
+            copyp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            randomizep->addDeclsp(copyp);
+            copiesp = AstNode::addNext(
+                copiesp, new AstAssign{fl, new AstVarRef{fl, copyp, VAccess::WRITE},
+                                       new AstVarRef{fl, ownerp, memberVarp, VAccess::READ}});
+            restoresp = AstNode::addNext(
+                restoresp, new AstAssign{fl, new AstVarRef{fl, ownerp, memberVarp, VAccess::WRITE},
+                                         new AstVarRef{fl, copyp, VAccess::READ}});
+        });
+        if (!copiesp) return nullptr;
+        if (beforeSolvep) {
+            beforeSolvep->addNextHere(copiesp);
+        } else if (randomizep->stmtsp()) {
+            randomizep->stmtsp()->addHereThisAsNext(copiesp);
+        } else {
+            randomizep->addStmtsp(copiesp);
+        }
+        return new AstIf{fl,
+                         new AstLogNot{fl, new AstVarRef{fl, randomizep->fvarp(), VAccess::READ}},
+                         restoresp};
+    }
     bool classHasRandClassMembers(AstClass* classp) {
         return classp->existsMember([](const AstClass*, const AstVar* varp) {
             if (!varp->rand().isRandomizable()) return false;
@@ -2625,6 +2685,9 @@ class RandomizeVisitor final : public VNVisitor {
             randomizep->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
         }
 
+        // The last statement before the solve, which the solved values are copied after
+        AstNode* beforeSolvep = randomizep->stmtsp();
+        while (beforeSolvep && beforeSolvep->nextp()) beforeSolvep = beforeSolvep->nextp();
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
         AstNodeExpr* const beginValp
@@ -2633,6 +2696,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
         addBasicRandomizeBody(basicRandomizep, nodep, randModeVarp);
+        AstNodeStmt* const restoresp = newRandValueCopies(randomizep, nodep, beforeSolvep);
         // A basicFirst owner basic-randomizes first, then the solver overrides the
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
@@ -2653,6 +2717,7 @@ class RandomizeVisitor final : public VNVisitor {
                                             new AstAnd{fl, fvarRefReadp, secondHalfp}});
 
         if (basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
+        if (restoresp) randomizep->addStmtsp(restoresp);
 
         // Call nested post_randomize on rand class-type members (IEEE 18.4.1)
         AstNodeStmt* postp = nullptr;
@@ -2989,10 +3054,17 @@ class RandomizeVisitor final : public VNVisitor {
         AstFuncRef* const basicRandomizeFuncCallp
             = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
 
+        // The last statement before the solve, which the rand values are copied after
+        AstNode* beforeSolvep = randomizeFuncp->stmtsp();
+        while (beforeSolvep && beforeSolvep->nextp()) beforeSolvep = beforeSolvep->nextp();
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(nodep, classp, randomizeFuncp,
                                         withp->exprp()->unlinkFrBackWithNext(),
                                         captured.getThisp(), basicRandomizeFuncCallp);
+        if (AstNodeStmt* const restoresp
+            = newRandValueCopies(randomizeFuncp, classp, beforeSolvep)) {
+            randomizeFuncp->addStmtsp(restoresp);
+        }
 
         // Call nested post_randomize on rand class-type members (IEEE 18.4.1)
         AstNodeStmt* postp = nullptr;
