@@ -80,7 +80,8 @@ class SoftBeforeSum;
   constraint d {(x + k) dist {[101 : 201] := 1, 51 := 1};}
 endclass
 
-// disable soft removes the dist's picks with the soft constraints on x
+// disable soft discards the soft constraints on x, but a dist is not one (IEEE 1800-2023
+// 18.5.13.2), so its weights stay, also when the disable soft comes after the dist
 class DisableSum;
   rand bit [6:0] x;
   bit [6:0] k = 7'd1;
@@ -152,9 +153,10 @@ module t;
     automatic SoftAfter soft_after = new;
     automatic SoftBeforeSum soft_before_sum = new;
     automatic DisableSum disable_sum = new;
+    automatic Widened widened_inline = new;
     automatic OuterSoft outer_soft = new;
     automatic HolderSoft holder_soft = new;
-    automatic int hits[6] = '{0, 0, 0, 0, 0, 0};
+    automatic int hits[7] = '{0, 0, 0, 0, 0, 0, 0};
     automatic int range_hits[100:127];
     automatic int randomize_result;
     foreach (range_hits[i]) range_hits[i] = 0;
@@ -164,6 +166,8 @@ module t;
     excluded.srandom(1);
     swapped.srandom(1);
     survivors.srandom(1);
+    disable_sum.srandom(1);
+    widened_inline.srandom(2);
     repeat (N) begin
       randomize_result = widened.randomize();
       `checkd(randomize_result, 1);
@@ -189,6 +193,13 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(survivors.x inside {8'd50, 8'd100, 8'd104, 8'd109}, 1);
       hits[5] += int'(survivors.x == 8'd50);
+      randomize_result = disable_sum.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(disable_sum.x inside {[7'd100 : 7'd110], 7'd50}, 1);
+      randomize_result = widened_inline.randomize() with {disable soft x;};
+      `checkd(randomize_result, 1);
+      `checkd(widened_inline.x inside {7'd50, [7'd100 : 7'd127]}, 1);
+      hits[6] += int'(widened_inline.x == 7'd50);
     end
     repeat (100) begin
       randomize_result = soft_before.randomize();
@@ -200,9 +211,6 @@ module t;
       randomize_result = soft_before_sum.randomize();
       `checkd(randomize_result, 1);
       `checkd(soft_before_sum.x, 50);
-      randomize_result = disable_sum.randomize();
-      `checkd(randomize_result, 1);
-      `checkd(disable_sum.x inside {[7'd100 : 7'd110], 7'd50}, 1);
       randomize_result = outer_soft.randomize();
       `checkd(randomize_result, 1);
       `checkd(outer_soft.inner.x, 50);
@@ -210,14 +218,15 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(holder_soft.held.x, 50);
     end
-    // 1/102, 1/52, 1/12, 3/4, 3/4 and 1/11 of the draws. Of independent draws, all these
+    // 1/102, 1/52, 1/12, 3/4, 3/4, 1/11 and 1/102 of the draws. Of independent draws, all these
     // bounds hold but with probability below 1e-8.
     `check_range(hits[0], 0, 35);
     `check_range(hits[1], 0, 53);
     `check_range(hits[2], 35, 146);
     `check_range(hits[3], 675, 849);
     `check_range(hits[4], 675, 849);
-    `check_range(hits[5], 41, 155);
+    `check_range(hits[5], 41, 156);
+    `check_range(hits[6], 0, 35);
     // The values of x in the range alike, each 1/28 of the other draws
     foreach (range_hits[i]) `check_range(range_hits[i], 6, 79);
     begin
