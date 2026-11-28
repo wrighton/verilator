@@ -2526,6 +2526,14 @@ public:
         if (AstUntil* const untilp = VN_CAST(nodep, Until)) {
             return buildUntil(untilp, entryVtxp, isTopLevelStep);
         }
+        // A 'not' of a multi-cycle operand reaching here, as an operand of an 'or', an 'and' or
+        // an abort, is no boolean leaf
+        if (VN_IS(nodep, LogNot)
+            && nodep->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'not' of a multi-cycle operand inside "
+                                         "another property operator.");
+            return BuildResult::failWithError();
+        }
         // Boolean leaf (including LogAnd): return as finalCond
         return {entryVtxp, nodep, {}};
     }
