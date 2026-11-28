@@ -13,7 +13,7 @@
 // not known before the end of simulation, so its pass statements never run (IEEE 1800-2023
 // 16.12.11, 16.14.1). Its failures are compared with the same property without the 'always'.
 // Nor does an attempt of an implication into an unbounded always pass unless vacuously, nor one
-// of 'always [m:$] p'.
+// of 'always [m:$] p', which a cover therefore never counts, as it counts no vacuous success.
 module t (
     input clk
 );
@@ -30,6 +30,7 @@ module t (
   int fails[8];
   int ref_fails[3];
   int vacuous = 0;  // Attempts of the implications whose antecedent does not hold
+  int covers[2];
   assert property (@(posedge clk) always a) ++passes[0];
   else ++fails[0];
   assert property (@(posedge clk) always (a ##1 b)) ++passes[1];
@@ -53,6 +54,9 @@ module t (
   assert property (@(posedge clk) disable iff (cyc < 5) a)
   else ++ref_fails[2];
 
+  cover property (@(posedge clk) always [1:$] a) ++covers[0];
+  cover property (@(posedge clk) b |-> always a) ++covers[1];
+
   always @(posedge clk) begin
     if (!b && cyc < 100) ++vacuous;
     cyc <= cyc + 1;
@@ -64,6 +68,8 @@ module t (
       `checkd(passes[5], vacuous);
       `checkd(passes[6], vacuous);
       `checkd(passes[7], 0);
+      `checkd(covers[0], 0);
+      `checkd(covers[1], 0);
       `checkd(fails[0], ref_fails[0]);
       `checkd(fails[1], ref_fails[1]);
       `checkd(fails[2], ref_fails[0]);
