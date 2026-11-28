@@ -1,0 +1,4 @@
+%Warning: t/t_constraint_handle_guard_null.v:54: randomize() constraint reads 'h.en', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_null.v:61: randomize() constraint reads 'h.en', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_null.v:67: randomize() constraint reads 's.en', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+*-* All Finished *-*
