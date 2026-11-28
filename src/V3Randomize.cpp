@@ -310,6 +310,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     bool m_inStdWith = false;  // True when inside a 'with {}' clause
     std::set<AstNodeVarRef*> m_staticRefs;  // References to static variables under `with` clauses
     AstWith* m_withp = nullptr;  // Current 'with' constraint node
+    // Constraints of members cloned into the classes solving them, with their objects' paths
+    ClonedConstraintObjs m_cloneObjps;
     const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
     AstClass* m_withClassp = nullptr;  // Class of obj in the current obj.randomize() with
     const AstMethodCall* m_randomizeCallp = nullptr;  // Current obj.randomize() call
@@ -496,6 +498,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
+        m_cloneObjps.emplace(cloneConstrp, buildMemberRefChain(rootVarRefp, newPath));
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
@@ -1008,7 +1011,10 @@ public:
         markAllDerived();
         setPackageRefs();
     }
-    ~RandomizeMarkVisitor() override = default;
+    ~RandomizeMarkVisitor() override {
+        for (const auto& cloneObj : m_cloneObjps) cloneObj.second->deleteTree();
+    }
+    const ClonedConstraintObjs& cloneObjps() const { return m_cloneObjps; }
 };
 
 enum class CaptureMode : uint8_t {
@@ -2962,10 +2968,10 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeVisitor(AstNetlist* nodep)
+    RandomizeVisitor(AstNetlist* nodep, const ClonedConstraintObjs& cloneObjps)
         : m_inlineUniqueNames{"__Vrandwith"}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
-                                                           deleter())} {
+                                                           deleter(), cloneObjps)} {
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -3000,7 +3006,7 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
         const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep};
+        const RandomizeVisitor randomizeVisitor{nodep, markVisitor.cloneObjps()};
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }

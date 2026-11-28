@@ -3841,6 +3841,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
+    size_t m_guardLevels = 0;  // Statistic: null guard levels of cloned constraints
 
     // METHODS
     AstVar* getStaticRandModeVar(AstClass* const classp) {
@@ -3969,6 +3970,62 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
                                                      : getConstraintModeVar(classp);
         return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
+    }
+    // Guard the statements of taskp by the handles of the path objp of the object of a cloned
+    // constraint not being null, outermost first. Each level reads the next through a
+    // temporary, and the checks are a flat sequence, so the guard grows with the depth only.
+    void guardStmtsByPath(AstTask* taskp, AstNodeExpr* objp) {
+        std::vector<AstNodeExpr*> levelps;  // Innermost first, until reversed
+        for (; objp; objp = VN_IS(objp, MemberRef) ? VN_AS(objp, MemberRef)->fromp() : nullptr) {
+            levelps.push_back(objp);
+        }
+        std::reverse(levelps.begin(), levelps.end());
+        m_guardLevels += levelps.size();
+        FileLine* const fl = levelps.front()->fileline();
+        AstNodeStmt* const stmtsp = taskp->stmtsp();
+        if (stmtsp) stmtsp->unlinkFrBackWithNext();
+        AstNodeExpr* const nonNullp = new AstNeq{fl, levelps.front()->cloneTree(false),
+                                                 new AstConst{fl, AstConst::Null{}}};
+        if (levelps.size() == 1) {
+            taskp->addStmtsp(new AstIf{fl, nonNullp, stmtsp});
+            return;
+        }
+        // Whether the levels so far are not null
+        AstVar* const okVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VobjOk"),
+                                          taskp->findBitDType()};
+        okVarp->funcLocal(true);
+        okVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        taskp->addDeclsp(okVarp);
+        taskp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, okVarp, VAccess::WRITE}, nonNullp});
+        AstVar* prevp = nullptr;  // The previous level's temporary, if not the outermost
+        for (size_t i = 1; i < levelps.size(); ++i) {
+            FileLine* const levelFlp = levelps[i]->fileline();
+            AstNodeExpr* const fromp = prevp ? new AstVarRef{levelFlp, prevp, VAccess::READ}
+                                             : levelps.front()->cloneTree(false);
+            AstNodeExpr* valuep
+                = new AstMemberRef{levelFlp, fromp, VN_AS(levelps[i], MemberRef)->varp()};
+            AstNodeStmt* levelStmtsp = nullptr;
+            // The innermost level is only compared
+            if (i + 1 < levelps.size()) {
+                AstVar* const tempp
+                    = new AstVar{levelFlp, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vobj"),
+                                 levelps[i]->dtypep()};
+                tempp->funcLocal(true);
+                tempp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                taskp->addDeclsp(tempp);
+                levelStmtsp = new AstAssign{
+                    levelFlp, new AstVarRef{levelFlp, tempp, VAccess::WRITE}, valuep};
+                valuep = new AstVarRef{levelFlp, tempp, VAccess::READ};
+                prevp = tempp;
+            }
+            AstNodeStmt* const okp = new AstAssign{
+                levelFlp, new AstVarRef{levelFlp, okVarp, VAccess::WRITE},
+                new AstNeq{levelFlp, valuep, new AstConst{levelFlp, AstConst::Null{}}}};
+            levelStmtsp = levelStmtsp ? AstNode::addNext(levelStmtsp, okp) : okp;
+            taskp->addStmtsp(
+                new AstIf{levelFlp, new AstVarRef{levelFlp, okVarp, VAccess::READ}, levelStmtsp});
+        }
+        taskp->addStmtsp(new AstIf{fl, new AstVarRef{fl, okVarp, VAccess::READ}, stmtsp});
     }
     AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
@@ -4821,9 +4878,15 @@ class SolverSmtLowering final : public V3SolverLowering {
 public:
     // CONSTRUCTORS
     SolverSmtLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                      const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter} {}
-    ~SolverSmtLowering() override = default;
+                      const RandModeVars& modeVars, VNDeleter& deleter,
+                      const ClonedConstraintObjs& cloneObjps)
+        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter, cloneObjps} {}
+    ~SolverSmtLowering() override {
+        if (m_guardLevels) {
+            V3Stats::addStatSum("Randomize, Null guard levels of cloned constraints",
+                                m_guardLevels);
+        }
+    }
 
     // V3SolverLowering
     void prepareClass(AstClass* classp) override { createRandomGenerator(classp); }
@@ -4892,6 +4955,11 @@ public:
                     constrp->user2p(taskp);
                 }
 
+                // The constraints of the object of a null handle do not apply, there being no
+                // object (IEEE 1800-2023 18.4), so nothing of them is evaluated
+                const auto cloneIt = m_cloneObjps.find(constrp);
+                AstNodeExpr* const objp
+                    = cloneIt == m_cloneObjps.end() ? nullptr : cloneIt->second;
                 if (AstTask* const resizeTaskp = VN_CAST(constrp->user3p(), Task)) {
                     AstTask* const resizeAllTaskp = getCreateAggrResizeTask(nodep);
                     AstTaskRef* const resizeTaskRefp
@@ -4914,6 +4982,8 @@ public:
                         genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
                         m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp};
                     SmtUtil::replaceWithLowered(holderp);
+                    // Once, when lowered: classes inheriting the constraint share the task
+                    if (objp) guardStmtsByPath(taskp, objp);
                 }
             });
 
@@ -5435,12 +5505,12 @@ public:
 //######################################################################
 // V3SolverSmt class functions
 
-std::unique_ptr<V3SolverLowering> V3SolverSmt::newLowering(VMemberMap& memberMap,
-                                                           V3UniqueNames& uniqueNames,
-                                                           const RandModeVars& modeVars,
-                                                           VNDeleter& deleter) const {
+std::unique_ptr<V3SolverLowering>
+V3SolverSmt::newLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
+                         const RandModeVars& modeVars, VNDeleter& deleter,
+                         const ClonedConstraintObjs& cloneObjps) const {
     return std::unique_ptr<V3SolverLowering>{
-        new SolverSmtLowering{memberMap, uniqueNames, modeVars, deleter}};
+        new SolverSmtLowering{memberMap, uniqueNames, modeVars, deleter, cloneObjps}};
 }
 
 std::vector<std::string> V3SolverSmt::runtimeCFlags() const {
