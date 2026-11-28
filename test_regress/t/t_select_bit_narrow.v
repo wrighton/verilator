@@ -114,6 +114,65 @@ module t;
     p = '1;
     return 1'b1;
   endfunction
+  bit [7:0] dflt_v;
+  int dflt_k;
+  task automatic change5_dflt(inout bit [4:0] p = dflt_v[dflt_k+:5]);
+    got5 = p;
+    p = 5'b01110;
+  endtask
+  function automatic int set5_dflt(inout bit [4:0] p = dflt_v[dflt_k+:5]);
+    p = '1;
+    return 3;
+  endfunction
+  real got_r;
+  int got_i;
+  bit [6:0] dflt_v7;
+  bit signed [3:0] dflt_s4;
+  // verilator lint_off SELRANGE
+  // verilator lint_off WIDTH
+  task automatic fill8_dflt(inout bit [7:0] p = dflt_v7[dflt_k+:8]);
+    p = '1;
+  endtask
+  task automatic fill6_dflt(inout bit [5:0] p = dflt_v[dflt_k+:4]);
+    p = '1;
+  endtask
+  bit [2:0] dflt_q3;
+  logic [6:0] dflt_l7;
+  task automatic fill_cat_dflt(inout bit [10:0] p = {dflt_v7[dflt_k+:8], dflt_q3});
+    p = '1;
+  endtask
+  task automatic fill8l_dflt(inout logic [7:0] p = dflt_l7[dflt_k+:8]);
+    p = '1;
+  endtask
+  bit [3:0] got4;
+  task automatic set4_dflt(inout bit [3:0] p = dflt_v);
+    got4 = p;
+    p = p + 4'h1;
+  endtask
+  task automatic set4_dflt_sel(inout bit [3:0] p = dflt_v[3:0]);
+    p = p + 4'h1;
+  endtask
+  int dflt_i;
+  real dflt_r;
+  task automatic inc_real_dflt(inout real p = dflt_i);
+    got_r = p;
+    p = p + 1.0;
+  endtask
+  // verilator lint_off REALCVT
+  task automatic inc_int_dflt(inout int p = dflt_r);
+    got_i = p;
+    p = p + 1;
+  endtask
+  // verilator lint_on REALCVT
+  task automatic set8_dflt(inout bit [7:0] p = dflt_s4);
+    p = 8'h35;
+  endtask
+  // verilator lint_on WIDTH
+  // verilator lint_on SELRANGE
+  task automatic change5_dflt_impure(inout bit [4:0] p = dflt_v[next_pos(1)+:5]);
+    got5 = p;
+    p = 5'b01110;
+  endtask
   task automatic set8(output bit [7:0] o);
     o = 8'hff;
   endtask
@@ -2035,6 +2094,7 @@ module t;
       bit [6:0] x;
       bit [6:0] t7;
       bit [7:0] v8;
+      int r;
       bit signed [64:0] k65;
       longint lut[4];
       int ki;
@@ -2099,6 +2159,79 @@ module t;
       wait (set5(v8[next_pos(-1)+:5]));
       `checkh(got5, 5'h0c);
       `checkh(v8, 8'h9f);
+      // An omitted inout argument is copied out to its default
+      dflt_v = 8'h96;
+      dflt_k = next_pos(-1);
+      change5_dflt();
+      `checkh(got5, 5'h0c);
+      `checkh(dflt_v, 8'h97);
+      dflt_v = 8'h96;
+      dflt_k = next_pos(7);
+      change5_dflt();
+      `checkh(got5, 5'h01);
+      `checkh(dflt_v, 8'h16);
+      dflt_v = 8'h96;
+      dflt_k = next_pos(1);
+      change5_dflt();
+      `checkh(dflt_v, 8'h9c);
+      dflt_v = 8'h96;
+      dflt_k = next_pos(-1);
+      r = set5_dflt();
+      `checkh(dflt_v, 8'h9f);
+      `checkh(r, 3);
+      // A default of another width than its formal is converted as by an assignment
+      // verilator lint_off WIDTH
+      dflt_v7 = '0;
+      dflt_k = next_pos(-2);
+      fill8_dflt();
+      `checkh(dflt_v7, 7'h3f);
+      dflt_v7 = '0;
+      dflt_k = next_pos(6);
+      fill8_dflt();
+      `checkh(dflt_v7, 7'h40);
+      dflt_v = '0;
+      dflt_k = next_pos(-2);
+      fill6_dflt();
+      `checkh(dflt_v, 8'h03);
+      dflt_v = '0;
+      dflt_k = next_pos(6);
+      fill6_dflt();
+      `checkh(dflt_v, 8'hc0);
+      dflt_v7 = '0;
+      dflt_q3 = '0;
+      dflt_k = next_pos(-2);
+      fill_cat_dflt();
+      `checkh(dflt_v7, 7'h3f);
+      `checkh(dflt_q3, 3'h7);
+      dflt_l7 = '0;
+      dflt_k = next_pos(6);
+      fill8l_dflt();
+      `checkh(dflt_l7, 7'h40);
+      // A default wider than its formal is read, not copied out
+      dflt_v = 8'hf8;
+      set4_dflt();
+      `checkh(got4, 4'h8);
+      dflt_v = 8'hf8;
+      set4_dflt_sel();
+      `checkh(dflt_v, 8'hf9);
+      // A default converted between real and integral is read, not copied out
+      dflt_i = 3;
+      inc_real_dflt();
+      `checkh(int'(got_r), 3);
+      dflt_r = 2.0;
+      inc_int_dflt();
+      `checkh(got_i, 2);
+      dflt_s4 = '0;
+      set8_dflt();
+      `checkh(dflt_s4, 4'sh5);
+      // verilator lint_on WIDTH
+      // A default with side effects is evaluated once, and not copied out
+      dflt_v = 8'h96;
+      draws = 0;
+      change5_dflt_impure();
+      `checkh(got5, 5'h0b);
+      `checkh(draws, 1);
+      `checkh(dflt_v, 8'h96);
       s7 = 7'h05;
       t7 = 7'h05;
       x = inc_wide_two(s7[next_pos(1)+:70], t7[next_pos(-3)+:70]);
