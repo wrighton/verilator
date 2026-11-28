@@ -2337,6 +2337,20 @@ class RandomizeVisitor final : public VNVisitor {
     std::vector<std::tuple<AstClass*, NullPhase, AstFunc*>>
         m_randomizeNullFuncs;  // randomize(null) methods, body added after lowering
     NullPhase m_nullPhase = NullPhase::NONE;  // Building a randomize(null) method
+    // A method of an object reaching it once per outermost randomize() call, see applyOnceGuard
+    struct OnceGuard final {
+        AstNodeFTask* m_ftaskp;  // The method
+        AstClass* m_classp;  // Its class
+        const char* m_what;  // The stamp ("pre", "rand", "post"), or nullptr for none
+        bool m_take;  // An object holding the object may call it, see VlRandomizeCall
+        bool m_setStamp;  // Sets the stamp, else only reads it
+        bool m_restore;  // Restores the stamp if the call fails
+        bool m_enter;  // Begins and ends a randomize() call
+        AstVar* m_takenVarp;  // Whether an object holding the object called it, if made earlier
+    };
+    std::vector<OnceGuard> m_onceGuards;
+    // Stamp owners (stampOwnerp) of the classes of objects of rand handles
+    std::unordered_set<const AstClass*> m_randTargets;
     // Part of randomize() called on the objects of an array of handles not in a cycle
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
@@ -2921,7 +2935,7 @@ class RandomizeVisitor final : public VNVisitor {
                 return new AstIf{
                     fl,
                     new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
-                    callp->makeStmt()};
+                    AstNode::addNext(newMemberCallp(fl), callp->makeStmt())};
             }
             AstFunc* const memberFuncp
                 = m_nullPhase != NullPhase::NONE
@@ -2944,7 +2958,8 @@ class RandomizeVisitor final : public VNVisitor {
                     fl, condp,
                     new AstNot{fl, new AstMemberRef{fl, exprp->cloneTree(false), flagVarp}}};
             }
-            return new AstIf{fl, condp, assignp};
+            if (!takesMemberCall(memberFuncp)) return new AstIf{fl, condp, assignp};
+            return new AstIf{fl, condp, AstNode::addNext(newMemberCallp(fl), assignp)};
         } else if (memberDtp->isNonPackedArray()) {
             return createArrayForeachLoop(fl, memberDtp, exprp, [&](AstNodeExpr* elemp) {
                 return newRandStmtsp(fl, elemp, nullptr, outputVarp);
@@ -3098,6 +3113,9 @@ class RandomizeVisitor final : public VNVisitor {
         taskp->isVirtual(classp->isExtended());
         classp->addMembersp(taskp);
         m_memberMap.insert(classp, taskp);
+        // Called once per outermost call by the objects holding the object
+        addOnceGuard(taskp, classp, name == PRE_RANDOMIZE_TASK_NAME ? "pre" : "post", true, true,
+                     false, false);
         return taskp;
     }
     // Populate a pre- or post-randomize phase task: classp's callback, before (pre) or after
@@ -3151,7 +3169,7 @@ class RandomizeVisitor final : public VNVisitor {
                 fl,
                 new AstNeq{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
                            new AstConst{fl, AstConst::Null{}}},
-                callp->makeStmt()};
+                AstNode::addNext(newMemberCallp(fl), callp->makeStmt())};
 
             // Wrap in rand_mode check
             phaseTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, nullCheckp));
@@ -3330,6 +3348,153 @@ class RandomizeVisitor final : public VNVisitor {
         m_memberMap.insert(classp, varp);
         return varp;
     }
+    // The class holding the stamps of the objects of classp: its base-most class by extension,
+    // not an interface class, which has no data members (IEEE 1800-2023 8.26)
+    static AstClass* stampOwnerp(AstClass* classp) {
+        while (true) {
+            AstClass* basep = nullptr;
+            for (const AstClassExtends* extp = classp->extendsp(); extp;
+                 extp = VN_AS(extp->nextp(), ClassExtends)) {
+                if (!extp->classp()->isInterfaceClass()) basep = extp->classp();
+            }
+            if (!basep) return classp;
+            classp = basep;
+        }
+    }
+    // Get or create the stamp `what` ("pre", "rand", "post") of the outermost randomize() call
+    // that called that phase of an object of classp
+    AstVar* getCreateStampVar(AstClass* classp, const string& what) {
+        classp = stampOwnerp(classp);
+        const string name = "__V" + what + "Stamp";
+        if (AstVar* const varp = VN_CAST(m_memberMap.findMember(classp, name), Var)) return varp;
+        AstVar* const varp
+            = new AstVar{classp->fileline(), VVarType::MEMBER, name, classp->findUInt64DType()};
+        varp->user2p(classp);
+        classp->addMembersp(varp);
+        m_memberMap.insert(classp, varp);
+        return varp;
+    }
+    static AstCExpr* newCallStampp(FileLine* fl) {
+        AstCExpr* const callStampp = new AstCExpr{fl, "VlRandomizeCall::stamp()", 64};
+        callStampp->dtypeSetUInt64();
+        return callStampp;
+    }
+    // Statement telling the method it precedes that an object holding the object calls it
+    static AstNodeStmt* newMemberCallp(FileLine* fl) {
+        return new AstCStmt{fl, "VlRandomizeCall::memberCall();"};
+    }
+    // Local of ftaskp of type dtypep
+    AstVar* newOnceLocalp(FileLine* fl, AstNodeFTask* ftaskp, const string& name,
+                          AstNodeDType* dtypep) {
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get(name), dtypep};
+        varp->funcLocal(true);
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        ftaskp->addDeclsp(varp);
+        return varp;
+    }
+    // Whether funcp is a method whose callee guard takes a member call flag, see OnceGuard
+    static bool takesMemberCall(const AstNodeFTask* ftaskp) {
+        const string& name = ftaskp->name();
+        return name == "randomize" || name == NOCB_RANDOMIZE_FUNC_NAME
+               || name == PRE_RANDOMIZE_TASK_NAME || name == POST_RANDOMIZE_TASK_NAME
+               || name == "__Vrandomize_null_pre" || name == "__Vrandomize_null_post";
+    }
+    // Whether the objects of classp may be objects of rand handles, so keep stamps
+    bool isRandTarget(AstClass* classp) const {
+        return !classp->isInterfaceClass() && m_randTargets.count(stampOwnerp(classp));
+    }
+    // Whether classp has rand class handles, or rand arrays of them
+    static bool holdsRandHandles(const AstClass* classp) {
+        return classp->existsMember([&](const AstClass*, const AstVar* varp) {
+            return varp->rand().isRandomizable()
+                   && VN_IS(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
+        });
+    }
+    // Whether a class of the hierarchy of classp has rand class handles, so a call through a
+    // handle of classp may reach objects of rand handles
+    bool familyHoldsRandHandles(AstClass* classp) {
+        return classFamilyExists(stampOwnerp(classp), [](const AstClass* familyp) {
+            return holdsRandHandles(familyp);
+        });
+    }
+    template <typename T_Pred>
+    bool classFamilyExists(AstClass* classp, const T_Pred& pred) {
+        if (pred(classp)) return true;
+        return std::any_of(m_derivedClasses[classp].begin(), m_derivedClasses[classp].end(),
+                           [&](AstClass* derivedp) { return classFamilyExists(derivedp, pred); });
+    }
+    // Register a guard of a method of the objects of rand handles; of another class, of a
+    // randomize() call (enter) through which such objects may be reached only
+    void addOnceGuard(AstNodeFTask* ftaskp, AstClass* classp, const char* what, bool take,
+                      bool setStamp, bool restore, bool enter, AstVar* takenVarp = nullptr) {
+        if (classp->isInterfaceClass()) return;
+        if (!isRandTarget(classp)) {
+            if (!enter || !familyHoldsRandHandles(classp)) return;
+            what = nullptr;
+            take = false;
+            takenVarp = nullptr;
+        }
+        m_onceGuards.push_back({ftaskp, classp, what, take, setStamp, restore, enter, takenVarp});
+    }
+    // Wrap the body of a method so that, called by an object holding the object (a flag
+    // VlRandomizeCall::memberCall() sets before the call, which the method takes), it runs
+    // only if its phase did not run yet in the outermost randomize() call, whose stamp it
+    // takes; a call by user code always runs. A failed call restores the stamp it had, so an
+    // object holding it randomizes it again in the call, and fails too (18.6.3).
+    void applyOnceGuard(const OnceGuard& guard) {
+        AstNodeFTask* const ftaskp = guard.m_ftaskp;
+        FileLine* const fl = ftaskp->fileline();
+        AstVar* const fvarp = ftaskp->fvarp();
+        AstNodeStmt* const bodyp
+            = ftaskp->stmtsp() ? ftaskp->stmtsp()->unlinkFrBackWithNext() : nullptr;
+        AstVar* takenVarp = guard.m_takenVarp;
+        if (guard.m_take && !takenVarp) {
+            takenVarp = newOnceLocalp(fl, ftaskp, "__VmemberCall", ftaskp->findBitDType());
+        }
+        if (takenVarp) {
+            AstCExpr* const takep = new AstCExpr{fl, "VlRandomizeCall::takeMemberCall()", 1};
+            takep->dtypeSetBit();
+            ftaskp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, takenVarp, VAccess::WRITE}, takep});
+        }
+        if (guard.m_enter) ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::enter();"});
+        AstVar* const stampVarp
+            = guard.m_what ? getCreateStampVar(guard.m_classp, guard.m_what) : nullptr;
+        const auto stampRefp = [&](const VAccess& access) {
+            return new AstVarRef{fl, VN_AS(stampVarp->user2p(), NodeModule), stampVarp, access};
+        };
+        AstNodeStmt* thenp = nullptr;
+        AstVar* prevVarp = nullptr;
+        if (stampVarp && guard.m_restore) {
+            prevVarp = newOnceLocalp(fl, ftaskp, "__VprevStamp", ftaskp->findUInt64DType());
+            thenp = new AstAssign{fl, new AstVarRef{fl, prevVarp, VAccess::WRITE},
+                                  stampRefp(VAccess::READ)};
+        }
+        if (stampVarp && guard.m_setStamp) {
+            thenp = AstNode::addNextNull(
+                thenp, new AstAssign{fl, stampRefp(VAccess::WRITE), newCallStampp(fl)});
+        }
+        if (bodyp) thenp = AstNode::addNextNull(thenp, bodyp);
+        if (prevVarp) {
+            thenp = AstNode::addNextNull(
+                thenp, new AstIf{fl, new AstLogNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}},
+                                 new AstAssign{fl, stampRefp(VAccess::WRITE),
+                                               new AstVarRef{fl, prevVarp, VAccess::READ}}});
+        }
+        if (takenVarp && stampVarp) {
+            AstNodeExpr* const condp
+                = new AstLogOr{fl, new AstLogNot{fl, new AstVarRef{fl, takenVarp, VAccess::READ}},
+                               new AstNeq{fl, stampRefp(VAccess::READ), newCallStampp(fl)}};
+            AstNodeStmt* const elsep
+                = fvarp ? new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                        new AstConst{fl, AstConst::WidthedValue{}, 32, 1}}
+                        : nullptr;
+            ftaskp->addStmtsp(new AstIf{fl, condp, thenp, elsep});
+        } else if (thenp) {
+            ftaskp->addStmtsp(thenp);
+        }
+        if (guard.m_enter) ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::exit();"});
+    }
     // Whether classp extends or implements class ifacep, directly or not
     static bool implementsIface(const AstClass* classp, const AstClass* ifacep) {
         for (const AstClassExtends* extp = classp->extendsp(); extp;
@@ -3411,7 +3576,9 @@ class RandomizeVisitor final : public VNVisitor {
                 fl, condp,
                 new AstNot{fl, newRandomizingSelp(fl, ownerClassp, memberVarp, VAccess::READ)}};
         }
-        AstIf* const ifp = new AstIf{fl, condp, newBasicAndAssignp(fl, funcp->fvarp(), callp)};
+        AstNodeStmt* stmtsp = newBasicAndAssignp(fl, funcp->fvarp(), callp);
+        if (takesMemberCall(memberFuncp)) stmtsp = AstNode::addNext(newMemberCallp(fl), stmtsp);
+        AstIf* const ifp = new AstIf{fl, condp, stmtsp};
         funcp->addStmtsp(wrapIfRandMode(nodep, memberVarp, ifp));
     }
     // Whether the basic randomization of classp is split, see addBasicRandomizeBody: a class of
@@ -3940,6 +4107,13 @@ class RandomizeVisitor final : public VNVisitor {
         }
         AstFunc* const funcp = V3Randomize::newRandomizeFunc(m_memberMap, classp, name);
         m_randomizeNullFuncs.emplace_back(classp, phase, funcp);
+        // As randomize(), see applyOnceGuard
+        if (phase == NullPhase::ENTRY) {
+            addOnceGuard(funcp, classp, nullptr, false, false, false, true);
+        } else if (phase == NullPhase::PRE || phase == NullPhase::POST) {
+            addOnceGuard(funcp, classp, phase == NullPhase::PRE ? "pre" : "post", true, true,
+                         false, false);
+        }
         return funcp;
     }
     // Build the body of a randomize(null) method
@@ -4075,7 +4249,21 @@ class RandomizeVisitor final : public VNVisitor {
         AstTask* const preTaskp = getCreatePhaseTask(nodep, PRE_RANDOMIZE_TASK_NAME);
         populatePhaseTask(preTaskp, nodep, "pre_randomize");
         AstTask* const postTaskp = getCreatePhaseTask(nodep, POST_RANDOMIZE_TASK_NAME);
+        // Called by an object holding the object, randomize() calls its phases as such too, so
+        // each runs once per outermost call
+        AstVar* const takenVarp
+            = isRandTarget(nodep)
+                  ? newOnceLocalp(fl, userRandp, "__VmemberCall", userRandp->findBitDType())
+                  : nullptr;
+        const auto newForwardp = [&]() -> AstNodeStmt* {
+            if (!takenVarp) return nullptr;
+            return new AstIf{fl, new AstVarRef{fl, takenVarp, VAccess::READ}, newMemberCallp(fl)};
+        };
+        addOnceGuard(userRandp, nodep, "rand", true, false, false, true, takenVarp);
+        addOnceGuard(randomizep, nodep, "rand", true, true, true, false);
+        if (takenVarp) userRandp->addStmtsp(newForwardp());
         userRandp->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
+        if (takenVarp) userRandp->addStmtsp(newForwardp());
         userRandp->addStmtsp(new AstAssign{fl,
                                            new AstVarRef{fl, userRandp->fvarp(), VAccess::WRITE},
                                            new AstFuncRef{fl, randomizep}});
@@ -4125,7 +4313,9 @@ class RandomizeVisitor final : public VNVisitor {
             afterp, failp);
         if (restoresp) randomizep->addStmtsp(restoresp);
 
-        addPostRandomizeStmts(userRandp, (new AstTaskRef{fl, postTaskp})->makeStmt());
+        addPostRandomizeStmts(userRandp,
+                              AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+                                  newForwardp(), (new AstTaskRef{fl, postTaskp})->makeStmt()));
         if (randomizingVarp) {
             randomizep->addStmtsp(
                 new AstAssign{fl,
@@ -4433,7 +4623,8 @@ class RandomizeVisitor final : public VNVisitor {
 
         AstFunc* const randomizeFuncp = V3Randomize::newRandomizeFunc(
             m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
-        // As for randomize()
+        // As for randomize(), always called by user code
+        addOnceGuard(randomizeFuncp, classp, "rand", false, true, true, true);
         AstVar* const randomizingVarp = getRandomizingVarIfCycle(classp);
         if (randomizingVarp) {
             randomizeFuncp->addStmtsp(new AstAssign{
@@ -4562,6 +4753,24 @@ public:
             });
         });
 
+        // The objects of rand handles, of the handle's class or a class extending or implementing
+        // it, keep stamps; see applyOnceGuard
+        std::vector<AstClass*> handleClassps;
+        nodep->foreach([&](const AstVar* const varp) {
+            if (!varp->rand().isRandomizable()) return;
+            if (const AstClassRefDType* const classRefp
+                = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType)) {
+                handleClassps.push_back(classRefp->classp());
+            }
+        });
+        nodep->foreach([&](AstClass* const classp) {
+            if (classp->isInterfaceClass()) return;
+            const bool handled = std::any_of(
+                handleClassps.begin(), handleClassps.end(), [&](const AstClass* handleClassp) {
+                    return classp == handleClassp || implementsIface(classp, handleClassp);
+                });
+            if (handled) m_randTargets.insert(stampOwnerp(classp));
+        });
         iterate(nodep);
         // The classes implementing an interface class whose handles read the flag provide it
         for (AstClass* const ifacep : m_randomizingIfaces) {
@@ -4577,6 +4786,7 @@ public:
                                  std::get<1>(m_randomizeNullFuncs[i]),
                                  std::get<2>(m_randomizeNullFuncs[i]));
         }
+        for (const OnceGuard& guard : m_onceGuards) applyOnceGuard(guard);
         m_solverp->finish();
         nodep->foreach([&](AstConstraint* constrp) {
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
