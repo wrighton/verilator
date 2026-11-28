@@ -1,0 +1,190 @@
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:17:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   17 |       assert property (a |=> c [* 2]);
+      |       ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:18:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   18 |       assert property (a |-> b [* 3]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:19:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   19 |       assert property (a [* 2] |-> b [* 2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:20:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   20 |       assert property (a |-> (b [* 2] |-> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:21:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   21 |       assert property (a |=> c [* 2] |=> b);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:22:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   22 |       assert property (if (b) (a |=> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:23:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   23 |       assert property (a |-> not (c [* 2]));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:24:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   24 |       assert property (a |-> not (b until c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:25:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   25 |       assert property (a |-> b s_until c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:26:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   26 |       assert property (a |=> b s_until_with c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:27:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   27 |       assert property (a [* 2] |-> b until c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:28:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   28 |       assert property (a [* 2] |-> b until_with c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:29:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   29 |       assert property (disable iff (b) a |=> c [* 2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:31:7: Unsupported: procedural concurrent assertion with a negated implication in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   31 |       assert property (not (a |=> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:32:7: Unsupported: procedural concurrent assertion with a negated implication in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   32 |       assert property (not (a [* 2] |-> b));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:33:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   33 |       assert property (not (a |-> b [* 2]));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:34:7: Unsupported: procedural concurrent assertion with a negated implication in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   34 |       assert property (not (not (not (a |=> c))));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:36:7: Unsupported: procedural concurrent assertion with a consecutive repetition as the property in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   36 |       assert property (c [* 2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:37:7: Unsupported: procedural concurrent assertion with a consecutive repetition as the property in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   37 |       assert property (c [* 3]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:38:7: Unsupported: procedural concurrent assertion with a consecutive repetition as the property in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   38 |       assert property (not (not (c [* 2])));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:40:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   40 |       assert property (a [* 1:2] |-> b);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:41:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   41 |       assert property (a |=> c [* 1:2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:42:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   42 |       assert property (c [* 1:2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:43:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   43 |       assert property (c [* 1:1]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:44:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   44 |       assert property (a |-> b [* 1:1]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:46:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   46 |       assert property (a |-> (b or c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:47:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   47 |       assert property (a |=> (b and c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:48:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   48 |       assert property ((a |-> b) and (a |=> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:49:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   49 |       assert property ((a |-> b) or (a |=> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:50:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   50 |       assert property (a |-> (b intersect c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:51:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   51 |       assert property (a |-> (b within c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:52:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   52 |       assert property (a |=> (b throughout c [* 2]));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:53:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   53 |       assert property (a |-> always [0:1] b);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:54:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   54 |       assert property (if (b) (a |=> c) else (a |-> c));
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:55:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   55 |       assert property (accept_on (b) a |=> c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:56:7: Unsupported: procedural concurrent assertion with this sequence or property operator in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   56 |       assert property (sync_reject_on (b) a |=> c);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:61:7: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   61 |       assert property (a |-> b [* 2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:62:7: Unsupported: procedural concurrent assertion with a ranged consecutive repetition in a loop (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   62 |       assert property (a |-> b [* 1:2]);
+      |       ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:69:5: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in an always procedure with several events (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   69 |     assert property (a |=> c [* 2]);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:70:5: Unsupported: procedural concurrent assertion with a negated implication in an always procedure with several events (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   70 |     assert property (not (a |=> c));
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:71:5: Unsupported: procedural concurrent assertion with a consecutive repetition as the property in an always procedure with several events (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   71 |     assert property (c [* 2]);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:72:5: Unsupported: procedural concurrent assertion with this sequence or property operator in an always procedure with several events (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   72 |     assert property (a |-> (b or c));
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:76:5: Unsupported: procedural concurrent assertion with an implication whose consequent takes more than one tick in an always procedure with no inferred clock (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   76 |     assert property (a |=> c [* 2]);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:77:5: Unsupported: procedural concurrent assertion with a negated implication in an always procedure with no inferred clock (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   77 |     assert property (not (a |=> c));
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:78:5: Unsupported: procedural concurrent assertion with a consecutive repetition as the property in an always procedure with no inferred clock (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   78 |     assert property (c [* 2]);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:79:5: Unsupported: procedural concurrent assertion with this sequence or property operator in an always procedure with no inferred clock (IEEE 1800-2023 16.14.6).
+                                                           : ... note: In instance 't'
+   79 |     assert property (a |-> (b or c));
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_loop_unsup.v:85:15: Unsupported: multi-cycle procedural concurrent assertion under a condition or loop (IEEE 1800-2023 16.14.6).
+                                                            : ... note: In instance 't'
+   85 |       if (en) assert property (a |=> c [* 2]);
+      |               ^~~~~~
+%Error: Exiting due to

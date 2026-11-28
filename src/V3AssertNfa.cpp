@@ -1853,6 +1853,120 @@ public:
     }
 };
 
+// Classifies a multi-cycle property V3AssertPre lowers, as it does a procedural concurrent
+// assertion the NFA lowering leaves to it, with one state for all its attempts. It does not lower
+// some sequence and property operators or ranged repetitions, and it evaluates the property on
+// each tick, so not each attempt of an implication whose consequent takes more than one tick,
+// other than a weak until following the antecedent or overlapping an antecedent of one tick, of an
+// implication under an odd number of negations, or of a repetition [*N] as the property
+// (IEEE 1800-2023 16.9.2, 16.12).
+class AssertPreLoweringVisitor final : public VNVisitorConst {
+    // TYPES
+    // Why the property is not lowered exactly, the first of several applying
+    enum Why : uint8_t { OPERATOR, RANGED, CONSEQUENT, NEGATED, REPETITION, NONE };
+
+    // STATE
+    Why m_why = NONE;
+    bool m_negated = false;  // Under an odd number of negations
+    bool m_multi = false;  // Something visited since cleared takes more than one tick
+    const AstUntil* m_untilp = nullptr;  // Last until visited
+    bool m_weakSingleUntil = false;  // m_untilp is weak, of operands of one tick
+
+    // METHODS
+    void why(Why why) { m_why = std::min(m_why, why); }
+    // True if nodep takes more than one tick
+    bool multi(AstNode* nodep) {
+        VL_RESTORER(m_multi);
+        m_multi = false;
+        iterateConst(nodep);
+        return m_multi;
+    }
+    // True if repp is [*1]
+    static bool isSingle(const AstSConsRep* repp) {
+        const AstConst* const countp = VN_CAST(repp->countp(), Const);
+        // cppcheck-suppress knownConditionTrueFalse // unbounded is set by the parser
+        return !repp->unbounded() && !repp->maxCountp() && countp && countp->toSInt() == 1;
+    }
+    // The operand of an even or odd number of negations, setting oddr
+    static const AstNode* withoutNegations(const AstNode* nodep, bool& oddr) {
+        oddr = false;
+        while (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            nodep = notp->lhsp();
+            oddr = !oddr;
+        }
+        return nodep;
+    }
+
+    // VISITORS
+    void visit(AstLogNot* nodep) override {
+        // Also a Boolean negation, which encloses no implication or repetition
+        VL_RESTORER(m_negated);
+        m_negated = !m_negated;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstSConsRep* nodep) override {
+        // cppcheck-suppress knownConditionTrueFalse // unbounded is set by the parser
+        if (nodep->unbounded() || nodep->maxCountp()) why(RANGED);
+        if (!isSingle(nodep)) m_multi = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstUntil* nodep) override {
+        const bool lhsMulti = multi(nodep->lhsp());
+        const bool rhsMulti = multi(nodep->rhsp());
+        m_multi = true;
+        m_untilp = nodep;
+        m_weakSingleUntil = !nodep->isStrong() && !lhsMulti && !rhsMulti;
+    }
+    void visit(AstImplication* nodep) override {
+        if (m_negated) why(NEGATED);
+        if (nodep->isMultiCycleSva()) m_multi = true;
+        const bool lhsMulti = multi(nodep->lhsp());
+        if (lhsMulti) m_multi = true;
+        if (multi(nodep->rhsp())) {
+            m_multi = true;
+            // Except a weak until of single-tick operands under an even number of negations,
+            // the last until visited, unless overlapping an antecedent of several ticks
+            bool odd;
+            const AstNode* const consp = withoutNegations(nodep->rhsp(), odd);
+            if (odd || consp != m_untilp || !m_weakSingleUntil
+                || (lhsMulti && nodep->isOverlapped())) {
+                why(CONSEQUENT);
+            }
+        }
+    }
+    void visit(AstNode* nodep) override {
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SOr) || VN_IS(nodep, SIntersect)
+            || VN_IS(nodep, SThroughout) || VN_IS(nodep, SWithin) || VN_IS(nodep, PropAlways)
+            || VN_IS(nodep, AbortOn)) {
+            why(OPERATOR);
+        }
+        const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
+        if (exprp && exprp->isMultiCycleSva()) m_multi = true;
+        iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    explicit AssertPreLoweringVisitor(const AstPropSpec* propp) {
+        iterateConst(propp->propp());
+        bool odd;
+        const AstSConsRep* const repp = VN_CAST(withoutNegations(propp->propp(), odd), SConsRep);
+        if (!odd && repp && !isSingle(repp)) why(REPETITION);
+    }
+
+public:
+    // Why V3AssertPre does not lower the multi-cycle property propp exactly, or nullptr
+    static const char* why(const AstPropSpec* propp) {
+        switch (AssertPreLoweringVisitor{propp}.m_why) {
+        case OPERATOR: return "with this sequence or property operator";
+        case RANGED: return "with a ranged consecutive repetition";
+        case CONSEQUENT: return "with an implication whose consequent takes more than one tick";
+        case NEGATED: return "with a negated implication";
+        case REPETITION: return "with a consecutive repetition as the property";
+        default: return nullptr;
+        }
+    }
+};
+
 // A cover sequence directive counts its matches; a sequence event control does not
 static bool countsMatches(const AstNodeCoverOrAssert* assertp) {
     const AstCover* const coverp = VN_CAST(assertp, Cover);
@@ -3542,6 +3656,17 @@ class AssertNfaVisitor final : public VNVisitor {
                 && !propp->exists([](const AstNode* np) {
                        return VN_IS(np, Delay) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep);
                    })) {
+                if (const char* const whyp = AssertPreLoweringVisitor::why(propp)) {
+                    assertp->v3warn(E_UNSUPPORTED,
+                                    "Unsupported: procedural concurrent assertion "
+                                        << whyp << " "
+                                        << (isUnderProceduralLoop(assertp) ? "in a loop"
+                                            : severalEvents
+                                                ? "in an always procedure with several events"
+                                                : "in an always procedure with no inferred clock")
+                                        << " (IEEE 1800-2023 16.14.6).");
+                    replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+                }
                 return;
             }
             if (isUnderProceduralLoop(assertp)) {
