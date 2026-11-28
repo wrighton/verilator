@@ -40,6 +40,11 @@ module t (
   int count_fail13;
   int count_pass14 = 0;
   int count_fail14 = 0;
+  int count_fail15 = 0;
+  int count_fail16 = 0;
+  int count_fail17 = 0;
+  int count_fail18 = 0;
+  int count_fail19 = 0;
 
   // Test: a[=2] |-> b (overlapping implication, 2 non-consecutive occurrences)
   assert property (@(posedge clk) a [= 2] |-> b)
@@ -100,6 +105,40 @@ module t (
   assert property (p_nc_delay)
   else count_fail11 <= count_fail11 + 1;
 
+  // Test 15: as test 7, through a chain of property instances
+  property p_nc_delay_args(x, y, z);
+    x [= 2] ##1 y |-> z;
+  endproperty
+  property p_nc_delay_chain(x, y, z);
+    p_nc_delay_args(x, y, z);
+  endproperty
+  assert property (@(posedge clk) p_nc_delay_chain(a, b, c))
+  else count_fail15 <= count_fail15 + 1;
+
+  // Tests 16-19: a goto repetition with a cycle delay, through a chain of property instances
+  // and written out
+  property p_goto_delay;
+    a [-> 2] ##1 b |-> c;
+  endproperty
+  property p_goto_delay_chain;
+    p_goto_delay;
+  endproperty
+  assert property (@(posedge clk) p_goto_delay_chain)
+  else count_fail16 <= count_fail16 + 1;
+  assert property (@(posedge clk) a [-> 2] ##1 b |-> c)
+  else count_fail17 <= count_fail17 + 1;
+
+  property p_goto_cons_delay;
+    a [-> 2] |-> ##1 c;
+  endproperty
+  property p_goto_cons_delay_chain;
+    p_goto_cons_delay;
+  endproperty
+  assert property (@(posedge clk) p_goto_cons_delay_chain)
+  else count_fail18 <= count_fail18 + 1;
+  assert property (@(posedge clk) a [-> 2] |-> ##1 c)
+  else count_fail19 <= count_fail19 + 1;
+
   // Tests 12-13: as tests 7 and 1, under a default clocking in another module
   sub_default_clocking u_sub (
       .clk,
@@ -138,6 +177,9 @@ module t (
       `checkd(count_fail13, count_fail1);
       `checkd(count_pass14, count_pass5);
       `checkd(count_fail14, count_fail5);
+      `checkd(count_fail15, count_fail7);
+      `checkd(count_fail16, count_fail17);
+      `checkd(count_fail18, count_fail19);
       $write("*-* All Finished *-*\n");
       $finish;
     end
