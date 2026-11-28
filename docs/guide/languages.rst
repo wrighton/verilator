@@ -347,9 +347,6 @@ the default value of each member, or its declaration initializer.
 
 Verilator does not yet do so when writing:
 
-- a part-select partly out of range within a concatenation that is the
-  actual of an output or inout argument of a task or function;
-
 - a part-select partly out of range as the default of an inout argument
   omitted by a call, which is not written back;
 
