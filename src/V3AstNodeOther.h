@@ -1387,7 +1387,7 @@ class AstDefParam final : public AstNode {
     // A defparam assignment
     // Parents: MODULE
     // @astgen op1 := rhsp : AstNodeExpr
-    // @astgen op2 := pathp : Optional[AstNodeExpr] // Null after V3LinkDot
+    // @astgen op2 := pathp : Optional[AstNodeExpr]  // nullptr if own scope or after V3LinkDot
     // @astgen op3 := targetp : AstNodeExpr // After V3LinkDot, AstVarXRef from this scope
     bool m_valueCheck = false;  // Superseded, kept only for V3Param to check its value
 public:
