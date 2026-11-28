@@ -171,6 +171,13 @@ interface ifc_tval #(
   endfunction
 endinterface
 
+interface ifc_query_lp #(
+    parameter int A = 8,
+    parameter int B = A
+);
+  logic [B-1:0] b;
+endinterface
+
 // Ones giving no values deeper than the others
 interface ifc_late #(
     parameter A = 8,
@@ -250,6 +257,8 @@ module sub;
   ifc_tval #(.A(9), .B(7)) vx ();
   ifc_tval #(.A(9)) vy ();
   ifc_tval #(.A(9), .B(8)) vz ();
+  ifc_query_lp #(.A(9), .B(8)) lpx ();
+  ifc_query_lp #(.A(9)) lpy ();
 endmodule
 
 module t;
@@ -269,6 +278,8 @@ module t;
   ifc_tdep dd ();
   ifc_ptype dp ();
   ifc_tval dv ();
+  ifc_query_lp dlp ();
+  localparam int LPW = $bits(dlp.b);
   sub s ();
   ifc_late #(.A(9), .B(8)) lx ();
   ifc_late #(.A(9)) ly ();
@@ -355,6 +366,9 @@ module t;
     `checkd(s.vx.bv(), 709);
     `checkd(s.vy.bv(), 809);
     `checkd(dv.bv(), 708);
+    `checkd($bits(s.lpx.b), 8);
+    `checkd($bits(s.lpy.b), 9);
+    `checkd(LPW, 8);
     `checkd($bits(lx.b), 8);
     `checkd($bits(ly.b), 9);
     `checkd($bits(sl.d.b), 8);
