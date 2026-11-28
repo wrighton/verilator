@@ -116,6 +116,73 @@ class HD;
   endfunction
 endclass
 
+// Structs whose other members the container solves, as it constrains them: the objects of their
+// handles are still randomized by their own randomize()
+class HC;
+  rand S s;
+  rand S sa[2];
+  rand N n;
+  rand S nul;
+  constraint c_k {
+    s.k == 4'd3;
+    foreach (sa[i]) sa[i].k == 4'(i + 1);
+    n.inner.k == 4'd7;
+    nul.k == 4'd5;
+  }
+  function new();
+    s.h = new;
+    foreach (sa[i]) sa[i].h = new;
+    n.inner.h = new;
+    foreach (n.arr[i]) n.arr[i] = new;
+  endfunction
+endclass
+
+// A failing solve keeps the struct members it constrains
+class HF;
+  rand S s;
+  constraint c_k {
+    s.k == 4'd1;
+    s.k == 4'd2;
+  }
+  function new();
+    s.h = new;
+  endfunction
+endclass
+
+// An object of a handle in a struct whose own randomize() fails fails randomize(), after the
+// values of the object holding the struct are solved, which keeps them
+class Bad;
+  rand bit [6:0] x;
+  constraint c_bad {
+    x == 7'd17;
+    x == 7'd18;
+  }
+endclass
+
+typedef struct {
+  rand Bad h;
+  rand bit [3:0] k;
+} SB;
+
+typedef struct {rand Bad h;} SB2;
+
+class HB;
+  rand SB s;
+  constraint c_k {s.k == 4'd3;}
+  function new();
+    s.h = new;
+  endfunction
+endclass
+
+class HB2;
+  rand SB2 s;
+  rand bit [3:0] y;
+  constraint c_y {y == 4'd3;}
+  function new();
+    s.h = new;
+  endfunction
+endclass
+
 module t;
   task automatic check(C c, int calls);
     `checkd(c.pre_count, calls);
@@ -128,6 +195,8 @@ module t;
   initial begin
     automatic H h = new;
     automatic HD hd = new;
+    automatic HC hc = new;
+    automatic HF hf = new;
     automatic int ok;
     automatic bit seen[bit [3:0]];
     for (int call = 1; call <= 20; ++call) begin
@@ -152,6 +221,40 @@ module t;
       `checkd(hd.s.h.ee.e != 4'd3, 1'b1);
       `checkd(hd.d.c < 4'd8, 1'b1);
       `checkd(hd.d.ee.e inside {[2 : 5]}, 1'b1);
+      ok = hc.randomize();
+      `checkd(ok, 1);
+      `checkd(hc.s.k, 4'd3);
+      check(hc.s.h, call);
+      `checkd(hc.sa[0].k, 4'd1);
+      `checkd(hc.sa[1].k, 4'd2);
+      check(hc.sa[0].h, call);
+      check(hc.sa[1].h, call);
+      `checkd(hc.n.inner.k, 4'd7);
+      check(hc.n.inner.h, call);
+      check(hc.n.arr[0], call);
+      check(hc.n.arr[1], call);
+      `checkd(hc.nul.k, 4'd5);
+      `checkd(hc.nul.h, null);
+    end
+    hf.s.k = 4'd9;
+    ok = hf.randomize();
+    `checkd(ok, 0);
+    `checkd(hf.s.k, 4'd9);
+    begin
+      automatic HB hb = new;
+      automatic HB2 hb2 = new;
+      hb.s.k = 4'd9;
+      hb.s.h.x = 7'd99;
+      ok = hb.randomize();
+      `checkd(ok, 0);
+      `checkd(hb.s.h.x, 7'd99);
+      `checkd(hb.s.k, 4'd3);
+      hb2.y = 4'd9;
+      hb2.s.h.x = 7'd99;
+      ok = hb2.randomize();
+      `checkd(ok, 0);
+      `checkd(hb2.s.h.x, 7'd99);
+      `checkd(hb2.y, 4'd3);
     end
     `checkd(seen.size() > 1, 1'b1);
     `checkd(h.s.plain.pre_count, 0);

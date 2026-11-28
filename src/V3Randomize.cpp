@@ -2348,6 +2348,7 @@ class RandomizeVisitor final : public VNVisitor {
     // Class declaring each constraint, recorded once before traversal
     std::unordered_map<const AstConstraint*, AstClass*> m_constraintClasses;
     std::unordered_set<const AstClass*> m_visitedClasses;  // Classes visited so far
+    bool m_handlesOnly = false;  // newRandStmtsp randomizes only the objects of class handles
     // Methods implementing randomize(null), see addRandomizeNullBody
     enum class NullPhase : uint8_t { NONE, ENTRY, PRE, CHECK, POST };
     std::vector<std::tuple<AstClass*, NullPhase, AstFunc*>>
@@ -2889,6 +2890,11 @@ class RandomizeVisitor final : public VNVisitor {
         arrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayp, randLoopIndxp};
         AstNodeStmt* randStmtsp = newElementStmtsp(tempElementp);
+        if (!randStmtsp) {
+            if (!tempElementp->backp()) VL_DO_DANGLING(pushDeletep(tempElementp), tempElementp);
+            VL_DO_DANGLING(pushDeletep(headerp), headerp);
+            return nullptr;
+        }
         if (elemModeVarp) {
             randStmtsp = new AstIf{
                 fl,
@@ -2927,6 +2933,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeDType* const memberDtp = fieldDtp->skipRefp();
         const AstPackArrayDType* const packArrayDtp = VN_CAST(memberDtp, PackArrayDType);
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
+            if (structDtp->packed() && m_handlesOnly) return nullptr;
             AstNodeStmt* stmtsp = nullptr;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
                 AstNodeStmt* randp = nullptr;
@@ -2991,6 +2998,8 @@ class RandomizeVisitor final : public VNVisitor {
             return createArrayForeachLoop(fl, memberDtp, exprp, [&](AstNodeExpr* elemp) {
                 return newRandStmtsp(fl, elemp, nullptr, outputVarp);
             });
+        } else if (m_handlesOnly) {
+            return nullptr;
         } else if (packArrayDtp && enumValues && packedHasEnum(packArrayDtp)) {
             // A loop over the elements, so each enum gets one of its values
             AstNodeDType* const elemDtp = packArrayDtp->subDTypep();
@@ -3311,6 +3320,23 @@ class RandomizeVisitor final : public VNVisitor {
             break;
         }
         return commonp;
+    }
+    // Add to funcp the randomize() of the objects of the class handles in solver variable
+    // memberVarp of classp, if of unpacked structs, which the solver does not hold
+    // (IEEE 1800-2023 18.4)
+    void addSolvedHandleRandStmts(AstFunc* funcp, AstClass* classp, AstVar* memberVarp) {
+        const AstNodeDType* dtypep = memberVarp->dtypep()->skipRefp();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        if (!VN_IS(dtypep, StructDType)) return;
+        FileLine* const fl = memberVarp->fileline();
+        VL_RESTORER(m_handlesOnly);
+        m_handlesOnly = true;
+        AstNodeStmt* const stmtp = newMemberRandStmtsp(
+            fl, memberVarp, new AstVarRef{fl, classp, memberVarp, VAccess::WRITE}, nullptr,
+            funcp->fvarp());
+        if (stmtp) {
+            funcp->addStmtsp(new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false});
+        }
     }
 
     // Whether an object of classp may reach one of targetp through rand handles
@@ -3633,7 +3659,11 @@ class RandomizeVisitor final : public VNVisitor {
                 setp->dtypeSetUInt32();
                 newp->addStmtsp(new AstAssign{fl, setp, new AstConst{fl, 0}});
             }
-            if (memberVarp->user3()) return;  // Handled in constraints
+            if (memberVarp->user3()) {
+                // Handled in constraints, but for the objects of class handles in it
+                addSolvedHandleRandStmts(varsFuncp, classp, memberVarp);
+                return;
+            }
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
             if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
                 if (classRefp->classp() == nodep) {
