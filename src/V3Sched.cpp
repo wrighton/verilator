@@ -267,6 +267,18 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                     implicitSensitivities = util::computeImplicitSensitivities(
                         procp, soleWriters, selfWritten, triggers);
                     const AstAlways* const alwaysp = VN_CAST(procp, Always);
+                    if (alwaysp && alwaysp->comboStar() && selfWritten != excludedBefore) {
+                        // An 'always @*' leaving out its pending reports waits for a change of
+                        // what else it reads, not running at time zero (IEEE 1800-2023 9.4.2.2),
+                        // as an 'always @' of those does, so make it so clocked logic
+                        result.m_clocked.add(
+                            {scopep,
+                             util::changeSenTree(finder, procp, implicitSensitivities, triggers,
+                                                 VEdgeType::ET_CHANGED),
+                             procp,
+                             {}});
+                        continue;
+                    }
                     if (alwaysp && alwaysp->userComb() && selfWritten != excludedBefore) {
                         // An always_comb reading what it writes runs once at time zero, and then
                         // once per change of what it is sensitive to (IEEE 1800-2023
