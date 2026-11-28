@@ -128,8 +128,8 @@ static void addToScope(AstNode* scopep, AstNode* nodep) {
 // Add to scopep an internal cover sequence of schemaRefp running stmtp at each end point
 // (IEEE 1800-2023 9.4.2.4)
 static void addSequenceEndCover(FileLine* flp, AstNode* scopep, AstSchemaRef* schemaRefp,
-                                AstNodeStmt* stmtp) {
-    AstCover* const coverp = new AstCover{flp, new AstPropSpec{flp, nullptr, nullptr, schemaRefp},
+                                AstSenItem* sensesp, AstNodeStmt* stmtp) {
+    AstCover* const coverp = new AstCover{flp, new AstPropSpec{flp, sensesp, nullptr, schemaRefp},
                                           stmtp, VAssertType::CONCURRENT};
     coverp->isCoverSeq(true);
     coverp->isSeqEvent(true);
@@ -138,27 +138,27 @@ static void addSequenceEndCover(FileLine* flp, AstNode* scopep, AstSchemaRef* sc
 }
 
 AstVar* V3AssertCommon::newSequenceEvent(FileLine* flp, AstNode* scopep, const string& name,
-                                         AstSchemaRef* schemaRefp) {
+                                         AstSchemaRef* schemaRefp, AstSenItem* sensesp) {
     AstVar* const eventp = new AstVar{flp, VVarType::MODULETEMP, name,
                                       scopep->findBasicDType(VBasicDTypeKwd::EVENT)};
     eventp->lifetime(VLifetime::STATIC_EXPLICIT);
     addToScope(scopep, eventp);
     v3Global.setHasEvents();
     if (!schemaRefp) return eventp;
-    addSequenceEndCover(flp, scopep, schemaRefp,
+    addSequenceEndCover(flp, scopep, schemaRefp, sensesp,
                         new AstFireEvent{flp, new AstVarRef{flp, eventp, VAccess::WRITE}, false});
     return eventp;
 }
 
 AstVar* V3AssertCommon::newSequenceEndCount(FileLine* flp, AstNode* scopep, const string& name,
-                                            AstSchemaRef* schemaRefp) {
+                                            AstSchemaRef* schemaRefp, AstSenItem* sensesp) {
     // Not a temporary, so read as sampled in assertions. Wraps only after 2**32 end points
     // between two reads, far beyond any clock ratio.
     AstVar* const countp = new AstVar{flp, VVarType::VAR, name, scopep->findUInt32DType()};
     countp->lifetime(VLifetime::STATIC_EXPLICIT);
     addToScope(scopep, countp);
     if (!schemaRefp) return countp;
-    addSequenceEndCover(flp, scopep, schemaRefp,
+    addSequenceEndCover(flp, scopep, schemaRefp, sensesp,
                         new AstAssign{flp, new AstVarRef{flp, countp, VAccess::WRITE},
                                       new AstAdd{flp, new AstVarRef{flp, countp, VAccess::READ},
                                                  new AstConst{flp, 1}}});
