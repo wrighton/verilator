@@ -440,6 +440,28 @@ class UnknownVisitor final : public VNVisitor {
         return V3Const::constifyEdit(new AstSel{bitp->fileline(), bitp, 0, width});
     }
 
+    // GCC does not fold a check taking wide arithmetic, so in the guarded write of a select of
+    // a wide vector it may see a constant position that the check excludes, addressing a word
+    // past the vector's, and warn (-Warray-bounds). Keep such a position within the vector,
+    // where the check holds it anyway.
+    static void keepGuardedPositionInWords(AstSel* nodep, const AstNodeExpr* condp,
+                                           uint32_t maxmsb) {
+        AstNodeExpr* const bitp = nodep->lsbp();
+        if (!nodep->fromp()->isWide() || bitp->width() >= VL_IDATASIZE) return;
+        if ((uint64_t{1} << bitp->width())
+            <= uint64_t{VL_EDATASIZE} * nodep->fromp()->widthWords()) {
+            return;  // The position cannot address past the words
+        }
+        if (!condp->exists([](const AstNodeExpr* exprp) { return exprp->isWide(); })) return;
+        FileLine* const flp = nodep->fileline();
+        bitp->unlinkFrBack();
+        AstNodeExpr* const maxp
+            = new AstConst{flp, AstConst::WidthedValue{}, bitp->width(), maxmsb};
+        AstNodeExpr* const zerop = new AstConst{flp, AstConst::WidthedValue{}, bitp->width(), 0};
+        nodep->lsbp(
+            new AstCond{flp, new AstGte{flp, maxp, bitp->cloneTreePure(false)}, bitp, zerop});
+    }
+
     // Return a reference to a new temporary, replacing 'exprp' with an assignment to it
     AstVarRef* newExprStmtTemp(AstNodeExpr*& exprp) {
         AstVar* const varp = createAddTemp(exprp);
@@ -1195,6 +1217,7 @@ class UnknownVisitor final : public VNVisitor {
                 // Added X's, tristate them too
                 iterate(newp);
             } else {  // lvalue
+                keepGuardedPositionInWords(nodep, condp, maxmsb);
                 replaceBoundLvalue(nodep, condp);
             }
         }
