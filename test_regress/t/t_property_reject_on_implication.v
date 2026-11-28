@@ -48,8 +48,7 @@ module t (
   // repetition or a ranged delay keeps a rejection for each of its vertices
   assert property (@(posedge clk) disable iff (cyc > END) reject_on(e) (a |-> b[*3] ##1 c))
   else ++fails[6];
-  // Known limit: 85 failures, where 67 attempts fail, as a body with a
-  // repetition or a ranged delay keeps a rejection for each of its vertices
+  // 67 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) sync_reject_on(e) (a |=> b[*2]))
   else ++fails[7];
   // Known limit: 133 failures, where 54 attempts fail, as a body with a
@@ -78,7 +77,7 @@ module t (
       `checkd(fails[4], 53);
       `checkd(fails[5], 83);
       `checkd(fails[6], 111);
-      `checkd(fails[7], 85);
+      `checkd(fails[7], 67);
       `checkd(fails[8], 133);
       `checkd(fails[9], 55);
       `checkd(dpasses, 7);
