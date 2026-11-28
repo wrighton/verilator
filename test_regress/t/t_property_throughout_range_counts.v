@@ -60,11 +60,11 @@ module t;
         if (hb[s] && !(hc[s] && hd[s]) && !(hc[s+1] && hd[s+1])) ++expected;
       end
       `checkd(expected, 5);
-      // Known limit: the guard fails each candidate of an attempt on its own, which fails the
-      // attempt while another candidate may still match: 1 failure for the first property,
-      // where its attempt passes, and 10 for the second, where 5 attempts fail
+      // Known limit: the guard of a repetition fails each candidate of an attempt on its own,
+      // which fails the attempt while another candidate may still match: 1 failure for the
+      // first property, where its attempt passes
       `checkd(fails1, 1);
-      `checkd(fails2, 10);
+      `checkd(fails2, expected);
       $write("*-* All Finished *-*\n");
       $finish;
     end
