@@ -100,7 +100,7 @@ public:
     static void lowerSvaLocalVarInits(
         AstProperty* propp, AstPropSpec* bodyp,
         const std::unordered_map<const AstVar*, AstVar*>& localVarMap) VL_MT_DISABLED;
-    // Reduce a whole property 'always p' to p
+    // Reduce a whole property 'always p' to p, removing the pass statements of its assertion
     static void reducePlainAlways(AstPropSpec* specp) VL_MT_DISABLED;
     // Clock inferred from an always procedure, or nullptr (IEEE 1800-2023 16.14.6)
     static AstSenItem* inferredClock(const AstAlways* alwaysp) VL_MT_DISABLED;
