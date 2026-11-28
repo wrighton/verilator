@@ -4728,6 +4728,20 @@ class ConstVisitor final : public VNVisitor {
         }
         visit(static_cast<AstNode*>(nodep));
     }
+    void visit(AstResizeLValue* nodep) override {
+        // V3Task inverts the conversion of an argument of another width than its formal, an
+        // extension or a select of the actual, so only the actual's operands are folded
+        AstNodeExpr* actualp = nodep->lhsp();
+        if (AstSel* const selp = VN_CAST(actualp, Sel)) {
+            actualp = selp->fromp();
+        } else {
+            actualp = VN_AS(actualp, NodeUniop)->lhsp();
+        }
+        if (AstReplicate* const replicatep = VN_CAST(actualp, Replicate)) {
+            actualp = replicatep->srcp();
+        }
+        iterateChildren(actualp);
+    }
     void visit(AstArraySel* nodep) override {
         iterateAndNextNull(nodep->bitp());
         if (VN_IS(nodep->bitp(), Const)
@@ -5829,6 +5843,7 @@ class ConstVisitor final : public VNVisitor {
     TREE_SKIP_VISIT("ExtendS");
     TREE_SKIP_VISIT("Or");
     TREE_SKIP_VISIT("QueueSel");
+    TREE_SKIP_VISIT("ResizeLValue");
     TREE_SKIP_VISIT("WildcardSel");
 
     //-----
