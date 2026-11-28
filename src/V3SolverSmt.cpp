@@ -203,6 +203,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     };
     SelGuards* m_selGuardsp = nullptr;  // Those of the integral element select being translated
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
+    // Variables constraints read (V3Randomize::constraintReadVars)
+    const std::unordered_set<const AstVar*>* m_constraintReadps = nullptr;
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     std::vector<AstVar*> m_rangeConstrainedEnums;  // Enums that are already range-constrained
@@ -1128,8 +1130,18 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
                 AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
-                if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
-                const int memberWidth = memberDtp->width();
+                // Arrays of the objects of an array of this object, not of a member object
+                // Arrays a constraint reads, of the objects of an array of this object, not of a
+                // member object; others are randomized as basic values
+                const bool isArray = VN_IS(arrayRefp, VarRef) && m_constraintReadps
+                                     && m_constraintReadps->count(memberVarp)
+                                     && V3Randomize::isSolverElemArray(memberDtp);
+                if (VN_IS(memberDtp, ClassRefDType)
+                    || (memberDtp->isNonPackedArray() && !isArray)) {
+                    continue;
+                }
+                const int memberWidth = isArray ? SmtUtil::arrayElementDTypep(memberDtp)->width()
+                                                : memberDtp->width();
 
                 AstNodeExpr* const arrayWrRefp = arrayRefp->cloneTree(false);
                 if (AstVarRef* const varRefp = VN_CAST(arrayWrRefp, VarRef)) {
@@ -1154,7 +1166,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                     = new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
                                       new AstVarRef{fl, iterVarp, VAccess::READ}};
                 writeVarp->addPinsp(namep);
-                writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
+                writeVarp->addPinsp(new AstConst{
+                    fl, AstConst::Unsized64{},
+                    isArray ? static_cast<uint64_t>(memberDtp->dimensions(false).second) : 0ULL});
                 ifNonNullp->addThensp(writeVarp->makeStmt());
                 // A field whose rand_mode is off in its object is state (IEEE 1800-2023 18.8):
                 // kept, and pinned to its value in the solve
@@ -4827,7 +4841,9 @@ public:
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr)
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   const std::unordered_set<const AstVar*>* constraintReadps
+                                   = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
@@ -4838,6 +4854,7 @@ public:
         , m_writtenVars{writtenVars}
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
+        , m_constraintReadps{constraintReadps}
         , m_uniqueConstraintIdp{uniqueConstraintIdp}
         , m_uniqueNames{uniqueNames} {
         // Pre-pass before SMT lowering: extract conditional disable-soft
@@ -4866,6 +4883,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
+    std::unordered_set<const AstVar*> m_constraintReadps;  // Variables constraints read
 
     // METHODS
     AstVar* getStaticRandModeVar(AstClass* const classp) {
@@ -5849,7 +5867,9 @@ public:
     // CONSTRUCTORS
     SolverSmtLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
                       V3UniqueNames& uniqueNames, const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter} {}
+        : V3SolverLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter} {
+        V3Randomize::constraintReadVars(v3Global.rootp(), m_constraintReadps);
+    }
     ~SolverSmtLowering() override = default;
 
     // V3SolverLowering
@@ -5948,7 +5968,8 @@ public:
                                           m_uniqueNames,
                                           randomizep,
                                           &sizeArrays,
-                                          prepareArraysTaskp};
+                                          prepareArraysTaskp,
+                                          &m_constraintReadps};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
@@ -6228,9 +6249,9 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            classp,    m_memberMap,   m_handleFuncs, holderp->declsp(),     setupBlockp,
-            localGenp, randModeVarp,  m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
-            nullptr,   &allSizeArrays};
+            classp,    m_memberMap,    m_handleFuncs, holderp->declsp(),     setupBlockp,
+            localGenp, randModeVarp,   m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
+            nullptr,   &allSizeArrays, nullptr,       &m_constraintReadps};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -6390,7 +6411,10 @@ public:
                                   m_writtenVars,
                                   &m_uniqueConstraintId,
                                   m_uniqueNames,
-                                  nullptr};
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  &m_constraintReadps};
             SmtUtil::replaceWithLowered(capturedClonep);
 
             // Pin the sizes so the final solve can't move them
