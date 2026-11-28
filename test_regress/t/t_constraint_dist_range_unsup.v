@@ -14,9 +14,16 @@ class C;
   constraint c_z {z dist {[lo : 20] :/ 1};}
 endclass
 
+class Oversize;
+  rand bit [64:0] w;
+  constraint c_w {w dist {[65'd0 : 65'h10000000000000000] :/ 1};}
+endclass
+
 module t;
   initial begin
     automatic C c = new;
+    automatic Oversize o = new;
     void'(c.randomize());
+    void'(o.randomize());
   end
 endmodule
