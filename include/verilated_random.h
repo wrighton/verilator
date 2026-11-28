@@ -288,6 +288,7 @@ class VlRandomizer VL_NOT_FINAL {
     std::string m_nullRead;  // Warning for the first constraint reading one
     const char* m_nullReadFilename = nullptr;  // Where that constraint is
     uint32_t m_nullReadLinenum = 0;  // And line
+    std::string m_unsupportedRead;  // Source name of a read not supported yet, if recorded
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
@@ -384,6 +385,9 @@ class VlRandomizer VL_NOT_FINAL {
     bool parsePhaseValues(std::istream& is, std::map<std::string, std::string>& solvedValuesr);
     // Take the read of null_read for the constraint added, at filename and linenum
     void nullReadTake(const char* filename, uint32_t linenum);
+    // Fail the next solve for the read unsupported_read() recorded, of the constraint at
+    // filename:linenum
+    void unsupportedReadFail(const char* filename, uint32_t linenum);
 
 public:
     // CONSTRUCTORS
@@ -976,6 +980,10 @@ public:
     // next solve (IEEE 1800-2023 18.5.12). Called only when the read is evaluated, so not for
     // a read a false guard keeps out. Return smtName, standing in for the read.
     std::string null_read(const std::string& name, const std::string& smtName);
+    // Record that the constraint added next reads name, quoted, through a class handle in a
+    // rand unpacked struct, not supported yet, which fails the next solve before anything is
+    // written
+    void unsupported_read(const std::string& name);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking

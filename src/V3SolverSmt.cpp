@@ -345,6 +345,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Path of the object of the cloned constraint being lowered, whose handles are not null
     // when it is set up, see SolverSmtLowering; nullptr if not such a constraint
     const AstNodeExpr* const m_guardedPathp;
+    // Source name of a read, in the constraint being lowered, not supported yet
+    std::string m_unsupportedRead;
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
@@ -2574,9 +2576,13 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (const AstMemberRef* const selp = VN_CAST(objp, MemberRef)) {
             return pathName(selp->fromp()) + "." + VIdProtect::protectWordsIf(selp->name());
         }
+        if (const AstStructSel* const selp = VN_CAST(objp, StructSel)) {
+            return pathName(selp->fromp()) + "." + VIdProtect::protectWordsIf(selp->name());
+        }
         if (const AstArraySel* const selp = VN_CAST(objp, ArraySel)) {
             const AstConst* const indexp = VN_CAST(selp->bitp(), Const);
-            return pathName(selp->fromp()) + "[" + (indexp ? indexp->num().ascii(false) : "")
+            // Of a random or loop index, its value is not known here
+            return pathName(selp->fromp()) + "[" + (indexp ? indexp->num().ascii(false) : "...")
                    + "]";
         }
         return VIdProtect::protectWordsIf(objp->name());
@@ -2584,6 +2590,17 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Quoted name of the member path objp, for a message
     static std::string pathNameQ(const AstNodeExpr* objp) {
         return AstNode::prettyNameQ(pathName(objp));
+    }
+    // Whether exprp, a chain of member selects, selects a class handle in an unpacked struct
+    static bool isThroughStructHandle(const AstNodeExpr* exprp) {
+        if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            return VN_IS(selp->dtypep()->skipRefp(), ClassRefDType)
+                   || isThroughStructHandle(selp->fromp());
+        }
+        if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            return isThroughStructHandle(selp->fromp());
+        }
+        return false;
     }
     // Text of a read of rand member nodep, whose text is textp, through handles that are null
     // unless nonNullp. While one is null, the read is an evaluation error that fails
@@ -2739,6 +2756,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         } else if (nodep->user1()) {
+            // Not solved with the object holding the struct yet: failing randomize(), see
+            // visit(AstConstraintExpr)
+            if (m_unsupportedRead.empty() && isThroughStructHandle(nodep->fromp())) {
+                m_unsupportedRead = pathNameQ(nodep);
+            }
             iterateChildren(nodep);
             nodep->replaceWith(nodep->fromp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -3154,7 +3176,20 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
-        nodep->replaceWith(newNullCheckedStmtp(callp->makeStmt()));
+        AstNodeStmt* const stmtp = newNullCheckedStmtp(callp->makeStmt());
+        nodep->replaceWith(stmtp);
+        if (!m_unsupportedRead.empty()) {
+            // Recorded before the constraint, which fails the solve before anything is written
+            AstCMethodHard* const readp = new AstCMethodHard{
+                nodep->fileline(),
+                new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                              VAccess::READWRITE},
+                VCMethod::RANDOMIZER_UNSUPPORTED_READ,
+                new AstConst{nodep->fileline(), AstConst::String{}, m_unsupportedRead}};
+            readp->dtypeSetVoid();
+            stmtp->addHereThisAsNext(readp->makeStmt());
+            m_unsupportedRead.clear();
+        }
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     // stmtp, adding a constraint, or with the checks of the reads of newNullCheckedReadp it
