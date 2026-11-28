@@ -1576,6 +1576,11 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         }
         iterateConst(nodep->exprp());
     }
+    void visit(AstSFirstMatch* nodep) override {
+        putfs(nodep, "first_match(");
+        iterateConst(nodep->exprp());
+        puts(")");
+    }
     // Terminals
     void visit(AstVarRef* nodep) override {
         if (const AstVarScope* const vscp = nodep->varScopep()) {
