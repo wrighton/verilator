@@ -1694,6 +1694,11 @@ class RandomizeVisitor final : public VNVisitor {
     V3UniqueNames m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     std::unordered_set<const AstVar*> m_constraintReadps;  // Variables constraints read
     std::map<const AstClass*, AstFunc*> m_elemObjsFuncps;  // See getCreateElemObjsFunc
+    // Of a class and a static member of the objects of its rand handle arrays, a function local
+    // telling whether randomized in a call, and its randc state (newElemStaticsRandp)
+    std::unordered_map<const AstClass*,
+                       std::unordered_map<const AstVar*, std::pair<AstVar*, AstVar*>>>
+        m_elemStaticStates;
     std::unordered_set<const AstClass*> m_globalOwnerClassps;  // See classOwnsGlobalConstraint
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -2068,6 +2073,11 @@ class RandomizeVisitor final : public VNVisitor {
     }
     AstNodeStmt* wrapIfRandMode(AstClass* classp, AstVar* const varp, AstNodeStmt* stmtp) {
         const RandomizeMode rmode = {.asUQuad = varp->user1()};
+        // A static member of another class, as of the objects of a handle array, by its class
+        AstClass* const ownerp = VN_CAST(varp->user2p(), Class);
+        if (varp->lifetime().isStatic() && ownerp && !AstClass::isClassRelated(classp, ownerp)) {
+            classp = ownerp;
+        }
         AstVar* const modeVarp = varp->lifetime().isStatic() ? getStaticRandModeVar(classp)
                                                              : RandModeVars::randModeVarp(classp);
         return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
@@ -2599,6 +2609,52 @@ class RandomizeVisitor final : public VNVisitor {
         }
         return commonp;
     }
+    // Randomize the static value members of the class of objects elemClassp of a rand handle array
+    // of nodep once in a call, whatever arrays reach them, with the first object randomized;
+    // unless a constraint reads them, which makes them variables of the solve (see
+    // isForeignStatic in V3SolverSmt)
+    AstNodeStmt* newElemStaticsRandp(FileLine* fl, AstClass* nodep, AstClass* elemClassp,
+                                     AstVar* fvarp) {
+        AstNodeStmt* stmtsp = nullptr;
+        elemClassp->foreachMember([&](AstClass*, AstVar* const elemMemberp) {
+            const AstNodeDType* const dtypep = elemMemberp->dtypep()->skipRefp();
+            if (!elemMemberp->rand().isRandomizable() || !elemMemberp->lifetime().isStatic()
+                || VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray()
+                || m_constraintReadps.count(elemMemberp)) {
+                return;
+            }
+            // Whether randomized in this call, and the cyclic state of a randc
+            std::pair<AstVar*, AstVar*>& statepr = m_elemStaticStates[nodep][elemMemberp];
+            if (!statepr.first) {
+                AstFunc* const funcp = getCreateElemObjsFunc(nodep);
+                statepr.first
+                    = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VstaticDone"),
+                                 nodep->findBitDType()};
+                statepr.first->funcLocal(true);
+                funcp->addDeclsp(statepr.first);
+                funcp->addStmtsp(new AstAssign{fl,
+                                               new AstVarRef{fl, statepr.first, VAccess::WRITE},
+                                               new AstConst{fl, AstConst::BitFalse{}}});
+                // Named apart from the state of a static of the same name of another class
+                statepr.second = newRandcVarsp(elemMemberp, nodep);
+                if (statepr.second) {
+                    statepr.second->name(m_uniqueNames.get(statepr.second->name()));
+                }
+            }
+            // As its rand_mode, held by its class (wrapIfRandMode)
+            AstVarRef* const staticRefp = new AstVarRef{
+                fl, VN_AS(elemMemberp->user2p(), NodeModule), elemMemberp, VAccess::WRITE};
+            AstNodeStmt* const randp = newRandStmtsp(fl, staticRefp, statepr.second, fvarp);
+            if (!staticRefp->backp()) VL_DO_DANGLING(staticRefp->deleteTree(), staticRefp);
+            AstIf* const ifp
+                = new AstIf{fl, new AstNot{fl, new AstVarRef{fl, statepr.first, VAccess::READ}},
+                            new AstAssign{fl, new AstVarRef{fl, statepr.first, VAccess::WRITE},
+                                          new AstConst{fl, AstConst::BitTrue{}}}};
+            ifp->addThensp(randp);
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(stmtsp, ifp);
+        });
+        return stmtsp;
+    }
     // Randomize the rand members of the objects of the array of handles memberVarp of classp
     // that the solve of nodep does not solve, objects and arrays (see
     // createWriteVarForClassFields), by their own randomize() and as basic values, before the
@@ -2641,6 +2697,8 @@ class RandomizeVisitor final : public VNVisitor {
                     }
                     stmtsp = AstNode::addNext(stmtsp, stmtp);
                 });
+                stmtsp
+                    = AstNode::addNext(stmtsp, newElemStaticsRandp(fl, nodep, elemClassp, fvarp));
                 return new AstIf{
                     fl,
                     new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
