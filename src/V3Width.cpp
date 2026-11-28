@@ -10473,9 +10473,21 @@ class WidthVisitor final : public VNVisitor {
         if (extendRule == EXTEND_OFF) return;
         AstConst* const constp = VN_CAST(nodep, Const);
         const int expWidth = expDTypep->width();
+        bool doSigned = false;
+        switch (extendRule) {
+        case EXTEND_ZERO: doSigned = false; break;
+        case EXTEND_EXP: doSigned = nodep->isSigned() && expDTypep->isSigned(); break;
+        case EXTEND_LHS: doSigned = nodep->isSigned(); break;
+        default: nodep->v3fatalSrc("bad case");
+        }
         if (constp && !constp->num().isNegative()) {
-            // Save later constant propagation work, just right-size it.
+            // Save later constant propagation work, just right-size it. A signed constant whose
+            // top bit is X or Z extends that bit (IEEE 1800-2023 11.8.4).
             V3Number num{nodep, expWidth, constp->num()};
+            if (doSigned && expWidth > constp->width()
+                && constp->num().bitIsXZ(constp->width() - 1)) {
+                num.opExtendS(constp->num(), constp->width());
+            }
             num.isSigned(false);
             AstNodeExpr* const newp = new AstConst{nodep->fileline(), num};
             constp->replaceWith(newp);
@@ -10494,13 +10506,6 @@ class WidthVisitor final : public VNVisitor {
             // Extend
             VNRelinker linker;
             nodep->unlinkFrBack(&linker);
-            bool doSigned = false;
-            switch (extendRule) {
-            case EXTEND_ZERO: doSigned = false; break;
-            case EXTEND_EXP: doSigned = nodep->isSigned() && expDTypep->isSigned(); break;
-            case EXTEND_LHS: doSigned = nodep->isSigned(); break;
-            default: nodep->v3fatalSrc("bad case");
-            }
             AstNodeExpr* const newp
                 = (doSigned ? static_cast<AstNodeExpr*>(new AstExtendS{nodep->fileline(), nodep})
                             : static_cast<AstNodeExpr*>(new AstExtend{nodep->fileline(), nodep}));
