@@ -11,8 +11,8 @@
 
 // An implication into a consequent of several match lengths, as of a consecutive repetition
 // range, passes an attempt once, at the first match of its consequent (IEEE 1800-2023 16.12.6,
-// 16.14.1), not again at a longer match. Each tick's
-// passes and failures are checked against a model of each attempt.
+// 16.14.1), not again at a longer match, and a cover of it covers the attempt once. Each tick's
+// passes, failures and covers are checked against a model of each attempt.
 module t (
     input clk
 );
@@ -26,6 +26,7 @@ module t (
   bit ha[END + 8], hb[END + 8], hc[END + 8];
   int passes[ROWS][END + 1];
   int fails[ROWS][END + 1];
+  int covers[2][END + 1];
   assert property (@(posedge clk) disable iff (cyc > END) c |-> a ##1 b [*1:2])
     ++passes[0][$sampled(cyc)];
   else ++fails[0][$sampled(cyc)];
@@ -48,6 +49,10 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) c |-> b [*1:3] ##1 a)
     ++passes[6][$sampled(cyc)];
   else ++fails[6][$sampled(cyc)];
+  // The shape of covers in use, and one of the assertions above
+  cover property (@(posedge clk) disable iff (cyc > END) c |-> b [*2:4]) ++covers[0][$sampled(cyc)];
+  cover property (@(posedge clk) disable iff (cyc > END) c |-> a ##1 b [*1:2])
+    ++covers[1][$sampled(cyc)];
 
   // The tick an attempt of `b [*lo:hi] ##1 a` from t resolves on, passed set if it passes: on
   // the first match, or when the last thread fails
@@ -120,6 +125,7 @@ module t (
     if (cyc == END + 7) begin
       int expPasses[ROWS][END + 1];
       int expFails[ROWS][END + 1];
+      int expCovers[2][END + 1];
       for (int s = 0; s <= END; ++s) begin
         int r;
         bit passed;
@@ -148,6 +154,8 @@ module t (
           if (r > END) continue;
           if (passed) ++expPasses[i][r];
           else ++expFails[i][r];
+          if (passed && i == 3) ++expCovers[0][r];
+          if (passed && i == 0) ++expCovers[1][r];
         end
       end
       for (int i = 0; i < ROWS; ++i) begin
@@ -155,6 +163,9 @@ module t (
           `checkd(passes[i][k], expPasses[i][k]);
           `checkd(fails[i][k], expFails[i][k]);
         end
+      end
+      for (int i = 0; i < 2; ++i) begin
+        for (int k = 0; k <= END; ++k) `checkd(covers[i][k], expCovers[i][k]);
       end
       $write("*-* All Finished *-*\n");
       $finish;
