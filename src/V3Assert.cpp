@@ -19,6 +19,7 @@
 #include "V3Assert.h"
 
 #include "V3Const.h"
+#include "V3Hasher.h"
 #include "V3Stats.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
@@ -111,6 +112,21 @@ static void addToScope(AstNode* scopep, AstNode* nodep) {
     } else {
         VN_AS(scopep, NodeModule)->addStmtsp(nodep);
     }
+}
+
+V3Hash V3AssertCommon::clockHash(const AstSenItem* clockp) {
+    V3Hash hash;
+    for (const AstNode* itemp = clockp; itemp; itemp = itemp->nextp()) {
+        hash += V3Hasher::uncachedHash(itemp);
+    }
+    return hash;
+}
+
+bool V3AssertCommon::sameClock(const AstNode* ap, const AstNode* bp) {
+    for (; ap && bp; ap = ap->nextp(), bp = bp->nextp()) {
+        if (!ap->sameTree(bp)) return false;
+    }
+    return ap == bp;
 }
 
 // Add to scopep an internal cover sequence of schemaRefp running stmtp at each end point
