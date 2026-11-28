@@ -61,7 +61,7 @@ module t;
     `checkd(param_target[0].failures, 1);
     `checkd(enum_target[1].failures, 0);
     `checkd(enum_target[0].failures, 1);
-    `checkd(gen_param_target[1].failures, 0);
+    `checkd(gen_param_target[int'(cfg.SELECTED)].failures, 0);
     `checkd(gen_param_target[0].failures, 1);
     $display("*-* All Finished *-*");
     $finish;
