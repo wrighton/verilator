@@ -1,0 +1,42 @@
+%Error: t/t_defparam_type_alt_bad.v:33:21: In defparam, 'g_vt.u.T' is a type parameter (IEEE 1800-2023 6.20.3)
+                                         : ... note: In instance 't'
+   33 |   defparam g_vt.u.T = 7;   
+      |                     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_defparam_type_alt_bad.v:39:21: In defparam, 'g_tv.u.T' is a type parameter (IEEE 1800-2023 6.20.3)
+                                         : ... note: In instance 't'
+   39 |   defparam g_tv.u.T = 7;   
+      |                     ^
+%Error: t/t_defparam_type_alt_bad.v:46:29: Data type used where a non-data type is expected: 'nine_t'
+                                         : ... note: In instance 't'
+   46 |   defparam g_pvt.u.T = pkg::nine_t;   
+      |                             ^~~~~~
+%Error: t/t_defparam_type_alt_bad.v:52:29: Data type used where a non-data type is expected: 'nine_t'
+                                         : ... note: In instance 't'
+   52 |   defparam g_ptv.u.T = pkg::nine_t;   
+      |                             ^~~~~~
+%Error: t/t_defparam_type_alt_bad.v:58:22: In defparam, 'g_tvt.u.T' is a type parameter (IEEE 1800-2023 6.20.3)
+                                         : ... note: In instance 't'
+   58 |   defparam g_tvt.u.T = pkg::nine_t;   
+      |                      ^
+%Error: t/t_defparam_type_alt_bad.v:64:22: In defparam, 'g_ttv.u.T' is a type parameter (IEEE 1800-2023 6.20.3)
+                                         : ... note: In instance 't'
+   64 |   defparam g_ttv.u.T = pkg::nine_t;   
+      |                      ^
+%Error: t/t_defparam_type_alt_bad.v:70:23: Data type used where a non-data type is expected: 'my_t'
+                                         : ... note: In instance 't'
+   70 |   defparam g_mv.u.T = my_t;   
+      |                       ^~~~
+%Error: t/t_defparam_type_alt_bad.v:76:21: In defparam, 'g_mt.u.T' is a type parameter (IEEE 1800-2023 6.20.3)
+                                         : ... note: In instance 't'
+   76 |   defparam g_mt.u.T = my_t;   
+      |                     ^
+%Error: t/t_defparam_type_alt_bad.v:78:24: Data type used where a non-data type is expected: 'nine_t'
+                                         : ... note: In instance 't'
+   78 |   defparam v1.T = pkg::nine_t;   
+      |                        ^~~~~~
+%Error: t/t_defparam_type_alt_bad.v:80:19: Data type used where a non-data type is expected: 'my_t'
+                                         : ... note: In instance 't'
+   80 |   defparam v2.T = my_t;   
+      |                   ^~~~
+%Error: Exiting due to
