@@ -10625,7 +10625,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
         checkNoDot(nodep);
         VL_RESTORER(m_replaceWithAlias);
         if (nodep->user2()) m_replaceWithAlias = false;
-        iterateChildren(nodep);
+        // The left-hand side first, as it declares an implicit net there (IEEE 1800-2023 6.10)
+        iterateAndNextNull(nodep->lhsp());
+        iterateAndNextNull(nodep->rhsp());
+        iterateAndNextNull(nodep->timingControlp());
+        iterateAndNextNull(nodep->strengthSpecp());
     }
     void visit(AstNodeProcedure* nodep) override {
         LINKDOT_VISIT_START();
