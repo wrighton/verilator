@@ -128,6 +128,7 @@ class EmitCFunc VL_NOT_FINAL : public EmitCConstInit {
     AstVarRef* m_wideTempRefp = nullptr;  // Variable that _WW macros should be setting
     std::unordered_map<AstJumpBlock*, size_t> m_labelNumbers;  // Label numbers for AstJumpBlocks
     bool m_createdScopeHash = false;  // Already created a scope hash
+    bool m_xAssignDefault = false;  // Resetting the default of an associative array's elements
 
 protected:
     VL_DEFINE_DEBUG_FUNCTIONS;

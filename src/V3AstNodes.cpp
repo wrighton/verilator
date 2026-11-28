@@ -667,6 +667,14 @@ void AstAssignW::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "declInit", m_declInit);
 }
 AstDelay* AstAssignW::getLhsNetDelay() const { return getLhsNetDelayRecurse(lhsp()); }
+void AstAssocArrayDType::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (xDefault()) str << " [XDEFAULT]";
+}
+void AstAssocArrayDType::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, xDefault);
+    dumpJsonGen(str);
+}
 void AstAssocArrayDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "[assoc-" << nodeAddr(keyDTypep()) << "]";
@@ -5211,6 +5219,14 @@ void AstVoidDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "void";
 }
+void AstWildcardArrayDType::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (xDefault()) str << " [XDEFAULT]";
+}
+void AstWildcardArrayDType::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, xDefault);
+    dumpJsonGen(str);
+}
 void AstWildcardArrayDType::dumpSmall(std::ostream& str) const {
     Super::dumpSmall(str);
     str << "[*]";
@@ -5225,11 +5241,12 @@ string AstWildcardArrayDType::prettyDTypeName(bool full) const {
 bool AstWildcardArrayDType::sameNode(const AstNode* samep) const {
     const AstWildcardArrayDType* const asamep = VN_DBG_AS(samep, WildcardArrayDType);
     if (!asamep->subDTypep()) return false;
-    return (subDTypep() == asamep->subDTypep());
+    return (subDTypep() == asamep->subDTypep() && xDefault() == asamep->xDefault());
 }
 bool AstWildcardArrayDType::similarDTypeNode(const AstNodeDType* samep) const {
     const AstWildcardArrayDType* const asamep = VN_DBG_AS(samep, WildcardArrayDType);
-    return asamep->subDTypep() && subDTypep()->similarDType(asamep->subDTypep());
+    return asamep->subDTypep() && subDTypep()->similarDType(asamep->subDTypep())
+           && xDefault() == asamep->xDefault();
 }
 const char* AstWildcardSel::broken() const {
     BROKEN_RTN(!VN_IS(fromp()->dtypep()->skipRefp(), WildcardArrayDType));
