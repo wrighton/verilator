@@ -11,8 +11,38 @@
 
 // $assertkill removes the pending reports of observed deferred assertions it kills
 // (IEEE 1800-2023 20.11), also when they are turned on again in the same time step, but not
-// those that already matured in the Reactive region (IEEE 1800-2023 16.4.1).
+// those that already matured in the Observed region (IEEE 1800-2023 16.4.1), of any module.
+
+package kill_pkg;
+  int calls;
+  int sum;
+  function automatic void act_kill(int value);
+    ++calls;
+    sum += value;
+    $assertcontrol(5, 4, 1);  // Kill observed deferred assertions
+    $assertcontrol(3, 4, 1);
+  endfunction
+endpackage
+
+module sub #(
+    parameter int DELAY = 1,
+    parameter int VALUE = 1
+);
+  initial begin
+    #DELAY;
+    assert #0 (1) kill_pkg::act_kill(VALUE);
+  end
+endmodule
+
 module t;
+  // Test: a kill by a report of one module does not remove the reports of others that matured
+  // with it
+  sub #(.DELAY(10), .VALUE(1)) two1 ();
+  sub #(.DELAY(10), .VALUE(2)) two2 ();
+  // Test: as above, with three modules
+  sub #(.DELAY(20), .VALUE(4)) three1 ();
+  sub #(.DELAY(20), .VALUE(8)) three2 ();
+  sub #(.DELAY(20), .VALUE(16)) three3 ();
   int calls;
   int values[$];
   function automatic void act(int value);
@@ -70,6 +100,12 @@ module t;
     `checkd(kill_calls, 2);
     `checkd(calls, 4);
     `checkd(kill_sum + values[2] + values[3], 84);
+    #5;
+    `checkd(kill_pkg::calls, 2);
+    `checkd(kill_pkg::sum, 3);
+    #10;
+    `checkd(kill_pkg::calls, 5);
+    `checkd(kill_pkg::sum, 31);
     $write("*-* All Finished *-*\n");
     $finish;
   end
