@@ -4954,12 +4954,23 @@ class AssertNfaVisitor final : public VNVisitor {
                    && (!sexprp->preExprp() || oneThreadPerAttempt(sexprp->preExprp(), false))
                    && oneThreadPerAttempt(sexprp->exprp(), false);
         }
-        // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2); a consecutive repetition
-        // of a multi-cycle sequence is reported as unsupported
-        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) return !repp->maxCountp();
+        // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2), so one of one count keeps
+        // one thread; a consecutive repetition of a multi-cycle sequence is reported as
+        // unsupported
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            return !repp->maxCountp()
+                   || (maxp && maxp->toUInt() == VN_AS(repp->countp(), Const)->toUInt());
+        }
         if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
             // cppcheck-suppress knownConditionTrueFalse
             return !repp->maxCountp() && !repp->unbounded();
+        }
+        // A boolean antecedent starts at most one thread of the attempt
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return !implp->isFollowedBy() && !implp->lhsp()->exists([](const AstNodeExpr* exprp) {
+                return exprp->isMultiCycleSva();
+            }) && oneThreadPerAttempt(implp->rhsp(), false);
         }
         // A boolean
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
@@ -5101,8 +5112,15 @@ class AssertNfaVisitor final : public VNVisitor {
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
+        // The wait state of a goto repetition in a consequent holds the threads of several
+        // attempts, so they are counted, after a boolean antecedent starting at most one thread
+        // of the attempt
+        const bool countsConsequent
+            = !parts.hasImplication
+              || (!parts.isFollowedBy && !hasMultiCycleExpr(parts.triggerExprp)
+                  && seqBodyp->exists([](const AstSGotoRep*) { return true; }));
         const bool exactCounts
-            = replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
+            = replayFails && countsConsequent && oneThreadPerAttempt(seqBodyp, true)
               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
