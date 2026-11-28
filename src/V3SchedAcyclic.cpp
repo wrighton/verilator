@@ -31,6 +31,11 @@
 // variables is converted into hybrid logic, with the back-edge driven
 // variables listed as explicit 'changed' sensitivities.
 //
+// Hybrid logic that is still implicitly sensitive to some variables, as logic
+// run by changes of bits of variables it writes is (see V3Sched), is part of
+// the graph too through those, as it is ordered as combinational logic on them.
+// A cut adds the variable to its explicit sensitivities.
+//
 //*************************************************************************
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
@@ -123,7 +128,7 @@ class Graph final : public V3Graph {
 //##############################################################################
 // Algorithm implementation
 
-std::unique_ptr<Graph> buildGraph(const ProcessList& procList) {
+std::unique_ptr<Graph> buildGraph(const ProcessList& combLogic, const ProcessList& hybridLogic) {
     std::unique_ptr<Graph> graphp{new Graph};
 
     // AstVarScope::user1() -> VarVertx
@@ -137,11 +142,10 @@ std::unique_ptr<Graph> buildGraph(const ProcessList& procList) {
         new V3GraphEdge{graphp.get(), fromp, top, weight, cuttable};
     };
 
-    for (const Process& process : procList) {
+    const auto addProcess = [&](const Process& process) {
         AstNodeProcedure* const nodep = process.m_procp;
-        UASSERT_OBJ(process.m_senTreep->hasCombo(), nodep, "Not combinational logic");
         // Can safely ignore Postponed as we generate them all
-        if (VN_IS(nodep, AlwaysPostponed)) continue;
+        if (VN_IS(nodep, AlwaysPostponed)) return;
 
         SchedAcyclicLogicVertex* const lvtxp = new SchedAcyclicLogicVertex{graphp.get(), process};
         const VNUser2InUse user2InUse;
@@ -161,6 +165,20 @@ std::unique_ptr<Graph> buildGraph(const ProcessList& procList) {
             if (access.isReadOrRW() && !vscp->user3SetOnce() && process.m_implicitSen.count(vscp))
                 addEdge(vvtxp, lvtxp, weight, true);
         });
+    };
+    for (const Process& process : combLogic) {
+        UASSERT_OBJ(process.m_senTreep->hasCombo(), process.m_procp, "Not combinational logic");
+        addProcess(process);
+    }
+    for (const Process& process : hybridLogic) {
+        // Hybrid logic ordered as combinational logic on some variables
+        if (process.m_implicitSen.empty()) continue;
+        for (const AstSenItem* itemp = process.m_senTreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            UASSERT_OBJ(itemp->edgeType() == VEdgeType::ET_HYBRID, process.m_procp,
+                        "Hybrid logic with implicit sensitivities and other triggers");
+        }
+        addProcess(process);
     }
 
     return graphp;
@@ -436,8 +454,9 @@ void dumpSccs(V3Graph* graphp) {
 }
 
 ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
+                    ProcessList& hybridLogic,
                     const std::vector<SchedAcyclicVarVertex*>& cutVertices) {
-    const VNUser1InUse user1InUse;  // AstNodeProcedure::user1() -> bool: in 'lvtxps'
+    const VNUser1InUse user1InUse;  // AstNodeProcedure::user1() -> bool: already in 'lvtxps'
 
     // For all logic that reads a cut vertex, build a map from logic -> list of cut AstVarScope
     // they read. Also build a vector of the involved logic for deterministic results.
@@ -453,35 +472,54 @@ ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
     }
 
     // Make the logic reading cut vertices use a hybrid sensitivity (combinational, but with some
-    // explicit additional triggers on the cut variables)
-    ProcessList result;
+    // explicit additional triggers on the cut variables). Hybrid logic keeps its explicit
+    // sensitivities and gets the cut variables in addition.
+    struct Fix final {
+        // cppcheck-suppress unusedStructMember  // Read through 'fixes'
+        AstSenTree* senTreep;  // The new sensitivities
+        // cppcheck-suppress unusedStructMember  // Read through 'fixes'
+        const std::vector<AstVarScope*>* cutsp;  // The cut variables it reads
+    };
+    std::unordered_map<const AstNodeProcedure*, Fix> fixes;
     SenTreeFinder finder{netlistp};
     for (SchedAcyclicLogicVertex* const lvtxp : lvtxps) {
-        Process process = lvtxp->process();
+        const Process& process = lvtxp->process();
         FileLine* const flp = process.m_procp->fileline();
-        // Build the hybrid sensitivity list. Its explicit sensitivities are no longer implicit.
         AstSenItem* senItemsp = nullptr;
+        if (!process.m_senTreep->hasCombo()) {
+            senItemsp = process.m_senTreep->sensesp()->cloneTree(true);
+        }
         for (AstVarScope* const vscp : lvtx2Cuts[lvtxp]) {
             AstVarRef* const refp = new AstVarRef{flp, vscp, VAccess::READ};
             AstSenItem* const nextp = new AstSenItem{flp, VEdgeType::ET_HYBRID, refp};
             senItemsp = AstNode::addNext(senItemsp, nextp);
-            process.m_implicitSen.erase(vscp);
         }
         AstSenTree* const senTreep = new AstSenTree{flp, senItemsp};
-        // Add logic to result with new sensitivity
-        process.m_senTreep = finder.getSenTree(senTreep);
-        result.add(std::move(process));
+        fixes.emplace(process.m_procp, Fix{finder.getSenTree(senTreep), &lvtx2Cuts[lvtxp]});
         // SenTreeFinder::getSenTree clones, so clean up
         VL_DO_DANGLING(senTreep->deleteTree(), senTreep);
     }
-
-    // Keep the rest of the combinational logic
+    // Whether 'process' reads a cut vertex, then giving it its new sensitivities, of which the
+    // explicit ones are no longer implicit
+    const auto fix = [&](Process& process) {
+        const auto it = fixes.find(process.m_procp);
+        if (it == fixes.end()) return false;
+        process.m_senTreep = it->second.senTreep;
+        for (const AstVarScope* const vscp : *it->second.cutsp) process.m_implicitSen.erase(vscp);
+        return true;
+    };
+    // The combinational logic reading cut vertices becomes hybrid logic, the rest is kept
+    ProcessList result;
     ProcessList remaining;
     for (Process& process : combinationalLogic) {
-        if (!process.m_procp->user1()) remaining.add(std::move(process));
+        if (fix(process)) {
+            result.add(std::move(process));
+        } else {
+            remaining.add(std::move(process));
+        }
     }
     combinationalLogic = std::move(remaining);
-
+    for (Process& process : hybridLogic) fix(process);
     return result;
 }
 
@@ -489,7 +527,7 @@ ProcessList fixCuts(AstNetlist* netlistp, ProcessList& combinationalLogic,
 
 void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) {
     // Build the dataflow (dependency) graph
-    const std::unique_ptr<Graph> graphp = buildGraph(logicClasses.m_comb);
+    const std::unique_ptr<Graph> graphp = buildGraph(logicClasses.m_comb, logicClasses.m_hybrid);
 
     // Remove nodes that don't form part of a cycle
     removeNonCyclic(graphp.get());
@@ -519,7 +557,8 @@ void breakCycles(AstNetlist* netlistp, LogicClasses& logicClasses) {
     if (dumpLevel() >= 6) dumpSccs(graphp.get());
 
     // Fix cuts by converting dependent logic to use hybrid sensitivities
-    for (Process& process : fixCuts(netlistp, logicClasses.m_comb, cutVertices)) {
+    for (Process& process :
+         fixCuts(netlistp, logicClasses.m_comb, logicClasses.m_hybrid, cutVertices)) {
         logicClasses.m_hybrid.add(std::move(process));
     }
 }
