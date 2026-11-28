@@ -1,0 +1,244 @@
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:95:24: Non-standard hierarchical reference 'typed.c' outside interface 'typed_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                        ^
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Error: t/t_interface_virtual_upward_bad.v:95:24: Hierarchical reference 'typed.c' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                        ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:72:23: ... Declaration
+   72 |   logic [int'(N)-1:0] c;
+      |                       ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:72:23: ... Declaration
+   72 |   logic [int'(N)-1:0] c;
+      |                       ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_virtual_upward_bad.v:95:41: Hierarchical reference 'typed.u' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                                         ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:73:17: ... Declaration
+   73 |   logic [N-1:0] u[2];
+      |                 ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:73:17: ... Declaration
+   73 |   logic [N-1:0] u[2];
+      |                 ^
+%Error: t/t_interface_virtual_upward_bad.v:95:61: Hierarchical reference 'typed.p' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                                                             ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:74:13: ... Declaration
+   74 |   payload_t p;
+      |             ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:74:13: ... Declaration
+   74 |   payload_t p;
+      |             ^
+%Error: t/t_interface_virtual_upward_bad.v:95:78: Hierarchical reference 'typed.s' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                                                                              ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:75:8: ... Declaration
+   75 |   st_t s;
+      |        ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:75:8: ... Declaration
+   75 |   st_t s;
+      |        ^
+%Error: t/t_interface_virtual_upward_bad.v:95:95: Hierarchical reference 'typed.e' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   95 |     return $bits(typed.c) + $bits(typed.u[0]) + $bits(typed.p) + $bits(typed.s) + $bits(typed.e)
+      |                                                                                               ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:76:7: ... Declaration
+   76 |   e_t e;
+      |       ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:76:7: ... Declaration
+   76 |   e_t e;
+      |       ^
+%Error: t/t_interface_virtual_upward_bad.v:96:23: Hierarchical reference 'typed.tp' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   96 |         + $bits(typed.tp) + int'(typed.PV > 64'sd0) + $low(typed.sh) + int'(typed.dir[0])
+      |                       ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:77:6: ... Declaration
+   77 |   PT tp;
+      |      ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:77:6: ... Declaration
+   77 |   PT tp;
+      |      ^~
+%Error: t/t_interface_virtual_upward_bad.v:96:40: Hierarchical reference 'typed.PV' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   96 |         + $bits(typed.tp) + int'(typed.PV > 64'sd0) + $low(typed.sh) + int'(typed.dir[0])
+      |                                        ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:78:17: ... Declaration
+   78 |   localparam PT PV = '1;
+      |                 ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:78:17: ... Declaration
+   78 |   localparam PT PV = '1;
+      |                 ^~
+%Error: t/t_interface_virtual_upward_bad.v:96:66: Hierarchical reference 'typed.sh' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   96 |         + $bits(typed.tp) + int'(typed.PV > 64'sd0) + $low(typed.sh) + int'(typed.dir[0])
+      |                                                                  ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:79:17: ... Declaration
+   79 |   logic [N+7:N] sh;
+      |                 ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:79:17: ... Declaration
+   79 |   logic [N+7:N] sh;
+      |                 ^~
+%Error: t/t_interface_virtual_upward_bad.v:96:83: Hierarchical reference 'typed.dir' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   96 |         + $bits(typed.tp) + int'(typed.PV > 64'sd0) + $low(typed.sh) + int'(typed.dir[0])
+      |                                                                                   ^~~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:80:41: ... Declaration
+   80 |   logic [N > 5 ? 0 : 7 : N > 5 ? 7 : 0] dir;
+      |                                         ^~~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:80:41: ... Declaration
+   80 |   logic [N > 5 ? 0 : 7 : N > 5 ? 7 : 0] dir;
+      |                                         ^~~
+%Error: t/t_interface_virtual_upward_bad.v:97:22: Hierarchical reference 'typed.ev' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   97 |         + int'(typed.ev.first()) + typed.aa.num() + typed.qb.size()
+      |                      ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:82:8: ... Declaration
+   82 |   ev_t ev;
+      |        ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:82:8: ... Declaration
+   82 |   ev_t ev;
+      |        ^~
+%Error: t/t_interface_virtual_upward_bad.v:97:42: Hierarchical reference 'typed.aa' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   97 |         + int'(typed.ev.first()) + typed.aa.num() + typed.qb.size()
+      |                                          ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:83:7: ... Declaration
+   83 |   int aa[logic [N-1:0]];
+      |       ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:83:7: ... Declaration
+   83 |   int aa[logic [N-1:0]];
+      |       ^~
+%Error: t/t_interface_virtual_upward_bad.v:97:59: Hierarchical reference 'typed.qb' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   97 |         + int'(typed.ev.first()) + typed.aa.num() + typed.qb.size()
+      |                                                           ^~
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:84:7: ... Declaration
+   84 |   int qb[$:N];
+      |       ^~
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:84:7: ... Declaration
+   84 |   int qb[$:N];
+      |       ^~
+%Error: t/t_interface_virtual_upward_bad.v:98:20: Hierarchical reference 'typed.qg.q' outside interface 'typed_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tb.tbd'
+   98 |         + typed.qg.q.size();
+      |                    ^
+                                                : ... In instance 't.u_tb.tbd'
+        t/t_interface_virtual_upward_bad.v:86:9: ... Declaration
+   86 |     int q[$];
+      |         ^
+                                                : ... In instance 't.u_ta.tbd'
+        t/t_interface_virtual_upward_bad.v:89:9: ... Declaration
+   89 |     int q[$:0];
+      |         ^
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:60:16: Non-standard hierarchical reference 'qcm.flop_mem' outside interface 'mem_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.u_tcm.backdoor'
+   60 |     return qcm.flop_mem[i];
+      |                ^~~~~~~~
+%Error: t/t_interface_virtual_upward_bad.v:60:16: Hierarchical reference 'qcm.flop_mem' outside interface 'mem_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.u_tcm.backdoor'
+   60 |     return qcm.flop_mem[i];
+      |                ^~~~~~~~
+                                                : ... In instance 't.u_tcm.backdoor'
+        t/t_interface_virtual_upward_bad.v:55:27: ... Declaration
+   55 |   logic [NUM_CQ-1:0][7:0] flop_mem;
+      |                           ^~~~~~~~
+                                                : ... In instance 't.u_rcm.backdoor'
+        t/t_interface_virtual_upward_bad.v:55:27: ... Declaration
+   55 |   logic [NUM_CQ-1:0][7:0] flop_mem;
+      |                           ^~~~~~~~
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:48:28: Non-standard hierarchical reference 'u_alt.s' outside interface 'rel_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.h2.g.r'
+   48 |   int s_bits = $bits(u_alt.s);
+      |                            ^
+%Error: t/t_interface_virtual_upward_bad.v:48:28: Hierarchical reference 'u_alt.s' outside interface 'rel_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.h2.g.r'
+   48 |   int s_bits = $bits(u_alt.s);
+      |                            ^
+                                                : ... In instance 't.h2.g.r'
+        t/t_interface_virtual_upward_bad.v:26:8: ... Declaration
+   26 |   byte s;
+      |        ^
+                                                : ... In instance 't.h1.g.r'
+        t/t_interface_virtual_upward_bad.v:22:7: ... Declaration
+   22 |   int s;
+      |       ^
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:43:26: Non-standard hierarchical reference 'host.g.u_core.cv' outside interface 'func_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.h2.g.f'
+   43 |     return host.g.u_core.cv();
+      |                          ^~
+%Error: t/t_interface_virtual_upward_bad.v:43:26: Hierarchical reference 'host.g.u_core.cv' outside interface 'func_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.h2.g.f'
+   43 |     return host.g.u_core.cv();
+      |                          ^~
+                                                : ... In instance 't.h2.g.f'
+        t/t_interface_virtual_upward_bad.v:16:26: ... Declaration
+   16 |   function automatic int cv();
+      |                          ^~
+                                                : ... In instance 't.h1.g.f'
+        t/t_interface_virtual_upward_bad.v:16:26: ... Declaration
+   16 |   function automatic int cv();
+      |                          ^~
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:37:26: Non-standard hierarchical reference 'host.g.u_core.P' outside interface 'param_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.h2.g.p'
+   37 |     return host.g.u_core.P;
+      |                          ^
+%Error: t/t_interface_virtual_upward_bad.v:37:26: Hierarchical reference 'host.g.u_core.P' outside interface 'param_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.h2.g.p'
+   37 |     return host.g.u_core.P;
+      |                          ^
+                                                : ... In instance 't.h2.g.p'
+        t/t_interface_virtual_upward_bad.v:12:19: ... Declaration
+   12 |     parameter int P = 101,
+      |                   ^
+                                                : ... In instance 't.h1.g.p'
+        t/t_interface_virtual_upward_bad.v:12:19: ... Declaration
+   12 |     parameter int P = 101,
+      |                   ^
+%Warning-NONSTD: t/t_interface_virtual_upward_bad.v:31:32: Non-standard hierarchical reference 'host.g.u_core.marker' outside interface 'bits_if', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                         : ... note: In instance 't.h2.g.b'
+   31 |     return $bits(host.g.u_core.marker);
+      |                                ^~~~~~
+%Error: t/t_interface_virtual_upward_bad.v:31:32: Hierarchical reference 'host.g.u_core.marker' outside interface 'bits_if', which is used as a virtual interface, refers to different declarations in its instances (IEEE 1800-2023 25.9).
+                                                : ... note: In instance 't.h2.g.b'
+   31 |     return $bits(host.g.u_core.marker);
+      |                                ^~~~~~
+                                                : ... In instance 't.h2.g.b'
+        t/t_interface_virtual_upward_bad.v:15:17: ... Declaration
+   15 |   logic [W-1:0] marker;
+      |                 ^~~~~~
+                                                : ... In instance 't.h1.g.b'
+        t/t_interface_virtual_upward_bad.v:15:17: ... Declaration
+   15 |   logic [W-1:0] marker;
+      |                 ^~~~~~
+%Error: Exiting due to
