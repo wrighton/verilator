@@ -1,0 +1,22 @@
+%Error-HIERPARAM: t/t_gen_cond_hier_bad.v:32:11: Generate conditions cannot use hierarchical values (IEEE 1800-2023 27.5, A.8.4).
+                                               : ... note: In instance 't'
+   32 |   if (one.P == 22) begin : g_one   
+      |           ^
+                  ... For error description see https://verilator.org/warn/HIERPARAM?v=latest
+%Error-HIERPARAM: t/t_gen_cond_hier_bad.v:34:14: Generate conditions cannot use hierarchical values (IEEE 1800-2023 27.5, A.8.4).
+                                               : ... note: In instance 't'
+   34 |   if (arr[2].P == 20) begin : g_arr   
+      |              ^
+%Error-HIERPARAM: t/t_gen_cond_hier_bad.v:36:16: Generate conditions cannot use hierarchical values (IEEE 1800-2023 27.5, A.8.4).
+                                               : ... note: In instance 't'
+   36 |   if (arr[IDX].P == 20) begin : g_idx   
+      |                ^
+%Error-HIERPARAM: t/t_gen_cond_hier_bad.v:38:13: Generate conditions cannot use hierarchical values (IEEE 1800-2023 27.5, A.8.4).
+                                               : ... note: In instance 't'
+   38 |   case (one.P)   
+      |             ^
+%Error-HIERPARAM: t/t_gen_cond_hier_bad.v:43:30: Generate conditions cannot use hierarchical values (IEEE 1800-2023 27.5, A.8.4).
+                                               : ... note: In instance 't'
+   43 |   for (genvar j = 0; j < one.P; ++j) begin : g_for   
+      |                              ^
+%Error: Exiting due to
