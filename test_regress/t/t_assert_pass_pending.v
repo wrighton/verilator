@@ -96,6 +96,9 @@ module t;
   int delay_passes = 0, ring_passes = 0;
   assert property (@(posedge clk) x ##1 y |-> 1'b1) ++delay_passes;
   assert property (@(posedge clk) x ##1 y [*3] |-> 1'b1) ++ring_passes;
+  // Test: so also with an antecedent fusing two steps on one tick
+  int fused_passes = 0;
+  assert property (@(posedge clk) (x ##0 y) ##1 y |-> 1'b1) ++fused_passes;
   // Each attempt passes once, at the tick its antecedent ends or matches
   bit xh[$], yh[$];
   always @(posedge clk) begin
@@ -112,6 +115,11 @@ module t;
   function automatic int passesBy(int n, int last);
     int count = 0;
     for (int s = 0; s <= last; ++s) count += int'(endTick(s, n) <= last);
+    return count;
+  endfunction
+  function automatic int fusedPassesBy(int last);
+    int count = 0;
+    for (int s = 0; s <= last; ++s) count += int'(!(xh[s] && yh[s]) || s + 1 <= last);
     return count;
   endfunction
 
@@ -146,6 +154,7 @@ module t;
     #1;
     `checkd(delay_passes, passesBy(1, xh.size() - 1));
     `checkd(ring_passes, passesBy(3, xh.size() - 1));
+    `checkd(fused_passes, fusedPassesBy(xh.size() - 1));
     $write("*-* All Finished *-*\n");
     $finish;
   end
