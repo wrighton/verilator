@@ -99,6 +99,7 @@ private:
     AstIf* m_disableSeqIfp = nullptr;  // Used for handling disable iff in sequences
     AstPExpr* m_pexprp = nullptr;  // Last AstPExpr
     bool m_underCover = false;  // True if the enclosing assertion is a cover
+    bool m_negated = false;  // Under an odd number of property 'not's
     // Other:
     V3UniqueNames m_cycleDlyNames{"__VcycleDly"};  // Cycle delay counter name generator
     V3UniqueNames m_consRepNames{"__VconsRep"};  // Consecutive repetition counter name generator
@@ -1256,6 +1257,15 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
 
+    // A cover counts the matches of an implication, its antecedent holding, unless the
+    // implication is negated: 'not p' succeeds where p fails, also where p would succeed
+    // vacuously (IEEE 1800-2023 16.12.3), so there p keeps its vacuous successes
+    bool coverMatch() const { return m_underCover && !m_negated; }
+    void visit(AstLogNot* nodep) override {
+        VL_RESTORER(m_negated);
+        m_negated = !m_negated;
+        iterateChildren(nodep);
+    }
     void visit(AstImplication* nodep) override {
         if (nodep->sentreep()) return;  // Already processed
 
@@ -1400,7 +1410,7 @@ private:
             // (in visit(AstSExpr*)), so delays and disable iff are already processed.
         } else if (nodep->isOverlapped()) {
             AstNodeExpr* const exprp
-                = m_underCover ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, lhsp, rhsp})
+                = coverMatch() ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, lhsp, rhsp})
                                : new AstLogOr{flp, new AstLogNot{flp, lhsp}, rhsp};
             nodep->replaceWith(exprp);
         } else {
@@ -1601,7 +1611,9 @@ private:
         // cover counts non-vacuous matches only (IEEE 1800-2023 16.15.2), so an
         // implication antecedent must hold; assert passes vacuously instead.
         VL_RESTORER(m_underCover);
+        VL_RESTORER(m_negated);
         m_underCover = VN_IS(nodep->backp(), Cover);
+        m_negated = false;
         iterate(nodep->propp());
         iterateNull(nodep->matchCountp());
     }
