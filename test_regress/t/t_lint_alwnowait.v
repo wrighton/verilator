@@ -88,6 +88,13 @@ module t;
   endfunction
   always @* g = rec_a(a);
 
+  // A nonblocking assignment's intra-assignment delay in a called task does not suspend
+  logic h;
+  task nba_task(input logic x);
+    h <= #1 x;
+  endtask
+  always @* nba_task(a);
+
   // One reading the time waits on what it reads, so is fine, also calling a task with a timing
   // control
   time k;

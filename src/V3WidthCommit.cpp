@@ -455,24 +455,6 @@ private:
         }
     }
 
-    void iterateNbaTimingControl(AstNode* controlp) {
-        // The event control is evaluated by the update, so reads must obey the same rules
-        VL_RESTORER(m_contNbap);
-        VL_RESTORER(m_contReads);
-        VL_RESTORER(m_inNba);
-        // A #delay is not an event control, so reads there are not restricted
-        if (!VN_IS(controlp, Delay)) {
-            m_contNbap = "non-blocking timing control";
-            m_contReads = true;
-            m_inNba = true;
-        }
-        VL_RESTORER(m_alwaysCombp);
-        m_alwaysCombp = nullptr;  // Timing control of a non-blocking update is legal
-        VL_RESTORER(m_alwaysFfp);
-        m_alwaysFfp = nullptr;  // Timing control of a non-blocking update is legal
-        iterateAndNextNull(controlp);
-    }
-
     static std::vector<const AstVar*> ftaskPorts(const AstNodeFTask* nodep) {
         std::vector<const AstVar*> ports;
         for (const AstNode* const declp : nodep->declspList()) {
@@ -570,6 +552,24 @@ private:
         }
     }
 
+    void iterateNbaTimingControl(AstNode* controlp) {
+        // The event control is evaluated by the update, so reads must obey the same rules
+        VL_RESTORER(m_contNbap);
+        VL_RESTORER(m_contReads);
+        VL_RESTORER(m_inNba);
+        // A #delay is not an event control, so reads there are not restricted
+        if (!VN_IS(controlp, Delay)) {
+            m_contNbap = "non-blocking timing control";
+            m_contReads = true;
+            m_inNba = true;
+        }
+        VL_RESTORER(m_alwaysCombp);
+        m_alwaysCombp = nullptr;  // Timing control of a non-blocking update is legal
+        VL_RESTORER(m_alwaysFfp);
+        m_alwaysFfp = nullptr;  // Timing control of a non-blocking update is legal
+        iterateAndNextNull(controlp);
+    }
+
     // VISITORS
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
@@ -655,6 +655,8 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
+            // Iterating removes the sensitivity, so keep that it was one
+            nodep->comboStar(true);
             // One with a timing control of its own, or reading the time, waits on what it reads
             // (see above). Defer the check of the tasks it calls until all task bodies have been
             // visited.
@@ -1186,9 +1188,9 @@ public:
         // Were changing widthMin's, so the table is now somewhat trashed
         nodep->typeTablep()->clearCache();
         iterate(nodep);
-        markStarAlways();
         // Later passes may delete the subroutine declaring a wrongly referenced variable
         if (m_hierLifetimeErr) V3Error::abortIfErrors();
+        markStarAlways();
         deadCheckTasks();
         // A dotted call given a default may call a task of that name in another module in
         // each instance. Keep the defaults of such tasks for V3LinkDot to compare, see there.
