@@ -1,0 +1,12 @@
+%Error: t/t_sequence_method_clock_bad.v:22:13: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                             : ... note: In instance 't'
+                                             : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
+   22 |     wait (s.triggered);
+      |             ^~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sequence_method_clock_bad.v:29:47: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+                                             : ... note: In instance 't'
+                                             : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
+   29 |   always @(posedge clk or posedge rst) if (s2.triggered) n = 2;
+      |                                               ^~~~~~~~~
+%Error: Exiting due to
