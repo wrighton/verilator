@@ -1686,27 +1686,80 @@ AstSenItem* V3AssertCommon::inferredClock(const AstAlways* alwaysp) {
 // statements count.
 
 class AssertInferBlockVisitor final : public VNVisitorConst {
+    // TYPES
+    // A task being analyzed, on the stack of its strongly connected component of the calls
+    // between tasks (Tarjan's algorithm), whose tasks block together
+    struct Pending final {
+        size_t index;  // Order in which the analysis reached it
+        size_t lowlink;  // Least index reachable from it on the stack
+        size_t stackPos;  // Its position on the stack
+        bool blocks;  // Blocks itself, or calls a task outside the component that blocks
+    };
+    // The analysis of the tasks called from one procedure
+    struct Search final {
+        // Whether calling each task found before, and found here, blocks
+        std::unordered_map<const AstNodeFTask*, bool>& taskBlocks;
+        std::unordered_map<const AstNodeFTask*, Pending> pending;  // Tasks on the stack
+        std::vector<const AstNodeFTask*> stack;  // The stack
+        size_t nextIndex = 0;  // Index of the next task reached
+        explicit Search(std::unordered_map<const AstNodeFTask*, bool>& taskBlocksIn)
+            : taskBlocks{taskBlocksIn} {}
+    };
+
     // STATE
-    std::unordered_map<const AstNodeFTask*, bool>&
-        m_taskBlocks;  // Whether calling each task blocks
-    const bool m_inTask;  // In a task, not a procedure
+    Search& m_search;  // The analysis
+    const AstNodeFTask* const m_taskp;  // Task whose body is walked, or nullptr in a procedure
     bool m_nonblocking = false;  // In a statement whose timing controls do not block
     const AstNode* m_blockerp = nullptr;  // The first statement found
 
     // METHODS
-    // A virtual task is taken as declared, not as an override that a call may run
+    // Whether calling taskp blocks, as far as known while a caller is still being analyzed. A
+    // virtual task is taken as declared, not as an override that a call may run. Tasks calling
+    // each other block together, so a result is kept only for a whole component, not while a
+    // task of it is on the stack (where it reads as not blocking).
     bool taskBlocks(const AstNodeFTask* taskp) {
-        // Insert false first, so recursive calls terminate
-        if (!m_taskBlocks.emplace(taskp, false).second) return m_taskBlocks[taskp];
-        const bool blocks
-            = AssertInferBlockVisitor{m_taskBlocks, true, taskp->stmtsp()}.blockerp() != nullptr;
-        m_taskBlocks[taskp] = blocks;
-        return blocks;
+        const auto found = m_search.taskBlocks.find(taskp);
+        if (found != m_search.taskBlocks.end()) return found->second;
+        const auto onStack = m_search.pending.find(taskp);
+        if (onStack != m_search.pending.end()) {
+            // A call within the component, which blocks as the whole component does
+            if (m_taskp) {
+                Pending& selfr = m_search.pending.at(m_taskp);
+                selfr.lowlink = std::min(selfr.lowlink, onStack->second.index);
+            }
+            return false;
+        }
+        const size_t index = m_search.nextIndex++;
+        m_search.pending.emplace(taskp, Pending{index, index, m_search.stack.size(), false});
+        m_search.stack.push_back(taskp);
+        const AssertInferBlockVisitor taskVisitor{m_search, taskp, taskp->stmtsp()};
+        Pending& calleer = m_search.pending.at(taskp);
+        if (taskVisitor.blockerp()) calleer.blocks = true;
+        if (calleer.lowlink == calleer.index) {
+            // The root of a component, which is the stack from it: all its tasks block, or none
+            const auto rootIt = m_search.stack.begin() + calleer.stackPos;
+            bool blocks = false;
+            for (auto it = rootIt; it != m_search.stack.end(); ++it) {
+                blocks |= m_search.pending.at(*it).blocks;
+            }
+            for (auto it = rootIt; it != m_search.stack.end(); ++it) {
+                m_search.pending.erase(*it);
+                m_search.taskBlocks.emplace(*it, blocks);
+            }
+            m_search.stack.erase(rootIt, m_search.stack.end());
+            return blocks;
+        }
+        // In the component of a caller still being analyzed
+        if (m_taskp) {
+            Pending& selfr = m_search.pending.at(m_taskp);
+            selfr.lowlink = std::min(selfr.lowlink, calleer.lowlink);
+        }
+        return false;
     }
 
     // An event control, which prevents the inference also where it does not block
     void foundEventControl(const AstNode* nodep) {
-        if (!m_inTask || !m_nonblocking) m_blockerp = nodep;
+        if (!m_taskp || !m_nonblocking) m_blockerp = nodep;
     }
 
     // VISITORS
@@ -1748,20 +1801,26 @@ class AssertInferBlockVisitor final : public VNVisitorConst {
 
 public:
     // CONSTRUCTORS
-    AssertInferBlockVisitor(std::unordered_map<const AstNodeFTask*, bool>& taskBlocks, bool inTask,
-                            AstNode* stmtsp)
-        : m_taskBlocks{taskBlocks}
-        , m_inTask{inTask} {
+    AssertInferBlockVisitor(Search& search, const AstNodeFTask* taskp, AstNode* stmtsp)
+        : m_search{search}
+        , m_taskp{taskp} {
         iterateAndNextConstNull(stmtsp);
     }
     ~AssertInferBlockVisitor() override = default;
     const AstNode* blockerp() const { return m_blockerp; }
+    // Search the body of a procedure
+    static const AstNode*
+    procedureBlockerp(const AstAlways* alwaysp,
+                      std::unordered_map<const AstNodeFTask*, bool>& taskBlocks) {
+        Search search{taskBlocks};
+        return AssertInferBlockVisitor{search, nullptr, alwaysp->stmtsp()}.blockerp();
+    }
 };
 
 const AstNode*
 V3AssertCommon::inferenceBlockerp(const AstAlways* alwaysp,
                                   std::unordered_map<const AstNodeFTask*, bool>& taskBlocks) {
-    return AssertInferBlockVisitor{taskBlocks, false, alwaysp->stmtsp()}.blockerp();
+    return AssertInferBlockVisitor::procedureBlockerp(alwaysp, taskBlocks);
 }
 
 //######################################################################

@@ -11290,6 +11290,9 @@ class AssertNfaVisitor final : public VNVisitor {
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     AstAlways* m_alwaysp = nullptr;  // Enclosing always, for a procedural assertion
     AstSenItem* m_alwaysClockp = nullptr;  // Clock inferred from m_alwaysp
+    bool m_alwaysBlocks = false;  // m_alwaysp prevents inferring a clock, if known
+    bool m_alwaysBlocksKnown = false;  // m_alwaysBlocks is known
+    std::unordered_map<const AstNodeFTask*, bool> m_taskBlocks;  // Whether calling each blocks
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_localValueNames{"__VnfaLocalValue"};  // Local variable value temps
     SvaAttemptLocals m_attemptLocals;  // Local variables read per attempt, see SvaAttemptLocal
@@ -14023,10 +14026,43 @@ class AssertNfaVisitor final : public VNVisitor {
         V3Stats::addStatSum("Assertions, NFA match item properties", 1);
         return ItemsLowering::LOWERED;
     }
+
+    // True if m_alwaysp has a blocking timing control or another event control, found once per
+    // procedure (IEEE 1800-2023 16.14.6 a), b))
+    bool alwaysBlocks() {
+        if (!m_alwaysBlocksKnown) {
+            m_alwaysBlocks = V3AssertCommon::inferenceBlockerp(m_alwaysp, m_taskBlocks);
+            m_alwaysBlocksKnown = true;
+        }
+        return m_alwaysBlocks;
+    }
+    // A procedural concurrent assertion whose own clocking event is the only event of its
+    // always procedure is reached on each tick of that clock, so it is clocked as the procedure
+    // (IEEE 1800-2023 16.14.6), unless an attempt starts only when the procedure reaches it
+    void markProcedureClock(AstNodeCoverOrAssert* assertp) {
+        const AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec);
+        if (!m_alwaysp || !specp || !specp->sensesp() || specp->sensesp()->nextp()) return;
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        if (coverp && coverp->isSeqEvent()) return;
+        const AstSenTree* const alwaysSenTreep = m_alwaysp->sentreep();
+        if (!alwaysSenTreep || !alwaysSenTreep->sensesp() || alwaysSenTreep->sensesp()->nextp()
+            || !specp->sensesp()->sameTree(alwaysSenTreep->sensesp())) {
+            return;
+        }
+        if (hasMultiCycleExpr(specp) && isUnderProceduralCondition(assertp)) return;
+        // Not a whole property 'always p', whose attempts the clock inferred for the procedure
+        // does not count (see V3Assert)
+        if (specp->wholeAlways()) return;
+        // After a blocking timing control, an attempt starts on a later tick
+        if (alwaysBlocks()) return;
+        assertp->senFromAlways(true);
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
         markUnusedEventuallys(assertp->propp());
+        markProcedureClock(assertp);
         // V3Assert counts the attempts of a whole property 'always p' with p of one tick;
         // lowerAlwaysAttempts counts the attempts
         bool wholeAlways = false;
@@ -14845,8 +14881,11 @@ class AssertNfaVisitor final : public VNVisitor {
         m_procSuspends = V3AssertCommon::procSuspends(nodep->stmtsp());
         VL_RESTORER(m_alwaysp);
         VL_RESTORER(m_alwaysClockp);
+        VL_RESTORER(m_alwaysBlocks);
+        VL_RESTORER(m_alwaysBlocksKnown);
         m_alwaysp = nodep;
         m_alwaysClockp = V3AssertCommon::inferredClock(nodep);
+        m_alwaysBlocksKnown = false;
         iterateChildren(nodep);
     }
     void visit(AstClocking* nodep) override {
