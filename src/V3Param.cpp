@@ -336,6 +336,7 @@ class ParamProcessor final {
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
+    VStringSet m_virtIfaceNames;  // Interfaces with a virtual interface reference
 
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
@@ -2191,7 +2192,9 @@ class ParamProcessor final {
             longname += "__Vdefparam" + V3Hash{srcModp->someInstanceName()}.toString();
             any_overrides = true;
         }
-        if (VN_IS(nodep, Cell) && srcModp->hasUpwardRef()) {
+        // A virtual interface may refer to any instance, so its interface keeps one module
+        if (VN_IS(nodep, Cell) && srcModp->hasUpwardRef()
+            && !m_virtIfaceNames.count(srcModp->origName())) {
             // Upward references may resolve differently from each enclosing generate block
             const string& instName = srcModp->someInstanceName();
             const string genPath = instName.substr(0, instName.rfind('.'));
@@ -2705,6 +2708,11 @@ public:
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
         }
+        nodep->foreach([this](const AstIfaceRefDType* dtypep) {
+            if (dtypep->isVirtual() && dtypep->ifacep()) {
+                m_virtIfaceNames.insert(dtypep->ifacep()->origName());
+            }
+        });
     }
     ~ParamProcessor() = default;
     VL_UNCOPYABLE(ParamProcessor);

@@ -1716,6 +1716,12 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when an interface used as a virtual interface has a
+   hierarchical reference outside its body, which IEEE 1800-2023 25.9 does
+   not allow. Verilator resolves such a reference for each instance of the
+   interface, and it is an error if the instances reach different
+   declarations.
+
    Ignoring this warning will only suppress the lint check; it will
    simulate correctly.
 
