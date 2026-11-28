@@ -114,6 +114,14 @@ module t;
       p7 = {<<5{a3, q4}};
       `checkh(p7, 7'b0110110);
     end
+    // Unpacking such a stream takes the leftmost bits of a longer one (IEEE 1800-2023 11.4.14.3)
+    begin
+      automatic bit [15:0] p16;
+      automatic byte q8[$];
+      q8 = '{8'h34, 8'h56};
+      {>>{p16}} = {>>{8'h12, q8}};
+      `checkh(p16, 16'h1234);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
