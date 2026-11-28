@@ -28,13 +28,15 @@ class V3AssertCommon final {
 public:
     static void collectDefaultDisable(AstNetlist* nodep) VL_MT_DISABLED;
     // Add an event to scopep, a module or generate block, fired at each end point of sequence
-    // instance schemaRefp, unless nullptr
+    // instance schemaRefp, unless nullptr, on clock sensesp if not nullptr
     static AstVar* newSequenceEvent(FileLine* flp, AstNode* scopep, const string& name,
-                                    AstSchemaRef* schemaRefp) VL_MT_DISABLED;
+                                    AstSchemaRef* schemaRefp,
+                                    AstSenItem* sensesp = nullptr) VL_MT_DISABLED;
     // Add a count to scopep, a module or generate block, incremented at each end point of
-    // sequence instance schemaRefp, unless nullptr
+    // sequence instance schemaRefp, unless nullptr, on clock sensesp if not nullptr
     static AstVar* newSequenceEndCount(FileLine* flp, AstNode* scopep, const string& name,
-                                       AstSchemaRef* schemaRefp) VL_MT_DISABLED;
+                                       AstSchemaRef* schemaRefp,
+                                       AstSenItem* sensesp = nullptr) VL_MT_DISABLED;
     static string assertCtlGetCall(const char* query, VAssertType type,
                                    VAssertDirectiveType directiveType) VL_MT_DISABLED;
     // Check an SVA value is within the implementation limit, else report it on nodep
