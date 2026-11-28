@@ -390,6 +390,7 @@ class SvaNfaBuilder final {
     // Building the consequent of an implication that decides the property, see
     // buildImplicationEdges
     bool m_decidesProperty = false;
+    int m_fixedOrBuilds = 0;  // Sequences with a ranged delay built as the 'or' of alternatives
     bool m_hasAndLatch = false;  // An 'and' combines its operands' matches (buildAndCombiner)
     bool m_inAntecedent = false;  // Building an implication antecedent, where nothing fails
     // Building the consequent of an antecedent with an empty match, which keeps merge vertices
@@ -1375,6 +1376,15 @@ class SvaNfaBuilder final {
             folded = foldRangeThroughoutSeq(throughp) || folded;
         }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
         return folded;
+    }
+    // Whether nodep has a ranged cycle delay with an upper bound, and no repetition, whose
+    // attempts of different lengths failing on one tick would count once
+    static bool hasBoundedRangeDelay(const AstNode* nodep) {
+        return nodep->exists([](const AstDelay* delayp) {
+            return delayp->isCycleDelay() && delayp->isRangeDelay() && !delayp->isUnbounded();
+        }) && !nodep->exists([](const AstNode* np) {
+            return VN_IS(np, SConsRep) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep);
+        });
     }
     // Whether nodep has a throughout over a sequence after a ranged delay, see
     // foldRangeThroughoutSeqs
@@ -2959,17 +2969,20 @@ public:
         m_atPropEnd = false;
         m_decidesProperty = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
-            // A ranged delay of a throughout over a fixed-length sequence, folded into the
-            // sequence, is the 'or' of its alternatives, which fails an attempt once, on the
-            // tick its last alternative fails
+            // A sequence with a bounded ranged delay is the 'or' of the alternatives of its
+            // ranges, which fails an attempt once, on the tick its last alternative fails, also
+            // with a throughout over a fixed-length sequence after a ranged delay folded into the
+            // sequence
             if (wantBoolLeaf && !m_noEosFailure && !m_isSeqEvent && !m_inAntecedent
-                && !m_inMergeFallback && hasRangeThroughoutSeq(sexprp)) {
+                && !m_inMergeFallback && hasBoundedRangeDelay(sexprp)) {
                 AstNodeExpr* const foldedp = sexprp->cloneTree(false);
+                const bool fits
+                    = !hasRangeThroughoutSeq(sexprp) || foldRangeThroughoutSeqs(foldedp);
                 const BuildResult fixedOr
-                    = foldRangeThroughoutSeqs(foldedp)
-                          ? buildFixedSeqOrProp(foldedp, nullptr, entryVtxp, sexprp->fileline())
-                          : BuildResult::fail();
+                    = fits ? buildFixedSeqOrProp(foldedp, nullptr, entryVtxp, sexprp->fileline())
+                           : BuildResult::fail();
                 VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+                if (fixedOr.valid()) ++m_fixedOrBuilds;
                 if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
             }
             return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
@@ -3159,7 +3172,19 @@ public:
         m_wantBoolLeaf = !isFollowedBy && !m_inEmptyMatchConsequent;
         m_atPropEnd = isFollowedBy && atPropEnd;
         m_decidesProperty = decidesProperty && !isFollowedBy;
-        return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
+        const int fixedOrBuilds = m_fixedOrBuilds;
+        BuildResult bodyResult = buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
+        // A nested implication of a boolean antecedent holds vacuously on its first tick when
+        // the antecedent does not hold (IEEE 1800-2023 16.12.7). A consequent with a ranged delay
+        // built as the 'or' of its alternatives passes only its own attempts, so this is a pass.
+        if (bodyResult.valid() && m_fixedOrBuilds != fixedOrBuilds
+            && entryVtxp != m_graph.m_startVertexp && !isFollowedBy && isPlainBoolean(antExprp)) {
+            SvaStateVertex* const vacuousp = scopedCreateVertex();
+            guardedLink(entryVtxp, vacuousp,
+                        new AstLogNot{flp, sampled(antExprp->cloneTreePure(false))}, flp);
+            bodyResult.midSources.push_back(vacuousp);
+        }
+        return bodyResult;
     }
 
     BuildResult build(AstNodeExpr* exprp) {

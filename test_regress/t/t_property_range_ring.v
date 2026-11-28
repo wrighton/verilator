@@ -73,6 +73,10 @@ module range_check #(
   int failures_nested = 0;
   int expected = 0;
   int expected_nested = 0;
+  // An attempt of the nested form fails once its last candidate fails (IEEE 1800-2023
+  // 16.9.2), so on the tick of its last endpoint when b does not hold there. Known limit: with
+  // more than 8 endpoints it fails on the tick after the last endpoint.
+  localparam bit FAILS_EARLY = HI - LO < 8;
 
   assert property (@(posedge clk) disable iff (rst) a |-> ##[LO:HI] b)
   else failures++;
@@ -92,6 +96,10 @@ module range_check #(
       if (b) pending[HI:LO] = '0;
       if (previous_b && c) pending_nested[HI+1:LO+1] = '0;
       if (pending[HI]) expected++;
+      if (FAILS_EARLY && pending_nested[HI] && !b) begin
+        expected_nested++;
+        pending_nested[HI] = 1'b0;
+      end
       if (pending_nested[HI+1]) expected_nested++;
       previous_b = b;
     end
