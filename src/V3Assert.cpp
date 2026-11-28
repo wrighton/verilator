@@ -254,6 +254,9 @@ class AssertCtlTableBindings final {
     AstCDType* m_tableDtp = nullptr;  // Created with the first nonempty selection
     size_t m_entries = 0;  // Number of concrete targets in the unique tables
     size_t m_combined = 0;  // Calls binding a copy of the shared rows (see newCallp)
+    size_t m_parts = 0;  // Functions holding parts of the rows of a large table
+    // Size of a row of a binder for --output-split-cfuncs: a call appending it
+    static constexpr size_t ROW_COST = AstNode::INSTR_COUNT_CALL;
     // Concrete target sequence to its shared cache and binder.
     std::unordered_map<AssertCtlTableKey, AssertCtlBoundTable, AssertCtlTableKeyHash> m_bound;
     struct IndexedTable final {
@@ -347,42 +350,69 @@ class AssertCtlTableBindings final {
         cachep->varp()->noReset(true);
         cachep->varp()->isInternal(true);
         cachep->varp()->setIgnoreSchedWrite();
-        AstCFunc* const bindp = new AstCFunc{
-            flp, "__VbindAssertCtlTable_" + std::to_string(m_bound.size()), m_topScopep};
-        bindp->isStatic(true);
-        bindp->isLoose(true);
-        bindp->slow(true);
-        std::string args
+        const std::string name = "__VbindAssertCtlTable_" + std::to_string(m_bound.size());
+        const std::string targetsArgs
             = EmitCUtil::symClassVar() + ", std::vector<VlAssertCtlTable::Target>& targets";
-        if (key.overlay) args += ", std::vector<uint32_t>& skipped";
-        bindp->argTypes(args);
-        m_topScopep->addBlocksp(bindp);
-        AstCStmt* const initp = new AstCStmt{flp, "targets = {\n"};
+        AstCFunc* const bindp = newBinderp(
+            flp, name,
+            key.overlay ? targetsArgs + ", std::vector<uint32_t>& skipped" : targetsArgs);
+        // The runtime binds a table once, into an empty vector
+        bindp->addStmtsp(
+            new AstCStmt{flp, "targets.reserve(" + std::to_string(rows.size()) + ");\n"});
+        // C++ compilers need super-linear time for a long function, so rows past
+        // --output-split-cfuncs go to parts called in order; forwarded rows come last
+        const size_t limit = static_cast<size_t>(v3Global.opt.outputSplitCFuncs());
+        const size_t partRows = limit ? std::max<size_t>(limit / ROW_COST, 1) : rows.size();
+        const bool split = rows.size() > partRows;
+        AstCStmt* stmtp = nullptr;
+        size_t partSize = 0;
         for (const InputRow& input : rows) {
-            if (input.forward) continue;
-            initp->add("{&");
-            initp->add(input.refp->unlinkFrBack());
-            initp->add(", " + std::to_string(input.row.depth) + ", "
-                       + std::to_string(input.row.ordinal) + "},\n");
-        }
-        initp->add("};\n");
-        for (const InputRow& input : rows) {
-            if (!input.forward) continue;
+            if (!stmtp || partSize == partRows) {
+                AstCFunc* funcp = bindp;
+                if (split) {
+                    funcp = newBinderp(flp, name + "__" + std::to_string(m_parts++), targetsArgs);
+                    AstCCall* const callp = new AstCCall{flp, funcp};
+                    callp->dtypeSetVoid();
+                    callp->argTypes("vlSymsp, targets");
+                    bindp->addStmtsp(callp->makeStmt());
+                }
+                stmtp = new AstCStmt{flp};
+                funcp->addStmtsp(stmtp);
+                partSize = 0;
+            }
+            ++partSize;
+            if (!input.forward) {
+                stmtp->add("targets.push_back({&");
+                stmtp->add(input.refp->unlinkFrBack());
+                stmtp->add(", " + std::to_string(input.row.depth) + ", "
+                           + std::to_string(input.row.ordinal) + "});\n");
+                continue;
+            }
             // The library model of the block shares this context (see V3ProtectLib)
-            initp->add(input.row.statep->scopep()->modp()->origName()
+            stmtp->add(input.row.statep->scopep()->modp()->origName()
                        + "_protectlib_assert_ctl_targets(VL_CVT_Q_VP(");
-            initp->add(input.refp->unlinkFrBack());
-            initp->add("), targets, " + std::to_string(input.row.depth) + ", "
+            stmtp->add(input.refp->unlinkFrBack());
+            stmtp->add("), targets, " + std::to_string(input.row.depth) + ", "
                        + std::to_string(input.row.ordinal) + ");\n");
         }
         if (key.overlay) {
-            initp->add("skipped = {\n");
-            for (uint32_t slot : key.skips) initp->add(std::to_string(slot) + ",\n");
-            initp->add("};\n");
+            AstCStmt* const skipp = new AstCStmt{flp, "skipped = {\n"};
+            for (uint32_t slot : key.skips) skipp->add(std::to_string(slot) + ",\n");
+            skipp->add("};\n");
+            bindp->addStmtsp(skipp);
         }
-        bindp->addStmtsp(initp);
         m_entries += key.rows.size();
         return {cachep, bindp};
+    }
+
+    AstCFunc* newBinderp(FileLine* flp, const std::string& name, const std::string& args) {
+        AstCFunc* const funcp = new AstCFunc{flp, name, m_topScopep};
+        funcp->isStatic(true);
+        funcp->isLoose(true);
+        funcp->slow(true);
+        funcp->argTypes(args);
+        m_topScopep->addBlocksp(funcp);
+        return funcp;
     }
 
     static void appendBinding(AstCStmt* callp, const AssertCtlBoundTable& binding, bool overlay) {
@@ -426,6 +456,7 @@ public:
     size_t size() const { return m_bound.size(); }
     size_t entries() const { return m_entries; }
     size_t combined() const { return m_combined; }
+    size_t parts() const { return m_parts; }
 
     // Binder of the sites of this hierarchical block, called by its library (see V3ProtectLib)
     template <typename T_Rebind>
@@ -628,6 +659,7 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
         V3Stats::addStatSum("Assertions, Scoped tables", tables.size());
         V3Stats::addStatSum("Assertions, Scoped table entries", tables.entries());
         V3Stats::addStatSum("Assertions, Scoped combined forward tables", tables.combined());
+        V3Stats::addStatSum("Assertions, Scoped table parts", tables.parts());
         V3Stats::addStatSum("Assertions, Scoped target lists", uniqueLists.size());
         V3Stats::addStatSum("Assertions, Shared absolute target lists", sharedSetCount);
     }
