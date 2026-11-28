@@ -1150,11 +1150,35 @@ class ConstraintExprVisitor final : public VNVisitor {
                 writeVarp->addPinsp(memberRefp);
                 writeVarp->addPinsp(
                     new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
-                writeVarp->addPinsp(
-                    new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
-                                    new AstVarRef{fl, iterVarp, VAccess::READ}});
+                AstSFormatF* const namep
+                    = new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
+                                      new AstVarRef{fl, iterVarp, VAccess::READ}};
+                writeVarp->addPinsp(namep);
                 writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
                 ifNonNullp->addThensp(writeVarp->makeStmt());
+                // A field whose rand_mode is off in its object is state (IEEE 1800-2023 18.8):
+                // kept, and pinned to its value in the solve
+                const RandomizeMode rmode = {.asUQuad = memberVarp->user1()};
+                AstVar* const modeVarp = rmode.usesMode && !memberVarp->lifetime().isStatic()
+                                             ? RandModeVars::randModeVarp(elemClassp)
+                                             : nullptr;
+                if (!modeVarp) continue;
+                AstMemberRef* const modeRefp
+                    = new AstMemberRef{fl,
+                                       newSel(fl, arrayRefp->cloneTree(false),
+                                              new AstVarRef{fl, iterVarp, VAccess::READ}),
+                                       modeVarp};
+                AstDynArraySel* const modep
+                    = new AstDynArraySel{fl, modeRefp, new AstConst{fl, rmode.index}};
+                modep->dtypeSetUInt32();
+                AstCMethodHard* const enablep = new AstCMethodHard{
+                    fl, writeVarp->fromp()->cloneTree(false),
+                    VCMethod::RANDOMIZER_CLEAR_VAR_DISABLED, namep->cloneTree(false)};
+                enablep->dtypeSetVoid();
+                AstCMethodHard* const disablep = enablep->cloneTree(false);
+                disablep->method(VCMethod::RANDOMIZER_SET_VAR_DISABLED);
+                ifNonNullp->addThensp(
+                    new AstIf{fl, modep, enablep->makeStmt(), disablep->makeStmt()});
             }
         }
     }
