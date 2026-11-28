@@ -82,6 +82,44 @@ module t;
   task automatic add_one(inout bit [2:0] io);
     io = io + 3'd1;
   endtask
+  task automatic inc_wide(inout bit [69:0] io);
+    io = io + 70'd1;
+  endtask
+  task automatic set_bit3(inout logic [69:0] io);
+    io = io | 70'h8;
+  endtask
+  task automatic inc_wide_late(inout bit [69:0] io);
+    #1;
+    io = io + 70'd1;
+  endtask
+  function automatic bit [6:0] inc_wide_ret(inout bit [69:0] io);
+    io = io + 70'd1;
+    return 7'h40;
+  endfunction
+  function automatic bit [6:0] inc_wide_two(inout bit [69:0] a, inout bit [69:0] b);
+    a = a + 70'd1;
+    b = b + 70'd2;
+    return 7'h40;
+  endfunction
+  task automatic flip_bit(inout bit b);
+    b = !b;
+  endtask
+  bit [4:0] got5;
+  task automatic change5(inout bit [4:0] p);
+    got5 = p;
+    p = 5'b01110;
+  endtask
+  function automatic bit set5(inout bit [4:0] p);
+    got5 = p;
+    p = '1;
+    return 1'b1;
+  endfunction
+  task automatic inc_wide_twice(inout bit [6:0] v, input int k);
+    // verilator lint_off SELRANGE
+    inc_wide(v[k+:70]);
+    inc_wide(v[k+:70]);
+    // verilator lint_on SELRANGE
+  endtask
 
   logic [7:0] forced;
   logic [7:0] driver = 8'h00;
@@ -1946,6 +1984,106 @@ module t;
       s7 = '0;
       set_wide(s7[k65+lut[ki-1]+lut[ki]+lut[ki+1]+lut[ki+2]+lut[ki-1]+lut[ki]+lut[ki+1]+:70]);
       `checkh(s7, 7'h3d);
+      // verilator lint_on SELRANGE
+    end
+
+    begin
+      // Test: an inout argument reads and writes only the bits of its part-select in range,
+      // copied out when the call returns, before its result is assigned
+      bit [6:0] s7;
+      logic [6:0] l7;
+      bit [99:0] s100;
+      bit [6:0] x;
+      bit [6:0] t7;
+      bit [7:0] v8;
+      bit signed [64:0] k65;
+      longint lut[4];
+      int ki;
+      // verilator lint_off SELRANGE
+      s7 = 7'h05;
+      inc_wide(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h07);
+      s7 = 7'h05;
+      inc_wide(s7[next_pos(-3)+:70]);
+      `checkh(s7, 7'h05);
+      s7 = 7'h05;
+      inc_wide(s7[next_pos(69)-:70]);
+      `checkh(s7, 7'h06);
+      s7 = 7'h05;
+      inc_wide(s7[next_pos(7)+:70]);
+      `checkh(s7, 7'h05);
+      l7 = 7'h04;
+      set_bit3(l7[next_pos(-3)+:70]);
+      `checkh(l7, 7'h05);
+      s100 = '0;
+      inc_wide(s100[next_pos(40)+:70]);
+      `checkh(s100, 100'h100_0000_0000);
+      s7 = 7'h05;
+      calls = 0;
+      inc_wide(s7[pick_int()-1+:70]);
+      `checkh(s7, 7'h07);
+      `checkh(calls, 1);
+      s7 = 7'h05;
+      s7 = inc_wide_ret(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h40);
+      s7 = 7'h05;
+      x = inc_wide_ret(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h07);
+      `checkh(x, 7'h40);
+      s7 = 7'h05;
+      x = '0;
+      x <= inc_wide_ret(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h07);
+      #1;
+      `checkh(x, 7'h40);
+      s7 = 7'h05;
+      inc_wide_late(s7[next_pos(1)+:70]);
+      `checkh(s7, 7'h07);
+      s7 = 7'h05;
+      add_one(s7[next_pos(5)+:3]);
+      `checkh(s7, 7'h25);
+      s7 = 7'h05;
+      add_one(s7[2+:3]);
+      `checkh(s7, 7'h09);
+      s7 = 7'h05;
+      add_one(s7[3'd2+:3]);
+      `checkh(s7, 7'h09);
+      v8 = 8'h96;
+      change5(v8[-1+:5]);
+      `checkh(got5, 5'h0c);
+      `checkh(v8, 8'h97);
+      v8 = 8'h96;
+      change5(v8[3-:5]);
+      `checkh(got5, 5'h0c);
+      `checkh(v8, 8'h97);
+      v8 = 8'h96;
+      wait (set5(v8[next_pos(-1)+:5]));
+      `checkh(got5, 5'h0c);
+      `checkh(v8, 8'h9f);
+      s7 = 7'h05;
+      t7 = 7'h05;
+      x = inc_wide_two(s7[next_pos(1)+:70], t7[next_pos(-3)+:70]);
+      `checkh(s7, 7'h07);
+      `checkh(t7, 7'h05);
+      `checkh(x, 7'h40);
+      s7 = 7'h05;
+      inc_wide_twice(s7, next_pos(1));
+      `checkh(s7, 7'h09);
+      s7 = 7'h05;
+      flip_bit(s7[next_pos(1)]);
+      `checkh(s7, 7'h07);
+      flip_bit(s7[next_pos(7)]);
+      `checkh(s7, 7'h07);
+      s7 = 7'h05;
+      inc_wide(s7[1+:70]);
+      `checkh(s7, 7'h07);
+      // A wide position of many terms
+      k65 = 65'(next_pos(1));
+      ki = next_pos(1);
+      lut = '{default: 0};
+      s7 = 7'h05;
+      inc_wide(s7[k65+lut[ki-1]+lut[ki]+lut[ki+1]+lut[ki+2]+lut[ki-1]+lut[ki]+lut[ki+1]+:70]);
+      `checkh(s7, 7'h07);
       // verilator lint_on SELRANGE
     end
 
