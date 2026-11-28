@@ -1,0 +1,19 @@
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:25:48: Unsupported: Constraint item on an array member of an element of a rand class handle array, which the containing class solves; ignored, and the array is not randomized.
+                                                                 : ... note: In instance 't'
+   25 |   constraint c_vals {foreach (vals[i]) vals[i] < 10;}
+      |                                                ^
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:27:15: Unsupported: Constraint item on an array member of an element of a rand class handle array, which the containing class solves; ignored, and the array is not randomized.
+                                                                 : ... note: In instance 't'
+   27 |     dq.size() == 2;
+      |               ^~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:28:5: Unsupported: Constraint item on an array member of an element of a rand class handle array, which the containing class solves; ignored, and the array is not randomized.
+                                                                : ... note: In instance 't'
+   28 |     foreach (dq[i]) dq[i] inside {[1 : 3]};
+      |     ^~~~~~~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_array_ign_bad.v:30:35: Unsupported: Constraint item on an array member of an element of a rand class handle array, which the containing class solves; ignored, and the array is not randomized.
+                                                                 : ... note: In instance 't'
+   30 |   constraint c_cross {v + vals[0] < 200;}
+      |                                   ^
+%Error: Exiting due to
