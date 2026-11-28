@@ -189,7 +189,8 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             if (classp->needRNGAccessor()) {
                 puts("virtual VlRNGReseeds& __Vrng() = 0;\n");
             } else if (!classp->isInterfaceClass() && classp->implementsRNGAccessor()) {
-                puts("VlRNGReseeds& __Vrng() override { return __Vm_rng; }\n");
+                // Not "override", as typeName(), so clang does not check the other overrides
+                puts("VlRNGReseeds& __Vrng() { return __Vm_rng; }\n");
             }
         } else {  // not class
             putsDecoration(nullptr, "\n// INTERNAL VARIABLES\n");
