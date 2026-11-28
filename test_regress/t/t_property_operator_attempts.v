@@ -18,7 +18,7 @@ module t (
 );
   localparam int NCYC = 400;
   localparam int VACUOUS_OFF_CYC = 250;
-  localparam int NPROP = 25;
+  localparam int NPROP = 30;
 
   integer cyc = 0;
   reg [63:0] crc = 64'h9c2f_51e3_0b7d_a468;
@@ -108,6 +108,20 @@ module t (
   assert property (@(posedge clk) not (a #=# b)) ++passes[24];
   else ++fails[24];
   // verilog_format: on
+  // A property if/else decides an attempt by the arm it takes, also an implication whose
+  // antecedent matches with several lengths, and is vacuous as that arm is
+  assert property (@(posedge clk) if (e) ((a ##[0:1] b) |-> c) else d) ++passes[25];
+  else ++fails[25];
+  assert property (@(posedge clk) if (e) (a |=> c ##1 d) else (c |-> ##[1:2] b)) ++passes[26];
+  else ++fails[26];
+  // Its negation, a property case, and a repetition of a sequence in an arm
+  assert property (@(posedge clk) not (if (e) ((a ##[0:1] b) |-> c) else d)) ++passes[27];
+  else ++fails[27];
+  assert property (@(posedge clk) case (e) 1'b0: 1'b1 ##1 b; default: 1'b1 ##2 c; endcase)
+    ++passes[28];
+  else ++fails[28];
+  assert property (@(posedge clk) if (a) ((b ##1 c) [* 1:2]) else d) ++passes[29];
+  else ++fails[29];
 
   localparam int VACUOUS_PASS = 0;
   localparam int PASS = 1;
@@ -118,7 +132,7 @@ module t (
   task automatic expect_attempt(int i, int s, output int outcome, output int tick);
     bit a0 = ha[s], b0 = hb[s], c0 = hc[s], d0 = hd[s], e0 = he[s];
     bit a1 = ha[s+1], b1 = hb[s+1], c1 = hc[s+1], d1 = hd[s+1], e1 = he[s+1];
-    bit c2 = hc[s+2], d2 = hd[s+2], e2 = he[s+2];
+    bit b2 = hb[s+2], c2 = hc[s+2], d2 = hd[s+2], e2 = he[s+2];
     bit b3 = hb[s+3], d3 = hd[s+3], b4 = hb[s+4], e4 = he[s+4], c5 = hc[s+5];
     tick = s;
     case (i)
@@ -310,6 +324,48 @@ module t (
         else begin
           tick = s + 1;
           outcome = b1 ? FAIL : PASS;
+        end
+      end
+      25, 27: begin
+        if (!e0) outcome = d0 ? PASS : FAIL;
+        else if (!a0) outcome = VACUOUS_PASS;
+        else if (b0 && !c0) outcome = FAIL;
+        else begin
+          tick = s + 1;
+          if (b1 && !c1) outcome = FAIL;
+          else outcome = b0 || b1 ? PASS : VACUOUS_PASS;
+        end
+        if (i == 27) outcome = outcome == FAIL ? PASS : FAIL;
+      end
+      26: begin
+        if (e0 ? !a0 : !c0) outcome = VACUOUS_PASS;
+        else if (e0) begin
+          tick = s + 1;
+          if (!c1) outcome = FAIL;
+          else begin
+            tick = s + 2;
+            outcome = d2 ? PASS : FAIL;
+          end
+        end
+        else begin
+          tick = s + 1;
+          if (b1) outcome = PASS;
+          else begin
+            tick = s + 2;
+            outcome = b2 ? PASS : FAIL;
+          end
+        end
+      end
+      28: begin
+        tick = e0 ? s + 2 : s + 1;
+        outcome = (e0 ? c2 : b1) ? PASS : FAIL;
+      end
+      29: begin
+        if (!a0) outcome = d0 ? PASS : FAIL;
+        else if (!b0) outcome = FAIL;
+        else begin
+          tick = s + 1;
+          outcome = c1 ? PASS : FAIL;
         end
       end
       default: begin
