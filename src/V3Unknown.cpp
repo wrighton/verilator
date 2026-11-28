@@ -16,6 +16,10 @@
 // V3Unknown's Transformations:
 //
 // Each module:
+//   UnknownInoutVisitor:
+//      Copy each part-select actual of an inout argument not known within its vector in and
+//      out through a temporary around the call's statement, so the read and write below
+//      handle its bits out of range.
 //   UnknownVisitor:
 //      TBD: Eliminate tristates by adding __in, __inen, __en wires in parallel
 //          Need __en in changed list if a signal is on the LHS of a assign
@@ -1478,8 +1482,151 @@ void V3Unknown::partialWritesAll(AstNetlist* nodep) {
     V3Global::dumpCheckGlobalTree("partialwrites", 0, dumpTreeEitherLevel() >= 3);
 }
 
+//######################################################################
+// Inout argument copies
+
+class UnknownInoutVisitor final : public VNVisitor {
+    // Copies each part-select actual of an inout argument, not known within its vector, in and
+    // out through a temporary around the call's statement, so the reads and writes below write
+    // and read only its bits in range (IEEE 1800-2023 11.5.1)
+
+    // STATE - for current visit position (use VL_RESTORER)
+    AstNodeModule* m_modp = nullptr;  // Current module
+    AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    V3UniqueNames m_names{"__Vinout"};  // Temporary variable names
+
+    // METHODS
+    AstVar* newTemp(FileLine* flp, AstNodeDType* dtypep) {
+        AstVar* const varp = new AstVar{flp, VVarType::BLOCKTEMP, m_names.get(""), dtypep};
+        if (m_ftaskp) {
+            varp->funcLocal(true);
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            m_ftaskp->prependDeclsp(varp);
+        } else {
+            m_modp->prependStmtsp(varp);
+        }
+        return varp;
+    }
+    // Return whether part-select 'selp' is at a constant position within its vector
+    static bool constWithin(const AstSel* selp) {
+        const AstConst* const constp = VN_CAST(selp->lsbp(), Const);
+        if (!constp) return false;
+        // V3WidthSel makes a constant position 32 bits
+        const V3Number& num = constp->num();
+        const int64_t lsb = num.isSigned() ? int64_t{num.toSInt()} : int64_t{num.toUInt()};
+        return lsb >= 0 && lsb + selp->widthConst() <= selp->fromp()->width();
+    }
+    // Set the access of the variable 'selp' selects from, read and written as an argument
+    static void setAccess(AstSel* selp, VAccess access) {
+        selp->foreach([access](AstVarRef* refp) {
+            if (refp->access().isRW()) refp->access(access);
+        });
+    }
+    // Return a read of part-select 'selp', its value padded as V3Width pads a read's, so it
+    // reads its bits above the value as out of range
+    static AstSel* newSelRead(AstSel* selp) {
+        AstSel* const readp = selp->cloneTreePure(false);
+        setAccess(readp, VAccess::READ);
+        AstNodeExpr* const fromp = readp->fromp();
+        const int valueWidth = fromp->width();
+        const int width = valueWidth + readp->widthConst() - 1;
+        if (width <= valueWidth) return readp;
+        FileLine* const flp = fromp->fileline();
+        const bool fourstate = fromp->dtypep()->isFourstate();
+        AstNodeDType* const dtypep
+            = readp->findBitOrLogicDType(width, width, VSigning::UNSIGNED, fourstate);
+        readp->valueWidth(valueWidth);
+        fromp->unlinkFrBack();
+        AstNodeExpr* paddedp;
+        if (fourstate) {
+            V3Number xnum{readp, width - valueWidth};
+            xnum.setAllBitsX();
+            paddedp = new AstConcat{flp, new AstConst{flp, xnum}, fromp};
+        } else {
+            paddedp = new AstExtend{flp, fromp, width};
+        }
+        paddedp->dtypep(dtypep);
+        readp->fromp(paddedp);
+        return readp;
+    }
+    // Copy the part-select actuals of the inout arguments of call 'refp' of statement 'stmtp'.
+    // An assignment 'assignp' of the call's result takes it after the copy-out, made when the
+    // call returns (IEEE 1800-2023 13.5.2). Both copies read the position, which V3LiftExpr
+    // made repeatable.
+    void copyInoutSels(AstNodeFTaskRef* refp, AstNode* stmtp, AstAssign* assignp) {
+        std::vector<AstSel*> selps;
+        for (const auto& itr :
+             V3Task::taskConnects(refp, refp->taskp()->declsp(), nullptr, false)) {
+            // An argument not given takes its default
+            if (!itr.second) continue;
+            AstSel* const selp = VN_CAST(itr.second->exprp(), Sel);
+            if (itr.first->isInout() && selp && !constWithin(selp)) selps.push_back(selp);
+        }
+        if (selps.empty()) return;
+        FileLine* const fl = refp->fileline();
+        AstNode* callStmtp = stmtp;  // Statement making the call
+        if (assignp) {
+            // The result, assigned after the copy-out
+            AstVar* const resultVarp = newTemp(fl, refp->dtypep());
+            AstNodeExpr* const callp = refp->unlinkFrBack();
+            assignp->rhsp(new AstVarRef{fl, resultVarp, VAccess::READ});
+            callStmtp = new AstAssign{fl, new AstVarRef{fl, resultVarp, VAccess::WRITE}, callp};
+            stmtp->addHereThisAsNext(callStmtp);
+        }
+        for (AstSel* const selp : selps) {
+            AstVar* const varp = newTemp(fl, selp->dtypep());
+            callStmtp->addHereThisAsNext(
+                new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, newSelRead(selp)});
+            selp->replaceWith(new AstVarRef{fl, varp, VAccess::READWRITE});
+            setAccess(selp, VAccess::WRITE);
+            callStmtp->addNextHere(
+                new AstAssign{fl, selp, new AstVarRef{fl, varp, VAccess::READ}});
+        }
+    }
+
+    // VISITORS
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_modp);
+        m_modp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        m_ftaskp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstStmtExpr* nodep) override {
+        if (AstNodeFTaskRef* const refp = VN_CAST(nodep->exprp(), NodeFTaskRef)) {
+            copyInoutSels(refp, nodep, nullptr);
+        }
+    }
+    void visit(AstAssign* nodep) override {
+        if (AstNodeFTaskRef* const refp = VN_CAST(nodep->rhsp(), NodeFTaskRef)) {
+            copyInoutSels(refp, nodep, nodep);
+        }
+    }
+    void visit(AstAssignDly* nodep) override {
+        if (AstNodeFTaskRef* const refp = VN_CAST(nodep->rhsp(), NodeFTaskRef)) {
+            copyInoutSels(refp, nodep, nullptr);
+        }
+    }
+    // A call V3LiftExpr lifted from a condition evaluated more than once, e.g. of a 'wait'
+    void visit(AstExprStmt* nodep) override { iterateAndNextNull(nodep->stmtsp()); }
+    void visit(AstNodeExpr*) override {}  // Accelerate
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit UnknownInoutVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~UnknownInoutVisitor() override = default;
+};
+
+//######################################################################
+// Unknown class functions
+
 void V3Unknown::unknownAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
+    { UnknownInoutVisitor{nodep}; }
     { UnknownVisitor{nodep}; }  // Destruct before checking
     { KnownVisitor{nodep}; }
     v3Global.fourstateResolved(true);  // set fourstateResolved before checking
