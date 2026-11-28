@@ -6507,7 +6507,14 @@ procedural_assertion_statement<nodeStmtp>:  // ==IEEE: procedural_assertion_stat
         |       immediate_assertion_statement           { $$ = $1; }
         //                      // IEEE: checker_instantiation
         //                      // Unlike modules, checkers are the only "id id (...)" form in statements.
-        //UNSUP checker_instantiation                   { $$ = $1; }
+        //                      // A procedural checker instance (IEEE 1800-2023 17.3) is not supported.
+        //                      // The parser cannot tell a checker from e.g. a module, so the message
+        //                      // covers any instance.
+        |       idInst id instRangeListE '(' instPinListE ')' ';'
+                        { $$ = nullptr;
+                          BBUNSUP($<fl>2, "Unsupported: instance in procedural code; only a checker"
+                                  " instance is legal here (IEEE 1800-2023 17.3).");
+                          DEL($3, $5); }
         ;
 
 immediate_assertion_statement<nodeStmtp>:   // ==IEEE: immediate_assertion_statement
