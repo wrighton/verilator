@@ -311,6 +311,7 @@ public:
         if (AstNode* const refp = nodep->op4p()) deleteVerticesFromSubtreeRecurse(refp);
     }
     void setTristate(AstNode* nodep) { makeVertex(nodep)->isTristate(true); }
+    bool isGraphed(const AstNode* nodep) const { return nodep->user4p(); }
     bool isTristate(const AstNode* nodep) {
         const TristateVertex* const vertexp = reinterpret_cast<TristateVertex*>(nodep->user4p());
         return vertexp && vertexp->isTristate();
@@ -547,6 +548,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
+    VDouble0 m_statValueAssigns;  // Stat: continuous assignments of tristate variables
 
     // METHODS
     string dbgState() const {
@@ -1422,6 +1424,59 @@ class TristateVisitor final : public TristateBaseVisitor {
         return false;
     }
 
+    // Variables whose value, z included, nodep's value carries, through the expressions whose
+    // enables are built (see getEnExprBasedOnOriginalp); false if it also has other operands
+    static bool enabledValueReads(const AstNode* nodep, std::vector<const AstVar*>& varps) {
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            varps.push_back(refp->varp());
+            return true;
+        }
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+            return VN_IS(selp->lsbp(), Const) && enabledValueReads(selp->fromp(), varps);
+        }
+        if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            return enabledValueReads(concatp->lhsp(), varps)
+                   && enabledValueReads(concatp->rhsp(), varps);
+        }
+        if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            return enabledValueReads(condp->thenp(), varps)
+                   && enabledValueReads(condp->elsep(), varps);
+        }
+        if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+            return enabledValueReads(extendp->lhsp(), varps);
+        }
+        return VN_IS(nodep, Const);
+    }
+    void markTristateValueAssigns(AstNodeModule* nodep) {
+        // A continuous assignment of a variable's value, z included, to a net drives the net
+        // with that variable's enable (IEEE 1800-2023 10.3.2), so the net is tristate if the
+        // variable is. The graph does not propagate a tristate variable to the logic reading
+        // it, so mark these assignments, then walk the graph again. Not one also reading a net,
+        // as a tristate net's own enable does not include its pulls and other modules' drivers,
+        // and another net may be undriven. Only the assignments graphed, and not removed for a
+        // stronger driver.
+        bool marked = false;
+        nodep->foreach([&](AstAssignW* assp) {
+            if (!m_tgraph.isGraphed(assp) || m_tgraph.isTristate(assp)) return;
+            const AstNode* lhsp = assp->lhsp();
+            if (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+            const AstVarRef* const lhsRefp = VN_CAST(lhsp, VarRef);
+            if (!lhsRefp || !lhsRefp->varp()->isNet()) return;
+            std::vector<const AstVar*> readps;
+            if (!enabledValueReads(assp->rhsp(), readps)) return;
+            bool tristateVar = false;
+            for (const AstVar* const readp : readps) {
+                if (readp->isNet() || readp->isIO()) return;
+                if (m_tgraph.isTristate(readp)) tristateVar = true;
+            }
+            if (!tristateVar) return;
+            UINFO(9, "     value of tristate variable " << assp);
+            m_tgraph.setTristate(assp);
+            ++m_statValueAssigns;
+            marked = true;
+        });
+        if (marked) m_tgraph.graphWalk(nodep);
+    }
     void addToAssignmentList(AstAssignW* nodep) {
         if (AstVarRef* const varRefp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (varRefp->varp()->isNet()) {
@@ -1761,6 +1816,19 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    void visit(AstExtend* nodep) override {
+        iterateChildren(nodep);
+        if (m_graphing) {
+            associateLogic(nodep->lhsp(), nodep);
+        } else if (AstNodeExpr* const enp = VN_CAST(nodep->lhsp()->user1p(), NodeExpr)) {
+            UINFO(9, dbgState() << nodep);
+            // The bits a zero extension adds are driven, so the enable extends with ones
+            FileLine* const fl = nodep->fileline();
+            nodep->lhsp()->user1p(nullptr);
+            nodep->user1p(new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, nodep->width()}});
+            m_tgraph.didProcess(nodep);
+        }
+    }
     void visit(AstConcat* nodep) override {
         if (m_graphing) {
             iterateChildren(nodep);
@@ -2565,6 +2633,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         removeAssignmentsNotStrongerThanUniformConstant();
         // Use graph to find tristate signals
         m_tgraph.graphWalk(nodep);
+        markTristateValueAssigns(nodep);
 
         // Remove all assignments not stronger than the strongest non-tristate RHS
         removeAssignmentsNotStrongerThanNonTristate();
@@ -2708,6 +2777,7 @@ public:
     }
     ~TristateVisitor() override {
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
+        V3Stats::addStat("Tristate, Assignments of tristate variables", m_statValueAssigns);
     }
 };
 
