@@ -1265,18 +1265,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (!referenced) return;
         const std::vector<AstConstraint*> constrps = constraints(elemDtp->classp());
         FileLine* const fl = arrVarp->fileline();
-        // Rand fields that are arrays or objects are not solver variables of the elements (see
-        // createWriteVarForClassFields), so the items of the constraints on them are ignored.
-        // This includes the constraints the element class has cloned from its own rand
-        // objects.
-        const auto isIgnoredItem = [](const AstNode* const itemp) {
-            return itemp->exists([](const AstVarRef* const refp) {
-                const AstVar* const varp = refp->varp();
-                const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-                return varp->isClassMember() && varp->rand().isRandomizable()
-                       && (VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray());
-            });
-        };
         for (AstConstraint* const constrp : constrps) {
             if (!constrp->itemsp()) continue;
             // An index for each dimension, of an associative array its key
@@ -1307,18 +1295,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 continue;
             }
             // The cloned items are in the order of the original ones
-            const AstNode* origItemp = constrp->itemsp();
-            for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp;
-                 itemp = nextp, origItemp = origItemp->nextp()) {
-                nextp = itemp->nextp();
-                if (!isIgnoredItem(origItemp)) continue;
-                // Reported once for each location, also when cloned for several arrays
-                origItemp->v3warn(CONSTRAINTIGN,
-                                  "Unsupported: Constraint item on an array or object member of an"
-                                  " element of a rand class handle array, which the containing"
-                                  " class solves; ignored.");
-                VL_DO_DANGLING(itemp->unlinkFrBack()->deleteTree(), itemp);
-            }
+            dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp());
             if (!cloneConstrp->itemsp()) {
                 VL_DO_DANGLING(cloneConstrp->deleteTree(), cloneConstrp);
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
@@ -1328,6 +1305,75 @@ class RandomizeMarkVisitor final : public VNVisitor {
             cloneConstrp->addItemsp(new AstConstraintForeach{
                 fl, new AstForeachHeader{fl, arrRefp->cloneTree(false), idxVarsp}, itemsp});
             addClonedConstraint(targetClassp, cloneConstrp, constrp, arrRefp);
+        }
+    }
+
+    // Rand fields that are arrays or objects are not solver variables of the elements of a rand
+    // handle array (see createWriteVarForClassFields), so the items of the elements' constraints
+    // on them are ignored. This includes the constraints the element class has cloned from its
+    // own rand objects.
+    static bool readsIgnoredField(const AstNode* const nodep) {
+        return nodep->exists([](const AstVarRef* const refp) {
+            const AstVar* const varp = refp->varp();
+            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+            return varp->isClassMember() && varp->rand().isRandomizable()
+                   && (VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray());
+        });
+    }
+    // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
+    // setting droppedr if it or an item in it is. Of an if or a foreach that does not in its
+    // condition or header, or of a foreach over a fixed-size such array, which reads only its
+    // dimensions, only the items that do are dropped, and their other items are solved.
+    static bool isIgnoredItem(const AstNode* const origp, AstNode* const clonep, bool& droppedr) {
+        if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
+            if (!readsIgnoredField(ifp->condp())) {
+                AstConstraintIf* const cloneIfp = VN_AS(clonep, ConstraintIf);
+                dropIgnoredItems(ifp->thensp(), cloneIfp->thensp(), droppedr);
+                dropIgnoredItems(ifp->elsesp(), cloneIfp->elsesp(), droppedr);
+                return !cloneIfp->thensp() && !cloneIfp->elsesp();
+            }
+        } else if (const AstConstraintForeach* const foreachp
+                   = VN_CAST(origp, ConstraintForeach)) {
+            const AstNodeExpr* const fromp = foreachp->headerp()->fromp();
+            const bool fixedFrom
+                = VN_IS(fromp, VarRef) && VN_IS(fromp->dtypep()->skipRefp(), UnpackArrayDType);
+            if (fixedFrom || !readsIgnoredField(foreachp->headerp())) {
+                AstConstraintForeach* const cloneForeachp = VN_AS(clonep, ConstraintForeach);
+                dropIgnoredItems(foreachp->bodyp(), cloneForeachp->bodyp(), droppedr);
+                return !cloneForeachp->bodyp();
+            }
+        } else if (!readsIgnoredField(origp)) {
+            return false;
+        }
+        droppedr = true;
+        return true;
+    }
+    // Drop such items of the clones clonesp of the items origsp, in the same order, setting
+    // droppedr if any is
+    static void dropIgnoredItems(const AstNode* origp, AstNode* clonep, bool& droppedr) {
+        for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
+            nextp = clonep->nextp();
+            if (isIgnoredItem(origp, clonep, droppedr)) {
+                VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
+            }
+        }
+    }
+    // Drop such items of the clones clonesp of the constraint items origsp, reporting each item
+    // of the constraint with one dropped, as a waiver of the item applies
+    static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep) {
+        for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
+            nextp = clonep->nextp();
+            bool dropped = false;
+            if (isIgnoredItem(origp, clonep, dropped)) {
+                VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
+            }
+            // Reported once for each location, also when cloned for several arrays
+            if (dropped) {
+                origp->v3warn(CONSTRAINTIGN,
+                              "Unsupported: Constraint item on an array or object member of an"
+                              " element of a rand class handle array, which the containing"
+                              " class solves; ignored.");
+            }
         }
     }
 
