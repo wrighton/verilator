@@ -1,0 +1,9 @@
+%Warning-UNOPTFLAT: t/t_assert_defer_star_unopt.v:10:9: Signal unoptimizable: Circular combinational logic: 't.q'
+   10 |   logic q = 0;
+      |         ^
+                    ... For warning description see https://verilator.org/warn/UNOPTFLAT?v=latest
+                    ... Use "/* verilator lint_off UNOPTFLAT */" and lint_on around source to disable this message.
+                    t/t_assert_defer_star_unopt.v:10:9:      Example path: t.q
+                    t/t_assert_defer_star_unopt.v:15:3:      Example path: ALWAYS
+                    t/t_assert_defer_star_unopt.v:10:9:      Example path: t.q
+%Error: Exiting due to
