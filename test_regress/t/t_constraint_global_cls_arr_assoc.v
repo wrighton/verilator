@@ -16,6 +16,7 @@ class E;
   rand bit [6:0] v;
   rand bit [6:0] w;
   rand bit [6:0] a[2];
+  /* verilator lint_off CONSTRAINTIGN */
   constraint ec {
     v inside {[10 : 20]};
     w == v + 1;
@@ -25,6 +26,7 @@ class E;
       a[0] == 7'd1;
     }
   }
+  /* verilator lint_on CONSTRAINTIGN */
 endclass
 
 class ByInt;
