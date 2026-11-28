@@ -1,0 +1,30 @@
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:16:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                     : ... note: In instance 't'
+   16 |     assert property (@(negedge clk) a |-> ##1 b);
+      |     ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:22:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                     : ... note: In instance 't'
+   22 |     assert property (@(posedge clk) a |-> ##1 b);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:27:13: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                      : ... note: In instance 't'
+   27 |     if (en) assert property (@(posedge clk) a |-> ##1 b);
+      |             ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:30:33: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                      : ... note: In instance 't'
+   30 |     for (int i = 0; i < 2; i++) assert property (@(posedge clk) a |=> b);
+      |                                 ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:36:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                     : ... note: In instance 't'
+   36 |     assert property (@(posedge clk) a |-> b);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:48:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                     : ... note: In instance 't'
+   48 |     assert property (@(posedge clk) a |-> b);
+      |     ^~~~~~
+%Error-UNSUPPORTED: t/t_assert_procedural_explicit_clock_unsup.v:52:5: Unsupported: Procedural concurrent assertion with clocking event inside always (IEEE 1800-2023 16.14.6)
+                                                                     : ... note: In instance 't'
+   52 |     assert property (@(posedge clk) a |-> b);
+      |     ^~~~~~
+%Error: Exiting due to
