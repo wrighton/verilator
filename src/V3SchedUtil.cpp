@@ -482,15 +482,14 @@ size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ra
 
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
-                          const ReadRangesList& triggers) {
+                          const ReadRangesList& triggers, VEdgeType edge) {
     FileLine* const flp = procp->fileline();
     AstSenItem* senItemsp = nullptr;
     std::unordered_set<const AstVarScope*> added;
     foreachLogicAccess(procp, [&](AstVarScope* vscp, VAccess) {
         if (!vscps.count(vscp) || !added.emplace(vscp).second) return;
         AstVarRef* const newRefp = new AstVarRef{flp, vscp, VAccess::READ};
-        senItemsp
-            = AstNode::addNext(senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, newRefp});
+        senItemsp = AstNode::addNext(senItemsp, new AstSenItem{flp, edge, newRefp});
     });
     std::vector<int> indices;
     for (const auto& pair : triggers) {
@@ -506,8 +505,8 @@ AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                                 if (lo != 0 || hi != flatWidthOf(dtypep)) {
                                     exprp = new AstSel{flp, exprp, lo, hi - lo};
                                 }
-                                senItemsp = AstNode::addNext(
-                                    senItemsp, new AstSenItem{flp, VEdgeType::ET_HYBRID, exprp});
+                                senItemsp = AstNode::addNext(senItemsp,
+                                                             new AstSenItem{flp, edge, exprp});
                             });
         }
     }
@@ -566,6 +565,8 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     // such as of another member of a packed structure written by another process, still is one.
     const AstAlways* const alwaysp = VN_CAST(procp, Always);
     const bool userComb = alwaysp && alwaysp->userComb();
+    // An 'always @*' also runs once per change of what it reads (IEEE 1800-2023 9.4.2.2)
+    const bool changeRun = userComb || (alwaysp && alwaysp->comboStar());
     std::unordered_set<const AstVarScope*> implicitSensitivities;
     std::unordered_map<const AstVarScope*, BitRanges> assigned;  // Bits it may assign so far
     std::unordered_map<const AstVarScope*, BitRanges> exactAssigned;  // Bits it assigns all of
@@ -615,15 +616,19 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     for (const AstVarScope* const vscp : actionReads) {
         if (!implicitSensitivities.count(vscp)) ++excludedr;
     }
-    excludedr += userComb ? internalReads.size() : 0;
+    excludedr += changeRun ? internalReads.size() : 0;
     std::unordered_set<const AstVarScope*> unexcluded;  // Before anything is left out
+    if (changeRun) {
+        unexcluded = implicitSensitivities;
+        if (userComb) {
+            unexcluded.insert(actionReads.begin(), actionReads.end());
+            unexcluded.insert(internalReads.begin(), internalReads.end());
+        }
+    }
     // A user's always_comb is not sensitive to what it writes (IEEE 1800-2023 9.2.2.2.1), so does
     // not wake itself. Only the whole variables it alone writes are excluded, as another process
     // may drive other parts (IEEE 1800-2023 9.2.2.2). A task's writes count, being inlined.
     if (userComb) {
-        unexcluded = implicitSensitivities;
-        unexcluded.insert(actionReads.begin(), actionReads.end());
-        unexcluded.insert(internalReads.begin(), internalReads.end());
         for (const auto& pair : assigned) {
             const AstVarScope* const vscp = pair.first;
             const auto it = soleWriters.find(vscp);
@@ -632,6 +637,18 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
                 ++excludedr;
             }
         }
+    }
+    // An 'always @*' reading what it writes, a cycle reported as before, or reading nothing else
+    // is left as it is
+    if (!userComb && excludedr != excludedBefore
+        && (implicitSensitivities.empty()
+            || std::any_of(implicitSensitivities.begin(), implicitSensitivities.end(),
+                           [&](const AstVarScope* vscp) {
+                               const auto it = assigned.find(vscp);
+                               return it != assigned.end() && !it->second.empty();
+                           }))) {
+        excludedr = excludedBefore;
+        implicitSensitivities = std::move(unexcluded);
     }
     // A user's always_comb leaving a variable out is run only by changes of the rest (see
     // V3Sched). If a change of one of those cannot be detected, is of a variable whose writes
