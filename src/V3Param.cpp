@@ -1841,8 +1841,13 @@ class ParamProcessor final {
     // Returns false if not found, which V3LinkDot reports when it relinks the pin
     bool relinkGenBlockPin(AstNode* exprp) {
         AstVarXRef* const xrefp = unlinkedGenBlockPinRef(exprp);
-        if (!xrefp) return true;
-        AstNode* itemsp = m_modp->stmtsp();
+        return !xrefp || relinkGenBlockRef(m_modp->stmtsp(), xrefp);
+    }
+
+public:
+    // Link a reference through generate blocks among itemsp to the variable in the elaborated
+    // blocks
+    static bool relinkGenBlockRef(AstNode* itemsp, AstVarXRef* xrefp) {
         string remaining = xrefp->dotted();
         while (!remaining.empty()) {
             const size_t dotPos = remaining.find('.');
@@ -1857,6 +1862,8 @@ class ParamProcessor final {
         }
         return xrefp->varp();
     }
+
+private:
     void cellInterfaceCleanup(AstPin* pinsp, AstNodeModule* srcModp, string& longnamer,
                               bool& any_overridesr, IfaceRefRefs& ifaceRefRefs) {
         for (AstPin* const pinp : VNList<AstPin>{pinsp}) {
@@ -3000,6 +3007,13 @@ class ParamVisitor final : public VNVisitor {
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Module iterating
+    // References with an index reading through a generate block, see visit(AstUnlinkedRef),
+    // and the innermost named generate block containing each
+    std::vector<std::pair<AstUnlinkedRef*, const AstGenBlock*>> m_genIndexRefps;
+    // Innermost named generate block containing each named one in the module
+    std::unordered_map<const AstGenBlock*, const AstGenBlock*> m_genBlockParents;
+    bool m_genBuilt = false;  // The generate blocks of the module are built
+    const AstGenBlock* m_genBlockp = nullptr;  // Innermost named generate block iterating
     std::unordered_set<std::string> m_ifacePortNames;  // Interface port names in current module
     std::unordered_map<std::string, AstCell*>
         m_ifaceInstCells;  // Local interface instance cells in current module, keyed by name
@@ -3067,10 +3081,22 @@ class ParamVisitor final : public VNVisitor {
                     VL_RESTORER_CLEAR(m_ifaceInstCells);
                     VL_RESTORER_CLEAR(m_modIfaceRefs);
                     VL_RESTORER(m_modIfaceRefsDone);
+                    VL_RESTORER(m_genBlockp);
+                    VL_RESTORER_CLEAR(m_genIndexRefps);
+                    VL_RESTORER_CLEAR(m_genBlockParents);
+                    VL_RESTORER(m_genBuilt);
                     m_modp = modp;
                     m_modIfaceRefsDone = false;
+                    m_genBlockp = nullptr;
+                    m_genBuilt = false;
                     iterateDefParams(modp->stmtsp());
                     iterateChildren(modp);
+                    m_genBuilt = true;
+                    for (const auto& itr : m_genIndexRefps) {
+                        itr.first->cellrefp()->foreach(
+                            [&](AstVarXRef* xrefp) { relinkGenIndexRef(xrefp, itr.second); });
+                        iterate(itr.first);
+                    }
                 }
             }
 
@@ -3817,7 +3843,25 @@ class ParamVisitor final : public VNVisitor {
         }
     }
 
+    // Relink a reference an index reads through generate blocks, found upwards from the
+    // innermost named generate block scopep containing it (IEEE 1800-2023 23.8)
+    void relinkGenIndexRef(AstVarXRef* xrefp, const AstGenBlock* scopep) {
+        if (!unlinkedGenBlockPinRef(xrefp)) return;
+        for (; scopep; scopep = m_genBlockParents[scopep]) {
+            if (ParamProcessor::relinkGenBlockRef(scopep->itemsp(), xrefp)) return;
+        }
+        ParamProcessor::relinkGenBlockRef(m_modp->stmtsp(), xrefp);
+    }
     void visit(AstUnlinkedRef* nodep) override {
+        // An index reading through a generate block, unlinked as alternatives are pruned (see
+        // ParamTop), is folded once the blocks are built and the reference relinked to them
+        if (!m_inGenerateCond && !m_genBuilt
+            && nodep->cellrefp()->exists([](const AstVarXRef* refp) {
+                   return !refp->varp() && refp->containsGenBlock();
+               })) {
+            m_genIndexRefps.emplace_back(nodep, m_genBlockp);
+            return;
+        }
         AstVarXRef* const varxrefp = VN_CAST(nodep->refp(), VarXRef);
         AstNodeFTaskRef* const taskrefp = VN_CAST(nodep->refp(), NodeFTaskRef);
         AstEnumItemRef* const enumrefp = VN_CAST(nodep->refp(), EnumItemRef);
@@ -3953,7 +3997,13 @@ class ParamVisitor final : public VNVisitor {
             VL_DO_DANGLING(m_unroller.unroll(forp, beginName), forp);
         } else {
             VL_RESTORER_COPY(m_generateHierName);
+            VL_RESTORER(m_genBlockp);
             m_generateHierName += "." + nodep->prettyName();
+            // An unnamed block is not a scope for names in it
+            if (!nodep->name().empty()) {
+                m_genBlockParents.emplace(nodep, m_genBlockp);
+                m_genBlockp = nodep;
+            }
             iterateDefParams(nodep->itemsp());
             iterateChildren(nodep);
         }
@@ -4118,7 +4168,9 @@ public:
     // CONSTRUCTORS
     explicit ParamTop(AstNetlist* netlistp) {
         // Generate if/case folding deletes the losing alternatives, so unlink every reference
-        // that may point into one before any is deleted. V3LinkDot relinks them after.
+        // that may point into one before any is deleted. V3LinkDot relinks them after; a
+        // reference an instance index reads is relinked once the module's generate blocks are
+        // built, see ParamVisitor::visit(AstUnlinkedRef).
         netlistp->foreach([](AstNodeExpr* nodep) {
             if (AstVarXRef* const refp = VN_CAST(nodep, VarXRef)) {
                 if (refp->containsGenBlock()) refp->varp(nullptr);
