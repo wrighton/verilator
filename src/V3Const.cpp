@@ -2395,11 +2395,11 @@ class ConstVisitor final : public VNVisitor {
             const int maxDeclBit = nodep->declRange().hiMaxSelect() * nodep->declElWidth()
                                    + (nodep->declElWidth() - 1);
             if (VN_AS(nodep->lsbp(), Const)->num().isFourState()) {
-                nodep->v3error("Selection index is constantly unknown or tristated: "
-                               "lsb="
-                               << nodep->lsbp()->name() << " width=" << nodep->widthConst());
-                // Replacing nodep will make a mess above, so we replace the offender
-                replaceZero(nodep->lsbp());
+                // A position with X or Z bits selects no bit (IEEE 1800-2023 11.5.1). It is read
+                // below as one far above the vector, which is not reported.
+                FileLine* const flp = new FileLine{nodep->fileline()};
+                flp->warnOff(V3ErrorCode::SELRANGE, true);
+                nodep->fileline(flp);
             } else if (nodep->declRange().ranged() && nodep->lsbConstOutOfRange(maxDeclBit)) {
                 // See also warning in V3Width
                 // Must adjust by element width as declRange() is in number of elements
