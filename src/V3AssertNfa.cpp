@@ -2492,18 +2492,9 @@ class SvaNfaBuilder final {
         }
         AstNodeExpr* const outerClonep = nodep->rhsp()->cloneTreePure(false);
         AstNodeExpr* const combinedp = new AstSIntersect{flp, innerOrp, outerClonep};
-        BuildResult result = buildExpr(combinedp, entryVtxp, isTopLevelStep);
-        VL_DO_DANGLING(combinedp->deleteTree(), combinedp);
-        // When both operands are plain booleans, buildAndCombiner returns a
-        // freshly-allocated AstAnd as finalCondp with no parent. Callers up
-        // the chain clone-and-discard finalCondp, so leave it parent-less and
-        // it leaks; anchor it in the graph now via an edge.
-        if (result.valid() && result.finalCondp && !result.finalCondp->backp()) {
-            SvaStateVertex* const wrapVtxp = scopedCreateVertex();
-            guardedLink(result.termVertexp, wrapVtxp, sampled(result.finalCondp), flp);
-            result = {wrapVtxp, nullptr, result.midSources};
-        }
-        return result;
+        // Of operands of one tick, the final condition is their 'and', which an attempt fails
+        // without (IEEE 1800-2023 16.9.10)
+        return buildFromLoweringTree(combinedp, entryVtxp, isTopLevelStep);
     }
 
     // Collect the boolean leaf checks of a fixed-length sequence keyed by their
