@@ -494,6 +494,37 @@ module t;
       {<<65{y64}} = {<<65{x64}};
       `checkh(y64, x64);
     end
+    // Into several operands, from a wider source, with a slice size not dividing the target:
+    // the leftmost bits of the source, unpacked by slicing them from the left
+    // verilator lint_off WIDTHTRUNC
+    begin
+      automatic logic [2:0] a;
+      automatic logic [1:0] b;
+      automatic logic [6:0] v;
+      {<<3{a, b}} = 7'b1011001;
+      `checkh(a, 3'b101);
+      `checkh(b, 2'b01);
+      {<<3{a, b}} = 7'b0110100;
+      `checkh(a, 3'b010);
+      `checkh(b, 2'b11);
+`ifdef VERILATOR
+      v = $c(7'b1011001);
+`else
+      v = 7'b1011001;
+`endif
+      {<<3{a, b}} = v;
+      `checkh(a, 3'b101);
+      `checkh(b, 2'b01);
+`ifdef VERILATOR
+      v = $c(7'b0110100);
+`else
+      v = 7'b0110100;
+`endif
+      {<<3{a, b}} = v;
+      `checkh(a, 3'b010);
+      `checkh(b, 2'b11);
+    end
+    // verilator lint_on WIDTHTRUNC
 
     $write("*-* All Finished *-*\n");
     $finish;
