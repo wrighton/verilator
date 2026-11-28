@@ -283,6 +283,11 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
+    // Source name of a member of a null handle the constraint being added reads, see null_read
+    std::string m_nullReadPending;
+    std::string m_nullRead;  // Warning for the first constraint reading one
+    const char* m_nullReadFilename = nullptr;  // Where that constraint is
+    uint32_t m_nullReadLinenum = 0;  // And line
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
@@ -377,6 +382,8 @@ class VlRandomizer VL_NOT_FINAL {
                           std::map<std::string, std::string>& solvedValuesr);
     bool readPhaseValues(VlSolverSession& sess, std::map<std::string, std::string>& solvedValuesr);
     bool parsePhaseValues(std::istream& is, std::map<std::string, std::string>& solvedValuesr);
+    // Take the read of null_read for the constraint added, at filename and linenum
+    void nullReadTake(const char* filename, uint32_t linenum);
 
 public:
     // CONSTRUCTORS
@@ -964,6 +971,11 @@ public:
         hard(std::move(constraint), {name});
     }
     void disable_soft(const std::string& varName);
+    // Record that the constraint added next, whose text is being built, reads smtName, named
+    // name, quoted, in messages, a member of a null handle: an evaluation error that fails the
+    // next solve (IEEE 1800-2023 18.5.12). Called only when the read is evaluated, so not for
+    // a read a false guard keeps out. Return smtName, standing in for the read.
+    std::string null_read(const std::string& name, const std::string& smtName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
