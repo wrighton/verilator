@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -28,6 +29,7 @@ class AstClass;
 class AstFunc;
 class AstMemberRef;
 class AstNetlist;
+class AstNodeDType;
 class AstNodeModule;
 class AstVar;
 
@@ -56,6 +58,12 @@ class V3Randomize final {
 public:
     static void randomizeNetlist(AstNetlist* nodep) VL_MT_DISABLED;
 
+    // Whether a rand member of this type of the objects of a rand handle array is a variable of
+    // the solve of an object holding the array that solves the objects' value members: a
+    // fixed-size unpacked array of integral values
+    static bool isSolverElemArray(const AstNodeDType* dtypep);
+    // The variables the constraints of nodep read, inline ones included, before their lowering
+    static void constraintReadVars(AstNetlist* nodep, std::unordered_set<const AstVar*>& readpsr);
     static AstFunc* newRandomizeFunc(VMemberMap& memberMap, AstClass* nodep,
                                      const std::string& name = "randomize",
                                      bool allowVirtual = true,
