@@ -5990,7 +5990,7 @@ class WidthVisitor final : public VNVisitor {
         // Now rip out the inside and replace with simple math
         AstNodeExpr* newp = nullptr;
         for (AstNodeExpr* const itemp : nodep->itemspList()) {
-            AstNodeExpr* inewp = insideItem(nodep, exprp->cloneTreePure(false), itemp);
+            AstNodeExpr* inewp = insideItem(nodep, exprp->cloneTreePure(false), itemp, perItem);
             if (!inewp) continue;
             // The replacement is not always iterated, so type the comparisons now
             if (perItem) {
@@ -6101,7 +6101,10 @@ class WidthVisitor final : public VNVisitor {
         if (dtp->isNonPackedArray()) dtp = dtp->subDTypep()->skipRefp();
         return dtp->isIntegralOrPacked();
     }
-    AstNodeExpr* insideItem(AstNode* nodep, AstNodeExpr* exprp, AstNodeExpr* itemp) {
+    // Return the comparison of 'exprp' with inside item 'itemp'. With pairContext, 'exprp' is
+    // not yet typed, and its operators take their width from the comparison.
+    AstNodeExpr* insideItem(AstNode* nodep, AstNodeExpr* exprp, AstNodeExpr* itemp,
+                            bool pairContext = false) {
         const AstNodeDType* const itemDtp = itemp->dtypep()->skipRefp();
         if (AstInsideRange* const irangep = VN_CAST(itemp, InsideRange)) {
             // Similar logic in V3Case
@@ -6138,7 +6141,14 @@ class WidthVisitor final : public VNVisitor {
             AstNodeExpr* const inewp = new AstCMethodHard{nodep->fileline(), itemp->unlinkFrBack(),
                                                           VCMethod::ARRAY_INSIDE, exprp};
             // A value truncated to the elements is checked by fitsp, so does not warn
-            if (!folded) {
+            if (pairContext && integral && !fitsp && exprp->width() <= memberTypep->width()) {
+                // A narrower value's operators are sized by the elements, as in '==?'
+                // (IEEE 1800-2023 11.4.13, 11.6.1), also for a parameter value folded by V3Const.
+                // The value is a copy, whose width warnings are those of the common type.
+                waiveCopyWidth(exprp);
+                iterateCheck(nodep, "inside value", exprp, CONTEXT_DET, FINAL,
+                             itemDtp->subDTypep(), EXTEND_EXP);
+            } else if (!folded) {
                 iterateCheckTyped(nodep, "inside value", exprp, itemDtp->subDTypep(), BOTH,
                                   !fitsp);
             }
