@@ -3187,6 +3187,20 @@ public:
     static bool hasFixedLength(AstNodeExpr* nodep) { return fixedLength(nodep) >= 0; }
     // The attempt tree of a property, or nullptr if an operand of it does not resolve within a
     // fixed number of ticks
+    // True if a property has a ranged delay of a multi-cycle sequence of variable length, other
+    // than a repetition, outside an antecedent. The NFA lowering rejects each candidate of the
+    // range, a thread of the sequence started on one tick of it, rather than an attempt once no
+    // candidate can match.
+    static bool hasRangeOfVarLenSeq(AstNodeExpr* nodep) {
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return hasRangeOfVarLenSeq(implp->rhsp());
+        }
+        return nodep->exists([](AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            return delayp && delayp->isRangeDelay() && sexprp->exprp()->isMultiCycleSva()
+                   && !VN_IS(sexprp->exprp(), SConsRep) && fixedLength(sexprp->exprp()) < 0;
+        });
+    }
     static std::unique_ptr<SvaAttemptNode> buildAttemptTree(AstNodeExpr* nodep) {
         using Kind = SvaAttemptNode::Kind;
         std::unique_ptr<SvaAttemptNode> treep{new SvaAttemptNode};
@@ -7453,7 +7467,8 @@ class AssertNfaVisitor final : public VNVisitor {
         int implications = 0;
         bool other = false;
         findAttemptKinds(*treep, implications, other);
-        if (!hasVarLenAnd(*treep) && (cover || !implications || (!other && implications < 2))
+        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::hasRangeOfVarLenSeq(bodyp)
+            && (cover || !implications || (!other && implications < 2))
             && (cover || !isVarLenSequence(*treep))) {
             return nullptr;
         }
