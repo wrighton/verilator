@@ -3685,7 +3685,6 @@ public:
             lhsp = notp->lhsp();
         } else if (VN_IS(nodep, SAnd) || VN_IS(nodep, SOr) || VN_IS(nodep, LogOr)) {
             const AstSAnd* const andp = VN_CAST(nodep, SAnd);
-            if (andp && andp->propertyControl()) return nullptr;
             treep->kind = andp ? Kind::AND : Kind::OR;
             lhsp = VN_AS(nodep, NodeBiop)->lhsp();
             rhsp = VN_AS(nodep, NodeBiop)->rhsp();
