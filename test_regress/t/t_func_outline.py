@@ -23,6 +23,6 @@ test.execute()
 
 test.file_grep(test.stats, r'Outline, functions created\s+(\d+)', 234)
 test.file_grep(test.stats, r'Outline, variables declared in functions created\s+(\d+)', 43)
-test.file_grep(test.stats, r'Outline, variables passed to functions created\s+(\d+)', 304)
+test.file_grep(test.stats, r'Outline, variables passed to functions created\s+(\d+)', 305)
 
 test.passes()

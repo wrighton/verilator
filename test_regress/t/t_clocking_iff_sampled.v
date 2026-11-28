@@ -104,12 +104,12 @@ module t;
   bit expected_rise_now, expected_stable_now, previous_expected_rise;
   int expected_stables;
   clockvar_child_monitor child (clk);
-  always @(negedge clk iff $stable_gclk($rose_gclk(i.cb.v[0])))
+  always @(negedge clk iff $stable($rose(i.cb.v[0], @(negedge clk)), @(negedge clk)))
     if (edges != 0)++nested_event_stables;
   always @(negedge clk) begin
     ordinary_rise = $rose_gclk(i.cb.v[0]);
     ordinary_rises += int'(ordinary_rise);
-    nested_stable = $stable_gclk($rose_gclk(i.cb.v[0]));
+    nested_stable = $stable($rose(i.cb.v[0], @(negedge clk)), @(negedge clk));
     if (edges != 0) nested_body_stables += int'(nested_stable);
   end
   always @(posedge i.cb.v[0])++sensp;

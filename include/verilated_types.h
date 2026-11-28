@@ -816,7 +816,9 @@ public:
 
     template <typename T_Rhs, size_t N_RhsMaxSize>
     bool operator==(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) const {
-        return std::equal(m_deque.begin(), m_deque.end(), rhs.m_deque.begin(), rhs.m_deque.end());
+        return std::equal(m_deque.begin(), m_deque.end(),
+                          rhs.privateDeque().begin(),  // lintok-begin-on-ref
+                          rhs.privateDeque().end());  // lintok-begin-on-ref
     }
     template <typename T_Rhs, size_t N_RhsMaxSize>
     bool operator!=(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) const {

@@ -1239,9 +1239,9 @@ public:
     RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& cloneObjps,
                          std::unordered_set<AstVar*>& elemModeArrays,
                          SelectedOwnRandSet& selectedOwnRandps)
-        : m_cloneObjps{cloneObjps}
-        , m_elemModeArrays{elemModeArrays}
-        , m_selectedOwnRandps{selectedOwnRandps} {
+        : m_selectedOwnRandps{selectedOwnRandps}
+        , m_cloneObjps{cloneObjps}
+        , m_elemModeArrays{elemModeArrays} {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
@@ -1596,7 +1596,6 @@ class RandomizeVisitor final : public VNVisitor {
     const SelectedOwnRandSet& m_selectedOwnRandps;  // Selected handles keeping their randomize()
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
-    std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
 
     // METHODS
@@ -2265,11 +2264,14 @@ class RandomizeVisitor final : public VNVisitor {
     std::pair<bool, bool> buildPrePostVirtualWrappers(AstClass* const classp) {
         const auto cachedIt = m_prePostWrap.find(classp);
         if (cachedIt != m_prePostWrap.end()) return cachedIt->second;
+        // The derived classes, through the map of directly derived classes: a walk of the
+        // netlist per class would cost its whole size for each class reaching here
         std::vector<AstClass*> hierp{classp};
-        v3Global.rootp()->foreach([&](AstClass* subp) {
-            if (subp != classp && AstClass::isClassExtendedFrom(subp, classp))
-                hierp.push_back(subp);
-        });
+        for (size_t i = 0; i < hierp.size(); ++i) {
+            const auto it = m_derivedClasses.find(hierp[i]);
+            if (it == m_derivedClasses.end()) continue;
+            for (AstClass* const derivedp : it->second) hierp.push_back(derivedp);
+        }
         bool hasPre = false;
         bool hasPost = false;
         for (AstClass* const cp : hierp) {

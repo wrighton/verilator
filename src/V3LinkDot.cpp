@@ -5489,14 +5489,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                && varp->lifetime().isAutomatic()) {
                         // Items of an automatic task or function cannot be referenced
                         // hierarchically from outside of it
+                        // (reported by V3WidthCommit)
                         if (varp->isIO() && !ftaskp->lifetime().isAutomatic()) {
                             // Static task/function ports are static, though V3LinkParse marks
                             // them automatic when not needed after the call
                             varp->lifetime(VLifetime::STATIC_IMPLICIT);
-                        } else {
-                            nodep->v3error("Automatic variable cannot be referenced"
-                                           " hierarchically (IEEE 1800-2023 13.3.1, 13.4.2): "
-                                           << varp->prettyNameQ());
                         }
                     }
                     AstNode* newp;
