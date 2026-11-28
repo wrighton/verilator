@@ -28,6 +28,7 @@
 
 #include "verilated.h"
 
+#include <atomic>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
@@ -291,6 +292,34 @@ public:
 };
 
 class VlSolverSession;
+
+//=============================================================================
+// The randomize() calls in progress on this thread. An object keeps, per phase, the stamp of
+// the outermost call that randomized it, or called its callbacks, so a call reaches it once,
+// however many rand handles lead to it.
+class VlRandomizeCall final {
+    static std::atomic<uint64_t> s_calls;  // Outermost calls begun, on any thread
+    static thread_local uint32_t s_depth;  // Calls in progress
+    // Stamp of this thread's outermost call, unique over threads, so another thread's call
+    // does not take an object as randomized
+    static thread_local uint64_t s_stamp;
+    static thread_local bool s_memberCall;  // The next call is by an object holding the object
+
+public:
+    // Taken before, so a member call flag left by a call not taking it does not apply
+    static void enter() VL_MT_SAFE {
+        if (!s_depth++) s_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+        s_memberCall = false;
+    }
+    static void exit() VL_MT_SAFE { --s_depth; }
+    static uint64_t stamp() VL_MT_SAFE { return s_stamp; }
+    static void memberCall() VL_MT_SAFE { s_memberCall = true; }
+    static bool takeMemberCall() VL_MT_SAFE {
+        const bool taken = s_memberCall;
+        s_memberCall = false;
+        return taken;
+    }
+};
 enum class VlSolverStatus : uint8_t;
 
 //=============================================================================
