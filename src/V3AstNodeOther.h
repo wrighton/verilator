@@ -3622,6 +3622,7 @@ public:
 class AstAlways final : public AstNodeProcedure {
     // @astgen op1 := sentreep : Optional[AstSenTree] // Sensitivity list iff clocked
     VAlwaysKwd m_keyword;
+    bool m_comboStar = false;  // Was 'always @*' or 'always @(*)', see V3WidthCommit
 
 public:
     AstAlways(FileLine* fl, VAlwaysKwd keyword, AstSenTree* sentreep,
@@ -3637,6 +3638,11 @@ public:
     void dumpJson(std::ostream& str) const override;
     VAlwaysKwd keyword() const { return m_keyword; }
     void keyword(VAlwaysKwd keyword) { m_keyword = keyword; }
+    bool comboStar() const { return m_comboStar; }
+    void comboStar(bool flag) { m_comboStar = flag; }
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
+        return m_comboStar == VN_DBG_AS(samep, Always)->m_comboStar;
+    }  // LCOV_EXCL_STOP
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
     // Like always but Observed scheduling region

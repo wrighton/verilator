@@ -401,6 +401,8 @@ private:
             }
             // Defer the timing-control check until all task bodies have been visited
             m_starAlwaysps.push_back(nodep);
+            // Iterating removes the sensitivity, so keep that it was one
+            nodep->comboStar(true);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
