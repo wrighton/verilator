@@ -358,6 +358,9 @@ class SvaNfaBuilder final {
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
     int m_outerAcceptOns = 0;  // accept_on / sync_accept_on enclosing the body being built
+    // Shared temporaries of the sampled firing condition of nested aborts, by condition
+    std::unordered_map<const AstNodeExpr*, AstVar*> m_abortFireVarps;
+    bool m_abortChainBody = false;  // Building the body of an abort that is itself an abort
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
     // Sticky: a miss of one candidate rejects the attempt, after a ranged delay that does not
     // reject once all its candidates miss, a goto repetition, or a repetition without a maximum.
@@ -1502,7 +1505,9 @@ class SvaNfaBuilder final {
             for (const AstAbortOn* abortp = VN_CAST(propp, AbortOn); abortp;
                  abortp = VN_CAST(abortp->propp(), AbortOn)) {
                 if (abortp->kind().isAccept()) continue;
-                holdsp = new AstLogOr{flp, holdsp, sampled(abortFireExpr(abortp->condp(), flp))};
+                // The OR of the levels' firing, each without the outer levels, as in their shared
+                // temporaries
+                holdsp = new AstLogOr{flp, holdsp, sampledAbortFire(abortp->condp(), flp)};
             }
             SvaTransEdge* const edgep = m_graph.addLink(propTermp, sinkVtxp, holdsp);
             edgep->m_rejectOnFail = true;
@@ -2145,6 +2150,12 @@ class SvaNfaBuilder final {
             resultp = new AstLogAnd{flp, resultp, new AstLogNot{flp, op->cloneTreePure(false)}};
         return resultp;
     }
+    // $sampled(abortFireExpr(condp)), as its shared temporary for a nested abort
+    AstNodeExpr* sampledAbortFire(AstNodeExpr* condp, FileLine* flp) {
+        const auto it = m_abortFireVarps.find(condp);
+        if (it != m_abortFireVarps.end()) return new AstVarRef{flp, it->second, VAccess::READ};
+        return sampled(abortFireExpr(condp, flp));
+    }
 
     // True when unguarded ring-wide rejection or a same-tick Link chain already accounts the
     // attempt: a required-step Link covers both outcomes; followed-by pairs both edges.
@@ -2197,7 +2208,7 @@ class SvaNfaBuilder final {
     // Reject edge: fires when the source is live and the abort samples true.
     void addAbortRejectEdge(SvaStateVertex* srcp, SvaStateVertex* sinkp, AstNodeExpr* condp,
                             FileLine* flp) {
-        AstNodeExpr* const notFirep = new AstLogNot{flp, sampled(abortFireExpr(condp, flp))};
+        AstNodeExpr* const notFirep = new AstLogNot{flp, sampledAbortFire(condp, flp)};
         SvaTransEdge* const edgep = m_graph.addLink(srcp, sinkp, notFirep);
         edgep->m_rejectOnFail = true;
         edgep->m_abortReject = true;
@@ -2214,12 +2225,11 @@ class SvaNfaBuilder final {
                 SvaTransEdge* const tedgep = static_cast<SvaTransEdge*>(&edger);
                 if (tedgep->m_rejectOnFail) {
                     if (!kind.isAccept() && !coveredps.count(tedgep->fromVtxp())) continue;
-                    AstNodeExpr* const firep = sampled(abortFireExpr(condp, flp));
+                    AstNodeExpr* const firep = sampledAbortFire(condp, flp);
                     tedgep->m_condp
                         = tedgep->m_condp ? new AstLogOr{flp, tedgep->m_condp, firep} : firep;
                 } else if (tedgep->m_consumesCycle) {
-                    AstNodeExpr* const notFirep
-                        = new AstLogNot{flp, sampled(abortFireExpr(condp, flp))};
+                    AstNodeExpr* const notFirep = new AstLogNot{flp, sampledAbortFire(condp, flp)};
                     tedgep->m_condp = tedgep->m_condp
                                           ? new AstLogAnd{flp, tedgep->m_condp, notFirep}
                                           : notFirep;
@@ -2238,12 +2248,31 @@ class SvaNfaBuilder final {
             for (V3GraphEdge& edger : vtxr.outEdges()) preEdges.insert(&edger);
         }
 
+        // The final condition of an abort that is the whole body of another one is only taken by
+        // that one, whose own term covers the firing of the outer aborts, so its term leaves them
+        // out
+        const bool inAbortChain = m_abortChainBody;
         m_outerAbortStack.push_back(condp);
-        if (kind.isAccept()) ++m_outerAcceptOns;
-        const BuildResult bodyResult = buildExpr(bodyp, entryVtxp, isTopLevelStep);
-        if (kind.isAccept()) --m_outerAcceptOns;
+        BuildResult bodyResult;
+        {
+            VL_RESTORER(m_abortChainBody);
+            m_abortChainBody = VN_IS(bodyp, AbortOn);
+            if (kind.isAccept()) ++m_outerAcceptOns;
+            bodyResult = buildExpr(bodyp, entryVtxp, isTopLevelStep);
+            if (kind.isAccept()) --m_outerAcceptOns;
+        }
         m_outerAbortStack.pop_back();
         if (!bodyResult.valid()) return bodyResult;
+        // Nested reject_on gate each body edge and source with each level's firing, so share it.
+        // Not with an accept_on, whose expressions fold only over the conditions themselves.
+        const auto isAccept = [](const AstAbortOn* abortp) { return abortp->kind().isAccept(); };
+        if (!kind.isAccept() && m_outerAcceptOns == 0 && !bodyp->exists(isAccept)
+            && (!m_outerAbortStack.empty()
+                || bodyp->exists([](const AstAbortOn*) { return true; }))) {
+            AstNodeExpr* const firep = abortFireExpr(condp, flp);
+            m_abortFireVarps.emplace(condp, tryHoistSampled(firep, flp, 2));
+            VL_DO_DANGLING(firep->deleteTree(), firep);
+        }
 
         // A thread entering a body vertex only by links, on the tick it was at a vertex whose
         // abort rejection counts it, is that thread: such a covered vertex neither rejects on the
@@ -2305,13 +2334,15 @@ class SvaNfaBuilder final {
             // registered as midSource so it never contributes a reject.
             SvaStateVertex* const acceptSinkp = scopedCreateVertex();
             for (SvaStateVertex* const srcp : abortSources)
-                guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
+                guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, flp), flp);
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
             midSources.push_back(acceptSinkp);
             AstNodeExpr* finalCondp = bodyResult.finalCondp;
             if (finalCondp) {
                 if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
-                finalCondp = new AstLogOr{flp, finalCondp, abortFireExpr(condp, flp)};
+                finalCondp = new AstLogOr{flp, finalCondp,
+                                          inAbortChain ? condp->cloneTreePure(false)
+                                                       : abortFireExpr(condp, flp)};
             }
             return {bodyResult.termVertexp, finalCondp, std::move(midSources)};
         }
@@ -2328,8 +2359,9 @@ class SvaNfaBuilder final {
         AstNodeExpr* finalCondp = bodyResult.finalCondp;
         if (finalCondp) {
             if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
-            finalCondp
-                = new AstLogAnd{flp, finalCondp, new AstLogNot{flp, abortFireExpr(condp, flp)}};
+            AstNodeExpr* const firep
+                = inAbortChain ? condp->cloneTreePure(false) : abortFireExpr(condp, flp);
+            finalCondp = new AstLogAnd{flp, finalCondp, new AstLogNot{flp, firep}};
         }
         std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
         // An implication of a boolean antecedent at the end of the property holds vacuously on
@@ -2340,7 +2372,7 @@ class SvaNfaBuilder final {
             SvaStateVertex* const vacuousp = scopedCreateVertex();
             AstNodeExpr* const vacuousCondp
                 = new AstLogAnd{flp, new AstLogNot{flp, sampledClone(implp->lhsp())},
-                                new AstLogNot{flp, sampled(abortFireExpr(condp, flp))}};
+                                new AstLogNot{flp, sampledAbortFire(condp, flp)}};
             guardedLink(entryVtxp, vacuousp, vacuousCondp, flp);
             midSources.push_back(vacuousp);
         }
