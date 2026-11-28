@@ -534,7 +534,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         m_xAssignDefault = adtypep->xDefault();
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
-                                     depth + 1, suffix + ".atDefault()", nullptr);
+                                     depth + 1, suffix + ".atDefaultInit()", nullptr);
     } else if (AstWildcardArrayDType* const adtypep = VN_CAST(dtypep, WildcardArrayDType)) {
         // Access std::array as C array
         const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
@@ -542,7 +542,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         m_xAssignDefault = adtypep->xDefault();
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
-                                     depth + 1, suffix + ".atDefault()", nullptr);
+                                     depth + 1, suffix + ".atDefaultInit()", nullptr);
     } else if (VN_IS(dtypep, CDType)) {
         return "";  // Constructor does it
     } else if (VN_IS(dtypep, CoverCrossDType) || VN_IS(dtypep, CoverpointDType)) {

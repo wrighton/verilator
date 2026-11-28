@@ -1516,6 +1516,16 @@ public:
 };
 
 //===================================================================
+// Default values of containers of containers: an element without a variable's default, as of
+// a literal, takes that of the element type of the container holding it (IEEE 1800-2023 7.4.6)
+
+// Whether T_Value is a container with a default, VlQueue or VlAssocArray
+template <typename T_Value>
+struct VlHasDefault : std::false_type {};
+template <typename T_Value>
+inline void vlAdoptDefault(T_Value&, const T_Value&) {}
+
+//===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
@@ -1710,6 +1720,42 @@ private:
         if (size > q.constSize()) q.guardEnd(false, size - q.constSize());
         q.resizeStorage(size);
     }
+    // An element without a variable's default takes this queue's element default
+    void adoptElemDefault(T_Value& elem) { adoptElemDefault(elem, VlHasDefault<T_Value>{}); }
+    void adoptElemDefault(T_Value&, std::false_type) {}
+    void adoptElemDefault(T_Value& elem, std::true_type) {
+        if (m_defaultSet) vlAdoptDefault(elem, m_defaultValue);
+    }
+    void adoptElemDefaults() { adoptElemDefaults(VlHasDefault<T_Value>{}); }
+    void adoptElemDefaults(std::false_type) {}
+    void adoptElemDefaults(std::true_type) {
+        if (!m_defaultSet) return;
+        for (T_Value& elem : m_deque) vlAdoptDefault(elem, m_defaultValue);
+    }
+    // Push or insert while elements are passed by reference, of an element that takes this
+    // queue's element default first
+    void refPushingAdopted(const T_Value& value, bool front) {
+        refPushingAdopted(value, front, VlHasDefault<T_Value>{});
+    }
+    void refPushingAdopted(const T_Value& value, bool front, std::false_type) {
+        refPushing(value, front);
+    }
+    void refPushingAdopted(const T_Value& value, bool front, std::true_type) {
+        T_Value elem{value};
+        adoptElemDefault(elem);
+        refPushing(elem, front);
+    }
+    void refInsertingAdopted(int32_t index, const T_Value& value) {
+        refInsertingAdopted(index, value, VlHasDefault<T_Value>{});
+    }
+    void refInsertingAdopted(int32_t index, const T_Value& value, std::false_type) {
+        refInserting(index, value);
+    }
+    void refInsertingAdopted(int32_t index, const T_Value& value, std::true_type) {
+        T_Value elem{value};
+        adoptElemDefault(elem);
+        refInserting(index, elem);
+    }
     // Discard elements beyond the bound, with the warning IEEE 1800-2023 7.10.5 requires
     void applyBound() {
         if (VL_UNLIKELY(N_MaxSize && N_MaxSize < m_deque.size())) {
@@ -1778,7 +1824,7 @@ public:
         , m_defaultSet{rhs.m_defaultSet} {}
     // Elements passed by reference stay in the outdated storage of the source
     VlQueue(VlQueue&& rhs) noexcept
-        : m_defaultValue{rhs.m_defaultValue}
+        : m_defaultValue{std::move(rhs.m_defaultValue)}
         , m_defaultSet{rhs.m_defaultSet} {
         rhs.outdateRefs(true);
         m_deque = std::move(rhs.m_deque);
@@ -1793,6 +1839,8 @@ public:
                 m_defaultSet = true;
             }
         }
+        // The elements of a value with a variable's default took it as they entered it
+        if (!rhs.m_defaultSet) adoptElemDefaults();
         return *this;
     }
     VlQueue& operator=(VlQueue&& rhs) noexcept {
@@ -1801,10 +1849,11 @@ public:
             rhs.outdateRefs(true);
             m_deque = std::move(rhs.m_deque);
             if (rhs.m_defaultSet) {
-                m_defaultValue = rhs.m_defaultValue;
+                m_defaultValue = std::move(rhs.m_defaultValue);
                 m_defaultSet = true;
             }
         }
+        if (!rhs.m_defaultSet) adoptElemDefaults();
         return *this;
     }
 
@@ -1898,6 +1947,15 @@ public:
         m_defaultSet = true;
         return m_defaultValue;
     }
+    // Take the default of rhs, an element default of a container holding this one, if this
+    // has none of a variable
+    void adoptDefault(const VlQueue& rhs) {
+        if (!m_defaultSet && rhs.m_defaultSet) {
+            m_defaultValue = rhs.m_defaultValue;
+            m_defaultSet = true;
+        }
+        adoptElemDefaults();
+    }
     const Deque& privateDeque() const { return m_deque; }
     Deque& privateDeque() { return m_deque; }
 
@@ -1948,14 +2006,16 @@ public:
 
     // function void q.push_front(value)
     void push_front(const T_Value& value) {
-        if (VL_UNLIKELY(m_refs.any())) return refPushing(value, true);
+        if (VL_UNLIKELY(m_refs.any())) return refPushingAdopted(value, true);
         m_deque.push_front(value);
+        adoptElemDefault(m_deque.front());
         applyBound();
     }
     // function void q.push_back(value)
     void push_back(const T_Value& value) {
-        if (VL_UNLIKELY(m_refs.any())) return refPushing(value, false);
+        if (VL_UNLIKELY(m_refs.any())) return refPushingAdopted(value, false);
         m_deque.push_back(value);
+        adoptElemDefault(m_deque.back());
         applyBound();
     }
     // An element given as a queue of another bound, converted to the element type
@@ -2036,8 +2096,8 @@ public:
     // function void q.insert(index, value);
     void insert(int32_t index, const T_Value& value) {
         if (VL_UNLIKELY(index < 0 || index > m_deque.size())) return;
-        if (VL_UNLIKELY(m_refs.any())) return refInserting(index, value);
-        m_deque.insert(m_deque.begin() + index, value);
+        if (VL_UNLIKELY(m_refs.any())) return refInsertingAdopted(index, value);
+        adoptElemDefault(*m_deque.insert(m_deque.begin() + index, value));
         applyBound();
     }
 
@@ -2477,6 +2537,14 @@ public:
 };
 
 template <typename T_Value, size_t N_MaxSize>
+struct VlHasDefault<VlQueue<T_Value, N_MaxSize>> : std::true_type {};
+template <typename T_Value, size_t N_MaxSize>
+inline void vlAdoptDefault(VlQueue<T_Value, N_MaxSize>& elem,
+                           const VlQueue<T_Value, N_MaxSize>& dflt) {
+    elem.adoptDefault(dflt);
+}
+
+template <typename T_Value, size_t N_MaxSize>
 std::string VL_TO_STRING(const VlQueue<T_Value, N_MaxSize>& obj) {
     return obj.to_string();
 }
@@ -2526,8 +2594,12 @@ public:
 private:
     // MEMBERS
     Map m_map;  // State of the assoc array
-    T_Value m_defaultValue;  // Default value
+    T_Value m_defaultValue;  // Default value given by the user, if m_hasExplicitDefault
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
+    // The value of the variable's element type read for a nonexistent entry (IEEE 1800-2023
+    // 7.4.6), if m_typeDefaultSet, see atDefaultInit
+    T_Value m_typeDefault{};
+    bool m_typeDefaultSet = false;  // Whether m_typeDefault is a variable's
     mutable VlRefList m_refs;  // Elements passed by reference
 
     // METHODS
@@ -2591,22 +2663,26 @@ public:
     VlAssocArray(const VlAssocArray<T_Key, T_Value, T_OtherKeyLess>& other)
         : m_map{other.begin(), other.end()}
         , m_defaultValue{other.m_defaultValue}
-        , m_hasExplicitDefault{other.m_hasExplicitDefault} {}
+        , m_hasExplicitDefault{other.m_hasExplicitDefault}
+        , m_typeDefault{other.m_typeDefault}
+        , m_typeDefaultSet{other.m_typeDefaultSet} {}
     ~VlAssocArray() { outdateRefs(false); }
     VlAssocArray(const VlAssocArray&) = default;
     // Elements passed by reference stay in the outdated storage of the source
     VlAssocArray(VlAssocArray&& rhs) noexcept
         : m_defaultValue{rhs.m_defaultValue}
-        , m_hasExplicitDefault{rhs.m_hasExplicitDefault} {
+        , m_hasExplicitDefault{rhs.m_hasExplicitDefault}
+        , m_typeDefault{std::move(rhs.m_typeDefault)}
+        , m_typeDefaultSet{rhs.m_typeDefaultSet} {
         rhs.outdateRefs(true);
         m_map = std::move(rhs.m_map);
     }
+    // An assigned value without a variable's type default, such as a literal, leaves this one's
     VlAssocArray& operator=(const VlAssocArray& rhs) {
         if (this != &rhs) {
             outdateRefs(false);
             m_map = rhs.m_map;
-            m_defaultValue = rhs.m_defaultValue;
-            m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+            assignDefaults(rhs);
         }
         return *this;
     }
@@ -2615,8 +2691,7 @@ public:
             outdateRefs(false);
             rhs.outdateRefs(true);
             m_map = std::move(rhs.m_map);
-            m_defaultValue = rhs.m_defaultValue;
-            m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+            assignDefaults(std::move(rhs));
         }
         return *this;
     }
@@ -2624,12 +2699,67 @@ public:
     void addItems(std::initializer_list<std::pair<const T_Key, T_Value>> init) {
         m_map.insert(init);
     }
+    // Save or restore the defaults, for --savable
+    template <typename T_Os>
+    void saveDefaults(T_Os& os) {
+        os << m_defaultValue << m_hasExplicitDefault << m_typeDefault << m_typeDefaultSet;
+    }
+    template <typename T_Is>
+    void restoreDefaults(T_Is& is) {
+        is >> m_defaultValue >> m_hasExplicitDefault >> m_typeDefault >> m_typeDefaultSet;
+    }
+    // Take the type default of rhs, an element default of a container holding this one, if
+    // this has none of a variable
+    void adoptDefault(const VlAssocArray& rhs) {
+        if (!m_typeDefaultSet && rhs.m_typeDefaultSet) {
+            m_typeDefault = rhs.m_typeDefault;
+            m_typeDefaultSet = true;
+        }
+        adoptElemDefaults();
+        adoptExplicitDefault();
+    }
+
+private:
+    // Copy or move (T_Rhs) the defaults of rhs
+    template <typename T_Rhs>
+    void assignDefaults(T_Rhs&& rhs) {
+        m_defaultValue = std::forward<T_Rhs>(rhs).m_defaultValue;
+        m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+        if (rhs.m_typeDefaultSet) {
+            m_typeDefault = std::forward<T_Rhs>(rhs).m_typeDefault;
+            m_typeDefaultSet = true;
+        }
+        // The elements of a value with a variable's default took it as they entered it
+        if (!rhs.m_typeDefaultSet) adoptElemDefaults();
+        adoptExplicitDefault();
+    }
+    // A user's default, as of a literal, of a container type takes the default of that type of a
+    // variable, so the entries it gives have it
+    void adoptExplicitDefault() {
+        if (m_hasExplicitDefault && m_typeDefaultSet)
+            vlAdoptDefault(m_defaultValue, m_typeDefault);
+    }
+    void adoptElemDefaults() { adoptElemDefaults(VlHasDefault<T_Value>{}); }
+    void adoptElemDefaults(std::false_type) {}
+    void adoptElemDefaults(std::true_type) {
+        if (!m_typeDefaultSet) return;
+        for (auto& pair : m_map) vlAdoptDefault(pair.second, m_typeDefault);
+    }
+
+public:
     bool operator==(const VlAssocArray& rhs) const { return m_map == rhs.m_map; }
     bool operator!=(const VlAssocArray& rhs) const { return m_map != rhs.m_map; }
     bool operator<(const VlAssocArray& rhs) const { return m_map < rhs.m_map; }
     // METHODS
-    T_Value& atDefault() { return m_defaultValue; }
-    const T_Value& atDefault() const { return m_defaultValue; }
+    T_Value& atDefault() { return m_hasExplicitDefault ? m_defaultValue : m_typeDefault; }
+    const T_Value& atDefault() const {
+        return m_hasExplicitDefault ? m_defaultValue : m_typeDefault;
+    }
+    // The type default of a variable, which an assigned value without one keeps
+    T_Value& atDefaultInit() {
+        m_typeDefaultSet = true;
+        return m_typeDefault;
+    }
     /// Whether the default is given by the user, which a nonexistent entry reads
     /// (IEEE 1800-2023 7.9.11)
     bool hasExplicitDefault() const { return m_hasExplicitDefault; }
@@ -2696,7 +2826,7 @@ public:
         if (it == m_map.end()) {
             // Copies of the implicit default would share its events; an explicit one is merged
             if (VlIsEvent<T_Value>::value && !m_hasExplicitDefault) return m_map[index];
-            std::pair<typename Map::iterator, bool> pit = m_map.emplace(index, m_defaultValue);
+            std::pair<typename Map::iterator, bool> pit = m_map.emplace(index, atDefault());
             return pit.first->second;
         }
         return it->second;
@@ -2704,7 +2834,7 @@ public:
     // Accessing. Verilog: v = assoc[index]
     const T_Value& at(const T_Key& index) const {
         const auto it = m_map.find(index);
-        if (it == m_map.end()) return m_defaultValue;
+        if (it == m_map.end()) return atDefault();
         return it->second;
     }
     // Element passed to a ref argument
@@ -2954,6 +3084,14 @@ public:
         return out + "}";
     }
 };
+
+template <typename T_Key, typename T_Value, typename T_KeyLess>
+struct VlHasDefault<VlAssocArray<T_Key, T_Value, T_KeyLess>> : std::true_type {};
+template <typename T_Key, typename T_Value, typename T_KeyLess>
+inline void vlAdoptDefault(VlAssocArray<T_Key, T_Value, T_KeyLess>& elem,
+                           const VlAssocArray<T_Key, T_Value, T_KeyLess>& dflt) {
+    elem.adoptDefault(dflt);
+}
 
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 std::string VL_TO_STRING(const VlAssocArray<T_Key, T_Value, T_KeyLess>& obj) {
