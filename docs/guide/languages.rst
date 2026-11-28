@@ -347,8 +347,10 @@ the default value of each member, or its declaration initializer.
 
 Verilator does not yet do so when writing:
 
-- a part-select partly out of range as the default of an inout argument
-  omitted by a call, which is not written back;
+- the default of an inout argument omitted by a call, when it has side
+  effects, converts between real and integral, is wider than the argument,
+  or is a packed structure member as wide as the argument, which is not
+  written back;
 
 - at a constant index or position with X or Z bits, which is not supported.
 
