@@ -1046,8 +1046,12 @@ class AstToDfgSynthesize final {
         DfgVertex* const eDefaultp = elsep->defaultp();
         std::vector<Driver> eDrivers = gatherDrivers(elsep->srcp()->as<DfgVertexSplice>());
 
-        // Default drivers should be the same or not present on either
-        UASSERT_OBJ(tDefaultp == eDefaultp, vscp, "Different default drivers");
+        // A default driver keeps the bits not assigned on that path. If only one path has it, the
+        // other path assigns all bits, so the bits kept on one path only might be a latch.
+        if (tDefaultp != eDefaultp) {
+            ++m_ctx.m_synt.nonSynLatch;
+            return nullptr;
+        }
 
         // Location to use for the join vertices
         FileLine* const flp = predicatep->fileline();
