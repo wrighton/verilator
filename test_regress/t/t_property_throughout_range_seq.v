@@ -31,15 +31,13 @@ module t (
   // 69 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) ##[1:2] (g throughout (c ##2 d)))
   else ++fails[1];
-  // Known limit: 35 failures, where 18 attempts fail, as
-  // an implication into it is not lowered per attempt
+  // 18 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> ##[0:1] (g throughout (c ##1 d)))
   else ++fails[2];
   // 59 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) ##[1:3] (g throughout (c ##1 d ##1 c)))
   else ++fails[3];
-  // Known limit: 29 failures, where 14 attempts fail, as
-  // an implication into it is not lowered per attempt
+  // 14 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ##[1:2] (g throughout (d ##1 c)))
   else ++fails[4];
   // Known limit: 236 failures, where 145 attempts fail, as
@@ -53,9 +51,9 @@ module t (
     if (cyc == END + 5) begin
       `checkd(fails[0], 53);
       `checkd(fails[1], 69);
-      `checkd(fails[2], 35);
+      `checkd(fails[2], 18);
       `checkd(fails[3], 59);
-      `checkd(fails[4], 29);
+      `checkd(fails[4], 14);
       `checkd(fails[5], 236);
       $write("*-* All Finished *-*\n");
       $finish;
