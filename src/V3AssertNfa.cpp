@@ -2093,7 +2093,9 @@ class SvaNfaBuilder final {
         SvaStateVertex* const waitCp = scopedCreateVertex();
         SvaStateVertex* const waitRp = scopedCreateVertex();
         waitCp->m_isUnbounded = true;
-        waitRp->m_strongPending = nodep->isStrong() && !m_noEosFailure && !m_isNegated;
+        // Pending at the end of simulation a strong until fails, and a weak one holds, which
+        // fails a negation (IEEE 1800-2023 F.5.3)
+        waitRp->m_strongPending = nodep->isStrong() != m_isNegated && !m_noEosFailure;
 
         // Entry and back-loop Links carry no condition; throughout-folding still applies.
         guardedLink(entryVtxp, waitCp, flp);
@@ -2518,9 +2520,10 @@ public:
                                              "operator in a negated property.");
                 return BuildResult::failWithError();
             }
-            return buildImplicationEdges(
-                implp->lhsp(), implp->rhsp(), entryVtxp, implp->isOverlapped(),
-                implp->isFollowedBy(), implp->lhsp(), implp->fileline(), trackVacuous, atPropEnd);
+            return buildImplicationEdges(implp->lhsp(), implp->rhsp(), entryVtxp,
+                                         implp->isOverlapped(), implp->isFollowedBy(),
+                                         implp->lhsp(), implp->fileline(), trackVacuous, atPropEnd,
+                                         m_isNegated);
         }
         if (AstUntil* const untilp = VN_CAST(nodep, Until)) {
             return buildUntil(untilp, entryVtxp, isTopLevelStep);
@@ -2534,11 +2537,14 @@ public:
     // delay vertex for non-overlapped forms, and builds the body. Used both for
     // nested AstImplication in pexpr position and for the top-level assertion
     // antecedent -- `errorNodep` anchors the "unsupported sequence antecedent"
-    // error, which differs between the two call sites.
+    // error, which differs between the two call sites. `isNegated` is set for an
+    // implication under a negation; a negated consequent of the top-level implication
+    // does not negate the implication itself.
     BuildResult buildImplicationEdges(AstNodeExpr* antExprp, AstNodeExpr* bodyExprp,
                                       SvaStateVertex* entryVtxp, bool isOverlapped,
                                       bool isFollowedBy, AstNode* errorNodep, FileLine* flp,
-                                      bool trackVacuous = false, bool atPropEnd = false) {
+                                      bool trackVacuous = false, bool atPropEnd = false,
+                                      bool isNegated = false) {
         // Vertices are appended, so those after the current tail belong to the antecedent
         V3GraphVertex::List& vertices = m_graph.m_graph.vertices();
         const V3GraphVertex* const lastPrep = vertices.backp();
@@ -2619,6 +2625,10 @@ public:
         if (!isOverlapped) {
             SvaStateVertex* const delayVtxp = m_graph.createStateVertex();
             m_graph.addClockedEdge(trigVtxp, delayVtxp);
+            // A followed-by whose antecedent has not matched by the end of simulation fails, as
+            // the negation of an implication holding vacuously, which a negation fails instead
+            // (IEEE 1800-2023 16.12.9, 16.12.21, F.5.3)
+            delayVtxp->m_strongPending = isFollowedBy != isNegated && !m_noEosFailure;
             bodyEntryp = delayVtxp;
         }
         // An empty antecedent match must not start the consequent, but a zero-minimum
@@ -5282,8 +5292,10 @@ class AssertNfaVisitor final : public VNVisitor {
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
+        // A negated property replays the successes of its operand, counted the same way
         const bool exactCounts
-            = replayFails && countsConsequent && oneThreadPerAttempt(seqBodyp, true)
+            = (replayFails || replaySuccesses) && countsConsequent
+              && oneThreadPerAttempt(seqBodyp, true)
               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
