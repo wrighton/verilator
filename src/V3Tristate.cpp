@@ -894,6 +894,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const enFromp = getEnExprBasedOnOriginalp(fromp);
             enSelp->fromp(enFromp);
             return enSelp;
+        } else if (AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
+            // ExtendS copies the sign bit, so extend its enable likewise
+            AstNodeExpr* const lhsp = extendp->lhsp()->unlinkFrBack();
+            AstExtendS* const enExtendp = extendp->cloneTree(false);
+            extendp->lhsp(lhsp);
+            enExtendp->lhsp(getEnExprBasedOnOriginalp(lhsp));
+            return enExtendp;
         } else {
             // Other expressions can only be z through a variable they read that may be z, e.g.
             // '^a' or '{a, a}' with a driven, non-tristate 'a' is never z, so is fully enabled.
