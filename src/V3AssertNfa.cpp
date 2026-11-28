@@ -4472,6 +4472,31 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // A goto repetition range that ends the property first matches at its minimum count, which
+    // decides the attempt (IEEE 1800-2023 16.9.2, 16.12.2), so its larger counts are dropped:
+    // their threads would outlive the attempt and fail it again on a later sync_reject_on. Under
+    // another abort, nested aborts, or an abort in the consequent of an implication, the attempts
+    // of the minimum count alone are not counted per attempt, so the range is kept there.
+    void dropEndGotoRangeMax(AstNodeExpr* nodep, bool inConsequent) {
+        bool underAbort = false;
+        while (true) {
+            if (AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
+                if (inConsequent || underAbort
+                    || abortp->kind().m_e != VAbortKind::SYNC_REJECT_ON) {
+                    return;
+                }
+                underAbort = true;
+                nodep = abortp->propp();
+            } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+                nodep = sexprp->exprp();
+            } else {
+                break;
+            }
+        }
+        AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep);
+        if (repp && repp->maxCountp()) pushDeletep(repp->maxCountp()->unlinkFrBack());
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
@@ -4507,6 +4532,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // disable iff, no assertion control
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
         const bool countMatches = countsMatches(assertp);
+        // A negated property passes on each failure of its operand, which the range would replay
+        if (!coverp && !negated) dropEndGotoRangeMax(seqBodyp, parts.hasImplication);
         // Inherit module defaults (IEEE 14.12, 16.15) when assertion has none.
         if (!propp->sensesp() && m_defaultClockingp) {
             propp->addSensesp(m_defaultClockingp->sentreep()->sensesp()->cloneTree(true));
