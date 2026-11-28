@@ -123,6 +123,9 @@ public:
     // Emit element j as an SMT bit-vector literal; scalar pins use element zero.
     virtual void emitConcreteValue(std::ostream& s, int j = 0) const;
     virtual int totalWidth() const;
+    // Number of elements; none for a variable of no width, as a class handle a constraint
+    // reads, which the solver rejects
+    int elementCount() const { return m_width ? totalWidth() / m_width : 0; }
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
         m_arrVarsRefp = arrVarsRefp;

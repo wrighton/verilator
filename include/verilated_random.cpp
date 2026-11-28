@@ -1572,7 +1572,7 @@ VlRandomizer::FreeElements VlRandomizer::freeElements() const {
     for (const auto& var : m_vars) {
         if (named.count(var.first) || isFrozenVar(var.first, *var.second)) continue;
         if (var.second->dimension() > 0) var.second->setArrayInfo(arrVarsp);
-        for (int j = 0; j < var.second->totalWidth() / var.second->width(); ++j) {
+        for (int j = 0; j < var.second->elementCount(); ++j) {
             elements.emplace_back(var.second.get(), j);
         }
     }
@@ -1631,7 +1631,7 @@ void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
-        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+        for (int j = 0; j < var.elementCount(); ++j) {
             const std::string term = randcElementTerm(var, j);
             const auto usedIt = m_randcUsedValues.find(term);
             if (usedIt == m_randcUsedValues.end()) continue;
@@ -1650,7 +1650,7 @@ void VlRandomizer::recordRandcValues() {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
-        for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+        for (int j = 0; j < var.elementCount(); ++j) {
             std::ostringstream val;
             var.emitConcreteValue(val, j);
             m_randcUsedValues[randcElementTerm(var, j)].insert(val.str());
@@ -1725,7 +1725,7 @@ static size_t elemBytes(const VlRandomVar& var) {
 void VlRandomizer::keepValues(const VlRandomVar& var, KeptValues& valuesr) {
     const size_t bytes = elemBytes(var);
     std::string values;
-    for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+    for (int j = 0; j < var.elementCount(); ++j) {
         values.append(static_cast<const char*>(var.datap(j)), bytes);
     }
     valuesr.emplace_back(var.name(), std::move(values));
@@ -2560,8 +2560,7 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         }
         // Pin each var, or each array element, to its current value
         if (pinCurrent) {
-            const int elements
-                = var.second->dimension() ? var.second->totalWidth() / var.second->width() : 1;
+            const int elements = var.second->dimension() ? var.second->elementCount() : 1;
             for (int j = 0; j < elements; ++j) {
                 os << "(assert (=";
                 var.second->emitElement(os, j);
@@ -2572,7 +2571,7 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         }
         const auto domainIt = m_enumDomains.find(var.first);
         if (domainIt == m_enumDomains.end()) continue;
-        for (int j = 0; j < var.second->totalWidth() / var.second->width(); ++j) {
+        for (int j = 0; j < var.second->elementCount(); ++j) {
             os << "(assert (let ((__Ve";
             var.second->emitElement(os, j);
             os << ")) " << domainIt->second << "))\n";
@@ -2860,7 +2859,7 @@ int VlRandomizer::bsat(VlSolverSession& sess, size_t bound, std::vector<Witness>
     std::vector<std::pair<std::string, int>>& order = m_ug2.bsatOrder;
     order.clear();
     for (const auto& var : m_vars) {
-        const int elementCount = var.second->totalWidth() / var.second->width();
+        const int elementCount = var.second->elementCount();
         for (int j = 0; j < elementCount; ++j) order.emplace_back(var.first, j);
     }
 
@@ -3088,7 +3087,7 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
         // variables, though not kept, so a size equal to one takes its range (fastTargets).
         if (m_sizeSolve && var.second->dimension()) continue;
         const int width = var.second->width();
-        for (int j = 0; j < var.second->totalWidth() / width; ++j) {
+        for (int j = 0; j < var.second->elementCount(); ++j) {
             terms.push_back({var.second.get(), j, 0, width, static_cast<int>(terms.size())});
         }
     }
@@ -4988,7 +4987,7 @@ bool VlRandomizer::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
             // Nor one with rand_mode off, which keeps its value (IEEE 1800-2023 18.8)
             if (isFrozenVar(varp->name(), *varp)) return;
             const int width = varp->width();
-            for (int j = 0; j < varp->totalWidth() / width; ++j) {
+            for (int j = 0; j < varp->elementCount(); ++j) {
                 std::ostringstream text;
                 varp->emitElement(text, j);
                 if (!spreadTexts.insert(text.str()).second) continue;
