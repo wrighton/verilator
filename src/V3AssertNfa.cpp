@@ -1651,9 +1651,16 @@ class SvaNfaBuilder final {
                 VL_DO_DANGLING(lhsCondp->deleteTree(), lhsCondp);
             }
         }
-        if (canFail && wantBoolLeaf && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp))) {
+        // A cover property counts an attempt once, at its first match (IEEE 1800-2023 16.14.3),
+        // which the tracking of the operands of an attempt gives too
+        const bool coversAttempts = m_noEosFailure && !m_isCoverSeq && !m_isSeqEvent
+                                    && !m_inAntecedent && !m_inMergeFallback;
+        if ((canFail || coversAttempts) && wantBoolLeaf
+            && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp))) {
             const BuildResult fixedOr = buildFixedSeqOrProp(lhsp, rhsp, entryVtxp, flp);
             if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
+        }
+        if (canFail && wantBoolLeaf && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp))) {
             if (isPlainBoolean(lhsp) && isPropertyOperand(rhsp) && !boolOrKeepsMerge(lhsp, rhsp)) {
                 return buildBoolOrProp(lhsp, rhsp, entryVtxp, flp);
             }
@@ -1713,8 +1720,18 @@ class SvaNfaBuilder final {
                 new AstLogOr{flp, sampledClone(lhs.finalCondp), sampledClone(rhs.finalCondp)},
                 flp);
         } else {
-            guardedLink(lhs.termVertexp, mergeVtxp, sampledClone(lhs.finalCondp), flp);
-            guardedLink(rhs.termVertexp, mergeVtxp, sampledClone(rhs.finalCondp), flp);
+            // In a cover property an operand ending in a ranged delay also matches on the
+            // ticks of its window before the last, from its mid-window sources. An asserted
+            // 'or' keeps the passes of such an operand on the last tick, as its earlier ones
+            // would pass an attempt again there.
+            for (const BuildResult* const operandp : {&lhs, &rhs}) {
+                std::vector<SvaStateVertex*> sources;
+                if (coversAttempts) sources = operandp->midSources;
+                sources.push_back(operandp->termVertexp);
+                for (SvaStateVertex* const srcp : sources) {
+                    guardedLink(srcp, mergeVtxp, sampledClone(operandp->finalCondp), flp);
+                }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
+            }
         }
         freeUnlinkedCondp(lhs.finalCondp);
         freeUnlinkedCondp(rhs.finalCondp);
