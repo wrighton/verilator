@@ -145,6 +145,8 @@ class UnknownVisitor final : public VNVisitor {
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
     bool m_caseValue = false;  // In the value of a case item, see visit(AstNodeExpr*)
+    // Actuals of the output arguments of the current call, written by V3Task's copy-out
+    std::unordered_set<const AstNode*> m_outArgps;
 
     // METHODS
 
@@ -1062,11 +1064,27 @@ class UnknownVisitor final : public VNVisitor {
     // keep it in range, so it writes only its bits in range (IEEE 1800-2023 11.5.1), of the
     // matching bits of the value assigned. Return whether replaced, taking 'lsbp'; else the
     // write is only guarded by its position.
+    AstVarRef* newOutsideBitsp(AstSel* selp, int64_t width) {
+        // A write of 'width' bits of 'selp' outside its storage, to a new temporary variable
+        FileLine* const fl = selp->fileline();
+        AstNodeDType* const dtypep
+            = selp->findBitOrLogicDType(static_cast<int>(width), static_cast<int>(width),
+                                        VSigning::UNSIGNED, selp->dtypep()->isFourstate());
+        AstVar* const varp
+            = new AstVar{fl, VVarType::MODULETEMP, m_lvboundNames.get(selp), dtypep};
+        addVar(varp);
+        return new AstVarRef{fl, varp, VAccess::WRITE};
+    }
     bool replacePartWrite(AstSel* nodep, AstNodeExpr* lsbp, uint32_t maxmsb) {
         // A release of a constant part-select is narrowed as its force is
         AstRelease* const releasep = VN_CAST(nodep->backp(), Release);
         AstNodeAssign* const assignp = VN_CAST(nodep->backp(), NodeAssign);
-        if (releasep ? releasep->lhsp() != nodep : !assignp || assignp->lhsp() != nodep) {
+        // An output or inout argument of a call
+        AstArg* const argp = VN_CAST(nodep->backp(), Arg);
+        // An output argument, which V3Task's copy-out assignment writes
+        const bool outArg = m_outArgps.count(nodep);
+        if (!argp
+            && (releasep ? releasep->lhsp() != nodep : !assignp || assignp->lhsp() != nodep)) {
             return false;
         }
         FileLine* const fl = nodep->fileline();
@@ -1093,6 +1111,21 @@ class UnknownVisitor final : public VNVisitor {
             AstSel* const newp
                 = new AstSel{fl, nodep->fromp()->unlinkFrBack(), static_cast<int>(low), count};
             newp->user1(true);
+            if (argp) {
+                // The call writes the bits outside the storage to temporaries, discarded
+                AstNodeExpr* targetp = newp;
+                if (low > lsb) {
+                    targetp = new AstConcat{fl, targetp, newOutsideBitsp(nodep, low - lsb)};
+                }
+                if (lsb + width > high) {
+                    targetp
+                        = new AstConcat{fl, newOutsideBitsp(nodep, lsb + width - high), targetp};
+                }
+                nodep->replaceWith(targetp);
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
+                return true;
+            }
             nodep->replaceWith(newp);
             if (assignp) {
                 AstNodeExpr* const rhsp = assignp->rhsp()->unlinkFrBack();
@@ -1102,10 +1135,14 @@ class UnknownVisitor final : public VNVisitor {
             VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
             return true;
         }
-        // A variable position, of a blocking, nonblocking or continuous assignment: marked, to
-        // write only the bits in range at runtime (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment
-        // delay keeps the marked write, as V3Timing captures its position then.
-        if (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly) && !VN_IS(assignp, AssignW)) {
+        // A variable position, of a blocking, nonblocking or continuous assignment or of an
+        // output argument: marked, to write only the bits in range at runtime
+        // (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment delay keeps the marked write, as
+        // V3Timing captures its position then.
+        if (!outArg
+            && (argp
+                || (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)
+                    && !VN_IS(assignp, AssignW)))) {
             return false;
         }
         if (valueWidth + width >= AstSel::FAR_POSITION) return false;
@@ -1123,7 +1160,9 @@ class UnknownVisitor final : public VNVisitor {
             posp->dtypeSetBitOrLogicSized(posp->width(), VSigning::SIGNED, fourstate);
         }
         if (posp->width() > VL_QUADSIZE) {
-            if (!posp->isRepeatable() || costlyToCopy(posp)) {
+            // An output argument's copy-out assignment is not made yet to hold the read before
+            // it, so its position, repeatable after V3LiftExpr, is copied
+            if (!posp->isRepeatable() || (!outArg && costlyToCopy(posp))) {
                 AstVar* const varp = createAddTemp(posp);
                 assignp->addHereThisAsNext(
                     new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, posp});
@@ -1302,12 +1341,16 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     void visit(AstNodeFTaskRef* nodep) override {
+        VL_RESTORER_CLEAR(m_outArgps);
         // An element passed by reference is an lvalue, even to a 'const ref' argument, which
         // only reads it (IEEE 1800-2023 13.5.2), and so is each element of an outer dimension,
         // of any array kind, or struct it is selected from, e.g. 'a[i][j]', 'q[i][k][j]' of
         // 'q[3][$][2]', or 'a[i].m'. Index expressions keep their form as reads.
         for (const auto& tconnect :
              V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
+            if (tconnect.first->isWritable() && !tconnect.first->isNonOutput()) {
+                m_outArgps.emplace(tconnect.second->exprp());
+            }
             if (!tconnect.first->isRef() && !tconnect.first->isConstRef()) continue;
             for (AstNodeExpr* exprp = tconnect.second->exprp(); exprp;) {
                 if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) selp->user3(true);
