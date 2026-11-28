@@ -478,6 +478,7 @@ class WidthVisitor final : public VNVisitor {
     // Variable of the bits of an output stream connected to the instance array whose elements are
     // being connected, by the formal (see pinInstArrayStream)
     std::unordered_map<const AstVar*, AstVar*> m_arrayStreamVarps;
+    V3UniqueNames m_streamWarnedNames;  // State of stream checks warning of a width once
     VMemberMap m_memberMap;  // Member names cached for fast lookup
     VDouble0 m_statIfaceMemberSteps;  // Interface items examined, or lookups, for member refs
     std::unordered_map<const AstModport*, std::unordered_map<string, const AstNode*>>
@@ -12546,6 +12547,7 @@ class WidthVisitor final : public VNVisitor {
             VL_RESTORER_COPY(m_enumTempNames);
             VL_RESTORER_COPY(m_insideTempNames);
             VL_RESTORER_COPY(m_bitstreamTempNames);
+            VL_RESTORER_COPY(m_streamWarnedNames);
             VL_RESTORER(m_modep);
             m_modep = nodep;
             // Collect local variables for ASSIGNIN hierarchical reference check
@@ -16293,6 +16295,7 @@ public:
         : m_enumTempNames{"__Venum"}
         , m_insideTempNames{"__VInside"}
         , m_bitstreamTempNames{"__Vbitstream"}
+        , m_streamWarnedNames{"__VstreamWarned"}
         , m_paramsOnly{paramsOnly}
         , m_doGenerate{doGenerate} {}
     AstNode* mainAcceptEdit(AstNode* nodep) {
@@ -17068,12 +17071,26 @@ public:
     }
     // Queue a run-time check of a stream, of dynamically sized operand fromp if not null, else
     // of 'bits' bits, to add before procedural assignment anchorp, else as a process beside
-    // anchorp (see AstStreamCheck)
+    // anchorp (see AstStreamCheck). One evaluated also without a change, of a continuous
+    // assignment or in a combinational process, warns of a width once in a row, by a state of
+    // its own in the instance.
     void queueStreamCheck(AstNode* anchorp, FileLine* flp, AstNodeExpr* fromp, uint32_t bits,
-                          uint32_t minBits, uint32_t maxBits, uint32_t unitBits) {
-        m_streamChecks.emplace_back(
-            anchorp, new AstStreamCheck{flp, fromp ? fromp->cloneTreePure(false) : nullptr, bits,
-                                        minBits, maxBits, unitBits});
+                          uint32_t minBits, uint32_t maxBits, uint32_t unitBits, bool once) {
+        AstStreamCheck* const checkp = new AstStreamCheck{
+            flp, fromp ? fromp->cloneTreePure(false) : nullptr, bits, minBits, maxBits, unitBits};
+        if (once) {
+            AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP,
+                                            m_streamWarnedNames.get(cvtToStr(flp->lineno())),
+                                            checkp->findUInt64DType()};
+            varp->setIgnoreSchedWrite();  // Written only by the check, so no UNOPTFLAT
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modep->addStmtsp(varp);
+            iterate(varp);
+            AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::READWRITE};
+            refp->didWidth(true);
+            checkp->warnedp(refp);
+        }
+        m_streamChecks.emplace_back(anchorp, checkp);
     }
     // Check the stream of streaming assignment nodep at run time: the stream of dynamically
     // sized operand fromp if not null, else a stream of 'bits' bits
@@ -17092,7 +17109,16 @@ public:
         } else {
             return;
         }
-        queueStreamCheck(anchorp, nodep->fileline(), fromp, bits, minBits, maxBits, unitBits);
+        // A combinational process is evaluated also without a change, as a continuous
+        // assignment is
+        const AstAlways* const alwaysp = VN_CAST(m_procedurep, Always);
+        const bool once = anchorp == m_procedurep
+                          || (alwaysp
+                              && (alwaysp->keyword() == VAlwaysKwd::ALWAYS_COMB
+                                  || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH
+                                  || (alwaysp->sentreep() && alwaysp->sentreep()->hasCombo())));
+        queueStreamCheck(anchorp, nodep->fileline(), fromp, bits, minBits, maxBits, unitBits,
+                         once);
     }
     // Check at run time the queue of bits a stream of several operands, among which a dynamically
     // sized one, is streamed into, if sourcep is one (see packDynamicOperands), once filled
@@ -17134,12 +17160,14 @@ public:
         if (!pinp->modVarp()->direction().isWritable()) {
             // Into an input
             if (checkedStreamOperand(streamp->lhsp())) {
-                queueStreamCheck(m_cellp, pinp->fileline(), streamp->lhsp(), 0, 0, portBits, 0);
+                queueStreamCheck(m_cellp, pinp->fileline(), streamp->lhsp(), 0, 0, portBits, 0,
+                                 true);
             }
         } else if (const int unitBits = dynamicStreamUnitBits(streamp->lhsp()->dtypep())) {
             // From an output, unpacked into whole elements
             if (portBits % unitBits) {
-                queueStreamCheck(m_cellp, pinp->fileline(), nullptr, portBits, 0, 0, unitBits);
+                queueStreamCheck(m_cellp, pinp->fileline(), nullptr, portBits, 0, 0, unitBits,
+                                 true);
             }
         }
     }
