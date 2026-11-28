@@ -168,11 +168,12 @@ public:
         return false;
     }
 };
-// The sensitivity tree, from 'finder', of a hybrid process run by a change of any of 'vscps',
-// in the order 'procp' reads them, or of the bits 'triggers' lists
+// The sensitivity tree, from 'finder', of a process run by a change of any of 'vscps', in the
+// order 'procp' reads them, or of the bits 'triggers' lists: a hybrid one, also run at time zero,
+// or for 'edge' ET_CHANGED, a clocked one
 AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
-                          const ReadRangesList& triggers);
+                          const ReadRangesList& triggers, VEdgeType edge = VEdgeType::ET_HYBRID);
 
 // The only process writing each variable, or nullptr if it has other writers
 using SoleWriterMap = std::unordered_map<const AstVarScope*, const AstNodeProcedure*>;
