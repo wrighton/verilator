@@ -1,0 +1,42 @@
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:15:41: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) g or (not (reject_on (f) b))) n++;
+      |                                         ^~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:17:36: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   17 |   assert property (@(posedge clk) (not (accept_on (f) b)) and g);
+      |                                    ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:18:42: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   18 |   assert property (@(posedge clk) g and (not (reject_on (f) (c |-> b))));
+      |                                          ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:19:49: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   19 |   assert property (@(posedge clk) (e ##1 b) or (not (c |=> b)));
+      |                                                 ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:20:40: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) c or not (b ##1 c));
+      |                                        ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:21:40: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   21 |   assert property (@(posedge clk) c or not (b ##[1:2] c));
+      |                                        ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:22:40: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) g or not (b [*2]));
+      |                                        ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:23:55: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) sync_reject_on (e) (not (b [-> 2:3])));
+      |                                                       ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:24:50: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   24 |   assert property (@(posedge clk) accept_on (e) (not (b [-> 2:3])));
+      |                                                  ^~~
+%Error-UNSUPPORTED: t/t_property_not_multicycle_unsup.v:25:35: Unsupported: 'not' of a multi-cycle operand inside another property operator.
+                                                             : ... note: In instance 't'
+   25 |   assert property (@(posedge clk) not (b until c) or c) n++;
+      |                                   ^~~
+%Error: Exiting due to
