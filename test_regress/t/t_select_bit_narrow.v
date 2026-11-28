@@ -114,6 +114,45 @@ module t;
     p = '1;
     return 1'b1;
   endfunction
+  task automatic set8(output bit [7:0] o);
+    o = 8'hff;
+  endtask
+  task automatic inc8(inout bit [7:0] o);
+    o = o + 8'h11;
+  endtask
+  function automatic int set8_ret(output bit [7:0] o);
+    o = 8'hff;
+    return 7;
+  endfunction
+  task automatic set12(output bit [11:0] o);
+    o = 12'hb2d;
+  endtask
+  task automatic set3(output bit [2:0] o);
+    o = 3'b101;
+  endtask
+  task automatic set4s(output bit signed [3:0] o);
+    o = -4'sd5;
+  endtask
+  task automatic set4_twice(output bit [3:0] o, output bit [3:0] p);
+    o = 4'b1001;
+    p = 4'b1010;
+  endtask
+  task automatic set_reals(output int i, output real r, inout real x, inout bit [3:0] p);
+    i = 7;
+    r = 2.0;
+    x = x + 1.0;
+    p = 4'h9;
+  endtask
+  task automatic inc10_set4(inout bit [9:0] o, inout bit [3:0] p);
+    o = o + 10'h1;
+    p = 4'h9;
+  endtask
+  task automatic inc6(inout bit [5:0] o);
+    o = o + 6'h1;
+  endtask
+  task automatic inc10(inout bit [9:0] o);
+    o = o + 10'h1;
+  endtask
   task automatic inc_wide_twice(inout bit [6:0] v, input int k);
     // verilator lint_off SELRANGE
     inc_wide(v[k+:70]);
@@ -2085,6 +2124,158 @@ module t;
       inc_wide(s7[k65+lut[ki-1]+lut[ki]+lut[ki+1]+lut[ki+2]+lut[ki-1]+lut[ki]+lut[ki+1]+:70]);
       `checkh(s7, 7'h07);
       // verilator lint_on SELRANGE
+    end
+
+    begin
+      // Test: an output or inout argument of a concatenation writes only the bits in range of
+      // its part-selects, and reads them as the default outside
+      bit [7:0] a;
+      logic [7:0] l;
+      bit [3:0] b;
+      bit [1:0] c;
+      int r;
+      // verilator lint_off SELRANGE
+      a = '0;
+      b = '0;
+      set8({a[next_pos(-2)+:4], b});
+      `checkh(a, 8'h03);
+      `checkh(b, 4'hf);
+      a = '0;
+      b = '0;
+      set8({a[next_pos(6)+:4], b});
+      `checkh(a, 8'hc0);
+      `checkh(b, 4'hf);
+      a = 8'h01;
+      set8({a[next_pos(7)+:4], b});
+      `checkh(a, 8'h81);
+      a = '0;
+      set8({a[5:2], b});
+      `checkh(a, 8'h3c);
+      l = '0;
+      set8({l[next_pos(-2)+:4], b});
+      `checkh(l, 8'h03);
+      a = '0;
+      b = '0;
+      c = '0;
+      set8({c, {a[next_pos(-2)+:2], b}});
+      `checkh(a, 8'h00);
+      `checkh(b, 4'hf);
+      `checkh(c, 2'h3);
+      a = '0;
+      b = '0;
+      r = set8_ret({a[next_pos(-1)+:4], b});
+      `checkh(a, 8'h07);
+      `checkh(r, 7);
+      a = 8'h05;
+      b = 4'h1;
+      inc8({a[next_pos(-2)+:4], b});
+      `checkh(a, 8'h05);
+      `checkh(b, 4'h2);
+      a = 8'h50;
+      b = 4'h1;
+      inc8({a[next_pos(6)+:4], b});
+      `checkh(a, 8'h90);
+      `checkh(b, 4'h2);
+      a = 8'h20;
+      b = 4'hf;
+      inc8({a[next_pos(5)+:4], b});
+      `checkh(a, 8'h60);
+      `checkh(b, 4'h0);
+      // verilator lint_on SELRANGE
+    end
+
+    begin
+      // Test: an argument of another width than its formal is converted as by an assignment,
+      // its part-selects written only in range
+      bit [7:0] a;
+      bit [6:0] s7;
+      bit [3:0] b4;
+      bit [2:0] q;
+      bit signed [7:0] sv8;
+      // verilator lint_off WIDTH
+      // verilator lint_off SELRANGE
+      a = 8'h96;
+      q = 3'h3;
+      set12({a[next_pos(-2)+:4], q});
+      `checkh(a, 8'h95);
+      `checkh(q, 3'h5);
+      a = 8'h96;
+      q = 3'h3;
+      set12({a[next_pos(6)+:4], q});
+      `checkh(a, 8'h56);
+      `checkh(q, 3'h5);
+      a = 8'h96;
+      q = 3'h3;
+      inc6({a[next_pos(-2)+:4], q});
+      `checkh(a, 8'h94);
+      `checkh(q, 3'h4);
+      a = 8'h96;
+      q = 3'h3;
+      inc10({a[next_pos(-2)+:4], q});
+      `checkh(a, 8'h96);
+      `checkh(q, 3'h4);
+      s7 = '0;
+      set3(s7[next_pos(-2)+:4]);
+      `checkh(s7, 7'h01);
+      s7 = '0;
+      set12(s7[next_pos(-1)+:4]);
+      `checkh(s7, 7'h06);
+      s7 = 7'h7f;
+      set3(s7[2+:4]);
+      `checkh(s7, 7'h57);
+      b4 = 4'hf;
+      q = '0;
+      set3({b4, q});
+      `checkh(b4, 4'h0);
+      `checkh(q, 3'h5);
+      b4 = '0;
+      q = '0;
+      set12({b4, q});
+      `checkh(b4, 4'h5);
+      `checkh(q, 3'h5);
+      sv8 = -8'sd2;
+      inc10(sv8);
+      `checkh(sv8, -8'sd1);
+      a = 8'h96;
+      q = '0;
+      set4s({a[next_pos(-1)+:4], q});
+      `checkh(a, 8'h97);
+      `checkh(q, 3'h3);
+      a = 8'h96;
+      q = '0;
+      set4s({a[next_pos(6)+:4], q});
+      `checkh(a, 8'hd6);
+      `checkh(q, 3'h3);
+      // Arguments are copied out in order
+      a = '0;
+      set4_twice({a[next_pos(2)+:2], a[1:0]}, a[3:0]);
+      `checkh(a, 8'h0a);
+      a = '0;
+      sv8 = -8'sd2;
+      inc10_set4(sv8, a[next_pos(-2)+:4]);
+      `checkh(sv8, -8'sd1);
+      `checkh(a, 8'h02);
+      begin
+        real rv;
+        int iv;
+        int jv;
+        rv = 0.0;
+        iv = 0;
+        jv = 4;
+        a = '0;
+        // verilator lint_off REALCVT
+        set_reals(rv, iv, jv, a[next_pos(-2)+:4]);
+        // verilator lint_on REALCVT
+        `checkh(int'(rv), 7);
+        `checkh(iv, 2);
+        `checkh(jv, 5);
+        `checkh(a, 8'h02);
+      end
+      a = '0;
+      set4s(a[1+:6]);
+      `checkh(a, 8'h76);
+      // verilator lint_on SELRANGE
+      // verilator lint_on WIDTH
     end
 
     $write("*-* All Finished *-*\n");
