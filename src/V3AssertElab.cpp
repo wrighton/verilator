@@ -462,7 +462,8 @@ class AssertElabVisitor final : public VNVisitor {
              belowp = abovep, abovep = abovep->aboveLoopp()) {
             if (VN_IS(abovep, SExpr) || VN_IS(abovep, SConsRep) || VN_IS(abovep, SGotoRep)
                 || VN_IS(abovep, SNonConsRep) || VN_IS(abovep, SIntersect)
-                || VN_IS(abovep, SWithin) || VN_IS(abovep, SThroughout)) {
+                || VN_IS(abovep, SFirstMatch) || VN_IS(abovep, SWithin)
+                || VN_IS(abovep, SThroughout)) {
                 return true;
             }
             const AstImplication* const implp = VN_CAST(abovep, Implication);
