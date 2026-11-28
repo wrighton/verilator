@@ -3818,6 +3818,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                           << " search start due to inlinedDots=" << inlinedDots);
         return dotSymp;
     }
+    bool outsideModule(const VSymEnt* symp) const {
+        // Whether a symbol found is not of the current module, nor of its blocks
+        for (symp = symp->parentp(); symp; symp = symp->parentp()) {
+            if (symp == m_modSymp) return false;
+            if (!VN_IS(symp->nodep(), NodeBlock) && !VN_IS(symp->nodep(), GenBlock)) return true;
+        }
+        return true;
+    }
     string resolvedScopePath(const VSymEnt* symp) const {
         // Use the resolved symbol's ancestry, independent of the reference's spelling.
         // Descendants are module-relative; upward references retain their rooted path.
@@ -5151,6 +5159,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             }
                         }
                         refp->containsGenBlock(m_ds.m_genBlk);
+                        refp->viaInstance(outsideModule(foundp));
                         m_ds.m_dotText = "";
                         if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep) {
                             const string dotted = refp->dotted();

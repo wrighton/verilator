@@ -46,4 +46,11 @@ if test.verbose:
         verilator_run=True,
     )
 
+# A hierarchical reference into another instance is marked so in the tree dumps
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
+                   r'VARXREF .* \[VIAINST\]')
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
+    r'"type":"VARXREF"[^}]*"viaInstance":true')
+
 test.passes()
