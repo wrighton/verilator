@@ -258,6 +258,26 @@ module t (
     `checkd(sm.num(), 1);
   end
 
+  // Also for a string reached by such an index, which wakes the process on its change
+  // verilator lint_off UNOPTFLAT
+  string sx[2];
+  // verilator lint_on UNOPTFLAT
+  always @* sx[$c32(1)].putc(0, "Y");
+  int xcyc = 0;
+  always @(posedge clk) begin
+    xcyc <= xcyc + 1;
+    if (xcyc == 1) begin
+      sx[1] = "abc";
+    end
+    else if (xcyc == 2) begin
+      `checks(sx[1], "Ybc");
+      sx[1] = "uvw";
+    end
+    else if (xcyc == 3) begin
+      `checks(sx[1], "Yvw");
+    end
+  end
+
   // As an extension, a string that is a value, not a variable, is evaluated once, and its
   // source is left unchanged
   int vcalls;
