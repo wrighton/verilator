@@ -1960,11 +1960,58 @@ private:
         AstNodeExpr* const passCondp
             = nodep->isOverlapping() ? new AstLogAnd{flp, lhsp->cloneTreePure(false), rhsCopyp}
                                      : rhsCopyp;
-        AstBegin* const beginp = new AstBegin{flp, m_blockNames.get(""), loopp, true};
+        AstBegin* const beginp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
+        // An attempt of a negated weak until still pending at the end of simulation fails, as
+        // the until holds there (IEEE 1800-2023 F.5.3): the attempts pending are counted, and
+        // the final block reports the until holding for each, which the negation swaps
+        AstBegin* finalp = nullptr;
+        if (m_negated) {
+            AstVar* const activep = new AstVar{flp, VVarType::MODULETEMP, m_activeNames.get(""),
+                                               nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+            activep->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(activep);
+            const auto newAddp = [&](AstVar* varp, bool increment) -> AstNodeStmt* {
+                AstNodeExpr* const readp = new AstVarRef{flp, varp, VAccess::READ};
+                AstConst* const onep = new AstConst{flp, 1};
+                AstNodeExpr* const valuep
+                    = increment ? static_cast<AstNodeExpr*>(new AstAdd{flp, readp, onep})
+                                : new AstSub{flp, readp, onep};
+                return new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, valuep};
+            };
+            beginp->addStmtsp(newAddp(activep, true));
+            beginp->addStmtsp(loopp);
+            // A disable iff cancels the attempts started before it, also at end of simulation
+            AstNodeStmt* const decrementp = newAddp(activep, false);
+            if (AstVar* const countp = newDisableCountp(
+                    flp, new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                                       new AstConst{flp, 0}})) {
+                AstVar* const startp = newStartCountp(flp, beginp, countp);
+                beginp->addStmtsp(
+                    new AstIf{flp, newNotCancelledp(flp, startp, countp), decrementp});
+            } else {
+                beginp->addStmtsp(decrementp);
+            }
+            AstVar* const countp = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
+                                              nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+            countp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstLoop* const finalLoopp = new AstLoop{flp};
+            finalLoopp->addStmtsp(new AstLoopTest{
+                flp, finalLoopp,
+                new AstNeq{flp, new AstVarRef{flp, countp, VAccess::READ}, new AstConst{flp, 0}}});
+            finalLoopp->addStmtsp(new AstPExprClause{flp});
+            finalLoopp->addStmtsp(newAddp(countp, false));
+            finalp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
+            finalp->addDeclsp(countp);
+            finalp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, countp, VAccess::WRITE},
+                                            new AstVarRef{flp, activep, VAccess::READ}});
+            finalp->addStmtsp(finalLoopp);
+        } else {
+            beginp->addStmtsp(loopp);
+        }
         beginp->addStmtsp(
             new AstIf{flp, passCondp, new AstPExprClause{flp}, new AstPExprClause{flp, false}});
 
-        AstPExpr* const pexprp = new AstPExpr{flp, beginp, nodep->dtypep()};
+        AstPExpr* const pexprp = new AstPExpr{flp, beginp, finalp, nodep->dtypep()};
         pexprp->user1(1);
         nodep->replaceWith(pexprp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
