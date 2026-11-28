@@ -28,6 +28,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -679,6 +680,15 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             emitCFuncDecl(funcp, modp);
         }
     }
+    // Add to 'ancestorps' every class 'classp' inherits from
+    static void addAncestors(const AstClass* classp,
+                             std::unordered_set<const AstClass*>& ancestorps) {
+        for (const AstClassExtends* const extp : classp->extendspList()) {
+            if (ancestorps.emplace(extp->classp()).second)
+                addAncestors(extp->classp(), ancestorps);
+        }
+    }
+
     void emitAll(const AstNodeModule* modp) {
         // Include files required by this AstNodeModule
         if (const AstClass* const classp = VN_CAST(modp, Class)) {
@@ -707,8 +717,21 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         if (const AstClass* const classp = VN_CAST(modp, Class)) {
             puts(" : ");
             if (classp->extendsp()) {
+                // A virtual base inherited through another base is not listed again, as g++
+                // optimization walks every inheritance path: exponential in N for N levels
+                // of interface-class diamonds. Each ancestor is visited once per class with
+                // several bases, so this is linear in its ancestors.
+                std::unordered_set<const AstClass*> inheritedps;
+                if (classp->extendsp()->nextp()) {
+                    for (const AstClassExtends* const extp : classp->extendspList()) {
+                        addAncestors(extp->classp(), inheritedps);
+                    }
+                }
                 bool needComma = false;
                 for (const AstClassExtends* const extp : classp->extendspList()) {
+                    if (extp->classp()->useVirtualPublic() && inheritedps.count(extp->classp())) {
+                        continue;
+                    }
                     if (needComma) puts(", ");
                     // Use virtual only for interfaces for class inheritance
                     // (extends)
