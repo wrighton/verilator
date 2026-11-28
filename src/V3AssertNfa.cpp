@@ -185,6 +185,12 @@ public:
     SvaStateVertex* m_startVertexp = nullptr;  // Trigger/start vertex
     SvaStateVertex* m_matchVertexp = nullptr;  // Sequence-match terminal vertex
     std::vector<SvaStateVertex*> m_vacuousVertices;  // Vacuous success terminal per implication
+    // Of a property implication tracked per attempt, see buildFixedImplication, the terminal of
+    // its attempts passing nonvacuously, a thread each
+    SvaStateVertex* m_attemptPassVertexp = nullptr;
+    // Of a property implication tracked per attempt, the terminal of its attempts succeeding
+    // vacuously, a thread each
+    SvaStateVertex* m_attemptVacuousVertexp = nullptr;
 
     // Create a new state vertex
     SvaStateVertex* createStateVertex() { return new SvaStateVertex{&m_graph}; }
@@ -1548,6 +1554,7 @@ class SvaNfaBuilder final {
         unsigned keep;  // Alternatives held: that continue, or that pass if they end
         unsigned to;  // State at the next offset, or zero if the attempt ends
         int offset;  // The clock offset
+        bool matched;  // Whether an alternative has matched its antecedent
     };
     // Whether two lists of the checks of an offset check the same
     static bool sameChecks(const std::vector<AstNodeExpr*>& as,
@@ -1610,11 +1617,8 @@ class SvaNfaBuilder final {
                         }
                     }
                     const unsigned to = contMask ? contMask | (matched ? MATCHED : 0) : 0;
-                    // An attempt all of whose alternatives drop out holds vacuously
-                    if (contMask || matched) {
-                        if (!onTr({state, keep, to, offset})) return;
-                        if (to) next.emplace(to);
-                    }
+                    if (!onTr({state, keep, to, offset, matched})) return;
+                    if (to) next.emplace(to);
                     if (!subGroups) break;
                 }
             }
@@ -1734,6 +1738,14 @@ class SvaNfaBuilder final {
         SvaStateVertex* const matchVtxp = scopedCreateVertex();
         SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
         sinkVtxp->m_isRejectSink = true;
+        // The attempts of the property itself each pass once, vacuously when all their
+        // alternatives drop out (IEEE 1800-2023 16.14.1)
+        SvaStateVertex* vacuousVtxp = nullptr;
+        if (entryVtxp == m_graph.m_startVertexp) {
+            vacuousVtxp = m_graph.createStateVertex();
+            m_graph.m_attemptPassVertexp = matchVtxp;
+            m_graph.m_attemptVacuousVertexp = vacuousVtxp;
+        }
         // Vertices of the current offset, by state, and those entering the delay to the next
         std::map<unsigned, SvaStateVertex*> livep{{impl.startState(), entryVtxp}};
         std::map<unsigned, SvaStateVertex*> holdp;
@@ -1761,10 +1773,12 @@ class SvaNfaBuilder final {
                 }
             },
             [&](const FixedImplTransition& tr) {
+                if (!tr.to && !tr.matched && !vacuousVtxp) return true;
                 AstNodeExpr* const condp = newFixedImplCondp(impl, tr, flp);
                 if (!tr.to) {
-                    // Every alternative that matched its antecedent passed
-                    guardedLink(livep.at(tr.from), matchVtxp, condp, flp);
+                    // Every alternative that matched its antecedent passed, or none matched
+                    guardedLink(livep.at(tr.from), tr.matched ? matchVtxp : vacuousVtxp, condp,
+                                flp);
                     return true;
                 }
                 SvaStateVertex*& toVtxp = holdp[tr.to];
@@ -3260,6 +3274,8 @@ class SvaNfaLowering final {
         AstNodeExpr* threadFailCountp = nullptr;  // Number of threads rejected on this tick
         // Antecedents ending without a match this tick, vacuous successes, if tracked
         AstNodeExpr* antecedentEndCountp = nullptr;
+        // Attempts passing nonvacuously this tick, if tracked per attempt
+        AstNodeExpr* attemptPassCountp = nullptr;
         AstNodeExpr* vacuousp = nullptr;  // Vacuous success of an implication, if tracked
         AstNodeExpr* successCountp = nullptr;  // Matches and vacuous successes on this tick
         // Rejections on this tick, of threads and at the end of the sequence
@@ -3753,6 +3769,17 @@ class SvaNfaLowering final {
         }
     }
 
+    // The attempts reaching vtxp, a terminal of the attempts of a property implication tracked
+    // per attempt, while not killed or disabled
+    AstNodeExpr* newAttemptEndCountp(LowerCtx& c, const SvaStateVertex* vtxp) {
+        AstNodeExpr* livep = notKillActive(c);
+        if (c.disableExprp) {
+            livep = new AstLogAnd{c.flp, livep,
+                                  new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)}};
+        }
+        return new AstCond{c.flp, livep, vtxp->datap()->stateCountSigp->cloneTreePure(false),
+                           newTypedConstp(c.flp, m_u32DTypep, 0)};
+    }
     // The number of attempts whose antecedent of the implication of the property ends without
     // a match on this tick, which then succeed vacuously (IEEE 1800-2023 16.12.7): with one
     // thread per attempt, a thread of the antecedent, or an attempt starting, that no transition
@@ -4023,7 +4050,12 @@ class SvaNfaLowering final {
         sigs.rejectBasep = gateNotKill(c, sigs.rejectBasep);
         sigs.throughoutRejectp = gateNotKill(c, sigs.throughoutRejectp);
 
-        if (c.trackAntecedentEnd) sigs.antecedentEndCountp = newAntecedentEndCountp(c);
+        if (c.trackAntecedentEnd && c.graph.m_attemptVacuousVertexp) {
+            sigs.antecedentEndCountp = newAttemptEndCountp(c, c.graph.m_attemptVacuousVertexp);
+            sigs.attemptPassCountp = newAttemptEndCountp(c, c.graph.m_attemptPassVertexp);
+        } else if (c.trackAntecedentEnd) {
+            sigs.antecedentEndCountp = newAntecedentEndCountp(c);
+        }
 
         // Clean up intermediate state signals. These are orphan subtrees
         // (never linked into the enclosing AST); deleteTree() is immediate
@@ -4995,7 +5027,7 @@ class AssertNfaVisitor final : public VNVisitor {
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
                          AstNodeExpr* antecedentEndCountp, AstNodeExpr* rejectCountp,
-                         AstNodeExpr* antecedentRejectp) {
+                         AstNodeExpr* antecedentRejectp, AstNodeExpr* attemptPassCountp) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -5065,12 +5097,19 @@ class AssertNfaVisitor final : public VNVisitor {
                                   assertPassOnCond(flp, assertp->userType(), assertp->directive(),
                                                    /*vacuous=*/true),
                                   antecedentEndCountp, newTypedConstp(flp, u32DTypep(), 0)};
-                AstNodeExpr* const nonvacuousp
-                    = new AstLogAnd{flp, matchp,
-                                    assertPassOnCond(flp, assertp->userType(),
-                                                     assertp->directive(), /*vacuous=*/false)};
+                AstNodeExpr* const nonvacuousOnp = assertPassOnCond(
+                    flp, assertp->userType(), assertp->directive(), /*vacuous=*/false);
+                // The attempts passing, if counted, or else a match
+                AstNodeExpr* nonvacuousCountp;
+                if (attemptPassCountp) {
+                    nonvacuousCountp = new AstCond{flp, nonvacuousOnp, attemptPassCountp,
+                                                   newTypedConstp(flp, u32DTypep(), 0)};
+                    VL_DO_DANGLING(matchp->deleteTree(), matchp);
+                } else {
+                    nonvacuousCountp = newCountp(flp, new AstLogAnd{flp, matchp, nonvacuousOnp});
+                }
                 addCountedPassActions(assertAssertp,
-                                      new AstAdd{flp, vacuousCountp, newCountp(flp, nonvacuousp)});
+                                      new AstAdd{flp, vacuousCountp, nonvacuousCountp});
             } else if (matchp && parts.hasImplication) {
                 // Without a match per attempt, the pass of a delayed antecedent follows from no
                 // rejection. After Off, only the attempts already executing still pass.
@@ -5514,9 +5553,10 @@ class AssertNfaVisitor final : public VNVisitor {
         // Without a split by its antecedent's value, an implication's vacuous successes are
         // its antecedent's threads ending, when each attempt has one, also with a negated
         // consequent, whose nonvacuous successes are its operand failing
-        const bool trackAntecedentEnd = needMatch && parts.hasImplication && !parts.isFollowedBy
-                                        && !splitsImplicationPasssp(assertp, parts)
-                                        && oneThreadPerAttempt(parts.triggerExprp);
+        const bool trackAntecedentEnd
+            = needMatch && parts.hasImplication && !parts.isFollowedBy
+              && !splitsImplicationPasssp(assertp, parts)
+              && (oneThreadPerAttempt(parts.triggerExprp) || graph.m_attemptVacuousVertexp);
 
         // The rejected threads of a negated property's operand are passes of the property,
         // vacuous when the antecedent of a followed-by does not match, and its matches and
@@ -5565,7 +5605,8 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
                         replayFails ? threadFailCountp : signals.successCountp,
-                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
+                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp,
+                        signals.attemptPassCountp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
