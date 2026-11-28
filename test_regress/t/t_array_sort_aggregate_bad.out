@@ -1,0 +1,121 @@
+%Error: t/t_array_sort_aggregate_bad.v:47:8: Array method 'sort' attempts to order elements of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   47 |     fs.sort;
+      |        ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_sort_aggregate_bad.v:48:8: Array method 'rsort' attempts to order elements of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   48 |     qs.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:49:8: Array method 'sort' attempts to order elements of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   49 |     ds.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:50:8: Array method 'rsort' attempts to order elements of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   50 |     fa.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:51:8: Array method 'sort' attempts to order elements of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   51 |     qa.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:52:8: Array method 'rsort' attempts to order elements of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   52 |     da.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:53:8: Array method 'sort' attempts to order elements of type 'int$[$]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   53 |     fq.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:54:8: Array method 'rsort' attempts to order elements of type 'int$[$]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   54 |     qq.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:55:8: Array method 'sort' attempts to order elements of type 'int$[$]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   55 |     dq.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:56:8: Array method 'rsort' attempts to order by a 'with' clause of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   56 |     fs.rsort with (item);
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:57:8: Array method 'rsort' attempts to order elements of type 'union t.un_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   57 |     fu.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:58:8: Array method 'sort' attempts to order elements of type 'int$[string]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   58 |     fe.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:59:8: Array method 'rsort' attempts to order elements of type 'int$[*]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   59 |     fw.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:60:8: Array method 'rsort' attempts to order elements of type 'int$[*]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   60 |     ww.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:61:8: Array method 'rsort' attempts to order by a 'with' clause of type 'int$[*]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   61 |     ww.rsort with (item);
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:62:8: Array method 'sort' attempts to order elements of type 'event', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   62 |     fv.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:63:8: Array method 'rsort' attempts to order elements of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   63 |     fc.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:64:8: Array method 'sort' attempts to order elements of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   64 |     qc.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:65:8: Array method 'sort' attempts to order elements of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   65 |     fh.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:66:8: Array method 'rsort' attempts to order elements of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   66 |     dh.rsort;
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:67:8: Array method 'sort' attempts to order elements of type 'virtual interface ifc', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+                                           : ... Suggest add a 'with' clause selecting an integral, real or string key
+   67 |     vi.sort;
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:69:8: Array method 'sort' attempts to order by a 'with' clause of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   69 |     qs.sort with (item.s);
+      |        ^~~~
+%Error: t/t_array_sort_aggregate_bad.v:70:8: Array method 'rsort' attempts to order by a 'with' clause of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   70 |     fa.rsort(x) with (x);
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:71:8: Array method 'rsort' attempts to order by a 'with' clause of type 'int$[*]', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   71 |     fi.rsort with (wk);
+      |        ^~~~~
+%Error: t/t_array_sort_aggregate_bad.v:72:8: Array method 'sort' attempts to order by a 'with' clause of type 'class Cls', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                           : ... note: In instance 't'
+   72 |     fi.sort with (hk);
+      |        ^~~~
+%Error: Exiting due to

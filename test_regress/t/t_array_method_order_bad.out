@@ -1,0 +1,58 @@
+%Error: t/t_array_method_order_bad.v:27:12: Array method 'max' attempts to order by a 'with' clause of type 'class C', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+   27 |     cv = c.max() with (item);
+      |            ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_array_method_order_bad.v:28:12: Array method 'min' attempts to order by a 'with' clause of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+   28 |     uv = u.min() with (item);
+      |            ^~~
+%Error: t/t_array_method_order_bad.v:29:13: Array method 'min' attempts to order elements of type 'class C', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   29 |     cv = cq.min();
+      |             ^~~
+%Error: t/t_array_method_order_bad.v:30:8: Array method 'sort' attempts to order by a 'with' clause of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                         : ... note: In instance 't'
+   30 |     sd.sort() with (item);
+      |        ^~~~
+%Error: t/t_array_method_order_bad.v:31:13: Array method 'max' attempts to order elements of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   31 |     hv = ha.max();
+      |             ^~~
+%Error: t/t_array_method_order_bad.v:32:13: Array method 'min' attempts to order elements of type 'chandle', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   32 |     hv = ha.min();
+      |             ^~~
+%Error: t/t_array_method_order_bad.v:33:8: Array method 'rsort' attempts to order elements of type 'event', which has no relational operators (IEEE 1800-2023 7.12.2)
+                                         : ... note: In instance 't'
+                                         : ... Suggest add a 'with' clause selecting an integral, real or string key
+   33 |     ev.rsort();
+      |        ^~~~~
+%Error: t/t_array_method_order_bad.v:34:14: Array method 'min' attempts to order elements of type 'event', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   34 |     evv = ev.min();
+      |              ^~~
+%Error: t/t_array_method_order_bad.v:35:14: Array method 'max' attempts to order elements of type 'event', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   35 |     evv = ev.max();
+      |              ^~~
+%Error: t/t_array_method_order_bad.v:36:13: Array method 'min' attempts to order elements of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   36 |     sv = sq.min();
+      |             ^~~
+%Error: t/t_array_method_order_bad.v:37:13: Array method 'max' attempts to order by a 'with' clause of type 'struct t.st_t', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+   37 |     sv = sq.max() with (item);
+      |             ^~~
+%Error: t/t_array_method_order_bad.v:38:12: Array method 'max' attempts to order elements of type 'int$[0:1]', which has no relational operators (IEEE 1800-2023 7.12.1)
+                                          : ... note: In instance 't'
+                                          : ... Suggest add a 'with' clause selecting an integral, real or string key
+   38 |     uv = u.max();
+      |            ^~~
+%Error: Exiting due to
