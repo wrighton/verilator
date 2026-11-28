@@ -381,6 +381,9 @@ class SvaNfaBuilder final {
     bool m_wantBoolLeaf = false;  // Building a |-> / |=> or top-level body (see buildOrMerge)
     bool m_trackVacuous = false;  // Record vacuous successes (they fail a negated assertion)
     bool m_atPropEnd = false;  // Building the consequent of a followed-by ending the property
+    // Building the consequent of an implication that decides the property, see
+    // buildImplicationEdges
+    bool m_decidesProperty = false;
     bool m_hasAndLatch = false;  // An 'and' combines its operands' matches (buildAndCombiner)
     bool m_inAntecedent = false;  // Building an implication antecedent, where nothing fails
     // Building the consequent of an antecedent with an empty match, which keeps merge vertices
@@ -1193,6 +1196,9 @@ class SvaNfaBuilder final {
     // Limits the count of a repetition range so expanded, decided before any is built
     static constexpr unsigned MAX_FIXED_OR_REPETITION = 32;
     static constexpr size_t MAX_FIXED_OR_TRANSITIONS = 1024;  // Limits their transitions
+    // Limits the transitions of the alternatives of an antecedent, see buildFixedImplication,
+    // whose conditions each check the antecedent and the consequent
+    static constexpr size_t MAX_FIXED_IMPL_TRANSITIONS = 512;
     // Sampled checks of an operand at clock offset 'offset', true if it has none there
     static AstNodeExpr* newOperandCondp(const FixedOrOperand& op, int offset, FileLine* flp) {
         const auto it = op.checks.find(offset);
@@ -1476,6 +1482,299 @@ class SvaNfaBuilder final {
         }
         V3Stats::addStatSum("Assertions, NFA 'or' operand set transitions", transitions);
         freeAlts();
+        return {matchVtxp, nullptr, {}};
+    }
+    // A copy of nodep with each consecutive repetition of a boolean by a constant count, `x[*n]`,
+    // as the sequence `x ##1 x ... ##1 x` (IEEE 1800-2023 16.9.2)
+    static AstNodeExpr* newFixedRepsExpandedp(AstNodeExpr* nodep) {
+        AstNodeExpr* resultp = nodep->cloneTreePure(false);
+        std::vector<std::pair<AstSConsRep*, unsigned>> reps;
+        resultp->foreach([&](AstSConsRep* repp) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (!repp->maxCountp() && countp && countp->toUInt()
+                && isPlainBoolean(repp->exprp())) {
+                reps.emplace_back(repp, countp->toUInt());
+            }
+        });
+        for (const auto& rep : reps) {
+            AstSConsRep* const repp = rep.first;
+            FileLine* const flp = repp->fileline();
+            AstNodeExpr* chainp = repp->exprp()->cloneTreePure(false);
+            for (unsigned i = 1; i < rep.second; ++i) {
+                chainp = new AstSExpr{flp, chainp, new AstDelay{flp, new AstConst{flp, 1U}, true},
+                                      repp->exprp()->cloneTreePure(false)};
+            }
+            chainp->dtypeFrom(repp);
+            if (repp == resultp) {
+                resultp = chainp;
+            } else {
+                repp->replaceWith(chainp);
+            }
+            VL_DO_DANGLING(repp->deleteTree(), repp);
+        }
+        return resultp;
+    }
+    // An alternative of the antecedent of an implication, with the consequent after its end
+    struct FixedImplAlternative final {
+        FixedOrOperand ant;  // The checks of the antecedent alternative, and its length
+        int consStart = 0;  // Offset of the start of the consequent after it
+        int end = 0;  // Offset of the last tick of the consequent after it
+    };
+    // The alternatives of the antecedent of an implication, see buildFixedImplication
+    struct FixedImpl final {
+        std::vector<FixedImplAlternative> alts;
+        FixedOrOperand cons;  // The checks of the consequent, from its start
+        std::set<int> offsets{0};  // Of the start, and where an alternative checks or ends
+        // A state of an attempt: the set of its alternatives still matching, and whether one
+        // has matched its antecedent, in bit MATCHED
+        static constexpr unsigned MATCHED = 1U << MAX_FIXED_OR_ALTERNATIVES;
+        unsigned startState() const { return (1U << alts.size()) - 1; }
+        // Whether alternative i checks its consequent at clock offset 'offset'
+        bool consChecks(size_t i, int offset) const {
+            return offset >= alts[i].consStart && cons.checks.count(offset - alts[i].consStart);
+        }
+        // Sampled checks of the antecedent of alternative i at clock offset 'offset'
+        AstNodeExpr* newAntCondp(size_t i, int offset, FileLine* flp) const {
+            return newOperandCondp(alts[i].ant, offset, flp);
+        }
+        // Sampled checks of the consequent of alternative i at clock offset 'offset'
+        AstNodeExpr* newConsCondp(size_t i, int offset, FileLine* flp) const {
+            return newOperandCondp(cons, offset - alts[i].consStart, flp);
+        }
+    };
+    // A transition of an attempt at a clock offset, see forEachFixedImplTransition
+    struct FixedImplTransition final {
+        unsigned from;  // State at the offset
+        unsigned keep;  // Alternatives held: that continue, or that pass if they end
+        unsigned to;  // State at the next offset, or zero if the attempt ends
+        int offset;  // The clock offset
+    };
+    // Whether two lists of the checks of an offset check the same
+    static bool sameChecks(const std::vector<AstNodeExpr*>& as,
+                           const std::vector<AstNodeExpr*>& bs) {
+        if (as.size() != bs.size()) return false;
+        for (size_t i = 0; i < as.size(); ++i) {
+            if (!as[i]->sameTree(bs[i])) return false;
+        }
+        return true;
+    }
+    // Visit each state of an attempt at each offset, and its transitions, while onTr returns
+    // true. Alternatives with the same antecedent checks at an offset drop out together.
+    static void
+    forEachFixedImplTransition(const FixedImpl& impl,
+                               const std::function<void(unsigned, int)>& onState,
+                               const std::function<bool(const FixedImplTransition&)>& onTr) {
+        constexpr unsigned MATCHED = FixedImpl::MATCHED;
+        const std::vector<FixedImplAlternative>& alts = impl.alts;
+        std::set<unsigned> live{impl.startState()};
+        for (auto offsetIt = impl.offsets.begin(); !live.empty(); ++offsetIt) {
+            const int offset = *offsetIt;
+            std::set<unsigned> next;
+            for (const unsigned state : live) {
+                onState(state, offset);
+                const unsigned mask = state & (MATCHED - 1);
+                // Alternatives that may drop out here, by failing their antecedent, in groups
+                // of the same checks
+                unsigned dropMask = 0;
+                unsigned endedMask = 0;
+                std::vector<std::pair<unsigned, size_t>> groups;  // Mask, and first
+                for (size_t i = 0; i < alts.size(); ++i) {
+                    if (!(mask & (1U << i))) continue;
+                    if (alts[i].end == offset) endedMask |= 1U << i;
+                    const auto checksIt = alts[i].ant.checks.find(offset);
+                    if (checksIt == alts[i].ant.checks.end()) continue;
+                    dropMask |= 1U << i;
+                    const auto groupIt = std::find_if(
+                        groups.begin(), groups.end(), [&](const std::pair<unsigned, size_t>& g) {
+                            return sameChecks(checksIt->second,
+                                              alts[g.second].ant.checks.at(offset));
+                        });
+                    if (groupIt != groups.end()) {
+                        groupIt->first |= 1U << i;
+                    } else {
+                        groups.emplace_back(1U << i, i);
+                    }
+                }
+                const unsigned groupsMask = (1U << groups.size()) - 1;
+                for (unsigned subGroups = groupsMask;; subGroups = (subGroups - 1) & groupsMask) {
+                    unsigned sub = 0;
+                    for (size_t g = 0; g < groups.size(); ++g) {
+                        if (subGroups & (1U << g)) sub |= groups[g].first;
+                    }
+                    const unsigned keep = (mask & ~dropMask) | sub;
+                    const unsigned contMask = keep & ~endedMask;
+                    bool matched = (state & MATCHED) || (keep & endedMask);
+                    for (size_t i = 0; i < alts.size(); ++i) {
+                        if ((contMask & (1U << i)) && alts[i].ant.length <= offset) {
+                            matched = true;
+                        }
+                    }
+                    const unsigned to = contMask ? contMask | (matched ? MATCHED : 0) : 0;
+                    // An attempt all of whose alternatives drop out holds vacuously
+                    if (contMask || matched) {
+                        if (!onTr({state, keep, to, offset})) return;
+                        if (to) next.emplace(to);
+                    }
+                    if (!subGroups) break;
+                }
+            }
+            live = std::move(next);
+        }
+    }
+    // Whether no alternative of state that matched its antecedent fails its consequent at
+    // clock offset 'offset', or nullptr if none checks it there
+    static AstNodeExpr* newFixedImplOkp(const FixedImpl& impl, unsigned state, int offset,
+                                        FileLine* flp) {
+        AstNodeExpr* okp = nullptr;
+        for (size_t i = 0; i < impl.alts.size(); ++i) {
+            if (!(state & (1U << i)) || !impl.consChecks(i, offset)) continue;
+            AstNodeExpr* termp = impl.newConsCondp(i, offset, flp);
+            if (impl.alts[i].ant.checks.count(offset)) {
+                termp = new AstLogOr{flp, new AstLogNot{flp, impl.newAntCondp(i, offset, flp)},
+                                     termp};
+            }
+            okp = okp ? new AstLogAnd{flp, okp, termp} : termp;
+        }
+        return okp;
+    }
+    // The condition of a transition: the alternatives held hold their antecedent and
+    // consequent checks, and the others drop out by failing their antecedent
+    static AstNodeExpr* newFixedImplCondp(const FixedImpl& impl, const FixedImplTransition& tr,
+                                          FileLine* flp) {
+        AstNodeExpr* condp = nullptr;
+        for (size_t i = 0; i < impl.alts.size(); ++i) {
+            if (!(tr.from & (1U << i))) continue;
+            AstNodeExpr* termp;
+            if (tr.keep & (1U << i)) {
+                termp = impl.newAntCondp(i, tr.offset, flp);
+                if (impl.consChecks(i, tr.offset)) {
+                    termp = new AstLogAnd{flp, termp, impl.newConsCondp(i, tr.offset, flp)};
+                }
+            } else {
+                termp = new AstLogNot{flp, impl.newAntCondp(i, tr.offset, flp)};
+            }
+            condp = condp ? new AstLogAnd{flp, condp, termp} : termp;
+        }
+        return condp;
+    }
+    // Build an implication at the end of an assertion whose antecedent has a few alternatives
+    // of fixed length, from ranged cycle delays and repetition ranges, and whose consequent is
+    // a fixed-length sequence of boolean leaves, or return an invalid result for other
+    // implications
+    BuildResult buildFixedImplication(AstNodeExpr* antExprp, AstNodeExpr* bodyExprp,
+                                      SvaStateVertex* entryVtxp, bool isOverlapped,
+                                      FileLine* flp) {
+        // The implication holds when the consequent matches from the end of every match of the
+        // antecedent, and holds vacuously when it has none (IEEE 1800-2023 16.12.7). Attempts
+        // of different starts, which may match their antecedents together, must fail apart,
+        // and an attempt fails once, so at each clock offset track the alternatives of the
+        // antecedent of the attempt still matching, and whether one has matched: an
+        // alternative failing its antecedent drops out, and one failing its consequent fails
+        // the attempt.
+        // It starts at the start of the property or of the consequent of another such
+        // implication, where no enclosing operator constrains its threads
+        UASSERT_OBJ(m_temporalGuardStack.empty() && m_outerAbortStack.empty()
+                        && !m_inUnboundedScope && entryVtxp->m_throughoutConds.empty(),
+                    antExprp, "Implication deciding the property in an enclosing operator");
+        // A cover counts its attempts otherwise
+        if (m_noEosFailure) return BuildResult::fail();
+        const auto hasItem = [](const AstNodeExpr* nodep) {
+            return nodep->exists([](const AstExprStmt*) { return true; });
+        };
+        if (hasItem(antExprp) || hasItem(bodyExprp) || isPropertyOperand(bodyExprp)) {
+            return BuildResult::fail();
+        }
+        // New trees, which the checks point into until built
+        std::vector<AstNodeExpr*> altps;
+        AstNodeExpr* antp = newFixedRepsExpandedp(antExprp);
+        AstNodeExpr* consp = newFixedRepsExpandedp(bodyExprp);
+        const auto freeTrees = [&]() {
+            for (AstNodeExpr*& altp : altps) VL_DO_DANGLING(altp->deleteTree(), altp);
+            VL_DO_DANGLING(antp->deleteTree(), antp);
+            VL_DO_DANGLING(consp->deleteTree(), consp);
+        };
+        // An antecedent of fixed length has one match per attempt, and keeps the NFA
+        std::map<int, std::vector<AstNodeExpr*>> antChecks;
+        FixedImpl impl;
+        if (flattenFixedSeq(antp, 0, antChecks) || !flattenFixedSeq(consp, 0, impl.cons.checks)
+            || fixedLength(consp) < 0
+            || !newFixedAlternatives(antp, altps, MAX_FIXED_OR_ALTERNATIVES) || altps.size() < 2) {
+            freeTrees();
+            return BuildResult::fail();
+        }
+        impl.cons.length = fixedLength(consp);
+        impl.alts.resize(altps.size());
+        for (size_t i = 0; i < altps.size(); ++i) {
+            FixedImplAlternative& alt = impl.alts[i];
+            // newFixedAlternatives makes only alternatives of fixed length
+            const bool flattened = flattenFixedSeq(altps[i], 0, alt.ant.checks);
+            alt.ant.length = fixedLength(altps[i]);
+            UASSERT_OBJ(flattened && alt.ant.length >= 0, altps[i],
+                        "Alternative of an antecedent not of fixed length");
+            alt.consStart = alt.ant.length + (isOverlapped ? 0 : 1);
+            alt.end = alt.consStart + impl.cons.length;
+            for (const auto& offsetChecks : alt.ant.checks)
+                impl.offsets.emplace(offsetChecks.first);
+            for (const auto& offsetChecks : impl.cons.checks) {
+                impl.offsets.emplace(alt.consStart + offsetChecks.first);
+            }
+            impl.offsets.emplace(alt.end);
+        }
+        // More transitions keep the NFA of the implication, decided before any is built
+        size_t transitions = 0;
+        forEachFixedImplTransition(
+            impl, [](unsigned, int) {},
+            [&](const FixedImplTransition&) {
+                return ++transitions <= MAX_FIXED_IMPL_TRANSITIONS;
+            });
+        if (transitions > MAX_FIXED_IMPL_TRANSITIONS) {
+            freeTrees();
+            return BuildResult::fail();
+        }
+        SvaStateVertex* const matchVtxp = scopedCreateVertex();
+        SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
+        sinkVtxp->m_isRejectSink = true;
+        // Vertices of the current offset, by state, and those entering the delay to the next
+        std::map<unsigned, SvaStateVertex*> livep{{impl.startState(), entryVtxp}};
+        std::map<unsigned, SvaStateVertex*> holdp;
+        int curOffset = 0;
+        forEachFixedImplTransition(
+            impl,
+            [&](unsigned state, int offset) {
+                if (offset != curOffset) {
+                    // The vertices of the next offset with a check or an end
+                    std::map<unsigned, SvaStateVertex*> nextp;
+                    for (const auto& stateVtx : holdp) {
+                        nextp.emplace(stateVtx.first,
+                                      addDelayChain(stateVtx.second,
+                                                    static_cast<unsigned>(offset - curOffset),
+                                                    flp));
+                    }
+                    livep = std::move(nextp);
+                    holdp.clear();
+                    curOffset = offset;
+                }
+                // The attempt fails when an alternative that matched its antecedent fails its
+                // consequent
+                if (AstNodeExpr* const okp = newFixedImplOkp(impl, state, offset, flp)) {
+                    m_graph.addLink(livep.at(state), sinkVtxp, okp)->m_rejectOnFail = true;
+                }
+            },
+            [&](const FixedImplTransition& tr) {
+                AstNodeExpr* const condp = newFixedImplCondp(impl, tr, flp);
+                if (!tr.to) {
+                    // Every alternative that matched its antecedent passed
+                    guardedLink(livep.at(tr.from), matchVtxp, condp, flp);
+                    return true;
+                }
+                SvaStateVertex*& toVtxp = holdp[tr.to];
+                if (!toVtxp) toVtxp = scopedCreateVertex();
+                guardedLink(livep.at(tr.from), toVtxp, condp, flp);
+                return true;
+            });
+        V3Stats::addStatSum("Assertions, NFA implication alternative set transitions",
+                            transitions);
+        freeTrees();
         return {matchVtxp, nullptr, {}};
     }
     // The conjunction of the checks of a sequence of boolean leaves with no cycle delay, or
@@ -2571,10 +2870,13 @@ public:
                           bool isTopLevelStep = false) {
         VL_RESTORER(m_wantBoolLeaf);
         VL_RESTORER(m_atPropEnd);
+        VL_RESTORER(m_decidesProperty);
         const bool wantBoolLeaf = m_wantBoolLeaf;
         const bool atPropEnd = wantBoolLeaf || m_atPropEnd;
+        const bool decidesProperty = m_decidesProperty;
         m_wantBoolLeaf = false;
         m_atPropEnd = false;
+        m_decidesProperty = false;
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             return buildSExpr(sexprp, entryVtxp, isTopLevelStep);
         }
@@ -2641,9 +2943,10 @@ public:
                                              "operator in a negated property.");
                 return BuildResult::failWithError();
             }
-            return buildImplicationEdges(
-                implp->lhsp(), implp->rhsp(), entryVtxp, implp->isOverlapped(),
-                implp->isFollowedBy(), implp->lhsp(), implp->fileline(), trackVacuous, atPropEnd);
+            return buildImplicationEdges(implp->lhsp(), implp->rhsp(), entryVtxp,
+                                         implp->isOverlapped(), implp->isFollowedBy(),
+                                         implp->lhsp(), implp->fileline(), trackVacuous, atPropEnd,
+                                         decidesProperty);
         }
         if (AstUntil* const untilp = VN_CAST(nodep, Until)) {
             return buildUntil(untilp, entryVtxp, isTopLevelStep);
@@ -2657,11 +2960,19 @@ public:
     // delay vertex for non-overlapped forms, and builds the body. Used both for
     // nested AstImplication in pexpr position and for the top-level assertion
     // antecedent -- `errorNodep` anchors the "unsupported sequence antecedent"
-    // error, which differs between the two call sites.
+    // error, which differs between the two call sites. An implication deciding the property
+    // is the property, or the consequent of such an implication.
     BuildResult buildImplicationEdges(AstNodeExpr* antExprp, AstNodeExpr* bodyExprp,
                                       SvaStateVertex* entryVtxp, bool isOverlapped,
                                       bool isFollowedBy, AstNode* errorNodep, FileLine* flp,
-                                      bool trackVacuous = false, bool atPropEnd = false) {
+                                      bool trackVacuous = false, bool atPropEnd = false,
+                                      bool decidesProperty = false) {
+        // An antecedent of a few lengths deciding the property tracks its attempts apart
+        if (!isFollowedBy && !trackVacuous && decidesProperty) {
+            const BuildResult fixedp
+                = buildFixedImplication(antExprp, bodyExprp, entryVtxp, isOverlapped, flp);
+            if (fixedp.valid()) return fixedp;
+        }
         // Vertices are appended, so those after the current tail belong to the antecedent
         V3GraphVertex::List& vertices = m_graph.m_graph.vertices();
         const V3GraphVertex* const lastPrep = vertices.backp();
@@ -2748,10 +3059,12 @@ public:
         // repetition's empty match is not handled here; keep the merge vertex for those
         VL_RESTORER(m_wantBoolLeaf);
         VL_RESTORER(m_atPropEnd);
+        VL_RESTORER(m_decidesProperty);
         VL_RESTORER(m_inEmptyMatchConsequent);
         m_inEmptyMatchConsequent = hasZeroMinRep(antExprp);
         m_wantBoolLeaf = !isFollowedBy && !m_inEmptyMatchConsequent;
         m_atPropEnd = isFollowedBy && atPropEnd;
+        m_decidesProperty = decidesProperty && !isFollowedBy;
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
     }
 
@@ -4538,9 +4851,13 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!parts.hasImplication) return builder.build(seqBodyp);
 
         graph.m_startVertexp = graph.createStateVertex();
+        // A negated consequent, unwrapped from seqBodyp, has the outcome of its operand negated
+        // by the lowering, so the implication does not decide the property alone
+        const bool decidesProperty = seqBodyp == parts.seqExprp;
         return builder.buildImplicationEdges(parts.triggerExprp, seqBodyp, graph.m_startVertexp,
                                              parts.isOverlapped, parts.isFollowedBy,
-                                             parts.triggerExprp, flp);
+                                             parts.triggerExprp, flp, /*trackVacuous=*/false,
+                                             /*atPropEnd=*/false, decidesProperty);
     }
 
     // Statements adding countp, a count of threads as addCountp builds, to varp: one for each
