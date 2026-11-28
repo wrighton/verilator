@@ -24,20 +24,20 @@
 %Error: t/t_interface_modport_expr_array.v:29:14: Modport item not found: 'ch1_rd'
    29 |       input .ch1_rd(ch[1].rd)
       |              ^~~~~~
-%Error: t/t_interface_modport_expr_array.v:37:29: Can't find definition of 'ch0_wr' in dotted variable/method: 'port.ch0_wr'
-   37 |   assign port.ch0_rd = port.ch0_wr + 8'h10;
-      |                             ^~~~~~
-        ... Known scopes under 'port': <no instances found>
 %Error: t/t_interface_modport_expr_array.v:37:15: Can't find definition of 'ch0_rd' in dotted variable/method: 'port.ch0_rd'
    37 |   assign port.ch0_rd = port.ch0_wr + 8'h10;
       |               ^~~~~~
         ... Known scopes under 'port': <no instances found>
-%Error: t/t_interface_modport_expr_array.v:38:29: Can't find definition of 'ch1_wr' in dotted variable/method: 'port.ch1_wr'
-   38 |   assign port.ch1_rd = port.ch1_wr + 8'h20;
+%Error: t/t_interface_modport_expr_array.v:37:29: Can't find definition of 'ch0_wr' in dotted variable/method: 'port.ch0_wr'
+   37 |   assign port.ch0_rd = port.ch0_wr + 8'h10;
       |                             ^~~~~~
         ... Known scopes under 'port': <no instances found>
 %Error: t/t_interface_modport_expr_array.v:38:15: Can't find definition of 'ch1_rd' in dotted variable/method: 'port.ch1_rd'
    38 |   assign port.ch1_rd = port.ch1_wr + 8'h20;
       |               ^~~~~~
+        ... Known scopes under 'port': <no instances found>
+%Error: t/t_interface_modport_expr_array.v:38:29: Can't find definition of 'ch1_wr' in dotted variable/method: 'port.ch1_wr'
+   38 |   assign port.ch1_rd = port.ch1_wr + 8'h20;
+      |                             ^~~~~~
         ... Known scopes under 'port': <no instances found>
 %Error: Exiting due to
