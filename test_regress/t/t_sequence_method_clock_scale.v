@@ -4,7 +4,8 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
-// Unclocked sequences whose methods infer 16, 64 and 256 distinct clocks, each twice
+// Unclocked sequences whose methods infer 16, 64 and 256 distinct clocks, each twice, directly
+// and through instances of unclocked properties
 
 // verilog_format: off
 `define stop $stop
@@ -12,6 +13,9 @@
 `define USE2(seq, i) \
   assert property (@(posedge clks[i]) c |-> seq.triggered) else ++fails; \
   assert property (@(posedge clks[i]) c |-> seq.triggered) else ++fails;
+`define INST2(prop, i) \
+  assert property (@(posedge clks[i]) prop) else ++fails; \
+  assert property (@(posedge clks[i]) prop) else ++fails;
 // verilog_format: on
 
 module t (
@@ -123,6 +127,102 @@ module t (
   `USE2(s256, 244) `USE2(s256, 245) `USE2(s256, 246) `USE2(s256, 247)
   `USE2(s256, 248) `USE2(s256, 249) `USE2(s256, 250) `USE2(s256, 251)
   `USE2(s256, 252) `USE2(s256, 253) `USE2(s256, 254) `USE2(s256, 255)
+
+  property p16;
+    c |-> s16.triggered;
+  endproperty
+  `INST2(p16, 0) `INST2(p16, 1) `INST2(p16, 2) `INST2(p16, 3)
+  `INST2(p16, 4) `INST2(p16, 5) `INST2(p16, 6) `INST2(p16, 7)
+  `INST2(p16, 8) `INST2(p16, 9) `INST2(p16, 10) `INST2(p16, 11)
+  `INST2(p16, 12) `INST2(p16, 13) `INST2(p16, 14) `INST2(p16, 15)
+
+  property p64;
+    c |-> s64.triggered;
+  endproperty
+  `INST2(p64, 0) `INST2(p64, 1) `INST2(p64, 2) `INST2(p64, 3)
+  `INST2(p64, 4) `INST2(p64, 5) `INST2(p64, 6) `INST2(p64, 7)
+  `INST2(p64, 8) `INST2(p64, 9) `INST2(p64, 10) `INST2(p64, 11)
+  `INST2(p64, 12) `INST2(p64, 13) `INST2(p64, 14) `INST2(p64, 15)
+  `INST2(p64, 16) `INST2(p64, 17) `INST2(p64, 18) `INST2(p64, 19)
+  `INST2(p64, 20) `INST2(p64, 21) `INST2(p64, 22) `INST2(p64, 23)
+  `INST2(p64, 24) `INST2(p64, 25) `INST2(p64, 26) `INST2(p64, 27)
+  `INST2(p64, 28) `INST2(p64, 29) `INST2(p64, 30) `INST2(p64, 31)
+  `INST2(p64, 32) `INST2(p64, 33) `INST2(p64, 34) `INST2(p64, 35)
+  `INST2(p64, 36) `INST2(p64, 37) `INST2(p64, 38) `INST2(p64, 39)
+  `INST2(p64, 40) `INST2(p64, 41) `INST2(p64, 42) `INST2(p64, 43)
+  `INST2(p64, 44) `INST2(p64, 45) `INST2(p64, 46) `INST2(p64, 47)
+  `INST2(p64, 48) `INST2(p64, 49) `INST2(p64, 50) `INST2(p64, 51)
+  `INST2(p64, 52) `INST2(p64, 53) `INST2(p64, 54) `INST2(p64, 55)
+  `INST2(p64, 56) `INST2(p64, 57) `INST2(p64, 58) `INST2(p64, 59)
+  `INST2(p64, 60) `INST2(p64, 61) `INST2(p64, 62) `INST2(p64, 63)
+
+  property p256;
+    c |-> s256.triggered;
+  endproperty
+  `INST2(p256, 0) `INST2(p256, 1) `INST2(p256, 2) `INST2(p256, 3)
+  `INST2(p256, 4) `INST2(p256, 5) `INST2(p256, 6) `INST2(p256, 7)
+  `INST2(p256, 8) `INST2(p256, 9) `INST2(p256, 10) `INST2(p256, 11)
+  `INST2(p256, 12) `INST2(p256, 13) `INST2(p256, 14) `INST2(p256, 15)
+  `INST2(p256, 16) `INST2(p256, 17) `INST2(p256, 18) `INST2(p256, 19)
+  `INST2(p256, 20) `INST2(p256, 21) `INST2(p256, 22) `INST2(p256, 23)
+  `INST2(p256, 24) `INST2(p256, 25) `INST2(p256, 26) `INST2(p256, 27)
+  `INST2(p256, 28) `INST2(p256, 29) `INST2(p256, 30) `INST2(p256, 31)
+  `INST2(p256, 32) `INST2(p256, 33) `INST2(p256, 34) `INST2(p256, 35)
+  `INST2(p256, 36) `INST2(p256, 37) `INST2(p256, 38) `INST2(p256, 39)
+  `INST2(p256, 40) `INST2(p256, 41) `INST2(p256, 42) `INST2(p256, 43)
+  `INST2(p256, 44) `INST2(p256, 45) `INST2(p256, 46) `INST2(p256, 47)
+  `INST2(p256, 48) `INST2(p256, 49) `INST2(p256, 50) `INST2(p256, 51)
+  `INST2(p256, 52) `INST2(p256, 53) `INST2(p256, 54) `INST2(p256, 55)
+  `INST2(p256, 56) `INST2(p256, 57) `INST2(p256, 58) `INST2(p256, 59)
+  `INST2(p256, 60) `INST2(p256, 61) `INST2(p256, 62) `INST2(p256, 63)
+  `INST2(p256, 64) `INST2(p256, 65) `INST2(p256, 66) `INST2(p256, 67)
+  `INST2(p256, 68) `INST2(p256, 69) `INST2(p256, 70) `INST2(p256, 71)
+  `INST2(p256, 72) `INST2(p256, 73) `INST2(p256, 74) `INST2(p256, 75)
+  `INST2(p256, 76) `INST2(p256, 77) `INST2(p256, 78) `INST2(p256, 79)
+  `INST2(p256, 80) `INST2(p256, 81) `INST2(p256, 82) `INST2(p256, 83)
+  `INST2(p256, 84) `INST2(p256, 85) `INST2(p256, 86) `INST2(p256, 87)
+  `INST2(p256, 88) `INST2(p256, 89) `INST2(p256, 90) `INST2(p256, 91)
+  `INST2(p256, 92) `INST2(p256, 93) `INST2(p256, 94) `INST2(p256, 95)
+  `INST2(p256, 96) `INST2(p256, 97) `INST2(p256, 98) `INST2(p256, 99)
+  `INST2(p256, 100) `INST2(p256, 101) `INST2(p256, 102) `INST2(p256, 103)
+  `INST2(p256, 104) `INST2(p256, 105) `INST2(p256, 106) `INST2(p256, 107)
+  `INST2(p256, 108) `INST2(p256, 109) `INST2(p256, 110) `INST2(p256, 111)
+  `INST2(p256, 112) `INST2(p256, 113) `INST2(p256, 114) `INST2(p256, 115)
+  `INST2(p256, 116) `INST2(p256, 117) `INST2(p256, 118) `INST2(p256, 119)
+  `INST2(p256, 120) `INST2(p256, 121) `INST2(p256, 122) `INST2(p256, 123)
+  `INST2(p256, 124) `INST2(p256, 125) `INST2(p256, 126) `INST2(p256, 127)
+  `INST2(p256, 128) `INST2(p256, 129) `INST2(p256, 130) `INST2(p256, 131)
+  `INST2(p256, 132) `INST2(p256, 133) `INST2(p256, 134) `INST2(p256, 135)
+  `INST2(p256, 136) `INST2(p256, 137) `INST2(p256, 138) `INST2(p256, 139)
+  `INST2(p256, 140) `INST2(p256, 141) `INST2(p256, 142) `INST2(p256, 143)
+  `INST2(p256, 144) `INST2(p256, 145) `INST2(p256, 146) `INST2(p256, 147)
+  `INST2(p256, 148) `INST2(p256, 149) `INST2(p256, 150) `INST2(p256, 151)
+  `INST2(p256, 152) `INST2(p256, 153) `INST2(p256, 154) `INST2(p256, 155)
+  `INST2(p256, 156) `INST2(p256, 157) `INST2(p256, 158) `INST2(p256, 159)
+  `INST2(p256, 160) `INST2(p256, 161) `INST2(p256, 162) `INST2(p256, 163)
+  `INST2(p256, 164) `INST2(p256, 165) `INST2(p256, 166) `INST2(p256, 167)
+  `INST2(p256, 168) `INST2(p256, 169) `INST2(p256, 170) `INST2(p256, 171)
+  `INST2(p256, 172) `INST2(p256, 173) `INST2(p256, 174) `INST2(p256, 175)
+  `INST2(p256, 176) `INST2(p256, 177) `INST2(p256, 178) `INST2(p256, 179)
+  `INST2(p256, 180) `INST2(p256, 181) `INST2(p256, 182) `INST2(p256, 183)
+  `INST2(p256, 184) `INST2(p256, 185) `INST2(p256, 186) `INST2(p256, 187)
+  `INST2(p256, 188) `INST2(p256, 189) `INST2(p256, 190) `INST2(p256, 191)
+  `INST2(p256, 192) `INST2(p256, 193) `INST2(p256, 194) `INST2(p256, 195)
+  `INST2(p256, 196) `INST2(p256, 197) `INST2(p256, 198) `INST2(p256, 199)
+  `INST2(p256, 200) `INST2(p256, 201) `INST2(p256, 202) `INST2(p256, 203)
+  `INST2(p256, 204) `INST2(p256, 205) `INST2(p256, 206) `INST2(p256, 207)
+  `INST2(p256, 208) `INST2(p256, 209) `INST2(p256, 210) `INST2(p256, 211)
+  `INST2(p256, 212) `INST2(p256, 213) `INST2(p256, 214) `INST2(p256, 215)
+  `INST2(p256, 216) `INST2(p256, 217) `INST2(p256, 218) `INST2(p256, 219)
+  `INST2(p256, 220) `INST2(p256, 221) `INST2(p256, 222) `INST2(p256, 223)
+  `INST2(p256, 224) `INST2(p256, 225) `INST2(p256, 226) `INST2(p256, 227)
+  `INST2(p256, 228) `INST2(p256, 229) `INST2(p256, 230) `INST2(p256, 231)
+  `INST2(p256, 232) `INST2(p256, 233) `INST2(p256, 234) `INST2(p256, 235)
+  `INST2(p256, 236) `INST2(p256, 237) `INST2(p256, 238) `INST2(p256, 239)
+  `INST2(p256, 240) `INST2(p256, 241) `INST2(p256, 242) `INST2(p256, 243)
+  `INST2(p256, 244) `INST2(p256, 245) `INST2(p256, 246) `INST2(p256, 247)
+  `INST2(p256, 248) `INST2(p256, 249) `INST2(p256, 250) `INST2(p256, 251)
+  `INST2(p256, 252) `INST2(p256, 253) `INST2(p256, 254) `INST2(p256, 255)
 
   final begin
     `checkd(fails, 0);

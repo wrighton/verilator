@@ -39,6 +39,15 @@ module sub (
   else ++n_prop;
   assert property (c |-> $past(a) && b)
   else ++ref_prop;
+  // An unclocked property instanced under a clock other than the default clocking
+  int n_neg = 0, ref_neg = 0;
+  property p_neg;
+    c |-> s_dflt.triggered;
+  endproperty
+  assert property (@(negedge clk) p_neg)
+  else ++n_neg;
+  assert property (@(negedge clk) c |-> $past(a) && b)
+  else ++ref_neg;
 endmodule
 
 module t (
@@ -101,6 +110,31 @@ module t (
   cover property (s_on_clk) ++n_seq_decl;
   cover property (@(posedge clk) c ##1 $past(a) && b) ++ref_seq_decl;
 
+  // An unclocked property instanced under two clocks, each the clock of its instance
+  int n_inst_clk = 0, n_inst_clk2 = 0;
+  property p_unclocked;
+    c |-> s.triggered;
+  endproperty
+  assert property (@(posedge clk) p_unclocked)
+  else ++n_inst_clk;
+  assert property (@(posedge clk2) p_unclocked)
+  else ++n_inst_clk2;
+
+  // An unclocked sequence instanced under a clock
+  int n_inst_seq = 0;
+  sequence s_unclocked;
+    c ##1 s.triggered;
+  endsequence
+  cover property (@(posedge clk) s_unclocked) ++n_inst_seq;
+
+  // 'matched' in an unclocked property instanced under a clock
+  int n_inst_matched = 0;
+  property p_unclocked_matched;
+    c |-> s.matched;
+  endproperty
+  assert property (@(posedge clk) p_unclocked_matched)
+  else ++n_inst_matched;
+
   // 'matched' on the inferred clock holds one tick after the end point (IEEE 1800-2023 F.6.1)
   int n_matched = 0, ref_matched = 0;
   assert property (@(posedge clk) c |-> s.matched)
@@ -127,6 +161,11 @@ module t (
     `checkd(n_clk2, ref_clk2);
     `checkd(n_decl, ref_clk2);
     `checkd(n_seq_decl, ref_seq_decl);
+    `checkd(n_inst_clk, ref_cons);
+    `checkd(n_inst_clk2, ref_clk2);
+    `checkd(n_inst_seq, ref_seq_decl);
+    `checkd(n_inst_matched, ref_matched);
+    `checkd(u_sub.n_neg, u_sub.ref_neg);
     `checkd(n_matched, ref_matched);
     `checkd(n_proc, ref_proc);
     `checkd(u_sub.n_wait, ref_proc);
