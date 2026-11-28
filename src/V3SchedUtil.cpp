@@ -172,12 +172,40 @@ static std::vector<bool> splitCheckBreakable(const AstCFunc* ofuncp) {
     return breakable;
 }
 
+size_t emittedNodeSizeEstimate(const AstNode* nodep) {
+    if (!nodep->isWide()) return 1;
+    // V3Expand evaluates a concatenation, an extension or a constant select of a wide value by
+    // taking the words of its operands, which are counted themselves, so it is not counted per
+    // word, as a chain of them, each wider than the one under it, would be at each level. It
+    // inserts a narrow operand of a concatenation into each word it spans, of at most one more
+    // than its own words, with a shift, a mask and an OR.
+    if (const AstConcat* const catp = VN_CAST(nodep, Concat)) {
+        size_t size = 1;
+        for (const AstNodeExpr* const opp : {catp->lhsp(), catp->rhsp()}) {
+            if (!opp->isWide()) size += 3 * (VL_WORDS_I(opp->width()) + 1);
+        }
+        return size;
+    }
+    if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS)) return 1;
+    if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        if (VN_IS(selp->lsbp(), Const)) return 1;
+    }
+    return nodep->widthWords();
+}
+
+size_t emittedSizeEstimate(const AstNode* nodep) {
+    size_t size = 0;
+    nodep->foreach([&](const AstNode* itemp) { size += emittedNodeSizeEstimate(itemp); });
+    return size;
+}
+
 // Split large function according to --output-split-cfuncs
 void splitCheck(AstCFunc* const ofuncp) {
     if (!ofuncp) return;
     UASSERT_OBJ(!ofuncp->varsp(), ofuncp, "Can't split function with local variables");
     if (!v3Global.opt.outputSplitCFuncs() || !ofuncp->stmtsp()) return;
-    if (ofuncp->nodeCount() < v3Global.opt.outputSplitCFuncs()) return;
+    if (emittedSizeEstimate(ofuncp) < static_cast<size_t>(v3Global.opt.outputSplitCFuncs()))
+        return;
 
     // Statement boundaries that would separate a local declaration from a reference to it
     const std::vector<bool> breakable = splitCheckBreakable(ofuncp);
@@ -207,7 +235,7 @@ void splitCheck(AstCFunc* const ofuncp) {
     for (size_t index = 0; AstNodeStmt* const itemp = stmtsp; ++index) {
         stmtsp = VN_AS(stmtsp->nextp(), NodeStmt);
         if (stmtsp) stmtsp->unlinkFrBackWithNext();
-        const size_t itemSize = static_cast<size_t>(itemp->nodeCount());
+        const size_t itemSize = emittedSizeEstimate(itemp);
         size += itemSize;
 
         if (size > static_cast<size_t>(v3Global.opt.outputSplitCFuncs()) && breakable[index]) {
