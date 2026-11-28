@@ -1106,6 +1106,10 @@ List Of Warnings
    port list, since these are references to interfaces/modports declared at a higher level and are
    already specialized. These types of accesses do not require waiving HIERPARAM.
 
+   The same error is given for a parameter of another instance used in a generate condition,
+   which IEEE 1800-2023 27.5 and A.8.4 also do not allow. It should not be suppressed there, as
+   the condition would then use the parameter's default value, not the instance's.
+
 .. option:: IEEEMAYDEPRECATE
 
    This feature is not yet deprecated, but may be in a future version of the IEEE standard.
