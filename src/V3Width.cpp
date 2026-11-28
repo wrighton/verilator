@@ -6101,6 +6101,35 @@ class WidthVisitor final : public VNVisitor {
         if (dtp->isNonPackedArray()) dtp = dtp->subDTypep()->skipRefp();
         return dtp->isIntegralOrPacked();
     }
+    // The constant elements of 'itemp' if it is a parameter whose value is a constant array
+    // with an element with X or Z bits, else empty. The default is last, if it gives any.
+    static std::vector<const AstConst*> insideWildElements(const AstNodeExpr* itemp) {
+        const AstVarRef* const refp = VN_CAST(itemp, VarRef);
+        if (!refp || !refp->varp()->isParam()) return {};
+        const AstConsArray* const consp = VN_CAST(refp->varp()->valuep(), ConsArray);
+        if (!consp) return {};
+        const AstUnpackArrayDType* const arrayDtp
+            = VN_CAST(consp->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayDtp || !arrayDtp->subDTypep()->skipRefp()->isIntegralOrPacked()) return {};
+        std::vector<const AstConst*> elemps;
+        bool fourState = false;
+        const auto add = [&](const AstNodeExpr* valuep) {
+            const AstConst* const constp = VN_CAST(valuep, Const);
+            if (!constp) return false;
+            elemps.push_back(constp);
+            fourState |= constp->num().isAnyXZ();
+            return true;
+        };
+        int given = 0;
+        for (const AstConsArrayItem* elemp = consp->itemsp(); elemp;
+             elemp = VN_AS(elemp->nextp(), ConsArrayItem)) {
+            if (!add(elemp->valuep())) return {};
+            ++given;
+        }
+        if (given < arrayDtp->elementsConst() && !add(consp->defaultp())) return {};
+        if (!fourState) return {};
+        return elemps;
+    }
     // Return the comparison of 'exprp' with inside item 'itemp'. With pairContext, 'exprp' is
     // not yet typed, and its operators take their width from the comparison.
     AstNodeExpr* insideItem(AstNode* nodep, AstNodeExpr* exprp, AstNodeExpr* itemp,
@@ -6116,6 +6145,33 @@ class WidthVisitor final : public VNVisitor {
                 itemp->v3warn(E_UNSUPPORTED, "Unsupported: 'inside' on array of unpacked arrays");
                 VL_DO_DANGLING(exprp->deleteTree(), exprp);
                 return nullptr;
+            }
+            // A constant array with X or Z bits in an element is compared by each element's
+            // own '==?', as those bits match any value bit (IEEE 1800-2023 11.4.6, 11.4.13).
+            // The element is extended to the width of the pair, with sign only if both are
+            // signed, so that an X or Z sign bit extends as such.
+            const std::vector<const AstConst*> wildps = insideWildElements(itemp);
+            if (!wildps.empty() && exprp->isPure() && memberTypep->isIntegralOrPacked()
+                && exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                const int width = std::max(exprp->width(), memberTypep->width());
+                const bool isSigned = exprp->isSigned() && memberTypep->isSigned();
+                AstNodeExpr* newp = nullptr;
+                for (const AstConst* const elemp : wildps) {
+                    V3Number num{nodep, width};
+                    if (isSigned) {
+                        num.opExtendS(elemp->num(), elemp->width());
+                    } else {
+                        num.opAssign(elemp->num());
+                    }
+                    num.isSigned(isSigned);
+                    AstConst* const constp = new AstConst{itemp->fileline(), num};
+                    AstNodeExpr* const eqp
+                        = new AstEqWild{itemp->fileline(), exprp->cloneTreePure(false), constp};
+                    newp = newp ? new AstLogOr{nodep->fileline(), newp, eqp} : eqp;
+                }
+                VL_DO_DANGLING(pushDeletep(itemp->unlinkFrBack()), itemp);
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
+                return newp;
             }
             // A value wider than the elements, compared at its width, matches only one that
             // is an element value extended (IEEE 1800-2023 11.8.2)
