@@ -6552,7 +6552,7 @@ private:
         // Native selectors sample once; pure symbolic scalar selectors build a value ite.
         // Receiver-bearing selectors retain their baseline path.
         if (m_allowFieldStaging && m_valuePreparationp && nodep->user1() && nodep->condp()->user1()
-            && !isRandModeGate(nodep->condp())
+            && !isRandModeChoice(nodep->condp())
             && !nodep->condp()->exists([](const AstNodeExpr* exprp) {
                    return VN_IS(exprp, MemberRef) || VN_IS(exprp, StructSel)
                           || VN_IS(exprp, NodeSel) || VN_IS(exprp, CMethodHard)
@@ -6563,7 +6563,7 @@ private:
             return;
         }
         if (m_allowFieldStaging && m_valuePreparationp && nodep->user1()
-            && !nodep->condp()->user1() && !isRandModeGate(nodep->condp())) {
+            && !nodep->condp()->user1() && !isRandModeChoice(nodep->condp())) {
             editStateValueConditional(nodep);
             return;
         }
@@ -6576,7 +6576,7 @@ private:
             editSMT(nodep, nodep->condp(), nodep->thenp(), nodep->elsep());
             return;
         }
-        if (isRandModeGate(nodep->condp())) {
+        if (isRandModeChoice(nodep->condp())) {
             // A generated mode gate may still be an SMT-name prefix. Keep its typed Cond
             // until hoistRandModeOverSelectAndMember lifts it around the complete access.
             iterate(nodep->thenp());
@@ -6765,7 +6765,7 @@ private:
         // The frozen value is the selected member, never the zero-width array prefix.
         AstNodeExpr* modeChoicep = nullptr;
         if (AstCond* const modep = VN_CAST(canonicalp->exprsp(), Cond)) {
-            if (isRandModeGate(modep->condp())) {
+            if (isRandModeChoice(modep->condp())) {
                 modeChoicep = modep->condp()->unlinkFrBack();
                 AstNodeExpr* const activep = modep->thenp()->unlinkFrBack();
                 modep->replaceWith(activep);
@@ -8060,7 +8060,7 @@ private:
         }
     }
     // True iff exprp is an element of a class's own instance mode array.
-    static bool isRandModeGate(const AstNodeExpr* exprp) {
+    bool isRandModeGate(const AstNodeExpr* exprp) const {
         const AstDynArraySel* const atp = VN_CAST(exprp, DynArraySel);
         if (!atp) return false;
         const AstVar* varp = nullptr;
@@ -8070,8 +8070,18 @@ private:
             varp = memberRefp->varp();
         }
         if (!varp) return false;
-        const AstClass* const classp = VN_CAST(varp->user2p(), Class);
-        return classp && classp->user2p() == varp;
+        AstClass* const classp = VN_CAST(varp->user2p(), Class);
+        // The rand_mode array of the class, or its static one
+        return classp
+               && (classp->user2p() == varp || findStaticRandModeVar(m_memberMap, classp) == varp);
+    }
+    // Whether exprp is a rand_mode gate, or a conjunction of them, as of a member read through
+    // handles with a rand_mode too (IEEE 1800-2023 18.8)
+    bool isRandModeChoice(const AstNodeExpr* exprp) const {
+        if (const AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
+            return isRandModeChoice(andp->lhsp()) && isRandModeChoice(andp->rhsp());
+        }
+        return isRandModeGate(exprp);
     }
     // Lift a rand_mode Cond above the (select ...) chain of a frozen array element.
     bool hoistRandModeOverSelectAndMember(AstSFormatF* newp, AstNodeExpr* origp) {
@@ -8088,7 +8098,7 @@ private:
             AstNodeExpr* const firstp = curp->exprsp();
             frames.push_back(curp);
             if (AstCond* const condp = VN_CAST(firstp, Cond)) {
-                if (isRandModeGate(condp->condp())) modeCondp = condp;
+                if (isRandModeChoice(condp->condp())) modeCondp = condp;
                 break;
             }
             curp = VN_CAST(firstp, SFormatF);
@@ -8161,13 +8171,47 @@ private:
             VCMethod::RANDOMIZER_NULL_READ, namep};
         // The solver name, also of a field of an inactive handle's object
         const AstCond* const activeCondp = VN_CAST(textp, Cond);
-        readp->addPinsp((activeCondp ? activeCondp->thenp() : textp)->cloneTree(false));
+        AstNodeExpr* const solverNamep = activeCondp ? activeCondp->thenp() : textp;
+        readp->addPinsp(newSolverNamep(solverNamep));
         readp->dtypeSetString();
+        // A text choosing by the object, as by the member's rand_mode, reads the object, so
+        // through a null handle the text is the solver name
+        if (textp->exists([](const AstCond*) { return true; })) {
+            AstCond* const condp
+                = new AstCond{fl, nonNullp->cloneTree(false), textp, newSolverNamep(solverNamep)};
+            condp->user1(true);  // Mark as formatted
+            textp = condp;
+        }
         AstNodeExpr* nullp = new AstLogNot{fl, nonNullp};
         // A nonexistent element, like an index out of bounds, is not read, see m_conditionp
         if (m_conditionp) nullp = new AstLogAnd{fl, m_conditionp->cloneTree(false), nullp};
         m_valuePreparationp->addStmtsp(new AstIf{fl, nullp, readp->makeStmt()});
         return textp;
+    }
+    // A clone of the text textp of a member read without its rand_mode choices, which read the
+    // object holding the member: the member's solver name, read also through a null handle
+    AstNodeExpr* newSolverNamep(AstNodeExpr* textp) const {
+        AstNodeExpr* namep = textp->cloneTree(false);
+        std::vector<AstCond*> gatesp;
+        namep->foreach([&](AstCond* condp) {
+            // Any choice by a rand_mode, which reads the object holding it
+            if (condp->condp()->exists(
+                    [this](const AstDynArraySel* selp) { return isRandModeGate(selp); })) {
+                gatesp.push_back(condp);
+            }
+        });
+        // Inner choices first, as an outer one's branches may hold them
+        for (auto it = gatesp.rbegin(); it != gatesp.rend(); ++it) {
+            AstCond* const condp = *it;
+            AstNodeExpr* const thenp = condp->thenp()->unlinkFrBack();
+            if (condp == namep) {
+                namep = thenp;
+            } else {
+                condp->replaceWith(thenp);
+            }
+            VL_DO_DANGLING(condp->deleteTree(), condp);
+        }
+        return namep;
     }
     void visit(AstMemberRef* nodep) override {
         if (isRandObjIndexRead(nodep)) {
