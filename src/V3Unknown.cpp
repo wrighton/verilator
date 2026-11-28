@@ -54,6 +54,7 @@
 #include "V3MemberMap.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
+#include "V3Task.h"
 #include "V3Timing.h"
 #include "V3UniqueNames.h"
 
@@ -135,6 +136,8 @@ class UnknownVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
+    // Actuals of the output arguments of the current call, written by V3Task's copy-out
+    std::unordered_set<const AstNode*> m_outArgps;
 
     // METHODS
 
@@ -539,6 +542,16 @@ class UnknownVisitor final : public VNVisitor {
             xrandNames.swap(m_xrandNames);
         }
     }
+    void visit(AstNodeFTaskRef* nodep) override {
+        VL_RESTORER_CLEAR(m_outArgps);
+        for (const auto& itr :
+             V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
+            if (itr.first->isWritable() && !itr.first->isNonOutput()) {
+                m_outArgps.emplace(itr.second->exprp());
+            }
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstNodeFTask* nodep) override {
         VL_RESTORER(m_ftaskp);
         VL_RESTORER_CLEAR(m_emptyVarps);
@@ -913,13 +926,19 @@ class UnknownVisitor final : public VNVisitor {
         // A release of a constant part-select is narrowed as its force is
         const AstRelease* const releasep = VN_CAST(nodep->backp(), Release);
         AstNodeAssign* const assignp = VN_CAST(nodep->backp(), NodeAssign);
-        if (releasep ? releasep->lhsp() != nodep : !assignp || assignp->lhsp() != nodep) {
+        // An output argument, which V3Task's copy-out assignment writes
+        const bool outArg = m_outArgps.count(nodep);
+        if (!outArg
+            && (releasep ? releasep->lhsp() != nodep : !assignp || assignp->lhsp() != nodep)) {
             return false;
         }
         FileLine* const fl = nodep->fileline();
         const int width = nodep->widthConst();
         const int64_t valueWidth = int64_t{maxmsb} + 1;
-        if (const AstConst* const constp = VN_CAST(lsbp, Const)) {
+        // The copy-out of an output argument writes the whole port value, so its select keeps
+        // its width, marked like one at a variable position
+        const AstConst* const constp = outArg ? nullptr : VN_CAST(lsbp, Const);
+        if (constp) {
             const V3Number& num = constp->num();
             if (num.isFourState()) return false;
             // V3WidthSel makes a constant position 32 bits, one out of range all ones
@@ -941,12 +960,14 @@ class UnknownVisitor final : public VNVisitor {
             VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
             return true;
         }
-        // A variable position, of a blocking, nonblocking or continuous assignment: marked, to
-        // write only the bits in range at runtime (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment
-        // delay keeps the marked write, as V3Timing captures its position then.
+        // A variable position, of a blocking, nonblocking or continuous assignment or of an
+        // output argument: marked, to write only the bits in range at runtime
+        // (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment delay keeps the marked write, as
+        // V3Timing captures its position then.
         // A force or release keeps the guard of its position, as one not constant here, e.g.
         // from a constant function, is reported unsupported later
-        if (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly) && !VN_IS(assignp, AssignW)) {
+        if (!outArg && !VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)
+            && !VN_IS(assignp, AssignW)) {
             return false;
         }
         if (valueWidth + width >= AstSel::FAR_POSITION) return false;
@@ -964,7 +985,9 @@ class UnknownVisitor final : public VNVisitor {
         if (posp->width() > VL_QUADSIZE) {
             // V3LiftExpr made the position repeatable; a large one is still read once
             UASSERT_OBJ(posp->isRepeatable(), posp, "Position not repeatable");
-            if (costlyToCopy(posp)) {
+            // An output argument's copy-out assignment is not made yet to hold the read before
+            // it, so its position is copied
+            if (!outArg && costlyToCopy(posp)) {
                 AstVar* const varp = createAddTemp(posp);
                 assignp->addHereThisAsNext(
                     new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, posp});
