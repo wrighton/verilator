@@ -1137,8 +1137,9 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << "(declare-fun " << var.first << " () ";
         var.second->emitType(os);
         os << ")\n";
-        // Pin each var to its current value
-        if (pinCurrent) {
+        // Pin each var to its current value; a disabled var, a field whose rand_mode is off in
+        // its object, is state (IEEE 1800-2023 18.8), so pinned in every solve
+        if (pinCurrent || (var.second->dimension() == 0 && m_disabledVars.count(var.first))) {
             assert(var.second->dimension() == 0);
             os << "(assert (= " << var.first << ' ';
             var.second->emitConcreteValue(os);
