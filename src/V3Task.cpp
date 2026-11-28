@@ -601,7 +601,8 @@ class TaskVisitor final : public VNVisitor {
                 if (outPinp->width() < portp->width()) {
                     postRhsp = new AstSel{pinp->fileline(), postRhsp, 0, pinp->width()};
                 } else {  // pin width > port width
-                    if (pinp->isSigned() && postRhsp->isSigned()) {
+                    // Extended as its value, the formal, is signed (IEEE 1800-2023 11.8.3)
+                    if (postRhsp->isSigned()) {
                         postRhsp = new AstExtendS{pinp->fileline(), postRhsp};
                     } else {
                         postRhsp = new AstExtend{pinp->fileline(), postRhsp};
