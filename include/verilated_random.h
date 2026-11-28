@@ -123,6 +123,9 @@ public:
     // Emit the current runtime value of element j (see emitElement) as an SMT literal
     void emitConcreteValue(std::ostream& s, int j) const;
     virtual int totalWidth() const;
+    // Number of elements; none for a variable of no width, as a class handle a constraint
+    // reads, which the solver rejects
+    int elementCount() const { return m_width ? totalWidth() / m_width : 0; }
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
         m_arrVarsRefp = arrVarsRefp;
