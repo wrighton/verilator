@@ -7,7 +7,7 @@
 module t;
   logic a;
 
-  // Delay directly in the always @*
+  // A delay directly in the always @* waits on what it reads
   logic q;
   always @* if (a) q <= #5 ~q;
 
@@ -87,4 +87,22 @@ module t;
     return rec_a(x);
   endfunction
   always @* g = rec_a(a);
+
+  // A nonblocking assignment's intra-assignment delay in a called task does not suspend
+  logic h;
+  task nba_task(input logic x);
+    h <= #1 x;
+  endtask
+  always @* nba_task(a);
+
+  // One reading the time waits on what it reads, so is fine, also calling a task with a timing
+  // control
+  time k;
+  task automatic delay_k;
+    #1;
+  endtask
+  always @* begin
+    delay_k();
+    k = $time + 64'(a);
+  end
 endmodule

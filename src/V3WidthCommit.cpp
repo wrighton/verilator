@@ -101,9 +101,7 @@ class WidthCommitReadsVisitor final : public VNVisitorConst {
     // A member of a handle is read as a whole, e.g. a signal of a virtual interface
     void visit(AstMemberRef* nodep) override {
         const AstNode* basep = nodep->fromp();
-        while (const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
-            basep = memberRefp->fromp();
-        }
+        while (const AstMemberRef* const selp = VN_CAST(basep, MemberRef)) basep = selp->fromp();
         const AstNodeVarRef* const baseRefp = VN_CAST(basep, NodeVarRef);
         if (!baseRefp) {
             iterateChildrenConst(nodep);
@@ -144,9 +142,9 @@ class WidthCommitVisitor final : public VNVisitor {
     //  AstNodeFTask::user2()    -> uint64_t. Non-zero if ever referenced (called)
     //  AstNew::user2()          -> uint64_t. Count of number of references, minus references in
     //  functions never called
+    //  AstVar::user3p()         -> AstNodeFTask*. Subroutine declaring the variable
     //  AstNodeFTask::user3()    -> Suspend state: 0=unknown, 1=in progress, 2=does not suspend,
     //  3=suspends (has a timing control, directly or in a callee)
-    //  AstVar::user3p()         -> AstNodeFTask*. Subroutine declaring the variable
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
@@ -172,9 +170,9 @@ class WidthCommitVisitor final : public VNVisitor {
     bool m_hierLifetimeErr = false;  // Reported a hierarchical reference to automatic variable
     std::vector<AstNew*> m_virtualNewsp;  // Instantiations of virtual classes
     std::vector<AstNodeFTask*> m_tasksp;  // All the tasks, we will check if they are ever called
-    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for timing controls
     std::vector<std::pair<AstVar*, std::string>> m_portDefaultps;  // Defaulted ports, task names
     std::unordered_set<std::string> m_defaultedTaskNames;  // Tasks given defaults by dotted calls
+    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for calls that suspend
 
 public:
     // METHODS
@@ -220,7 +218,8 @@ private:
         }
     }
     // Traverse the subtree in pre-order, skipping 'fork ... join_none' branches which run as
-    // separate processes and do not suspend the parent. Call 'visit' on each node; stop early
+    // separate processes and do not suspend the parent, and nonblocking assignments, whose
+    // intra-assignment timing controls do not either. Call 'visit' on each node; stop early
     // if it returns true. Returns true if any visit returned true.
     template <typename T_Callable>
     static bool foreachSkippingJoinNone(AstNode* nodep, T_Callable&& visit) {
@@ -231,6 +230,7 @@ private:
             if (const AstFork* const forkp = VN_CAST(np, Fork)) {
                 if (forkp->joinType().joinNone()) continue;  // Skip spawned branches
             }
+            if (VN_IS(np, AssignDly)) continue;
             if (visit(np)) return true;
             for (AstNode* childp = np->op1p(); childp; childp = childp->nextp()) {
                 worklist.push_back(childp);
@@ -302,20 +302,12 @@ private:
         bool cycled = false;
         return taskSuspends(taskp, cycled);
     }
-    // Mark 'always @*' as ALWAYS_STAR, unless it contains a timing control. That one stays a
-    // plain 'always', which never waits on its inputs, so spins instead of suspending (#9373).
+    // Mark each listed 'always @*' (one without a timing control of its own, which waits on its
+    // inputs) ALWAYS_STAR, unless it calls a suspending task; that one stays a plain 'always',
+    // which never waits on its inputs, so spins instead of suspending (#9373).
     void markStarAlways() {
         for (AstAlways* const alwaysp : m_starAlwaysps) {
-            if (hasSuspendingControl(alwaysp)) {
-                alwaysp->v3warn(ALWNOWAIT,
-                                "'always @*' with a timing control never waits on its inputs, "
-                                "so it may loop without advancing time\n"
-                                    << alwaysp->warnMore()
-                                    << "... Suggest an explicit sensitivity list, "
-                                       "e.g. 'always @(a or b)'");
-                continue;
-            }
-            // The timing control may be in a called task; report the first suspending callee
+            // A timing control in a called task; report the first suspending callee
             const AstNodeFTask* foundp = nullptr;
             foreachSkippingJoinNone(alwaysp, [&](AstNode* const np) {
                 if (AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef)) {
@@ -364,63 +356,6 @@ private:
             return newp;
         }
         return nodep;
-    }
-    void classEncapCheck(AstNode* nodep, AstNode* defp, AstClass* defClassp) {
-        // Check local/protected status and complain
-        bool local = false;
-        bool prot = false;
-        if (!defp) {
-            // rand_mode() / constraint_mode() handled in V3Randomize
-            UASSERT_OBJ(nodep->name() == "rand_mode" || nodep->name() == "constraint_mode", nodep,
-                        "Only rand_mode() and constraint_mode() can have no def");
-            return;
-        }
-        if (const auto anodep = VN_CAST(defp, Var)) {
-            local = anodep->isHideLocal();
-            prot = anodep->isHideProtected();
-        } else if (const auto anodep = VN_CAST(defp, NodeFTask)) {
-            local = anodep->isHideLocal();
-            prot = anodep->isHideProtected();
-        } else if (const auto anodep = VN_CAST(defp, Typedef)) {
-            local = anodep->isHideLocal();
-            prot = anodep->isHideProtected();
-        } else {
-            nodep->v3fatalSrc("ref to unhandled definition type " << defp->prettyTypeNameQ());
-        }
-        if (local || prot) {
-            // In case of covergroup, the reference is to the enclosing class, not the covergroup
-            // itself
-            const AstClass* refClassp = VN_CAST(m_modp, Class);
-            if (refClassp && refClassp->isCovergroup())
-                refClassp = refClassp->covergroupEnclosingClassp();
-            const char* how = nullptr;
-            // Inner nested classes can access `local` or `protected` members of their outer class
-            const auto nestedAccess = [refClassp](const AstClass*, const AstNode* memberp) {
-                return memberp == refClassp;
-            };
-            if (local && defClassp
-                && ((refClassp != defClassp) && !(defClassp->existsMember(nestedAccess)))) {
-                how = "'local'";
-            } else if (prot && defClassp && !AstClass::isClassExtendedFrom(refClassp, defClassp)
-                       && !(defClassp->existsMember(nestedAccess))) {
-                how = "'protected'";
-            }
-            if (how) {
-                UINFO(9, "refclass " << refClassp);
-                UINFO(9, "defclass " << defClassp);
-                // V3Width reports these (see WidthVisitor::mailboxInternalCheck)
-                const AstVar* const varp = VN_CAST(defp, Var);
-                UASSERT_OBJ(!varp || !varp->isInternal() || !varp->isHideLocal(), nodep,
-                            "Internal member of std::mailbox or std::semaphore used outside it");
-                nodep->v3warn(ENCAPSULATED, nodep->prettyNameQ()
-                                                << " is hidden as " << how
-                                                << " within this context (IEEE 1800-2023 8.18)\n"
-                                                << nodep->warnContextPrimary() << "\n"
-                                                << nodep->warnOther()
-                                                << "... Location of definition\n"
-                                                << defp->warnContextSecondary());
-            }
-        }
     }
     // Error on a hierarchical reference to an automatic subroutine variable
     void hierLifetimeCheck(AstNodeVarRef* nodep) {
@@ -520,24 +455,6 @@ private:
         }
     }
 
-    void iterateNbaTimingControl(AstNode* controlp) {
-        // The event control is evaluated by the update, so reads must obey the same rules
-        VL_RESTORER(m_contNbap);
-        VL_RESTORER(m_contReads);
-        VL_RESTORER(m_inNba);
-        // A #delay is not an event control, so reads there are not restricted
-        if (!VN_IS(controlp, Delay)) {
-            m_contNbap = "non-blocking timing control";
-            m_contReads = true;
-            m_inNba = true;
-        }
-        VL_RESTORER(m_alwaysCombp);
-        m_alwaysCombp = nullptr;  // Timing control of a non-blocking update is legal
-        VL_RESTORER(m_alwaysFfp);
-        m_alwaysFfp = nullptr;  // Timing control of a non-blocking update is legal
-        iterateAndNextNull(controlp);
-    }
-
     static std::vector<const AstVar*> ftaskPorts(const AstNodeFTask* nodep) {
         std::vector<const AstVar*> ports;
         for (const AstNode* const declp : nodep->declspList()) {
@@ -635,6 +552,24 @@ private:
         }
     }
 
+    void iterateNbaTimingControl(AstNode* controlp) {
+        // The event control is evaluated by the update, so reads must obey the same rules
+        VL_RESTORER(m_contNbap);
+        VL_RESTORER(m_contReads);
+        VL_RESTORER(m_inNba);
+        // A #delay is not an event control, so reads there are not restricted
+        if (!VN_IS(controlp, Delay)) {
+            m_contNbap = "non-blocking timing control";
+            m_contReads = true;
+            m_inNba = true;
+        }
+        VL_RESTORER(m_alwaysCombp);
+        m_alwaysCombp = nullptr;  // Timing control of a non-blocking update is legal
+        VL_RESTORER(m_alwaysFfp);
+        m_alwaysFfp = nullptr;  // Timing control of a non-blocking update is legal
+        iterateAndNextNull(controlp);
+    }
+
     // VISITORS
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
@@ -720,10 +655,12 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            // One reading the time without a timing control of its own waits on what it reads
-            // (see above), so is not checked. Defer the timing-control check until all task
-            // bodies have been visited.
-            if (timing || !waits) m_starAlwaysps.push_back(nodep);
+            // Iterating removes the sensitivity, so keep that it was one
+            nodep->comboStar(true);
+            // One with a timing control of its own, or reading the time, waits on what it reads
+            // (see above). Defer the check of the tasks it calls until all task bodies have been
+            // visited.
+            if (!waits) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
@@ -1251,9 +1188,9 @@ public:
         // Were changing widthMin's, so the table is now somewhat trashed
         nodep->typeTablep()->clearCache();
         iterate(nodep);
-        markStarAlways();
         // Later passes may delete the subroutine declaring a wrongly referenced variable
         if (m_hierLifetimeErr) V3Error::abortIfErrors();
+        markStarAlways();
         deadCheckTasks();
         // A dotted call given a default may call a task of that name in another module in
         // each instance. Keep the defaults of such tasks for V3LinkDot to compare, see there.
