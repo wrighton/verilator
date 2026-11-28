@@ -34,6 +34,22 @@ module t;
     `checkp(dd4, "'{'h9, 'hd, 'h8, 'h3, 'h9, 'hf, 'h3}");
     {<<5{d4b}} = q7;
     `checkp(d4b, "'{'h9, 'hd, 'h8, 'h3, 'h9, 'hf, 'h3}");
+    // A fixed-size array source, of either range direction, streamed left to right
+    begin
+      automatic bit [6:0] f7[4] = '{7'h4d, 7'h77, 7'h21, 7'h6c};
+      automatic bit [6:0] f7d[3:0] = '{7'h4d, 7'h77, 7'h21, 7'h6c};
+      automatic byte fb[3] = '{8'h12, 8'h34, 8'h56};
+      automatic logic [68:0] w69[2] = '{69'h1f_0123_4567_89ab_cdef, 69'h00_fedc_ba98_7654_3210};
+      automatic bit [22:0] d23[$];
+      {<<5{d4}} = f7;
+      `checkp(d4, "'{'h9, 'hd, 'h8, 'h3, 'h9, 'hf, 'h3}");
+      {<<5{d4}} = f7d;
+      `checkp(d4, "'{'h9, 'hd, 'h8, 'h3, 'h9, 'hf, 'h3}");
+      {<<4{d8}} = fb;
+      `checkp(d8, "'{'h65, 'h43, 'h21}");
+      {<<23{d23}} = w69;
+      `checkp(d23, "'{'h543210, 'h7530ec, 'h3fb72, 'h2bcdef, 'hacf13, 'h7c048d}");
+    end
     // Also into a stream of whole elements of another width, either direction
     begin
       automatic byte fb4[4] = '{8'h12, 8'h34, 8'h56, 8'h78};
@@ -48,6 +64,8 @@ module t;
       `checkp(h16, "'{'h1234, 'h5678}");
       {>>{hb16}} = fb4;
       `checkp(hb16, "'{'h1234, 'h5678}");
+      {<<16{h16}} = fb4;
+      `checkp(h16, "'{'h5678, 'h1234}");
       {>>{w14}} = f7;
       `checkp(w14, "'{'h26f7, 'h10ec}");
     end
@@ -91,6 +109,12 @@ module t;
       `checkp(h16, "'{'h8712, 'h9acf}");
       {>>{w32}} = s3;
       `checkp(w32, "'{'h11101514, 'h1000504}");
+      {<<8{h16}} = sad;
+      `checkp(h16, "'{'hcf9a, 'h1287}");
+      {<<4{n4}} = sdd;
+      `checkp(n4, "'{'hf, 'hc, 'ha, 'h9, 'h2, 'h1, 'h7, 'h8}");
+      {<<5{hb16}} = s4;
+      `checkp(hb16, "'{'he754, 'ha790}");
     end
     d4 = '{};
     {<<5{d4}} <= q7;
