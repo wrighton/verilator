@@ -1749,6 +1749,24 @@ class SvaNfaBuilder final {
         return plainNonSink && markedSink;
     }
 
+    // True if vertexp is entered only by links from vertices in fromps or otherps, at least one
+    static bool linkedFromOnly(const SvaStateVertex* vertexp,
+                               const std::unordered_set<const SvaStateVertex*>& fromps,
+                               const std::unordered_set<const SvaStateVertex*>& otherps,
+                               const std::unordered_set<const V3GraphEdge*>& preEdges) {
+        bool linked = false;
+        for (const V3GraphEdge& edger : vertexp->inEdges()) {
+            if (preEdges.count(&edger)) continue;
+            const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+            if (tedger.m_consumesCycle) return false;
+            if (!fromps.count(tedger.fromVtxp()) && !otherps.count(tedger.fromVtxp())) {
+                return false;
+            }
+            linked = true;
+        }
+        return linked;
+    }
+
     // Reject edge: fires when the source is live and the abort samples true.
     void addAbortRejectEdge(SvaStateVertex* srcp, SvaStateVertex* sinkp, AstNodeExpr* condp,
                             FileLine* flp) {
@@ -1758,15 +1776,17 @@ class SvaNfaBuilder final {
         edgep->m_abortReject = true;
     }
 
-    // On the fire tick: kill body threads; accept kinds also forgive step misses.
+    // On the fire tick: kill body threads; an accept forgives step misses, and a reject those of
+    // threads its abort rejection already counts (coveredps).
     void gateBodyEdgesOnAbort(const std::unordered_set<const V3GraphEdge*>& preEdges,
-                              AstNodeExpr* condp, VAbortKind kind, FileLine* flp) {
+                              AstNodeExpr* condp, VAbortKind kind, FileLine* flp,
+                              const std::unordered_set<const SvaStateVertex*>& coveredps) {
         for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
             for (V3GraphEdge& edger : vtxr.outEdges()) {
                 if (preEdges.count(&edger)) continue;
                 SvaTransEdge* const tedgep = static_cast<SvaTransEdge*>(&edger);
                 if (tedgep->m_rejectOnFail) {
-                    if (!kind.isAccept()) continue;
+                    if (!kind.isAccept() && !coveredps.count(tedgep->fromVtxp())) continue;
                     AstNodeExpr* const firep = sampled(abortFireExpr(condp, flp));
                     tedgep->m_condp
                         = tedgep->m_condp ? new AstLogOr{flp, tedgep->m_condp, firep} : firep;
@@ -1796,7 +1816,34 @@ class SvaNfaBuilder final {
         m_outerAbortStack.pop_back();
         if (!bodyResult.valid()) return bodyResult;
 
-        gateBodyEdgesOnAbort(preEdges, condp, kind, flp);
+        // A thread entering a body vertex only by links, on the tick it was at a vertex whose
+        // abort rejection counts it, is that thread: such a covered vertex neither rejects on the
+        // abort nor fails a step then
+        // Nested aborts, and bodies whose threads can reach a vertex on different ticks, as with
+        // a repetition, a ranged delay or a sequence operator, keep a rejection for each (known
+        // limit)
+        std::unordered_set<const SvaStateVertex*> coveredps;
+        std::unordered_set<const SvaStateVertex*> rejectingps;
+        const bool nested = !m_outerAbortStack.empty() || bodyp->exists([](const AstNode* nodep) {
+            if (const AstDelay* const delayp = VN_CAST(nodep, Delay)) {
+                return delayp->isRangeDelay() || delayp->isUnbounded();
+            }
+            return VN_IS(nodep, AbortOn) || VN_IS(nodep, SConsRep) || VN_IS(nodep, SGotoRep)
+                   || VN_IS(nodep, SNonConsRep) || VN_IS(nodep, SThroughout)
+                   || VN_IS(nodep, SIntersect) || VN_IS(nodep, SAnd) || VN_IS(nodep, SOr);
+        });
+        if (!kind.isAccept() && !nested) {
+            for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
+                SvaStateVertex* const sp = static_cast<SvaStateVertex*>(&vtxr);
+                if (sp != entryVtxp && (preExisting.count(sp) || sp->m_isRejectSink)) continue;
+                if (sp != entryVtxp && linkedFromOnly(sp, coveredps, rejectingps, preEdges)) {
+                    coveredps.insert(sp);
+                } else if (!chainAccountsSource(sp, preEdges)) {
+                    rejectingps.insert(sp);
+                }
+            }
+        }
+        gateBodyEdgesOnAbort(preEdges, condp, kind, flp, coveredps);
 
         // Live-thread sources for the abort edge: entry + new body vertices,
         // minus reject sinks (they carry reject fuel, not live-thread fuel).
@@ -1841,16 +1888,31 @@ class SvaNfaBuilder final {
         // !condp, so the edge carries !$sampled(abort-fire).
         SvaStateVertex* const rejectSinkp = m_graph.createStateVertex();
         rejectSinkp->m_isRejectSink = true;
-        for (SvaStateVertex* const srcp : abortSources)
-            if (!chainAccountsSource(srcp, preEdges))
+        for (SvaStateVertex* const srcp : abortSources) {
+            if (nested ? !chainAccountsSource(srcp, preEdges) : rejectingps.count(srcp)) {
                 addAbortRejectEdge(srcp, rejectSinkp, condp, flp);
+            }
+        }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
         AstNodeExpr* finalCondp = bodyResult.finalCondp;
         if (finalCondp) {
             if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
             finalCondp
                 = new AstLogAnd{flp, finalCondp, new AstLogNot{flp, abortFireExpr(condp, flp)}};
         }
-        return {bodyResult.termVertexp, finalCondp, bodyResult.midSources};
+        std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
+        // An implication of a boolean antecedent at the end of the property holds vacuously on
+        // its first tick when the antecedent does not hold (IEEE 1800-2023 16.12.7), unless the
+        // abort condition holds there too, which fails it (16.12.14)
+        const AstImplication* const implp = VN_CAST(bodyp, Implication);
+        if (isTopLevelStep && implp && !implp->isFollowedBy() && isPlainBoolean(implp->lhsp())) {
+            SvaStateVertex* const vacuousp = scopedCreateVertex();
+            AstNodeExpr* const vacuousCondp
+                = new AstLogAnd{flp, new AstLogNot{flp, sampledClone(implp->lhsp())},
+                                new AstLogNot{flp, sampled(abortFireExpr(condp, flp))}};
+            guardedLink(entryVtxp, vacuousp, vacuousCondp, flp);
+            midSources.push_back(vacuousp);
+        }
+        return {bodyResult.termVertexp, finalCondp, std::move(midSources)};
     }
 
 public:
