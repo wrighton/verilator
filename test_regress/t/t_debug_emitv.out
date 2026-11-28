@@ -1740,6 +1740,13 @@ module t;
     assign dump_net = (clk ? in : 1'bz);
     assign __Vcellinp__dump_value__p = in;
     logic __Vcellinp__dump_value__p;
+    assert property (@(posedge clk) first_match(in##
+                                                1 sum[0])##
+                     1 in
+    ) begin
+    end
+    else begin
+    end
     initial begin
         __VdisableCount_assert_observed_deferred_immediate__0 = (
                                                                  __VdisableCount_assert_observed_deferred_immediate__0 
