@@ -1963,6 +1963,14 @@ const char* AstExecGraph::broken() const {
     return nullptr;
 }
 AstExecGraph::~AstExecGraph() { VL_DO_DANGLING(delete m_depGraphp, m_depGraphp); }
+void AstExprStmt::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (isMatchItem()) str << " [MATCHITEM]";
+}
+void AstExprStmt::dumpJson(std::ostream& str) const {
+    dumpJsonBoolIf(str, "isMatchItem", isMatchItem());
+    dumpJsonGen(str);
+}
 bool AstExprStmt::isPure() {
     if (AstNode::afterCommentp(stmtsp())) return false;
     return resultp()->isPure();
@@ -2023,6 +2031,7 @@ void AstGenBlock::dumpJson(std::ostream& str) const {
 void AstIf::dump(std::ostream& str) const {
     Super::dump(str);
     if (isBoundsCheck()) str << " [BOUNDS]";
+    if (isAssertPassGate()) str << " [PASSGATE]";
     if (!branchPred().unknown()) str << " [" << branchPred().asciiShort() << "]";
     str << " " << verilogKwd();
     if (priorityPragma()) str << " [PRI]";
@@ -2031,6 +2040,7 @@ void AstIf::dump(std::ostream& str) const {
 }
 void AstIf::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "isBoundsCheck", isBoundsCheck());
+    dumpJsonBoolIf(str, "isAssertPassGate", isAssertPassGate());
     if (!branchPred().unknown()) dumpJsonStr(str, "branchPred", branchPred().ascii());
     dumpJsonStr(str, "kwd", verilogKwd());
     dumpJsonBoolIf(str, "priority", priorityPragma());
@@ -2677,6 +2687,8 @@ void AstNodeCoverOrAssert::dump(std::ostream& str) const {
     str << " ["s + this->userType().ascii() + "]";
     if (immediate()) str << " [IMMEDIATE]";
     if (senFromAlways()) str << " [SENALW]";
+    if (nfaLowered()) str << " [NFALOWERED]";
+    if (failsGated()) str << " [FAILSGATED]";
 }
 void AstNodeCoverOrAssert::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "directive", this->directive().ascii());
@@ -2684,6 +2696,8 @@ void AstNodeCoverOrAssert::dumpJson(std::ostream& str) const {
     dumpJsonGen(str);
     dumpJsonBoolFuncIf(str, immediate);
     dumpJsonBoolFuncIf(str, senFromAlways);
+    dumpJsonBoolFuncIf(str, nfaLowered);
+    dumpJsonBoolFuncIf(str, failsGated);
 }
 uint32_t AstNodeDType::arrayUnpackedElements() const {
     uint32_t entries = 1;

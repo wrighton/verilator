@@ -184,6 +184,300 @@ void V3AssertCommon::checkSvaCycleDelay(AstDelay* nodep, AstNode* errp) {
     }
 }
 
+// Whether an action leaves itself by disable or jump
+static bool actionLeavesItself(const AstNode* actionsp) {
+    std::unordered_set<const AstNode*> blockps;  // What the action jumps in
+    actionsp->foreachAndNext([&](const AstJumpBlock* blockp) { blockps.insert(blockp); });
+    return actionsp->existsAndNext([&](const AstNode* np) {
+        const AstJumpGo* const gop = VN_CAST(np, JumpGo);
+        return VN_IS(np, Disable) || (gop && !blockps.count(gop->blockp()));
+    });
+}
+
+// An action of a concurrent assertion that may suspend runs in a process of its own, so what
+// runs it continues with other attempts and actions (IEEE 1800-2023 16.14.1). The conditions
+// on the outcomes of attempts that gate actions, as newPassOnIf makes, are decided where they
+// are, at once, and each action they gate runs in a process of its own.
+static AstNodeStmt* newSpawnedAction(AstNodeStmt* actionsp) {
+    // An action leaving itself stays in the process it leaves to
+    if (!v3Global.opt.timing().isSetTrue() || !V3AssertCommon::procSuspends(actionsp)
+        || actionLeavesItself(actionsp)) {
+        return actionsp;
+    }
+    const auto isGatep = [](const AstNode* nodep) {
+        const AstIf* const ifp = VN_CAST(nodep, If);
+        return ifp && ifp->user1() && !V3AssertCommon::procSuspends(ifp->condp());
+    };
+    bool gated = false;
+    for (AstNode* nodep = actionsp; nodep; nodep = nodep->nextp()) gated |= isGatep(nodep);
+    if (!gated) {
+        FileLine* const flp = actionsp->fileline();
+        AstFork* const forkp = new AstFork{flp, VJoinType::JOIN_NONE};
+        forkp->immediateStart(true);
+        forkp->addForksp(new AstForkItem{flp, new AstBegin{flp, "", actionsp, true}});
+        return forkp;
+    }
+    // Each gated action apart, and the statements between gates together
+    AstNodeStmt* newsp = nullptr;
+    AstNodeStmt* restsp = nullptr;
+    while (actionsp) {
+        AstNodeStmt* const nextp = VN_CAST(actionsp->nextp(), NodeStmt);
+        if (nextp) nextp->unlinkFrBackWithNext();
+        if (isGatep(actionsp)) {
+            if (restsp) newsp = AstNode::addNext(newsp, newSpawnedAction(restsp));
+            restsp = nullptr;
+            AstIf* const gatep = VN_AS(actionsp, If);
+            if (AstNodeStmt* const thensp = gatep->thensp()) {
+                gatep->addThensp(newSpawnedAction(thensp->unlinkFrBackWithNext()));
+            }
+            newsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(newsp, gatep);
+        } else {
+            restsp = AstNode::addNext(restsp, actionsp);
+        }
+        actionsp = nextp;
+    }
+    if (restsp) newsp = AstNode::addNext(newsp, newSpawnedAction(restsp));
+    return newsp;
+}
+
+// Whether the action of a concurrent assertion can run in the Reactive region, not in the
+// process of its evaluation: it reads no automatic variable it does not declare, does not leave
+// itself by disable or jump, has no named block, reads no sampled value of a past tick, and
+// makes no nonblocking assignment, also in what it calls, as reactive logic cannot
+static bool actionRunsReactive(const AstNode* actionsp) {
+    if (actionLeavesItself(actionsp)) return false;
+    std::unordered_set<const AstVar*> ownps;  // What the action declares
+    actionsp->foreachAndNext([&](const AstVar* varp) { ownps.insert(varp); });
+    // Reactive logic cannot make nonblocking assignments, also in the tasks and functions it
+    // calls, each checked once
+    std::unordered_set<const AstNodeFTask*> calledps;
+    std::vector<const AstNodeFTask*> todo;
+    const auto calls = [&](const AstNode* np) {
+        const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+        if (refp && refp->taskp() && calledps.insert(refp->taskp()).second) {
+            todo.push_back(refp->taskp());
+        }
+    };
+    if (actionsp->existsAndNext([&](const AstNode* np) {
+            calls(np);
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                return refp->varp()->lifetime().isAutomatic() && !ownps.count(refp->varp());
+            }
+            // A named block may be referenced by its name, also from a copy of the action
+            if (const AstBegin* const beginp = VN_CAST(np, Begin)) {
+                if (!beginp->name().empty()) return true;
+            }
+            // Sampled values of past ticks would read the registers of later ticks
+            if (VN_IS(np, Past) || VN_IS(np, Rose) || VN_IS(np, Fell) || VN_IS(np, Stable)) {
+                return true;
+            }
+            return VN_IS(np, AssignDly);
+        })) {
+        return false;
+    }
+    while (!todo.empty()) {
+        const AstNodeFTask* const ftaskp = todo.back();
+        todo.pop_back();
+        if (ftaskp->exists([&](const AstNode* np) {
+                calls(np);
+                return VN_IS(np, AssignDly);
+            })) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Find a timing control of a procedure
+
+class AssertProcSuspendsVisitor final : public VNVisitorConst {
+    bool m_suspends = false;  // Found one
+
+    // The cycle delays of the property of an assertion in it are not its timing controls
+    void visit(AstNodeCoverOrAssert*) override {}
+    // A fork...join_none does not wait for the processes it starts
+    void visit(AstFork* nodep) override {
+        if (nodep->joinType().joinNone()) return;
+        m_suspends = true;
+    }
+    // A task, unlike a function, may suspend its caller
+    void visit(AstNodeFTaskRef* nodep) override {
+        if (VN_IS(nodep->taskp(), Task)) m_suspends = true;
+        if (!m_suspends) iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        if (m_suspends) return;
+        if (nodep->isTimingControl()) {
+            m_suspends = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+public:
+    explicit AssertProcSuspendsVisitor(AstNode* stmtsp) { iterateAndNextConstNull(stmtsp); }
+    bool suspends() const { return m_suspends; }
+};
+
+bool V3AssertCommon::procSuspends(AstNode* stmtsp) {
+    return AssertProcSuspendsVisitor{stmtsp}.suspends();
+}
+
+// Return a new module temporary of the assertion's module
+static AstVar* newReactiveTemp(const V3AssertReactive::Site& site, V3UniqueNames& names,
+                               const char* namep) {
+    FileLine* const flp = site.assertp->fileline();
+    AstVar* const varp
+        = new AstVar{flp, VVarType::MODULETEMP, names.get(namep), site.modp->findUInt32DType()};
+    varp->isInternal(true);
+    varp->lifetime(VLifetime::STATIC_EXPLICIT);
+    varp->setIgnoreSchedWrite();
+    site.modp->addStmtsp(varp);
+    return varp;
+}
+
+V3AssertReactive::Runner& V3AssertReactive::runnerFor(const Site& site, V3UniqueNames& names) {
+    std::vector<Runner>& runners = m_runners[site.containerp];
+    for (Runner& runner : runners) {
+        if (runner.clockp->sameTree(site.senTreep)) return runner;
+    }
+    FileLine* const flp = site.assertp->fileline();
+    // Runs when an evaluation of the model notes an action pending, and runs what is pending
+    // here, so costs nothing while nothing is pending. The note is in no variable, so is
+    // unordered between threads, and moves freely with the evaluation (see newPendingNotep).
+    AstSenTree* const senTreep
+        = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                             new AstCExpr{flp, AstCExpr::Pure{},
+                                                          "vlSymsp->__Vm_assertActionPending.load("
+                                                          "std::memory_order_relaxed)",
+                                                          1}}};
+    AstIf* const bodyp = new AstIf{flp, new AstConst{flp, AstConst::BitFalse{}}};
+    bodyp->branchPred(VBranchPred::BP_UNLIKELY);
+    // Output of the time step's earlier regions, queued by multithreaded tasks, comes first
+    if (v3Global.opt.mtasks()) {
+        bodyp->addThensp(new AstCStmt{flp, "Verilated::endOfEval(vlSymsp->__Vm_evalMsgQp);"});
+    }
+    // Clear the note for the next evaluation, which the edge already took. No note is lost: the
+    // Reactive region does not overlap the threads of the model's evaluation, so no evaluation
+    // sets it while this runs, and one setting it later in the time step triggers this again.
+    AstAlwaysReactive* const runnerp = new AstAlwaysReactive{
+        flp, senTreep,
+        new AstCStmt{
+            flp, "vlSymsp->__Vm_assertActionPending.store(false, std::memory_order_relaxed);"}};
+    runnerp->addStmtsp(bodyp);
+    runners.push_back({runnerp, bodyp, site.senTreep->cloneTree(false), nullptr});
+    ++m_statRunners;
+    if (AstGenBlock* const genp = VN_CAST(site.containerp, GenBlock)) {
+        genp->addItemsp(runnerp);
+    } else {
+        site.modp->addStmtsp(runnerp);
+    }
+    return runners.back();
+}
+
+V3AssertReactive::~V3AssertReactive() {
+    for (const auto& it : m_runners) {
+        for (const Runner& runner : it.second)
+            VL_DO_DANGLING(runner.clockp->deleteTree(), runner.clockp);
+    }
+    V3Stats::addStatSum("Assertions, Reactive action runners", m_statRunners);
+    V3Stats::addStatSum("Assertions, Reactive action kill checks", m_statKillChecks);
+}
+
+bool V3AssertReactive::mayKill() {
+    // An assertion control of another model, as a hierarchical block, may also kill
+    return v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty()
+           || v3Global.rootp()->exists([](const AstAssertCtl* ctlp) {
+                  return ctlp->ctlType() == VAssertCtlType::KILL
+                         || ctlp->ctlType() == VAssertCtlType::_TO_BE_EVALUATED;
+              });
+}
+
+AstNodeExpr* V3AssertReactive::newKillCountp(const Site& site) {
+    return new AstCExpr{site.assertp->fileline(), AstCExpr::Pure{},
+                        V3AssertCommon::assertCtlGetCall("ASSERT_CTL_KILL",
+                                                         site.assertp->userType(),
+                                                         site.assertp->directive()),
+                        32};
+}
+
+AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actionsp,
+                                          V3UniqueNames& names) {
+    // Class processes run in the scope of their instance, not one of a module
+    if (VN_IS(site.modp, Class) || !actionRunsReactive(actionsp)) return actionsp;
+    FileLine* const flp = actionsp->fileline();
+    // The action keeps the scope of the assertion, which V3Begin would have added
+    if (!site.scope.empty()) {
+        actionsp->foreachAndNext(
+            [&](AstScopeName* namep) { namep->scopeAttr(site.scope + namep->scopeAttr()); });
+    }
+    Runner& runnerr = runnerFor(site, names);
+    AstVar* const pendingp = newReactiveTemp(site, names, "Pending");
+    // The $assertkill count at the first evaluation making an action pending, if one may kill
+    AstVar* const killCountp = m_killChecks ? newReactiveTemp(site, names, "KillCount") : nullptr;
+    const auto newKilledp = [&]() {
+        return new AstNeq{flp, new AstVarRef{flp, killCountp, VAccess::READ}, newKillCountp(site)};
+    };
+    const auto newDropp = [&]() {
+        return new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                             new AstConst{flp, 0}};
+    };
+    if (killCountp) {
+        // Drop what is pending if an $assertkill came after its evaluation, before any action
+        // runs, which may call one too
+        ++m_statKillChecks;
+        AstIf* const checkp = new AstIf{flp, newKilledp(), newDropp()};
+        if (runnerr.lastCheckp) {
+            runnerr.lastCheckp->addNextHere(checkp);
+        } else if (VN_IS(runnerr.bodyp->thensp(), CStmt)) {
+            runnerr.bodyp->thensp()->addNextHere(checkp);
+        } else if (AstNode* const firstp = runnerr.bodyp->thensp()) {
+            firstp->addHereThisAsNext(checkp);
+        } else {
+            runnerr.bodyp->addThensp(checkp);
+        }
+        runnerr.lastCheckp = checkp;
+    }
+    AstLoop* const loopp = new AstLoop{flp};
+    loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstVarRef{flp, pendingp, VAccess::READ}});
+    loopp->addStmtsp(new AstAssign{
+        flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+        new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}});
+    loopp->addStmtsp(newSpawnedAction(actionsp));
+    runnerr.bodyp->addThensp(loopp);
+    AstNodeExpr* const condp = runnerr.bodyp->condp()->unlinkFrBack();
+    AstVarRef* const pendingRefp = new AstVarRef{flp, pendingp, VAccess::READ};
+    if (VN_IS(condp, Const)) {
+        VL_DO_DANGLING(condp->deleteTree(), condp);
+        runnerr.bodyp->condp(pendingRefp);
+    } else {
+        runnerr.bodyp->condp(new AstLogOr{flp, condp, pendingRefp});
+    }
+    // pending++, noted for the runners
+    AstNodeStmt* const stmtsp = new AstAssign{
+        flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+        new AstAdd{flp, new AstVarRef{flp, pendingp, VAccess::READ}, new AstConst{flp, 1}}};
+    // Noting it sets one value, from any thread, so may move like a display
+    stmtsp->addNext(new AstCStmt{
+        flp, "vlSymsp->__Vm_assertActionPending.store(true, std::memory_order_relaxed);",
+        VCStmtType::ASSERT_ACTION_NOTE});
+    if (killCountp) {
+        // The first sets the count it is checked against; one after an $assertkill drops what
+        // is pending before it
+        AstIf* const armp
+            = new AstIf{flp,
+                        new AstLogOr{flp,
+                                     new AstEq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                               new AstConst{flp, 0}},
+                                     newKilledp()},
+                        newDropp()};
+        armp->addThensp(new AstAssign{flp, new AstVarRef{flp, killCountp, VAccess::WRITE},
+                                      newKillCountp(site)});
+        return AstNode::addNext<AstNodeStmt, AstNodeStmt>(armp, stmtsp);
+    }
+    return stmtsp;
+}
+
 bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {
     return nodep->exists([](const AstNodeVarRef* refp) {
         const AstVar* const varp = refp->varp();
@@ -191,6 +485,97 @@ bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {
         const AstNode* const declp = varp->aboveLoopp();
         return VN_IS(declp, NodeSchema);
     });
+}
+
+//######################################################################
+// AssertActionXRefVisitor
+// Find hierarchical references in an action to its variables whose first name the upward name
+// resolution (IEEE 1800-2023 23.8) finds inside the action, so in the current instance: as a
+// block enclosing the reference, or a child block of one or of the action. Other paths may
+// leave the action and select another instance.
+
+class AssertActionXRefVisitor final : public VNVisitorConst {
+    // STATE
+    std::unordered_set<const AstVar*> m_declVarps;  // Variables declared in the action
+    // Names of the child blocks of each named block (nullptr: the action), through unnamed blocks
+    std::unordered_map<const AstNodeBlock*, std::vector<std::string>> m_childNames;
+    std::unordered_map<std::string, int> m_visibleNames;  // Count of first names found inside
+    const AstNodeBlock* m_blockp = nullptr;  // Enclosing named block (nullptr: the action)
+    bool m_collecting = true;  // Collecting m_childNames, else finding references
+    std::vector<AstVarXRef*> m_xrefps;  // References found
+
+    void showNames(const AstNodeBlock* blockp, int delta) {
+        for (const std::string& name : m_childNames[blockp]) m_visibleNames[name] += delta;
+    }
+
+    // VISITORS
+    void visit(AstNodeBlock* nodep) override {
+        if (nodep->name().empty()) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        if (m_collecting) m_childNames[m_blockp].push_back(nodep->name());
+        VL_RESTORER(m_blockp);
+        m_blockp = nodep;
+        if (!m_collecting) showNames(nodep, 1);
+        iterateChildrenConst(nodep);
+        if (!m_collecting) showNames(nodep, -1);
+    }
+    void visit(AstVarXRef* nodep) override {
+        if (m_collecting || !m_declVarps.count(nodep->varp())) return;
+        const std::string dotted = nodep->dotted();
+        if (m_visibleNames[dotted.substr(0, dotted.find('.'))] > 0) m_xrefps.push_back(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit AssertActionXRefVisitor(AstNodeStmt* const actionp) {
+        actionp->foreachAndNext([&](const AstVar* const varp) { m_declVarps.emplace(varp); });
+        iterateAndNextConstNull(actionp);
+        m_collecting = false;
+        showNames(nullptr, 1);
+        iterateAndNextConstNull(actionp);
+    }
+    ~AssertActionXRefVisitor() override = default;
+    const std::vector<AstVarXRef*>& xrefps() const { return m_xrefps; }
+};
+
+// All executions of an action share its static variables, initialized once, and each has its
+// own automatic variables (IEEE 1800-2023 6.21). So the clone refers to the original static
+// declarations, and renames its automatic ones, which V3Begin may lift to the same scope.
+AstNodeStmt* V3AssertCommon::cloneAction(AstNodeStmt* const actionp, V3UniqueNames& names) {
+    // V3LinkDot finds hierarchical references again by name, which fails for a clone in
+    // another scope, so these refer to their variable directly.
+    const AssertActionXRefVisitor xrefVisitor{actionp};
+    for (AstVarXRef* const xrefp : xrefVisitor.xrefps()) {
+        xrefp->replaceWithKeepDType(
+            new AstVarRef{xrefp->fileline(), xrefp->varp(), xrefp->access()});
+        VL_DO_DANGLING(xrefp->deleteTree(), xrefp);
+    }
+    AstNodeStmt* const clonep = actionp->cloneTree(true);
+    std::unordered_map<const AstVar*, AstVar*> origVarps;  // Cloned to original static variable
+    actionp->foreachAndNext([&](AstVar* const varp) {
+        if (varp->lifetime().isStatic()) origVarps.emplace(varp->clonep(), varp);
+    });
+    std::vector<AstNode*> declps;  // Static declarations of the clone
+    clonep->foreachAndNext([&](AstNode* const nodep) {
+        if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            const auto it = origVarps.find(refp->varp());
+            if (it != origVarps.end()) refp->varp(it->second);
+        } else if (AstVar* const varp = VN_CAST(nodep, Var)) {
+            if (origVarps.count(varp)) {
+                declps.push_back(varp);
+            } else {
+                varp->name(names.get(varp->name()));
+            }
+        } else if (VN_IS(nodep, Typedef) || VN_IS(nodep, InitialStaticStmt)) {
+            declps.push_back(nodep);
+        }
+    });
+    origVarps.clear();
+    for (AstNode* const nodep : declps) nodep->unlinkFrBack()->deleteTree();
+    return clonep;
 }
 
 //######################################################################
@@ -441,6 +826,10 @@ class AssertVisitor final : public VNVisitor {
     AstAlwaysReactive* m_obsReactivep = nullptr;  // Current module block running deferred calls
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
     AstAlways* m_assertCoverp = nullptr;  // Process of the current concurrent assertion
+    std::vector<const AstBegin*> m_namedBeginps;  // Named blocks in the current process
+    AstNode* m_containerp = nullptr;  // Current module or generate block
+    bool m_procSuspends = false;  // Current procedure may suspend
+    V3AssertReactive m_reactive;  // Makes concurrent assertion actions run in Reactive
     VDouble0 m_statCover;  // Statistic tracking
     VDouble0 m_statAsNotImm;  // Statistic tracking
     VDouble0 m_statAsImm;  // Statistic tracking
@@ -459,6 +848,8 @@ class AssertVisitor final : public VNVisitor {
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
+    // Concurrent assertion action temporaries, and automatics of cloned actions
+    V3UniqueNames m_actionNames{"__VassertAction"};
     // Key equality for the delayed value maps. AstNode::sameTree is not enough, as
     // AstVar::sameNode compares only names, and before V3Begin distinct variables in
     // different scopes (e.g. generate blocks) can have the same name.
@@ -715,6 +1106,7 @@ class AssertVisitor final : public VNVisitor {
         AstNodeExpr* const condp = assertPassOnCond(fl, type, directiveType, vacuous);
         AstIf* const newp = new AstIf{fl, condp, bodyp};
         newp->isBoundsCheck(true);  // To avoid LATCH warning
+        newp->isAssertPassGate(true);
         newp->user1(true);  // Don't assert/cover this if
         newp->user2(true);  // Mark as an assertOn() check
         return newp;
@@ -879,6 +1271,18 @@ class AssertVisitor final : public VNVisitor {
         return varpr;
     }
 
+    // Run the actions of the current concurrent assertion in the Reactive region, see
+    // V3AssertReactive
+    AstNodeStmt* newReactiveAction(const AstNodeCoverOrAssert* assertp, AstSenTree* senTreep,
+                                   AstNodeStmt* actionsp) {
+        // A procedure that may suspend may evaluate it in a later time step
+        if (m_procSuspends) return actionsp;
+        std::string scope;
+        for (const AstBegin* const beginp : m_namedBeginps) scope += "__DOT__" + beginp->name();
+        return m_reactive.newPending({assertp, m_modp, m_containerp, senTreep, scope}, actionsp,
+                                     m_actionNames);
+    }
+
     // Lower observed deferred action into a pending call with its input arguments snapshotted.
     // Pending calls run in the Reactive region unless a flush of their process clears them
     // (IEEE 1800-2023 16.4.1).
@@ -1003,6 +1407,14 @@ class AssertVisitor final : public VNVisitor {
         // rejects future value functions in immediate assertions and $cast (IEEE 1800-2023 16.9.4)
         if (!nodep->immediate()) AssertDeFutureVisitor{nodep->propp(), m_modp, m_modPastNum++};
 
+        // A $past in an action, lowered below, keeps it inline, see actionRunsReactive
+        const auto hasPast = [](const AstNode* actionsp) {
+            return actionsp
+                   && actionsp->existsAndNext([](const AstNode* np) { return VN_IS(np, Past); });
+        };
+        const AstAssert* const failAssertp = VN_CAST(nodep, Assert);
+        const bool passPast = hasPast(nodep->passsp());
+        const bool failPast = failAssertp && hasPast(failAssertp->failsp());
         iterateAndNextNull(nodep->sentreep());
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
             iterateAndNextNull(assertp->failsp());
@@ -1015,6 +1427,9 @@ class AssertVisitor final : public VNVisitor {
         }
         iterateAndNextNull(nodep->passsp());
         AstSenTree* sentreep = nodep->sentreep();
+        // Clocking the actions of a concurrent assertion, not a property expression, whose
+        // process runs its actions
+        AstSenTree* actionSenTreep = nullptr;
         if (nodep->immediate()) {
             UASSERT_OBJ(!sentreep, nodep, "Immediate assertions don't have sensitivity");
         } else {
@@ -1036,11 +1451,21 @@ class AssertVisitor final : public VNVisitor {
                 return;  // Later iterate will pick up
             }
             sentreep->unlinkFrBack();
-            if (m_procedurep) { VL_DO_DANGLING(pushDeletep(sentreep), sentreep); }
+            const AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec);
+            const AstNode* propp = specp ? specp->propp() : nodep->propp();
+            if (const AstSampled* const sampledp = VN_CAST(propp, Sampled)) {
+                propp = sampledp->exprp();
+            }
+            if (!VN_IS(propp, PExpr)) actionSenTreep = sentreep;
+            if (m_procedurep) {
+                pushDeletep(sentreep);
+                sentreep = nullptr;
+            }
         }
         //
         const string& message = nodep->name();
         AstNodeStmt* passsp = nodep->passsp();
+        const AstNodeStmt* defaultFailsp = nullptr;  // Fail action made here, if no action
         if (passsp) passsp->unlinkFrBackWithNext();
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
             failsp = assertp->failsp();
@@ -1059,7 +1484,13 @@ class AssertVisitor final : public VNVisitor {
             if (seqEvent) {
                 // Keep the event-fire action, with no coverage bucket
             } else if (!v3Global.opt.coverageUser()) {
-                selfDestruct = true;
+                // Without coverage collection, only the pass statement runs, gated as the pass
+                // action of an assertion is (IEEE 1800-2023 16.14.3); with none, nothing does
+                if (!passsp) selfDestruct = true;
+                if (obsDeferred && passsp) passsp = newObservedDeferredAction(flp, passsp);
+                if (passsp && actionSenTreep && !nodep->nfaLowered() && !passPast) {
+                    passsp = newReactiveAction(nodep, actionSenTreep, passsp);
+                }
             } else {
                 // V3Coverage assigned us a bucket to increment.
                 AstCoverInc* const covincp = VN_AS(coverp->coverincsp(), CoverInc);
@@ -1071,6 +1502,9 @@ class AssertVisitor final : public VNVisitor {
                 if (obsDeferred) {
                     creditsp = newObservedDeferredCall(flp, covincp, nullptr);
                     if (passsp) passsp = newObservedDeferredAction(flp, passsp);
+                }
+                if (passsp && actionSenTreep && !nodep->nfaLowered() && !passPast) {
+                    passsp = newReactiveAction(nodep, actionSenTreep, passsp);
                 }
                 if (passsp) {
                     passsp = newIfAssertPassOn(passsp, nodep->directive(), nodep->userType(),
@@ -1087,12 +1521,25 @@ class AssertVisitor final : public VNVisitor {
             } else {
                 ++m_statAsNotImm;
             }
-            if (!passsp && !failsp)
+            if (!failsp) {
                 failsp = newFireAssertUnchecked(
                     nodep, VN_IS(nodep, AssertIntrinsic) ? "'$cast' failed." : "'assert' failed.");
+                defaultFailsp = failsp;
+            }
             if (obsDeferred) {
                 if (passsp) passsp = newObservedDeferredAction(flp, passsp);
-                if (failsp) failsp = newObservedDeferredAction(flp, failsp);
+                // An empty block, as for an 'else' null statement, has nothing to defer
+                const AstBegin* const emptyp = VN_CAST(failsp, Begin);
+                if (!emptyp || emptyp->stmtsp()) failsp = newObservedDeferredAction(flp, failsp);
+            }
+            // V3AssertNfa made the actions of what it lowered pending already, except a default
+            if (actionSenTreep) {
+                if (passsp && !nodep->nfaLowered() && !passPast) {
+                    passsp = newReactiveAction(nodep, actionSenTreep, passsp);
+                }
+                if (failsp && (!nodep->nfaLowered() || failsp == defaultFailsp) && !failPast) {
+                    failsp = newReactiveAction(nodep, actionSenTreep, failsp);
+                }
             }
         } else {
             nodep->v3fatalSrc("Unknown node type");
@@ -1116,15 +1563,23 @@ class AssertVisitor final : public VNVisitor {
         } else {
             propExprp = nodep->propp()->unlinkFrBack();
         }
+        // A pass action V3AssertNfa already gates on pass control, not a user's 'if'
         bool passspAlreadyGated = false;
-        if (passsp && VN_IS(passsp, If)) passspAlreadyGated = VN_AS(passsp, If)->user1();
+        if (passsp && VN_IS(passsp, If)) {
+            passspAlreadyGated = VN_AS(passsp, If)->isAssertPassGate();
+        }
         if (passsp && !passspGated && !passspAlreadyGated && !VN_IS(propExprp, PExpr)
             && !seqEvent) {
             passsp = newIfAssertPassOn(passsp, nodep->directive(), nodep->userType(),
                                        /*vacuous=*/false);
         }
-        if (failsp && !VN_IS(propExprp, PExpr)) {
+        if (failsp && !VN_IS(propExprp, PExpr) && !nodep->failsGated()) {
             failsp = newIfAssertFailOn(failsp, nodep->directive(), nodep->userType());
+        }
+        // Also one left where it is
+        if (!nodep->immediate() && !VN_IS(propExprp, PExpr)) {
+            if (passsp) passsp = newSpawnedAction(passsp);
+            if (failsp) failsp = newSpawnedAction(failsp);
         }
         if (coverp && matchCountp && passsp) {
             // Convert the match count into a loop that decrements a temporary variable until it
@@ -1148,10 +1603,19 @@ class AssertVisitor final : public VNVisitor {
             replaysp->addNext(loopp);
             passsp = replaysp;
         }
+        // A discarded cover runs no action, so also not at the end of simulation.
+        if (selfDestruct) {
+            if (const AstPExpr* const pexprp = VN_CAST(propExprp, PExpr)) {
+                if (pexprp->finalp()) pushDeletep(pexprp->finalp()->unlinkFrBack());
+            }
+        }
         AstNodeStmt* bodysp = assertBody(nodep, propExprp, passsp, failsp);
         if (disablep) bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
-        // Add assertOn check last, for better combining
-        if (!seqEvent) bodysp = newIfAssertOn(bodysp, nodep->directive(), nodep->userType());
+        // Add assertOn check last, for better combining. V3AssertNfa gates the start of each
+        // attempt, as Off leaves the attempts already executing (IEEE 1800-2023 20.11).
+        if (!seqEvent && !nodep->nfaLowered()) {
+            bodysp = newIfAssertOn(bodysp, nodep->directive(), nodep->userType());
+        }
         bodysp->foreach([](AstNodeVarRef* nodep) {
             nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
         });
@@ -1568,12 +2032,15 @@ class AssertVisitor final : public VNVisitor {
     void visit(AstPExprClause* nodep) override {
         AstNodeStmt* stmtsp = nullptr;
         if (nodep->pass() && m_passsp) {
-            // Cover adds COVERINC by AstNode::addNext, thus need to clone next too.
-            stmtsp = m_passsp->cloneTree(true);
+            // Cover adds COVERINC by AstNode::addNext, so the action is a list.
+            // The first clause takes the action, later ones a clone.
+            stmtsp = m_passsp->backp() ? V3AssertCommon::cloneAction(m_passsp, m_actionNames)
+                                       : m_passsp;
             stmtsp = newIfAssertPassOn(stmtsp, m_assertp->directive(), m_assertp->userType(),
                                        nodep->vacuous());
         } else if (!nodep->pass() && m_failsp) {
-            stmtsp = m_failsp->cloneTree(true);
+            stmtsp = m_failsp->backp() ? V3AssertCommon::cloneAction(m_failsp, m_actionNames)
+                                       : m_failsp;
             stmtsp = newIfAssertFailOn(stmtsp, m_assertp->directive(), m_assertp->userType());
         }
         if (stmtsp) {
@@ -1738,6 +2205,14 @@ class AssertVisitor final : public VNVisitor {
             addObsFlushes(branchp);
         }
     }
+    // A fork branch is a process of its own, which also suspends if its own statements may
+    void visit(AstForkItem* nodep) override {
+        VL_RESTORER(m_procSuspends);
+        if (!nodep->disableWrapper()) {
+            m_procSuspends = m_procSuspends || V3AssertCommon::procSuspends(nodep->stmtsp());
+        }
+        iterateChildren(nodep);
+    }
     void visit(AstAssert* nodep) override {  //
         visitAssertionIterate(nodep, nodep->failsp());
     }
@@ -1824,6 +2299,8 @@ class AssertVisitor final : public VNVisitor {
 
     void visit(AstNodeModule* nodep) override {
         VL_RESTORER(m_modp);
+        VL_RESTORER(m_containerp);
+        VL_RESTORER_COPY(m_actionNames);
         VL_RESTORER_COPY(m_obsNames);
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsEventp);
@@ -1835,6 +2312,8 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER_CLEAR(m_modExpr2Sen2DefaultDelayedAlwaysp);
         VL_RESTORER_CLEAR(m_delayedAlways2TickTimep);
         m_modp = nodep;
+        m_containerp = nodep;
+        m_actionNames.reset();
         m_modPastNum = 0;
         m_obsNames.reset();
         m_obsFlushp = nullptr;
@@ -1852,7 +2331,10 @@ class AssertVisitor final : public VNVisitor {
         // The process of a concurrent assertion, not a procedural context. The assertion clocks
         // it, or it goes with the assertion.
         VL_RESTORER(m_assertCoverp);
+        VL_RESTORER_CLEAR(m_namedBeginps);
+        VL_RESTORER(m_procSuspends);
         m_assertCoverp = nodep;
+        m_procSuspends = false;
         iterateChildren(nodep);
         if (nodep->keyword() == VAlwaysKwd::ASSERT_COVER) {
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
@@ -1863,7 +2345,10 @@ class AssertVisitor final : public VNVisitor {
         VL_RESTORER(m_obsFlushp);
         VL_RESTORER(m_obsDoneVarp);
         VL_RESTORER_CLEAR(m_obsWaitsp);
+        VL_RESTORER_CLEAR(m_namedBeginps);
+        VL_RESTORER(m_procSuspends);
         m_procedurep = nodep;
+        m_procSuspends = V3AssertCommon::procSuspends(nodep->stmtsp());
         AstBegin* const scopep = VN_CAST(nodep->stmtsp(), Begin);
         iterateChildren(nodep);
         // IEEE 1800-2023 16.4.2: The process resumes from its event control, or was declared by
@@ -1889,7 +2374,9 @@ class AssertVisitor final : public VNVisitor {
         // This code is needed rather than a visitor in V3Begin,
         // because V3Assert is called before V3Begin
         VL_RESTORER(m_beginp);
+        VL_RESTORER(m_containerp);
         m_beginp = nodep;
+        m_containerp = nodep;
         iterateChildren(nodep);
     }
     void visit(AstBegin* nodep) override {
@@ -1897,7 +2384,9 @@ class AssertVisitor final : public VNVisitor {
         // because V3Assert is called before V3Begin
         VL_RESTORER(m_beginp);
         m_beginp = nodep;
+        if (!nodep->name().empty()) m_namedBeginps.push_back(nodep);
         iterateChildren(nodep);
+        if (!nodep->name().empty()) m_namedBeginps.pop_back();
         // If the body is a single assertOn check, bubble it up for combining
         if (!nodep->declsp()) {
             if (AstIf* const ifp = VN_CAST(nodep->stmtsp(), If)) {

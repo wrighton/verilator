@@ -30,15 +30,19 @@ module t (
 
   int count_changing_gclk;
   assert property (@(posedge clk) $changing_gclk(a)) count_changing_gclk = count_changing_gclk + 1;
+  else;
 
   int count_falling_gclk;
   assert property (@(posedge clk) $falling_gclk(a)) count_falling_gclk = count_falling_gclk + 1;
+  else;
 
   int count_future_gclk;  // Counts changes
   assert property (@(posedge clk) $future_gclk(a) != a) count_future_gclk = count_future_gclk + 1;
+  else;
 
   int count_rising_gclk;
   assert property (@(posedge clk) $rising_gclk(a)) count_rising_gclk = count_rising_gclk + 1;
+  else;
 
   int count_not_steady_gclk;  // Counts changes
   assert property (@(posedge clk) $steady_gclk(a))
@@ -57,6 +61,12 @@ module t (
   int count_steady_x_fail;
   assert property (@(posedge clk) $steady_gclk(x))
   else count_steady_x_fail = count_steady_x_fail + 1;
+
+  // The attempt at cyc 7 has a true antecedent, so it passes with vacuous successes off
+  int count_nonvacuous_at_8;
+  initial $assertvacuousoff;
+  assert property (@(posedge clk) a |-> $future_gclk(a) !== 1'bx)
+    if ($sampled(cyc) == 8) count_nonvacuous_at_8 = count_nonvacuous_at_8 + 1;
 
   always @(posedge clk) begin
 `ifdef TEST_VERBOSE
@@ -89,6 +99,7 @@ module t (
       `checkd(count_falling_gclk, 1);
       `checkd(count_future_gclk, 2);
       `checkd(count_rising_gclk, 1);
+      `checkd(count_nonvacuous_at_8, 1);
       `checkd(count_not_steady_gclk, 2);
       `checkd(count_future_eq_fail, 1);
       `checkd(count_future_eq_disabled_fail, 0);

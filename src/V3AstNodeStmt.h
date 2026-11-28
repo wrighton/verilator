@@ -102,6 +102,8 @@ class AstNodeCoverOrAssert VL_NOT_FINAL : public AstNodeStmt {
     const VAssertDirectiveType m_directive;  // Assertion directive type
     bool m_senFromAlways = false;  // Sensitivity list copied from upper always
     bool m_immediate = false;  // Immediate assert (may differ from userType being immediate)
+    bool m_nfaLowered = false;  // V3AssertNfa lowered its property to a Boolean output
+    bool m_failsGated = false;  // V3AssertNfa gated the fail action in failsp by FailOn
 
 public:
     AstNodeCoverOrAssert(VNType t, FileLine* fl, AstNode* propp, AstNodeStmt* passsp,
@@ -120,7 +122,10 @@ public:
     }
     ASTGEN_MEMBERS_AstNodeCoverOrAssert;
     string name() const override VL_MT_STABLE { return m_name; }  // * = Var name
-    bool sameNode(const AstNode* samep) const override { return samep->name() == name(); }
+    bool sameNode(const AstNode* samep) const override {
+        return samep->name() == name()
+               && VN_DBG_AS(samep, NodeCoverOrAssert)->nfaLowered() == nfaLowered();
+    }
     void name(const string& name) override { m_name = name; }
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
@@ -131,6 +136,10 @@ public:
     void immediate(bool flag) { m_immediate = flag; }
     bool senFromAlways() const VL_MT_STABLE { return m_senFromAlways; }
     void senFromAlways(bool flag) { m_senFromAlways = flag; }
+    bool nfaLowered() const { return m_nfaLowered; }
+    void nfaLowered(bool flag) { m_nfaLowered = flag; }
+    bool failsGated() const { return m_failsGated; }
+    void failsGated(bool flag) { m_failsGated = flag; }
 };
 class AstNodeReadWriteMem VL_NOT_FINAL : public AstNodeStmt {
     // @astgen op1 := filenamep : AstNodeExpr
@@ -845,6 +854,7 @@ class AstIf final : public AstNodeStmt {
     // @astgen op3 := elsesp : List[AstNodeStmt]
     VBranchPred m_branchPred;  // Branch prediction as taken/untaken?
     bool m_isBoundsCheck = false;  // True if this if node is for assertion/bounds checking
+    bool m_isAssertPassGate = false;  // True if it runs an assertion pass action if pass control
     bool m_uniquePragma = false;  // unique case
     bool m_unique0Pragma = false;  // unique0 case
     bool m_priorityPragma = false;  // priority case
@@ -862,11 +872,15 @@ public:
     bool isGateOptimizable() const override { return false; }
     bool isGateDedupable() const override { return true; }
     int instrCount() const override { return INSTR_COUNT_BRANCH; }
-    bool sameNode(const AstNode* /*samep*/) const override { return true; }
+    bool sameNode(const AstNode* samep) const override {
+        return isAssertPassGate() == VN_DBG_AS(samep, If)->isAssertPassGate();
+    }
     void branchPred(VBranchPred flag) { m_branchPred = flag; }
     VBranchPred branchPred() const { return m_branchPred; }
     void isBoundsCheck(bool flag) { m_isBoundsCheck = flag; }
     bool isBoundsCheck() const { return m_isBoundsCheck; }
+    void isAssertPassGate(bool flag) { m_isAssertPassGate = flag; }
+    bool isAssertPassGate() const { return m_isAssertPassGate; }
     bool uniquePragma() const { return m_uniquePragma; }
     void uniquePragma(bool flag) { m_uniquePragma = flag; }
     bool unique0Pragma() const { return m_unique0Pragma; }
@@ -877,6 +891,7 @@ public:
     void cloneAttr(const AstIf* fromp) {
         branchPred(fromp->branchPred());
         isBoundsCheck(fromp->isBoundsCheck());
+        isAssertPassGate(fromp->isAssertPassGate());
         uniquePragma(fromp->uniquePragma());
         unique0Pragma(fromp->unique0Pragma());
         priorityPragma(fromp->priorityPragma());
