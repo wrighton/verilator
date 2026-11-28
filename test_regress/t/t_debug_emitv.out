@@ -167,6 +167,11 @@ module t;
     int i;
     int q[$];
     int qb[$:32'sh3];
+    int stream_cont;
+    assign stream_cont = { >> 32'h1 {q} };
+    always  begin
+        $stream_check(q);
+    end
     int assoc[string];
     int assocassoc[string][real];
     int dyn[];
@@ -429,7 +434,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1bd, SUB_B, 2'h1);
+                               32'sh1bf, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -1748,6 +1753,7 @@ module t;
     end
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
+    QData __VstreamWarned_273__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
     time __Vpropvar_hb95cf39f__0;
