@@ -16,6 +16,6 @@ test.compile(verilator_flags2=['--assert --timing --stats'])
 
 test.execute()
 
-test.file_grep(test.stats, r'Assertions, NFA per-attempt properties\s+(\d+)', 25)
+test.file_grep(test.stats, r'Assertions, NFA per-attempt properties\s+(\d+)', 30)
 
 test.passes()
