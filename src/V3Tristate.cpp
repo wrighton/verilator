@@ -525,6 +525,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool m_graphing = false;  // Major mode - creating graph
     //
     AstNodeModule* m_modp = nullptr;  // Current module
+    std::unordered_set<const AstVar*> m_modVarps;  // Variables of the current module
     AstCell* m_cellp = nullptr;  // current cell
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
@@ -621,6 +622,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         mvrp->varp(varp);
         modportp->addVarsp(mvrp);
     }
+    // Return the module declaring a variable. findParentModule walks back through the module's
+    // statements, so for each of many variables it is quadratic; first try the current module.
+    AstNodeModule* varModulep(AstVar* varp) const {
+        if (m_modVarps.count(varp)) return m_modp;
+        return findParentModule(varp);
+    }
     AstVar* getCreateEnVarp(AstVar* invarp, bool isTop) {
         // Return the master __en for the specified input variable
         if (!invarp->user1p()) {
@@ -631,7 +638,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, "       newenv " << newp);
             // If the variable belongs to a different module (e.g. interface),
             // create __en in that module so VarXRefs with the same dotted path can reach it.
-            AstNodeModule* const ownerModp = findParentModule(invarp);
+            AstNodeModule* const ownerModp = varModulep(invarp);
             if (ownerModp && ownerModp != m_modp) {
                 ownerModp->addStmtsp(newp);
                 // Add __en to any modports that reference the original var,
@@ -938,7 +945,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (m_tgraph.isTristate(invarp)) {
                 // Check if the var is owned by a different module (cross-module reference).
                 // For interface vars this is expected; for regular modules it's unsupported.
-                AstNodeModule* const ownerModp = findParentModule(invarp);
+                AstNodeModule* const ownerModp = varModulep(invarp);
                 const bool isCrossModule = ownerModp && ownerModp != nodep;
                 const bool isIfaceTri = isCrossModule && VN_IS(ownerModp, Iface);
 
@@ -1282,7 +1289,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // This net intentionally has multiple contributors; DFG should not emit
             // MULTIDRIVEN warnings for this lowered tristate pattern.
             invarp->setDfgAllowMultidriveTri();
-            AstNodeModule* const ifaceModp = findParentModule(invarp);
+            AstNodeModule* const ifaceModp = varModulep(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             const int contribIdx = static_cast<int>(m_ifaceContribs[invarp].size());
             FileLine* const fl = invarp->fileline();
@@ -2532,6 +2539,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_assigns);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
+        VL_RESTORER_CLEAR(m_modVarps);
         // Not preserved, needs pointer instead: TristateGraph origTgraph = m_tgraph;
         UASSERT_OBJ(m_tgraph.empty(), nodep, "Unsupported: NodeModule under NodeModule");
 
@@ -2541,6 +2549,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_unique = 0;
         m_logicp = nullptr;
         m_modp = nodep;
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            if (const AstVar* const varp = VN_CAST(stmtp, Var)) m_modVarps.emplace(varp);
+        }
         // Walk the graph, finding all variables and tristate constructs
         m_graphing = true;
         UINFO(9, dbgState() << "graphing mod " << nodep);
@@ -2606,7 +2617,7 @@ class TristateVisitor final : public TristateBaseVisitor {
              m_ifaceContribs) {
             AstVar* const invarp = kv.first;
             const std::vector<std::pair<AstVar*, AstVar*>>& contribs = kv.second;
-            AstNodeModule* const ifaceModp = findParentModule(invarp);
+            AstNodeModule* const ifaceModp = varModulep(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             FileLine* const fl = invarp->fileline();
 
