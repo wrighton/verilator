@@ -36,12 +36,12 @@
    44 |   assign ow = i.uw;
       |                 ^~
         ... Known scopes under 'i': <no instances found>
-%Error: t/t_interface_modport_expr_member.v:45:19: Can't find definition of 'ix' in dotted variable/method: 'i.ix'
-   45 |   assign i.ob = i.ix[4:0] ^ 5'h15;
-      |                   ^~
-        ... Known scopes under 'i': <no instances found>
 %Error: t/t_interface_modport_expr_member.v:45:12: Can't find definition of 'ob' in dotted variable/method: 'i.ob'
    45 |   assign i.ob = i.ix[4:0] ^ 5'h15;
       |            ^~
+        ... Known scopes under 'i': <no instances found>
+%Error: t/t_interface_modport_expr_member.v:45:19: Can't find definition of 'ix' in dotted variable/method: 'i.ix'
+   45 |   assign i.ob = i.ix[4:0] ^ 5'h15;
+      |                   ^~
         ... Known scopes under 'i': <no instances found>
 %Error: Exiting due to
