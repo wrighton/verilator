@@ -357,6 +357,7 @@ class SvaNfaBuilder final {
     // Outer abort conditions, AND-ed as !cond into inner abort edges
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
+    int m_outerAcceptOns = 0;  // accept_on / sync_accept_on enclosing the body being built
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
     // Sticky: a miss of one candidate rejects the attempt, after a ranged delay that does not
     // reject once all its candidates miss, a goto repetition, or a repetition without a maximum.
@@ -2238,25 +2239,30 @@ class SvaNfaBuilder final {
         }
 
         m_outerAbortStack.push_back(condp);
+        if (kind.isAccept()) ++m_outerAcceptOns;
         const BuildResult bodyResult = buildExpr(bodyp, entryVtxp, isTopLevelStep);
+        if (kind.isAccept()) --m_outerAcceptOns;
         m_outerAbortStack.pop_back();
         if (!bodyResult.valid()) return bodyResult;
 
         // A thread entering a body vertex only by links, on the tick it was at a vertex whose
         // abort rejection counts it, is that thread: such a covered vertex neither rejects on the
         // abort nor fails a step then
-        // Nested aborts, and bodies whose threads can reach a vertex on different ticks, as with
-        // a repetition, a ranged delay or a sequence operator, keep a rejection for each (known
-        // limit)
+        // Nested aborts of which one is an accept_on, and bodies whose threads can reach a vertex
+        // on different ticks, as with a repetition, a ranged delay or a sequence operator, keep a
+        // rejection for each (known limit)
         std::unordered_set<const SvaStateVertex*> coveredps;
         std::unordered_set<const SvaStateVertex*> rejectingps;
-        const bool nested = !m_outerAbortStack.empty() || bodyp->exists([](const AstNode* nodep) {
+        const bool nested = m_outerAcceptOns > 0 || bodyp->exists([](const AstNode* nodep) {
             if (const AstDelay* const delayp = VN_CAST(nodep, Delay)) {
                 return delayp->isRangeDelay() || delayp->isUnbounded();
             }
-            return VN_IS(nodep, AbortOn) || VN_IS(nodep, SConsRep) || VN_IS(nodep, SGotoRep)
-                   || VN_IS(nodep, SNonConsRep) || VN_IS(nodep, SThroughout)
-                   || VN_IS(nodep, SIntersect) || VN_IS(nodep, SAnd) || VN_IS(nodep, SOr);
+            if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
+                return abortp->kind().isAccept();
+            }
+            return VN_IS(nodep, SConsRep) || VN_IS(nodep, SGotoRep) || VN_IS(nodep, SNonConsRep)
+                   || VN_IS(nodep, SThroughout) || VN_IS(nodep, SIntersect) || VN_IS(nodep, SAnd)
+                   || VN_IS(nodep, SOr);
         });
         if (!kind.isAccept() && !nested) {
             for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
