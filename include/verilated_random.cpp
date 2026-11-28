@@ -814,9 +814,9 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
-    const int w = width();
-    const void* const dp = datap(0);
+void VlRandomVar::emitConcreteValue(std::ostream& s) const { emitValue(s, datap(0), width()); }
+void VlRandomVar::emitElementValue(std::ostream& s, int /*j*/) const { emitConcreteValue(s); }
+void VlRandomVar::emitValue(std::ostream& s, const void* dp, int w) {
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -1139,11 +1139,21 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
         os << ")\n";
         // Pin each var to its current value; a disabled var, a field whose rand_mode is off in
         // its object, is state (IEEE 1800-2023 18.8), so pinned in every solve
-        if (pinCurrent || (var.second->dimension() == 0 && m_disabledVars.count(var.first))) {
+        if (pinCurrent) {
             assert(var.second->dimension() == 0);
             os << "(assert (= " << var.first << ' ';
             var.second->emitConcreteValue(os);
             os << "))\n";
+        } else if (m_disabledVars.count(var.first)) {
+            // Each element of a disabled var, the var itself if not an array
+            const int elements = var.second->totalWidth() / var.second->width();
+            for (int j = 0; j < elements; ++j) {
+                os << "(assert (=";
+                var.second->emitElement(os, j);
+                os << ' ';
+                var.second->emitElementValue(os, j);
+                os << "))\n";
+            }
         }
     }
 }
