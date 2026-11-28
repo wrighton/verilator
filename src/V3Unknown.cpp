@@ -140,6 +140,8 @@ class UnknownVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
+    // Actuals of the output arguments of the current call, written by V3Task's copy-out
+    std::unordered_set<const AstNode*> m_outArgps;
 
     // METHODS
 
@@ -1006,6 +1008,8 @@ class UnknownVisitor final : public VNVisitor {
         AstNodeAssign* const assignp = VN_CAST(nodep->backp(), NodeAssign);
         // An output or inout argument of a call
         AstArg* const argp = VN_CAST(nodep->backp(), Arg);
+        // An output argument, which V3Task's copy-out assignment writes
+        const bool outArg = m_outArgps.count(nodep);
         if (!argp
             && (releasep ? releasep->lhsp() != nodep : !assignp || assignp->lhsp() != nodep)) {
             return false;
@@ -1058,12 +1062,14 @@ class UnknownVisitor final : public VNVisitor {
             VL_DO_DANGLING(lsbp->deleteTree(), lsbp);
             return true;
         }
-        // A variable position, of a blocking, nonblocking or continuous assignment: marked, to
-        // write only the bits in range at runtime (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment
-        // delay keeps the marked write, as V3Timing captures its position then.
-        if (argp
-            || (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)
-                && !VN_IS(assignp, AssignW))) {
+        // A variable position, of a blocking, nonblocking or continuous assignment or of an
+        // output argument: marked, to write only the bits in range at runtime
+        // (VL_ASSIGNSEL_PARTIAL_*). An intra-assignment delay keeps the marked write, as
+        // V3Timing captures its position then.
+        if (!outArg
+            && (argp
+                || (!VN_IS(assignp, Assign) && !VN_IS(assignp, AssignDly)
+                    && !VN_IS(assignp, AssignW)))) {
             return false;
         }
         if (valueWidth + width >= AstSel::FAR_POSITION) return false;
@@ -1081,7 +1087,9 @@ class UnknownVisitor final : public VNVisitor {
             posp->dtypeSetBitOrLogicSized(posp->width(), VSigning::SIGNED, fourstate);
         }
         if (posp->width() > VL_QUADSIZE) {
-            if (!posp->isRepeatable() || costlyToCopy(posp)) {
+            // An output argument's copy-out assignment is not made yet to hold the read before
+            // it, so its position, repeatable after V3LiftExpr, is copied
+            if (!posp->isRepeatable() || (!outArg && costlyToCopy(posp))) {
                 AstVar* const varp = createAddTemp(posp);
                 assignp->addHereThisAsNext(
                     new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, posp});
@@ -1260,10 +1268,14 @@ class UnknownVisitor final : public VNVisitor {
     }
 
     void visit(AstNodeFTaskRef* nodep) override {
+        VL_RESTORER_CLEAR(m_outArgps);
         // An element passed by reference is an lvalue, even to a 'const ref' argument, which
         // only reads it (IEEE 1800-2023 13.5.2).  Selects below it keep their form as reads.
         for (const auto& tconnect :
              V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
+            if (tconnect.first->isWritable() && !tconnect.first->isNonOutput()) {
+                m_outArgps.emplace(tconnect.second->exprp());
+            }
             if (!tconnect.first->isRef() && !tconnect.first->isConstRef()) continue;
             if (AstArraySel* const selp = VN_CAST(tconnect.second->exprp(), ArraySel)) {
                 selp->user3(true);
