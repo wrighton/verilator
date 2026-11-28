@@ -453,9 +453,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
 
     // Solver name of the variable referenced by the selects and array elements in 'nodep'
-    static AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) {
+    AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) const {
         if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, refp->name()};
+            return new AstConst{fl, AstConst::String{}, solverVarName(refp)};
         }
 
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
@@ -482,8 +482,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 
     // Solver name of a solve-before variable reference, as a string expression.
     // Handles simple vars, struct selects, and array element selects (for foreach).
-    static AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
-                                      const std::string selName) {
+    AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
+                               const std::string selName) const {
         AstNodeExpr* const namep = buildNamePrefix(fl, nodep);
         if (selName.empty()) return namep;
         return new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "." + selName}};
@@ -501,7 +501,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Returns nullptr for unsupported expression types.
     AstNodeExpr* buildSolveBeforeNameExpr(FileLine* fl, AstNodeExpr* exprp) {
         if (const AstVarRef* const varrefp = VN_CAST(exprp, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, varrefp->name()};
+            return new AstConst{fl, AstConst::String{}, solverVarName(varrefp)};
         }
         // Handle MemberRef or StructSel (V3Width converts MemberRef -> StructSel for structs)
         if (AstNodeExpr* const selFromp = getSelFromp(exprp)) {
@@ -510,7 +510,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (const AstArraySel* const arrSelp = VN_CAST(selFromp, ArraySel)) {
                 std::string baseName;
                 if (const AstVarRef* const vp = VN_CAST(arrSelp->fromp(), VarRef)) {
-                    baseName = vp->name();
+                    baseName = solverVarName(vp);
                 } else if (const AstMemberRef* const memberRefp
                            = VN_CAST(arrSelp->fromp(), MemberRef)) {
                     baseName = buildMemberPath(memberRefp);
@@ -521,7 +521,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
             // Static member path (obj.field)
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
-                return new AstConst{fl, AstConst::String{}, vp->name() + "." + selName};
+                return new AstConst{fl, AstConst::String{}, solverVarName(vp) + "." + selName};
             }
             if (VN_IS(selFromp, MemberRef) || VN_IS(selFromp, StructSel)
                 || VN_IS(selFromp, DynArraySel) || VN_IS(selFromp, QueueSel)) {
@@ -557,7 +557,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             // arr[i] -> dynamic name
             std::string baseName;
             if (const AstVarRef* const vp = VN_CAST(selp->fromp(), VarRef)) {
-                baseName = vp->name();
+                baseName = solverVarName(vp);
             } else if (const AstMemberRef* const memberRefp = VN_CAST(selp->fromp(), MemberRef)) {
                 baseName = buildMemberPath(memberRefp);
             }
@@ -1091,6 +1091,19 @@ class ConstraintExprVisitor final : public VNVisitor {
         return m_classp && varp->lifetime().isStatic() && declClassp
                && !AstClass::isClassRelated(m_classp, declClassp);
     }
+    // The solver variable name of a foreign static: by the name of its class with the scopes
+    // declaring it, as $typename gives it, as an identifier, so a static of the same name of
+    // another class, or of a class of the same name of another package, and this object's
+    // variables are other variables. No other solver name starts with "__Vstatic.", as a
+    // variable's name has no '.'.
+    static std::string foreignStaticName(const AstVar* varp) {
+        const AstClass* const classp = VN_AS(varp->user2p(), Class);
+        return "__Vstatic." + AstNode::encodeName(classp->dtypeName(true)) + "." + varp->name();
+    }
+    // The solver variable name of a variable referenced by itself, not as a member of an object
+    std::string solverVarName(const AstNodeVarRef* refp) const {
+        return isForeignStatic(refp->varp()) ? foreignStaticName(refp->varp()) : refp->name();
+    }
 
     AstBegin* getInitp(AstVar* const varp, const bool memberrefOrStructSel,
                        AstNodeModule* const classp) const {
@@ -1127,6 +1140,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* const mnodep : cp->memberspList()) {
                 AstVar* const memberVarp = VN_CAST(mnodep, Var);
                 if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
+                // A static member is one variable for all the objects: a constraint reading it
+                // makes it one of the solve (isForeignStatic), else the objects' randomization
+                // randomizes it (V3Randomize newElemObjectsRandp)
+                if (memberVarp->lifetime().isStatic()) continue;
                 AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
                 if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
                 const int memberWidth = memberDtp->width();
@@ -1615,11 +1632,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (memberRefp) smtName = buildMemberPath(memberRefp);
 
             // Above functions returned empty string, unrecognized node type,
-            // Using nodep->name();
-            if (smtName == "") smtName = nodep->name();
+            // so named as the variable referenced by itself
+            if (smtName == "") smtName = solverVarName(nodep);
         } else {
             // No MemberRef, StructSel, element select or CMethodHard: just variable name
-            smtName = nodep->name();
+            smtName = solverVarName(nodep);
         }
         // Recorded so the runtime can tell constraints naming only randc variables apart
         // (#8058). A name matching no registered variable, as a nested access path formatted
@@ -1652,8 +1669,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstVar* genVarp = m_genp;
             if (m_classp && m_classp->user3p()) genVarp = VN_AS(m_classp->user3p(), Var);
             UASSERT_OBJ(genVarp, nodep, "No 'randomize' variable in m_genp or m_classp");
-            AstNodeExpr* enumRangeExprp
-                = createEnumConstraint(nodep->fileline(), varp->name(), enumDtp, genVarp);
+            AstNodeExpr* enumRangeExprp = createEnumConstraint(
+                nodep->fileline(), foreignStatic ? smtName : varp->name(), enumDtp, genVarp);
             AstBegin* targetp = m_inlineInitBlockp;
             if (!targetp) {
                 targetp
@@ -4723,9 +4740,11 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
         std::string varName;
         if (const AstNodeVarRef* const vrefp = VN_CAST(nodep->exprp(), NodeVarRef)) {
-            varName = vrefp->name();
+            // A static of another class by its name in the solve
+            varName = solverVarName(vrefp);
         } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
-            varName = memberRefp->name();
+            varName = isForeignStatic(memberRefp->varp()) ? foreignStaticName(memberRefp->varp())
+                                                          : memberRefp->name();
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
         }
