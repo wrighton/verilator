@@ -18,20 +18,11 @@ module t (
     return a;
   endfunction
 
-  // Property if/else control the fail-only count engine cannot lower
-  assert property (@(posedge clk) if (a) 1'b1 ##1 b else 1'b1 ##2 c) $display("pass");
+  // A cover of a property if/else, which the lowering per attempt does not count
   cover property (@(posedge clk) if (a) 1'b1 ##1 b else 1'b1 ##2 c);
-  assert property (@(posedge clk) not (if (a) 1'b1 ##1 b else 1'b1 ##2 c));
-
-  assert property (@(posedge clk) case (a) 1'b0: 1'b1 ##1 b; 1'b1: 1'b1 ##2 c; default: 1'b1 ##1 d;
-  endcase)
-    $display("pass");
 
   // An unsupported body under an abort reports itself, not an internal error
   assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:2]));
-
-  // A body the builder rejects wins over the property if/case message
-  assert property (@(posedge clk) if (a) ((b ##1 c)[*1:2]) else d) $display("pass");
 
   // A named sequence instance is inlined, not rejected
   assert property (@(posedge clk) s_nested or e);
