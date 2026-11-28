@@ -173,6 +173,43 @@ class Big;
   endfunction
 endclass
 
+// Below an if, an implication or a foreach whose condition or header reads no such member, or
+// a foreach over a fixed-size one, only the items on one are ignored
+// verilator lint_off CONSTRAINTIGN
+class NestedItems;
+  rand bit [6:0] v;
+  rand bit [6:0] w;
+  rand bit [6:0] arr[2];
+  rand bit [6:0] m2[2][2];
+  constraint ec {
+    if (v > 7'd2) {
+      w != 7'd3;
+      arr[1] == 7'd1;
+    }
+    v < 7'd10 -> {
+      w < 7'd50;
+      arr[0] == 7'd2;
+    }
+    if (v == 7'd99) {arr[0] == 7'd1;}
+    else {
+      w > 7'd4;
+    }
+    foreach (arr[i]) arr[i] < 7'd100;
+    if (arr[0] > 7'd5) {w == 7'd7;}
+    foreach (arr[i]) {
+      w != 7'd10 + 7'(i);
+      arr[i] < 7'd90;
+    }
+    foreach (m2[i, j]) v != 7'd4 + 7'(i + j);
+  }
+endclass
+// verilator lint_on CONSTRAINTIGN
+
+class NestedHolder;
+  rand NestedItems ns[];
+  constraint c_g {foreach (ns[i]) ns[i].v inside {[3 : 9]};}
+endclass
+
 module t;
   task automatic check_items(Item items[$], int above, int below);
     foreach (items[i]) begin
@@ -184,6 +221,20 @@ module t;
       `checkd(items[i].u < 15'd1000, 1'b1);
       `checkd(items[i].p < 7'd100, 1'b1);
       `checkd(items[i].p != items[i].v, 1'b1);
+    end
+  endtask
+
+  task automatic test_nested_items;
+    NestedHolder h = new;
+    int randomize_result;
+    h.ns = new[3];
+    foreach (h.ns[i]) h.ns[i] = new;
+    repeat (20) begin
+      randomize_result = h.randomize();
+      `checkd(randomize_result, 1);
+      foreach (h.ns[i]) `checkd(h.ns[i].w != 7'd3 && h.ns[i].w < 7'd50 && h.ns[i].w > 7'd4, 1'b1);
+      foreach (h.ns[i]) `checkd(h.ns[i].w != 7'd10 && h.ns[i].w != 7'd11, 1'b1);
+      foreach (h.ns[i]) `checkd(h.ns[i].v inside {7'd3, [7'd7 : 7'd9]}, 1'b1);
     end
   endtask
 
@@ -327,6 +378,7 @@ module t;
   endtask
 
   initial begin
+    test_nested_items();
     test_fixed();
     test_multi();
     test_partial();
