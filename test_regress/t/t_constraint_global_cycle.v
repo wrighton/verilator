@@ -138,6 +138,75 @@ class CrossA;
   constraint c_v {b.w < v;}
 endclass
 
+// An object of a cycle reached through several handles in one call: its callbacks once (18.6.2)
+typedef class ShA;
+
+class ShB;
+  rand bit [6:0] bv;
+  rand ShA a;
+  int pre_count;
+  int post_count;
+  constraint c_b {bv > 7'd100;}
+  function void pre_randomize();
+    ++pre_count;
+  endfunction
+  function void post_randomize();
+    ++post_count;
+  endfunction
+endclass
+
+class ShA;
+  rand bit [6:0] av;
+  rand ShB b1;
+  rand ShB b2;
+  int pre_count;
+  int post_count;
+  ShB other;  // Randomized by pre_randomize() if set
+  constraint c_a {av < 7'd10;}
+  function void pre_randomize();
+    int ok;
+    ++pre_count;
+    if (other != null) begin
+      ok = other.randomize();
+      if (ok != 1) $stop;
+    end
+  endfunction
+  function void post_randomize();
+    ++post_count;
+  endfunction
+endclass
+
+class ShTop;
+  rand ShA p1;
+  rand ShA p2;
+endclass
+
+// Handles to the objects of a cycle from an object outside it
+class ShOuter;
+  rand ShA a;
+  rand ShB b;
+endclass
+
+// A failed randomize() of an object of a cycle, called by the pre_randomize() of the object
+// holding it, leaves the object to be randomized again in the call, which fails too (18.6.3)
+typedef class FailHolder;
+
+class FailElem;
+  rand bit [3:0] v;
+  rand FailHolder back;
+  bit bad;
+  constraint c {bad -> v != v;}
+endclass
+
+class FailHolder;
+  rand FailElem elems[$];
+  bit call_elem;
+  int elem_ok;
+  function void pre_randomize();
+    if (call_elem) elem_ok = elems[0].randomize();
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Ring ring = new;
@@ -271,6 +340,80 @@ module t;
       end
       // Break the cycle, so that its objects are freed and runtime leak checking stays clean
       ca.b.as[0] = null;
+    end
+    begin
+      automatic ShA sa = new;
+      automatic ShA sa2 = new;
+      automatic ShB sb = new;
+      automatic ShTop st = new;
+      // Two handles of one object to an object of the cycle
+      sa.b1 = sb;
+      sa.b2 = sb;
+      sb.a = sa;
+      randomize_result = sa.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sb.bv > 7'd100, 1'b1);
+      `checkd(sa.pre_count, 1);
+      `checkd(sa.post_count, 1);
+      `checkd(sb.pre_count, 1);
+      `checkd(sb.post_count, 1);
+      randomize_result = sa.randomize() with {av == 7'd3;};
+      `checkd(randomize_result, 1);
+      `checkd(sa.pre_count, 2);
+      `checkd(sa.post_count, 2);
+      `checkd(sb.pre_count, 2);
+      `checkd(sb.post_count, 2);
+      randomize_result = sb.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sa.pre_count, 3);
+      `checkd(sb.pre_count, 3);
+      `checkd(sb.post_count, 3);
+      // The cycle reached from two objects
+      st.p1 = sa;
+      st.p2 = sa2;
+      sa2.b1 = sb;
+      sa2.b2 = sb;
+      randomize_result = st.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sb.pre_count, 4);
+      `checkd(sb.post_count, 4);
+      // Randomized by the pre_randomize() of the object holding it
+      sa.other = sb;
+      randomize_result = sa.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sb.pre_count, 5);
+      `checkd(sb.post_count, 5);
+      // An object reached through a handle from an object outside the cycle and through the
+      // cycle, here sb through so.b and through sa.b1/b2, also runs its callbacks once
+      begin
+        automatic ShOuter so = new;
+        sa.other = null;
+        so.a = sa;
+        so.b = sb;
+        randomize_result = so.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(sb.pre_count, 6);
+        `checkd(sb.post_count, 6);
+      end
+      sb.a = null;
+    end
+    begin
+      automatic FailHolder fh = new;
+      automatic FailElem fe = new;
+      fe.back = fh;
+      fh.elems.push_back(fe);
+      fe.bad = 1'b1;
+      randomize_result = fh.randomize();
+      `checkd(randomize_result, 0);
+      fh.call_elem = 1'b1;
+      randomize_result = fh.randomize();
+      `checkd(fh.elem_ok, 0);
+      `checkd(randomize_result, 0);
+      fe.bad = 1'b0;
+      randomize_result = fh.randomize();
+      `checkd(fh.elem_ok, 1);
+      `checkd(randomize_result, 1);
+      fe.back = null;
     end
     $write("*-* All Finished *-*\n");
     $finish;
