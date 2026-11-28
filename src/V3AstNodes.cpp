@@ -6289,6 +6289,7 @@ void AstVarXRef::dump(std::ostream& str) const {
     if (containsGenBlock()) str << " [GENBLK]";
     if (readOnlyModport()) str << " [ROMODPORT]";
     if (upward()) str << " [UPWARD]";
+    if (viaInstance()) str << " [VIAINST]";
     if (assertCtlOptional()) str << " [ACTLOPT]";
     if (assertCtlAbsolute()) str << " [ACTLABS]";
     str << ".=" << dotted() << " ";
@@ -6306,6 +6307,7 @@ void AstVarXRef::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, containsGenBlock);
     dumpJsonBoolFuncIf(str, readOnlyModport);
     dumpJsonBoolFuncIf(str, upward);
+    dumpJsonBoolFuncIf(str, viaInstance);
     dumpJsonBoolFuncIf(str, assertCtlOptional);
     dumpJsonBoolFuncIf(str, assertCtlAbsolute);
     dumpJsonStrFunc(str, dotted);
