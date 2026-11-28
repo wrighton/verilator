@@ -51,7 +51,9 @@ class Item extends ItemBase;
   }
   // Not solved with the container's constraints: the array and the object are not
   // variables of its solver
+  /* verilator lint_off CONSTRAINTIGN */
   constraint c_arr {foreach (arr[i]) arr[i] < 4'd3;}
+  /* verilator lint_on CONSTRAINTIGN */
   constraint c_sub {s.x < 5'd4;}
   function new();
     s = new;
@@ -190,13 +192,17 @@ endclass
 class MixedItems;
   rand bit [6:0] v;
   rand bit [6:0] arr[2];
+  /* verilator lint_off CONSTRAINTIGN */
   constraint ec {
     v < 7'd5;
     arr[0] < 7'd5;
     v < arr[1];
     if (v > 7'd1) {arr[1] > 7'd2;}
   }
+  /* verilator lint_on CONSTRAINTIGN */
+  /* verilator lint_off CONSTRAINTIGN */
   constraint ac {arr[0] > 7'd1;}
+  /* verilator lint_on CONSTRAINTIGN */
 endclass
 
 class MixedHolder;
@@ -211,6 +217,7 @@ class NestedItems;
   rand bit [6:0] w;
   rand bit [6:0] arr[2];
   rand bit [6:0] m2[2][2];
+  /* verilator lint_off CONSTRAINTIGN */
   constraint ec {
     if (v > 7'd2) {
       w != 7'd3;
@@ -232,6 +239,7 @@ class NestedItems;
     }
     foreach (m2[i, j]) v != 7'd4 + 7'(i + j);
   }
+  /* verilator lint_on CONSTRAINTIGN */
 endclass
 
 class NestedHolder;
