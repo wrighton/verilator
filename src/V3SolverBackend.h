@@ -84,6 +84,12 @@ public:
 };
 
 //######################################################################
+// The constraints of rand member objects cloned into the classes solving them, each with the
+// path of its object from that class: a MemberRef chain from a VarRef of a member
+
+using ClonedConstraintObjs = std::unordered_map<const AstConstraint*, AstNodeExpr*>;
+
+//######################################################################
 // Lowering of the randomize sites of one V3Randomize pass, created by
 // V3SolverBackend::newLowering()
 
@@ -94,14 +100,17 @@ protected:
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     const RandModeVars& m_modeVars;  // rand_mode/constraint_mode state arrays
     VNDeleter& m_deleter;  // Deferred deletion of nodes removed by the back-end
+    const ClonedConstraintObjs& m_cloneObjps;  // Objects of the cloned constraints
 
     // CONSTRUCTORS
     V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                     const RandModeVars& modeVars, VNDeleter& deleter)
+                     const RandModeVars& modeVars, VNDeleter& deleter,
+                     const ClonedConstraintObjs& cloneObjps)
         : m_memberMap{memberMap}
         , m_uniqueNames{uniqueNames}
         , m_modeVars{modeVars}
-        , m_deleter{deleter} {}
+        , m_deleter{deleter}
+        , m_cloneObjps{cloneObjps} {}
 
     // METHODS
     void pushDeletep(AstNode* nodep) { m_deleter.pushDeletep(nodep); }
@@ -165,7 +174,7 @@ public:
     // Lowering for one V3Randomize pass, sharing the given state with the front end
     virtual std::unique_ptr<V3SolverLowering>
     newLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
-                VNDeleter& deleter) const VL_MT_DISABLED
+                VNDeleter& deleter, const ClonedConstraintObjs& cloneObjps) const VL_MT_DISABLED
         = 0;
 };
 
