@@ -790,10 +790,12 @@ void AstAlways::dump(std::ostream& str) const {
     Super::dump(str);
     if (keyword() != VAlwaysKwd::ALWAYS) str << " [" << keyword().ascii() << "]";
     if (userComb()) str << " [UCOMB]";
+    if (comboStar()) str << " [COMBOSTAR]";
 }
 void AstAlways::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "keyword", keyword().ascii());
     dumpJsonBoolFuncIf(str, userComb);
+    dumpJsonBoolFuncIf(str, comboStar);
     dumpJsonGen(str);
 }
 void AstAlwaysReactive::dump(std::ostream& str) const {
