@@ -3640,11 +3640,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             flp, new AstEq{flp, newAllZerosOrOnes(condp, true), enp->cloneTreePure(false)},
             AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
     }
-    // Make a case statement whose expression reads a tristate variable compare the
-    // expression's enable too, as 'case (1'b1)' with a condition for each item, and the same
-    // in the checks of 'unique' V3Assert made from the items. Not for a port, an interface
-    // variable or a pulled variable, whose enable can leave out drivers in other modules or
-    // the pull.
+    // Make a case statement whose expression reads a tristate variable, or a variable of
+    // another module, compare the expression's enable too, as 'case (1'b1)' with a condition
+    // for each item, and the same in the checks of 'unique' V3Assert made from the items. Not
+    // for a port, an interface variable or a pulled variable, whose enable can leave out drivers
+    // in other modules or the pull.
     void compareCaseEnables(AstCase* nodep) {
         AstNodeExpr* const exprp = nodep->exprp();
         if (!exprp->isPure() || exprp->user1p() || VN_IS(m_modp, Iface)) return;
@@ -3660,10 +3660,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                 break;
             }
         }
-        const AstVarRef* const refp = VN_CAST(basep, VarRef);
-        if (!refp || !m_tgraph.isTristate(refp->varp())) return;
+        const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef);
+        if (!refp) return;
         AstVar* const varp = refp->varp();
-        if (varp->isIO() || m_varAux(varp).pulled || m_varAux(varp).ifaceTristate) return;
+        if (VN_IS(refp, VarXRef)) {
+            // A variable of another module, whose enable is resolved there as for '==='
+            if (varp->isNet() || varp->isIO()) return;
+        } else if (!m_tgraph.isTristate(varp) || varp->isIO() || m_varAux(varp).pulled
+                   || m_varAux(varp).ifaceTristate) {
+            return;
+        }
         for (const AstCaseItem* itemp = nodep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), CaseItem)) {
             for (const AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
@@ -3674,6 +3680,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Warn of the items as V3Case would, before they become conditions
         V3Case::caseLint(nodep);
         AstNodeExpr* const enp = getEnExprBasedOnOriginalp(exprp);
+        if (const AstConst* const enConstp = VN_CAST(enp, Const)) {
+            // Never z, as a variable of another module that is not tristate
+            if (enConstp->num().isEqAllOnes()) {
+                VL_DO_DANGLING(pushDeletep(enp), enp);
+                return;
+            }
+        }
         for (AstCaseItem* itemp = nodep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), CaseItem)) {
             for (AstNodeExpr *condp = itemp->condsp(), *nextp; condp; condp = nextp) {
@@ -3840,6 +3853,26 @@ public:
                 if (AstSel* const selp = VN_CAST(basep, Sel)) {
                     basep = selp->fromp();
                 } else if (AstExtend* const extendp = VN_CAST(basep, Extend)) {
+                    basep = extendp->lhsp();
+                } else {
+                    break;
+                }
+            }
+            if (const AstVarXRef* const refp = VN_CAST(basep, VarXRef)) {
+                AstVar* const varp = refp->varp();
+                if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierCaseEn = true;
+            }
+        });
+        // So does a case statement, see compareCaseEnables
+        netlistp->foreach([this](const AstCase* const casep) {
+            if (casep->caseInside()) return;
+            const AstNodeExpr* basep = casep->exprp();
+            while (true) {
+                if (const AstSel* const selp = VN_CAST(basep, Sel)) {
+                    basep = selp->fromp();
+                } else if (const AstExtend* const extendp = VN_CAST(basep, Extend)) {
+                    basep = extendp->lhsp();
+                } else if (const AstExtendS* const extendp = VN_CAST(basep, ExtendS)) {
                     basep = extendp->lhsp();
                 } else {
                     break;
