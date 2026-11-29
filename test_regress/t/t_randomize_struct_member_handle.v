@@ -83,6 +83,51 @@ class H;
   endfunction
 endclass
 
+typedef struct {
+  rand C q[$];
+  rand bit [3:0] k;
+} Q;
+
+typedef struct {
+  rand S ss[2];
+  rand bit [3:0] k;
+} SA;
+
+// Structs whose values a constraint solves
+class HK;
+  rand S s;
+  rand N n;
+  rand Q qs;
+  rand S sa[2];
+  rand SA ssa;
+  constraint c_hk {
+    s.k == 4'd9;
+    n.inner.k == 4'd6;
+    qs.k == 4'd3;
+    sa[1].k == 4'd7;
+    ssa.ss[0].k == 4'd5;
+  }
+  function new();
+    C c0 = new;
+    C c1 = new;
+    s.h = new;
+    n.inner.h = new;
+    foreach (n.arr[i]) n.arr[i] = new;
+    qs.q.push_back(c0);
+    qs.q.push_back(c1);
+    foreach (sa[i]) sa[i].h = new;
+    foreach (ssa.ss[i]) ssa.ss[i].h = new;
+  endfunction
+endclass
+
+// A struct whose values inline constraints solve
+class HW;
+  rand S s;
+  function new();
+    s.h = new;
+  endfunction
+endclass
+
 // A class of such handles also of a rand member, whose constraints the container solves
 class C2;
   rand bit [3:0] c;
@@ -128,6 +173,8 @@ module t;
   initial begin
     automatic H h = new;
     automatic HD hd = new;
+    automatic HK hk = new;
+    automatic HW hw = new;
     automatic int ok;
     automatic bit seen[bit [3:0]];
     for (int call = 1; call <= 20; ++call) begin
@@ -152,6 +199,24 @@ module t;
       `checkd(hd.s.h.ee.e != 4'd3, 1'b1);
       `checkd(hd.d.c < 4'd8, 1'b1);
       `checkd(hd.d.ee.e inside {[2 : 5]}, 1'b1);
+      ok = hk.randomize();
+      `checkd(ok, 1);
+      `checkd(hk.s.k, 9);
+      `checkd(hk.n.inner.k, 6);
+      `checkd(hk.qs.k, 3);
+      check(hk.s.h, call);
+      check(hk.n.inner.h, call);
+      check(hk.n.arr[1], call);
+      check(hk.qs.q[1], call);
+      `checkd(hk.sa[1].k, 7);
+      `checkd(hk.ssa.ss[0].k, 5);
+      check(hk.sa[0].h, call);
+      check(hk.sa[1].h, call);
+      check(hk.ssa.ss[1].h, call);
+      ok = hw.randomize() with {s.k == 4'd2;};
+      `checkd(ok, 1);
+      `checkd(hw.s.k, 2);
+      check(hw.s.h, call);
     end
     `checkd(seen.size() > 1, 1'b1);
     `checkd(h.s.plain.pre_count, 0);
