@@ -89,6 +89,38 @@ class ImpliedChain;
   constraint c_chain {(((h0.v > 3 -> h1.v > 3) -> h2.v > 3) -> h3.v > 3) -> k == 1;}
 endclass
 
+// A state condition guarding constraints both ways
+class BothWays;
+  Item a;
+  Item b;
+  Item c;
+  rand bit [6:0] k;
+  constraint c_true {(a.v > 3 && (b.v > 3 || c.v > 3)) -> k == 1;}
+  constraint c_false {!(a.v > 3 && (b.v > 3 || c.v > 3)) -> k == 2;}
+endclass
+
+// A null handle a state value reads only where an implication does not decide it
+class Unreached;
+  Item h0;
+  Item h3;
+  Item h4;
+  Item h5;
+  rand bit [6:0] k;
+  constraint c_value {
+    k == ((h5.v > 3 && (h0.v > 3 -> ((h5.v > 3 ? h4.v > 3 : h3.v > 3) == (h3.v > 3 && h0.v > 3))))
+          ? 1 : 2);
+  }
+endclass
+
+// A state value of a '?:' whose condition decides whether its own operands are evaluated
+class Selected;
+  Item a;
+  Item b;
+  Item c;
+  rand bit [6:0] k;
+  constraint c_value {k == ((a.v > 3 && b.v > 3) ? c.v : 7'd2);}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -112,6 +144,9 @@ module t;
     automatic UnguardedCondition uc = new;
     automatic Implied im = new;
     automatic ImpliedChain ic = new;
+    automatic BothWays bw = new;
+    automatic Unreached ur = new;
+    automatic Selected sl = new;
     automatic Consequent cq = new;
     automatic int randomize_result;
     repeat (5) begin
@@ -184,6 +219,43 @@ module t;
     randomize_result = ic.randomize();
     `checkd(randomize_result, 1);
     `checkd(ic.k, 7'd1);
+    bw.a = new;
+    bw.b = new;
+    bw.c = new;
+    bw.a.v = 7'd5;
+    bw.c.v = 7'd5;
+    randomize_result = bw.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(bw.k, 7'd1);
+    bw.c.v = 7'd2;
+    randomize_result = bw.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(bw.k, 7'd2);
+    ur.h0 = new;
+    ur.h3 = new;
+    ur.h5 = new;
+    ur.h0.v = 7'd2;
+    ur.h3.v = 7'd5;
+    ur.h5.v = 7'd5;
+    randomize_result = ur.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(ur.k, 7'd1);
+    // Test: a '?:' condition deciding its own reads
+    sl.a = new;
+    sl.a.v = 7'd2;
+    randomize_result = sl.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(sl.k, 7'd2);
+    sl.a.v = 7'd5;
+    sl.b = new;
+    sl.b.v = 7'd5;
+    randomize_result = sl.randomize();
+    `checkd(randomize_result, 0);
+    sl.c = new;
+    sl.c.v = 7'd9;
+    randomize_result = sl.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(sl.k, 7'd9);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
