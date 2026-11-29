@@ -50,7 +50,7 @@
                                                : ... note: In instance 't'
    40 |   initial if (THREE) $stop;
       |           ^~
-%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:41:13: Logical operator SENITEM expects 1 bit on the iff condition, but iff condition's VARREF 'THREE' generates 41 bits.
+%Warning-WIDTHTRUNC: t/t_lint_width_bad.v:41:13: Logical operator SENITEM expects 1 bit on the iff, but iff's VARREF 'THREE' generates 41 bits.
                                                : ... note: In instance 't'
    41 |   initial @(a iff THREE) $stop;
       |             ^
