@@ -136,6 +136,10 @@ public:
     // Class randomize(): add statements that must follow the solver result,
     // after the front end has emitted the assignment that evaluates it
     virtual void addAfterClassSolve(AstClass* classp, AstFunc* randomizep) = 0;
+    // Class randomize(): add statements keeping the values of the variables, before
+    // __VBasicRand() and the solve, and after them, setting them back if randomize() fails
+    virtual void addKeepPrior(AstClass* classp, AstFunc* randomizep) = 0;
+    virtual void addEndPrior(AstClass* classp, AstFunc* randomizep) = 0;
     // randomize() with {...} called by nodep: lower the captured constraints
     // into randomizeFuncp, and assign its return value from the solver result
     // and basicRandomizeCallp (__VBasicRand()). thisVarp is the captured
