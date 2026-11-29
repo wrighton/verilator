@@ -34,7 +34,6 @@ class Holder;
   rand bit b;
   constraint nested_c {(items[k].v == 7'd5) == b;}
   constraint arm_c {x == (b ? items[k].v : 7'd2);}
-  constraint soft_c {soft items[k].v == 7'd4;}
   rand bit [1:0] sel[2];
   constraint sum_c {sel.sum() with (int'(items[item].v)) < 20;}
   rand bit c;
