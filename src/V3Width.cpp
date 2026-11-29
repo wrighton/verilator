@@ -10507,6 +10507,24 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstCReturn* nodep) override { nodep->v3fatalSrc("Should not exist yet"); }
     void visit(AstConstraintRef* nodep) override {
+        // A constraint name is no value: its only use is calling constraint_mode() on it
+        // (IEEE 1800-2023 18.9)
+        const AstMethodCall* const callp = VN_CAST(nodep->backp(), MethodCall);
+        // Or the call before it is resolved, if without parentheses
+        const AstMemberRef* const selp = VN_CAST(nodep->backp(), MemberRef);
+        if ((!callp || callp->fromp() != nodep) && (!selp || selp->fromp() != nodep)) {
+            // In a 'with' constraint the object's names are found first (IEEE 1800-2023 18.7)
+            const std::string hint = m_randomizeFromp
+                                         ? "\n" + nodep->warnMore()
+                                               + "... Suggest 'local::' to name a variable of the"
+                                                 " caller (IEEE 1800-2023 18.7.1)."
+                                         : "";
+            nodep->v3error("Constraint " << nodep->prettyNameQ()
+                                         << " is not a value (IEEE 1800-2023 18.9)." << hint);
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::Unsized32{}, 0});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
     }
     void visit(AstDisplay* nodep) override {
