@@ -99,11 +99,25 @@ module t;
   // Test: so also with an antecedent fusing two steps on one tick
   int fused_passes = 0;
   assert property (@(posedge clk) (x ##0 y) ##1 y |-> 1'b1) ++fused_passes;
+  // Test: and of fused antecedents into a failing consequent, each attempt passing or failing
+  // once
+  wire w = lfsr[2];
+  int fnext_passes = 0, fnext_fails = 0, fsame_passes = 0, fsame_fails = 0;
+  int ftwo_passes = 0, ftwo_fails = 0, flate_passes = 0, flate_fails = 0;
+  assert property (@(posedge clk) (x ##0 y) |=> w) ++fnext_passes;
+  else ++fnext_fails;
+  assert property (@(posedge clk) (x ##0 y) |-> w) ++fsame_passes;
+  else ++fsame_fails;
+  assert property (@(posedge clk) (x ##0 y ##0 w) |=> y) ++ftwo_passes;
+  else ++ftwo_fails;
+  assert property (@(posedge clk) (x ##1 y ##0 w) |=> x) ++flate_passes;
+  else ++flate_fails;
   // Each attempt passes once, at the tick its antecedent ends or matches
-  bit xh[$], yh[$];
+  bit xh[$], yh[$], wh[$];
   always @(posedge clk) begin
     xh.push_back(x);
     yh.push_back(y);
+    wh.push_back(w);
   end
   function automatic int endTick(int s, int n);
     if (!xh[s]) return s;
@@ -115,6 +129,44 @@ module t;
   function automatic int passesBy(int n, int last);
     int count = 0;
     for (int s = 0; s <= last; ++s) count += int'(endTick(s, n) <= last);
+    return count;
+  endfunction
+  // Passes, or failures if 'fails', by 'last' of the attempts of the fused antecedent 'which',
+  // each ending without a match at its last tick, or at its consequent's
+  function automatic int outcomesBy(int last, bit fails, int which);
+    int count = 0;
+    for (int s = 0; s <= last; ++s) begin
+      // Tick the antecedent ends at, whether it matched there, and the consequent's tick
+      int endAt = s;
+      bit antMatch;
+      int at;
+      bit holds;
+      case (which)
+        0: antMatch = xh[s] && yh[s];
+        1: antMatch = xh[s] && yh[s];
+        2: antMatch = xh[s] && yh[s] && wh[s];
+        default: begin
+          antMatch = xh[s];
+          if (antMatch) begin
+            endAt = s + 1;
+            if (endAt > last) continue;
+            antMatch = yh[endAt] && wh[endAt];
+          end
+        end
+      endcase
+      if (!antMatch) begin
+        count += int'(!fails);
+        continue;
+      end
+      at = which == 1 ? endAt : endAt + 1;
+      if (at > last) continue;
+      case (which)
+        2: holds = yh[at];
+        3: holds = xh[at];
+        default: holds = wh[at];
+      endcase
+      count += int'(holds != fails);
+    end
     return count;
   endfunction
   function automatic int fusedPassesBy(int last);
@@ -155,6 +207,14 @@ module t;
     `checkd(delay_passes, passesBy(1, xh.size() - 1));
     `checkd(ring_passes, passesBy(3, xh.size() - 1));
     `checkd(fused_passes, fusedPassesBy(xh.size() - 1));
+    `checkd(fnext_passes, outcomesBy(xh.size() - 1, 0, 0));
+    `checkd(fnext_fails, outcomesBy(xh.size() - 1, 1, 0));
+    `checkd(fsame_passes, outcomesBy(xh.size() - 1, 0, 1));
+    `checkd(fsame_fails, outcomesBy(xh.size() - 1, 1, 1));
+    `checkd(ftwo_passes, outcomesBy(xh.size() - 1, 0, 2));
+    `checkd(ftwo_fails, outcomesBy(xh.size() - 1, 1, 2));
+    `checkd(flate_passes, outcomesBy(xh.size() - 1, 0, 3));
+    `checkd(flate_fails, outcomesBy(xh.size() - 1, 1, 3));
     $write("*-* All Finished *-*\n");
     $finish;
   end
