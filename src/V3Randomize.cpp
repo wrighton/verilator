@@ -1374,7 +1374,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return nodep->exists([](const AstVarRef* const refp) {
             const AstVar* const varp = refp->varp();
             const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            return varp->isClassMember() && varp->rand().isRandomizable()
+            // A static member is one variable for all the objects, not a field of each
+            return varp->isClassMember() && !varp->lifetime().isStatic()
+                   && varp->rand().isRandomizable()
                    && (VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray());
         });
     }
