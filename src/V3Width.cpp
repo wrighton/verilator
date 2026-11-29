@@ -9866,6 +9866,108 @@ class WidthVisitor final : public VNVisitor {
         iterateCheckBool(nodep, "If", nodep->condp(), BOTH);
     }
 
+    // Whether a 'case inside' item of 'nodep' is an unpacked array
+    static bool caseInsideArrayItem(AstCase* nodep) {
+        if (!nodep->caseInside()) return false;
+        for (const AstCaseItem* const itemp : nodep->itemspList()) {
+            for (const AstNode* const condp : itemp->condspList()) {
+                if (condp->dtypep() && condp->dtypep()->skipRefp()->isNonPackedArray()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+    // Hold each read of case expression 'nodep', e.g. of a variable, a hierarchical reference
+    // or a class member, in a temporary of its type, keeping its operators, so that each
+    // comparison still sizes them; return the statements that assign the temporaries. A
+    // conditional operator's condition is held first, and a read in an arm only when guardp,
+    // the selection of that arm, holds.
+    AstNodeStmt* newCaseReadTemps(AstNodeExpr* nodep, AstNodeExpr* guardp) {
+        if (VN_IS(nodep, Const)) return nullptr;
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            if (refp->varp()->isXTemp() || refp->varp()->isParam()) return nullptr;
+        }
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            FileLine* const fl = condp->fileline();
+            AstNodeStmt* stmtsp = newCaseReadTemps(condp->condp(), guardp);
+            if (!VN_IS(condp->condp(), VarRef)) {
+                stmtsp = AstNode::addNext(stmtsp, newInsideTemp(nullptr, condp->condp(), guardp));
+            }
+            AstVar* const selectp = VN_AS(condp->condp(), VarRef)->varp();
+            for (const bool selected : {true, false}) {
+                AstNodeExpr* armGuardp = new AstVarRef{fl, selectp, VAccess::READ};
+                if (!selected) armGuardp = new AstLogNot{fl, armGuardp};
+                if (guardp) armGuardp = new AstLogAnd{fl, guardp->cloneTree(false), armGuardp};
+                AstNodeStmt* const termsp
+                    = newCaseReadTemps(selected ? condp->thenp() : condp->elsep(), armGuardp);
+                if (termsp) stmtsp = AstNode::addNext(stmtsp, termsp);
+                VL_DO_DANGLING(armGuardp->deleteTree(), armGuardp);
+            }
+            return stmtsp;
+        }
+        // A logical operator may not evaluate its right operand, and has a 1-bit result, so it is
+        // held whole, as is a select or a call
+        std::array<AstNodeExpr*, 2> operandsp{};
+        if (AstNodeUniop* const uniopp = VN_CAST(nodep, NodeUniop)) {
+            operandsp = {uniopp->lhsp(), nullptr};
+        } else if (AstNodeBiop* const biopp = VN_CAST(nodep, NodeBiop)) {
+            if (VN_IS(nodep, NodeSel) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
+                || VN_IS(nodep, LogIf)) {
+                return newInsideTemp(nullptr, nodep, guardp);
+            }
+            operandsp = {biopp->lhsp(), biopp->rhsp()};
+        } else {
+            return newInsideTemp(nullptr, nodep, guardp);
+        }
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNodeExpr* const operandp : operandsp) {
+            if (operandp) stmtsp = AstNode::addNext(stmtsp, newCaseReadTemps(operandp, guardp));
+        }
+        return stmtsp;
+    }
+    // Make a 'case inside' with an unpacked array item 'case (1'b1)' over 'inside' operators,
+    // one per item, as such an item matches any of its elements, as with 'inside'
+    // (IEEE 1800-2023 12.5.4, 11.4.13). The case expression is evaluated once, before the
+    // items (IEEE 1800-2023 12.5): each impure term of it is held in a temporary of its type,
+    // and each read too if an item is impure, so that its operators are still typed by each
+    // comparison (IEEE 1800-2023 11.6.1).
+    void caseInsideToInsides(AstCase* nodep) {
+        // An item that calls a subroutine may change what the case expression reads, even if
+        // the call is taken as pure, e.g. by a hierarchical write
+        bool itemsPure = true;
+        for (AstCaseItem* const itemp : nodep->itemspList()) {
+            for (AstNodeExpr* const condp : itemp->condspList()) {
+                itemsPure &= condp->isPure()
+                             && !condp->exists([](const AstNodeFTaskRef*) { return true; });
+            }
+        }
+        AstNodeStmt* stmtsp = nullptr;
+        if (!nodep->exprp()->isPure()) stmtsp = newInsideTerms(nullptr, nodep->exprp(), nullptr);
+        if (!itemsPure) {
+            stmtsp = AstNode::addNext(stmtsp, newCaseReadTemps(nodep->exprp(), nullptr));
+        }
+        if (stmtsp) {
+            nodep->addHereThisAsNext(stmtsp);
+            userIterateAndNext(stmtsp, nullptr);
+        }
+        AstNodeExpr* const exprp = nodep->exprp()->unlinkFrBack();
+        for (AstCaseItem* const itemp : nodep->itemspList()) {
+            std::vector<AstNodeExpr*> condps;
+            for (AstNodeExpr* const condp : itemp->condspList()) condps.push_back(condp);
+            for (AstNodeExpr* const condp : condps) {
+                condp->unlinkFrBack();
+                AstInside* const insidep
+                    = new AstInside{condp->fileline(), exprp->cloneTreePure(false), condp};
+                itemp->addCondsp(insidep);
+                VL_DO_DANGLING(userIterate(insidep, WidthVP{SELF, BOTH}.p()), insidep);
+            }
+        }
+        nodep->exprp(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+        VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        nodep->caseSimpleSet();
+    }
+
     void visit(AstCase* nodep) override {
         assertAtStatement(nodep);
         // Type check expression case item conditions and bodies
@@ -9876,6 +9978,7 @@ class WidthVisitor final : public VNVisitor {
                 VL_DO_DANGLING(userIterate(condp, WidthVP{CONTEXT_DET, PRELIM}.p()), condp);
             }
         }
+        if (caseInsideArrayItem(nodep)) caseInsideToInsides(nodep);
         // Deal with case(type(data_type))
         handleCaseType(nodep, nodep->exprp(), nodep->itemsp());
         // A case inside item compares as 'inside' does (IEEE 1800-2023 12.5.4), which with a
