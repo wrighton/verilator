@@ -52,6 +52,11 @@ module t (
   else fail_ring_or++;
   assert property (@(posedge clk) (sync_reject_on (abrt) (b ##2 c [*2])) or d)
   else fail_ring_or_sync++;
+  // A vertex the output of a fixed delay enters holds the threads the delay's abort rejection
+  // already counts
+  int fail_ring_tail = 0;
+  assert property (@(posedge clk) reject_on (abrt) (b ##2 c ##1 d))
+  else fail_ring_tail++;
   // A disable that never holds does not change the counts
   int fail_disable = 0;
   assert property (@(posedge clk) disable iff (cyc > 1000) sync_reject_on (abrt) (b [-> 2] ##1 c))
@@ -86,7 +91,8 @@ module t (
   bit live_goto3[MAXA], live_goto2c[MAXA], live_delay[MAXA], live_accept[MAXA];
   bit live_noabort[MAXA], live_ring[MAXA], live_ring_or[MAXA];
   int exp_goto3 = 0, exp_goto2c = 0, exp_delay = 0, exp_accept = 0, exp_noabort = 0;
-  int exp_ring = 0, exp_ring_or = 0;
+  int exp_ring = 0, exp_ring_or = 0, exp_ring_tail = 0;
+  bit live_ring_tail[MAXA];
 
   always @(posedge clk) begin
     // Start this tick's attempt
@@ -97,6 +103,7 @@ module t (
     live_noabort[cyc] = 1;
     live_ring[cyc] = 1;
     live_ring_or[cyc] = !d;
+    live_ring_tail[cyc] = 1;
     for (int k = 0; k <= cyc; ++k) begin
       // sync_reject_on (abrt) (b [-> 3]): matches at the third b
       if (live_goto3[k]) begin
@@ -162,6 +169,15 @@ module t (
           live_ring_or[k] = 0;
         end
       end
+      // reject_on (abrt) (b ##2 c ##1 d)
+      if (live_ring_tail[k]) begin
+        if (abrt || (k == cyc && !b) || (k == cyc - 2 && !c) || (k == cyc - 3 && !d)) begin
+          ++exp_ring_tail;
+          live_ring_tail[k] = 0;
+        end else if (k == cyc - 3) begin
+          live_ring_tail[k] = 0;
+        end
+      end
       // b [-> 2] ##1 c
       if (live_noabort[k]) begin
         if (cnt_noabort[k] == 2) begin
@@ -185,6 +201,7 @@ module t (
     `checkd(fail_ring_async, exp_ring);
     `checkd(fail_ring_or, exp_ring_or);
     `checkd(fail_ring_or_sync, exp_ring_or);
+    `checkd(fail_ring_tail, exp_ring_tail);
     `checkd(fail_disable, exp_goto2c);
     `checkd(fail_impure, exp_goto2c);
   end
