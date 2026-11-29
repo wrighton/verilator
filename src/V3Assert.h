@@ -35,6 +35,10 @@ public:
     static void collectDefaultDisable(AstNetlist* nodep) VL_MT_DISABLED;
     // The default clocking declared directly in a module, or nullptr
     static AstClocking* moduleDefaultClockingp(const AstNodeModule* modp) VL_MT_DISABLED;
+    // Hash of clock list clockp, which may be nullptr
+    static V3Hash clockHash(const AstSenItem* clockp) VL_MT_DISABLED;
+    // True if clock lists ap and bp, which may be nullptr, are the same
+    static bool sameClock(const AstNode* ap, const AstNode* bp) VL_MT_DISABLED;
     // Add an event to scopep, a module or generate block, fired at each end point of sequence
     // instance schemaRefp, unless nullptr, on clock sensesp if not nullptr
     static AstVar* newSequenceEvent(FileLine* flp, AstNode* scopep, const string& name,
