@@ -121,6 +121,41 @@ class Selected;
   constraint c_value {k == ((a.v > 3 && b.v > 3) ? c.v : 7'd2);}
 endclass
 
+// The operands of the logical operators of a guard are evaluated in any order: FALSE decides
+// a '&&', TRUE a '||', else ERROR makes it ERROR (IEEE 1800-2023 18.5.12)
+class GuardAnd;
+  Item a;
+  Item b;
+  rand bit [6:0] k;
+  constraint c_and {if (a.v > 3 && b.v > 3) k == 1;}
+  constraint c_reversed {if (b.v > 3 && a.v > 3) k == 1;}
+endclass
+class GuardOr;
+  Item a;
+  Item b;
+  rand bit [6:0] k;
+  constraint c_or {(a.v > 3 || b.v > 3) -> k == 1;}
+  constraint c_reversed {(b.v > 3 || a.v > 3) -> k == 1;}
+endclass
+class GuardNot;
+  Item a;
+  rand bit [6:0] k;
+  constraint c_not {!(a.v > 3) -> k == 1;}
+endclass
+
+// As are those of a guard of a state implication, and of a negated or implied guard reading
+// random variables
+class GuardForms;
+  Item a;
+  Item b;
+  Item c;
+  rand bit [6:0] k;
+  rand int x, y;
+  constraint c_state {(a.v > 3 && b.v > 3) -> c.v > 3;}
+  constraint c_not {!(x < y || a.v > 3 || b.v == 5) -> k == 2;}
+  constraint c_implied {((x < y) -> (a.v > 3 || b.v == 5)) -> x + y == 7;}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -135,6 +170,26 @@ class Consequent;
   }
 endclass
 
+// Examples 1 to 3 of IEEE 1800-2023 18.5.12
+class D;
+  int x;
+endclass
+class Example1;
+  rand int x, y;
+  D a, b;
+  constraint c1 {(x < y || a.x > b.x || a.x == 5) -> x + y == 10;}
+endclass
+class Example2;
+  rand int x, y;
+  D a, b;
+  constraint c1 {(x < y && a.x > b.x && a.x == 5) -> x + y == 10;}
+endclass
+class Example3;
+  rand int x, y;
+  D a, b;
+  constraint c1 {(x < y && (a.x > b.x || a.x == 5)) -> x + y == 10;}
+endclass
+
 module t;
   initial begin
     automatic Arrays a = new;
@@ -147,7 +202,14 @@ module t;
     automatic BothWays bw = new;
     automatic Unreached ur = new;
     automatic Selected sl = new;
+    automatic GuardAnd ga = new;
+    automatic GuardOr go = new;
+    automatic GuardNot gn = new;
+    automatic GuardForms gf = new;
     automatic Consequent cq = new;
+    automatic Example1 e1 = new;
+    automatic Example2 e2 = new;
+    automatic Example3 e3 = new;
     automatic int randomize_result;
     repeat (5) begin
       randomize_result = a.randomize();
@@ -256,6 +318,43 @@ module t;
     randomize_result = sl.randomize();
     `checkd(randomize_result, 1);
     `checkd(sl.k, 7'd9);
+    // Test: ERROR && FALSE, FALSE && ERROR are FALSE
+    ga.b = new;
+    ga.b.v = 7'd2;
+    randomize_result = ga.randomize();
+    `checkd(randomize_result, 1);
+    // Test: ERROR || TRUE, TRUE || ERROR are TRUE
+    go.b = new;
+    go.b.v = 7'd5;
+    randomize_result = go.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(go.k, 7'd1);
+    // Test: ERROR && TRUE, ERROR || FALSE, !ERROR are ERROR
+    ga.b.v = 7'd5;
+    randomize_result = ga.randomize();
+    `checkd(randomize_result, 0);
+    go.b.v = 7'd2;
+    randomize_result = go.randomize();
+    `checkd(randomize_result, 0);
+    randomize_result = gn.randomize();
+    `checkd(randomize_result, 0);
+    // Test: the guards of a state implication, and negated or implied guards
+    gf.b = new;
+    gf.b.v = 7'd5;
+    gf.c = new;
+    randomize_result = gf.randomize();
+    `checkd(randomize_result, 0);
+    gf.b.v = 7'd2;
+    gf.c = null;
+    randomize_result = gf.randomize();
+    `checkd(randomize_result, 0);
+    gf.a = new;
+    gf.a.v = 7'd5;
+    gf.c = new;
+    gf.c.v = 7'd5;
+    randomize_result = gf.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(gf.x + gf.y, 7);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
@@ -269,6 +368,56 @@ module t;
     `checkd(randomize_result, 1);
     `checkd(cq.x, 7'd5);
     `checkd(cq.y, 7'd6);
+    // Test: Example 1, cases 1 to 3
+    e1.a = new;
+    e1.a.x = 5;
+    randomize_result = e1.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(e1.x + e1.y, 10);
+    e1.a = null;
+    randomize_result = e1.randomize();
+    `checkd(randomize_result, 0);
+    e1.a = new;
+    e1.b = new;
+    e1.a.x = 10;
+    e1.b.x = 20;
+    randomize_result = e1.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(e1.x >= e1.y || e1.x + e1.y == 10, 1'b1);
+    // Test: Example 2, cases 1 to 3
+    e2.a = new;
+    e2.a.x = 6;
+    randomize_result = e2.randomize();
+    `checkd(randomize_result, 1);
+    e2.a = null;
+    randomize_result = e2.randomize();
+    `checkd(randomize_result, 0);
+    e2.a = new;
+    e2.b = new;
+    e2.a.x = 5;
+    e2.b.x = 2;
+    randomize_result = e2.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(e2.x >= e2.y || e2.x + e2.y == 10, 1'b1);
+    // Test: Example 3, cases 1 to 4
+    e3.a = new;
+    e3.a.x = 5;
+    randomize_result = e3.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(e3.x >= e3.y || e3.x + e3.y == 10, 1'b1);
+    e3.a.x = 8;
+    randomize_result = e3.randomize();
+    `checkd(randomize_result, 0);
+    e3.a = null;
+    randomize_result = e3.randomize();
+    `checkd(randomize_result, 0);
+    e3.a = new;
+    e3.b = new;
+    e3.a.x = 5;
+    e3.b.x = 2;
+    randomize_result = e3.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(e3.x >= e3.y || e3.x + e3.y == 10, 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end
