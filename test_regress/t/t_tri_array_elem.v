@@ -63,11 +63,18 @@ module t (
   struct {logic m;} seen_st;
   always @* seen[0] = (tbus === 1'bz);
   always @* seen_st.m = (tbus !== 1'bz);
+  // And when a z is also written there
+  logic zseen[2];
+  struct {logic m;} zseen_st;
+  always @* zseen[0] = (tbus === 1'bz) ? 1'b1 : 1'bz;
+  always @* zseen_st.m = (tbus !== 1'bz) ? 1'bz : 1'b1;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     `checkh(seen[0], collide);
     `checkh(seen_st.m, !collide);
+    if (collide) `checkh(zseen[0], 1'b1);
+    if (collide) `checkh(zseen_st.m, 1'b1);
     if (cyc > 1) begin
       // Written on the previous cycle, when collide was inverted
       if (collide) `checkh(pipe[0], 4'(cyc - 1));
