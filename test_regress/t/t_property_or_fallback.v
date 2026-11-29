@@ -136,7 +136,8 @@ module t (
   // condition, the 'not' is reported as needing default clocking.
   assert property (@(posedge clk) c or not (a ##[1:2] b))
   else ++fails[20];
-  // Known limit: 150 passes and no failure, where attempts pass 156 times and fail 45 times
+  // Known limit: attempts passing on one tick pass once: 143 passes, where attempts pass 156
+  // times; the 45 failures are those of each attempt
   assert property (@(posedge clk) disable iff (cyc > END) d or (accept_on(e) a ##1 b))
     ++passes[21];
   else ++fails[21];
@@ -212,8 +213,8 @@ module t (
       `checkd(fails[18], 0);
       `checkd(fails[19], 0);
       `checkd(fails[20], 0);
-      `checkd(passes[21], 150);
-      `checkd(fails[21], 0);
+      `checkd(passes[21], 143);
+      `checkd(fails[21], 45);
       `checkd(passes[22], 172);
       `checkd(fails[22], 0);
       `checkd(passes[23], 147);
