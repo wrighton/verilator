@@ -19,12 +19,6 @@
 %Warning-CONSTRAINTIGN: t/t_constraint_arr_with_arrsize_unsup.v:67:25: Unsupported: randomizing this expression, treating as state
    67 |   constraint c_state {q.unique()[idx + 1].leaf.v == q.unique()[idx + 2].leaf.v;}
       |                         ^~~~~~
-%Error-UNSUPPORTED: t/t_constraint_arr_with_arrsize_unsup.v:67:78: Unsupported: Multiple expressions inside indices of complex expression in constraint
-   67 |   constraint c_state {q.unique()[idx + 1].leaf.v == q.unique()[idx + 2].leaf.v;}
-      |                                                                              ^
-                    t/t_constraint_arr_with_arrsize_unsup.v:67:68: ... Location of second expression
-   67 |   constraint c_state {q.unique()[idx + 1].leaf.v == q.unique()[idx + 2].leaf.v;}
-      |                                                                    ^
 %Warning-CONSTRAINTIGN: t/t_constraint_arr_with_arrsize_unsup.v:67:55: Unsupported: randomizing this expression, treating as state
    67 |   constraint c_state {q.unique()[idx + 1].leaf.v == q.unique()[idx + 2].leaf.v;}
       |                                                       ^~~~~~
