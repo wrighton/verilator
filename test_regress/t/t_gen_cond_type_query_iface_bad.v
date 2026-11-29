@@ -38,6 +38,12 @@ module karr #(
   logic [P-1:0] x;
 endmodule
 
+module kport (
+    pbus b[2]
+);
+  logic [$bits(b[0].d)-1:0] y;
+endmodule
+
 module mid;
   pbus #(.W(5)) mb ();
   kl #(.P(7), .T(logic [3:0])) k (.b(mb));
@@ -85,4 +91,9 @@ module t;
   if (1) begin : gb
     pbus bus ();
   end
+  // Sized through an element of an interface array port, connected to an array declared later
+  kport dl (.b(dlarr));
+  if ($bits(dl.y) == 4) begin : g_port
+  end
+  pbus dlarr[2] ();
 endmodule
