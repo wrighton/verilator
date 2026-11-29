@@ -3458,6 +3458,15 @@ class SolverSmtLowering final : public V3SolverLowering {
         clearp->dtypeSetVoid();
         return clearp->makeStmt();
     }
+    // A statement calling a method of the randomizer genp, taking no argument
+    static AstNodeStmt* newGenCallp(FileLine* const fl, AstVar* const genp,
+                                    const VCMethod method) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            method};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
     AstNodeStmt* implementConstraintsClearAll(FileLine* const fileline, AstVar* const genp) {
         AstCMethodHard* const clearp = new AstCMethodHard{
             fileline,
@@ -5134,11 +5143,20 @@ public:
         } else {
             VL_DO_DANGLING(capturedClonep->deleteTree(), capturedClonep);
 
-            // Call the solver and set return value
+            // Solve first, and randomize the variables the solver does not own only after a
+            // successful solve, so a failed call leaves every random variable and randc cycle
+            // (IEEE 1800-2023 18.6.3). The basic randomization also sets the variables only
+            // this call's constraints solve, so the solution is kept around it and set back.
             AstCExpr* const solverCallp = newSolverCallp(localGenp);
             randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
-                              new AstAnd{fl, basicRandomizeFuncCallp, solverCallp}});
+                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE}, solverCallp});
+            AstNodeStmt* const basicp
+                = newGenCallp(fl, localGenp, VCMethod::RANDOMIZER_KEEP_SOLUTION);
+            basicp->addNext(new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
+                                          basicRandomizeFuncCallp});
+            basicp->addNext(newGenCallp(fl, localGenp, VCMethod::RANDOMIZER_RESTORE_SOLUTION));
+            randomizeFuncp->addStmtsp(
+                new AstIf{fl, new AstVarRef{fl, retVarp, VAccess::READ}, basicp});
 
             // Resize constrained arrays only when solver succeeds
             if (resizeStmtsp) {
