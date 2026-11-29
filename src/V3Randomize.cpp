@@ -1233,6 +1233,8 @@ class RandomizeVisitor final : public VNVisitor {
     int m_randCaseNum = 0;  // Randcase number within a module for var naming
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
     AstConstraint* m_constraintp = nullptr;  // Current constraint
+    // Class declaring each constraint, recorded once before traversal
+    std::unordered_map<const AstConstraint*, AstClass*> m_constraintClasses;
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
@@ -1381,10 +1383,11 @@ class RandomizeVisitor final : public VNVisitor {
             uint32_t staticRandModeCount = 0;
             uint32_t constraintModeCount = 0;
             uint32_t staticConstraintModeCount = 0;
-            classp->foreachMember([&](AstClass*, AstNode* memberp) {
+            classp->foreachMember([&](AstClass* const ownerClassp, AstNode* memberp) {
                 // SystemVerilog only allows single inheritance, so we don't need to worry about
                 // index overlap. If the index > 0, it's already been set.
                 if (AstConstraint* const constrp = VN_CAST(memberp, Constraint)) {
+                    m_constraintClasses.emplace(constrp, ownerClassp);
                     hasConstraints = true;
                     RandomizeMode constraintMode = {.asUQuad = memberp->user1()};
                     if (!constraintMode.usesMode) return;
@@ -2599,14 +2602,39 @@ class RandomizeVisitor final : public VNVisitor {
             AstNodeExpr* fromp = methodCallp ? methodCallp->fromp() : nullptr;
             AstConstraint* constrp = nullptr;
             AstClass* classp = VN_CAST(m_modp, Class);
+            bool onObject = false;  // Called on an object, not on 'this' or the class scope
             if (AstConstraintRef* const constrRefp = VN_CAST(fromp, ConstraintRef)) {
                 constrp = constrRefp->constrp();
                 if (constrRefp->fromp()) {
                     fromp = constrRefp->fromp();
                     classp = VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)->classp();
+                    onObject = true;
                 }
             } else if (fromp) {
                 classp = VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)->classp();
+            }
+            if (constrp) {
+                // The class declaring the constraint
+                const auto it = m_constraintClasses.find(constrp);
+                AstClass* const constrClassp
+                    = it != m_constraintClasses.end() ? it->second : nullptr;
+                if (constrp->isStatic()) {
+                    // Static constraint, maybe through the class scope as 'C::c', from anywhere
+                    // (IEEE 1800-2023 18.5.11): its class has the mode variable
+                    classp = constrClassp;
+                } else if (constrClassp && !onObject
+                           && ((m_ftaskp && m_ftaskp->isStatic())
+                               || !AstClass::isClassExtendedFrom(classp, constrClassp))) {
+                    // No object: in a static method, or through the class scope from outside of
+                    // the class and its derived classes (IEEE 1800-2023 8.23)
+                    nodep->v3error("Non-static constraint "
+                                   << constrp->prettyNameQ()
+                                   << " needs an object for constraint_mode()"
+                                      " (IEEE 1800-2023 18.9).");
+                    nodep->replaceWith(new AstConst{nodep->fileline(), 0});
+                    VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                    return;
+                }
             }
             UASSERT_OBJ(classp, nodep, "Failed to find class");
             // Use correct mode variable based on whether constraint is static
