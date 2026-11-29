@@ -1109,6 +1109,39 @@ private:
         return constp;
     }
 
+    // Count the times the disable condition turns true, and the count when the sequence body
+    // bodyp starts; return whether it is still the same, so the attempt is not disabled
+    AstNodeExpr* newNotDisabledSincep(FileLine* flp, AstBegin* bodyp) {
+        // Add counter which counts times the condition turned true
+        AstVar* const disableCntp
+            = new AstVar{flp, VVarType::MODULETEMP, m_disableCntNames.get(""),
+                         bodyp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        disableCntp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(disableCntp);
+        AstVarRef* const readCntRefp = new AstVarRef{flp, disableCntp, VAccess::READ};
+        AstVarRef* const writeCntRefp = new AstVarRef{flp, disableCntp, VAccess::WRITE};
+        AstAssign* const incrStmtp
+            = new AstAssign{flp, writeCntRefp, new AstAdd{flp, readCntRefp, new AstConst{flp, 1}}};
+        AstAlways* const alwaysp
+            = new AstAlways{flp, VAlwaysKwd::ALWAYS,
+                            new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                                               m_disablep->cloneTree(false)}},
+                            incrStmtp};
+        disableCntp->addNextHere(alwaysp);
+
+        // Store value of that counter at the beginning of sequence evaluation
+        AstVar* const initialCntp = new AstVar{flp, VVarType::BLOCKTEMP, "__VinitialCnt",
+                                               bodyp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        initialCntp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstAssign* const assignp = new AstAssign{
+            flp, new AstVarRef{flp, initialCntp, VAccess::WRITE}, readCntRefp->cloneTree(false)};
+        UASSERT_OBJ(!bodyp->name().empty(), bodyp, "Sequence body should be named");
+        bodyp->addDeclsp(initialCntp);
+        bodyp->prependStmtsp(assignp);
+        return new AstEq{flp, new AstVarRef{flp, initialCntp, VAccess::READ},
+                         readCntRefp->cloneTree(false)};
+    }
+
     // Lower goto/nonconsecutive repetition to a counter-based PExpr loop.
     // IEEE 1800-2023 16.9.2:
     //   Goto [->N]: count N occurrences, then check consequent
@@ -1119,13 +1152,19 @@ private:
     //     loop { test(cnt < N); if (sampled(expr)) cnt++; if (cnt < N) @(clk); }
     //     // consequent check or pass clause
     //   end
-    // Generated structure for nonconsec [=N] with implication:
+    // Generated structure for nonconsec [=N] with implication, where 'enabled' is that a
+    // disable iff has not turned true since the attempt started:
     //   begin
     //     automatic uint32 cnt = 0;
     //     loop { test(cnt < N); if (sampled(expr)) cnt++; if (cnt < N) @(clk); }
-    //     @(clk);  // ##1
     //     if (!isOverlapped) @(clk);  // |=> delay
-    //     loop { if (sampled(expr)) fail; if (sampled(rhs)) pass; @(clk); }
+    //     loop {
+    //       test(!done);
+    //       if (!enabled) done;
+    //       else if (!sampled(rhs)) { fail; done; }
+    //       else if overlapped { @(clk); if (enabled && sampled(expr)) { pass; done; } }
+    //       else if (sampled(expr)) { pass; done; } else @(clk);
+    //     }
     //   end
     AstPExpr* createRepPExpr(FileLine* flp, AstNodeExpr* exprp, AstNodeExpr* countp,
                              AstNodeExpr* rhsp, bool isOverlapped, bool isNonConsec) {
@@ -1161,41 +1200,66 @@ private:
         beginp->addStmtsp(loopp);
 
         if (isNonConsec && rhsp) {
-            // IEEE 16.9.2: b[=N] = b[->N] ##1 !b[*0:$]
-            // Trailing window: ##1 advance, then scan !expr cycles checking rhs.
-            // Window closes when expr becomes true again (fail if rhs was never true).
-            beginp->addStmtsp(new AstEventControl{
-                flp, new AstSenTree{flp, sensesp->cloneTree(true)}, nullptr});  // ##1
-            if (!isOverlapped) {
-                beginp->addStmtsp(new AstEventControl{
-                    flp, new AstSenTree{flp, sensesp->cloneTree(true)}, nullptr});  // |=>
-            }
-            // Window loop: check rhs at each !expr cycle (done variable for termination)
+            // IEEE 16.9.2: b[=N] = b[->N] ##1 !b[*0:$] matches on the tick of the Nth b and on
+            // each tick after it until the next b. The consequent must hold after each match
+            // (IEEE 1800-2023 16.12.7), so the attempt fails at the first one that does not,
+            // and passes once the next b closes the window.
             AstVar* const doneVarp
                 = new AstVar{flp, VVarType::BLOCKTEMP, name + "__done", exprp->findBitDType()};
             doneVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             beginp->addDeclsp(doneVarp);
             beginp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, doneVarp, VAccess::WRITE},
                                             new AstConst{flp, AstConst::BitFalse{}}});
-            auto setDone = [&]() {
+            const auto setDone = [&]() {
                 return new AstAssign{flp, new AstVarRef{flp, doneVarp, VAccess::WRITE},
                                      new AstConst{flp, AstConst::BitTrue{}}};
             };
+            const auto newClockWait = [&]() {
+                return new AstEventControl{flp, new AstSenTree{flp, sensesp->cloneTree(true)},
+                                           nullptr};
+            };
+            // A disabled attempt neither passes nor fails (IEEE 1800-2023 16.12). The disable
+            // condition is that of the sequence, unless it has a $sampled, which can't be an
+            // edge to count
+            AstNodeExpr* const enabledp
+                = m_disablep && !m_disablep->exists([](const AstSampled*) { return true; })
+                      ? newNotDisabledSincep(flp, beginp)
+                      : nullptr;
+            // The window closes on the tick of the next b, which ends no match of |->, and
+            // whose consequent is the last of |=>
+            const auto newCloseCheck = [&](bool checkEnabled) {
+                AstNodeStmt* const passsp = new AstPExprClause{flp, true};
+                passsp->addNext(setDone());
+                AstNodeExpr* condp = exprp->cloneTreePure(false);
+                if (checkEnabled && enabledp) {
+                    condp = new AstLogAnd{flp, enabledp->cloneTree(false), condp};
+                }
+                return new AstIf{flp, condp, passsp};
+            };
+            // The consequent of |=> starts the tick after each match
+            if (!isOverlapped) beginp->addStmtsp(newClockWait());
             AstLoop* const windowp = new AstLoop{flp};
-            // LoopTest: continue while !done
             windowp->addStmtsp(new AstLoopTest{
                 flp, windowp, new AstNot{flp, new AstVarRef{flp, doneVarp, VAccess::READ}}});
-            // if (expr) { fail; done = 1; } -- window closed, expr true again
+            // if (!rhs) { fail; done = 1; } else { <advance> }
             AstNodeStmt* const failsp = new AstPExprClause{flp, false};
             failsp->addNext(setDone());
-            windowp->addStmtsp(new AstIf{flp, exprp->cloneTreePure(false), failsp});
-            // if (rhs) { pass; done = 1; } -- consequent true at this !expr endpoint
-            AstNodeStmt* const passsp = new AstPExprClause{flp, true};
-            passsp->addNext(setDone());
-            windowp->addStmtsp(new AstIf{flp, rhsp, passsp});
-            // @(clk) -- advance to next cycle in window
-            windowp->addStmtsp(
-                new AstEventControl{flp, new AstSenTree{flp, sensesp->cloneTree(true)}, nullptr});
+            AstIf* const checkp = new AstIf{flp, new AstLogNot{flp, rhsp}, failsp};
+            if (isOverlapped) {
+                // The next tick ends a match unless the next b closes the window
+                AstNodeStmt* const advancesp = newClockWait();
+                advancesp->addNext(newCloseCheck(true));
+                checkp->addElsesp(advancesp);
+            } else {
+                AstIf* const closep = newCloseCheck(false);
+                closep->addElsesp(newClockWait());
+                checkp->addElsesp(closep);
+            }
+            if (enabledp) {
+                windowp->addStmtsp(new AstIf{flp, enabledp, checkp, setDone()});
+            } else {
+                windowp->addStmtsp(checkp);
+            }
             beginp->addStmtsp(windowp);
         } else if (isNonConsec) {
             // Standalone nonconsec: ##1 into window, then pass
@@ -1648,38 +1712,7 @@ private:
                 pushDeletep(m_disablep);  // m_disablep used later
             }
             FileLine* const flp = nodep->fileline();
-            // Add counter which counts times the condition turned true
-            AstVar* const disableCntp
-                = new AstVar{flp, VVarType::MODULETEMP, m_disableCntNames.get(""),
-                             nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
-            disableCntp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(disableCntp);
-            AstVarRef* const readCntRefp = new AstVarRef{flp, disableCntp, VAccess::READ};
-            AstVarRef* const writeCntRefp = new AstVarRef{flp, disableCntp, VAccess::WRITE};
-            AstAssign* const incrStmtp = new AstAssign{
-                flp, writeCntRefp, new AstAdd{flp, readCntRefp, new AstConst{flp, 1}}};
-            AstAlways* const alwaysp
-                = new AstAlways{flp, VAlwaysKwd::ALWAYS,
-                                new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
-                                                                   m_disablep->cloneTree(false)}},
-                                incrStmtp};
-            disableCntp->addNextHere(alwaysp);
-
-            // Store value of that counter at the beginning of sequence evaluation
-            AstBegin* const bodyp = nodep->bodyp();
-            AstVar* const initialCntp = new AstVar{flp, VVarType::BLOCKTEMP, "__VinitialCnt",
-                                                   nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
-            initialCntp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-            AstAssign* const assignp
-                = new AstAssign{flp, new AstVarRef{flp, initialCntp, VAccess::WRITE},
-                                readCntRefp->cloneTree(false)};
-            UASSERT_OBJ(!bodyp->name().empty(), bodyp, "Sequence body should be named");
-            bodyp->addDeclsp(initialCntp);
-            bodyp->prependStmtsp(assignp);
-
-            m_disableSeqIfp
-                = new AstIf{flp, new AstEq{flp, new AstVarRef{flp, initialCntp, VAccess::READ},
-                                           readCntRefp->cloneTree(false)}};
+            m_disableSeqIfp = new AstIf{flp, newNotDisabledSincep(flp, nodep->bodyp())};
             // Delete it, because it is always copied before insetion to the AST
             pushDeletep(m_disableSeqIfp);  // m_disableSeqIfp used later
         }
