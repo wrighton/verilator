@@ -980,10 +980,27 @@ bool VlRandomizer::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rn
 
 bool VlRandomizer::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
 
-// A size over this, of a million elements, has a solve of its own, see boundSizes
-static constexpr IData sizeLargeMin = 1U << 20;
-// A size the constraints let be this or more, a billion elements, is taken as unbounded
-static constexpr IData sizeUnboundedMin = 1U << 30;
+// The most elements randomize() may give an array, see VerilatedContext::randArrayMax
+static IData sizeLimit() {
+    return static_cast<IData>(Verilated::threadContextp()->randArrayMax());
+}
+
+bool VlRandomizer::array_size_ok(IData size, const char* name, const char* filename,
+                                 uint32_t linenum) {
+    // Unsigned, as a solved size of 2**31 or more is not a small negative one
+    const IData limit = sizeLimit();
+    if (VL_LIKELY(size <= limit)) return true;
+    // Once per randomize(), which fails at the first
+    if (m_failPending) return false;
+    const std::string msg = "randomize() returns 0: the constraints give '" + std::string{name}
+                            + "' " + std::to_string(size) + " elements, over the "
+                            + std::to_string(limit)
+                            + " of +verilator+rand+array+max+<n>; constrain its size, or raise"
+                              " the limit.";
+    VL_WARN_MT(filename, linenum, "", msg.c_str());
+    m_failPending = true;
+    return false;
+}
 
 bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // No rand variables: randomize() still checks the constraints (IEEE 1800-2023 18.11.1)
@@ -991,6 +1008,8 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
         return true;
     }
     if (checkOnly && m_vars.empty() && m_constraints.empty()) return true;
+    // A solve after array_size_ok() failed: the randomize() fails without changing any variable
+    if (VL_UNLIKELY(m_failPending)) return false;
     VlSolverSession& sess = s_solverSession;
     const VerilatedLockGuard lock{sess.m_mutex};
     m_checkOnly = checkOnly;
@@ -1010,7 +1029,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // Reseeded from outside, so everything cached came from the old seed.
     if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
 
-    // A size over sizeLargeMin is solved again, see boundSizes. The randc values the first
+    // A size over the limit is solved again, see boundSizes. The randc values the first
     // solve used are not used up.
     decltype(m_randcUsedValues) randcUsed;
     m_sizeStarts.clear();
@@ -1032,7 +1051,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
         if (!result || keep) break;
         for (const auto& start : m_sizeStarts) {
             const IData size = *static_cast<const IData*>(m_vars.at(start.first)->datap(0));
-            if (size > sizeLargeMin) m_sizesLarge[start.first] = size;
+            if (size > sizeLimit()) m_sizesLarge[start.first] = size;
         }
         if (m_sizesLarge.empty()) break;
         m_randcUsedValues = randcUsed;
@@ -1054,16 +1073,15 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
 // A size the constraints in force leave unbounded above, as one read only in an implication
 // antecedent ('q.size() > 0 -> ...') or bounded from below alone ('q.size() > q[i]'), takes
 // what the sampling picks of its 31 bits: an array of hundreds of millions of elements or
-// more, which randomize() allocates, taking gigabytes, or throwing std::bad_alloc. IEEE
-// 1800-2023 18.4 leaves that size to the implementation. A solve giving a size over
-// sizeLargeMin is solved again. A size the constraints let be sizeUnboundedMin or more is taken
-// as unbounded: those are first kept under it together, so that keeping one does not push
-// another over it; then each keeps the size its array had (its size variable's value before),
-// if the constraints allow it, else takes the least size they allow. A size over sizeLargeMin
-// they bound below sizeUnboundedMin, as by 'inside', keeps the value sampled. Other solves are
-// as before: a check before them would change how the solver answers the spreading. In a
-// session with the constraints asserted and the softs relaxed, asserts the sizes chosen; false
-// if the solver failed.
+// more, over the limit of VerilatedContext::randArrayMax. IEEE 1800-2023 18.4 leaves that size
+// to the implementation. A solve giving a size over the limit is solved again. The sizes the
+// constraints let be over the limit are first kept within it together, so that keeping one
+// does not push another over it; then each keeps the size its array had (its size variable's
+// value before), if the constraints allow it, else takes the least size they allow. A size
+// they allow only over the limit is left to the sampling, which array_size_ok() reports. Other
+// solves are as before: a check before them would change how the solver answers the
+// spreading. In a session with the constraints asserted and the softs relaxed, asserts the
+// sizes chosen; false if the solver failed.
 bool VlRandomizer::boundSizes(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     if (m_sizesLarge.empty()) return true;
     std::iostream& os = sess.os();
@@ -1073,6 +1091,7 @@ bool VlRandomizer::boundSizes(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
         return true;
     }
     m_sizesBound = true;
+    const IData limit = sizeLimit();
     const auto hex = [](IData value) {
         std::ostringstream s;
         s << "#x" << std::hex << std::setw(8) << std::setfill('0') << value;
@@ -1091,40 +1110,34 @@ bool VlRandomizer::boundSizes(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
         m_sizePins.push_back(expr);
     };
     VlSolverStatus status = VlSolverStatus::SAT;
-    std::vector<std::pair<std::string, IData>> unbounded;
-    // In name order, so the solver is given the same text from run to run
+    // The sizes the constraints let be over the limit, in name order, so the solver is given
+    // the same text from run to run
+    std::vector<std::pair<std::string, IData>> overs;
     for (const auto& start :
          std::map<std::string, IData>{m_sizeStarts.begin(), m_sizeStarts.end()}) {
         if (status != VlSolverStatus::SAT) break;
-        status = allows("(bvuge " + start.first + ' ' + hex(sizeUnboundedMin) + ')');
-        if (status == VlSolverStatus::SAT) unbounded.push_back(start);
-        if (status != VlSolverStatus::UNSAT) continue;
-        status = VlSolverStatus::SAT;
-        // A large size the constraints bound keeps the value sampled, which the sizes sampled
-        // with it allow
-        const auto it = m_sizesLarge.find(start.first);
-        if (it != m_sizesLarge.end()) pin("(= " + it->first + ' ' + hex(it->second) + ')');
+        status = allows("(bvugt " + start.first + ' ' + hex(limit) + ')');
+        if (status == VlSolverStatus::SAT) overs.push_back(start);
+        if (status == VlSolverStatus::UNSAT) status = VlSolverStatus::SAT;
     }
-    // Under the bound together, if the constraints allow it; else one of them is over it in
-    // every solution
-    std::string allUnder = "(and true";
-    for (const auto& size : unbounded) {
-        allUnder += " (bvult " + size.first + ' ' + hex(sizeUnboundedMin) + ')';
-    }
-    allUnder += ')';
-    if (status == VlSolverStatus::SAT && unbounded.size() > 1) status = allows(allUnder);
-    if (status == VlSolverStatus::SAT && unbounded.size() > 1) pin(allUnder);
+    // Within the limit together, if the constraints allow it; else one of them is over it in
+    // every solution, which array_size_ok() reports
+    std::string allWithin = "(and true";
+    for (const auto& size : overs) allWithin += " (bvule " + size.first + ' ' + hex(limit) + ')';
+    allWithin += ')';
+    if (status == VlSolverStatus::SAT && overs.size() > 1) status = allows(allWithin);
+    if (status == VlSolverStatus::SAT && overs.size() > 1) pin(allWithin);
     if (status == VlSolverStatus::UNSAT) status = VlSolverStatus::SAT;
-    for (const auto& size : unbounded) {
+    for (const auto& size : overs) {
         if (status != VlSolverStatus::SAT) break;
         const std::string& name = size.first;
         std::string value = hex(size.second);
-        status = size.second < sizeUnboundedMin ? allows("(= " + name + ' ' + value + ')')
-                                                : VlSolverStatus::UNSAT;
+        status = size.second <= limit ? allows("(= " + name + ' ' + value + ')')
+                                      : VlSolverStatus::UNSAT;
         if (status == VlSolverStatus::UNSAT) {
-            // The least size allowed, if one is under the bound
+            // The least size allowed, if one is within the limit
             IData lo = 0;
-            IData hi = sizeUnboundedMin - 1;
+            IData hi = limit;
             status = allows("(bvule " + name + ' ' + hex(hi) + ')');
             while (lo < hi && status == VlSolverStatus::SAT) {
                 const IData mid = lo + (hi - lo) / 2;
@@ -1139,7 +1152,7 @@ bool VlRandomizer::boundSizes(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
             value = hex(lo);
         }
         if (status == VlSolverStatus::SAT) pin("(= " + name + ' ' + value + ')');
-        // None is under the bound: the size is left to the sampling
+        // None is within the limit: the size is left to the sampling
         if (status == VlSolverStatus::UNSAT) status = VlSolverStatus::SAT;
     }
     return status == VlSolverStatus::SAT;
@@ -1942,6 +1955,7 @@ void VlRandomizer::clearConstraints() {
     m_softConstraints.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     m_resized.clear();  // Marked again before a solve choosing sizes
+    m_failPending = false;
     // Keep m_vars for class member randomization
 }
 
