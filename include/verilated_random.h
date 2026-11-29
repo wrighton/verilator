@@ -281,6 +281,11 @@ class VlRandomizer VL_NOT_FINAL {
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
     std::map<std::string, std::set<uint64_t>>
         m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
+    // On a solve unsatisfiable with randc exclusions, the groups of vars whose cycles to try
+    // restarting (nextRandcTrial)
+    std::vector<std::vector<std::string>> m_randcTrials;  // Tried from the back
+    std::set<std::string> m_randcSuppressed;  // The vars whose exclusions the retry leaves out
+    bool m_randcTrialsStarted = false;  // m_randcTrials was built for this solve
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
@@ -319,6 +324,7 @@ class VlRandomizer VL_NOT_FINAL {
     void reportUnsatCore(VlSolverSession& sess);
     void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
     void recordRandcValues();  // Record solved randc values for future exclusion
+    bool nextRandcTrial();  // After an unsatisfiable solve, the next randc cycle to restart
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
