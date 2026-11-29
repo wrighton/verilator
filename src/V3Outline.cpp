@@ -181,11 +181,14 @@ public:
 // Find the only function referencing each module variable
 
 class OutlineSoleFuncVisitor final : public VNVisitorConst {
+    // NODE STATE, of OutlineVisitor
+    //  AstVarScope::user3p()  -> AstNode*. The only function referencing the module variable,
+    //                                      or the netlist if several are, or code outside of
+    //                                      any function, e.g. tracing
+
     // STATE
-    // Module variable -> the only function referencing it, nullptr if several, or if referenced
-    // outside of any function, e.g. by tracing
-    std::unordered_map<const AstVarScope*, const AstCFunc*>& m_soleFuncps;
-    const AstCFunc* m_funcp = nullptr;  // Current function
+    AstNetlist* const m_netlistp;  // The design
+    AstCFunc* m_funcp = nullptr;  // Current function
 
     // VISITORS
     void visit(AstCFunc* nodep) override {
@@ -194,16 +197,19 @@ class OutlineSoleFuncVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
     void visit(AstVarRef* nodep) override {
-        const auto pair = m_soleFuncps.emplace(nodep->varScopep(), m_funcp);
-        if (pair.first->second != m_funcp) pair.first->second = nullptr;
+        AstVarScope* const vscp = nodep->varScopep();
+        if (!m_funcp || (vscp->user3p() && vscp->user3p() != m_funcp)) {
+            vscp->user3p(m_netlistp);
+        } else {
+            vscp->user3p(m_funcp);
+        }
     }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
     // CONSTRUCTORS
-    OutlineSoleFuncVisitor(AstNetlist* netlistp,
-                           std::unordered_map<const AstVarScope*, const AstCFunc*>& soleFuncps)
-        : m_soleFuncps{soleFuncps} {
+    explicit OutlineSoleFuncVisitor(AstNetlist* netlistp)
+        : m_netlistp{netlistp} {
         iterateConst(netlistp);
     }
     ~OutlineSoleFuncVisitor() override = default;
@@ -216,8 +222,21 @@ class OutlineVisitor final : public VNVisitor {
     // NODE STATE
     //  AstNodeStmt::user1p()  -> StmtInfo. Analysis of statement in the current function
     //  AstVar::user2p()       -> VarInfo. Analysis of variable in the current function
+    //  AstVarScope::user3p()  -> AstNode*. See OutlineSoleFuncVisitor
+    //  AstVarScope::user4()   -> uint64_t. References in the function analyzed by
+    //                            findPassVscps: m_passStamp * PASS_FLAGS + their flags
     const VNUser1InUse m_user1InUse;
     const VNUser2InUse m_user2InUse;
+    const VNUser3InUse m_user3InUse;
+    const VNUser4InUse m_user4InUse;
+
+    // CONSTANTS
+    // Flags of the references to a module variable in the function analyzed by findPassVscps
+    static constexpr int PASS_REF = 1;  // Referenced
+    static constexpr int PASS_READ = 2;  // Read
+    static constexpr int PASS_READ_FIRST = 4;  // Read before assigned whole
+    static constexpr int PASS_ASSIGNED = 8;  // Assigned whole at the top level so far
+    static constexpr int PASS_FLAGS = 16;  // Larger than the flags
 
     // TYPES
     struct StmtInfo final {
@@ -259,9 +278,9 @@ class OutlineVisitor final : public VNVisitor {
     VDouble0 m_statFuncs;  // Number of functions created
     VDouble0 m_statSplits;  // Number of wide assignments split
     VDouble0 m_statMovedBounds;  // Number of part boundaries moved off costly operands
-    // Module variable -> the only function referencing it, nullptr if several, see findSoleFuncps
-    std::unordered_map<const AstVarScope*, const AstCFunc*> m_soleFuncps;
-    bool m_soleFuncpsFound = false;  // m_soleFuncps is complete
+    bool m_soleFuncpsFound = false;  // OutlineSoleFuncVisitor ran, see findSoleFuncps
+    uint64_t m_passStamp = 0;  // Number of functions analyzed by findPassVscps
+    std::vector<AstVarScope*> m_refVscps;  // Referenced by that function, in order of first
     AstNetlist* const m_netlistp;  // The design, for findSoleFuncps
     // Module variables referenced only by the current function, that V3Localize may make local
     // -> whether the function only writes it
@@ -796,25 +815,37 @@ class OutlineVisitor final : public VNVisitor {
     void findSoleFuncps() {
         if (m_soleFuncpsFound) return;
         m_soleFuncpsFound = true;
-        OutlineSoleFuncVisitor{m_netlistp, m_soleFuncps};
+        OutlineSoleFuncVisitor{m_netlistp};
+    }
+    // The flags of the references to 'vscp' in the function analyzed by findPassVscps
+    int passFlags(const AstVarScope* vscp) const {
+        const uint64_t value = vscp->user4();
+        return value / PASS_FLAGS == m_passStamp ? static_cast<int>(value % PASS_FLAGS) : 0;
     }
     // Find the module variables that V3Localize may make local to 'funcp', as it does with the
     // variables used by one function only that it reads only after assigning them whole in a
     // statement at its top level, or never, and with block temporaries
     void findPassVscps(AstCFunc* funcp) {
         findSoleFuncps();
-        std::unordered_set<const AstVarScope*> assignedps;  // Assigned whole so far
-        std::unordered_set<const AstVarScope*> readFirstps;  // Read before assigned whole
-        std::unordered_set<const AstVarScope*> readps;  // Read at all
-        std::vector<const AstVarScope*> refVscps;  // Referenced, in order of first reference
-        std::unordered_set<const AstVarScope*> refps;  // Referenced
+        // Flags of user4() are those of this function only
+        ++m_passStamp;
+        m_refVscps.clear();
+        const auto addFlags = [&](AstVarScope* vscp, int flags) {
+            const int oldFlags = passFlags(vscp);
+            if (!(oldFlags & PASS_REF)) m_refVscps.push_back(vscp);
+            vscp->user4(m_passStamp * PASS_FLAGS
+                        + static_cast<uint64_t>(oldFlags | flags | PASS_REF));
+        };
         const auto refsOf = [&](const AstNode* nodep) {
             nodep->foreach([&](const AstVarRef* refp) {
-                const AstVarScope* const vscp = refp->varScopep();
-                if (refps.emplace(vscp).second) refVscps.push_back(vscp);
-                if (!refp->access().isReadOrRW()) return;
-                readps.emplace(vscp);
-                if (!assignedps.count(vscp)) readFirstps.emplace(vscp);
+                AstVarScope* const vscp = refp->varScopep();
+                if (!refp->access().isReadOrRW()) {
+                    addFlags(vscp, 0);
+                } else if (passFlags(vscp) & PASS_ASSIGNED) {
+                    addFlags(vscp, PASS_READ);
+                } else {
+                    addFlags(vscp, PASS_READ | PASS_READ_FIRST);
+                }
             });
         };
         for (AstNode* const stmtp : funcp->stmtspList()) {
@@ -825,19 +856,18 @@ class OutlineVisitor final : public VNVisitor {
                 continue;
             }
             refsOf(assignp->rhsp());
-            assignedps.emplace(lhsp->varScopep());
-            refsOf(lhsp);
+            addFlags(lhsp->varScopep(), PASS_ASSIGNED);
         }
-        for (const AstVarScope* const vscp : refVscps) {
-            const auto it = m_soleFuncps.find(vscp);
-            if (it == m_soleFuncps.end() || it->second != funcp) continue;
+        for (const AstVarScope* const vscp : m_refVscps) {
+            if (vscp->user3p() != funcp) continue;
             if (!V3Localize::isCandidate(vscp)) continue;
             // V3Localize keeps strings of hot functions in the module
             if (!funcp->slow() && vscp->dtypep()->skipRefp()->isString()) continue;
-            if (readFirstps.count(vscp) && vscp->varp()->varType() != VVarType::BLOCKTEMP) {
+            const int flags = passFlags(vscp);
+            if ((flags & PASS_READ_FIRST) && vscp->varp()->varType() != VVarType::BLOCKTEMP) {
                 continue;
             }
-            m_passVscps.emplace(vscp, !readps.count(vscp));
+            m_passVscps.emplace(vscp, !(flags & PASS_READ));
         }
     }
     void outlineFunc(AstCFunc* funcp) {
