@@ -1,0 +1,50 @@
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:216:37: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  216 |   if ($bits(m_mparam_direct_value.k.v) == 12) begin : g_mparam_direct_value
+      |                                     ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:222:38: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  222 |   if ($bits(m_mparam_typedef_value.k.v) == 12) begin : g_mparam_typedef_value
+      |                                      ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:228:39: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  228 |   if ($bits(m_mparam_function_value.k.v) == 12) begin : g_mparam_function_value
+      |                                       ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:234:36: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  234 |   if ($bits(m_tparam_direct_type.k.v) == 11) begin : g_tparam_direct_type
+      |                                    ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:240:37: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  240 |   if ($bits(m_tparam_typedef_type.k.v) == 11) begin : g_tparam_typedef_type
+      |                                     ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:246:38: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  246 |   if ($bits(m_tparam_function_type.k.v) == 11) begin : g_tparam_function_type
+      |                                      ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:252:36: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  252 |   if ($bits(m_local_direct_value.k.v) == 13) begin : g_local_direct_value
+      |                                    ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:258:37: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  258 |   if ($bits(m_local_typedef_value.k.v) == 13) begin : g_local_typedef_value
+      |                                     ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:264:38: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  264 |   if ($bits(m_local_function_value.k.v) == 13) begin : g_local_function_value
+      |                                      ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:270:36: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  270 |   if ($bits(m_iface_direct_iface.k.v) == 5) begin : g_iface_direct_iface
+      |                                    ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:276:37: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  276 |   if ($bits(m_iface_typedef_iface.k.v) == 5) begin : g_iface_typedef_iface
+      |                                     ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_matrix_bad.v:282:38: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'v'.
+                                                               : ... note: In instance 't'
+  282 |   if ($bits(m_iface_function_iface.k.v) == 5) begin : g_iface_function_iface
+      |                                      ^
+%Error: Exiting due to
