@@ -285,6 +285,11 @@ module t;
             $display("stmt");
         end
     end
+    always @* begin
+        begin
+            $display("star %x", in);
+        end
+    end
     always @(posedge clk) begin
         begin
             $display("posedge clk");
@@ -434,7 +439,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1bf, SUB_B, 2'h1);
+                               32'sh1c2, SUB_B, 2'h1);
                         $stop;
                     end
                 end
