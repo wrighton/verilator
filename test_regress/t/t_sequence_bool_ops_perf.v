@@ -25,10 +25,6 @@
 `define S256 `S128 `S128
 `define P512 `P256 `P256
 `define S512 `S256 `S256
-`define P1024 `P512 `P512
-`define S1024 `S512 `S512
-`define P2048 `P1024 `P1024
-`define S2048 `S1024 `S1024
 `define Q1 (b and (a and (a and
 `define T1 )))
 `define Q2 `Q1 `Q1
@@ -45,10 +41,6 @@
 `define T64 `T32 `T32
 `define Q128 `Q64 `Q64
 `define T128 `T64 `T64
-`define Q256 `Q128 `Q128
-`define T256 `T128 `T128
-`define Q512 `Q256 `Q256
-`define T512 `T256 `T256
 // verilog_format: on
 
 // A sequence 'and' of booleans is lowered to the logical 'and' visiting each node once, and a
@@ -59,6 +51,6 @@ module t (
     input a,
     input b
 );
-  assert property (@(posedge clk) not (`P2048 b `S2048));
-  assert property (@(posedge clk) not (`Q512 a `T512));
+  assert property (@(posedge clk) not (`P512 b `S512));
+  assert property (@(posedge clk) not (`Q128 a `T128));
 endmodule

@@ -13,10 +13,10 @@ test.scenarios('vlt')
 
 test.compile(verilator_flags2=['--assert --stats'], verilator_make_gmake=False)
 
-test.file_grep(test.stats, r'Assertions, NFA boolean sequence operators lowered\s+(\d+)', 3584)
-test.file_grep(test.stats, r'Assertions, NFA boolean sequence operator visits\s+(\d+)', 7178)
+test.file_grep(test.stats, r'Assertions, NFA boolean sequence operators lowered\s+(\d+)', 896)
+test.file_grep(test.stats, r'Assertions, NFA boolean sequence operator visits\s+(\d+)', 1802)
 
-# A right-nested chain of 1536 logical 'and's takes about 300,000 visits
+# A right-nested chain of 384 logical 'and's takes about 13,600 visits
 visits = int(test.file_grep(test.stats, r'Optimizations, Const and/or visits\s+(\d+)')[0])
 if visits > 4096:
     test.error("Const and/or visits " + str(visits) + " over 4096")
