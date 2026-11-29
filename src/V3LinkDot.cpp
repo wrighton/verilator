@@ -5386,6 +5386,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                 okSymp, firstId, nullptr, false,
                                                 upwardp);  // Maybe nullptr
         if (!dotSymp) {
+            if (unelaborated()) return nullptr;  // Removed instead
             nodep->v3error(
                 "Can't find definition of "
                 << (!baddot.empty() ? AstNode::prettyNameQ(baddot) : nodep->prettyNameQ()) << '\n'
@@ -8164,6 +8165,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                    << " from outside its scope (IEEE 1800-2023 6.21).");
                 }
                 if (!nodep->varp()) {
+                    if (unelaborated()) return;  // Removed instead
                     nodep->v3error("Can't find definition of "
                                    << AstNode::prettyNameQ(baddot) << " in dotted signal: '"
                                    << nodep->dotted() + "." + nodep->prettyName() << "'\n"

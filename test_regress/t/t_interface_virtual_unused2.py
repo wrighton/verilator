@@ -15,4 +15,8 @@ test.compile(verilator_flags2=["--debug-check", "--timing", "--dump-tree", "--du
 
 test.execute()
 
+# Functions with references that do not resolve are marked as not elaborated
+test.file_grep_any(test.glob_some(test.obj_dir + "/*.tree"), r'\[UNELAB\]')
+test.file_grep_any(test.glob_some(test.obj_dir + "/*.tree.json"), r'"unelaborated":true')
+
 test.passes()
