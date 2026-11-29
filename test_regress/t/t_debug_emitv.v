@@ -355,6 +355,9 @@ module t (/*AUTOARG*/
   always @ (in) begin
     $display("stmt");
   end
+  always @* begin
+    $display("star %x", in);
+  end
   always @ (posedge clk) begin
     $display("posedge clk");
     pubflat_r <= pubflat_w;
