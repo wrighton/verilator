@@ -294,9 +294,13 @@ public:
         = 0;
     // std::randomize() with {...} called by nodep: lower the captured
     // constraints into randomizeFuncp, and return the solver result. stdrandp
-    // is the module's std::randomize generator.
-    virtual AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,
-                                               AstNode* capturedTreep, AstVar* stdrandp)
+    // is the module's std::randomize generator. newBasicp(okVarp, exprp) gives the
+    // statements randomizing argument exprp without the solver, clearing okVarp if
+    // they fail.
+    virtual AstNodeExpr*
+    lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp, AstNode* capturedTreep,
+                          AstVar* stdrandp,
+                          const std::function<AstNodeStmt*(AstVar*, AstNodeExpr*)>& newBasicp)
         = 0;
     // Complete std::randomize solver lowering after its result assignment, before rollback.
     virtual void finishStdRandomizeWith(AstFunc* randomizep, AstVar* stdrandp) = 0;
