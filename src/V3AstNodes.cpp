@@ -4097,6 +4097,8 @@ void AstNodeFTask::dumpJson(std::ostream& str) const {
 }
 bool AstNodeFTask::getPurityRecurse() const {
     if (this->dpiImport()) return this->dpiPure();
+    // A function made internally without statements, e.g. randomize(), is defined later
+    if (!this->verilogFunction() && !this->verilogTask() && !this->stmtsp()) return false;
     // Check the declarations and statements if they contain any impure node
     // or any write reference to a variable that isn't an automatic function local.
     for (AstNode* const listp : std::initializer_list<AstNode*>{this->declsp(), this->stmtsp()}) {
@@ -4164,7 +4166,7 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
     }
     // First compute the purity of arguments
     for (AstArg* const argp : this->argspList()) {
-        if (!argp->isPure()) return false;
+        if (argp->exprp() && !argp->exprp()->isPure()) return false;
         // Writing the caller's variable through an output argument is an effect of the call,
         // though not of the subroutine, whose written variable is its own automatic local
         if (argp->exprp() && argp->exprp()->isLValue()) return false;
