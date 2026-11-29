@@ -905,7 +905,8 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
 }
 
 size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
-                                     bool randcOnly) const {
+                                     const std::set<std::string>* randcNamesp) const {
+    const bool randcOnly = randcNamesp != nullptr;
     size_t h = 0;
     for (size_t i = 0; i < m_constraints.size(); ++i) {
         if (randcOnly) {
@@ -914,8 +915,8 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
             const auto beginIt
                 = m_constraintVarNames.begin() + (i ? m_constraintVarEnds[i - 1] : 0);
             const auto endIt = m_constraintVarNames.begin() + m_constraintVarEnds[i];
-            if (std::none_of(beginIt, endIt, [this](const char* namep) {
-                    return m_randcVarNames.count(namep) != 0;
+            if (std::none_of(beginIt, endIt, [randcNamesp](const char* namep) {
+                    return randcNamesp->count(namep) != 0;
                 })) {
                 continue;
             }
@@ -927,7 +928,7 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
     }
     // Only the randc variables themselves, not others a randomize() with also registers
     for (const auto& var : m_vars) {
-        if (randcOnly && !m_randcVarNames.count(var.first)) continue;
+        if (randcOnly && !randcNamesp->count(var.first)) continue;
         h ^= std::hash<std::string>{}(var.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(var.second->width()) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(var.second->dimension()) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -963,12 +964,73 @@ void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
             const std::string term = randcElementTerm(var, j);
+            if (m_randcSuppressed.count(term)) continue;
             const auto usedIt = m_randcUsedValues.find(term);
             if (usedIt == m_randcUsedValues.end()) continue;
             for (const uint64_t val : usedIt->second) {
                 os << "(assert (not (=" << term << " (_ bv" << val << " " << var.width()
                    << "))))\n";
             }
+        }
+    }
+}
+
+void VlRandomizer::randcTerms(const std::string& name, std::vector<std::string>& termsr) const {
+    termsr.clear();
+    const auto varIt = m_vars.find(name);
+    const VlRandomVar* const varp = varIt == m_vars.end() ? nullptr : varIt->second.get();
+    // The elements of an array as registered, as a solve's declarations set them, since this also
+    // runs before the declarations of a solve
+    if (varp && varp->dimension() > 0) {
+        varp->setArrayInfo(std::make_shared<const ArrayInfoMap>(m_arr_vars));
+    }
+    const int elements = varp ? varp->totalWidth() / varp->width() : 0;
+    for (int j = 0; j < elements; ++j) termsr.push_back(randcElementTerm(*varp, j));
+}
+
+void VlRandomizer::clearRandcValues() {
+    // The cycle of a static randc variable restarts only by its own constraints, see
+    // nextRandomize()
+    std::map<std::string, std::set<uint64_t>> staticUsed;
+    std::vector<std::string> terms;
+    for (const std::string& name : m_randcStaticNames) {
+        randcTerms(name, terms);
+        for (const std::string& term : terms) {
+            if (m_randcUsedValues.count(term)) {
+                staticUsed[term] = std::move(m_randcUsedValues[term]);
+            }
+        }
+    }
+    m_randcUsedValues = std::move(staticUsed);
+}
+
+void VlRandomizer::randc_static_from(const VlRandomizer& other) {
+    std::vector<std::string> terms;
+    for (const std::string& name : m_randcStaticNames) {
+        if (other.m_randcStaticHashes.count(name)) {
+            m_randcStaticHashes[name] = other.m_randcStaticHashes.at(name);
+        } else {
+            m_randcStaticHashes.erase(name);
+        }
+        randcTerms(name, terms);
+        for (const std::string& term : terms) {
+            if (other.m_randcUsedValues.count(term)) {
+                m_randcUsedValues[term] = other.m_randcUsedValues.at(term);
+            } else {
+                m_randcUsedValues.erase(term);
+            }
+        }
+    }
+}
+
+void VlRandomizer::randc_static_to(VlRandomizer& other) const {
+    // After a successful solve, which hashed and recorded each static randc variable
+    std::vector<std::string> terms;
+    for (const std::string& name : m_randcStaticNames) {
+        other.m_randcStaticHashes[name] = m_randcStaticHashes.at(name);
+        randcTerms(name, terms);
+        for (const std::string& term : terms) {
+            other.m_randcUsedValues[term] = m_randcUsedValues.at(term);
         }
     }
 }
@@ -989,10 +1051,65 @@ void VlRandomizer::recordRandcValues() {
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
-            m_randcUsedValues[randcElementTerm(var, j)].insert(
-                readVarValueU64(var.datap(j), var.width()));
+            const std::string term = randcElementTerm(var, j);
+            const uint64_t value = readVarValueU64(var.datap(j), var.width());
+            std::set<uint64_t>& used = m_randcUsedValues[term];
+            // A cycle the retry left out restarts if its value repeats a used one, as it was
+            // exhausted; a fresh value continues it
+            if (m_randcSuppressed.count(term) && used.count(value)) used.clear();
+            used.insert(value);
         }
     }
+}
+
+// After a solve unsatisfiable with randc exclusions, as a cycle is exhausted: the next vars whose
+// exclusions the retry leaves out. First the vars that used the same values as the var with the
+// largest share of its values used, as cycles in phase exhaust together, then each var alone by
+// its share. Cycles need not be in
+// phase (as after a rand_mode pause of one), so only the exhausted cycles restart, their history
+// erased when the retry succeeds (recordRandcValues). If none of those does, all restart.
+bool VlRandomizer::nextRandcTrial() {
+    if (!m_randcTrialsStarted) {
+        m_randcTrialsStarted = true;
+        // The used values are keyed by the solver term of each element
+        std::unordered_map<std::string, int> termWidths;
+        std::vector<std::string> terms;
+        for (const std::string& name : m_randcVarNames) {
+            randcTerms(name, terms);
+            for (const std::string& term : terms) termWidths[term] = m_vars.at(name)->width();
+        }
+        std::vector<std::pair<double, std::string>> shares;
+        for (const auto& entry : m_randcUsedValues) {
+            if (entry.second.empty()) continue;
+            const auto widthIt = termWidths.find(entry.first);
+            const int width = widthIt == termWidths.end() ? 64 : widthIt->second;
+            shares.emplace_back(static_cast<double>(entry.second.size()) / std::ldexp(1.0, width),
+                                entry.first);
+        }
+        std::sort(shares.begin(), shares.end());  // Ascending share, so tried from the back
+        for (const auto& share : shares) m_randcTrials.push_back({share.second});
+        if (!shares.empty()) {
+            // Every name in shares has an entry
+            const std::set<uint64_t>& leaderUsed = m_randcUsedValues.at(shares.back().second);
+            std::vector<std::string> tied;
+            for (const auto& share : shares) {
+                if (m_randcUsedValues.at(share.second) == leaderUsed) {
+                    tied.push_back(share.second);
+                }
+            }
+            if (tied.size() > 1) m_randcTrials.push_back(tied);
+        }
+    }
+    m_randcSuppressed.clear();
+    if (!m_randcTrials.empty()) {
+        const std::vector<std::string>& trial = m_randcTrials.back();
+        m_randcSuppressed.insert(trial.begin(), trial.end());
+        m_randcTrials.pop_back();
+        return true;
+    }
+    if (m_randcUsedValues.empty()) return false;
+    m_randcUsedValues.clear();
+    return true;
 }
 
 bool VlRandomizer::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
@@ -1039,14 +1156,33 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const bool 
     // Randc exclusion-based cycling: exclude previously used values per randc var.
     // When solver returns unsat (all values exhausted), clear history for new cycle.
     if (!m_randcVarNames.empty()) {
-        const size_t currentHash = hashConstraints(uniqueExprs, true);
+        const size_t currentHash = hashConstraints(uniqueExprs, &m_randcVarNames);
         // The final solve continues the history its size solve checked, though the resize
         // changes the hash
         const bool sizeSolved = std::exchange(m_sizeSolved, false);
         // Invalidate history if constraints changed (e.g., constraint_mode toggled)
-        if (currentHash != m_randcConstraintHash && !sizeSolved) m_randcUsedValues.clear();
+        if (currentHash != m_randcConstraintHash && !sizeSolved) clearRandcValues();
         m_randcConstraintHash = currentHash;
+        // The objects sharing the cycle of a static randc variable may solve for other randc
+        // variables, so only a change of its own constraints restarts it. Static randc
+        // variables are few, so a hash for each is cheap.
+        std::vector<std::string> terms;
+        for (const std::string& name : m_randcStaticNames) {
+            const std::set<std::string> names{name};
+            const size_t staticHash = hashConstraints(uniqueExprs, &names);
+            const bool changed
+                = !m_randcStaticHashes.count(name) || m_randcStaticHashes.at(name) != staticHash;
+            if (changed && !sizeSolved) {
+                randcTerms(name, terms);
+                for (const std::string& term : terms) m_randcUsedValues.erase(term);
+            }
+            m_randcStaticHashes[name] = staticHash;
+        }
     }
+
+    m_randcTrials.clear();
+    m_randcSuppressed.clear();
+    m_randcTrialsStarted = false;
 
     // Reseeded from outside, so everything cached came from the old seed.
     if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
@@ -1154,9 +1290,10 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
     std::iostream& os = sess.os();
-    // Randc retry: if unsat due to randc exhaustion, clear history and retry once
+    // Randc retry: if unsat due to randc exhaustion, restart a cycle and retry, once per randc
     const bool hasRandc = !m_randcVarNames.empty();
-    for (int attempt = 0; attempt < (hasRandc ? 2 : 1); ++attempt) {
+    const size_t attempts = hasRandc ? m_randcUsedValues.size() + 3 : 1;
+    for (size_t attempt = 0; attempt < attempts; ++attempt) {
         os << "(set-option :produce-models true)\n";
         if (!solverSamples()) {
             // Lets the scalar pin path learn which free-bit assumptions conflict.
@@ -1182,10 +1319,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             if (status != VlSolverStatus::UNSAT) return false;
             os << "(reset)\n";
             // If randc vars have used values, this may be cycle exhaustion - retry
-            if (hasRandc && !m_randcUsedValues.empty() && attempt == 0) {
-                m_randcUsedValues.clear();
-                continue;  // Retry without exclusions
-            }
+            if (hasRandc && nextRandcTrial()) continue;
             // Skip the unsat-core path in check-only: it re-declares vars
             // without pinning, so the solver's free assignment would clobber
             // user state.
@@ -1868,9 +2002,16 @@ void VlRandomizer::clearAll() {
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHash = 0;
+    m_randcStaticNames.clear();
+    m_randcStaticHashes.clear();
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
+
+void VlRandomizer::markRandcStatic(const std::string& name) {
+    m_randcVarNames.insert(name);
+    m_randcStaticNames.insert(name);
+}
 
 void VlRandomizer::solveBefore(const std::string& beforeName, const std::string& afterName) {
     m_solveBefore.emplace_back(beforeName, afterName);
@@ -1940,13 +2081,15 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
 
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
-    // Retry once with the randc cycle cleared, as nextFlat does
+    // Retry with a randc cycle restarted, as nextFlat does
     bool exhausted = false;
     if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
-    if (!exhausted) return false;
-    m_randcUsedValues.clear();
-    sess.os() << "(reset)\n";
-    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted);
+    while (exhausted && nextRandcTrial()) {
+        exhausted = false;
+        sess.os() << "(reset)\n";
+        if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
+    }
+    return false;
 }
 
 bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,

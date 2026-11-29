@@ -1081,9 +1081,12 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_DISABLE_SOFT,            "disable_soft",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_HARD,                    "hard",                   false,  CLEAN,  false,      "r+") \
     macro(RANDOMIZER_RANDC_HISTORY_FROM,      "randc_history_from",     false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_SOFT,                    "soft",                   false,  CLEAN,  false,      "rrrr") \
     macro(RANDOMIZER_UNIQUE,                  "rand_unique",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_MARK_RANDC,              "markRandc",              false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_SOLVE_BEFORE,            "solveBefore",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_PIN_VAR,                 "pin_var",                false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_UPDATE_VAR,              "update_var",             false,  CLEAN,  false,      "TODO") \

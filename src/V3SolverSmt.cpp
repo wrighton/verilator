@@ -888,7 +888,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
-    void markRandc(AstVar* const varp, const std::string& smtName, AstBegin* const initp) {
+    // isStatic: a static randc variable of this class, whose cycle all its objects share
+    void markRandc(AstVar* const varp, const std::string& smtName, AstBegin* const initp,
+                   const bool isStatic) {
         // The randomizer records the used values of a randc variable as 64-bit numbers
         const int width = SmtUtil::arrayElementDTypep(varp->dtypep())->width();
         if (width > VL_QUADSIZE) {
@@ -902,7 +904,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             varp->fileline(),
             new AstVarRef{varp->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
                           VAccess::READWRITE},
-            VCMethod::RANDOMIZER_MARK_RANDC};
+            isStatic ? VCMethod::RANDOMIZER_MARK_RANDC_STATIC : VCMethod::RANDOMIZER_MARK_RANDC};
         markp->dtypeSetVoid();
         AstNodeExpr* const nameExprp
             = m_nestedAccessp ? m_nestedAccessp->cloneName()
@@ -1142,7 +1144,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             setRandMode(varp, memberRefp, smtName, randMode, initp);
         }
         // If randc, also emit markRandc() for cyclic tracking
-        if (varp->isRandC()) markRandc(varp, smtName, initp);
+        if (varp->isRandC()) {
+            markRandc(varp, smtName, initp,
+                      varp->lifetime().isStatic() && !foreignStatic && !memberRefp);
+        }
     }
 
     AstNodeExpr* createVarExprp(AstNodeVarRef* nodep, const RandomizeMode randMode,
@@ -1432,7 +1437,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     setRandMode(varp, memberRefp, smtName, randMode, initp);
                 }
                 // If randc, also emit markRandc() for cyclic tracking
-                if (varp->isRandC()) markRandc(varp, smtName, initp);
+                if (varp->isRandC()) markRandc(varp, smtName, initp, false);
             } else if (isClassRefArray && !memberRefp) {
                 createSolverArrayHandle(varp, elemClassRefDtp, classOrPackagep,
                                         isUnpackedClassRefArray, smtName);
@@ -3109,6 +3114,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
     // Classes with a randc variable, and the classes with a rand handle to one, or extending one
     std::unordered_set<const AstClass*> m_randcClasses;
+    std::unordered_set<const AstClass*> m_randcStaticClasses;  // Classes with a static randc
 
     // METHODS
     AstVar* getStaticRandModeVar(AstClass* const classp) {
@@ -3283,6 +3289,9 @@ class SolverSmtLowering final : public V3SolverLowering {
                 const AstVar* const varp = VN_CAST(itemp, Var);
                 if (!varp || !varp->isRand()) continue;
                 if (varp->isRandC()) worklist.push_back(classp);
+                if (varp->isRandC() && varp->lifetime().isStatic()) {
+                    m_randcStaticClasses.insert(classp);
+                }
                 const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
                 while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
                 if (const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType)) {
@@ -3311,6 +3320,39 @@ class SolverSmtLowering final : public V3SolverLowering {
         classp->addMembersp(varp);
         m_memberMap.insert(classp, varp);
         return varp;
+    }
+    // The generator keeping the cycles of the static randc variables of a class and its bases,
+    // shared by all their objects (IEEE 1800-2023 18.4), in the base-most class like a class
+    // generator; nullptr if they have none
+    AstVar* getCreateRandcStaticp(AstClass* const classp) {
+        bool hasStatic = false;
+        for (AstClass* basep = classp; basep && !hasStatic;
+             basep = basep->extendsp() ? basep->extendsp()->classp() : nullptr) {
+            hasStatic = m_randcStaticClasses.count(basep);
+        }
+        if (!hasStatic) return nullptr;
+        AstClass* const basep = classp->baseMostClassp();
+        static constexpr const char* const name = "__Vrandc_static";
+        if (AstVar* const varp = VN_CAST(m_memberMap.findMember(basep, name), Var)) return varp;
+        AstVar* const varp = new AstVar{basep->fileline(), VVarType::MODULETEMP, name,
+                                        basep->findBasicDType(VBasicDTypeKwd::RANDOM_GENERATOR)};
+        // V3Class moves it to the class package
+        varp->lifetime(VLifetime::STATIC_EXPLICIT);
+        varp->user2p(basep);
+        basep->addMembersp(varp);
+        m_memberMap.insert(basep, varp);
+        return varp;
+    }
+    // Statement continuing the static randc cycles of genp from, or keeping them in, staticGenp
+    static AstNodeStmt* newRandcStaticp(FileLine* const fl, AstVar* const genp,
+                                        AstVar* const staticGenp, const bool keep) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            keep ? VCMethod::RANDOMIZER_RANDC_STATIC_TO : VCMethod::RANDOMIZER_RANDC_STATIC_FROM,
+            new AstVarRef{fl, VN_AS(staticGenp->user2p(), NodeModule), staticGenp,
+                          keep ? VAccess::READWRITE : VAccess::READ}};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
     }
     AstNodeStmt* implementConstraintsClearAll(FileLine* const fileline, AstVar* const genp) {
         AstCMethodHard* const clearp = new AstCMethodHard{
@@ -4279,6 +4321,9 @@ public:
             }
             AstTaskRef* const setupTaskRefp = new AstTaskRef{fl, setupAllTaskp};
             randomizep->addStmtsp(setupTaskRefp->makeStmt());
+            if (AstVar* const randcStaticp = getCreateRandcStaticp(nodep)) {
+                randomizep->addStmtsp(newRandcStaticp(fl, genp, randcStaticp, false));
+            }
 
             if (!sizeArrayVars.empty()) {
                 AstVar* const sizeOkVarp
@@ -4325,6 +4370,15 @@ public:
         return beginValp;
     }
     void addAfterClassSolve(AstClass* nodep, AstFunc* randomizep) override {
+        // A failed call leaves the static randc cycles alone
+        AstVar* const genp = SmtUtil::getRandomGenerator(nodep);
+        AstVar* const randcStaticp = genp ? getCreateRandcStaticp(nodep) : nullptr;
+        if (randcStaticp) {
+            FileLine* const fl = nodep->fileline();
+            randomizep->addStmtsp(new AstIf{fl,
+                                            new AstVarRef{fl, randomizep->fvarp(), VAccess::READ},
+                                            newRandcStaticp(fl, genp, randcStaticp, true)});
+        }
         const auto sizeArraysIt = m_sizeConstrainedArrays.find(nodep);
         const bool needsSizePhase
             = sizeArraysIt != m_sizeConstrainedArrays.end() && !sizeArraysIt->second.empty();
@@ -4394,6 +4448,11 @@ public:
         AstBegin* const setupBlockp
             = new AstBegin{nodep->fileline(), "__Vsetup_constraints", holderp, true};
         randomizeFuncp->addStmtsp(setupBlockp);
+        AstVar* const randcStaticp = getCreateRandcStaticp(classp);
+        if (randcStaticp) {
+            randomizeFuncp->addStmtsp(
+                newRandcStaticp(nodep->fileline(), localGenp, randcStaticp, false));
+        }
 
         // Pre-scan captured tree for .size on dynamic/assoc arrays and replace
         // with size variables, using shared createOrGetSizeVar helper.
@@ -4690,6 +4749,11 @@ public:
             randomizeFuncp->addStmtsp(
                 new AstIf{fl, new AstVarRef{fl, retVarp, VAccess::READ},
                           newRandcHistoryFromp(fl, randcHistoryp, localGenp)});
+        }
+        if (randcStaticp) {
+            randomizeFuncp->addStmtsp(
+                new AstIf{fl, new AstVarRef{fl, retVarp, VAccess::READ},
+                          newRandcStaticp(fl, localGenp, randcStaticp, true)});
         }
     }
     AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,
