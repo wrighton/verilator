@@ -4481,6 +4481,33 @@ class SolverSmtLowering final : public V3SolverLowering {
                    + ")");
         return callp;
     }
+    // Statement calling 'method' of the generator 'genp', with argument 'argp' if any
+    static AstNodeStmt* newGenCallp(AstVar* const genp, const VCMethod method,
+                                    AstNodeExpr* const argp = nullptr) {
+        FileLine* const fl = genp->fileline();
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            method, argp};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
+    // 'okVarp = basicp', the randomization of the variables without the solver, after a
+    // successful solve by 'genp', which leaves the values the solve set, and not after a
+    // failed one, which leaves them all (IEEE 1800-2023 18.6.3)
+    static AstNodeStmt* newBasicAfterSolvep(AstVar* const genp, AstVar* const okVarp,
+                                            AstNodeExpr* const basicp) {
+        FileLine* const fl = genp->fileline();
+        AstNodeStmt* const stmtsp = newGenCallp(genp, VCMethod::RANDOMIZER_KEEP_SOLUTION);
+        stmtsp->addNext(new AstAssign{fl, new AstVarRef{fl, okVarp, VAccess::WRITE}, basicp});
+        stmtsp->addNext(newGenCallp(genp, VCMethod::RANDOMIZER_RESTORE_SOLUTION));
+        return new AstIf{fl, new AstVarRef{fl, okVarp, VAccess::READ}, stmtsp};
+    }
+    // Statement setting back the values of the variables genp keeps unless 'okVarp' (IEEE
+    // 1800-2023 18.6.3)
+    static AstNodeStmt* newEndPriorp(AstVar* const genp, AstVar* const okVarp) {
+        return newGenCallp(genp, VCMethod::RANDOMIZER_END_PRIOR,
+                           new AstVarRef{genp->fileline(), okVarp, VAccess::READ});
+    }
     // 'okVarp' &&= no failure recorded in 'genp'
     static AstNodeStmt* newAndNotFailedp(FileLine* const fl, AstVar* const okVarp,
                                          AstVar* const genp) {
@@ -4792,6 +4819,9 @@ public:
                 AstNodeStmt* const undosp
                     = newResizeUndop(randomizep, pinnedArrays, memberArrays, copiesp);
                 randomizep->addStmtsp(copiesp);
+                // The values the solves and basic randomization set are set back if
+                // randomize() fails
+                randomizep->addStmtsp(newGenCallp(genp, VCMethod::RANDOMIZER_KEEP_PRIOR));
                 AstVar* const sizeOkVarp = addSizeSolvep(randomizep, genp);
                 // Every solved size is checked before any array is resized
                 if (AstTask* const checkAllTaskp = aggrCheckTaskp(nodep)) {
@@ -4804,12 +4834,6 @@ public:
                         new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
                                   (new AstTaskRef{fl, resizeAllTaskp})->makeStmt(), nullptr});
                 }
-                // Basic randomization fills the resized arrays. It runs before the final
-                // solve, so it cannot override a solved leaf of a member object.
-                AstFunc* const basicRandomizep
-                    = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
-                randomizep->addStmtsp(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
-                                                    new AstFuncRef{fl, basicRandomizep}});
                 addConstraintRebuild(randomizep, genp, genp, sizeArrayVars, pinnedArrays,
                                      memberArrays, writtenVars,
                                      (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
@@ -4824,12 +4848,19 @@ public:
                 randomizep->addStmtsp(new AstAssign{
                     fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE}, newSolverCallp(genp)});
 
-                randomizep->addStmtsp(new AstAssign{
-                    fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
-                    new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ},
-                               new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
-                                          new AstVarRef{fl, finalOkVarp, VAccess::READ}}}});
-                // A failed randomize() leaves the arrays as they were
+                randomizep->addStmtsp(
+                    new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                  new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                                             new AstVarRef{fl, finalOkVarp, VAccess::READ}}});
+                // Basic randomization fills the resized arrays, after a successful final solve,
+                // whose values, as of a solved leaf of a member object, it leaves
+                AstFunc* const basicRandomizep
+                    = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
+                randomizep->addStmtsp(
+                    newBasicAfterSolvep(genp, fvarp, new AstFuncRef{fl, basicRandomizep}));
+                // A failed randomize() leaves the variables as they were: their values, then
+                // the arrays, which may hold them
+                randomizep->addStmtsp(newEndPriorp(genp, fvarp));
                 randomizep->addStmtsp(new AstIf{
                     fl, new AstLogNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}}, undosp});
                 beginValp = new AstVarRef{fl, fvarp, VAccess::READ};
@@ -4853,9 +4884,23 @@ public:
             beginValp = new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
         }
 
+        // The values a solve sets are set back if a size it gives fails its check
+        if (genp && !sizePhase && aggrCheckTaskp(nodep)) {
+            randomizep->addStmtsp(newGenCallp(genp, VCMethod::RANDOMIZER_KEEP_PRIOR));
+        }
         addUpdateRandVarsBody(nodep, randomizep);
         m_classSolves[nodep] = ClassSolve{sizePhase};
         return beginValp;
+    }
+    void addKeepPrior(AstClass* nodep, AstFunc* randomizep) override {
+        if (AstVar* const genp = SmtUtil::getRandomGenerator(nodep)) {
+            randomizep->addStmtsp(newGenCallp(genp, VCMethod::RANDOMIZER_KEEP_PRIOR));
+        }
+    }
+    void addEndPrior(AstClass* nodep, AstFunc* randomizep) override {
+        if (AstVar* const genp = SmtUtil::getRandomGenerator(nodep)) {
+            randomizep->addStmtsp(newEndPriorp(genp, randomizep->fvarp()));
+        }
     }
     bool basicInClassSolve(AstClass* nodep) override { return m_classSolves[nodep].sizePhase; }
     void addAfterClassSolve(AstClass* nodep, AstFunc* randomizep) override {
@@ -4868,11 +4913,14 @@ public:
         if (AstTask* const resizeAllTaskp
             = VN_AS(m_memberMap.findMember(nodep, "__Vresize_constrained_arrays"), Task)) {
             FileLine* const fl = nodep->fileline();
-            // Every solved size is checked before any array is resized
+            // Every solved size is checked before any array is resized, setting back the values
+            // the solve set if one fails
             if (AstTask* const checkAllTaskp = aggrCheckTaskp(nodep)) {
-                randomizep->addStmtsp(newSizeChecksp(
-                    fl, randomizep->fvarp(), (new AstTaskRef{fl, checkAllTaskp})->makeStmt(),
-                    SmtUtil::getRandomGenerator(nodep)));
+                AstVar* const genp = SmtUtil::getRandomGenerator(nodep);
+                randomizep->addStmtsp(
+                    newSizeChecksp(fl, randomizep->fvarp(),
+                                   (new AstTaskRef{fl, checkAllTaskp})->makeStmt(), genp));
+                randomizep->addStmtsp(newEndPriorp(genp, randomizep->fvarp()));
             }
             // Not if the solve failed (IEEE 1800-2023 18.6.3)
             randomizep->addStmtsp(new AstIf{fl,
@@ -5088,6 +5136,8 @@ public:
             AstNodeStmt* const undosp
                 = newResizeUndop(randomizeFuncp, sizedArrays, memberArrays, copiesp);
             randomizeFuncp->addStmtsp(copiesp);
+            // The values the solves and __VBasicRand set are set back if randomize() fails
+            randomizeFuncp->addStmtsp(newGenCallp(localGenp, VCMethod::RANDOMIZER_KEEP_PRIOR));
             // First pass: solve to determine sizes
             AstVar* const sizeOkVarp = addSizeSolvep(randomizeFuncp, localGenp);
             // Every solved size is checked before any array is resized
@@ -5105,18 +5155,6 @@ public:
                     = new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ}, resizeStmtsp};
                 randomizeFuncp->addStmtsp(ifp);
             }
-
-            // Call __VBasicRand as its own statement after the resize, so it also fills
-            // new elements, and before the final solve, so the solver's answer sticks.
-            // The single-statement form below (basicRandomizeFuncCallp combined inline
-            // with the solver call) relies on statement hoisting for that order, which
-            // would place it after the final solve here.
-            AstVar* const basicOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vbasic_ok",
-                                                   classp->findBasicDType(VBasicDTypeKwd::BIT)};
-            basicOkVarp->funcLocal(true);
-            randomizeFuncp->addDeclsp(basicOkVarp);
-            randomizeFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, basicOkVarp, VAccess::WRITE}, basicRandomizeFuncCallp});
 
             // Clear this call's constraints, then rebuild them fresh against the
             // resized arrays: the class's own constraints (re-copied from a freshly
@@ -5251,28 +5289,35 @@ public:
             randomizeFuncp->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE}, solverCall2p});
 
-            randomizeFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
-                new AstAnd{fl,
-                           new AstAnd{fl, new AstVarRef{fl, basicOkVarp, VAccess::READ},
-                                      new AstVarRef{fl, sizeOkVarp, VAccess::READ}},
-                           new AstVarRef{fl, finalOkVarp, VAccess::READ}}});
-            // A failed randomize() leaves the arrays as they were
+            randomizeFuncp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
+                              new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                                         new AstVarRef{fl, finalOkVarp, VAccess::READ}}});
+            // __VBasicRand fills new elements too, after a successful final solve, whose
+            // values it leaves
+            randomizeFuncp->addStmtsp(
+                newBasicAfterSolvep(localGenp, retVarp, basicRandomizeFuncCallp));
+            // A failed randomize() leaves the variables as they were: their values, then the
+            // arrays, which may hold them
+            randomizeFuncp->addStmtsp(newEndPriorp(localGenp, retVarp));
             randomizeFuncp->addStmtsp(new AstIf{
                 fl, new AstLogNot{fl, new AstVarRef{fl, retVarp, VAccess::READ}}, undosp});
         } else {
             VL_DO_DANGLING(capturedClonep->deleteTree(), capturedClonep);
 
+            // The values the solve sets are set back if a size it gives fails its check
+            if (checkStmtsp) {
+                randomizeFuncp->addStmtsp(newGenCallp(localGenp, VCMethod::RANDOMIZER_KEEP_PRIOR));
+            }
             // Call the solver and set return value
-            AstCExpr* const solverCallp = newSolverCallp(localGenp);
-            randomizeFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
-                              new AstAnd{fl, basicRandomizeFuncCallp, solverCallp}});
+            randomizeFuncp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
+                                                    newSolverCallp(localGenp)});
 
             // Every solved size is checked before any array is resized
             if (checkStmtsp) {
                 randomizeFuncp->addStmtsp(
                     newSizeChecksp(fl, retVarp, checkStmtsp, localGenp, classGenp));
+                randomizeFuncp->addStmtsp(newEndPriorp(localGenp, retVarp));
             }
             // Resize constrained arrays only when solver succeeds
             if (resizeStmtsp) {
@@ -5280,6 +5325,8 @@ public:
                     = new AstIf{fl, new AstVarRef{fl, retVarp, VAccess::READ}, resizeStmtsp};
                 randomizeFuncp->addStmtsp(ifp);
             }
+            randomizeFuncp->addStmtsp(
+                newBasicAfterSolvep(localGenp, retVarp, basicRandomizeFuncCallp));
         }
     }
     AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,

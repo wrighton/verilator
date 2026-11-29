@@ -294,6 +294,15 @@ class VlRandomizer VL_NOT_FINAL {
     bool m_checkOnly = false;  // Set for randomize(null)
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
+    // Values of variables, each by name with the bytes of all its elements
+    using KeptValues = std::vector<std::pair<std::string, std::string>>;
+    KeptValues m_solution;  // The solved values, see keep_solution
+    KeptValues m_prior;  // The values before the solve, see keep_prior
+    bool m_priorKept = false;  // m_prior holds them
+    std::map<std::string, std::set<uint64_t>> m_priorRandc;  // m_randcUsedValues then
+    static void keepValues(const VlRandomVar& var, KeptValues& valuesr);
+    void keepVars(KeptValues& valuesr) const;
+    void setValues(const KeptValues& values) const;
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
 
     // PRIVATE METHODS
@@ -981,6 +990,15 @@ public:
     bool array_size_ok(IData size, const char* name, const char* filename, uint32_t linenum);
     /// Whether this randomize() fails, as array_size_ok() found
     bool failed() const { return m_failPending; }
+    /// Keep the values a successful solve set, which restore_solution sets again after the
+    /// randomization of the variables without the solver
+    void keep_solution();
+    /// Set the values keep_solution kept
+    void restore_solution();
+    /// Keep the values and randc cycles before a solve, for end_prior, once per call
+    void keep_prior();
+    /// Set the values and randc cycles keep_prior kept, unless ok (IEEE 1800-2023 18.6.3)
+    void end_prior(bool ok);
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering
     void set_randmode(const VlQueue<CData>& randmode) { m_randmodep = &randmode; }

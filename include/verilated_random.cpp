@@ -953,6 +953,86 @@ void VlRandomizer::recordRandcValues() {
     }
 }
 
+// Bytes of an element of var, whole, as set() writes it
+static size_t elemBytes(const VlRandomVar& var) {
+    const int w = var.width();
+    return w <= VL_BYTESIZE    ? sizeof(CData)
+           : w <= VL_SHORTSIZE ? sizeof(SData)
+           : w <= VL_IDATASIZE ? sizeof(IData)
+           : w <= VL_QUADSIZE  ? sizeof(QData)
+                               : VL_WORDS_I(w) * sizeof(EData);
+}
+
+// Append the name and the bytes of all elements of var to valuesr
+void VlRandomizer::keepValues(const VlRandomVar& var, KeptValues& valuesr) {
+    const size_t bytes = elemBytes(var);
+    std::string values;
+    for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
+        values.append(static_cast<const char*>(var.datap(j)), bytes);
+    }
+    valuesr.emplace_back(var.name(), std::move(values));
+}
+
+void VlRandomizer::keepVars(KeptValues& valuesr) const {
+    // Not those with rand_mode off, which the solve does not set (IEEE 1800-2023 18.8)
+    const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+    for (const auto& var : m_vars) {
+        if (isFrozenVar(var.first, *var.second)) continue;
+        // Nor a handle, of no width, which the solve compares with null but does not set
+        if (!var.second->width()) continue;
+        if (var.second->dimension() > 0) var.second->setArrayInfo(arrVarsp);
+        keepValues(*var.second, valuesr);
+    }
+}
+
+void VlRandomizer::setValues(const KeptValues& values) const {
+    // Through the storage registered last, as arrays resized since may have moved, by element
+    // position, skipping the elements an array no longer holds
+    for (const auto& kept : values) {
+        const auto it = m_vars.find(kept.first);
+        if (it == m_vars.end()) continue;
+        const VlRandomVar& var = *it->second;
+        const size_t bytes = elemBytes(var);
+        for (size_t j = 0; j < kept.second.size() / bytes; ++j) {
+            void* datap;
+            if (var.dimension() > 0) {
+                const auto elemIt = m_arr_vars.find(generateKey(kept.first, static_cast<int>(j)));
+                if (elemIt == m_arr_vars.end()) continue;
+                datap = elemIt->second->m_datap;
+            } else {
+                datap = var.datap(0);
+            }
+            std::memcpy(datap, kept.second.data() + j * bytes, bytes);
+        }
+    }
+}
+
+void VlRandomizer::keep_solution() { keepVars(m_solution); }
+
+void VlRandomizer::restore_solution() {
+    setValues(m_solution);
+    m_solution.clear();
+}
+
+void VlRandomizer::keep_prior() {
+    if (m_priorKept) return;
+    m_priorKept = true;
+    keepVars(m_prior);
+    m_priorRandc = m_randcUsedValues;
+}
+
+void VlRandomizer::end_prior(bool ok) {
+    if (!m_priorKept) return;
+    m_priorKept = false;
+    // A failed call leaves the values and the randc cycles (IEEE 1800-2023 18.6.3)
+    if (!ok) {
+        setValues(m_prior);
+        m_randcUsedValues.swap(m_priorRandc);
+    }
+    m_prior.clear();
+    m_priorRandc.clear();
+}
+
 bool VlRandomizer::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
     if (!var.randModeIdxNone()) {
         const VlQueue<CData>* const modep
