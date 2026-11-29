@@ -63,6 +63,10 @@ module t (
   function automatic void expectFail(ref int exp[CYCLES], input int at, input bit ok);
     if (at >= 0 && at < CYCLES - 1 && !ok) exp[at] = 1;
   endfunction
+  // Count one, of an attempt failing apart from the others failing on the same tick
+  function automatic void expectAttemptFail(ref int exp[CYCLES], input int at, input bit ok);
+    if (at >= 0 && at < CYCLES - 1 && !ok) ++exp[at];
+  endfunction
 
   always @(posedge clk) begin
     hist_a[cyc] = a;
@@ -81,9 +85,9 @@ module t (
         if (hist_a[s]) begin
           int t;
           t = nthB(s + 1, 1);
-          expectFail(exp_delay1, t, t >= 0 && hist_c[t]);
+          expectAttemptFail(exp_delay1, t, t >= 0 && hist_c[t]);
           t = nthB(s + 1, 2);
-          expectFail(exp_delay2, t, t >= 0 && hist_c[t]);
+          expectAttemptFail(exp_delay2, t, t >= 0 && hist_c[t]);
           for (int n = 1; n <= 2; ++n) begin
             t = nthB(s + 2, n);
             expectFail(exp_range, t, t >= 0 && hist_c[t]);
@@ -108,9 +112,10 @@ module t (
         nexp[3] += exp_cons[i];
         nexp[4] += exp_cons_nonover[i];
       end
-      // Failing ticks expected from the model, so each check above is exercised
-      `checkd(nexp[0], 14);
-      `checkd(nexp[1], 16);
+      // Failures expected from the model, failing ticks but for the attempts of the first two,
+      // so each check above is exercised
+      `checkd(nexp[0], 20);
+      `checkd(nexp[1], 23);
       `checkd(nexp[2], 20);
       `checkd(nexp[3], 16);
       `checkd(nexp[4], 19);
