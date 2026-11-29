@@ -51,6 +51,7 @@
 #include "V3File.h"
 #include "V3MemberMap.h"
 #include "V3Randomize.h"
+#include "V3Stats.h"
 #include "V3Task.h"
 #include "V3UniqueNames.h"
 
@@ -172,6 +173,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     std::vector<AstNodeExpr*> m_stateGuardps;
     // Whether no read checked so far by addReadsOkStmts is of a member of a null handle
     AstVar* m_readsOkVarp = nullptr;
+    VDouble0 m_statCheckClones;  // Nodes cloned by expression checks of reads of null handles
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
@@ -572,27 +574,31 @@ class ConstraintExprVisitor final : public VNVisitor {
     // nullptr if it reads none through handles; readpr is set to the first such read
     AstNodeExpr* newReadsOkp(AstNodeExpr* exprp, AstMemberRef*& readpr) {
         bool checkCloned = false;
-        AstNodeExpr* const okp = newReadsOkExprp(exprp, readpr, checkCloned);
+        bool decides = false;
+        AstNodeExpr* const okp = newReadsOkExprp(exprp, readpr, checkCloned, decides);
         if (!checkCloned) return okp;
-        // A short-circuit operand, deciding whether later operands are evaluated, is cloned
-        // with checks in it, as in a chain alternating '&&' and '||', so the expression would
+        // An operand deciding whether later operands are evaluated is cloned with decisions
+        // in its own check, as in a chain alternating '&&' and '||', so the expression would
         // grow with the square of exprp: statements check it instead, with temporaries
-        VL_DO_DANGLING(okp->deleteTree(), okp);
+        if (okp) VL_DO_DANGLING(okp->deleteTree(), okp);
         readpr = nullptr;
         FileLine* const fl = exprp->fileline();
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VnullCheck"), nullptr, true};
-        m_readsOkVarp = newCheckTempp(blockp, exprp, new AstConst{fl, AstConst::BitTrue{}});
-        addReadsOkStmts(blockp, exprp, nullptr, nullptr, readpr);
+        m_readsOkVarp = newCheckTempp(blockp, new AstConst{fl, AstConst::BitTrue{}});
+        addReadsOkStmts(blockp, exprp, nullptr, false, readpr);
         AstExprStmt* const resultp
             = new AstExprStmt{fl, blockp, new AstVarRef{fl, m_readsOkVarp, VAccess::READ}};
         m_readsOkVarp = nullptr;
         return resultp;
     }
-    // As newReadsOkp, an expression, setting checkClonedr if it clones such an operand
-    static AstNodeExpr* newReadsOkExprp(AstNodeExpr* exprp, AstMemberRef*& readpr,
-                                        bool& checkClonedr) {
+    // As newReadsOkp, an expression, setting checkClonedr if it clones such an operand, and
+    // decidesr if it decides whether an operand of exprp is evaluated
+    AstNodeExpr* newReadsOkExprp(AstNodeExpr* exprp, AstMemberRef*& readpr, bool& checkClonedr,
+                                 bool& decidesr) {
         FileLine* const fl = exprp->fileline();
+        // Nothing more is built once statements are to check it
+        if (checkClonedr) return nullptr;
         if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
             AstNodeExpr* const okp = newNonNullp(refp->fromp());
             if (okp && !readpr) readpr = refp;
@@ -604,13 +610,30 @@ class ConstraintExprVisitor final : public VNVisitor {
             std::vector<AstNodeExpr*> operandps;
             addChainOperands(exprp, exprp->type(), operandps);
             std::vector<AstNodeExpr*> okps;
-            for (AstNodeExpr* const operandp : operandps)
-                okps.push_back(newReadsOkExprp(operandp, readpr, checkClonedr));
+            std::vector<bool> operandDecides;
+            for (size_t i = 0; i < operandps.size(); ++i) {
+                bool operandDecidesr = false;
+                okps.push_back(
+                    newReadsOkExprp(operandps[i], readpr, checkClonedr, operandDecidesr));
+                operandDecides.push_back(operandDecidesr);
+                decidesr |= operandDecidesr;
+            }
+            bool laterChecks = false;
+            for (size_t i = operandps.size() - 1; i-- > 0;) {
+                laterChecks |= okps[i + 1] != nullptr;
+                decidesr |= laterChecks;
+                checkClonedr |= laterChecks && operandDecides[i];
+            }
+            if (checkClonedr) {
+                for (AstNodeExpr* const okp : okps)
+                    if (okp) VL_DO_DANGLING(okp->deleteTree(), okp);
+                return nullptr;
+            }
             AstNodeExpr* okp = okps.back();
             for (size_t i = operandps.size() - 1; i-- > 0;) {
                 if (okp) {
-                    if (okps[i] && isShortCircuit(operandps[i])) checkClonedr = true;
                     AstNodeExpr* decidedp = operandps[i]->cloneTree(false);
+                    m_statCheckClones += decidedp->nodeCount();
                     if (!VN_IS(exprp, LogOr)) decidedp = new AstLogNot{fl, decidedp};
                     okp = new AstLogOr{fl, decidedp, okp};
                 }
@@ -619,16 +642,27 @@ class ConstraintExprVisitor final : public VNVisitor {
             return okp;
         }
         if (AstCond* const condp = VN_CAST(exprp, Cond)) {
-            AstNodeExpr* const condOkp = newReadsOkExprp(condp->condp(), readpr, checkClonedr);
-            AstNodeExpr* thenOkp = newReadsOkExprp(condp->thenp(), readpr, checkClonedr);
-            AstNodeExpr* elseOkp = newReadsOkExprp(condp->elsep(), readpr, checkClonedr);
+            bool condDecides = false;
+            AstNodeExpr* const condOkp
+                = newReadsOkExprp(condp->condp(), readpr, checkClonedr, condDecides);
+            AstNodeExpr* thenOkp = newReadsOkExprp(condp->thenp(), readpr, checkClonedr, decidesr);
+            AstNodeExpr* elseOkp = newReadsOkExprp(condp->elsep(), readpr, checkClonedr, decidesr);
+            decidesr |= condDecides;
             // Only the branch the condition selects is evaluated
             AstNodeExpr* branchOkp = nullptr;
+            if ((thenOkp || elseOkp) && (condDecides || checkClonedr)) {
+                checkClonedr = true;
+                for (AstNodeExpr* const okp : {condOkp, thenOkp, elseOkp})
+                    if (okp) VL_DO_DANGLING(okp->deleteTree(), okp);
+                return nullptr;
+            }
             if (thenOkp || elseOkp) {
-                if (condOkp && isShortCircuit(condp->condp())) checkClonedr = true;
+                decidesr = true;
                 if (!thenOkp) thenOkp = new AstConst{fl, AstConst::BitTrue{}};
                 if (!elseOkp) elseOkp = new AstConst{fl, AstConst::BitTrue{}};
-                branchOkp = new AstCond{fl, condp->condp()->cloneTree(false), thenOkp, elseOkp};
+                AstNodeExpr* const selectsp = condp->condp()->cloneTree(false);
+                m_statCheckClones += selectsp->nodeCount();
+                branchOkp = new AstCond{fl, selectsp, thenOkp, elseOkp};
             }
             return newLogAndp(condOkp, branchOkp);
         }
@@ -637,78 +671,95 @@ class ConstraintExprVisitor final : public VNVisitor {
         for (AstNode* opp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
             for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
                 if (AstNodeExpr* const itemExprp = VN_CAST(itemp, NodeExpr)) {
-                    okp = newLogAndp(okp, newReadsOkExprp(itemExprp, readpr, checkClonedr));
+                    okp = newLogAndp(okp,
+                                     newReadsOkExprp(itemExprp, readpr, checkClonedr, decidesr));
                 }
             }
         }
         return okp;
     }
-    static bool isShortCircuit(const AstNodeExpr* exprp) {
-        return VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)
-               || VN_IS(exprp, Cond);
-    }
-    // Temporary declared in blockp, set to initp
-    AstVar* newCheckTempp(AstBegin* blockp, AstNodeExpr* exprp, AstNodeExpr* initp) {
-        FileLine* const fl = exprp->fileline();
+    // Temporary declared in blockp, of type dtypep, or of initp, set to initp, if any
+    AstVar* newCheckTempp(AstBegin* blockp, AstNodeExpr* initp, AstNodeDType* dtypep = nullptr) {
+        FileLine* const fl = blockp->fileline();
         AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vcheck"),
-                                        exprp->findBitDType()};
+                                        dtypep ? dtypep : initp->dtypep()};
         varp->funcLocal(true);
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         blockp->addDeclsp(varp);
-        blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, initp});
+        if (initp) {
+            blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, initp});
+        }
         return varp;
     }
     // Statements, added to blockp, clearing m_readsOkVarp where guardp, if any, holds, and
-    // evaluating exprp reads a member through a null class handle; and setting valuep, if
-    // given, to the value of exprp where they hold and it does not
-    void addReadsOkStmts(AstBegin* blockp, AstNodeExpr* exprp, AstVar* guardp, AstVar* valuep,
-                         AstMemberRef*& readpr) {
+    // evaluating exprp reads a member through a null class handle; returning, if wantValue,
+    // the value of exprp where they hold and it does not, of temporaries they set and clones
+    // of the expressions without short-circuit operators
+    AstNodeExpr* addReadsOkStmts(AstBegin* blockp, AstNodeExpr* exprp, AstVar* guardp,
+                                 bool wantValue, AstMemberRef*& readpr) {
         FileLine* const fl = exprp->fileline();
-        // Whether guardp holds and nothing evaluated so far reads a null handle
+        // Whether varp, if any, holds and nothing evaluated so far reads a null handle
         const auto newGoingp = [&](AstVar* varp) -> AstNodeExpr* {
             AstNodeExpr* const okp = new AstVarRef{fl, m_readsOkVarp, VAccess::READ};
             return varp ? new AstLogAnd{fl, new AstVarRef{fl, varp, VAccess::READ}, okp} : okp;
+        };
+        // Statement setting varp, if any, to valuep where goingp holds
+        const auto addSet = [&](AstVar* varp, AstVar* goingp, AstNodeExpr* valuep) {
+            if (!varp) return;
+            blockp->addStmtsp(
+                new AstIf{fl, newGoingp(goingp),
+                          new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, valuep}});
         };
         if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
             std::vector<AstNodeExpr*> operandps;
             addChainOperands(exprp, exprp->type(), operandps);
             // Each operand is evaluated where the ones left of it do not decide the chain,
             // which '&&' and '->' a false one does, '||' a true one
-            AstVar* const goingp = newCheckTempp(blockp, exprp, newGoingp(guardp));
+            AstVar* const goingp = newCheckTempp(blockp, newGoingp(guardp));
+            AstVar* const valuep
+                = wantValue ? newCheckTempp(blockp, new AstConst{fl, AstConst::BitFalse{}})
+                            : nullptr;
             for (size_t i = 0; i + 1 < operandps.size(); ++i) {
-                AstVar* const operandValuep
-                    = newCheckTempp(blockp, exprp, new AstConst{fl, AstConst::BitFalse{}});
-                addReadsOkStmts(blockp, operandps[i], goingp, operandValuep, readpr);
-                AstNodeExpr* decidesp = new AstVarRef{fl, operandValuep, VAccess::READ};
+                AstNodeExpr* decidesp
+                    = addReadsOkStmts(blockp, operandps[i], goingp, true, readpr);
                 if (!VN_IS(exprp, LogOr)) decidesp = new AstLogNot{fl, decidesp};
+                AstVar* const decidedp
+                    = newCheckTempp(blockp, new AstLogAnd{fl, newGoingp(goingp), decidesp});
                 if (valuep) {
-                    blockp->addStmtsp(new AstIf{
-                        fl, new AstLogAnd{fl, newGoingp(goingp), decidesp->cloneTree(false)},
-                        new AstAssign{fl, new AstVarRef{fl, valuep, VAccess::WRITE},
-                                      new AstConst{fl, AstConst::WidthedValue{}, 1,
-                                                   VN_IS(exprp, LogAnd) ? 0U : 1U}}});
+                    blockp->addStmtsp(
+                        new AstIf{fl, new AstVarRef{fl, decidedp, VAccess::READ},
+                                  new AstAssign{fl, new AstVarRef{fl, valuep, VAccess::WRITE},
+                                                new AstConst{fl, AstConst::WidthedValue{}, 1,
+                                                             VN_IS(exprp, LogAnd) ? 0U : 1U}}});
                 }
                 blockp->addStmtsp(new AstAssign{
                     fl, new AstVarRef{fl, goingp, VAccess::WRITE},
-                    new AstLogAnd{fl, newGoingp(goingp), new AstLogNot{fl, decidesp}}});
+                    new AstLogAnd{fl, newGoingp(goingp),
+                                  new AstLogNot{fl, new AstVarRef{fl, decidedp, VAccess::READ}}}});
             }
-            addReadsOkStmts(blockp, operandps.back(), goingp, valuep, readpr);
-            return;
+            AstNodeExpr* const lastp
+                = addReadsOkStmts(blockp, operandps.back(), goingp, wantValue, readpr);
+            addSet(valuep, goingp, lastp);
+            return valuep ? new AstVarRef{fl, valuep, VAccess::READ} : nullptr;
         }
         if (AstCond* const condp = VN_CAST(exprp, Cond)) {
-            AstVar* const selectsp
-                = newCheckTempp(blockp, exprp, new AstConst{fl, AstConst::BitFalse{}});
-            addReadsOkStmts(blockp, condp->condp(), guardp, selectsp, readpr);
-            AstVar* const thenGuardp = newCheckTempp(
-                blockp, exprp,
-                new AstLogAnd{fl, newGoingp(guardp), new AstVarRef{fl, selectsp, VAccess::READ}});
+            AstNodeExpr* const selectsp
+                = addReadsOkStmts(blockp, condp->condp(), guardp, true, readpr);
+            AstVar* const thenGuardp
+                = newCheckTempp(blockp, new AstLogAnd{fl, newGoingp(guardp), selectsp});
             AstVar* const elseGuardp = newCheckTempp(
-                blockp, exprp,
+                blockp,
                 new AstLogAnd{fl, newGoingp(guardp),
-                              new AstLogNot{fl, new AstVarRef{fl, selectsp, VAccess::READ}}});
-            addReadsOkStmts(blockp, condp->thenp(), thenGuardp, valuep, readpr);
-            addReadsOkStmts(blockp, condp->elsep(), elseGuardp, valuep, readpr);
-            return;
+                              new AstLogNot{fl, new AstVarRef{fl, thenGuardp, VAccess::READ}}});
+            AstVar* const valuep
+                = wantValue ? newCheckTempp(blockp, nullptr, condp->dtypep()) : nullptr;
+            AstNodeExpr* const thenp
+                = addReadsOkStmts(blockp, condp->thenp(), thenGuardp, wantValue, readpr);
+            addSet(valuep, thenGuardp, thenp);
+            AstNodeExpr* const elsep
+                = addReadsOkStmts(blockp, condp->elsep(), elseGuardp, wantValue, readpr);
+            addSet(valuep, elseGuardp, elsep);
+            return valuep ? new AstVarRef{fl, valuep, VAccess::READ} : nullptr;
         }
         if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
             if (AstNodeExpr* const nonNullp = newNonNullp(refp->fromp())) {
@@ -722,22 +773,32 @@ class ConstraintExprVisitor final : public VNVisitor {
                     fl, new AstVarRef{fl, m_readsOkVarp, VAccess::WRITE},
                     new AstLogAnd{fl, new AstVarRef{fl, m_readsOkVarp, VAccess::READ}, okp}});
             }
-        } else {
-            // Any other expression evaluates all its operands
-            for (AstNode* opp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
-                for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
-                    if (AstNodeExpr* const itemExprp = VN_CAST(itemp, NodeExpr)) {
-                        addReadsOkStmts(blockp, itemExprp, guardp, nullptr, readpr);
-                    }
+            return wantValue ? exprp->cloneTree(false) : nullptr;
+        }
+        // Any other expression evaluates all its operands; its value is its clone with theirs
+        // in place of them, as a clone of them would clone their own
+        std::vector<std::pair<AstNodeExpr*, AstNodeExpr*>> operandValues;
+        for (AstNode* opp : {exprp->op1p(), exprp->op2p(), exprp->op3p(), exprp->op4p()}) {
+            for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
+                if (AstNodeExpr* const itemExprp = VN_CAST(itemp, NodeExpr)) {
+                    AstNodeExpr* const valuep
+                        = addReadsOkStmts(blockp, itemExprp, guardp, wantValue, readpr);
+                    if (valuep) operandValues.emplace_back(itemExprp, valuep);
                 }
             }
         }
-        if (valuep) {
-            blockp->addStmtsp(
-                new AstIf{fl, newGoingp(guardp),
-                          new AstAssign{fl, new AstVarRef{fl, valuep, VAccess::WRITE},
-                                        exprp->cloneTree(false)}});
-        }
+        if (!wantValue) return nullptr;
+        for (const auto& itr : operandValues) swapOperand(itr.first, itr.second);
+        AstNodeExpr* const valuep = exprp->cloneTree(false);
+        for (const auto& itr : operandValues) swapOperand(itr.second, itr.first);
+        for (const auto& itr : operandValues) pushDeletep(itr.second);
+        return valuep;
+    }
+    // Put newp, unlinked, in the place of oldp, unlinking it
+    static void swapOperand(AstNodeExpr* oldp, AstNodeExpr* newp) {
+        VNRelinker handle;
+        oldp->unlinkFrBack(&handle);
+        handle.relink(newp);
     }
     // Add to operandps the operands of exprp, and of operands of its type, but '->', left to
     // right
@@ -3549,6 +3610,9 @@ public:
             nodep->addNext(hoistListp);
         }
         iterateAndNextNull(nodep);
+    }
+    ~ConstraintExprVisitor() override {
+        V3Stats::addStatSum("Randomize, null-read check nodes cloned", m_statCheckClones);
     }
 };
 
