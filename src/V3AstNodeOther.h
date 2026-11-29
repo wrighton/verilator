@@ -286,6 +286,9 @@ public:
     void isProcessKill(bool flag) { m_isProcessKill = flag; }
     bool unelaborated() const { return m_unelaborated; }
     void unelaborated(bool flag) { m_unelaborated = flag; }
+    bool sameNode(const AstNode* samep) const override {
+        return unelaborated() == VN_DBG_AS(samep, NodeFTask)->unelaborated();
+    }
     void baseOverride(const VBaseOverride& flag) { m_baseOverride = flag; }
     VBaseOverride baseOverride() const { return m_baseOverride; }
     void lifetime(const VLifetime& flag) { m_lifetime = flag; }
