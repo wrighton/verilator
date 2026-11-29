@@ -4608,8 +4608,21 @@ class AssertNfaVisitor final : public VNVisitor {
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
+        // The wait state of an until of booleans holds one thread of each attempt, also after a
+        // boolean antecedent, which starts at most one
+        const auto isBoolean = [](const AstNodeExpr* condp) {
+            return !condp->exists([](const AstNodeExpr* np) {
+                return np->isMultiCycleSva() || VN_IS(np, Implication);
+            });
+        };
+        const AstUntil* const untilp = VN_CAST(seqBodyp, Until);
+        const bool untilConsequent = parts.hasImplication && !parts.isFollowedBy && untilp
+                                     && isBoolean(parts.triggerExprp) && isBoolean(untilp->lhsp())
+                                     && isBoolean(untilp->rhsp());
         const bool exactCounts
-            = replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
+            = replayFails
+              && ((!parts.hasImplication && oneThreadPerAttempt(seqBodyp, true))
+                  || untilConsequent)
               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
