@@ -375,6 +375,8 @@ class SvaNfaBuilder final {
     // A range of counts followed by a later element keeps the earlier lowering, whose merged
     // threads cannot tell the counts apart, and its failures are counted per tick
     bool m_rangeFallback = false;
+    // False if the property has no goto or consecutive repetition range (see presetNoRepRange)
+    bool m_mayHaveRepRange = true;
     bool m_inRangeCandidate = false;  // Building the operand after a ranged cycle delay
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
     // A cover only records matches, so a pending obligation at $finish is not a failure
@@ -791,15 +793,22 @@ class SvaNfaBuilder final {
         if (AstNodeExpr* const preExprp = sexprp->preExprp()) {
             // A goto repetition range ends at several occurrences, which the merged threads
             // cannot tell apart, so a later step keeps the earlier lowering
-            if (isTopLevelStep && !m_noEosFailure && isGotoRangeTail(sexprp)) {
+            // Each prefix is walked for a repetition range only if the
+            // property has a repetition range and the property does not yet keep the earlier
+            // lowering, as a walk of each is quadratic in nested elements
+            const bool rangeTailCheck = isTopLevelStep && !m_noEosFailure && m_mayHaveRepRange;
+            if (rangeTailCheck && !m_rangeFallback && isGotoRangeTail(sexprp)) {
                 m_rangeFallback = true;
             }
-            if (isTopLevelStep && !m_noEosFailure && preExprp->exists([](const AstSConsRep* repp) {
-                    return repp->maxCountp() != nullptr;
-                })) {
+            // The form buildConsRepRangeTail lowers has its range in the prefix
+            AstSConsRep* const tailRepp = rangeTailCheck ? rangeTailRep(sexprp) : nullptr;
+            if (tailRepp
+                || (rangeTailCheck && !m_rangeFallback
+                    && preExprp->exists(
+                        [](const AstSConsRep* repp) { return repp->maxCountp() != nullptr; }))) {
                 // Inside the candidates of a ranged delay the alternatives of each would fail
                 // the attempt on their own, while the earlier lowering merges the candidates
-                if (rangeTailRep(sexprp) && !m_inRangeCandidate) {
+                if (tailRepp && !m_inRangeCandidate) {
                     return buildConsRepRangeTail(sexprp, entryVtxp);
                 }
                 m_rangeFallback = true;
@@ -2538,6 +2547,17 @@ public:
     // Lower the property with the earlier lowering of its ranges of counts, before anything is
     // built (see needsRangeFallback)
     void presetRangeFallback() { m_rangeFallback = true; }
+    // Note that the property has no goto or consecutive repetition range, so that no prefix
+    // needs walking for one, before anything is built
+    void presetNoRepRange() { m_mayHaveRepRange = false; }
+    // True if nodep has a goto or consecutive repetition range
+    static bool hasRepRange(const AstNode* nodep) {
+        return nodep && nodep->exists([](const AstNode* np) {
+            const AstSGotoRep* const gotop = VN_CAST(np, SGotoRep);
+            const AstSConsRep* const consp = VN_CAST(np, SConsRep);
+            return (gotop && gotop->maxCountp()) || (consp && consp->maxCountp());
+        });
+    }
     // True if sexprp follows a goto repetition range with a later element
     static bool isGotoRangeTail(const AstSExpr* sexprp) {
         const AstNodeExpr* const prep = sexprp->preExprp();
@@ -2545,6 +2565,30 @@ public:
             return repp->maxCountp()
                    && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp());
         });
+    }
+    // The repetition ranges under nodep: a goto repetition range, as isGotoRangeTail asks of a
+    // prefix, or a consecutive repetition range
+    enum RangeFlags : uint8_t { RANGE_GOTO = 1, RANGE_CONS = 2 };
+    static uint8_t rangeFlags(const AstNode* nodep,
+                              std::unordered_map<const AstNode*, uint8_t>& memo) {
+        const auto it = memo.find(nodep);
+        if (it != memo.end()) return it->second;
+        uint8_t flags = 0;
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            if (repp->maxCountp()
+                && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp())) {
+                flags |= RANGE_GOTO;
+            }
+        }
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            if (repp->maxCountp()) flags |= RANGE_CONS;
+        }
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* np = childp; np; np = np->nextp()) flags |= rangeFlags(np, memo);
+        }
+        memo.emplace(nodep, flags);
+        return flags;
     }
     // True if a range of counts in bodyp, the body or consequent of a property, keeps its
     // earlier lowering (see m_rangeFallback): a goto repetition range followed by a later
@@ -2564,21 +2608,37 @@ public:
             return true;
         }
         if (noEosFailure) return false;
-        // The elements of the operands of ranged delays
+        // The elements of the operands of ranged delays, in one walk, as a walk of each operand
+        // is quadratic in nested delays
         std::unordered_set<const AstSExpr*> candps;
-        bodyp->foreach([&](const AstSExpr* sexprp) {
-            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
-            if (!delayp || !delayp->isRangeDelay()) return;
-            sexprp->exprp()->foreach([&](const AstSExpr* innerp) { candps.insert(innerp); });
-        });
+        std::vector<std::pair<const AstNode*, bool>> stack{{bodyp, false}};
+        while (!stack.empty()) {
+            const AstNode* const nodep = stack.back().first;
+            const bool inCandidate = stack.back().second;
+            stack.pop_back();
+            const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+            if (sexprp && inCandidate) candps.insert(sexprp);
+            const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+            const AstNode* const operandp
+                = delayp && delayp->isRangeDelay() ? sexprp->exprp() : nullptr;
+            for (const AstNode* const childp :
+                 {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+                for (const AstNode* np = childp; np; np = np->nextp()) {
+                    stack.emplace_back(np, inCandidate || np == operandp);
+                }
+            }
+        }
+        // The repetition ranges in the prefix of each element, memoized so that nested
+        // elements are walked once
+        std::unordered_map<const AstNode*, uint8_t> memo;
         return bodyp->exists([&](AstSExpr* sexprp) {
-            if (isGotoRangeTail(sexprp)) return true;
+            const AstNodeExpr* const prep = sexprp->preExprp();
+            if (!prep) return false;
+            const uint8_t ranges = rangeFlags(prep, memo);
+            if (ranges & RANGE_GOTO) return true;
             // A consecutive repetition range followed by a later element, other than the form
             // buildConsRepRangeTail lowers outside the candidates of a ranged delay
-            const AstNodeExpr* const prep = sexprp->preExprp();
-            return prep && prep->exists([](const AstSConsRep* repp) {
-                return repp->maxCountp() != nullptr;
-            }) && (!rangeTailRep(sexprp) || candps.count(sexprp));
+            return (ranges & RANGE_CONS) && (!rangeTailRep(sexprp) || candps.count(sexprp));
         });
     }
     // Reset scope between antecedent and consequent: liveness must not leak.
@@ -5373,6 +5433,10 @@ class AssertNfaVisitor final : public VNVisitor {
                                               parts.hasImplication ? parts.triggerExprp : nullptr,
                                               coverp != nullptr)) {
             builder.presetRangeFallback();
+        }
+        if (!SvaNfaBuilder::hasRepRange(seqBodyp) && !SvaNfaBuilder::hasRepRange(parts.seqExprp)
+            && !SvaNfaBuilder::hasRepRange(parts.triggerExprp)) {
+            builder.presetNoRepRange();
         }
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
