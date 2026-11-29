@@ -2736,6 +2736,291 @@ void VL_NTOI_W(int obits, WDataOutP owp, const std::string& str, int truncFront)
 }
 
 //===========================================================================
+// VlAssertAttempts
+
+// Layout of the table of VlAssertAttempts::step, which V3AssertNfa writes: a header, then
+// three words per transition
+static constexpr size_t VL_ATTEMPTS_HEADER_WORDS = 3;
+static constexpr size_t VL_ATTEMPTS_TRANSITION_WORDS = 3;
+static constexpr QData VL_ATTEMPTS_CONSEQUENT = 1ULL << 8;  // Of the consequent automaton
+static constexpr QData VL_ATTEMPTS_FINAL = 1ULL << 9;  // Ends a match, has no target
+
+// The threads after one tick of the threads, where succps[s] are those that state s reaches
+static QData vlAttemptsAdvance(QData threads, const QData* succps) VL_PURE {
+    QData next = 0;
+    for (size_t s = 0; threads; ++s, threads >>= 1) {
+        if (threads & 1) next |= succps[s];
+    }
+    return next;
+}
+
+void VlAssertAttempts::addObligation(Group& groupr, QData threads) {
+    // Equal obligations of one attempt succeed or fail together, so are kept once. Inserting
+    // in order is linear in the obligations of the group, at most MAX_OBLIGATIONS.
+    const QData* const firstp = m_newThreads.data() + groupr.m_first;
+    uint32_t pos = 0;
+    while (pos < groupr.m_obligations && firstp[pos] < threads) ++pos;
+    if (pos < groupr.m_obligations && firstp[pos] == threads) return;
+    if (groupr.m_obligations == MAX_OBLIGATIONS) {
+        // Merged with the last one, which then fails only when both would
+        m_overflow = true;
+        --groupr.m_obligations;
+        const QData merged = threads | firstp[groupr.m_obligations];
+        m_newThreads.pop_back();
+        addObligation(groupr, merged);
+        return;
+    }
+    m_newThreads.push_back(threads);
+    QData* const threadsp = m_newThreads.data() + groupr.m_first;
+    for (uint32_t i = groupr.m_obligations; i > pos; --i) threadsp[i] = threadsp[i - 1];
+    threadsp[pos] = threads;
+    ++groupr.m_obligations;
+}
+
+bool VlAssertAttempts::lessState(const Group& a, const Group& b) const {
+    if (a.m_antecedent != b.m_antecedent) return a.m_antecedent < b.m_antecedent;
+    if (a.m_matched != b.m_matched) return b.m_matched;
+    if (a.m_obligations != b.m_obligations) return a.m_obligations < b.m_obligations;
+    return std::lexicographical_compare(
+        m_newThreads.begin() + a.m_first, m_newThreads.begin() + a.m_first + a.m_obligations,
+        m_newThreads.begin() + b.m_first, m_newThreads.begin() + b.m_first + b.m_obligations);
+}
+
+bool VlAssertAttempts::sameState(const Group& a, const Group& b) const {
+    return a.m_antecedent == b.m_antecedent && a.m_matched == b.m_matched
+           && a.m_obligations == b.m_obligations
+           && std::equal(m_newThreads.begin() + a.m_first,
+                         m_newThreads.begin() + a.m_first + a.m_obligations,
+                         m_newThreads.begin() + b.m_first);
+}
+
+// Set the groups to those of the step, in order, attempts of one state in one group
+void VlAssertAttempts::mergeGroups() {
+    bool ordered = true;
+    for (size_t i = 1; i < m_newGroups.size() && ordered; ++i) {
+        ordered = lessState(m_newGroups[i - 1], m_newGroups[i]);
+    }
+    if (ordered) {
+        m_groups.swap(m_newGroups);
+        m_threads.swap(m_newThreads);
+        return;
+    }
+    m_order.resize(m_newGroups.size());
+    for (uint32_t i = 0; i < m_order.size(); ++i) m_order[i] = i;
+    std::sort(m_order.begin(), m_order.end(), [this](uint32_t a, uint32_t b) {
+        return lessState(m_newGroups[a], m_newGroups[b]);
+    });
+    m_groups.clear();
+    m_threads.clear();
+    const Group* lastp = nullptr;
+    for (const uint32_t index : m_order) {
+        const Group& from = m_newGroups[index];
+        if (lastp && sameState(*lastp, from)) {
+            m_groups.back().m_count += from.m_count;
+            continue;
+        }
+        lastp = &from;
+        Group to = from;
+        to.m_first = static_cast<uint32_t>(m_threads.size());
+        m_threads.insert(m_threads.end(), m_newThreads.begin() + from.m_first,
+                         m_newThreads.begin() + from.m_first + from.m_obligations);
+        m_groups.push_back(to);
+    }
+}
+
+bool VlAssertAttempts::sameGroups(const VlAssertAttempts& other) const {
+    if (m_groups.size() != other.m_groups.size() || m_threads != other.m_threads) return false;
+    for (size_t i = 0; i < m_groups.size(); ++i) {
+        const Group& a = m_groups[i];
+        const Group& b = other.m_groups[i];
+        if (a.m_count != b.m_count || a.m_antecedent != b.m_antecedent || a.m_first != b.m_first
+            || a.m_obligations != b.m_obligations || a.m_matched != b.m_matched) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// Merge the groups over the limit into one, of the union of their threads
+void VlAssertAttempts::mergeOverLimit() {
+    m_overflow = true;
+    m_newGroups.clear();
+    m_newThreads.clear();
+    for (size_t i = 0; i < m_groups.size(); ++i) {
+        const Group& from = m_groups[i];
+        if (i < MAX_GROUPS) {
+            Group to = from;
+            to.m_first = static_cast<uint32_t>(m_newThreads.size());
+            to.m_obligations = 0;
+            m_newGroups.push_back(to);
+        } else {
+            Group& unionr = m_newGroups.back();
+            unionr.m_count += from.m_count;
+            unionr.m_antecedent |= from.m_antecedent;
+            unionr.m_matched = unionr.m_matched || from.m_matched;
+        }
+        Group& tor = m_newGroups.back();
+        for (uint32_t j = 0; j < from.m_obligations; ++j) {
+            addObligation(tor, m_threads[from.m_first + j]);
+        }
+    }
+    mergeGroups();
+}
+
+void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QData* obligationsp) {
+    Group to;
+    to.m_count = from.m_count;
+    to.m_antecedent = vlAttemptsAdvance(from.m_antecedent, tick.m_succps[0]);
+    to.m_first = static_cast<uint32_t>(m_newThreads.size());
+    to.m_obligations = 0;
+    to.m_matched = from.m_matched;
+    bool failed = false;
+    // An obligation succeeds on its first match, and fails when no thread of it is left
+    const auto stepObligation = [&](QData threads) {
+        if (threads & tick.m_finals[1]) return;
+        const QData next = vlAttemptsAdvance(threads, tick.m_succps[1]);
+        if (!next) {
+            failed = true;
+        } else {
+            addObligation(to, next);
+        }
+    };
+    for (uint32_t i = 0; i < from.m_obligations && !failed; ++i) stepObligation(obligationsp[i]);
+    // The consequent of an antecedent match starts on the tick of the match
+    if (!failed && (from.m_antecedent & tick.m_finals[0])) {
+        to.m_matched = true;
+        stepObligation(tick.m_consequentStart);
+    }
+    if (!failed && (to.m_antecedent || to.m_obligations)) {
+        m_newGroups.push_back(to);
+        return;
+    }
+    m_newThreads.resize(to.m_first);
+    const auto saturatedAdd = [](IData& sumr, QData count) {
+        const QData sum = sumr + count;
+        sumr = sum > 0xffffffffULL ? 0xffffffffU : static_cast<IData>(sum);
+    };
+    if (failed) {
+        saturatedAdd(m_fails, to.m_count);
+    } else {
+        saturatedAdd(m_passes, to.m_count);
+        if (to.m_matched) saturatedAdd(m_nonvacuousPasses, to.m_count);
+    }
+}
+
+// Once attempts of different states were merged, step all attempts as one group of one
+// obligation, as the merged automaton of V3AssertNfa does, at the cost of a tick of it: on a
+// tick the group fails once if an obligation of it ends without a match, and passes once if
+// one matches
+void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
+                                  QData antecedentStart, bool start, bool keep) {
+    QData antecedent = start ? antecedentStart : 0;
+    QData obligation = 0;
+    bool matched = false;
+    if (keep) {
+        for (const Group& from : cur.m_groups) {
+            antecedent |= from.m_antecedent;
+            matched = matched || from.m_matched;
+            for (uint32_t i = 0; i < from.m_obligations; ++i) {
+                obligation |= cur.m_threads[from.m_first + i];
+            }
+        }
+    }
+    bool failed = false;
+    bool passed = false;
+    QData next = 0;
+    const auto stepObligation = [&](QData threads) {
+        if (threads & tick.m_finals[1]) {
+            passed = true;
+            return;
+        }
+        const QData advanced = vlAttemptsAdvance(threads, tick.m_succps[1]);
+        next |= advanced;
+        failed = failed || !advanced;
+    };
+    if (obligation) stepObligation(obligation);
+    if (antecedent & tick.m_finals[0]) {
+        matched = true;
+        stepObligation(tick.m_consequentStart);
+    }
+    antecedent = vlAttemptsAdvance(antecedent, tick.m_succps[0]);
+    m_fails = failed ? 1 : 0;
+    m_passes = passed ? 1 : 0;
+    m_nonvacuousPasses = m_passes;
+    if (!antecedent && !next) return;
+    m_groups.push_back(Group{1, antecedent, 0, next ? 1U : 0U, matched});
+    if (next) m_threads.push_back(next);
+}
+
+void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms,
+                                 bool start, bool keep) {
+    // A combinational step may run again on the same inputs
+    if (m_stepCurp == &cur && m_stepCommits == cur.m_commits && m_stepAtoms == atoms
+        && m_stepStart == start && m_stepKeep == keep) {
+        return;
+    }
+    m_stepCurp = &cur;
+    m_stepCommits = cur.m_commits;
+    m_stepAtoms = atoms;
+    m_stepStart = start;
+    m_stepKeep = keep;
+    m_groups.clear();
+    m_threads.clear();
+    m_fails = 0;
+    m_passes = 0;
+    m_nonvacuousPasses = 0;
+    m_overflow = false;
+    if (!start && (!keep || cur.m_groups.empty())) return;
+    // The threads each state reaches, and the states ending a match, on this tick, the same
+    // as on the last step of the same atoms
+    Tick& tick = m_tick;
+    if (m_tickTablep != tablep || m_tickAtoms != atoms) {
+        m_tickTablep = tablep;
+        m_tickAtoms = atoms;
+        std::fill_n(tick.m_succps[0], static_cast<size_t>(tablep[0] & 0xff), 0);
+        std::fill_n(tick.m_succps[1], static_cast<size_t>((tablep[0] >> 8) & 0xff), 0);
+        tick.m_finals[0] = 0;
+        tick.m_finals[1] = 0;
+        const size_t transitions = static_cast<size_t>(tablep[0] >> 16);
+        for (size_t i = 0; i < transitions; ++i) {
+            const QData* const transp
+                = tablep + VL_ATTEMPTS_HEADER_WORDS + i * VL_ATTEMPTS_TRANSITION_WORDS;
+            if ((atoms & transp[1]) != transp[1]) continue;
+            const size_t automaton = (transp[0] & VL_ATTEMPTS_CONSEQUENT) ? 1 : 0;
+            const size_t state = static_cast<size_t>(transp[0] & 0xff);
+            if (transp[0] & VL_ATTEMPTS_FINAL) {
+                tick.m_finals[automaton] |= 1ULL << state;
+            } else {
+                tick.m_succps[automaton][state] |= transp[2];
+            }
+        }
+        tick.m_consequentStart = tablep[2];
+    }
+    if (cur.m_warned) {
+        stepMerged(tick, cur, tablep[1], start, keep);
+        return;
+    }
+    m_newGroups.clear();
+    m_newThreads.clear();
+    if (keep) {
+        for (const Group& from : cur.m_groups) {
+            stepGroup(tick, from, cur.m_threads.data() + from.m_first);
+        }
+    }
+    if (start) {
+        Group from;
+        from.m_count = 1;
+        from.m_antecedent = tablep[1];
+        from.m_first = 0;
+        from.m_obligations = 0;
+        from.m_matched = false;
+        stepGroup(tick, from, nullptr);
+    }
+    mergeGroups();
+    if (m_groups.size() > MAX_GROUPS) mergeOverLimit();
+}
+
+//===========================================================================
 // Readmem/writemem
 
 static const char* memhFormat(int nBits) {
