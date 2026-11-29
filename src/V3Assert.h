@@ -36,13 +36,15 @@ public:
     // The default clocking declared directly in a module, or nullptr
     static AstClocking* moduleDefaultClockingp(const AstNodeModule* modp) VL_MT_DISABLED;
     // Add an event to scopep, a module or generate block, fired at each end point of sequence
-    // instance schemaRefp, unless nullptr
+    // instance schemaRefp, unless nullptr, on clock sensesp if not nullptr
     static AstVar* newSequenceEvent(FileLine* flp, AstNode* scopep, const string& name,
-                                    AstSchemaRef* schemaRefp) VL_MT_DISABLED;
+                                    AstSchemaRef* schemaRefp,
+                                    AstSenItem* sensesp = nullptr) VL_MT_DISABLED;
     // Add a count to scopep, a module or generate block, incremented at each end point of
-    // sequence instance schemaRefp, unless nullptr
+    // sequence instance schemaRefp, unless nullptr, on clock sensesp if not nullptr
     static AstVar* newSequenceEndCount(FileLine* flp, AstNode* scopep, const string& name,
-                                       AstSchemaRef* schemaRefp) VL_MT_DISABLED;
+                                       AstSchemaRef* schemaRefp,
+                                       AstSenItem* sensesp = nullptr) VL_MT_DISABLED;
     static string assertCtlGetCall(VAssertCtlQuery query, VAssertType type,
                                    VAssertDirectiveType directiveType) VL_MT_DISABLED;
     // Direct per-instance query retaining its state reference as structured AST.
