@@ -2678,6 +2678,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         return resultp;
     }
     void visit(AstLogIf* nodep) override {
+        if (editFormat(nodep)) return;
         // Its antecedent guards its consequent, not itself: a state one is formatted first
         AstNodeExpr* const condp = nodep->lhsp()->cloneTree(false);
         if (!nodep->lhsp()->user1()) iterate(nodep->lhsp());
