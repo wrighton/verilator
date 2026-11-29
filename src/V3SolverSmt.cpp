@@ -2867,13 +2867,23 @@ class ConstraintExprVisitor final : public VNVisitor {
     static void addPathName(AstNodeExpr* objp, std::string& fmtr, AstNodeExpr*& argspr) {
         AstNodeExpr* fromp = nullptr;
         AstNodeExpr* idxp = nullptr;
+        int lo = 0;  // Declared index of the element selected at offset 0
         if (AstMemberRef* const selp = VN_CAST(objp, MemberRef)) {
             addPathName(selp->fromp(), fmtr, argspr);
             fmtr += "." + selp->prettyName();
             return;
+        } else if (AstStructSel* const structSelp = VN_CAST(objp, StructSel)) {
+            addPathName(structSelp->fromp(), fmtr, argspr);
+            fmtr += "." + structSelp->prettyName();
+            return;
         } else if (AstNodeSel* const nodeSelp = VN_CAST(objp, NodeSel)) {
             fromp = nodeSelp->fromp();
             idxp = nodeSelp->bitp();
+            // Named by the declared address of the element, not its offset (IEEE 1800-2023 7.4.2)
+            if (const AstUnpackArrayDType* const arrayp
+                = VN_CAST(fromp->dtypep()->skipRefp(), UnpackArrayDType)) {
+                lo = arrayp->declRange().lo();
+            }
         } else if (AstCMethodHard* const atp = VN_CAST(objp, CMethodHard)) {
             fromp = atp->fromp();
             idxp = atp->pinsp();
@@ -2885,7 +2895,17 @@ class ConstraintExprVisitor final : public VNVisitor {
         addPathName(fromp, fmtr, argspr);
         if (idxp && idxp->dtypep()->skipRefp()->isIntegralOrPacked()) {
             fmtr += "[%0d]";
-            argspr = AstNode::addNext(argspr, idxp->cloneTreePure(false));
+            AstNodeExpr* argp = idxp->cloneTreePure(false);
+            if (lo && argp->width() <= VL_IDATASIZE) {
+                FileLine* const fl = objp->fileline();
+                if (argp->width() < VL_IDATASIZE) argp = new AstExtend{fl, argp, VL_IDATASIZE};
+                argp = new AstAdd{fl, argp,
+                                  new AstConst{fl, AstConst::WidthedValue{}, VL_IDATASIZE,
+                                               static_cast<uint32_t>(lo)}};
+                argp->dtypeSetLogicSized(VL_IDATASIZE, VSigning::SIGNED);
+                argp = new AstSFormatArg{fl, VFormatAttr::SIGNED, argp};
+            }
+            argspr = AstNode::addNext(argspr, argp);
         } else {
             fmtr += "[]";
         }
