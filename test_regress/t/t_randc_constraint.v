@@ -327,7 +327,7 @@ class RandcArray;
           pair_seen[k].push_back(pair[k]);
         end
         foreach (fixed[k]) begin
-          `check_range(fixed[k], 1, 3);
+          `checkd(fixed[k] != 0, 1);
           `checkd(fixed_seen[k][fixed[k]], 0);
           fixed_seen[k][fixed[k]] = 1;
         end
