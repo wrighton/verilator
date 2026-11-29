@@ -5748,6 +5748,7 @@ void AstVar::dump(std::ostream& str) const {
     if (isDpiOpenArray()) str << " [DPIOPENA]";
     if (ignorePostWrite()) str << " [IGNPWR]";
     if (ignoreSchedWrite()) str << " [IGNWR]";
+    if (ignoreSchedRead()) str << " [IGNRD]";
     if (isStdRandomizeArg()) str << " [STDRANDARG]";
     if (isRandSizeVar()) str << " [RANDSIZE]";
     if (solverNative()) str << " [SOLVERNATIVE]";
@@ -5821,6 +5822,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, hasUserInit);
     dumpJsonBoolFuncIf(str, ignorePostWrite);
     dumpJsonBoolFuncIf(str, ignoreSchedWrite);
+    dumpJsonBoolFuncIf(str, ignoreSchedRead);
     if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
     dumpJsonGen(str);
 }
