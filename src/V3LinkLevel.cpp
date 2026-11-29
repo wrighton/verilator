@@ -151,6 +151,11 @@ void V3LinkLevel::timescaling(const ModVec& mods) {
 
     v3Global.rootp()->timescaleSpecified(modTimedp);  // true if some module specifies timescale
 
+    // That of the whole design, when Verilating a hierarchical block or the top above them
+    if (!v3Global.opt.hierTimePrecision().isNone()) {
+        v3Global.rootp()->timeprecisionMerge(v3Global.rootp()->fileline(),
+                                             v3Global.opt.hierTimePrecision());
+    }
     if (v3Global.rootp()->timeprecision().isNone()) {
         v3Global.rootp()->timeprecisionMerge(v3Global.rootp()->fileline(),
                                              VTimescale{VTimescale::TS_DEFAULT});
