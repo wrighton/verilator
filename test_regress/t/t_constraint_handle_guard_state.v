@@ -71,6 +71,20 @@ class Unguarded;
   constraint c_read {y > it.v;}
 endclass
 
+// Guards checked by statements, guarding several reads of members through class handles
+class Consequent;
+  Item a;
+  Item b;
+  Item c;
+  Item d;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_tables {((a.v > 3 || b.v > 3) && c.v > 3) -> (x == c.v && y == d.v);}
+  constraint c_alternating {
+    (((a.v > 3 && b.v > 3) || c.v > 3) && d.v > 3) -> (x == c.v && y == d.v);
+  }
+endclass
+
 module t;
   initial begin
     automatic Arrays a = new;
@@ -78,6 +92,7 @@ module t;
     automatic Unguarded u = new;
     automatic Conditions cn = new;
     automatic UnguardedCondition uc = new;
+    automatic Consequent cq = new;
     automatic int randomize_result;
     repeat (5) begin
       randomize_result = a.randomize();
@@ -121,6 +136,19 @@ module t;
     randomize_result = u.randomize();
     `checkd(randomize_result, 1);
     `checkd(u.y > 7'd60, 1'b1);
+    // Test: consequents of guards checked by statements
+    cq.a = new;
+    cq.b = new;
+    cq.c = new;
+    cq.d = new;
+    cq.a.v = 7'd5;
+    cq.b.v = 7'd5;
+    cq.c.v = 7'd5;
+    cq.d.v = 7'd6;
+    randomize_result = cq.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(cq.x, 7'd5);
+    `checkd(cq.y, 7'd6);
     $write("*-* All Finished *-*\n");
     $finish;
   end
