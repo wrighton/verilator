@@ -169,6 +169,9 @@ public:
     // success condition is another NFA state rather than a static expression.
     SvaStateVertex* m_condVtxp = nullptr;
     bool m_abortReject = false;  // m_rejectOnFail edge rejecting a live thread on an abort
+    // Acceptance of the threads of a delay ring not at its output, which the final condition
+    // accepts, see SvaNfaBuilder::buildAbortOn
+    bool m_acceptsRingInner = false;
 
     // CONSTRUCTORS
     SvaTransEdge(V3Graph* graphp, V3GraphVertex* fromp, V3GraphVertex* top, AstNodeExpr* condp,
@@ -481,6 +484,9 @@ class SvaNfaBuilder final {
     bool m_countsPasses = false;  // Its pass action runs, or its passes are failures
     bool m_variableAntecedent = false;  // After an antecedent of variable length
     bool m_countsThreads = false;  // `b or p` at the top, counting the threads of an attempt
+    // A negated abort at the top, counting its acceptances at the end of its body by the final
+    // condition, see buildAbortOn
+    bool m_acceptsByFinal = false;
     // A cover only records matches, so a pending obligation at $finish is not a failure
     bool m_noEosFailure = false;
     // Negated: a strong obligation pending at end-of-simulation makes the property hold
@@ -3430,7 +3436,17 @@ private:
                                && !bodyp->exists([](const AstAbortOn*) { return true; });
             std::unordered_set<const SvaStateVertex*> acceptedps;
             for (SvaStateVertex* const srcp : abortSources) {
-                if (!alone || srcp == entryVtxp || !enteredOnlyFrom(srcp, acceptedps, preEdges)) {
+                // The thread at the end of the body is accepted by the final condition, which
+                // holds as the abort fires, when counted so; of a delay ring there, the others
+                const bool byFinal = alone && m_acceptsByFinal && bodyResult.finalCondp
+                                     && srcp == bodyResult.termVertexp && srcp != entryVtxp;
+                if (byFinal && srcp->m_delayRingSize) {
+                    guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, fireVarp, flp), flp)
+                        ->m_acceptsRingInner
+                        = true;
+                } else if (!byFinal
+                           && (!alone || srcp == entryVtxp
+                               || !enteredOnlyFrom(srcp, acceptedps, preEdges))) {
                     guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, fireVarp, flp), flp);
                 }
                 acceptedps.insert(srcp);
@@ -3857,6 +3873,7 @@ public:
     void variableAntecedent(bool flag) { m_variableAntecedent = flag; }
     static bool isVariableLength(AstNodeExpr* nodep) { return fixedLength(nodep) < 0; }
     void countsThreads(bool flag) { m_countsThreads = flag; }
+    void acceptsByFinal(bool flag) { m_acceptsByFinal = flag; }
     static bool isPlainBooleanExpr(const AstNodeExpr* condp) { return isPlainBoolean(condp); }
     // True if sexprp is `f[*m:$] ##1 g` or `f[*m:$] ##0 g`, f and g booleans, m >= 1
     static bool isUnboundedRepTail(const AstSExpr* sexprp) {
@@ -7161,8 +7178,13 @@ private:
                 // The acceptance of an accept_on accepts every thread of a delay ring, not only
                 // that at its output
                 if (c.exactCounts && vtxp->m_isAcceptSink && fromDatap->delayRingLiveCountVarp) {
-                    VL_DO_DANGLING(countContributionp->deleteTree(), countContributionp);
+                    AstNodeExpr* const outputCountp = countContributionp;
                     countContributionp = regRead(c, fromDatap->delayRingLiveCountVarp);
+                    if (te.m_acceptsRingInner) {
+                        countContributionp = new AstSub{c.flp, countContributionp, outputCountp};
+                    } else {
+                        VL_DO_DANGLING(outputCountp->deleteTree(), outputCountp);
+                    }
                 }
                 AstNodeExpr* countContributionOverflowp
                     = countMatches && fromDatap->stateCountOverflowSigp
@@ -11347,7 +11369,23 @@ class AssertNfaVisitor final : public VNVisitor {
         // those passing, see oneThreadPerAttempt; otherwise its passes are unsupported
         const bool countsBoolOrThreads = !variableAntecedent && boolOrAbortOperand(seqBodyp)
                                          && oneThreadPerAttempt(seqBodyp, true);
-        builder.countsThreads(countsBoolOrThreads);
+        // So does a negated abort of a property of one thread an attempt, whose matches, also
+        // its acceptances, are the failures (IEEE 1800-2023 16.12.3, 16.12.14)
+        const AstAbortOn* const negatedAbortp
+            = negated && !parts.hasImplication ? VN_CAST(seqBodyp, AbortOn) : nullptr;
+        // Of a body without repetitions or zero delays, whose ends the acceptance at the end of
+        // the body would count twice (see SvaNfaBuilder::acceptsByFinal)
+        const bool countsNegatedThreads
+            = negatedAbortp && oneThreadPerAttempt(negatedAbortp->propp(), false)
+              && !negatedAbortp->propp()->exists([](const AstNode* np) {
+                     if (const AstDelay* const delayp = VN_CAST(np, Delay)) {
+                         const AstConst* const constp = VN_CAST(delayp->lhsp(), Const);
+                         return !constp || constp->isZero();
+                     }
+                     return VN_IS(np, SConsRep) || VN_IS(np, SGotoRep);
+                 });
+        builder.countsThreads(countsBoolOrThreads || countsNegatedThreads);
+        builder.acceptsByFinal(countsNegatedThreads);
         builder.countsPasses(
             negated || (assertAssertp && assertAssertp->passsp() && !countsBoolOrThreads));
 
@@ -11433,13 +11471,14 @@ class AssertNfaVisitor final : public VNVisitor {
         // A match and a vacuous success of its operand on one tick both fail a negated property
         const bool replaySuccesses = failActions && negated;
         // A negated consequent fails where its operand matches, once for each attempt, so its
-        // failures are counted as the nonvacuous passes of an asserted implication are; only after
-        // an antecedent matching once an attempt, as each of several matches starts a consequent
-        // while the attempt fails once (IEEE 1800-2023 16.12.7)
-        const bool countAttemptFails = replaySuccesses && parts.hasImplication
-                                       && !parts.isFollowedBy
-                                       && oneThreadPerAttempt(parts.triggerExprp, false)
-                                       && oneThreadPerConsequent(seqBodyp);
+        // failures are counted as the nonvacuous passes of an asserted implication are; of an
+        // implication only after an antecedent matching once an attempt, as each of several
+        // matches starts a consequent while the attempt fails once (IEEE 1800-2023 16.12.7)
+        const bool countAttemptFails
+            = replaySuccesses && !parts.isFollowedBy
+              && (parts.hasImplication ? oneThreadPerAttempt(parts.triggerExprp, false)
+                                             && oneThreadPerConsequent(seqBodyp)
+                                       : countsNegatedThreads);
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
