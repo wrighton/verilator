@@ -601,6 +601,17 @@ public:
     }
 };
 
+// The randc cycles of the elements of a randc array, one per element (IEEE 1800-2023 18.4), by
+// the key of the element: its key in an associative array of values, else its position
+template <typename T_Value, uint64_t N_NumValues, typename T_Key = uint64_t>
+class VlRandCArray final {
+    std::map<T_Key, VlRandC<T_Value, N_NumValues>> m_cycles;  // The cycle of each element
+
+public:
+    // METHODS
+    T_Value randomize(VlRNG& rngr, const T_Key& key) { return m_cycles[key].randomize(rngr); }
+};
+
 // These require the class object to have the thread safety lock
 inline IData VL_RANDOM_RNG_I(VlRNG& rngr) VL_MT_UNSAFE { return rngr.rand64(); }
 inline QData VL_RANDOM_RNG_Q(VlRNG& rngr) VL_MT_UNSAFE { return rngr.rand64(); }
