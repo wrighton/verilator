@@ -15,7 +15,7 @@ module t (
     input clk
 );
   localparam int CYCLES = 200;
-  localparam int ROWS = 14;
+  localparam int ROWS = 16;
 
   int cyc = 0;
   reg [63:0] crc = 64'h5aef0c8d_d70a4497;
@@ -67,6 +67,12 @@ module t (
   // first_match of a first_match is one first_match
   assert property (@(posedge clk) a |-> first_match(first_match(c [* 1:3])) ##1 d)
   else fails[13][$sampled(cyc)]++;
+  // Attempts of several ticks waiting for one tick fail on it each on their own, after an
+  // antecedent of two ticks and before a range ending them
+  assert property (@(posedge clk) !b ##1 p |-> first_match(##[0:$] b) ##0 c)
+  else fails[14][$sampled(cyc)]++;
+  assert property (@(posedge clk) p |-> first_match(##[0:$] b) ##[1:2] c)
+  else fails[15][$sampled(cyc)]++;
 
   // The first tick from 'from' on with x, or -1
   function automatic int first(ref bit x[CYCLES], input int from, input int last = CYCLES - 1);
@@ -105,7 +111,13 @@ module t (
         t = first(hb, s + 1);
         if (hp[s] && t >= 0) fail(exp[2], t, hc[t]);
         if (t >= 0) fail(exp[3], t, hc[t]);
+        if (!hb[s] && s + 1 < CYCLES && hp[s+1]) begin
+          t = first(hb, s + 1);
+          if (t >= 0) fail(exp[14], t, hc[t]);
+        end
         if (hp[s]) begin
+          t = first(hb, s);
+          if (t >= 0 && t + 2 < CYCLES) fail(exp[15], t + 2, hc[t+1] || hc[t+2]);
           t = nth(hb, s, 2);
           if (t >= 0) fail(exp[5], t + 1, hc[t+1]);
           t = first(hb, s);
