@@ -356,6 +356,44 @@ module t;
     `checkh({wx, wd.a, wd.b}, {4'h3, 4'h3, 7'h33});
   end
 
+  // Member forces of a forceable structure, written and read in the same process
+  pair_t gs  /*verilator forceable*/;
+  pair_t gk;
+  pair_t gd;
+  initial begin
+    gs.a = 4'h1;
+    gs.b = 7'h23;
+    gk.a = 4'h9;
+    gk.b = 7'h4a;
+    #1;
+    force gs = gk;
+    #1;
+    release gs;
+    force gs.a = 4'hc;
+    #1;
+    gs.b = 7'h11;
+    gd = gs;
+    `checkh({gd.a, gd.b, gs.a}, {4'hc, 7'h11, 4'hc});
+    release gs.a;
+    #1;
+    gs.a = 4'h3;
+    gs.b = 7'h33;
+    gd = gs;
+    `checkh({gd.a, gd.b, gs.a, gs.b}, {4'h3, 7'h33, 4'h3, 7'h33});
+    force gs.b = 7'h55;
+    force gs = gk;
+    #1;
+    `checkh({gs.a, gs.b}, {4'h9, 7'h4a});
+    force gs.b = 7'h66;
+    #1;
+    gd = gs;
+    `checkh({gd.a, gd.b}, {4'h9, 7'h66});
+    release gs.b;
+    #1;
+    `checkh({gs.a, gs.b}, {4'h9, 7'h4a});
+    release gs;
+  end
+
   // Nested structures, as a whole and below a member
   nest_t ns;
   nest_t nu;
