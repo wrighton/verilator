@@ -4984,6 +4984,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VSymEnt* dotSymp = m_statep->findDotted(nodep->fileline(), lookupSymp, dotted, baddot,
                                                 okSymp, true, upwardp);  // Maybe nullptr
         if (!dotSymp) {
+            if (unelaborated()) return nullptr;  // Removed instead
             nodep->v3error(
                 "Can't find definition of "
                 << (!baddot.empty() ? AstNode::prettyNameQ(baddot) : nodep->prettyNameQ()) << '\n'
@@ -7387,6 +7388,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // If found, check if it's ok to access in case it's in a hier_block
                 if (nodep->varp() && errorHierNonPort(nodep, nodep->varp(), dotSymp)) return;
                 if (!nodep->varp()) {
+                    if (unelaborated()) return;  // Removed instead
                     nodep->v3error("Can't find definition of "
                                    << AstNode::prettyNameQ(baddot) << " in dotted signal: '"
                                    << nodep->dotted() + "." + nodep->prettyName() << "'\n"
