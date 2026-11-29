@@ -255,9 +255,10 @@ void splitCheck(AstCFunc* const ofuncp) {
 //######################################################################
 // Visit the variable accesses of logic, following calls into the called functions
 
+template <typename T_Func>
 class SchedLogicAccessVisitor final : public VNVisitorConst {
     // STATE
-    const LogicActionRefFunc& m_f;  // Called on each access
+    const T_Func& m_f;  // Called on each access, as a LogicActionRefFunc
     std::unordered_set<const AstCFunc*> m_calledps;  // Functions already followed
     std::unordered_set<const AstCFunc*> m_calledActionps;  // Followed only from action blocks
     bool m_inCallee = false;  // Under a called function
@@ -283,7 +284,7 @@ class SchedLogicAccessVisitor final : public VNVisitorConst {
 
 public:
     // CONSTRUCTORS
-    explicit SchedLogicAccessVisitor(const LogicActionRefFunc& f)
+    explicit SchedLogicAccessVisitor(const T_Func& f)
         : m_f{f} {}
 
     // METHODS
@@ -311,26 +312,27 @@ public:
     }
 };
 
+// The visitor calls the lambdas adapting the callbacks directly, not through another
+// std::function, as it does on every access
 void foreachLogicAccess(AstNode* nodep, const LogicAccessFunc& f) {
-    const LogicActionRefFunc actionf
+    const auto actionf
         = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp->varScopep(), access); };
-    SchedLogicAccessVisitor{actionf}.iterateLogic(nodep);
+    SchedLogicAccessVisitor<decltype(actionf)>{actionf}.iterateLogic(nodep);
 }
 
 void foreachLogicRef(AstNode* nodep, const LogicRefFunc& f) {
-    const LogicActionRefFunc actionf
-        = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp, access); };
-    SchedLogicAccessVisitor{actionf}.iterateLogic(nodep);
+    const auto actionf = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp, access); };
+    SchedLogicAccessVisitor<decltype(actionf)>{actionf}.iterateLogic(nodep);
 }
 
 void foreachLogicActionRef(AstNode* nodep, const LogicActionRefFunc& f) {
-    SchedLogicAccessVisitor{f}.iterateLogic(nodep);
+    SchedLogicAccessVisitor<LogicActionRefFunc>{f}.iterateLogic(nodep);
 }
 
 void foreachCallAccess(const AstCCall* callp, const LogicAccessFunc& f) {
-    const LogicActionRefFunc actionf
+    const auto actionf
         = [&f](const AstVarRef* refp, VAccess access, bool) { f(refp->varScopep(), access); };
-    SchedLogicAccessVisitor{actionf}.followCall(callp);
+    SchedLogicAccessVisitor<decltype(actionf)>{actionf}.followCall(callp);
 }
 
 namespace {
@@ -518,26 +520,121 @@ AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
 }
 
 SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
+    // As foreachLogicAccess, but walking the body of each called function once, rather than once
+    // per process calling it: a function reached from more than one process, or from code other
+    // than logic, makes what it writes written by more than one process. Writes in a static
+    // class method, and in what it calls, are not counted (see SchedLogicAccessVisitor).
+    struct FuncInfo final {
+        std::vector<const AstVarScope*> writes;  // Written by its own body
+        std::vector<AstCFunc*> calleeps;  // Logic callees its own body calls
+        const AstNode* reacherp = nullptr;  // The first process reaching it
+        bool many = false;  // Also reached from another process, or from other code
+        bool scanned = false;
+    };
+    // The sole writer is only asked for of a variable a user's always_comb both writes and reads
+    // (see computeImplicitSensitivities), so only those are tracked, and with none, nothing is
+    std::unordered_set<const AstVarScope*> tracked;
+    netlistp->foreach([&](AstAlways* alwaysp) {
+        if (!alwaysp->userComb()) return;
+        std::unordered_set<const AstVarScope*> reads;
+        std::vector<const AstVarScope*> writes;
+        foreachLogicAccess(alwaysp, [&](const AstVarScope* vscp, VAccess access) {
+            if (access.isReadOrRW()) reads.emplace(vscp);
+            if (access.isWriteOrRW()) writes.push_back(vscp);
+        });
+        for (const AstVarScope* const vscp : writes) {
+            if (reads.count(vscp)) tracked.emplace(vscp);
+        }
+    });
+    if (tracked.empty()) return {};
+    std::unordered_map<const AstCFunc*, FuncInfo> funcInfos;
+    // The tracked writes and the calls to logic callees of the body 'nodep', not those under the
+    // calls
+    const auto scan
+        = [&tracked](const AstNode* nodep, bool inCallee, std::vector<const AstVarScope*>& writesr,
+                     std::vector<AstCFunc*>& calleepsr) {
+              nodep->foreach([&](const AstNode* np) {
+                  if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                      if (inCallee && refp->varp()->isFuncLocal()) return;
+                      if (refp->access().isWriteOrRW() && tracked.count(refp->varScopep())) {
+                          writesr.push_back(refp->varScopep());
+                      }
+                  } else if (const AstCCall* const callp = VN_CAST(np, CCall)) {
+                      if (isLogicCallee(callp->funcp())) calleepsr.push_back(callp->funcp());
+                  }
+              });
+          };
+    const auto infoOf = [&](AstCFunc* funcp) -> FuncInfo& {
+        FuncInfo& info = funcInfos[funcp];
+        if (!info.scanned) {
+            info.scanned = true;
+            if (!VN_IS(funcp->scopep()->modp(), ClassPackage)) {
+                scan(funcp, true, info.writes, info.calleeps);
+            }
+        }
+        return info;
+    };
+    // Mark the functions 'reacherp' reaches through 'calleeps'. One already reached from two
+    // reachers has had what it calls marked so too, so is not walked again.
+    std::vector<AstCFunc*> stack;
+    const auto reach
+        = [&](const AstNode* reacherp, const std::vector<AstCFunc*>& calleeps, bool other) {
+              stack.assign(calleeps.begin(), calleeps.end());
+              while (!stack.empty()) {
+                  AstCFunc* const funcp = stack.back();
+                  stack.pop_back();
+                  FuncInfo& info = infoOf(funcp);
+                  if (info.many || info.reacherp == reacherp) continue;
+                  if (other || info.reacherp) {
+                      info.many = true;
+                  } else {
+                      info.reacherp = reacherp;
+                  }
+                  stack.insert(stack.end(), info.calleeps.begin(), info.calleeps.end());
+              }
+          };
     SoleWriterMap soleWriters;
+    const auto noteWrite = [&](const AstVarScope* vscp, const AstNodeProcedure* procp) {
+        const auto it = soleWriters.find(vscp);
+        if (it == soleWriters.end()) {
+            soleWriters.emplace(vscp, procp);
+        } else if (it->second != procp) {
+            it->second = nullptr;
+        }
+    };
+    std::vector<const AstVarScope*> writes;
+    std::vector<AstCFunc*> calleeps;
     // Static initializers run before any process, so do not count as writers
     netlistp->foreach([&](const AstActive* activep) {
         if (activep->sentreep()->hasStatic()) return;
-        for (AstNodeProcedure* const procp : activep->procspList()) {
-            foreachLogicAccess(procp, [&](const AstVarScope* vscp, VAccess access) {
-                if (!access.isWriteOrRW()) return;
-                const auto pair = soleWriters.emplace(vscp, procp);
-                if (pair.second) return;
-                if (pair.first->second != procp) pair.first->second = nullptr;
-            });
+        for (const AstNodeProcedure* const procp : activep->procspList()) {
+            writes.clear();
+            calleeps.clear();
+            scan(procp, false, writes, calleeps);
+            for (const AstVarScope* const vscp : writes) noteWrite(vscp, procp);
+            reach(procp, calleeps, false);
         }
     });
     // Writes in functions called other than as logic, and outside the model, are other writers
     netlistp->foreach([&](AstCFunc* funcp) {
         if (isLogicCallee(funcp)) return;  // Of the processes calling it
-        foreachLogicAccess(funcp, [&](const AstVarScope* vscp, VAccess access) {
-            if (access.isWriteOrRW()) soleWriters[vscp] = nullptr;
-        });
+        writes.clear();
+        calleeps.clear();
+        scan(funcp, false, writes, calleeps);
+        for (const AstVarScope* const vscp : writes) soleWriters[vscp] = nullptr;
+        reach(funcp, calleeps, true);
     });
+    for (const auto& pair : funcInfos) {
+        const FuncInfo& info = pair.second;
+        if (!info.reacherp && !info.many) continue;
+        for (const AstVarScope* const vscp : info.writes) {
+            if (info.many) {
+                soleWriters[vscp] = nullptr;
+            } else {
+                noteWrite(vscp, VN_AS(info.reacherp, NodeProcedure));
+            }
+        }
+    }
     for (auto& pair : soleWriters) {
         const AstVar* const varp = pair.first->varp();
         if (varp->isForceable() || varp->isSigPublic() || varp->isWrittenByDpi()
