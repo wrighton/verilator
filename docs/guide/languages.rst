@@ -351,6 +351,13 @@ Assertions
 Verilator partially supports assertions and assertion-driven functional
 coverage.
 
+An implication whose antecedent can end more than once in an attempt, such
+as one with a goto repetition range, or with a nonconsecutive repetition
+followed by a later sequence element, reports a failure once per clock tick
+on which some attempt fails, rather than once per failing attempt. Its pass
+action, and the statement of a cover of it, do not run once per succeeding
+attempt.
+
 Coverage
 --------
 
