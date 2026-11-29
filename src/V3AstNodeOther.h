@@ -3864,7 +3864,8 @@ public:
     bool comboStar() const { return m_comboStar; }
     void comboStar(bool flag) { m_comboStar = flag; }
     bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
-        return m_comboStar == VN_DBG_AS(samep, Always)->m_comboStar;
+        const AstAlways* const asamep = VN_DBG_AS(samep, Always);
+        return m_userComb == asamep->m_userComb && m_comboStar == asamep->m_comboStar;
     }  // LCOV_EXCL_STOP
 };
 class AstAlwaysObserved final : public AstNodeProcedure {
