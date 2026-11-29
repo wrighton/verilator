@@ -576,16 +576,23 @@ class ConstraintExprVisitor final : public VNVisitor {
             return okp;
         }
         if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
-            AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-            AstNodeExpr* const lhsOkp = newReadsOkp(biopp->lhsp(), readpr);
-            AstNodeExpr* rhsOkp = newReadsOkp(biopp->rhsp(), readpr);
-            // The right operand is evaluated only where the left one does not decide
-            if (rhsOkp) {
-                AstNodeExpr* decidedp = biopp->lhsp()->cloneTree(false);
-                if (!VN_IS(exprp, LogOr)) decidedp = new AstLogNot{fl, decidedp};
-                rhsOkp = new AstLogOr{fl, decidedp, rhsOkp};
+            // Each operand of a chain of one of them is evaluated only where the ones left of
+            // it do not decide: nesting the checks right to left clones each operand once
+            std::vector<AstNodeExpr*> operandps;
+            addChainOperands(exprp, exprp->type(), operandps);
+            std::vector<AstNodeExpr*> okps;
+            for (AstNodeExpr* const operandp : operandps)
+                okps.push_back(newReadsOkp(operandp, readpr));
+            AstNodeExpr* okp = okps.back();
+            for (size_t i = operandps.size() - 1; i-- > 0;) {
+                if (okp) {
+                    AstNodeExpr* decidedp = operandps[i]->cloneTree(false);
+                    if (!VN_IS(exprp, LogOr)) decidedp = new AstLogNot{fl, decidedp};
+                    okp = new AstLogOr{fl, decidedp, okp};
+                }
+                okp = newLogAndp(okps[i], okp);
             }
-            return newLogAndp(lhsOkp, rhsOkp);
+            return okp;
         }
         if (AstCond* const condp = VN_CAST(exprp, Cond)) {
             AstNodeExpr* const condOkp = newReadsOkp(condp->condp(), readpr);
@@ -610,6 +617,19 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
         return okp;
+    }
+    // Add to operandps the operands of exprp, and of operands of its type, but '->', left to
+    // right
+    static void addChainOperands(AstNodeExpr* exprp, VNType type,
+                                 std::vector<AstNodeExpr*>& operandps) {
+        AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+        for (AstNodeExpr* const operandp : {biopp->lhsp(), biopp->rhsp()}) {
+            if (operandp->type() == type && !VN_IS(operandp, LogIf)) {
+                addChainOperands(operandp, type, operandps);
+            } else {
+                operandps.push_back(operandp);
+            }
+        }
     }
     // State guard condp, negated if negate, false where evaluating condp would read a member
     // through a null class handle, which it reports itself
