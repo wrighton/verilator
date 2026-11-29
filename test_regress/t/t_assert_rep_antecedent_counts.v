@@ -9,9 +9,8 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// An antecedent that may end more than once per attempt: the failures are reported once per
-// tick on which some attempt fails, and the pass action and the cover run on each tick on which
-// none fails, not once per attempt (see the Assertions section of the guide)
+// An antecedent that may end more than once per attempt: each attempt passes or fails once, and
+// the cover counts the attempts passing nonvacuously (see the Assertions section of the guide)
 module t;
   logic clk = 0;
   always #5 clk = ~clk;
@@ -41,16 +40,14 @@ module t;
   cover property (@(posedge clk) a [-> 1:2] ##2 b |-> c) ++cover2;
 
   final begin
-    // Each attempt passing once and failing once, of its own, would give 32 and 39, 52 and 23,
-    // and 67 and 8 passes and failures. Failing on 10, 3 and 2 ticks, they fail once on each.
-    `checkd(pass1, 71);
-    `checkd(fail1, 10);
-    `checkd(pass2, 78);
-    `checkd(fail2, 3);
-    `checkd(pass3, 79);
-    `checkd(fail3, 2);
-    `checkd(cover1, 39);
-    `checkd(cover2, 10);
+    `checkd(pass1, 32);
+    `checkd(fail1, 39);
+    `checkd(pass2, 52);
+    `checkd(fail2, 23);
+    `checkd(pass3, 67);
+    `checkd(fail3, 8);
+    `checkd(cover1, 32);
+    `checkd(cover2, 52);
     $write("*-* All Finished *-*\n");
   end
 endmodule
