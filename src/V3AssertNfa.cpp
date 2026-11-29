@@ -4965,11 +4965,134 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // True if nodep is a boolean, with no sequence or property operator
+    static bool isBooleanOperand(const AstNode* nodep) {
+        return !nodep->exists([](const AstNodeExpr* np) {
+            return np->isMultiCycleSva() || VN_IS(np, Implication) || VN_IS(np, Eventually);
+        });
+    }
+    // True if nodep is an overlapped implication of booleans
+    static bool isOneTickImplication(const AstNode* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        return implp && implp->isOverlapped() && !implp->isFollowedBy()
+               && isBooleanOperand(implp->lhsp()) && isBooleanOperand(implp->rhsp());
+    }
+    // True if nodep is a 'not' of such an implication, or of a 'not' of one
+    static bool isNegatedImplication(const AstNode* nodep) {
+        const AstLogNot* const notp = VN_CAST(nodep, LogNot);
+        return notp && (isOneTickImplication(notp->lhsp()) || isNegatedImplication(notp->lhsp()));
+    }
+    // True if nodep is a sequence 'and' or 'or' of booleans
+    static bool isBooleanSequenceOp(const AstNode* nodep) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if ((!andp || andp->propertyControl()) && !VN_IS(nodep, SOr)) return false;
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        return isBooleanOperand(biopp->lhsp()) && isBooleanOperand(biopp->rhsp());
+    }
+    static bool isPropertyAnd(const AstNode* nodep) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        return andp && !andp->propertyControl() && !isBooleanSequenceOp(andp);
+    }
+    // The operands of the property 'and' nodep and of the property 'and's in it
+    static void andOperands(const AstNode* nodep, std::vector<const AstNode*>& operandps) {
+        if (!isPropertyAnd(nodep)) {
+            operandps.push_back(nodep);
+            return;
+        }
+        andOperands(VN_AS(nodep, SAnd)->lhsp(), operandps);
+        andOperands(VN_AS(nodep, SAnd)->rhsp(), operandps);
+    }
+    // True if nodep is a 'not' of a repetition of one count of a boolean
+    static bool isNegatedSingleRep(const AstNode* nodep) {
+        const AstLogNot* const notp = VN_CAST(nodep, LogNot);
+        const AstSConsRep* const repp = notp ? VN_CAST(notp->lhsp(), SConsRep) : nullptr;
+        // cppcheck-suppress knownConditionTrueFalse
+        return repp && !repp->unbounded() && !repp->maxCountp()
+               && VN_AS(repp->countp(), Const)->isOne() && isBooleanOperand(repp->exprp());
+    }
+    // True if nodep is a property 'and' of 'not's of such implications or repetitions, and of
+    // booleans or sequence 'and's and 'or's of booleans
+    static bool isBooleanAnd(const AstNode* nodep) {
+        if (!isPropertyAnd(nodep)) return false;
+        std::vector<const AstNode*> operandps;
+        andOperands(nodep, operandps);
+        for (const AstNode* const opp : operandps) {
+            if (!isNegatedImplication(opp) && !isNegatedSingleRep(opp) && !isBooleanOperand(opp)
+                && !isBooleanSequenceOp(opp)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // True if nodep is an 'or' of booleans and of one 'not' of such an implication, with an
+    // 'or' of it in each 'or' in it
+    static bool isBooleanOrChain(const AstNode* nodep) {
+        const AstSOr* const orp = VN_CAST(nodep, SOr);
+        if (!orp) return isNegatedImplication(nodep);
+        if (isBooleanOperand(orp->lhsp())) return isBooleanOrChain(orp->rhsp());
+        if (isBooleanOperand(orp->rhsp())) return isBooleanOrChain(orp->lhsp());
+        return false;
+    }
+    // True if nodep is a property 'and' of such implications and of 'not's of them
+    static bool isImplicationAnd(const AstNode* nodep) {
+        if (!isPropertyAnd(nodep)) return false;
+        std::vector<const AstNode*> operandps;
+        andOperands(nodep, operandps);
+        for (const AstNode* const opp : operandps) {
+            if (!isNegatedImplication(opp) && !isOneTickImplication(opp)) return false;
+        }
+        return true;
+    }
+    // A property 'or' or 'and' in propp with a 'not' of a sequence or of an implication, which
+    // the lowering decides right only for an 'or' of a boolean, an overlapped implication of
+    // booleans or a 'not' of one, and the other of these, or of booleans and one such 'not',
+    // and for an 'and' of such 'not's and of booleans, or sequence 'and's and 'or's of
+    // booleans, or of such implications, or nullptr
+    static const AstNode* negatedOperatorp(AstNode* propp) {
+        const AstNode* foundp = nullptr;
+        propp->exists([&](const AstNodeBiop* biopp) {
+            if (!VN_IS(biopp, SOr) && !isPropertyAnd(biopp)) return false;
+            // An 'and' in an 'and', or an 'or' in an 'or', is decided with it
+            if (isPropertyAnd(biopp) && isPropertyAnd(biopp->backp())) return false;
+            if (VN_IS(biopp, SOr) && VN_IS(biopp->backp(), SOr)) return false;
+            const bool negates = biopp->exists(
+                [](const AstLogNot* notp) { return !isBooleanOperand(notp->lhsp()); });
+            if (!negates) return false;
+            bool right;
+            if (VN_IS(biopp, SOr)) {
+                const auto isOneTick = [](const AstNode* opp) {
+                    return isBooleanOperand(opp) || isOneTickImplication(opp)
+                           || isNegatedImplication(opp);
+                };
+                const AstNode* const lhsp = biopp->lhsp();
+                const AstNode* const rhsp = biopp->rhsp();
+                right = (isOneTick(lhsp) && isOneTick(rhsp))
+                        || (isBooleanOperand(lhsp) && isBooleanAnd(rhsp))
+                        || (isBooleanAnd(lhsp) && isBooleanOperand(rhsp))
+                        || isBooleanOrChain(biopp);
+            } else {
+                right = isBooleanAnd(biopp) || isImplicationAnd(biopp);
+            }
+            if (!right) foundp = biopp;
+            return foundp != nullptr;
+        });
+        return foundp;
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (lowerSingleTickProp(assertp) || !propp) return;
+
+        if (const AstNode* const opp = negatedOperatorp(propp->propp())) {
+            opp->v3warn(E_UNSUPPORTED,
+                        "Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an"
+                        " implication, other than of operands of one tick"
+                        " (IEEE 1800-2023 16.12.3-16.12.5).");
+            replaceBodyOnBuildError(assertp->fileline(), propp, /*errorEmitted=*/true);
+            return;
+        }
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
