@@ -880,7 +880,8 @@ static void checkSvaGotoOrNonConsRep(T_Rep* nodep, const char* kind, AstNode* er
                         " (IEEE 1800-2023 16.9.2)");
         replaceSvaRepCount(nodep->countp());
         replaceSvaRepCount(nodep->maxCountp());
-    } else if (minConstp->isZero()) {
+    } else if (minConstp->isZero() && std::is_same<T_Rep, AstSGotoRep>::value) {
+        // V3AssertNfa reports a nonconsecutive one where it does not lower it
         errp->v3warn(E_UNSUPPORTED, "Unsupported: zero min count in "s + kind
                                         + " repetition range (IEEE 1800-2023 16.9.2)");
     }
