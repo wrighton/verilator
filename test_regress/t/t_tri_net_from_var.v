@@ -34,7 +34,7 @@ module t;
   wire signed [3:0] w_sextb = 4'(ts2b);  // Sign extended, the sign bit driven
   tri1 pulled;
   assign pulled = en ? 1'b0 : 1'bz;
-  // The pulled net resolved as before. Known limit: as the assignment also reads a tristate
+  // The pulled net resolved as before. Known limit: as the assignment also reads a pulled
   // net, it is not marked, so tv's bit loses its z.
   wire [1:0] w_pull = {tv, pulled};
   wire floated;  // Undriven
