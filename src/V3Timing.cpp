@@ -931,6 +931,81 @@ public:
 };
 
 // ######################################################################
+//  Finish the transformation in one traversal: key the trigger evaluations of waits, and find the
+//  writes of tracked handles waited through, which TimingControlVisitor notifies
+
+class TimingFinishVisitor final : public VNVisitor {
+    // STATE
+    const std::unordered_set<const AstVar*>& m_waitedHandles;  // Tracked handles waited through
+    const bool m_keyed;  // Key the trigger evaluations (see SCHED_EVALUATION_KEYED)
+    // Writes of waited handles, in the order notified: under each scope its blocking
+    // assignments, then its other statements; then those under no scope
+    std::vector<std::pair<AstNodeStmt*, AstScope*>> m_writeps;
+    std::vector<AstNodeStmt*> m_assignps;  // Assignments writing them, of the current scope
+    std::vector<AstNodeStmt*> m_stmtps;  // Statement expressions writing them, likewise
+
+    // METHODS
+    bool writesWaited(AstNodeStmt* const stmtp) const {
+        bool writes = false;
+        TimingHandleVisitor::foreachTrackedWrite(
+            stmtp,
+            [](AstCFunc* const funcp) {
+                UDEBUGONLY(UASSERT_OBJ(callSuspends(funcp) == funcp->isCoroutine(), funcp,
+                                       "Suspending call not a coroutine, or the reverse"););
+                return callSuspends(funcp);
+            },
+            [&](const AstNodeExpr*, const AstVar* varp) {
+                // Also for an automatic variable of a task, which the branches of a fork
+                // within it may share, so another process may wait through it
+                writes = writes || m_waitedHandles.count(varp);
+            });
+        return writes;
+    }
+    void addWrites(AstScope* const scopep) {
+        for (AstNodeStmt* const stmtp : m_assignps) m_writeps.emplace_back(stmtp, scopep);
+        for (AstNodeStmt* const stmtp : m_stmtps) m_writeps.emplace_back(stmtp, scopep);
+        m_assignps.clear();
+        m_stmtps.clear();
+    }
+
+    // VISITORS
+    void visit(AstScope* nodep) override {
+        // Those found before under no scope are added at the end
+        VL_RESTORER_CLEAR(m_assignps);
+        VL_RESTORER_CLEAR(m_stmtps);
+        iterateChildren(nodep);
+        addWrites(nodep);
+    }
+    void visit(AstAssign* nodep) override {
+        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_assignps.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstStmtExpr* nodep) override {
+        if (!m_waitedHandles.empty() && writesWaited(nodep)) m_stmtps.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        if (m_keyed && nodep->method() == VCMethod::SCHED_EVALUATION) {
+            nodep->method(VCMethod::SCHED_EVALUATION_KEYED);
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    // CONSTRUCTORS
+    TimingFinishVisitor(AstNetlist* nodep, const std::unordered_set<const AstVar*>& waitedHandles,
+                        bool keyed)
+        : m_waitedHandles{waitedHandles}
+        , m_keyed{keyed} {
+        iterate(nodep);
+        addWrites(nullptr);
+    }
+    ~TimingFinishVisitor() override = default;
+    const std::vector<std::pair<AstNodeStmt*, AstScope*>>& writeps() const { return m_writeps; }
+};
+
+// ######################################################################
 //  Transform nodes affected by timing
 
 class TimingControlVisitor final : public VNVisitor {
@@ -1252,33 +1327,7 @@ class TimingControlVisitor final : public VNVisitor {
     // Done after the transformation, which may delete or copy writes. The notification only sets
     // an atomic flag, so logic writing such a handle may still run in parallel MTasks (see
     // V3OrderMTaskFixHazards).
-    void notifyHandleWrites() {
-        if (m_waitedHandles.empty()) return;
-        std::vector<std::pair<AstNodeStmt*, AstScope*>> writeps;
-        std::unordered_set<const AstNodeStmt*> collected;
-        const auto collect = [&](AstNodeStmt* const stmtp, AstScope* const scopep) {
-            if (!collected.emplace(stmtp).second) return;
-            bool notify = false;
-            TimingHandleVisitor::foreachTrackedWrite(
-                stmtp,
-                [](AstCFunc* const funcp) {
-                    UDEBUGONLY(UASSERT_OBJ(callSuspends(funcp) == funcp->isCoroutine(), funcp,
-                                           "Suspending call not a coroutine, or the reverse"););
-                    return callSuspends(funcp);
-                },
-                [&](const AstNodeExpr*, const AstVar* varp) {
-                    // Also for an automatic variable of a task, which the branches of a fork
-                    // within it may share, so another process may wait through it
-                    notify = notify || m_waitedHandles.count(varp);
-                });
-            if (notify) writeps.emplace_back(stmtp, scopep);
-        };
-        m_netlistp->foreach([&](AstScope* const scopep) {
-            scopep->foreach([&](AstAssign* const assignp) { collect(assignp, scopep); });
-            scopep->foreach([&](AstStmtExpr* const stmtp) { collect(stmtp, scopep); });
-        });
-        m_netlistp->foreach([&](AstAssign* const assignp) { collect(assignp, nullptr); });
-        m_netlistp->foreach([&](AstStmtExpr* const stmtp) { collect(stmtp, nullptr); });
+    void notifyHandleWrites(const std::vector<std::pair<AstNodeStmt*, AstScope*>>& writeps) {
         for (const auto& pair : writeps) {
             AstNodeStmt* const stmtp = pair.first;
             FileLine* const flp = stmtp->fileline();
@@ -2318,15 +2367,12 @@ public:
         : m_netlistp{nodep}
         , m_handlesp{hasHandleClockingWaits(nodep) ? new TimingHandleVisitor{nodep} : nullptr} {
         iterate(nodep);
-        notifyHandleWrites();
         // Order the waits awaiting trigger evaluation among the waits woken on wait lists only if
         // any wait is listed, so a design listing none pays nothing for it
-        if (m_statHandleEventWaits || m_statForkWaits) {
-            nodep->foreach([](AstCMethodHard* const methodp) {
-                if (methodp->method() == VCMethod::SCHED_EVALUATION) {
-                    methodp->method(VCMethod::SCHED_EVALUATION_KEYED);
-                }
-            });
+        const bool keyed = m_statHandleEventWaits || m_statForkWaits;
+        if (keyed || !m_waitedHandles.empty()) {
+            const TimingFinishVisitor finish{nodep, m_waitedHandles, keyed};
+            notifyHandleWrites(finish.writeps());
         }
 
         // If there is no static #0 in the design, but an unknown delay was found,
