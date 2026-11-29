@@ -1,42 +1,46 @@
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:62:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:68:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
                                                              : ... note: In instance 't'
-   62 |   if ($bits(m.k.x) == 7) begin : g_below
+   68 |   if ($bits(m.k.x) == 7) begin : g_below
       |                 ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:65:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xt'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:71:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xt'.
                                                              : ... note: In instance 't'
-   65 |   if ($bits(m.k.xt) == 7) begin : g_typedef
+   71 |   if ($bits(m.k.xt) == 7) begin : g_typedef
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:68:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xw'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:74:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xw'.
                                                              : ... note: In instance 't'
-   68 |   if ($bits(m.k.xw) == 5) begin : g_iface_typedef
+   74 |   if ($bits(m.k.xw) == 5) begin : g_iface_typedef
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:71:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xb'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:77:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xb'.
                                                              : ... note: In instance 't'
-   71 |   if ($bits(m.k.xb) == 5) begin : g_iface_ref
+   77 |   if ($bits(m.k.xb) == 5) begin : g_iface_ref
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:73:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xq'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:79:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xq'.
                                                              : ... note: In instance 't'
-   73 |   if ($bits(m.k.xq) == 7) begin : g_type_of
+   79 |   if ($bits(m.k.xq) == 7) begin : g_type_of
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:75:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xp'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:81:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xp'.
                                                              : ... note: In instance 't'
-   75 |   if ($bits(m.k.xp) == 4) begin : g_type_param
+   81 |   if ($bits(m.k.xp) == 4) begin : g_type_param
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:77:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xf'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:83:17: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'xf'.
                                                              : ... note: In instance 't'
-   77 |   if ($bits(m.k.xf) == 3) begin : g_function
+   83 |   if ($bits(m.k.xf) == 3) begin : g_function
       |                 ^~
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:83:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:89:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
                                                              : ... note: In instance 't'
-   83 |   if ($bits(gl.x) == 6) begin : g_gen
+   89 |   if ($bits(gl.x) == 6) begin : g_gen
       |                ^
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:53:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
-                                                             : ... note: In instance 't.mp'
-   53 |   if ($bits(ke.x) == 7) begin : g_elem
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:96:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'y'.
+                                                             : ... note: In instance 't'
+   96 |   if ($bits(dl.y) == 4) begin : g_port
       |                ^
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:55:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:59:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
                                                              : ... note: In instance 't.mp'
-   55 |   if ($bits(kw.x) == 8) begin : g_whole
+   59 |   if ($bits(ke.x) == 7) begin : g_elem
+      |                ^
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:61:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
+                                                             : ... note: In instance 't.mp'
+   61 |   if ($bits(kw.x) == 8) begin : g_whole
       |                ^
 %Error: Exiting due to
