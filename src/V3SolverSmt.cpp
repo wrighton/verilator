@@ -9367,7 +9367,8 @@ private:
             AstVar* const varp = VN_IS(itemp, MemberRef) ? VN_AS(itemp, MemberRef)->varp()
                                                          : VN_AS(itemp, VarRef)->varp();
             const std::string smtName
-                = memberRefp ? buildMemberPath(memberRefp) : SmtUtil::smtSymbol(varp->name());
+                = memberRefp ? buildMemberPath(memberRefp)
+                             : SmtUtil::smtSymbol(SmtUtil::solverVarName(m_classp, varp));
             AstNodeModule* const varModp = VN_AS(varp->user2p(), NodeModule);
             UASSERT_OBJ(varModp, nodep, "varp has no NodeModule set");
             AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -9402,6 +9403,17 @@ private:
                 VL_RESTORER(m_constraintVarsp);
                 m_constraintVarsp = &names;
                 iterate(itemp);
+            } else if (isForeignStatic(varp)) {
+                // Registered in this class's solve with the rand_mode of its own class, as its
+                // other references are (see visit(AstNodeVarRef))
+                if ((m_inlineInitBlockp ? m_inlineWrittenVars : m_setupWrittenVars)
+                        .insert(smtName)
+                        .second) {
+                    createSolverVarHandle(varp, false, false, true, {.asUQuad = varp->user1()},
+                                          nullptr, smtName,
+                                          VN_AS(itemp, VarRef)->classOrPackagep(), m_classp,
+                                          getInitp(varp, true, m_classp));
+                }
             } else {
                 // Registration of the array, which also lists the elements it holds
                 const auto newWriteVarp = [&]() -> AstNodeStmt* {
