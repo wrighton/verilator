@@ -15,6 +15,8 @@ test.compile(verilator_flags2=['--binary', '--assert', '--stats'])
 
 # One process runs the pending actions of a module
 test.file_grep(test.stats, r'Assertions, Reactive action runners\s+(\d+)', 1)
+# The pending counts pass only from the evaluations to that process, so are no ordering vertex
+test.file_grep(test.stats, r'Scheduling, ordering variable vertices\s+(\d+)', 46)
 
 test.execute()
 
