@@ -339,6 +339,8 @@ class ParamProcessor final {
 
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
+    // Interface references of modules with an unaltered copy, to those of the copy
+    std::unordered_map<const AstIfaceRefDType*, AstIfaceRefDType*> m_originalIrefs;
 
     std::map<const std::string, std::string> m_valueNames;  // Parameter value text to its name
     std::set<std::string> m_valueSuffixes;  // Digest suffixes used by m_valueNames
@@ -1113,7 +1115,11 @@ class ParamProcessor final {
         for (auto it = ifaceRefRefs.cbegin(); it != ifaceRefRefs.cend(); ++it) {
             const AstIfaceRefDType* const portIrefp = it->first;
             const AstIfaceRefDType* const pinIrefp = it->second;
-            AstIfaceRefDType* const cloneIrefp = portIrefp->clonep();
+            // Cloned from the unaltered copy, if any
+            const auto origIt = m_originalIrefs.find(portIrefp);
+            const AstIfaceRefDType* const srcIrefp
+                = origIt == m_originalIrefs.end() ? portIrefp : origIt->second;
+            AstIfaceRefDType* const cloneIrefp = srcIrefp->clonep();
             UINFO(8, "     IfaceOld " << portIrefp);
             UINFO(8, "     IfaceTo  " << pinIrefp);
             UASSERT_OBJ(cloneIrefp, portIrefp, "parameter clone didn't hit AstIfaceRefDType");
@@ -2521,6 +2527,8 @@ public:
         m_deleter.pushDeletep(copyp);
         modp->user3p(copyp);
         storeOriginalParams(copyp);
+        modp->foreach(
+            [this](AstIfaceRefDType* irefp) { m_originalIrefs.emplace(irefp, irefp->clonep()); });
     }
 
     // A defparam, in this instance of its module, gives the parameter at 'path' this value
@@ -3000,12 +3008,20 @@ class ParamVisitor final : public VNVisitor {
     using VarsByName = std::unordered_map<std::string, AstVar*>;
     // Persists across modules; one specialized interface clone serves every module bound to it
     std::unordered_map<const AstNodeModule*, VarsByName> m_ifaceParams;
+    // The names in a scope that a hierarchical name can continue through (IEEE 1800-2023 23.8)
+    struct ScopeNames final {
+        std::unordered_set<std::string> m_cells;  // Instances
+        // Named blocks, including those of generate constructs and processes, to the names
+        // declared directly in them
+        std::unordered_map<std::string, std::unordered_set<std::string>> m_blockItems;
+    };
     // Plain instances and variables among a module's statements, and whether it has an
     // interface port; gathered for type queries through instances (see moduleItems)
     struct ModuleItems final {
         std::unordered_map<std::string, AstCell*> m_cells;  // Plain instances, by name
         VarsByName m_vars;  // Variables, by name
         bool m_ifacePorts = false;  // Has an interface port
+        ScopeNames m_scopeNames;  // Names in its own scope
     };
     std::unordered_map<const AstNodeModule*, ModuleItems> m_moduleItems;
     // A generate block being iterated, with its plain instances once a type query needs them
@@ -3013,7 +3029,8 @@ class ParamVisitor final : public VNVisitor {
         const AstGenBlock* m_blockp;  // The block
         string m_hierName;  // Its generate portion of the hierarchy name
         std::unordered_map<std::string, AstCell*> m_cells;  // Its plain instances, by name
-        bool m_cellsFound = false;  // m_cells is gathered
+        ScopeNames m_scopeNames;  // Names in its own scope
+        bool m_cellsFound = false;  // m_cells and m_scopeNames are gathered
     };
     std::vector<GenScope> m_genScopes;  // Enclosing generate blocks, innermost last
 
@@ -3335,22 +3352,73 @@ class ParamVisitor final : public VNVisitor {
                 itemsr.m_ifacePorts |= varp->isIfaceRef();
             }
         }
+        addScopeNames(itemsr.m_scopeNames, modp->stmtsp());
         return itemsr;
+    }
+    // Add to 'namesr' the names in the scope of items 'itemsp'
+    static void addScopeNames(ScopeNames& namesr, const AstNode* itemsp) {
+        const auto addBlock = [&](const string& name, const AstNode* blockItemsp) {
+            std::unordered_set<std::string>& itemNamesr = namesr.m_blockItems[name];
+            for (const AstNode* itemp = blockItemsp; itemp; itemp = itemp->nextp()) {
+                itemNamesr.emplace(itemp->name());
+            }
+        };
+        for (const AstNode* itemp = itemsp; itemp; itemp = itemp->nextp()) {
+            if (VN_IS(itemp, Cell)) {
+                namesr.m_cells.emplace(itemp->name());
+            } else if (const AstGenBlock* const blockp = VN_CAST(itemp, GenBlock)) {
+                if (!blockp->name().empty()) addBlock(blockp->name(), blockp->itemsp());
+            } else if (const AstNodeBlock* const blockp = VN_CAST(itemp, NodeBlock)) {
+                if (!blockp->name().empty()) {
+                    addBlock(blockp->name(), blockp->declsp());
+                    addBlock(blockp->name(), blockp->stmtsp());
+                }
+            } else if (const AstGenIf* const ifp = VN_CAST(itemp, GenIf)) {
+                addScopeNames(namesr, ifp->thensp());
+                addScopeNames(namesr, ifp->elsesp());
+            } else if (const AstGenCase* const casep = VN_CAST(itemp, GenCase)) {
+                for (const AstGenCaseItem* const casItemp : casep->itemspList()) {
+                    addScopeNames(namesr, casItemp->itemsp());
+                }
+            } else if (const AstNodeProcedure* const procp = VN_CAST(itemp, NodeProcedure)) {
+                addScopeNames(namesr, procp->stmtsp());
+            }
+        }
+    }
+    // Whether a hierarchical name 'name.nextName' at this position continues through something
+    // named 'name' in its scope, the module or a generate block enclosing it: an instance, or a
+    // named block declaring 'nextName' (IEEE 1800-2023 23.8)
+    bool continuesHere(const string& name, const string& nextName) {
+        const auto continues = [&](const ScopeNames& namesr) {
+            if (namesr.m_cells.count(name)) return true;
+            const auto it = namesr.m_blockItems.find(name);
+            return it != namesr.m_blockItems.end() && it->second.count(nextName);
+        };
+        if (continues(moduleItems(m_modp).m_scopeNames)) return true;
+        for (GenScope& scope : m_genScopes) {
+            gatherGenScope(scope);
+            if (continues(scope.m_scopeNames)) return true;
+        }
+        return false;
+    }
+    // Gather the instances and names of generate block scope 'scope', once
+    void gatherGenScope(GenScope& scope) {
+        if (scope.m_cellsFound) return;
+        scope.m_cellsFound = true;
+        for (AstNode* itemp = scope.m_blockp->itemsp(); itemp; itemp = itemp->nextp()) {
+            AstCell* const cellp = VN_CAST(itemp, Cell);
+            if (cellp && (!cellp->rangep() || cellp->arrayIdx() >= 0)) {
+                scope.m_cells.emplace(cellp->name(), cellp);
+            }
+        }
+        addScopeNames(scope.m_scopeNames, scope.m_blockp->itemsp());
     }
     // The plain instance named 'name' in the innermost generate block enclosing this position
     // that has one, and that block's generate portion of the hierarchy name
     AstCell* genScopeCell(const string& name, string& hierNamer) {
         for (size_t i = m_genScopes.size(); i-- > 0;) {
             GenScope& scope = m_genScopes[i];
-            if (!scope.m_cellsFound) {
-                scope.m_cellsFound = true;
-                for (AstNode* itemp = scope.m_blockp->itemsp(); itemp; itemp = itemp->nextp()) {
-                    AstCell* const cellp = VN_CAST(itemp, Cell);
-                    if (cellp && (!cellp->rangep() || cellp->arrayIdx() >= 0)) {
-                        scope.m_cells.emplace(cellp->name(), cellp);
-                    }
-                }
-            }
+            gatherGenScope(scope);
             const auto it = scope.m_cells.find(name);
             if (it != scope.m_cells.end()) {
                 hierNamer = scope.m_hierName;
@@ -3362,8 +3430,7 @@ class ParamVisitor final : public VNVisitor {
     // A type query is to read a declaration of 'modp' in place; keep an unaltered copy of it to
     // specialize from first, unless it is a specialization already
     void keepUnaltered(AstNodeModule* modp) {
-        // Interface references are fixed up on the module itself (see deepCloneModule)
-        if (modp->name() != modp->origName() || moduleItems(modp).m_ifacePorts) return;
+        if (modp->name() != modp->origName()) return;
         m_processor.storeUnalteredCopy(modp);
     }
     // Specialize the instances on the path of type query reference 'xrefp', a plain instance in
@@ -3371,9 +3438,20 @@ class ParamVisitor final : public VNVisitor {
     // declaration. A module read in place that is not a specialization keeps an unaltered copy
     // for the specializations still to come, also when the reference is left to V3LinkDot.
     bool specializeTypeQueryRef(AstVarXRef* xrefp) {
+        std::deque<string> names = VString::split(xrefp->dotted(), '.');
+        // A path from $root, when this module is the top, or from the name of this module,
+        // unless it continues through something of that name in the scope here, starts at this
+        // module, as V3LinkDot resolves it (IEEE 1800-2023 23.6, 23.8)
+        if (names.size() > 1 && names[0] == "$root" && m_modp->isTop()
+            && names[1] == m_modp->origName()) {
+            names.erase(names.begin(), names.begin() + 2);
+        } else if (!names.empty() && names[0] == m_modp->origName()
+                   && !continuesHere(names[0], names.size() > 1 ? names[1] : xrefp->name())) {
+            names.pop_front();
+        }
         AstNodeModule* modp = m_modp;
         bool first = true;
-        for (const string& name : VString::split(xrefp->dotted(), '.')) {
+        for (const string& name : names) {
             // Below a module not specialized, its instances are shared with the specializations
             // still to be copied from it
             const bool shared = modp != m_modp && modp->name() == modp->origName();
@@ -4152,7 +4230,7 @@ class ParamVisitor final : public VNVisitor {
         } else {
             VL_RESTORER_COPY(m_generateHierName);
             m_generateHierName += "." + nodep->prettyName();
-            m_genScopes.push_back({nodep, m_generateHierName, {}, false});
+            m_genScopes.push_back({nodep, m_generateHierName, {}, {}, false});
             iterateDefParams(nodep->itemsp());
             iterateChildren(nodep);
             m_genScopes.pop_back();
