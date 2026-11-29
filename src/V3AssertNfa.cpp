@@ -11233,6 +11233,13 @@ class AssertNfaVisitor final : public VNVisitor {
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
             return true;
         }
+        // The passes of a consequent waiting in a goto repetition range, of several threads an
+        // attempt, which the merged automaton does not count by attempt
+        if ((hasPassAction || isCover) && parts.hasImplication && !parts.isFollowedBy
+            && bodyp->exists(
+                [](const AstSGotoRep* repp) { return repp->maxCountp() != nullptr; })) {
+            return true;
+        }
         const auto unboundedp = [](const AstNode* np) {
             const AstDelay* const delayp = VN_CAST(np, Delay);
             const AstSConsRep* const repp = VN_CAST(np, SConsRep);
