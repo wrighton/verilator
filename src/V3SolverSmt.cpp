@@ -2637,6 +2637,11 @@ private:
         return true;
     }
 
+    // Whether memberp is a class handle, or an array of them, which the object holding its
+    // struct does not solve: its object is randomized by its own randomize() (V3Randomize)
+    static bool isClassHandleMember(const AstMemberDType* memberp) {
+        return VN_IS(RandomizeUtil::arrayElementDTypep(memberp->subDTypep()), ClassRefDType);
+    }
     // IEEE 1800-2023 18.4: all rand members of a rand unpacked struct are solved
     // concurrently, so unreferenced rand members must still reach the solver.
     static void markStructConstrainedRandRecurse(AstNodeDType* const dtypep) {
@@ -2647,7 +2652,7 @@ private:
         for (AstMemberDType* const memberp : structp->memberspList()) {
             // Non-rand members keep their value. TODO: randc members are solved as
             // plain rand (uniform); per-member cyclic state is not generated for structs.
-            if (!memberp->rand().isRandomizable()) continue;
+            if (!memberp->rand().isRandomizable() || isClassHandleMember(memberp)) continue;
             memberp->markConstrainedRand(true);
             markStructConstrainedRandRecurse(memberp->subDTypep());
         }
@@ -7319,8 +7324,9 @@ private:
         if (VN_IS(structp, StructDType)) {
             AstNodeExpr* const fromp = nodep->fromp();
             // The directly-referenced member must reach the solver even when it carries no rand
-            // qualifier (the constraint refers to it)
-            nodep->memberp()->markConstrainedRand(true);
+            // qualifier (the constraint refers to it), but for a class handle
+            if (!isClassHandleMember(nodep->memberp()))
+                nodep->memberp()->markConstrainedRand(true);
             if (isRandQualifiedPath(fromp)) {
                 markStructConstrainedRandRecurse(fromp->dtypep());
             } else {
