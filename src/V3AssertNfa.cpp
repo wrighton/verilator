@@ -1400,13 +1400,22 @@ class SvaNfaBuilder final {
     // multi-cycle sequence is no boolean leaf.
     static bool boolOrKeepsMerge(const AstNodeExpr* boolp, const AstNodeExpr* propp) {
         if (VN_IS(boolp, Const)) return false;
-        // An accept_on with two reject_on keeps the abort accounting of nests with an accept_on
-        // (see buildAbortOn), which counts some rejections of an attempt twice or not at all
-        int accepts = 0;
-        int rejects = 0;
-        propp->foreach(
-            [&](const AstAbortOn* abortp) { ++(abortp->kind().isAccept() ? accepts : rejects); });
-        if (accepts && rejects > 1) return true;
+        // The vacuous success of an implication directly under a reject_on, inside an accept_on
+        // inside another reject_on, keeps the abort accounting of nests with an accept_on (see
+        // buildAbortOn), which misses the rejection of the outer reject_on
+        const auto isReject = [](const AstNode* nodep) {
+            const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn);
+            return abortp && !abortp->kind().isAccept();
+        };
+        const bool vacuousUnderAccept = propp->exists([&](const AstAbortOn* outerp) {
+            return isReject(outerp) && outerp->propp()->exists([&](const AstAbortOn* acceptp) {
+                return acceptp->kind().isAccept()
+                       && acceptp->propp()->exists([&](const AstAbortOn* innerp) {
+                              return isReject(innerp) && VN_IS(innerp->propp(), Implication);
+                          });
+            });
+        });
+        if (vacuousUnderAccept) return true;
         if (VN_IS(propp, LogNot)
             && propp->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
             return true;
@@ -2200,7 +2209,8 @@ class SvaNfaBuilder final {
     // True when unguarded ring-wide rejection or a same-tick Link chain already accounts the
     // attempt: a required-step Link covers both outcomes; followed-by pairs both edges.
     static bool chainAccountsSource(const SvaStateVertex* srcp,
-                                    const std::unordered_set<const V3GraphEdge*>& preEdges) {
+                                    const std::unordered_set<const V3GraphEdge*>& preEdges,
+                                    bool isEntry = false) {
         if (srcp->m_delayRingSize && srcp->m_throughoutConds.empty()) return true;
         for (const V3GraphEdge& edger : srcp->inEdges()) {
             if (preEdges.count(&edger)) continue;
@@ -2215,7 +2225,10 @@ class SvaNfaBuilder final {
             if (preEdges.count(&edger)) continue;
             const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
             if (tedger.m_consumesCycle) continue;
-            const bool sink = static_cast<const SvaStateVertex*>(tedger.toVtxp())->m_isRejectSink;
+            const SvaStateVertex* const top = static_cast<const SvaStateVertex*>(tedger.toVtxp());
+            // An attempt accepted by an accept_on on its first tick has ended there
+            if (top->m_isAcceptSink && isEntry) continue;
+            const bool sink = top->m_isRejectSink;
             if (tedger.m_rejectOnFail) {
                 if (!sink) return true;
                 markedSink = true;
@@ -2407,7 +2420,8 @@ class SvaNfaBuilder final {
         SvaStateVertex* const rejectSinkp = m_graph.createStateVertex();
         rejectSinkp->m_isRejectSink = true;
         for (SvaStateVertex* const srcp : abortSources) {
-            if (nested ? !chainAccountsSource(srcp, preEdges) : rejectingps.count(srcp)) {
+            if (nested ? !chainAccountsSource(srcp, preEdges, srcp == entryVtxp)
+                       : rejectingps.count(srcp)) {
                 addAbortRejectEdge(srcp, rejectSinkp, condp, flp);
             }
         }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
