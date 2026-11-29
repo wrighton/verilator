@@ -106,6 +106,13 @@ module t;
   else f_goto_nonover_only++;
   cover property (@(posedge clk) ca |=> cb [-> 1] ##[1:2] cc) c_goto_nonover++;
 
+  // An even number of 'not's cancel
+  int p_not_not = 0, f_not_not = 0, f_not_not_fail_only = 0, c_not_not = 0;
+  assert property (@(posedge clk) a [-> 2] |=> not not (b ##1 c)) p_not_not++;
+  else f_not_not++;
+  assert property (@(posedge clk) a [-> 2] |=> not not (b ##1 c))
+  else f_not_not_fail_only++;
+  cover property (@(posedge clk) a [-> 2] |=> not not (b ##1 c)) c_not_not++;
   int c_goto_range = 0, c_noncons = 0, c_cons_fused = 0, c_seq = 0, c_isect = 0;
   cover property (@(posedge clk) a [-> 1:2] ##2 b |-> c) c_goto_range++;
   cover property (@(posedge clk) a [= 2] ##1 b |-> c) c_noncons++;
@@ -152,6 +159,10 @@ module t;
       `checkd(c_cons_fused, 17);
       `checkd(c_seq, 73);
       `checkd(c_isect, 11);
+      `checkd(p_not_not, 40);
+      `checkd(f_not_not, 35);
+      `checkd(f_not_not_fail_only, 35);
+      `checkd(c_not_not, 40);
       $write("*-* All Finished *-*\n");
       $finish;
     end
