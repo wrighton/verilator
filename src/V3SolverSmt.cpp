@@ -906,10 +906,17 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNodeModule* getLeftmostVarModulep(AstMemberRef* const memberRefp,
                                          AstVar* const varp) const {
         if (memberRefp) {
-            // For memberRefp, find the leftmost varref to get the class
+            // For memberRefp, find the leftmost varref to get the class, also through the
+            // elements of arrays of objects on the path
             AstNode* leftMostNodep = memberRefp->fromp();
-            while (AstMemberRef* const nestedMemberRefp = VN_CAST(leftMostNodep, MemberRef)) {
-                leftMostNodep = nestedMemberRefp->fromp();
+            while (true) {
+                if (AstMemberRef* const nestedMemberRefp = VN_CAST(leftMostNodep, MemberRef)) {
+                    leftMostNodep = nestedMemberRefp->fromp();
+                } else if (AstNodeSel* const selp = VN_CAST(leftMostNodep, NodeSel)) {
+                    leftMostNodep = selp->fromp();
+                } else {
+                    break;
+                }
             }
             if (AstNodeVarRef* const rootVarRefp = VN_CAST(leftMostNodep, NodeVarRef)) {
                 return VN_AS(rootVarRefp->varp()->user2p(), NodeModule);
