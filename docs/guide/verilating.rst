@@ -197,6 +197,15 @@ write in :file:`{prefix}_hier.mk`. This initial run internally invokes
 other *N* + 1 runs, so you don't have to care about these *N* + 1 times of
 run. The additional *N* is the Verilator run for each hierarchical block.
 
+Each of these runs reads all the input files. With :vlopt:`--make json`,
+the manifest also gives for each run the ``needed_sources``, the input
+files that the part of the design it Verilates uses, with those providing
+its macros, "\`timescale" and "\`unconnected_drive", and any with a
+configuration section. A build system that plans the hierarchical
+Verilation again whenever an input file changes may run each with only
+these, so a change to an input file Verilates again only the parts of the
+design that use it.
+
 If ::vlopt:`-j {jobs} <-j>` option is specified, Verilation for hierarchy
 blocks runs in parallel.
 

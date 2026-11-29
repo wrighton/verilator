@@ -1275,6 +1275,12 @@ Summary:
    Set to :vlopt:`--threads` by default. For optimal performance should not
    exceed the CPU thread count.
 
+.. option:: --hierarchical-time-precision <precision>
+
+   Internal use only, for :vlopt:`--hierarchical`. Specifies the time
+   precision of the whole design, as the Verilation of a hierarchy block or
+   of the top above them reads only part of it.
+
 .. option:: -I<dir>
 
    See :vlopt:`-y`.

@@ -188,6 +188,7 @@ void V3ParseImp::lexTimescaleParse(FileLine* fl, const char* textp) {
     VTimescale::parseSlashed(fl, textp, unit /*ref*/, prec /*ref*/);
     m_timeLastUnit = v3Global.opt.timeComputeUnit(unit);
     m_timeLastPrec = v3Global.opt.timeComputePrec(prec);
+    m_timeLastInput = m_inputFilename;
 }
 AstPragma* V3ParseImp::createTimescale(FileLine* fl, bool unitSet, double unitVal, bool precSet,
                                        double precVal) {
@@ -379,6 +380,7 @@ void V3ParseImp::parseFile(
     m_lexFileline = new FileLine{fileline};
     m_lexFileline->newContent();
     m_bisonLastFileline = m_lexFileline;
+    m_inputFilename = modfilename;
     m_inLibrary = inLibrary;
     m_inLibMap = inLibMap;
     m_libname = libname;
