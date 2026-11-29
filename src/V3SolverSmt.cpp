@@ -2980,12 +2980,28 @@ private:
         return true;
     }
 
+    // Whether 'nodep' reads a member through a class handle below a ?:, &&, || or ->, which
+    // other operands may keep from being read (see collectMemberReads)
+    static bool readsMemberShortCircuited(const AstNode* const nodep, const bool below = false) {
+        const bool belowHere = below || VN_IS(nodep, Cond) || VN_IS(nodep, LogAnd)
+                               || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf);
+        if (belowHere && VN_IS(nodep, MemberRef)) return true;
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (readsMemberShortCircuited(itemp, belowHere)) return true;
+            }
+        }
+        return false;
+    }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return editStateArraySel(nodep);
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
-        if (m_inGuardPredicate) {
+        // A null read is an ERROR of the item only where it is evaluated (IEEE 1800-2023
+        // 11.4.7, 11.4.11, 18.5.12), as in a guard
+        if (m_inGuardPredicate || (m_guardItemp && readsMemberShortCircuited(nodep))) {
             handle.relink(formatStateGuardValue(nodep));
             return true;
         }
@@ -6126,6 +6142,61 @@ private:
             }
             return result;
         }
+        AstNodeBiop* const logicp = VN_CAST(nodep, NodeBiop);
+        if (logicp && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf))
+            && !logicp->lhsp()->user1()) {
+            // The right operand is only read when the left one does not decide the result
+            // (IEEE 1800-2023 11.4.7)
+            GuardRead result = editGuardReceivers(logicp->lhsp(), blockp, errorVarp,
+                                                  boundIterators, nativeCallbacks);
+            if (result.unresolved) return result;
+            AstBegin* const rhsBlockp
+                = new AstBegin{fl, m_uniqueNames.get("__VguardRhs"), nullptr, true};
+            const GuardRead rhsRead = editGuardReceivers(logicp->rhsp(), rhsBlockp, errorVarp,
+                                                         boundIterators, nativeCallbacks);
+            result.checked |= rhsRead.checked;
+            result.unresolved |= rhsRead.unresolved;
+            if (!rhsRead.sampled) {
+                VL_DO_DANGLING(rhsBlockp->deleteTree(), rhsBlockp);
+                return result;
+            }
+            // An || is decided by a true left operand, an && or -> by a false one
+            const bool decidedByTrue = VN_IS(nodep, LogOr);
+            const auto newNeedsRhsp = [&](AstNodeExpr* const lhsp) -> AstNodeExpr* {
+                return decidedByTrue ? new AstLogNot{fl, lhsp} : lhsp;
+            };
+            if (!nodep->user1() && !result.unresolved) {
+                AstVar* const lhsVarp = newGuardVarp(fl, blockp, nodep->findBitDType());
+                AstVar* const valueVarp = newGuardVarp(fl, blockp, nodep->findBitDType());
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstAssign{
+                        fl, newGuardRefp(lhsVarp, VAccess::WRITE),
+                        new AstLogNot{fl, new AstLogNot{fl, logicp->lhsp()->unlinkFrBack()}}}});
+                rhsBlockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstAssign{
+                        fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                        new AstLogNot{fl, new AstLogNot{fl, logicp->rhsp()->unlinkFrBack()}}}});
+                // An && is false where its left operand is, an || or -> true
+                AstConst* const decidedValuep = VN_IS(nodep, LogAnd)
+                                                    ? new AstConst{fl, AstConst::BitFalse{}}
+                                                    : new AstConst{fl, AstConst::BitTrue{}};
+                AstNodeStmt* const decidedp
+                    = new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), decidedValuep};
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, newNeedsRhsp(newGuardRefp(lhsVarp)), rhsBlockp, decidedp}});
+                nodep->replaceWith(newGuardRefp(valueVarp));
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            } else {
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, newNeedsRhsp(logicp->lhsp()->cloneTree(false)), rhsBlockp}});
+            }
+            result.sampled = true;
+            return result;
+        }
         if (nativeCallbacks) {
             if (AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
                 if (isStateReductionWith(methodp)) {
@@ -6232,9 +6303,13 @@ private:
             return result;
         }
         const bool isAnd = VN_IS(exprp, LogAnd);
-        if (isAnd || VN_IS(exprp, LogOr)) {
+        const bool isIf = VN_IS(exprp, LogIf);
+        if (isAnd || isIf || VN_IS(exprp, LogOr)) {
             const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-            const GuardResult lhs = newGuardResult(biopp->lhsp(), blockp, flags);
+            GuardResult lhs = newGuardResult(biopp->lhsp(), blockp, flags);
+            // An implication is the disjunction of its negated antecedent and its consequent
+            // (IEEE 1800-2023 11.4.7)
+            if (isIf) std::swap(lhs.truep, lhs.falsep);
             const GuardResult rhs = newGuardResult(biopp->rhsp(), blockp, flags);
             AstNodeExpr* const truep
                 = newGuardProofp(newGuardJoinp(fl, lhs.truep, rhs.truep, isAnd), blockp);
@@ -6363,14 +6438,16 @@ private:
             smtp = new AstSFormatF{fl, "(bvnot %s)", false,
                                    formatGuardPredicateLevel(notp->lhsp()->unlinkFrBack(), flags)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
-        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
             AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
             AstNodeExpr* const lhsp
                 = formatGuardPredicateLevel(biopp->lhsp()->unlinkFrBack(), flags);
             AstNodeExpr* const rhsp
                 = formatGuardPredicateLevel(biopp->rhsp()->unlinkFrBack(), flags);
-            smtp = new AstSFormatF{fl, VN_IS(exprp, LogAnd) ? "(bvand %s %s)" : "(bvor %s %s)",
-                                   false, AstNode::addNext(lhsp, rhsp)};
+            const char* const formatp = VN_IS(exprp, LogAnd)  ? "(bvand %s %s)"
+                                        : VN_IS(exprp, LogOr) ? "(bvor %s %s)"
+                                                              : "(bvor (bvnot %s) %s)";
+            smtp = new AstSFormatF{fl, formatp, false, AstNode::addNext(lhsp, rhsp)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
         } else if (proof.state) {
             // State predicates use the sampled truth, not a repeated possibly invalid read.
