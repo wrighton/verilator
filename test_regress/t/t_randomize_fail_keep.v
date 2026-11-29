@@ -113,8 +113,32 @@ class ArrOwner;
   endfunction
 endclass
 
+// No class constraints: a failed randomize() with leaves every random variable, and the
+// randc cycle
+class Plain;
+  rand bit [7:0] r;
+  randc bit [1:0] u;
+  rand bit [3:0] e[3];
+endclass
+
+// A successful randomize() with keeps what only its constraints solve, which the basic
+// randomization after the solve also sets
+class Mixed;
+  rand bit [7:0] a;
+  rand bit [7:0] b;
+  rand bit [3:0] e[3];
+  rand bit [15:0] h;
+  rand int n;
+  rand bit [63:0] q;
+  rand bit [99:0] w;
+  constraint c { a < 10; }
+endclass
+
 module t;
   initial begin
+    Plain pl;
+    Mixed mx;
+    bit [3:0] seen;
     Ball b;
     Outer o;
     SizeOnly z;
@@ -221,6 +245,56 @@ module t;
       `checkd(ao.m.q.size(), 3);
       `checkd(ao.sum, ao.m.q.sum() with (int'(item)));
       foreach (ao.m.q[j]) if (ao.m.q[j] < 1 || ao.m.q[j] > 3) `stop;
+    end
+
+    pl = new;
+    for (int i = 0; i < 8; ++i) begin
+      pl.r = 8'(i);
+      pl.u = 2'(i);
+      pl.e = '{4'(i), 4'(i + 1), 4'(i + 2)};
+      ok = pl.randomize() with { r > 10; r < 5; };
+      `checkd(ok, 0);
+      `checkd(pl.r, 8'(i));
+      `checkd(pl.u, 2'(i));
+      `checkd(pl.e[0], 4'(i));
+      `checkd(pl.e[2], 4'(i + 2));
+    end
+    // The failed calls take no value of the cycle, so four successful ones make one
+    pl = new;
+    seen = 0;
+    for (int i = 0; i < 4; ++i) begin
+      ok = pl.randomize() with { r > 10; r < 5; };
+      `checkd(ok, 0);
+      ok = pl.randomize();
+      `checkd(ok, 1);
+      seen[pl.u] = 1'b1;
+    end
+    `checkd(seen, 4'hf);
+    mx = new;
+    for (int i = 0; i < 8; ++i) begin
+      ok = mx.randomize() with {
+        b == 8'(77 + i);
+        e[1] == 4'(i);
+        h == 16'(1000 + i);
+        n == 100000 + i;
+        q == 64'h1234_5678_9abc_0000 + 64'(i);
+        w == 100'h8_0000_0000_0000_0000_0000_0000 + 100'(i);
+      };
+      `checkd(ok, 1);
+      `checkd(mx.a < 10, 1'b1);
+      `checkd(mx.b, 8'(77 + i));
+      `checkd(mx.e[1], 4'(i));
+      `checkd(mx.h, 16'(1000 + i));
+      `checkd(mx.n, 100000 + i);
+      `checkd(mx.q, 64'h1234_5678_9abc_0000 + 64'(i));
+      `checkd(mx.w == 100'h8_0000_0000_0000_0000_0000_0000 + 100'(i), 1'b1);
+      mx.a = 50;
+      mx.b = 51;
+      ok = mx.randomize() with { b == 1; b == 2; };
+      `checkd(ok, 0);
+      `checkd(mx.a, 8'd50);
+      `checkd(mx.b, 8'd51);
+      `checkd(mx.e[1], 4'(i));
     end
     $write("*-* All Finished *-*\n");
     $finish;
