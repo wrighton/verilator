@@ -36,6 +36,8 @@ module t (
   int fail_cons_eq[CYCLES];
   int fail_cons_nonover[CYCLES];
   int fail_cons_now[CYCLES];
+  int fail_cons_two[CYCLES];
+  int fail_cons_range[CYCLES];
 
   // The first occurrence may be on the tick the repetition starts
   assert property (@(posedge clk) a ##1 b [-> 1] |-> c)
@@ -54,6 +56,11 @@ module t (
   // Attempts waiting for one b fail on one tick, each on its own
   assert property (@(posedge clk) a |-> b [-> 1] ##0 c)
   else fail_cons_now[$sampled(cyc)]++;
+  // So do they after an antecedent of two ticks, and when a range of a boolean ends them
+  assert property (@(posedge clk) !b ##1 a |-> b [-> 1] ##0 c)
+  else fail_cons_two[$sampled(cyc)]++;
+  assert property (@(posedge clk) a |-> b [-> 1] ##[1:2] c)
+  else fail_cons_range[$sampled(cyc)]++;
 
   // Tick of the n'th b at or after 'from', or -1
   function automatic int nthB(int from, int n);
@@ -85,7 +92,9 @@ module t (
       int exp_cons[CYCLES];
       int exp_cons_nonover[CYCLES];
       int exp_cons_now[CYCLES];
-      int nexp[6];
+      int exp_cons_two[CYCLES];
+      int exp_cons_range[CYCLES];
+      int nexp[8];
       for (int s = 0; s < CYCLES; ++s) begin
         if (hist_a[s]) begin
           int t;
@@ -103,6 +112,14 @@ module t (
           if (t >= 0) expectAttemptFail(exp_cons_nonover, t + 2, hist_c[t+2]);
           t = nthB(s, 1);
           if (t >= 0) expectAttemptFail(exp_cons_now, t, hist_c[t]);
+          if (t >= 0 && t + 2 < CYCLES) begin
+            expectAttemptFail(exp_cons_range, t + 2, hist_c[t+1] || hist_c[t+2]);
+          end
+        end
+        if (!hist_b[s] && s + 1 < CYCLES && hist_a[s+1]) begin
+          int t;
+          t = nthB(s + 1, 1);
+          if (t >= 0) expectAttemptFail(exp_cons_two, t, hist_c[t]);
         end
       end
       nexp = '{default: 0};
@@ -114,12 +131,16 @@ module t (
         `checkd(fail_cons_eq[i], exp_cons[i]);
         `checkd(fail_cons_nonover[i], exp_cons_nonover[i]);
         `checkd(fail_cons_now[i], exp_cons_now[i]);
+        `checkd(fail_cons_two[i], exp_cons_two[i]);
+        `checkd(fail_cons_range[i], exp_cons_range[i]);
         nexp[0] += exp_delay1[i];
         nexp[1] += exp_delay2[i];
         nexp[2] += exp_range[i];
         nexp[3] += exp_cons[i];
         nexp[4] += exp_cons_nonover[i];
         nexp[5] += exp_cons_now[i];
+        nexp[6] += exp_cons_two[i];
+        nexp[7] += exp_cons_range[i];
       end
       // Failing ticks, or failures of a consequent, expected from the model, so each check
       // above is exercised
@@ -129,6 +150,8 @@ module t (
       `checkd(nexp[3], 24);
       `checkd(nexp[4], 28);
       `checkd(nexp[5], 24);
+      `checkd(nexp[6], 13);
+      `checkd(nexp[7], 12);
       $write("*-* All Finished *-*\n");
       $finish;
     end
