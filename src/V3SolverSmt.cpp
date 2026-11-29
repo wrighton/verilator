@@ -4397,6 +4397,31 @@ class SolverSmtLowering final : public V3SolverLowering {
             });
         });
     }
+    // Copies, into new variables of funcp, of the arrays arrVars and memberArrays a
+    // randomize() resizes, made by the statements added to copiesr before the size solve;
+    // returns the statements assigning them back, which a failed randomize() runs, so it
+    // leaves the arrays as they were (IEEE 1800-2023 18.6.3)
+    AstNodeStmt* newResizeUndop(AstFunc* const funcp, const VInsertionSet<AstVar*>& arrVars,
+                                const MemberArrays& memberArrays, AstNodeStmt*& copiesr) {
+        FileLine* const fl = funcp->fileline();
+        AstNodeStmt* undosp = nullptr;
+        const auto addArray = [&](AstVar* const arrVarp, const AstMemberRef* const mselp) {
+            AstVar* const copyVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vresized"), arrVarp->dtypep()};
+            copyVarp->funcLocal(true);
+            copyVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            funcp->addDeclsp(copyVarp);
+            copiesr = AstNode::addNext(
+                copiesr, new AstAssign{fl, new AstVarRef{fl, copyVarp, VAccess::WRITE},
+                                       newSiblingRefp(fl, arrVarp, mselp, VAccess::READ)});
+            undosp = AstNode::addNext(
+                undosp, new AstAssign{fl, newSiblingRefp(fl, arrVarp, mselp, VAccess::WRITE),
+                                      new AstVarRef{fl, copyVarp, VAccess::READ}});
+        };
+        for (AstVar* const arrVarp : arrVars) addArray(arrVarp, nullptr);
+        for (const auto& it : memberArrays) addArray(it.second->varp(), it.second);
+        return undosp;
+    }
     // Pin the sizes of the disabled arrays among arrVars and memberArrays
     void addFrozenSizePins(const VInsertionSet<AstVar*>& arrVars, const MemberArrays& memberArrays,
                            AstFunc* const randomizep, AstVar* const genp,
@@ -4763,6 +4788,10 @@ public:
             // A member object array is randomized with the outer object, after its resize
             sizePhase = !sizeArrayVars.empty() || !memberArrays.empty();
             if (sizePhase) {
+                AstNodeStmt* copiesp = nullptr;
+                AstNodeStmt* const undosp
+                    = newResizeUndop(randomizep, pinnedArrays, memberArrays, copiesp);
+                randomizep->addStmtsp(copiesp);
                 AstVar* const sizeOkVarp = addSizeSolvep(randomizep, genp);
                 // Every solved size is checked before any array is resized
                 if (AstTask* const checkAllTaskp = aggrCheckTaskp(nodep)) {
@@ -4795,9 +4824,15 @@ public:
                 randomizep->addStmtsp(new AstAssign{
                     fl, new AstVarRef{fl, finalOkVarp, VAccess::WRITE}, newSolverCallp(genp)});
 
-                beginValp = new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ},
-                                       new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
-                                                  new AstVarRef{fl, finalOkVarp, VAccess::READ}}};
+                randomizep->addStmtsp(new AstAssign{
+                    fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                    new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ},
+                               new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                                          new AstVarRef{fl, finalOkVarp, VAccess::READ}}}});
+                // A failed randomize() leaves the arrays as they were
+                randomizep->addStmtsp(new AstIf{
+                    fl, new AstLogNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}}, undosp});
+                beginValp = new AstVarRef{fl, fvarp, VAccess::READ};
             } else {
                 beginValp = newSolverCallp(genp);
             }
@@ -5049,6 +5084,10 @@ public:
             finalOkVarp->funcLocal(true);
             randomizeFuncp->addDeclsp(finalOkVarp);
 
+            AstNodeStmt* copiesp = nullptr;
+            AstNodeStmt* const undosp
+                = newResizeUndop(randomizeFuncp, sizedArrays, memberArrays, copiesp);
+            randomizeFuncp->addStmtsp(copiesp);
             // First pass: solve to determine sizes
             AstVar* const sizeOkVarp = addSizeSolvep(randomizeFuncp, localGenp);
             // Every solved size is checked before any array is resized
@@ -5218,6 +5257,9 @@ public:
                            new AstAnd{fl, new AstVarRef{fl, basicOkVarp, VAccess::READ},
                                       new AstVarRef{fl, sizeOkVarp, VAccess::READ}},
                            new AstVarRef{fl, finalOkVarp, VAccess::READ}}});
+            // A failed randomize() leaves the arrays as they were
+            randomizeFuncp->addStmtsp(new AstIf{
+                fl, new AstLogNot{fl, new AstVarRef{fl, retVarp, VAccess::READ}}, undosp});
         } else {
             VL_DO_DANGLING(capturedClonep->deleteTree(), capturedClonep);
 
