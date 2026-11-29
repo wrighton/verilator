@@ -4745,8 +4745,13 @@ public:
     bool isOverLimit() const { return m_overLimit; }
     // The automaton of a boolean true, of one match on its tick
     Nfa newTrueNfa() { return trueNfa(); }
-    // The automaton of nfa ##1 1, as an antecedent of |=> is that of |->
-    Nfa newDelayedNfa(const Nfa& nfa) { return concat(nfa, trueNfa()); }
+    // The automaton of nfa ##1 1, as an antecedent of |=> is that of |->, where an empty match
+    // of the antecedent does not start the consequent (IEEE 1800-2023 16.12.7)
+    Nfa newDelayedNfa(const Nfa& nfa) {
+        Nfa matches = nfa;
+        matches.m_nullable = false;
+        return concat(matches, trueNfa());
+    }
     // The sampled boolean of each guard bit
     std::vector<AstNodeExpr*> newAtomps() const {
         std::vector<AstNodeExpr*> atomps;
