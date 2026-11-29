@@ -1651,6 +1651,8 @@ VlSolverStatus VlRandomizer::checkFree(VlRNG& rngr, VlSolverSession& sess,
 
 void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
+        // A disabled var is state, its cycle paused (IEEE 1800-2023 18.4.2, 18.8)
+        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
@@ -1678,6 +1680,7 @@ void VlRandomizer::recordRandcValues() {
     // Only the final solve, of the final function-call solve round, picks the values
     if (funcPreRound() || m_sizeSolve) return;
     for (const auto& name : m_randcVarNames) {
+        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
