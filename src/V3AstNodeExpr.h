@@ -2467,7 +2467,8 @@ public:
     string emitVerilog() override { return "%kfirst_match(%l)"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
-    bool isMultiCycleSva() const override { return true; }
+    // The first match of a boolean is the boolean (IEEE 1800-2023 16.9.8)
+    bool isMultiCycleSva() const override { return exprp()->isMultiCycleSva(); }
 };
 class AstSFormatArg final : public AstNodeExpr {
     // Information for formatting each argument to AstSFormat,

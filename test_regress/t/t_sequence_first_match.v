@@ -57,6 +57,32 @@ module t (
   assert property (@(posedge clk) s_fm |-> (a & c))
     else count_fail6 <= count_fail6 + 1;
 
+  // Test: first_match of a boolean or a constant is that boolean, also in a nested property
+  // instance, a bounded always and a negation, failing as it does
+  property p_fm_b;
+    first_match(b);
+  endproperty
+  int fails_nested = 0, fails_nested_ref = 0;
+  assert property (@(posedge clk) a |-> p_fm_b)
+    else fails_nested <= fails_nested + 1;
+  assert property (@(posedge clk) a |-> b)
+    else fails_nested_ref <= fails_nested_ref + 1;
+  int fails_always = 0, fails_always_ref = 0;
+  assert property (@(posedge clk) a |-> always [0:2] first_match(b))
+    else fails_always <= fails_always + 1;
+  assert property (@(posedge clk) a |-> always [0:2] b)
+    else fails_always_ref <= fails_always_ref + 1;
+  int fails_const = 0, fails_const_ref = 0;
+  assert property (@(posedge clk) a |-> first_match(1'b0))
+    else fails_const <= fails_const + 1;
+  assert property (@(posedge clk) a |-> 1'b0)
+    else fails_const_ref <= fails_const_ref + 1;
+  int fails_not = 0, fails_not_ref = 0;
+  assert property (@(posedge clk) a |-> not first_match(b))
+    else fails_not <= fails_not + 1;
+  assert property (@(posedge clk) a |-> not b)
+    else fails_not_ref <= fails_not_ref + 1;
+
   always @(posedge clk) begin
 `ifdef TEST_VERBOSE
     $write("[%0t] cyc==%0d crc=%x a=%b b=%b c=%b d=%b\n",
@@ -76,6 +102,14 @@ module t (
       `checkd(count_fail4, 0);
       `checkd(count_fail5, 0);
       `checkd(count_fail6, 0);
+      `checkd(fails_nested, fails_nested_ref);
+      `checkd(fails_always, fails_always_ref);
+      `checkd(fails_const, fails_const_ref);
+      `checkd(fails_not, fails_not_ref);
+      `checkd(fails_nested_ref, 20);
+      `checkd(fails_always_ref, 30);
+      `checkd(fails_const_ref, 48);
+      `checkd(fails_not_ref, 28);
       $write("*-* All Finished *-*\n");
       $finish;
     end
