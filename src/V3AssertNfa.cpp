@@ -2621,47 +2621,68 @@ private:
     // AstSExpr with fixed cycle delays over boolean leaves (e.g. throughout).
     static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset,
                                 std::map<int, std::vector<AstNodeExpr*>>& out) {
+        return flattenFixedSeqLength(nodep, baseOffset, out) != FLATTEN_FAILED;
+    }
+    // flattenFixedSeq returning in the same pass fixedLength of the sequence, -1 if that has
+    // none (an implication leaf), or FLATTEN_FAILED, so it is linear in the sequence
+    static constexpr int FLATTEN_FAILED = -2;
+    static int flattenFixedSeqLength(AstNodeExpr* nodep, int baseOffset,
+                                     std::map<int, std::vector<AstNodeExpr*>>& out) {
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
-            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) return false;
+            if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) {
+                return FLATTEN_FAILED;
+            }
             const unsigned delayCycles = getConstUInt(delayp->lhsp());
-            if (delayp->isRangeDelay() && getConstUInt(delayp->rhsp()) != delayCycles)
-                return false;
+            if (delayp->isRangeDelay() && getConstUInt(delayp->rhsp()) != delayCycles) {
+                return FLATTEN_FAILED;
+            }
             int preLen = 0;
             if (AstNodeExpr* const prep = sexprp->preExprp()) {
-                if (!flattenFixedSeq(prep, baseOffset, out)) return false;
-                preLen = fixedLength(prep);
-                if (preLen < 0) return false;
+                preLen = flattenFixedSeqLength(prep, baseOffset, out);
+                if (preLen < 0) return FLATTEN_FAILED;
             }
-            return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out);
+            const int bodyLen
+                = flattenFixedSeqLength(sexprp->exprp(), baseOffset + preLen + delayCycles, out);
+            if (bodyLen < 0) return bodyLen;
+            return preLen + delayCycles + bodyLen;
         }
         if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
             // N iterations, each starting on the tick after the previous one ends
             // (IEEE 1800-2023 16.9.2)
-            const int len = fixedLength(repp->exprp());
             const int count = repp->maxCountp() || repp->unbounded()
                                   ? 0
                                   : static_cast<int>(getConstUInt(repp->countp()));
-            if (len < 0 || !count) return false;
-            for (int i = 0; i < count; ++i) {
-                if (!flattenFixedSeq(repp->exprp(), baseOffset + i * (len + 1), out)) return false;
+            if (!count) return FLATTEN_FAILED;
+            const int len = flattenFixedSeqLength(repp->exprp(), baseOffset, out);
+            if (len < 0) return FLATTEN_FAILED;
+            // The later iterations flatten as the first did
+            for (int i = 1; i < count; ++i) {
+                flattenFixedSeqLength(repp->exprp(), baseOffset + i * (len + 1), out);
             }
-            return true;
+            return count * (len + 1) - 1;
         }
-        if (fixedLength(nodep) >= 0 && (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect))) {
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
             // Both operands of fixed length hold their checks (IEEE 1800-2023 16.9.5, 16.9.6)
-            return flattenFixedSeq(VN_AS(nodep, NodeBiop)->lhsp(), baseOffset, out)
-                   && flattenFixedSeq(VN_AS(nodep, NodeBiop)->rhsp(), baseOffset, out);
+            const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+            if (andp && andp->propertyControl()) return FLATTEN_FAILED;
+            const int lhsLen
+                = flattenFixedSeqLength(VN_AS(nodep, NodeBiop)->lhsp(), baseOffset, out);
+            if (lhsLen < 0) return FLATTEN_FAILED;
+            const int rhsLen
+                = flattenFixedSeqLength(VN_AS(nodep, NodeBiop)->rhsp(), baseOffset, out);
+            if (rhsLen < 0 || (!andp && lhsLen != rhsLen)) return FLATTEN_FAILED;
+            return std::max(lhsLen, rhsLen);
         }
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
             // Over a single-cycle sequence, both conditions hold at that tick (IEEE 1800-2023
             // 16.9.9)
-            if (fixedLength(throughp->rhsp()) != 0 || !isPlainBoolean(throughp->lhsp())
-                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out)) {
-                return false;
+            if (!isPlainBoolean(throughp->lhsp())
+                || flattenFixedSeqLength(throughp->rhsp(), baseOffset, out) != 0) {
+                return FLATTEN_FAILED;
             }
             out[baseOffset].push_back(throughp->lhsp());
-            return true;
+            return 0;
         }
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
             // A boolean leaf if single-cycle, see newLeafCondp
@@ -2671,14 +2692,14 @@ private:
                 || !flattenFixedSeq(implp->lhsp(), 0, lhsChecks)
                 || !flattenFixedSeq(implp->rhsp(), 0, rhsChecks) || lhsChecks.size() != 1
                 || !lhsChecks.count(0) || rhsChecks.size() != 1 || !rhsChecks.count(0)) {
-                return false;
+                return FLATTEN_FAILED;
             }
             out[baseOffset].push_back(nodep);
-            return true;
+            return -1;  // As fixedLength
         }
-        if (!isPlainBoolean(nodep)) return false;
+        if (!isPlainBoolean(nodep)) return FLATTEN_FAILED;
         out[baseOffset].push_back(nodep);
-        return true;
+        return 0;
     }
 
 public:
