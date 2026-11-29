@@ -229,6 +229,17 @@ module t;
       `checkd(ok, 1);
       `checkd(sh.items[1].v, 50);
       `checkd(sh.y < 7'd10, 1'b1);
+      begin
+        // A disable soft of the member of one object goes with a soft constraint on that member
+        // of the object at a random index, which may be it
+        automatic int held = 0;
+        repeat (40) begin
+          ok = sh.randomize() with {disable soft items[1].v;};
+          `checkd(ok, 1);
+          held += int'(sh.r inside {1, 2, 4} && sh.items[sh.r].v < 7'd10);
+        end
+        `checkd(held < 20, 1'b1);
+      end
     end
     $write("*-* All Finished *-*\n");
     $finish;
