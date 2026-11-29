@@ -139,9 +139,9 @@ class WidthCommitVisitor final : public VNVisitor {
     //  AstNodeFTask::user2()    -> uint64_t. Non-zero if ever referenced (called)
     //  AstNew::user2()          -> uint64_t. Count of number of references, minus references in
     //  functions never called
+    //  AstVar::user3p()         -> AstNodeFTask*. Subroutine declaring the variable
     //  AstNodeFTask::user3()    -> Suspend state: 0=unknown, 1=in progress, 2=does not suspend,
     //  3=suspends (has a timing control, directly or in a callee)
-    //  AstVar::user3p()         -> AstNodeFTask*. Subroutine declaring the variable
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
@@ -167,9 +167,9 @@ class WidthCommitVisitor final : public VNVisitor {
     bool m_hierLifetimeErr = false;  // Reported a hierarchical reference to automatic variable
     std::vector<AstNew*> m_virtualNewsp;  // Instantiations of virtual classes
     std::vector<AstNodeFTask*> m_tasksp;  // All the tasks, we will check if they are ever called
-    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for timing controls
     std::vector<std::pair<AstVar*, std::string>> m_portDefaultps;  // Defaulted ports, task names
     std::unordered_set<std::string> m_defaultedTaskNames;  // Tasks given defaults by dotted calls
+    std::vector<AstAlways*> m_starAlwaysps;  // 'always @*' to check for timing controls
 
 public:
     // METHODS
@@ -674,6 +674,8 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
+            // Iterating removes the sensitivity, so keep that it was one
+            nodep->comboStar(true);
             // Defer the timing-control check until all task bodies have been visited
             m_starAlwaysps.push_back(nodep);
             if (nodep->keyword() == VAlwaysKwd::ALWAYS) nodep->keyword(VAlwaysKwd::ALWAYS_STAR);
@@ -1208,9 +1210,9 @@ public:
         // Were changing widthMin's, so the table is now somewhat trashed
         nodep->typeTablep()->clearCache();
         iterate(nodep);
-        warnStarAlwaysTiming();
         // Later passes may delete the subroutine declaring a wrongly referenced variable
         if (m_hierLifetimeErr) V3Error::abortIfErrors();
+        warnStarAlwaysTiming();
         deadCheckTasks();
         // A dotted call given a default may call a task of that name in another module in
         // each instance. Keep the defaults of such tasks for V3LinkDot to compare, see there.

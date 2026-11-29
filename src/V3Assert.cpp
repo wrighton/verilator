@@ -5607,16 +5607,22 @@ class AssertVisitor final : public VNVisitor {
             m_obsFlushp = AstNode::addNext(m_obsFlushp, newTaskFlushp(nodep->fileline()));
         }
         AstBegin* const scopep = VN_CAST(nodep->stmtsp(), Begin);
+        // V3WidthCommit removed the sensitivity of an 'always @*', which with no timing control
+        // runs as combinational logic. Not a process blocking in a call, which is not resumed
+        // from an event control.
+        AstAlways* const alwaysp = VN_CAST(nodep, Always);
+        const bool combStar = alwaysp && alwaysp->comboStar() && !alwaysp->sentreep()
+                              && !alwaysp->exists([](const AstNode* np) {  //
+                                     return np->isTimingControl();
+                                 });
         iterateChildren(nodep);
         // IEEE 1800-2023 16.4.2: The process resumes from its event control, or was declared by
         // an always_comb or always_latch and is resumed due to a transition on one of its
         // dependent signals.
-        if (AstAlways* const alwaysp = VN_CAST(nodep, Always)) {
-            if (alwaysp->stmtsp()
-                && (alwaysp->sentreep() || alwaysp->keyword() == VAlwaysKwd::ALWAYS_COMB
-                    || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH)) {
-                addResumeFlush(alwaysp);
-            }
+        if (alwaysp && alwaysp->stmtsp()
+            && (alwaysp->sentreep() || combStar || alwaysp->keyword() == VAlwaysKwd::ALWAYS_COMB
+                || alwaysp->keyword() == VAlwaysKwd::ALWAYS_LATCH)) {
+            addResumeFlush(alwaysp);
         }
         addObsFlushes(scopep);
     }
