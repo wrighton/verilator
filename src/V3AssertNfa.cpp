@@ -7527,10 +7527,6 @@ class AssertNfaVisitor final : public VNVisitor {
         const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
         const AstSAnd* const andp = VN_CAST(biopp, SAnd);
         if (andp && andp->propertyControl()) return BoolSeqLowering::NONE;
-        // Only below a sequence 'or', so a property with only booleans is still built here
-        if (!underLogical && !VN_IS(backp, SOr) && !VN_IS(backp, LogAnd) && !VN_IS(backp, LogOr)) {
-            return BoolSeqLowering::NONE;
-        }
         // An 'or' of booleans that both hold is two matches of a sequence, which only count
         // where the matches are counted, in an element of a sequence or an operand of
         // 'within', 'intersect' or 'throughout'
@@ -7619,7 +7615,6 @@ class AssertNfaVisitor final : public VNVisitor {
         if (assertp->immediate()) return;
 
         lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
-
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp) return;
         // Not of a property V3AssertPre lowers, see below
