@@ -2465,6 +2465,18 @@ void VlRandomizer::clearConstraints() {
     m_softConstraints.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     m_frozenPins.clear();  // Likewise re-added
+    // What was registered under the arrays clear_elem_vars() named, as they may hold other
+    // objects now, so objects that were removed or replaced are not referenced. Unregistered
+    // here rather than at a clear_elem_vars() of the next call, which would also unregister
+    // the members of their objects an earlier setup of that call registered by another path.
+    for (const std::string& arrayName : m_elemVarsCleared) {
+        const std::string prefix = arrayName + ".";
+        auto it = m_vars.lower_bound(prefix);
+        while (it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0) {
+            it = m_vars.erase(it);
+        }
+    }
+    m_elemVarsCleared.clear();
     // Keep m_vars for class member randomization
 }
 
@@ -2479,12 +2491,8 @@ void VlRandomizer::clearAll() {
 
 void VlRandomizer::clear_elem_vars(const std::string& arrayName) {
     // Registered as "<arrayName>.<index>.<field>", and again for the objects the array holds
-    // at each randomize(), so objects that were removed or replaced are not referenced
-    const std::string prefix = arrayName + ".";
-    auto it = m_vars.lower_bound(prefix);
-    while (it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0) {
-        it = m_vars.erase(it);
-    }
+    // at each randomize(), as the next clearConstraints() unregisters them
+    m_elemVarsCleared.emplace(arrayName);
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
