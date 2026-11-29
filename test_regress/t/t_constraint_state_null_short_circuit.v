@@ -9,9 +9,9 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
 // verilog_format: on
 
-// A member read through a null class handle in a constraint guard fails the randomization only
-// where it is evaluated: not in an operand an &&, || or -> does not evaluate (IEEE 1800-2023
-// 11.4.7, 18.5.12)
+// A member read through a null class handle in a constraint fails the randomization only where
+// it is evaluated: not in an operand a ?:, &&, || or -> does not evaluate (IEEE 1800-2023
+// 11.4.7, 11.4.11, 18.5.12)
 
 class O;
   bit en;
@@ -35,6 +35,36 @@ class GuardAnd;
   constraint c {
     ((a.en && b.en) == 0) -> k == 3;
   }
+endclass
+
+// Values over handle states
+class ValueCond;
+  rand O a;
+  rand O b;
+  rand O c;
+  rand bit [3:0] k;
+  constraint cc {k == ((a.en ? b.en : c.en) ? 1 : 2);}
+endclass
+
+class ValueAnd;
+  rand O a;
+  rand O b;
+  rand bit [3:0] k;
+  constraint c {k == ((a.en && b.en) ? 1 : 2);}
+endclass
+
+class ValueOr;
+  rand O a;
+  rand O b;
+  rand bit [3:0] k;
+  constraint c {k == ((a.en || b.en) ? 1 : 2);}
+endclass
+
+class ValueIf;
+  rand O a;
+  rand O b;
+  rand bit [3:0] k;
+  constraint c {k == ((a.en -> b.en) ? 1 : 2);}
 endclass
 
 // A guard's && is false where either operand is, and its || true where either is, also where
@@ -87,6 +117,10 @@ module t;
   SiftAndRev sar;
   SiftOr so;
   SiftOrRev sor;
+  ValueCond vc;
+  ValueAnd va;
+  ValueOr vo;
+  ValueIf vi;
 
   initial begin
     // The consequent of a false antecedent is not read
@@ -111,6 +145,64 @@ module t;
     ok = ga.randomize();
     `checkd(ok, 1);
     `checkd(ga.k, 3);
+
+    // The arm a ?: does not select is not read
+    vc = new;
+    vc.a = new;
+    vc.b = new;
+    vc.a.en = 1;
+    vc.b.en = 1;
+    vc.k = 9;
+    ok = vc.randomize();
+    `checkd(ok, 1);
+    `checkd(vc.k, 1);
+    // A null condition is read
+    vc.a = null;
+    vc.k = 9;
+    ok = vc.randomize();
+    `checkd(ok, 0);
+    `checkd(vc.k, 9);
+
+    va = new;
+    va.a = new;
+    va.a.en = 0;
+    va.k = 9;
+    ok = va.randomize();
+    `checkd(ok, 1);
+    `checkd(va.k, 2);
+    va.a.en = 1;
+    va.k = 9;
+    ok = va.randomize();
+    `checkd(ok, 0);
+    `checkd(va.k, 9);
+
+    vo = new;
+    vo.a = new;
+    vo.a.en = 1;
+    vo.k = 9;
+    ok = vo.randomize();
+    `checkd(ok, 1);
+    `checkd(vo.k, 1);
+    vo.a.en = 0;
+    vo.k = 9;
+    ok = vo.randomize();
+    `checkd(ok, 0);
+    `checkd(vo.k, 9);
+
+    vi = new;
+    vi.a = new;
+    vi.a.en = 0;
+    vi.k = 9;
+    ok = vi.randomize();
+    `checkd(ok, 1);
+    `checkd(vi.k, 1);
+    vi.a.en = 1;
+    vi.b = new;
+    vi.b.en = 0;
+    vi.k = 9;
+    ok = vi.randomize();
+    `checkd(ok, 1);
+    `checkd(vi.k, 2);
 
     // With a null, a false operand decides an &&, a true one an ||, in either order
     sa = new;
