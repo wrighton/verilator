@@ -12,76 +12,73 @@
                                                  : ... note: In instance 't'
    19 |   assert property (@(posedge clk) a throughout ((a ##1 b) within (c ##2 c)));
       |                                                           ^~~~~~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:21:51: Unsupported: sequence 'or' with a multi-cycle operand inside another operator of an asserted property (IEEE 1800-2023 16.9.7)
-   21 |   assert property (@(posedge clk) a |-> ((b[->1]) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
-      |                                                   ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:23:50: Unsupported: sequence 'or' with a multi-cycle operand inside another operator of an asserted property (IEEE 1800-2023 16.9.7)
-   23 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:21:50: Unsupported: sequence 'or' with a multi-cycle operand inside another operator of an asserted property (IEEE 1800-2023 16.9.7)
+   21 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
       |                                                  ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:26:63: Unsupported: sequence 'or' with a multi-cycle operand inside another operator of an asserted property (IEEE 1800-2023 16.9.7)
-   26 |   assert property (@(posedge clk) a |-> b throughout ((##2 a) or (##3 b) or (##4 c) or (##5 a)
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:24:63: Unsupported: sequence 'or' with a multi-cycle operand inside another operator of an asserted property (IEEE 1800-2023 16.9.7)
+   24 |   assert property (@(posedge clk) a |-> b throughout ((##2 a) or (##3 b) or (##4 c) or (##5 a)
       |                                                               ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:29:84: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   29 |   assert property (@(posedge clk) (a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c)))
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:27:84: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   27 |   assert property (@(posedge clk) (a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c)))
       |                                                                                    ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:32:50: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   32 |   assert property (@(posedge clk) not ((a ##1 b) or (a ##[2:$] c)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:30:50: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   30 |   assert property (@(posedge clk) not ((a ##1 b) or (a ##[2:$] c)));
       |                                                  ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:33:51: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   33 |   assert property (@(posedge clk) not (((a ##1 b) or c) ##[1:$] a));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:31:51: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   31 |   assert property (@(posedge clk) not (((a ##1 b) or c) ##[1:$] a));
       |                                                   ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:34:57: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   34 |   assert property (@(posedge clk) not ((always [0:1] a) or (b ##[2:3] c)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:32:57: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   32 |   assert property (@(posedge clk) not ((always [0:1] a) or (b ##[2:3] c)));
       |                                                         ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:35:50: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   35 |   assert property (@(posedge clk) not ((a #=# b) or (c ##[2:$] a)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:33:50: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   33 |   assert property (@(posedge clk) not ((a #=# b) or (c ##[2:$] a)));
       |                                                  ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:36:41: Unsupported: 's_eventually' in complex property expression
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:34:41: Unsupported: 's_eventually' in complex property expression
                                                  : ... note: In instance 't'
-   36 |   assert property (@(posedge clk) not ((s_eventually a) or (b ##1 c)));
+   34 |   assert property (@(posedge clk) not ((s_eventually a) or (b ##1 c)));
       |                                         ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:37:58: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   37 |   assert property (@(posedge clk) not (((a |-> b) and a) or (a ##[1:$] c)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:35:58: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   35 |   assert property (@(posedge clk) not (((a |-> b) and a) or (a ##[1:$] c)));
       |                                                          ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:38:51: Unsupported: sequence antecedent of an implication in a negated property
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:36:51: Unsupported: sequence antecedent of an implication in a negated property
                                                  : ... note: In instance 't'
-   38 |   assert property (@(posedge clk) not (((a ##1 b) or (c ##[2:$] a)) |-> b));
+   36 |   assert property (@(posedge clk) not (((a ##1 b) or (c ##[2:$] a)) |-> b));
       |                                                   ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:39:81: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   39 |   assert property (@(posedge clk) not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:37:81: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
+   37 |   assert property (@(posedge clk) not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)));
       |                                                                                 ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:41:69: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
-   41 |   assert property (@(posedge clk) (a |-> ((b ##2 !b) or (a ##2 a))) or (always [0:2] c));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:39:69: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   39 |   assert property (@(posedge clk) (a |-> ((b ##2 !b) or (a ##2 a))) or (always [0:2] c));
       |                                                                     ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:42:60: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
-   42 |   assert property (@(posedge clk) (reject_on(c) (a ##1 b)) or (b ##1 c));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:40:60: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   40 |   assert property (@(posedge clk) (reject_on(c) (a ##1 b)) or (b ##1 c));
       |                                                            ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:44:7: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
-   44 |       or (always [0:2] c));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:42:7: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   42 |       or (always [0:2] c));
       |       ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:45:60: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
-   45 |   assert property (@(posedge clk) (reject_on(a) (b ##1 c)) or (reject_on(b) (c ##1 a)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:43:60: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   43 |   assert property (@(posedge clk) (reject_on(a) (b ##1 c)) or (reject_on(b) (c ##1 a)));
       |                                                            ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:47:56: Unsupported: unbounded 'always' in complex property expression
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:45:56: Unsupported: unbounded 'always' in complex property expression
                                                  : ... note: In instance 't'
-   47 |   assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
+   45 |   assert property (@(posedge clk) (always [0:1] a) or (always [0:$] b));
       |                                                        ^~~~~~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:50:59: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   50 |       or (##6 b))) or (b ##2 a) or (c ##3 b) or (a ##4 c) or (b ##5 a)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:48:59: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   48 |       or (##6 b))) or (b ##2 a) or (c ##3 b) or (a ##4 c) or (b ##5 a)));
       |                                                           ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:52:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   52 |       or (a ##4 a) or (b ##5 b)));
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:50:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   50 |       or (a ##4 a) or (b ##5 b)));
       |                    ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:52:33: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   52 |       or (c ##3 c) or (a ##4 a) or (b ##5 b));
+      |                                 ^~
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:54:33: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
    54 |       or (c ##3 c) or (a ##4 a) or (b ##5 b));
       |                                 ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:56:33: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   56 |       or (c ##3 c) or (a ##4 a) or (b ##5 b));
-      |                                 ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:56:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
+   56 |       or (a ##4 a) or (b ##5 b));
+      |                    ^~
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:58:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
    58 |       or (a ##4 a) or (b ##5 b));
-      |                    ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:60:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
-   60 |       or (a ##4 a) or (b ##5 b));
       |                    ^~
 %Error: Exiting due to

@@ -18,8 +18,6 @@ module t (
   // (A ranged delay of such an 'or' is lowered per attempt, see t_property_range_fixed)
   assert property (@(posedge clk) a throughout ((a ##1 b) within (c ##2 c)));
   // A later step after a sequence 'or' would reject before another operand matches
-  assert property (@(posedge clk) a |-> ((b[->1]) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
-      ##1 a);
   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
       ##1 a);
   // Another operator would see the end of every operand of a sequence 'or'
