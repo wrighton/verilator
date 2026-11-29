@@ -1,0 +1,37 @@
+%Error: t/t_constraint_mode_static_scope_bad.v:47:10: Cannot call constraint_mode() of non-static constraint 'k' without object (IEEE 1800-2023 8.23)
+                                                    : ... note: In instance 't'
+                                                    : ... The class scope reaches the object only in class 'D' and the classes derived from it
+   47 |     D::k.constraint_mode(0);   
+      |          ^~~~~~~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_mode_static_scope_bad.v:14:7: Cannot call constraint_mode() of non-static constraint 'k' from a static method 'own' without object (IEEE 1800-2023 8.10)
+                                                   : ... note: In instance 't'
+                                                   : ... constraint_mode() applies to the object holding the constraint (IEEE 1800-2023 18.9)
+   14 |     k.constraint_mode(0);   
+      |       ^~~~~~~~~~~~~~~
+%Error: t/t_constraint_mode_static_scope_bad.v:20:10: Cannot call constraint_mode() of non-static constraint 'k' from a static method 'derived' without object (IEEE 1800-2023 8.10)
+                                                    : ... note: In instance 't'
+                                                    : ... constraint_mode() applies to the object holding the constraint (IEEE 1800-2023 18.9)
+   20 |     D::k.constraint_mode(0);   
+      |          ^~~~~~~~~~~~~~~
+%Error: t/t_constraint_mode_static_scope_bad.v:26:10: Cannot call constraint_mode() of non-static constraint 'k' without object (IEEE 1800-2023 8.23)
+                                                    : ... note: In instance 't'
+                                                    : ... The class scope reaches the object only in class 'D' and the classes derived from it
+   26 |     D::k.constraint_mode(0);   
+      |          ^~~~~~~~~~~~~~~
+%Error: t/t_constraint_mode_static_scope_bad.v:35:10: Cannot call constraint_mode() of non-static constraint 'k' without object (IEEE 1800-2023 8.23)
+                                                    : ... note: In instance 't'
+                                                    : ... The class scope reaches the object only in class 'D' and the classes derived from it
+   35 |     D::k.constraint_mode(0);   
+      |          ^~~~~~~~~~~~~~~
+%Error: t/t_constraint_mode_static_scope_bad.v:38:17: Cannot call constraint_mode() of non-static constraint 'k' without object (IEEE 1800-2023 8.23)
+                                                    : ... note: In instance 't'
+                                                    : ... The class scope reaches the object only in class 'D' and the classes derived from it
+   38 |     return D::k.constraint_mode();   
+      |                 ^~~~~~~~~~~~~~~
+%Error: t/t_constraint_mode_static_scope_bad.v:41:5: Cannot call constraint_mode() of all constraints from a static method 'all' without object (IEEE 1800-2023 8.10)
+                                                   : ... note: In instance 't'
+                                                   : ... constraint_mode() applies to the object holding the constraint (IEEE 1800-2023 18.9)
+   41 |     constraint_mode(0);   
+      |     ^~~~~~~~~~~~~~~
+%Error: Exiting due to
