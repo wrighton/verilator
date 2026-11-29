@@ -1,7 +1,7 @@
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:19:38: Unsupported: goto repetition range followed by a later sequence element in a property (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:19:37: Unsupported: goto repetition range followed by a later sequence element in a property (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   19 |     @(posedge clk) a |-> b [-> 1: 2] ##1 a;
-      |                                      ^~
+   19 |     @(posedge clk) not (b [-> 1: 2] ##1 a);
+      |                                     ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:22:45: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'

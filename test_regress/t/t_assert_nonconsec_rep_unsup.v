@@ -9,10 +9,12 @@ module t (
 );
   logic a, b, c, d;
 
-  // A step after a nonconsecutive repetition that must reject
+  // A step after a nonconsecutive repetition that must reject, in a negated property
+  assert property (@(posedge clk) not (a [= 2] ##1 b));
+
+  // Supported: the attempts of each are told apart
   assert property (@(posedge clk) a [= 2] ##1 b);
   assert property (@(posedge clk) c |-> a [= 2] ##1 b);
-  assert property (@(posedge clk) not (a [= 2] ##1 b));
   assert property (@(posedge clk) c |-> (a [= 2] or d) ##1 b);
   assert property (@(posedge clk) c |-> (a [= 2] ##1 b) and d);
 

@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_assert_nonconsec_zero_min_unsup.v:18:47: Unsupported: zero min count in nonconsecutive repetition range (IEEE 1800-2023 16.9.2).
+                                                               : ... note: In instance 't'
+   18 |   assert property (@(posedge clk) a |-> ##1 b [= 0: 2]);
+      |                                               ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_nonconsec_zero_min_unsup.v:20:42: Unsupported: nonconsecutive repetition followed by a later sequence element outside an implication antecedent (IEEE 1800-2023 16.9.2)
+                                                               : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) not (b [= 0: 2] ##0 c));
+      |                                          ^~
+%Error-UNSUPPORTED: t/t_assert_nonconsec_zero_min_unsup.v:17:43: Unsupported: [=M:N] nonconsecutive range repetition (IEEE 1800-2023 16.9.2)
+                                                               : ... note: In instance 't'
+   17 |   assert property (@(posedge clk) a |-> b [= 0: 2]);
+      |                                           ^~
+%Error: Exiting due to
