@@ -1189,6 +1189,50 @@ class ConstraintExprVisitor final : public VNVisitor {
         return exprp;
     }
 
+    // Whether index indexp of array arrayp is random: whether it reads a variable the solver
+    // randomizes, or a member through a random handle the array is not read through, which may
+    // be null where the array's are not. A member is read by its own variable, not by the
+    // handles of the array it is reached through, which may be random objects.
+    static bool isRandIndexOf(const AstNodeExpr* indexp, const AstNodeExpr* arrayp) {
+        std::vector<const AstNodeExpr*> arrayHandlesp;  // Handles the array is read through
+        for (const AstNodeExpr* pathp = arrayp; pathp;) {
+            if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+                arrayHandlesp.push_back(refp->fromp());
+                pathp = refp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                pathp = selp->fromp();
+            } else {
+                break;
+            }
+        }
+        std::unordered_set<const AstNode*> handlesp;  // Expressions a member is reached through
+        bool offPath = false;  // A member is read through a random handle the array is not
+        indexp->foreach([&](const AstMemberRef* refp) {
+            handlesp.emplace(refp->fromp());
+            // The variable of the handle, of an array element for an element; a state handle
+            // reads its members as state, also through random handles, each checked itself
+            const AstNodeExpr* handleVarp = refp->fromp();
+            while (const AstNodeSel* const selp = VN_CAST(handleVarp, NodeSel)) {
+                handleVarp = selp->fromp();
+            }
+            const AstNodeVarRef* const handleVarRefp = VN_CAST(handleVarp, NodeVarRef);
+            const AstMemberRef* const handleMemberp = VN_CAST(handleVarp, MemberRef);
+            const bool randHandle
+                = (handleVarRefp && handleVarRefp->varp()->rand().isRandomizable())
+                  || (handleMemberp && handleMemberp->varp()->rand().isRandomizable());
+            offPath |= randHandle
+                       && std::none_of(arrayHandlesp.begin(), arrayHandlesp.end(),
+                                       [&](const AstNodeExpr* handlep) {
+                                           return handlep->sameTree(refp->fromp());
+                                       });
+        });
+        return offPath || indexp->exists([&](const AstNodeVarRef* refp) {
+            return !handlesp.count(refp)
+                   && (refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg());
+        }) || indexp->exists([&](const AstMemberRef* refp) {
+            return !handlesp.count(refp) && refp->varp()->rand().isRandomizable();
+        });
+    }
     // Element of a dynamic array or queue, counted from the front
     void visitElementSel(AstNodeSel* nodep) {
         if (editFormat(nodep)) return;
@@ -1994,12 +2038,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // which can be over-marked in sum/with expansion contexts). A
         // std::randomize() with-clause argument carries no rand qualifier of
         // its own but is still part of the solve.
-        bool indexIsRand = false;
-        nodep->bitp()->foreach([&](const AstNodeVarRef* vrefp) {
-            if (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg()) {
-                indexIsRand = true;
-            }
-        });
+        const bool indexIsRand = isRandIndexOf(nodep->bitp(), nodep->fromp());
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp
