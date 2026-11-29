@@ -126,6 +126,9 @@ class V3Global final {
     bool m_useRandomizeMethods = false;  // Need to define randomize() class methods
     bool m_hasPrintedObjects = false;  // Design has format args printed with to_string()
     uint64_t m_currentHierBlockCost = 0;  // Total cost of this hier block, used for scheduling
+    // For a --hierarchical plan, input files each input file needs for macros or directives;
+    // under "", those every hierarchical Verilation needs for their configuration
+    std::unordered_map<string, std::unordered_set<string>> m_hierInputDeps;
 
     static std::atomic<uint64_t> s_opCount;  // Pseudo-instruction/operation count
 
@@ -183,6 +186,15 @@ public:
     void needTraceDumper(bool flag) { m_needTraceDumper = flag; }
     bool dpi() const VL_MT_SAFE { return m_dpi; }
     void dpi(bool flag) { m_dpi = flag; }
+    // Whether reading the input files records their dependencies for a --hierarchical plan
+    bool hierInputDepsOn() const { return opt.hierarchical() && !opt.hierChild(); }
+    void hierInputDep(const string& filename, const string& depFilename) {
+        if (depFilename.empty() || depFilename == filename || !hierInputDepsOn()) return;
+        m_hierInputDeps[filename].emplace(depFilename);
+    }
+    const std::unordered_map<string, std::unordered_set<string>>& hierInputDeps() const {
+        return m_hierInputDeps;
+    }
     bool libComboCache() const { return m_libComboCache; }
     void libComboCache(bool flag) { m_libComboCache = flag; }
     bool usesDpiCache() const { return m_usesDpiCache; }
