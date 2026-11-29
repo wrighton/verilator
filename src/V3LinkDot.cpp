@@ -5921,6 +5921,40 @@ class LinkDotResolveVisitor final : public VNVisitor {
             }
         } else if (const AstNodeVarRef* const varRefp = VN_CAST(selp, NodeVarRef)) {
             return varRefp->varp()->childDTypep()->elemDTypep();
+        } else if (const AstNodeFTaskRef* const ftaskRefp = VN_CAST(selp, NodeFTaskRef)) {
+            // The type a function returns, of a method of the class of the object it is
+            // called on, as that object's type declares it
+            const AstNodeFTask* ftaskp = ftaskRefp->taskp();
+            if (const AstMethodCall* const callp = VN_CAST(selp, MethodCall)) {
+                const AstNodeDType* const fromDtp = getExprDTypep(callp->fromp());
+                if (!fromDtp) return nullptr;
+                // Type references may remain unresolved in the primary pass, and a method of a
+                // parameterized class returns its type once the class is specialized
+                if (m_statep->forPrimary()
+                    && (!fromDtp->skipRefOrNullp() || isParamedClassRefDType(fromDtp))) {
+                    m_ds.m_unresolvedClass = true;
+                    return nullptr;
+                }
+                const AstClassRefDType* const classRefp
+                    = VN_CAST(fromDtp->skipRefOrNullp(), ClassRefDType);
+                if (!classRefp) return nullptr;
+                if (m_statep->forPrimary() && hasUnresolvedBase(classRefp->classp())) {
+                    m_ds.m_unresolvedClass = true;
+                    return nullptr;
+                }
+                // The last found overrides those of the base classes
+                ftaskp = nullptr;
+                classRefp->classp()->foreachMember(
+                    [&ftaskp, name = callp->name()](AstClass*, AstFunc* funcp) {
+                        if (funcp->name() == name) ftaskp = funcp;
+                    });
+            }
+            if (ftaskp && ftaskp->fvarp()) {
+                // The return type of a function not visited yet is linked in a later pass,
+                // which the caller defers to
+                const AstNodeDType* const dtypep = ftaskp->fvarp()->subDTypep();
+                return dtypep->skipRefOrNullp() ? dtypep->elemDTypep() : dtypep;
+            }
         }
         return nullptr;
     }

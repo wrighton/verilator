@@ -7924,6 +7924,9 @@ class WidthVisitor final : public VNVisitor {
             methodCallLValueRecurse(nodep, ichildp->fromp(), access);
         } else if (VN_IS(childp, LambdaArgRef) || VN_IS(childp, FuncRef)) {
             // NOP
+        } else if (VN_IS(childp, MethodCall)
+                   && VN_IS(childp->dtypep()->skipRefp(), ClassRefDType)) {
+            // NOP: the object a method returns a handle to (IEEE 1800-2023 18.6)
         } else {
             UINFO(1, "    Related node: " << childp);
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Non-variable on LHS of built-in method '"
@@ -8194,13 +8197,6 @@ class WidthVisitor final : public VNVisitor {
                 }
             }
             hasNonNullArgs = true;
-            // V3LinkDot repeated the target in each argument, so it is evaluated more than once
-            if (fromp && !fromp->isPure()) {
-                nodep->v3warn(
-                    E_UNSUPPORTED,
-                    "Unsupported: 'randomize()' argument list on a target with side effects");
-                return;
-            }
             if (!VN_IS(exprp, VarRef) && !VN_IS(exprp, MemberRef)) {
                 argp->v3error("'randomize()' argument must be a variable contained in "
                               << containerp->prettyNameQ());
@@ -8223,7 +8219,14 @@ class WidthVisitor final : public VNVisitor {
                 // All variables selected from the target must be randomizable
                 if (!randVarp->isRand()) randVarp->rand(VRandAttr::RAND_INLINE);
             }
-            if (!supported) {
+            if (!supported && fromp && !fromp->isPure()) {
+                // V3Randomize evaluates such a target once, so must find the copy of it that
+                // V3LinkDot put in each argument
+                nodep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: 'randomize()' argument list on a target with side effects");
+                return;
+            } else if (!supported) {
                 argp->v3warn(E_UNSUPPORTED,
                              "Unsupported: Non-variable expression as 'randomize()' argument");
                 VL_DO_DANGLING(argp->unlinkFrBack()->deleteTree(), argp);
