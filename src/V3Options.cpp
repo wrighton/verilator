@@ -1616,6 +1616,11 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-hierarchical-child", Set, &m_hierChild);
     DECL_OPTION("-hierarchical-params-file", CbVal,
                 [this](const char* optp) { m_hierParamsFile.push_back({optp, work()}); });
+    DECL_OPTION("-hierarchical-time-precision", CbVal, [this, fl](const char* valp) {
+        bool bad;
+        m_hierTimePrecision = VTimescale{valp, bad};
+        if (bad) fl->v3error("--hierarchical-time-precision must be a time precision: " << valp);
+    });
 
     DECL_OPTION("-I", CbPartialMatch, [this, &optdir](const char* optp) {
         addIncDirUser(parseFileArg(optdir, optp));
