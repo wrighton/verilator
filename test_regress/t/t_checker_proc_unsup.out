@@ -1,0 +1,20 @@
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:23:16: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   23 |     if (c) chk u_if (clk, a);
+      |                ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:29:11: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   29 |       chk u_loop (clk, b);
+      |           ^~~~~~
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:34:32: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   34 |   always_ff @(posedge clk) chk u_ff (.clk(clk), .a(a));
+      |                                ^~~~
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:37:29: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   37 |   always @(posedge clk) chk u_range[1:0] (clk, a);
+      |                             ^~~~~~~
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:40:37: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   40 |   always @(posedge clk) chk_noports u_noports ();
+      |                                     ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_checker_proc_unsup.v:43:29: Unsupported: instance in procedural code; only a checker instance is legal here (IEEE 1800-2023 17.3).
+   43 |   always @(posedge clk) chk u_star (.*);
+      |                             ^~~~~~
+%Error: Exiting due to
