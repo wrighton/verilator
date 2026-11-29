@@ -4866,7 +4866,7 @@ private:
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
             VCMethod::RANDOMIZER_CLEAR_ELEM_VARS,
             new AstCExpr{fl, AstCExpr::Pure{}, "\"" + smtName + "\""}};
-        clearp->dtypeSetVoid();
+        clearp->dtypeSetBit();
         AstNodeStmt* stmtsp
             = new AstAssign{fl, new AstVarRef{fl, iterVarp, VAccess::WRITE}, new AstConst{fl, 0}};
 
@@ -4930,8 +4930,8 @@ private:
             stmtsp = AstNode::addNext(firstStmtp, stmtsp);
             loopp->addStmtsp(nextp->makeStmt());
         }
-        initp->addStmtsp(clearp->makeStmt());
-        initp->addStmtsp(nonNullp ? new AstIf{fl, nonNullp, stmtsp} : stmtsp);
+        initp->addStmtsp(
+            new AstIf{fl, clearp, nonNullp ? new AstIf{fl, nonNullp, stmtsp} : stmtsp});
     }
 
     void createSolverVarHandle(AstVar* const varp, const bool structSelOrCMeth,
