@@ -1,0 +1,21 @@
+%Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:25:26: Unsupported: Non-variable expression as 'randomize()' argument
+   25 |     return randomize(a[1].x);
+      |                          ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:35:19: Unsupported: Non-variable on LHS of built-in method 'randomize'
+                                                             : ... note: In instance 't'
+   35 |     i = Foo'(foo).randomize();
+      |                   ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:36:20: Unsupported: Non-variable on LHS of built-in method 'randomize'
+                                                             : ... note: In instance 't'
+   36 |     i = h.all()[1].randomize();
+      |                    ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:38:38: Unsupported: Non-variable expression as 'randomize()' argument
+                                                             : ... note: In instance 't'
+   38 |     i = h.pick(0).randomize(h.pick(1).x);
+      |                                      ^
+%Error-UNSUPPORTED: t/t_randomize_method_result_unsup.v:39:38: Unsupported: Non-variable expression as 'randomize()' argument
+                                                             : ... note: In instance 't'
+   39 |     i = h.pick(0).randomize(h.first().x);
+      |                                      ^
+%Error: Exiting due to
