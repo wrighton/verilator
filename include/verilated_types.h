@@ -2026,6 +2026,8 @@ public:
     static constexpr size_t MAX_OBLIGATIONS = 64;
     // Most states of an automaton, a bit of a word of the threads each
     static constexpr size_t MAX_STATES = 64;
+    // Most operands of an obligation of a property 'or' or 'and', a tag bit of its threads each
+    static constexpr size_t MAX_OPERANDS = 8;
 
 private:
     // TYPES
@@ -2043,6 +2045,15 @@ private:
         QData m_finals[2];  // States ending a match, of the antecedent and the consequent
         QData m_consequentStart;  // Threads of a new obligation
         bool m_negated;  // An obligation fails on a match of its threads, passes without one
+        // Of an obligation of operands, of a property 'or' or 'and' of operands with disjoint
+        // states: each operand decides on its own as an obligation does, and an operand
+        // deciding the other way than the connective would sets its tag bit, a highest bit
+        QData m_vacuousFinals;  // States ending a match vacuously: an antecedent not holding
+        IData m_operands;  // Operands, or 0 if not of operands
+        bool m_and;  // An 'and' of the operands, else an 'or'
+        bool m_vacuity;  // All operands are implications, so the obligation can be vacuous
+        QData m_operandNegations;  // The operands negated
+        QData m_operandMasks[MAX_OPERANDS];  // The states of each operand
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
@@ -2075,6 +2086,8 @@ private:
     void stepMerged(const Tick& tick, const VlAssertAttempts& cur, QData antecedentStart,
                     bool start, bool keep);
     void addObligation(Group& groupr, QData threads);
+    static int stepOperands(const Tick& tick, QData threads, QData& nextr) VL_PURE;
+    static bool vacuousStart(const Tick& tick) VL_PURE;
     bool lessState(const Group& a, const Group& b) const;
     bool sameState(const Group& a, const Group& b) const;
     void mergeGroups();
