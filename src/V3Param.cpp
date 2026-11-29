@@ -5274,7 +5274,9 @@ class ParamVisitor final : public VNVisitor {
         for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             if (AstCell* const cellp = VN_CAST(stmtp, Cell)) {
                 // An arrayed instance is replaced by its elements
-                if (!cellp->rangep()) itemsr.m_cells.emplace(cellp->name(), cellp);
+                if (!cellp->rangep() || cellp->arrayIdx() >= 0) {
+                    itemsr.m_cells.emplace(cellp->name(), cellp);
+                }
             } else if (AstVar* const varp = VN_CAST(stmtp, Var)) {
                 itemsr.m_vars.emplace(varp->name(), varp);
                 itemsr.m_ifacePorts |= varp->isIfaceRef();
@@ -5614,6 +5616,16 @@ class ParamVisitor final : public VNVisitor {
             // Expand the instance array into its elements, cells to specialize if nested
             expandCellArrayDimensions(nodep, ifaceVarp, nodep->rangep(), "", 0);
             m_nestedSpecializedModps.erase(m_modp);
+            // The elements are plain instances, for type queries through them
+            const auto itemsIt = m_moduleItems.find(m_modp);
+            if (itemsIt != m_moduleItems.end()) {
+                const string elemPrefix = nodep->name() + "__BRA__";
+                for (AstNode* itemp = nodep->nextp(); itemp; itemp = itemp->nextp()) {
+                    AstCell* const elemp = VN_CAST(itemp, Cell);
+                    if (!elemp || !VString::startsWith(elemp->name(), elemPrefix)) break;
+                    itemsIt->second.m_cells.emplace(elemp->name(), elemp);
+                }
+            }
             if (ifaceVarp) {
                 ifaceVarp->isIfaceArraySplit(true);
                 // Until V3Width removes it, the whole array variable refers to the first
@@ -6086,16 +6098,28 @@ class ParamVisitor final : public VNVisitor {
     // because deletion is deferred.  A generate condition doesn't defer and folds
     // immediately, so we can't queue. Anything queued here would be left dangling.
     // Refs in the surviving arm are queued when it is recursed.
+    // A type query in a generate condition of a reference into an instance reads the instance's
+    // declaration, as in a parameter value; one not handled so is evaluated as before, as the
+    // condition is needed now. One into an element of an instance array names it once its index
+    // is.
+    void specializeGenCondTypeQueryRefs(AstNode* nodep) {
+        std::vector<AstUnlinkedRef*> unlinkedps;
+        nodep->foreach([&](AstAttrOf* attrp) {
+            if (attrp->attrType().isTypeQuery() && VN_IS(attrp->fromp(), UnlinkedRef)) {
+                unlinkedps.push_back(VN_AS(attrp->fromp(), UnlinkedRef));
+            }
+        });
+        for (AstUnlinkedRef* const refp : unlinkedps) iterate(refp);
+        specializeTypeQueryRefs(nodep);
+    }
+
     void iterateGenerateCond(AstNode* nodep) {
         VL_RESTORER(m_inGenerateCond);
         m_inGenerateCond = true;
         // A parameter of another instance would read as its module's default. Before
         // iterating, which may replace the condition.
         checkParamNotHierRecurse(nodep, false, true);
-        // A type query of a reference into an instance reads the instance's declaration, as in
-        // a parameter value; one not handled so is evaluated as before, as the condition is
-        // needed now
-        specializeTypeQueryRefs(nodep);
+        specializeGenCondTypeQueryRefs(nodep);
         iterateAndNextNull(nodep);
         // The condition may reference deferred lparams whose Dots are still pending.
         m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
@@ -6232,11 +6256,11 @@ class ParamVisitor final : public VNVisitor {
         iterateGenerateCond(nodep->exprp());
         V3Case::caseLint(nodep);
         // Case-item expressions must also be linked before widthing the case, and their type
-        // queries read the instances' declarations, see iterateGenerateCond
+        // queries read the instances' declarations, see specializeGenCondTypeQueryRefs
         for (AstGenCaseItem* const itemp : nodep->itemspList()) {
             for (AstNode* const ep : itemp->condspList()) {
                 m_processor.resolveDeferredDotsReachableFrom(ep, m_modp);
-                specializeTypeQueryRefs(ep);
+                specializeGenCondTypeQueryRefs(ep);
             }
         }
         V3Width::widthParamsEdit(nodep);  // Param typed widthing will NOT recurse the
