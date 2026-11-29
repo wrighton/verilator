@@ -2261,9 +2261,30 @@ class WidthVisitor final : public VNVisitor {
         }
         nodep->v3fatalSrc("AstSelBit should disappear after widthSel");
     }
+    // Width a stream target 'with [...]' of a one-dimensional array: a stream of a queue of its
+    // elements, of a size its range gives when unpacked into (IEEE 1800-2023 11.4.14.4)
+    void widthStreamWithTarget(AstStreamWith* nodep) {
+        AstNodePreSel* const selp = nodep->selp();
+        if (AstSelExtract* const extractp = VN_CAST(selp, SelExtract)) {
+            userIterateAndNext(extractp->leftp(), WidthVP{SELF, BOTH}.p());
+            userIterateAndNext(extractp->rightp(), WidthVP{SELF, BOTH}.p());
+        } else if (AstSelBit* const bitp = VN_CAST(selp, SelBit)) {
+            userIterateAndNext(bitp->bitp(), WidthVP{SELF, BOTH}.p());
+        } else if (AstSelPlus* const plusp = VN_CAST(selp, SelPlus)) {
+            userIterateAndNext(plusp->bitp(), WidthVP{SELF, BOTH}.p());
+            userIterateAndNext(plusp->widthp(), WidthVP{SELF, BOTH}.p());
+        } else {
+            AstSelMinus* const minusp = VN_AS(selp, SelMinus);
+            userIterateAndNext(minusp->bitp(), WidthVP{SELF, BOTH}.p());
+            userIterateAndNext(minusp->widthp(), WidthVP{SELF, BOTH}.p());
+        }
+        nodep->dtypep(queueDTypeIndexedBy(selp->fromp()->dtypep()->skipRefp()->subDTypep()));
+        nodep->didWidth(true);
+    }
     void visit(AstStreamWith* nodep) override {
-        // Streams the items it selects; unpacking into them, which can size the array, is not
-        // supported
+        // Streams the items it selects; as a stream target, kept for its assignment to unpack
+        // into them (IEEE 1800-2023 11.4.14.4)
+        if (nodep->didWidth()) return;
         AstNodePreSel* const selp = nodep->selp()->unlinkFrBack();
         userIterateAndNext(selp->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());
         const AstNodeDType* const fromDtp = selp->fromp()->dtypep()->skipRefp();
@@ -2278,9 +2299,22 @@ class WidthVisitor final : public VNVisitor {
             bad = true;
         } else if (selp->fromp()->exists(
                        [](const AstNodeVarRef* refp) { return refp->access().isWriteOrRW(); })) {
-            nodep->v3warn(E_UNSUPPORTED,
-                          "Unsupported: with[] stream expression as a stream target");
-            bad = true;
+            const AstUnpackArrayDType* const fixedDtp = VN_CAST(fromDtp, UnpackArrayDType);
+            if (!m_writerp || !VN_IS(m_writerp, Assign)
+                || !fromDtp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                || (fixedDtp && !fixedDtp->declRange().ascending()
+                    && fixedDtp->declRange().elements() > 1)
+                || selp->exists([](const AstUnbounded*) { return true; })) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: with[] stream expression as a stream target"
+                              " of other than a blocking assignment, of a descending range,"
+                              " of unpacked elements, or with '$'.");
+                bad = true;
+            } else {
+                nodep->selp(selp);
+                widthStreamWithTarget(nodep);
+                return;
+            }
         }
         if (bad) {
             AstNodeExpr* const newp = selp->fromp()->unlinkFrBack();
@@ -4941,6 +4975,318 @@ class WidthVisitor final : public VNVisitor {
         }
         stream.m_stmtsp = AstNode::addNext(fillp, stream.m_stmtsp);
         nodep->replaceWith(widthDynamicStream(fl, stream));
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    // Return a run-time error statement of 'message'
+    AstDisplay* newStreamRunError(FileLine* const fl, const string& message) {
+        AstDisplay* const errorp
+            = new AstDisplay{fl, VDisplayType::DT_ERROR, message, nullptr, nullptr};
+        errorp->fmtp()->timeunit(m_modep->timeunit());
+        return errorp;
+    }
+    // Return 'nodep' as a signed 32-bit integer
+    static AstNodeExpr* newStreamInt(AstNodeExpr* const nodep) {
+        if (nodep->width() == 32 && nodep->isSigned()) return nodep;
+        return new AstExtendS{nodep->fileline(), nodep, 32};
+    }
+    static AstConst* newStreamInt(FileLine* const fl, int value) {
+        return new AstConst{fl, AstConst::Signed32{}, value};
+    }
+    // Unpacking of a stream target with 'with [...]' operands, see unpackWithOperands
+    struct WithUnpack final {
+        AstNodeStream* m_streamp = nullptr;  // The stream target
+        DynamicStream m_stream;  // Its operands, and its queue of the bits of the value
+        AstVar* m_queueVarp = nullptr;  // The queue of the bits of the value
+        AstVar* m_posVarp = nullptr;  // Elements of the queue taken by the operands before
+        int m_after = 0;  // Elements of the fixed-size operands after the last dynamically
+                          // sized one without 'with'
+        bool m_seenOther = false;  // Seen a dynamically sized operand without 'with', last first
+        // A left stream unpacks its operands from the left bits of the value, its excess bits on
+        // the right, so before evaluating where its operands begin in the queue, its 'with'
+        // ranges are evaluated before any operand is unpacked (IEEE 1800-2023 11.4.14.3)
+        bool m_left = false;
+        AstNodeStmt* m_rangesp = nullptr;  // Statements evaluating the ranges, if m_left
+        AstNodeExpr* m_totalp = nullptr;  // Elements of the queue the operands take, if m_left
+    };
+    // Add 'countp' elements to the total of a left stream
+    static void addWithUnpackTotal(WithUnpack& unpack, AstNodeExpr* const countp) {
+        unpack.m_totalp
+            = unpack.m_totalp ? new AstAdd{countp->fileline(), unpack.m_totalp, countp} : countp;
+    }
+    static AstNodeExpr* newWithUnpackPos(const WithUnpack& unpack) {
+        return new AstVarRef{unpack.m_streamp->fileline(), unpack.m_posVarp, VAccess::READ};
+    }
+    // The number of elements of the queue
+    static AstNodeExpr* newWithUnpackSize(const WithUnpack& unpack) {
+        FileLine* const fl = unpack.m_streamp->fileline();
+        AstCMethodHard* const methodp = new AstCMethodHard{
+            fl, new AstVarRef{fl, unpack.m_queueVarp, VAccess::READ}, VCMethod::DYN_SIZE};
+        methodp->dtypeSetInt();
+        methodp->didWidth(true);
+        methodp->protect(false);
+        return methodp;
+    }
+    // The elements of the queue the next operand takes, 'countp' of them
+    static AstNodeExpr* newWithUnpackTaken(const WithUnpack& unpack, AstNodeExpr* const countp) {
+        FileLine* const fl = unpack.m_streamp->fileline();
+        AstCMethodHard* const methodp = new AstCMethodHard{
+            fl, new AstVarRef{fl, unpack.m_queueVarp, VAccess::READ}, VCMethod::DYN_SLICE};
+        methodp->addPinsp(newWithUnpackPos(unpack));
+        methodp->addPinsp(
+            new AstSub{fl, new AstAdd{fl, newWithUnpackPos(unpack), countp}, newStreamInt(fl, 1)});
+        methodp->dtypep(unpack.m_stream.m_queueDTypep);
+        methodp->didWidth(true);
+        methodp->protect(false);
+        return methodp;
+    }
+    // Statements of the next operand taking 'countp' elements of the queue, with 'stmtsp', then
+    // of the later operands, 'tailp', or else an error
+    AstNodeStmt* newWithUnpackTake(const WithUnpack& unpack, AstNodeExpr* const countp,
+                                   AstNodeStmt* const stmtsp, AstNodeStmt* const tailp) {
+        FileLine* const fl = unpack.m_streamp->fileline();
+        stmtsp->addNext(
+            new AstAssign{fl, new AstVarRef{fl, unpack.m_posVarp, VAccess::WRITE},
+                          new AstAdd{fl, newWithUnpackPos(unpack), countp->cloneTreePure(false)}});
+        if (tailp) stmtsp->addNext(tailp);
+        return new AstIf{fl,
+                         new AstLteS{fl, new AstAdd{fl, newWithUnpackPos(unpack), countp},
+                                     newWithUnpackSize(unpack)},
+                         stmtsp,
+                         newStreamRunError(fl,
+                                           "Streaming concatenation value has fewer bits than its"
+                                           " operands (IEEE 1800-2023 11.4.14.3, 11.4.14.4).")};
+    }
+    // Statements unpacking a 'with [...]' operand, then 'tailp'
+    AstNodeStmt* newWithUnpackRange(WithUnpack& unpack, AstStreamWith* const withp,
+                                    AstNodeStmt* const tailp) {
+        FileLine* const fl = withp->fileline();
+        AstNodePreSel* const selp = withp->selp();
+        AstNodeExpr* const arrayp = selp->fromp()->unlinkFrBack();
+        const AstUnpackArrayDType* const fixedDtp
+            = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+        AstNodeExpr* lop;
+        AstNodeExpr* hip;
+        if (AstSelExtract* const extractp = VN_CAST(selp, SelExtract)) {
+            lop = newStreamInt(extractp->leftp()->unlinkFrBack());
+            hip = newStreamInt(extractp->rightp()->unlinkFrBack());
+        } else if (AstSelBit* const bitp = VN_CAST(selp, SelBit)) {
+            lop = newStreamInt(bitp->bitp()->unlinkFrBack());
+            hip = lop->cloneTreePure(false);
+        } else if (AstSelPlus* const plusp = VN_CAST(selp, SelPlus)) {
+            lop = newStreamInt(plusp->bitp()->unlinkFrBack());
+            hip = new AstSub{fl,
+                             new AstAdd{fl, lop->cloneTreePure(false),
+                                        newStreamInt(plusp->widthp()->unlinkFrBack())},
+                             newStreamInt(fl, 1)};
+        } else {
+            AstSelMinus* const minusp = VN_AS(selp, SelMinus);
+            hip = newStreamInt(minusp->bitp()->unlinkFrBack());
+            lop = new AstAdd{fl,
+                             new AstSub{fl, hip->cloneTreePure(false),
+                                        newStreamInt(minusp->widthp()->unlinkFrBack())},
+                             newStreamInt(fl, 1)};
+        }
+        // The range, evaluated just before the array is unpacked
+        AstNodeDType* const intDtp = withp->findIntDType();
+        AstVar* const loVarp = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream, intDtp);
+        AstVar* const hiVarp = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream, intDtp);
+        AstNodeExpr* countp = new AstAdd{fl,
+                                         new AstSub{fl, new AstVarRef{fl, hiVarp, VAccess::READ},
+                                                    new AstVarRef{fl, loVarp, VAccess::READ}},
+                                         newStreamInt(fl, 1)};
+        const int unitsPerItem = dynamicStreamElemWidth(withp) / unpack.m_stream.m_width;
+        if (unitsPerItem != 1) countp = new AstMul{fl, countp, newStreamInt(fl, unitsPerItem)};
+        // Its items, then assigned to the array
+        AstVar* const itemsVarp
+            = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream, withp->dtypep());
+        AstNodeStmt* bodyp
+            = new AstAssign{fl, newDynamicStreamOf(new AstVarRef{fl, itemsVarp, VAccess::WRITE}),
+                            newWithUnpackTaken(unpack, countp->cloneTreePure(false))};
+        AstNodeExpr* offsetp = new AstVarRef{fl, loVarp, VAccess::READ};
+        if (fixedDtp && fixedDtp->declRange().lo()) {
+            offsetp = new AstSub{fl, offsetp, newStreamInt(fl, fixedDtp->declRange().lo())};
+        }
+        AstCMethodHard* const assignp = new AstCMethodHard{
+            fl, arrayp, fixedDtp ? VCMethod::UNPACKED_ASSIGN_CLIP : VCMethod::DYN_ASSIGN_GROW,
+            offsetp};
+        assignp->addPinsp(new AstVarRef{fl, itemsVarp, VAccess::READ});
+        assignp->dtypeSetVoid();
+        assignp->protect(false);
+        bodyp->addNext(assignp->makeStmt());
+        // An empty range, as '[0:n-1]' of no items, unpacks none
+        AstNodeExpr* validp = new AstGteS{
+            fl, new AstVarRef{fl, hiVarp, VAccess::READ},
+            new AstSub{fl, new AstVarRef{fl, loVarp, VAccess::READ}, newStreamInt(fl, 1)}};
+        if (fixedDtp) {
+            // Only its items within the array, and an error
+            AstNodeStmt* const outsidep = new AstIf{
+                fl,
+                new AstLogOr{fl,
+                             new AstLtS{fl, new AstVarRef{fl, loVarp, VAccess::READ},
+                                        newStreamInt(fl, fixedDtp->declRange().lo())},
+                             new AstGtS{fl, new AstVarRef{fl, hiVarp, VAccess::READ},
+                                        newStreamInt(fl, fixedDtp->declRange().hi())}},
+                newStreamRunError(fl, "with[] range of a stream target outside its fixed-size"
+                                      " array (IEEE 1800-2023 11.4.14.4).")};
+            outsidep->addNext(bodyp);
+            bodyp = outsidep;
+        } else {
+            validp = new AstLogAnd{
+                fl, new AstGteS{fl, new AstVarRef{fl, loVarp, VAccess::READ}, newStreamInt(fl, 0)},
+                validp};
+        }
+        AstNodeStmt* rangesp = new AstAssign{fl, new AstVarRef{fl, loVarp, VAccess::WRITE}, lop};
+        rangesp->addNext(new AstAssign{fl, new AstVarRef{fl, hiVarp, VAccess::WRITE}, hip});
+        if (unpack.m_left) {
+            // An invalid range is reported as it is unpacked, taking no elements
+            addWithUnpackTotal(unpack,
+                               new AstCond{fl, validp->cloneTreePure(false),
+                                           countp->cloneTreePure(false), newStreamInt(fl, 0)});
+            unpack.m_rangesp = AstNode::addNext(rangesp, unpack.m_rangesp);
+            rangesp = nullptr;
+        }
+        AstNodeStmt* const stmtsp = new AstIf{
+            fl, validp, newWithUnpackTake(unpack, countp, bodyp, tailp),
+            newStreamRunError(fl, "with[] range of a stream target is reversed or negative"
+                                  " (IEEE 1800-2023 11.4.14.4).")};
+        VL_DO_DANGLING(pushDeletep(withp), withp);
+        return rangesp ? AstNode::addNext(rangesp, stmtsp) : stmtsp;
+    }
+    // Statements unpacking a dynamically sized operand without 'with', then 'tailp'
+    AstNodeStmt* newWithUnpackDynamic(WithUnpack& unpack, AstNodeExpr* const itemp,
+                                      AstNodeStmt* const tailp) {
+        FileLine* const fl = itemp->fileline();
+        if (unpack.m_seenOther) {
+            // Empty its array, also through a stream of it, as an earlier one takes the bits
+            AstNodeExpr* arrayp = itemp;
+            while (AstNodeStream* const innerp = VN_CAST(arrayp, NodeStream)) {
+                arrayp = innerp->lhsp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(innerp), innerp);
+            }
+            AstNodeStmt* const stmtsp = new AstAssign{fl, arrayp, new AstEmptyQueue{fl}};
+            if (tailp) stmtsp->addNext(tailp);
+            return stmtsp;
+        }
+        unpack.m_seenOther = true;
+        // All but the elements of the fixed-size operands after it
+        AstNodeExpr* const countp
+            = new AstSub{fl, new AstSub{fl, newWithUnpackSize(unpack), newWithUnpackPos(unpack)},
+                         newStreamInt(fl, unpack.m_after)};
+        AstNodeStmt* const bodyp
+            = new AstAssign{fl, newDynamicStreamOf(itemp),
+                            newWithUnpackTaken(unpack, countp->cloneTreePure(false))};
+        return newWithUnpackTake(unpack, countp, bodyp, tailp);
+    }
+    // Statements unpacking a group of fixed-size operands, then 'tailp'
+    AstNodeStmt* newWithUnpackFixed(WithUnpack& unpack, AstNodeExpr* const itemp,
+                                    AstNodeStmt* const tailp) {
+        FileLine* const fl = itemp->fileline();
+        const int units = dynamicStreamGroupWidth(itemp) / unpack.m_stream.m_width;
+        AstNodeStmt* const savedp = unpack.m_stream.m_stmtsp;
+        unpack.m_stream.m_stmtsp = nullptr;
+        addDynamicStreamGroup(unpack.m_streamp, unpack.m_stream, itemp,
+                              newWithUnpackTaken(unpack, newStreamInt(fl, units)));
+        AstNodeStmt* const bodyp = unpack.m_stream.m_stmtsp;
+        unpack.m_stream.m_stmtsp = savedp;
+        if (unpack.m_left) addWithUnpackTotal(unpack, newStreamInt(fl, units));
+        return newWithUnpackTake(unpack, newStreamInt(fl, units), bodyp, tailp);
+    }
+    // Replace an assignment to a stream of operands, among which a 'with [...]' one, by
+    // assignments of the stream of its value to a queue of bits, and of these bits to each
+    // operand in turn, as each 'with' range is evaluated just before its array is unpacked: a
+    // 'with' operand takes the items of its range, growing a dynamic array or queue to hold
+    // them, and only those within a fixed-size array, which is an error (IEEE 1800-2023
+    // 11.4.14.4). A dynamically sized operand without 'with' takes all bits but those of the
+    // fixed-size operands after it, as it would without 'with' operands (IEEE 1800-2023
+    // 11.4.14.3).
+    void unpackWithOperands(AstNodeAssign* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        WithUnpack unpack;
+        unpack.m_streamp = VN_AS(nodep->lhsp(), NodeStream);
+        // Only as operands of the stream, not in another stream
+        bool nested = false;
+        unpack.m_streamp->lhsp()->foreach([&](const AstStreamWith* withp) {
+            const AstNode* backp = withp->backp();
+            while (VN_IS(backp, Concat)) backp = backp->backp();
+            if (backp != unpack.m_streamp) nested = true;
+        });
+        AstNodeExpr* const srcp = nodep->rhsp()->unlinkFrBack();
+        initDynamicStream(unpack.m_streamp, srcp, unpack.m_stream);
+        // A dynamically sized operand without 'with' only after the 'with' ones
+        bool dynamicBefore = false;
+        bool seenDynamic = false;
+        for (const AstNodeExpr* const itemp : unpack.m_stream.m_itemps) {
+            if (VN_IS(itemp, StreamWith)) {
+                dynamicBefore |= seenDynamic;
+            } else if (isDynamicStreamItem(itemp)) {
+                seenDynamic = true;
+                unpack.m_after = 0;
+            } else {
+                unpack.m_after += dynamicStreamGroupWidth(itemp) / unpack.m_stream.m_width;
+            }
+        }
+        if (nested || dynamicBefore) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: with[] stream expression as a stream target in another"
+                          " streaming concatenation, or after a dynamically sized operand.");
+            for (AstNodeExpr* const itemp : unpack.m_stream.m_itemps) pushDeletep(itemp);
+            VL_DO_DANGLING(pushDeletep(srcp), srcp);
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
+        unpack.m_left = VN_IS(unpack.m_streamp, StreamL) && !seenDynamic;
+        unpack.m_queueVarp = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream);
+        AstNodeExpr* const slicep = unpack.m_streamp->rhsp()->unlinkFrBack();
+        if (VN_IS(unpack.m_streamp, StreamL)) {
+            // Unpacked into a left stream of the queue, the inverse of the stream's packing
+            // (IEEE 1800-2023 11.4.14.3)
+            addDynamicStreamAssign(
+                unpack.m_stream,
+                new AstStreamL{fl, new AstVarRef{fl, unpack.m_queueVarp, VAccess::WRITE}, slicep},
+                srcp);
+        } else {
+            addDynamicStreamAssign(unpack.m_stream,
+                                   new AstVarRef{fl, unpack.m_queueVarp, VAccess::WRITE},
+                                   new AstStreamR{fl, srcp, slicep});
+        }
+        unpack.m_posVarp
+            = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream, nodep->findIntDType());
+        addDynamicStreamAssign(unpack.m_stream,
+                               new AstVarRef{fl, unpack.m_posVarp, VAccess::WRITE},
+                               newStreamInt(fl, 0));
+        AstNodeStmt* const fillp = unpack.m_stream.m_stmtsp;
+        unpack.m_stream.m_stmtsp = nullptr;
+        // Each operand only once the operands before it were unpacked, built last first
+        AstNodeStmt* tailp = nullptr;
+        for (auto it = unpack.m_stream.m_itemps.rbegin(); it != unpack.m_stream.m_itemps.rend();
+             ++it) {
+            if (AstStreamWith* const withp = VN_CAST(*it, StreamWith)) {
+                tailp = newWithUnpackRange(unpack, withp, tailp);
+            } else if (isDynamicStreamItem(*it)) {
+                tailp = newWithUnpackDynamic(unpack, *it, tailp);
+            } else {
+                tailp = newWithUnpackFixed(unpack, *it, tailp);
+            }
+        }
+        if (unpack.m_left) {
+            // From the elements of the left bits of the value; without enough of them, past the
+            // end, so the first operand reports it
+            AstVar* const totalVarp
+                = newDynamicStreamTemp(unpack.m_streamp, unpack.m_stream, nodep->findIntDType());
+            AstNodeStmt* const startp
+                = new AstAssign{fl, new AstVarRef{fl, totalVarp, VAccess::WRITE}, unpack.m_totalp};
+            startp->addNext(new AstAssign{
+                fl, new AstVarRef{fl, unpack.m_posVarp, VAccess::WRITE},
+                new AstCond{fl,
+                            new AstLteS{fl, new AstVarRef{fl, totalVarp, VAccess::READ},
+                                        newWithUnpackSize(unpack)},
+                            new AstSub{fl, newWithUnpackSize(unpack),
+                                       new AstVarRef{fl, totalVarp, VAccess::READ}},
+                            new AstAdd{fl, newWithUnpackSize(unpack), newStreamInt(fl, 1)}}});
+            tailp = AstNode::addNext(AstNode::addNext(unpack.m_rangesp, startp), tailp);
+        }
+        unpack.m_stream.m_stmtsp = AstNode::addNext(fillp, tailp);
+        nodep->replaceWith(widthDynamicStream(fl, unpack.m_stream));
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     // Replace the operand of a stream of fixed-size values, some unpacked, with a concatenation
@@ -10181,6 +10527,10 @@ class WidthVisitor final : public VNVisitor {
             }
             //
             if (const AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {
+                if (streamp->lhsp()->exists([](const AstStreamWith*) { return true; })) {
+                    VL_DO_DANGLING(unpackWithOperands(nodep), nodep);
+                    return;
+                }
                 if (VN_IS(streamp->lhsp()->dtypep(), StreamDType)) {
                     VL_DO_DANGLING(unpackDynamicOperands(nodep), nodep);
                     return;
