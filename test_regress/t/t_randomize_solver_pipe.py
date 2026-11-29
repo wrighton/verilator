@@ -90,14 +90,15 @@ test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
 # A solver that rejects a phase diversity round and then stops answering fails that
-# call, leaving its variables alone, and is replaced
+# call, leaving its variables alone, and is replaced. The 15th status is the first
+# phase round of Phased, after Packet's and Softy's solves and diversity checks.
 logfile = test.obj_dir + '/sim_phase_mute.log'
 latch = test.obj_dir + '/phase_mute.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_mute TAMPER_AT=9 TAMPER_ONCE="' + latch + '" ')
+             'TAMPER=err_mute TAMPER_AT=15 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -137,11 +138,12 @@ test.file_grep(logfile, r'NPASS=(\d+)', 12)
 test.file_grep(logfile, r'Solver did not answer with a status')
 test.file_grep_not(logfile, r'Solver died')
 
-# A malformed phase value reply fails that one call; later calls still pass
+# A malformed phase value reply fails that one call; later calls still pass. The 7th
+# model reply is Phased's first phase value, after Packet's and Softy's values.
 logfile = test.obj_dir + '/sim_phase_value.log'
 test.execute(logfile=logfile,
              run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=bad_base TAMPER_AT=5 ')
+             'TAMPER=bad_base TAMPER_AT=7 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 
 # A reply naming a variable the sampler didn't ask for.
