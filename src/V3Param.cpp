@@ -5593,6 +5593,17 @@ class ParamVisitor final : public VNVisitor {
         bool m_cellsFound = false;  // m_cells and m_scopeNames are gathered
     };
     std::vector<GenScope> m_genScopes;  // Enclosing generate blocks, innermost last
+public:
+    // A declaration a type query read in the module an instance is specialized from, of a type
+    // the specialization cannot change (see ParamTop::retargetTemplateTypedefRefs)
+    struct ReadInPlace final {
+        const AstCell* m_cellp;  // The instance read through
+        const AstNodeModule* m_modp;  // The module read, it is specialized from
+        const AstVar* m_varp;  // The declaration read
+    };
+
+private:
+    std::vector<ReadInPlace> m_readsInPlace;  // The declarations read so
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Module iterating
@@ -6362,6 +6373,13 @@ class ParamVisitor final : public VNVisitor {
                            && (&name != &names.back()
                                || overrideChanges(cellp, ifacesChanged, xrefp->name()))) {
                     unsupportedIfaceQuery(xrefp);
+                } else if (&name == &names.back()) {
+                    // Read in place, of a type that what the instance overrides cannot change
+                    const VarsByName& vars = moduleItems(cellp->modp()).m_vars;
+                    const auto varIt = vars.find(xrefp->name());
+                    if (varIt != vars.end()) {
+                        m_readsInPlace.push_back({cellp, cellp->modp(), varIt->second});
+                    }
                 }
                 return false;
             }
@@ -7610,6 +7628,7 @@ class ParamVisitor final : public VNVisitor {
     }
 
 public:
+    const std::vector<ReadInPlace>& readsInPlace() const { return m_readsInPlace; }
     // CONSTRUCTORS
     explicit ParamVisitor(ParamState& state, AstNetlist* netlistp)
         : m_state{state}
@@ -7700,6 +7719,95 @@ class ParamTop final : VNDeleter {
         for (AstNodeModule* const modp : modps) netlistp->addModulesp(modp);
     }
 
+    // A type query reading a declaration of a module in place, before the module was specialized,
+    // widths its type into the type table, referring to the typedefs of that module. Once only
+    // its specializations are instantiated, so it is removed, refer to the typedef or type
+    // parameter of the same name of the specialization of the instance the query read through
+    // instead. That is the same type, as the query reads in place only a declaration of a type
+    // that what the instance overrides cannot change (see m_readsInPlace).
+    static void retargetTemplateTypedefRefs(AstNetlist* netlistp, const ParamProcessor& processor,
+                                            const std::vector<ParamVisitor::ReadInPlace>& reads) {
+        if (reads.empty()) return;
+        // The modules instantiated below a top module, as the others are removed (see V3Dead),
+        // also one instantiated only in a module that is only specialized
+        std::unordered_set<const AstNodeModule*> instantiated;
+        std::vector<const AstNodeModule*> todo;
+        for (AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
+            const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+            if (modp->isTop() && instantiated.emplace(modp).second) todo.push_back(modp);
+        }
+        while (!todo.empty()) {
+            const AstNodeModule* const modp = todo.back();
+            todo.pop_back();
+            modp->foreach([&](const AstCell* cellp) {
+                if (instantiated.emplace(cellp->modp()).second) todo.push_back(cellp->modp());
+            });
+        }
+        // The typedefs and types of each module read that is only specialized
+        std::unordered_map<const AstNodeModule*, std::unordered_set<const AstNode*>> templateNodes;
+        for (const ParamVisitor::ReadInPlace& read : reads) {
+            if (!read.m_modp->parameterizedTemplate() || instantiated.count(read.m_modp)) continue;
+            const auto pair
+                = templateNodes.emplace(read.m_modp, std::unordered_set<const AstNode*>{});
+            if (!pair.second) continue;
+            read.m_modp->foreach([&](const AstNode* np) {
+                if (VN_IS(np, Typedef) || VN_IS(np, NodeDType)) pair.first->second.emplace(np);
+            });
+        }
+        // The type of each declaration read, in the type table, refers to the specialization of
+        // the instance read through
+        for (const ParamVisitor::ReadInPlace& read : reads) {
+            const auto nodesIt = templateNodes.find(read.m_modp);
+            if (nodesIt == templateNodes.end() || !read.m_varp->dtypep()) continue;
+            const std::unordered_set<const AstNode*>& nodes = nodesIt->second;
+            AstNodeModule* const specp = read.m_cellp->modp();
+            read.m_varp->dtypep()->foreach([&](AstRefDType* refp) {
+                if (!nodes.count(refp->typedefp()) && !nodes.count(refp->refDTypep())) return;
+                // Each instance read through is in a module specialized in turn
+                UASSERT_OBJ(specp != read.m_modp && !specp->parameterizedTemplate(), refp,
+                            "Type read in place through an instance not specialized");
+                retargetRefTo(refp, specp);
+            });
+        }
+        // Through an interface port, it reads the declarations of the interface definition, as
+        // only where the instance connects interfaces with their defaults (see ifacesDefault),
+        // so refer to the interface's default clone instead
+        std::unordered_map<const AstNode*, const AstNodeModule*> ifaceNodes;
+        for (const AstNodeModule* const modp : netlistp->modulespList()) {
+            if (!VN_IS(modp, Iface) || !modp->parameterizedTemplate()) continue;
+            modp->foreach([&](const AstNode* np) {
+                if (VN_IS(np, Typedef) || VN_IS(np, NodeDType)) ifaceNodes.emplace(np, modp);
+            });
+        }
+        if (ifaceNodes.empty()) return;
+        netlistp->typeTablep()->foreach([&](AstRefDType* refp) {
+            auto it = ifaceNodes.find(refp->typedefp());
+            if (it == ifaceNodes.end()) it = ifaceNodes.find(refp->refDTypep());
+            if (it == ifaceNodes.end()) return;
+            if (AstNodeModule* const clonep = processor.findDefaultClone(it->second)) {
+                retargetRefTo(refp, clonep);
+            }
+        });
+    }
+    // Make 'refp' refer to the typedef or type parameter of its name in 'modp'
+    static void retargetRefTo(AstRefDType* refp, AstNodeModule* modp) {
+        if (AstTypedef* const typedefp
+            = V3LinkDotIfaceCapture::findTypedefInModule(modp, refp->name())) {
+            refp->typedefp(typedefp);
+            if (AstNodeDType* const subDTypep = typedefp->subDTypep()) {
+                refp->refDTypep(subDTypep);
+                refp->dtypep(subDTypep);
+            }
+        } else if (const AstNodeDType* const oldp = refp->refDTypep()) {
+            // A type parameter, also one a typedef through an interface port became
+            if (AstNodeDType* const dtypep
+                = V3LinkDotIfaceCapture::findDTypeInModule(modp, oldp->name(), oldp->type())) {
+                refp->refDTypep(dtypep);
+                refp->dtypep(dtypep);
+            }
+        }
+    }
+
 public:
     // CONSTRUCTORS
     explicit ParamTop(AstNetlist* netlistp) {
@@ -7718,6 +7826,9 @@ public:
         });
         // Relies on modules already being in top-down-order
         ParamVisitor paramVisitor{m_state /*ref*/, netlistp};
+
+        retargetTemplateTypedefRefs(netlistp, paramVisitor.processor(),
+                                    paramVisitor.readsInPlace());
 
         // Mark classes which cannot be removed because they are still referenced
         const ClassRefUnlinkerVisitor classUnlinkerVisitor{netlistp};
