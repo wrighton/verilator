@@ -451,6 +451,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::vector<AstClass*> m_classps;  // All classes, in tree order
     // The inline constraints of the randomize() calls of each class
     std::unordered_map<const AstClass*, std::vector<const AstWith*>> m_inlineWithps;
+    std::unordered_map<const AstClass*, bool> m_readsRandStatics;  // See readsRandStatic
     // How a constraint uses a static rand member of another class
     enum class StaticUse : uint8_t { RANDOM, STATE, UNSUPPORTED };
     // By class of the constraint and class declaring the member
@@ -1030,6 +1031,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
         for (AstClass* const classp : m_classps) {
             for (AstNode* const memberp : classp->memberspList()) {
                 if (VN_IS(memberp, Constraint)) markSelectedHandles(memberp, classp);
+                // And the handles to objects whose constraints read a rand static member
+                AstVar* const varp = VN_CAST(memberp, Var);
+                const AstClassRefDType* const classRefp
+                    = varp ? VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType) : nullptr;
+                if (classRefp && varp->rand().isRandomizable()
+                    && readsRandStatic(classRefp->classp())) {
+                    varp->globalConstrained(true);
+                }
             }
         }
         std::vector<std::pair<AstClass*, AstVar*>> handles;  // Owner class and handle
@@ -1266,6 +1275,21 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return varRefp && pathRefp && varRefp->varp() == pathRefp->varp();
     }
 
+    // Whether the constraints of classp, with its base classes', read a rand static member,
+    // one variable for all the objects of its class, which the randomize() of each object
+    // would solve again
+    bool readsRandStatic(const AstClass* classp) {
+        if (!m_readsRandStatics.count(classp)) {
+            m_readsRandStatics.emplace(
+                classp, classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
+                    return constrp->exists([](const AstNodeVarRef* refp) {
+                        return refp->varp()->lifetime().isStatic()
+                               && refp->varp()->rand().isRandomizable();
+                    });
+                }));
+        }
+        return m_readsRandStatics.at(classp);
+    }
     // Clone the constraints of the objects in rand handle array arrRefp into targetClassp
     void cloneElementConstraints(AstNodeExpr* arrRefp, const std::string& prefix,
                                  AstClass* targetClassp) {
@@ -1295,7 +1319,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
               })
               || (withIt != m_inlineWithps.end()
                   && std::any_of(withIt->second.begin(), withIt->second.end(), referencesp));
-        if (!referenced) return;
+        // Also those reading a rand static member
+        if (!referenced && !readsRandStatic(elemDtp->classp())) return;
         const std::vector<AstConstraint*> constrps = constraints(elemDtp->classp());
         FileLine* const fl = arrVarp->fileline();
         for (AstConstraint* const constrp : constrps) {
