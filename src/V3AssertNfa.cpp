@@ -4965,11 +4965,34 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // Drop the pairs of the 'not's leading the property, which is multi-cycle, as a boolean one
+    // is not lowered here (see prepareAssertionProp)
+    void dropNotPairs(AstPropSpec* propp) {
+        AstNodeExpr* innerp = propp->propp();
+        AstLogNot* lastNotp = nullptr;
+        size_t nots = 0;
+        while (AstLogNot* const notp = VN_CAST(innerp, LogNot)) {
+            lastNotp = notp;
+            innerp = notp->lhsp();
+            ++nots;
+        }
+        if (nots < 2) return;
+        AstNodeExpr* const keptp = nots % 2 ? static_cast<AstNodeExpr*>(lastNotp) : innerp;
+        AstNodeExpr* const outerp = propp->propp();
+        outerp->replaceWith(keptp->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(outerp), outerp);
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (lowerSingleTickProp(assertp) || !propp) return;
+
+        // 'not not p' is p, also in its vacuous successes (IEEE 1800-2023 16.12.3, 16.14.8),
+        // so a property under an even number of 'not's is lowered as itself, and under an odd
+        // number as under one
+        dropNotPairs(propp);
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
