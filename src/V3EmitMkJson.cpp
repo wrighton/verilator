@@ -33,6 +33,15 @@ class V3EmitMkJsonEmitter final {
     // METHODS
 
     // STATIC FUNCTIONS
+    // The wrappers, then the given sources, as absolute paths
+    static std::vector<std::string> withSources(const std::vector<std::string>& wrappers,
+                                                const VStringList& fnames) {
+        std::vector<std::string> sources{wrappers};
+        for (const string& fname : fnames) {
+            sources.emplace_back(V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(fname)));
+        }
+        return sources;
+    }
     static void emitManifest() {
         const std::string makeDir
             = V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(v3Global.opt.makeDir()));
@@ -125,17 +134,17 @@ class V3EmitMkJsonEmitter final {
             for (const V3GraphVertex& vtx : vlstd::reverse_view(graphp->vertices())) {
                 const V3HierBlock* const hblockp = vtx.as<V3HierBlock>();
                 std::vector<std::string> hierDeps;
-                std::vector<std::string> sources;
+                std::vector<std::string> wrappers;
                 for (const V3GraphEdge& edge : hblockp->outEdges()) {
                     const V3HierBlock* const dependencyp = edge.top()->as<V3HierBlock>();
                     hierDeps.emplace_back(dependencyp->hierPrefix());
-                    sources.emplace_back(makeDir + "/" + dependencyp->hierWrapperFilename(true));
+                    wrappers.emplace_back(makeDir + "/" + dependencyp->hierWrapperFilename(true));
                 }
-
-                for (const string& fname : V3HierGraph::sourceFiles(hblockp->vFileIfNecessary())) {
-                    sources.emplace_back(
-                        V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(fname)));
-                }
+                const string vFile = hblockp->vFileIfNecessary();
+                const std::vector<std::string> sources = withSources(
+                    wrappers, V3HierGraph::sourceFiles(v3Global.opt.vFiles(), vFile));
+                const std::vector<std::string> neededSources
+                    = withSources(wrappers, V3HierGraph::sourceFiles(hblockp->inputs(), vFile));
 
                 of.begin()
                     .put("prefix", hblockp->hierPrefix())
@@ -143,6 +152,7 @@ class V3EmitMkJsonEmitter final {
                     .putList("deps", hierDeps)
                     .put("directory", makeDir + "/" + hblockp->hierPrefix())
                     .putList("sources", sources)
+                    .putList("needed_sources", neededSources)
                     .putList("cflags", {"-fPIC"})
                     .put("verilator_args", V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(
                                                hblockp->commandArgsFilename(true))))
@@ -155,22 +165,22 @@ class V3EmitMkJsonEmitter final {
                 // CMake script, it will overwrite the original json manifest containing the
                 // "subodule" list we are creating here with one that doesn't have "submodule".
                 // Good luck debugging, suggest 'message(${MANIFEST})' in verilated-config.cmake.
-                std::vector<std::string> sources;
+                std::vector<std::string> wrappers;
                 for (const V3GraphVertex& vtx : graphp->vertices()) {
                     const V3HierBlock* const blockp = vtx.as<V3HierBlock>();
-                    sources.emplace_back(makeDir + "/" + blockp->hierWrapperFilename(true));
+                    wrappers.emplace_back(makeDir + "/" + blockp->hierWrapperFilename(true));
                 }
-
-                for (const string& fname : V3HierGraph::sourceFiles()) {
-                    sources.emplace_back(
-                        V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(fname)));
-                }
+                const std::vector<std::string> sources
+                    = withSources(wrappers, V3HierGraph::sourceFiles(v3Global.opt.vFiles()));
+                const std::vector<std::string> neededSources
+                    = withSources(wrappers, V3HierGraph::sourceFiles(graphp->topInputs()));
 
                 of.begin()
                     .put("prefix", v3Global.opt.prefix())
                     .put("top", v3Global.rootp()->topModulep()->name())
                     .put("directory", makeDir)
                     .putList("sources", sources)
+                    .putList("needed_sources", neededSources)
                     .put("verilator_args", V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(
                                                graphp->topCommandArgsFilename(true))))
                     .end();
