@@ -281,11 +281,7 @@ class VlRandomizer VL_NOT_FINAL {
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
     std::map<std::string, std::set<uint64_t>>
         m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
-    // On a solve unsatisfiable with randc exclusions, the groups of vars whose cycles to try
-    // restarting (nextRandcTrial)
-    std::vector<std::vector<std::string>> m_randcTrials;  // Tried from the back
-    std::set<std::string> m_randcSuppressed;  // The vars whose exclusions the retry leaves out
-    bool m_randcTrialsStarted = false;  // m_randcTrials was built for this solve
+    std::set<std::string> m_randcSuppressed;  // Exhausted randc vars this solve restarts
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
@@ -318,13 +314,20 @@ class VlRandomizer VL_NOT_FINAL {
     }
     // Assert the maximal compatible soft-constraint set onto the open session.
     void relaxSoftConstraints(VlSolverSession& sess);
-    // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
+    // Indices of the "__Va<N>" or "__Vr<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
     void reportUnsatCore(VlSolverSession& sess);
-    void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
+    // The values a randc var may not take in this solve, or nullptr if none
+    const std::set<uint64_t>* randcExcludedValues(const std::string& name) const;
+    // Emit randc exclusion constraints, false if none
+    bool emitRandcExclusions(std::ostream& os) const;
     void recordRandcValues();  // Record solved randc values for future exclusion
-    bool nextRandcTrial();  // After an unsatisfiable solve, the next randc cycle to restart
+    // After an unsatisfiable solve, the exhausted randc cycles to restart
+    bool restartExhaustedRandc(VlSolverSession& sess);
+    // Restart the probed randc vars whose exclusions cannot hold
+    bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
+                            std::vector<bool>& restartr);
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
@@ -332,8 +335,10 @@ class VlRandomizer VL_NOT_FINAL {
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
-    // A flat solve's logic, variables and constraints, and randc exclusions
-    void emitFlat(std::ostream& os, const std::vector<std::string>& uniqueExprs) const;
+    // A flat solve's logic, variables and constraints, and randc exclusions if randcExclusions;
+    // false if it excludes no randc value
+    bool emitFlat(std::ostream& os, const std::vector<std::string>& uniqueExprs,
+                  bool randcExclusions = true) const;
     bool nextFlat(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
 
     // --- UniGen2 (a near-uniform constrained randomization sampler) fields ---
@@ -409,7 +414,7 @@ class VlRandomizer VL_NOT_FINAL {
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
-                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr);
+                     const std::vector<std::string>& uniqueExprs);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
