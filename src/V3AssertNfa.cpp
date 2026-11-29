@@ -473,6 +473,7 @@ class SvaNfaBuilder final {
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
     bool m_countsPasses = false;  // Its pass action runs, or its passes are failures
     bool m_variableAntecedent = false;  // After an antecedent of variable length
+    bool m_countsThreads = false;  // `b or p` at the top, counting the threads of an attempt
     // A cover only records matches, so a pending obligation at $finish is not a failure
     bool m_noEosFailure = false;
     // Negated: a strong obligation pending at end-of-simulation makes the property hold
@@ -1701,16 +1702,47 @@ private:
                         new AstLogNot{flp, sampled(implicationp->lhsp()->cloneTreePure(false))},
                         flp);
         }
+        // Where threads are counted, an attempt an accept_on accepts reaches the merge vertex
+        // from its acceptance only, not also from the end of p; one ending on the tick of an
+        // abort is decided by the abort, through the acceptance or the reject sink (see
+        // buildAbortOn)
+        AstNodeExpr* noFirep = nullptr;
+        AstNodeExpr* noAcceptp = nullptr;
+        for (const AstAbortOn* abortp = m_countsThreads ? VN_CAST(propp, AbortOn) : nullptr;
+             abortp; abortp = VN_CAST(abortp->propp(), AbortOn)) {
+            AstNodeExpr* const notFirep
+                = new AstLogNot{flp, sampled(abortp->condp()->cloneTreePure(false))};
+            if (abortp->kind().isAccept()) {
+                AstNodeExpr* const clonep = notFirep->cloneTreePure(false);
+                noAcceptp = noAcceptp ? new AstLogAnd{flp, noAcceptp, clonep} : clonep;
+            }
+            noFirep = noFirep ? new AstLogAnd{flp, noFirep, notFirep} : notFirep;
+        }
         if (!prop.finalCondp) {
-            guardedLink(propTermp, mergeVtxp, flp);
+            if (noFirep) {
+                guardedLink(propTermp, mergeVtxp, noFirep, flp);
+            } else {
+                guardedLink(propTermp, mergeVtxp, flp);
+            }
+            if (noAcceptp) VL_DO_DANGLING(noAcceptp->deleteTree(), noAcceptp);
             return {mergeVtxp, nullptr, {}};
         }
-        guardedLink(propTermp, mergeVtxp, sampled(prop.finalCondp->cloneTreePure(false)), flp);
+        if (noFirep) VL_DO_DANGLING(noFirep->deleteTree(), noFirep);
+        AstNodeExpr* termCondp = sampled(prop.finalCondp->cloneTreePure(false));
+        if (noAcceptp) termCondp = new AstLogAnd{flp, termCondp, noAcceptp};
+        guardedLink(propTermp, mergeVtxp, termCondp, flp);
         if (!propTermp->m_isUnbounded) {
             SvaStateVertex* const sinkVtxp = m_graph.createStateVertex();
             sinkVtxp->m_isRejectSink = true;
-            SvaTransEdge* const edgep = m_graph.addLink(
-                propTermp, sinkVtxp, sampled(prop.finalCondp->cloneTreePure(false)));
+            AstNodeExpr* holdsp = sampled(prop.finalCondp->cloneTreePure(false));
+            // The abort of a reject_on, at any level, rejects the attempt on its own, counting
+            // its threads
+            for (const AstAbortOn* abortp = m_countsThreads ? VN_CAST(propp, AbortOn) : nullptr;
+                 abortp; abortp = VN_CAST(abortp->propp(), AbortOn)) {
+                if (abortp->kind().isAccept()) continue;
+                holdsp = new AstLogOr{flp, holdsp, sampled(abortp->condp()->cloneTreePure(false))};
+            }
+            SvaTransEdge* const edgep = m_graph.addLink(propTermp, sinkVtxp, holdsp);
             edgep->m_rejectOnFail = true;
         }
         freeUnlinkedCondp(prop.finalCondp);
@@ -3171,6 +3203,22 @@ private:
         return resultp;
     }
 
+    // True if every thread of srcp enters it on the tick from vertices of fromps, by links the
+    // body built
+    static bool enteredOnlyFrom(const SvaStateVertex* srcp,
+                                const std::unordered_set<const SvaStateVertex*>& fromps,
+                                const std::unordered_set<const V3GraphEdge*>& preEdges) {
+        if (srcp->m_delayRingSize || srcp->inEdges().empty()) return false;
+        for (const V3GraphEdge& edger : srcp->inEdges()) {
+            if (preEdges.count(&edger)) return false;
+            const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+            if (tedger.m_consumesCycle) return false;
+            if (!fromps.count(static_cast<const SvaStateVertex*>(tedger.fromVtxp()))) {
+                return false;
+            }
+        }
+        return true;
+    }
     // True when unguarded ring-wide rejection or a same-tick Link chain already accounts the
     // attempt: a required-step Link covers both outcomes; followed-by pairs both edges.
     static bool chainAccountsSource(const SvaStateVertex* srcp,
@@ -3278,8 +3326,19 @@ private:
             // registered as midSource so it never contributes a reject.
             SvaStateVertex* const acceptSinkp = scopedCreateVertex();
             acceptSinkp->m_isAcceptSink = true;
-            for (SvaStateVertex* const srcp : abortSources)
-                guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
+            // Where threads are counted, a vertex entered on the same tick only from sources
+            // already accepted holds their threads, which would be accepted twice. Only for an
+            // abort not nested in another, as only such one counts threads (see
+            // oneThreadPerAttempt).
+            const bool alone = m_countsThreads && m_outerAbortStack.empty()
+                               && !bodyp->exists([](const AstAbortOn*) { return true; });
+            std::unordered_set<const SvaStateVertex*> acceptedps;
+            for (SvaStateVertex* const srcp : abortSources) {
+                if (!alone || srcp == entryVtxp || !enteredOnlyFrom(srcp, acceptedps, preEdges)) {
+                    guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
+                }
+                acceptedps.insert(srcp);
+            }
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
             midSources.push_back(acceptSinkp);
             AstNodeExpr* finalCondp = bodyResult.finalCondp;
@@ -3700,6 +3759,8 @@ public:
     void countsPasses(bool flag) { m_countsPasses = flag; }
     void variableAntecedent(bool flag) { m_variableAntecedent = flag; }
     static bool isVariableLength(AstNodeExpr* nodep) { return fixedLength(nodep) < 0; }
+    void countsThreads(bool flag) { m_countsThreads = flag; }
+    static bool isPlainBooleanExpr(const AstNodeExpr* condp) { return isPlainBoolean(condp); }
     // True if sexprp is `f[*m:$] ##1 g` or `f[*m:$] ##0 g`, f and g booleans, m >= 1
     static bool isUnboundedRepTail(const AstSExpr* sexprp) {
         const AstSConsRep* const repp = VN_CAST(sexprp->preExprp(), SConsRep);
@@ -6258,7 +6319,9 @@ class SvaNfaLowering final {
             AstNodeExpr* const rawFailp = new AstLogAnd{c.flp, srcSigp, notCondp};
             if (c.exactCounts) {
                 // thread_fail_count += fail ? source_count : 0;
-                if (!tedgep->m_abortReject) {
+                // An abort's rejections are counted by newExactAbortFailCountp only for a
+                // top-level one
+                if (!tedgep->m_abortReject || !c.exactAbortp) {
                     sigs.threadFailCountp
                         = addCountp(c.flp, sigs.threadFailCountp,
                                     fromVtxp->datap()->stateCountSigp->cloneTreePure(false),
@@ -6487,6 +6550,12 @@ class SvaNfaLowering final {
                     = andCond(c.flp, takeSig(fromDatap->stateSigp, move), te.m_condp);
                 nextStatep = orExprs(c.flp, nextStatep, contributionp);
                 AstNodeExpr* countContributionp = takeSig(fromDatap->stateCountSigp, move);
+                // The acceptance of an accept_on accepts every thread of a delay ring, not only
+                // that at its output
+                if (c.exactCounts && vtxp->m_isAcceptSink && fromDatap->delayRingLiveCountVarp) {
+                    VL_DO_DANGLING(countContributionp->deleteTree(), countContributionp);
+                    countContributionp = regRead(c, fromDatap->delayRingLiveCountVarp);
+                }
                 AstNodeExpr* countContributionOverflowp
                     = countMatches && fromDatap->stateCountOverflowSigp
                           ? takeSig(fromDatap->stateCountOverflowSigp, move)
@@ -9720,6 +9789,13 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // True if an evaluation attempt of a property has at most one thread at a time
     static bool oneThreadPerAttempt(const AstNodeExpr* nodep, bool top) {
+        // `b or p` evaluates p only when b is false, see buildBoolOrProp, where its abort, of
+        // any kind, accepts or rejects through the automaton, see buildAbortOn
+        if (top) {
+            if (const AstNodeExpr* const propp = boolOrAbortOperand(nodep)) {
+                return oneThreadPerAttempt(VN_AS(propp, AbortOn)->propp(), false);
+            }
+        }
         // Only a top-level synchronous abort keeps each live thread one whole attempt
         if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
             const VAbortKind kind = abortp->kind();
@@ -9754,6 +9830,18 @@ class AssertNfaVisitor final : public VNVisitor {
                    && oneThreadPerAttempt(implp->rhsp(), false);
         }
         return isBoolean(nodep);
+    }
+    // The abort p of `b or p` with b boolean, which buildBoolOrProp builds, else nullptr
+    static const AstNodeExpr* boolOrAbortOperand(const AstNodeExpr* nodep) {
+        const AstSOr* const orp = VN_CAST(nodep, SOr);
+        if (!orp) return nullptr;
+        if (SvaNfaBuilder::isPlainBooleanExpr(orp->lhsp()) && VN_IS(orp->rhsp(), AbortOn)) {
+            return orp->rhsp();
+        }
+        if (SvaNfaBuilder::isPlainBooleanExpr(orp->rhsp()) && VN_IS(orp->lhsp(), AbortOn)) {
+            return orp->lhsp();
+        }
+        return nullptr;
     }
     // An until, after any implications
     static bool isUntilConsequent(const AstNodeExpr* nodep) {
@@ -10328,12 +10416,20 @@ class AssertNfaVisitor final : public VNVisitor {
                               negated,    trackVacuous, isDeclarative};
         const AstSExpr* const repTailp = negated || coverp ? nullptr : repTailRoot(seqBodyp);
         builder.repTailRoot(repTailp);
-        builder.countsPasses(negated || (assertAssertp && assertAssertp->passsp()));
-        builder.variableAntecedent(
-            (parts.hasImplication && SvaNfaBuilder::isVariableLength(parts.triggerExprp))
-            || seqBodyp->exists([](AstImplication* implp) {
-                   return SvaNfaBuilder::isVariableLength(implp->lhsp());
-               }));
+        // After an antecedent of variable length, the threads of several attempts share states
+        const bool variableAntecedent
+            = (parts.hasImplication && SvaNfaBuilder::isVariableLength(parts.triggerExprp))
+              || seqBodyp->exists([](AstImplication* implp) {
+                     return SvaNfaBuilder::isVariableLength(implp->lhsp());
+                 });
+        builder.variableAntecedent(variableAntecedent);
+        // `b or p` whose attempts have one thread each, the antecedent too, counts them, also
+        // those passing, see oneThreadPerAttempt; otherwise its passes are unsupported
+        const bool countsBoolOrThreads = !variableAntecedent && boolOrAbortOperand(seqBodyp)
+                                         && oneThreadPerAttempt(seqBodyp, true);
+        builder.countsThreads(countsBoolOrThreads);
+        builder.countsPasses(
+            negated || (assertAssertp && assertAssertp->passsp() && !countsBoolOrThreads));
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
         V3Stats::addStatSum("Assertions, NFA build nesting depth maxima", builder.maxDepth());
