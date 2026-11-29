@@ -9,12 +9,17 @@ module t;
   byte unsigned q[$];
   byte unsigned q2[$];
   byte unsigned r[$];
-  byte unsigned f[2:5];
+  byte unsigned more[];
+  byte unsigned f[5:2];
   int n;
+  logic clk;
+  always @(posedge clk) {>>{data with [0:n-1]}} <= 16'h1234;
   initial begin
     n = 2;
-    {>>{data with [0:n-1]}} = 16'h1234;
     {>>{f with [n+:2]}} = 16'h1234;
     r = {>>{q with [0:n-1], q2 with [1:2]}};
+    {>>{data with [0:$]}} = 16'h1234;
+    {>>{more, data with [0:n-1]}} = 32'h12345678;
+    {>>{{<<8{data with [0:n-1]}}}} = 16'h1234;
   end
 endmodule
