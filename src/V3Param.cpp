@@ -4736,8 +4736,21 @@ class ParamTop final : VNDeleter {
     static void retargetTemplateTypedefRefs(AstNetlist* netlistp,
                                             const std::vector<ParamVisitor::ReadInPlace>& reads) {
         if (reads.empty()) return;
+        // The modules instantiated below a top module, as the others are removed (see V3Dead),
+        // also one instantiated only in a module that is only specialized
         std::unordered_set<const AstNodeModule*> instantiated;
-        netlistp->foreach([&](const AstCell* cellp) { instantiated.emplace(cellp->modp()); });
+        std::vector<const AstNodeModule*> todo;
+        for (AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
+            const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
+            if (modp->isTop() && instantiated.emplace(modp).second) todo.push_back(modp);
+        }
+        while (!todo.empty()) {
+            const AstNodeModule* const modp = todo.back();
+            todo.pop_back();
+            modp->foreach([&](const AstCell* cellp) {
+                if (instantiated.emplace(cellp->modp()).second) todo.push_back(cellp->modp());
+            });
+        }
         // The typedefs and types of each module read that is only specialized
         std::unordered_map<const AstNodeModule*, std::unordered_set<const AstNode*>> templateNodes;
         for (const ParamVisitor::ReadInPlace& read : reads) {
