@@ -5705,12 +5705,25 @@ class ParamVisitor final : public VNVisitor {
         if (AstNodeDType* const dtypep = varp->subDTypep()) {
             // In a specialization, a reference through an element of an interface array port
             // is named now, as when the module is reached, so it can be relinked
+            std::vector<AstUnlinkedRef*> unlinkedps;
+            dtypep->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
             if (modp->name() != modp->origName()) {
-                std::vector<AstUnlinkedRef*> unlinkedps;
-                dtypep->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
                 for (AstUnlinkedRef* const refp : vlstd::reverse_view(unlinkedps)) iterate(refp);
             }
-            if (!relinkPortIfaceRefs(modp, varp->subDTypep())) return false;
+            if (!relinkPortIfaceRefs(modp, varp->subDTypep())) {
+                // One through an element of an array, of instances or of interface ports, cannot
+                // be read at all
+                if (!unlinkedps.empty()) {
+                    xrefp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Type query of a declaration sized through an "
+                                  "element of an array: "
+                                      << xrefp->prettyNameQ() << ".");
+                    // Not to be widthed, which it cannot be
+                    xrefp->replaceWith(new AstConst{xrefp->fileline(), AstConst::BitFalse{}});
+                    VL_DO_DANGLING(pushDeletep(xrefp), xrefp);
+                }
+                return false;
+            }
         }
         xrefp->varp(varp);
         // Linked for good, so not to be relinked once generate blocks are built
