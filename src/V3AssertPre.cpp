@@ -954,12 +954,12 @@ private:
         return sizep;
     }
     // With a disable iff, a count of the times its condition turned true, which cancels the
-    // attempts of a strong property started before (IEEE 1800-2023 16.12.1): cancelp then runs,
-    // and an attempt stops once the count differs from the one it started with. A $sampled in
-    // the condition is reported as unsupported.
+    // attempts started before (IEEE 1800-2023 16.12.1): cancelp, if any, then runs, and an
+    // attempt stops once the count differs from the one it started with. A $sampled in the
+    // condition is reported as unsupported.
     AstVar* newDisableCountp(FileLine* flp, AstNodeStmt* cancelp) {
         if (!m_disablep || m_disablep->exists([](const AstSampled*) { return true; })) {
-            VL_DO_DANGLING(cancelp->deleteTree(), cancelp);
+            if (cancelp) VL_DO_DANGLING(cancelp->deleteTree(), cancelp);
             return nullptr;
         }
         AstVar* const countp = new AstVar{flp, VVarType::MODULETEMP, m_disableCntNames.get(""),
@@ -969,7 +969,7 @@ private:
         AstNodeStmt* const stmtsp = new AstAssign{
             flp, new AstVarRef{flp, countp, VAccess::WRITE},
             new AstAdd{flp, new AstVarRef{flp, countp, VAccess::READ}, new AstConst{flp, 1}}};
-        stmtsp->addNext(cancelp);
+        if (cancelp) stmtsp->addNext(cancelp);
         countp->addNextHere(
             new AstAlways{flp, VAlwaysKwd::ALWAYS,
                           new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
@@ -1637,12 +1637,29 @@ private:
         // An attempt of a negated weak until still pending at the end of simulation fails, as
         // the until holds there (IEEE 1800-2023 F.5.3): the attempts pending are counted, and
         // the final block reports the until holding for each, which the negation swaps
-        AstBegin* finalp = nullptr;
+        AstVar* activep = nullptr;
         if (m_negated) {
-            AstVar* const activep = new AstVar{flp, VVarType::MODULETEMP, m_activeNames.get(""),
-                                               nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+            activep = new AstVar{flp, VVarType::MODULETEMP, m_activeNames.get(""),
+                                 nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activep->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(activep);
+        }
+        // A disable iff cancels the attempts started before it, which then neither wait nor
+        // report, also at end of simulation
+        AstVar* const disableCountp = newDisableCountp(
+            flp, activep ? new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
+                                         new AstConst{flp, 0}}
+                         : nullptr);
+        AstVar* const startp
+            = disableCountp ? newStartCountp(flp, beginp, disableCountp) : nullptr;
+        if (startp) {
+            loopCondp->unlinkFrBack();
+            VN_AS(loopp->stmtsp(), LoopTest)
+                ->condp(
+                    new AstLogAnd{flp, loopCondp, newNotCancelledp(flp, startp, disableCountp)});
+        }
+        AstBegin* finalp = nullptr;
+        if (activep) {
             const auto newAddp = [&](AstVar* varp, bool increment) -> AstNodeStmt* {
                 AstNodeExpr* const readp = new AstVarRef{flp, varp, VAccess::READ};
                 AstConst* const onep = new AstConst{flp, 1};
@@ -1653,14 +1670,10 @@ private:
             };
             beginp->addStmtsp(newAddp(activep, true));
             beginp->addStmtsp(loopp);
-            // A disable iff cancels the attempts started before it, also at end of simulation
             AstNodeStmt* const decrementp = newAddp(activep, false);
-            if (AstVar* const countp = newDisableCountp(
-                    flp, new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
-                                       new AstConst{flp, 0}})) {
-                AstVar* const startp = newStartCountp(flp, beginp, countp);
+            if (startp) {
                 beginp->addStmtsp(
-                    new AstIf{flp, newNotCancelledp(flp, startp, countp), decrementp});
+                    new AstIf{flp, newNotCancelledp(flp, startp, disableCountp), decrementp});
             } else {
                 beginp->addStmtsp(decrementp);
             }
@@ -1681,8 +1694,11 @@ private:
         } else {
             beginp->addStmtsp(loopp);
         }
+        AstNodeStmt* const reportp
+            = new AstIf{flp, passCondp, new AstPExprClause{flp}, new AstPExprClause{flp, false}};
         beginp->addStmtsp(
-            new AstIf{flp, passCondp, new AstPExprClause{flp}, new AstPExprClause{flp, false}});
+            startp ? new AstIf{flp, newNotCancelledp(flp, startp, disableCountp), reportp}
+                   : reportp);
 
         AstPExpr* const pexprp = new AstPExpr{flp, beginp, finalp, nodep->dtypep()};
         pexprp->user1(1);
