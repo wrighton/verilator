@@ -252,13 +252,10 @@ private:
             if (VN_IS(senp, Const)) return {new AstConst{flp, AstConst::BitFalse{}}, true};
             // Hybrid needs to run on startup
             const bool fireAtInit = senItemp->edgeType() == VEdgeType::ET_HYBRID;
-            if (VN_IS(senp->dtypep()->skipRefp(), UnpackArrayDType)) {
-                // operand order reversed to avoid calling neq() method on non-VlUnpacked type, see
-                // issue #5125
-                AstCMethodHard* const resultp
-                    = new AstCMethodHard{flp, prevp(), VCMethod::UNPACKED_NEQ, currp()};
-                resultp->dtypeSetBit();
-                return {wrapExprWithNullChecks(flp, resultp, bases), fireAtInit};
+            if (changesByMethod(senp->dtypep())) {
+                return {
+                    wrapExprWithNullChecks(flp, newChangedMethodp(flp, prevp(), currp()), bases),
+                    fireAtInit};
             }
             return {wrapExprWithNullChecks(flp, new AstNeq{flp, currp(), prevp()}, bases),
                     fireAtInit};
@@ -316,6 +313,41 @@ private:
     }
 
 public:
+    // Whether a change of a value of type 'dtypep' is detected by its 'changed' method, as for
+    // unpacked aggregates, which can hold reals
+    static bool changesByMethod(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        return VN_IS(dtypep, UnpackArrayDType)
+               || (VN_IS(dtypep, NodeUOrStructDType) && dtypep->isAggregateType());
+    }
+
+    // Returns whether the unpacked aggregate 'currp' differs from its previous value 'prevp'.
+    // The operands are reversed to call the method on a C++ class, see issue #5125.
+    static AstNodeExpr* newChangedMethodp(FileLine* flp, AstNodeExpr* prevp, AstNodeExpr* currp) {
+        emitChangedMethods(currp->dtypep());
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, prevp, VCMethod::UNPACKED_CHANGED, currp};
+        callp->dtypeSetBit();
+        return callp;
+    }
+
+    // Have the 'changed' methods of the unpacked structures in type 'dtypep' emitted, including
+    // those of elements of containers
+    static void emitChangedMethods(AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+               || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
+               || VN_IS(dtypep, WildcardArrayDType)) {
+            dtypep = dtypep->subDTypep()->skipRefp();
+        }
+        AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType);
+        if (!sdtypep || sdtypep->packed() || sdtypep->emitChanged()) return;
+        sdtypep->setEmitChanged();
+        for (AstMemberDType* const memberp : sdtypep->memberspList()) {
+            emitChangedMethods(memberp->dtypep());
+        }
+    }
+
     // Returns the expression computing the trigger, and a bool indicating that
     // this trigger should be fired on the first evaluation (at initialization)
     std::pair<AstNodeExpr*, bool> build(const AstSenItem* senItemp) {

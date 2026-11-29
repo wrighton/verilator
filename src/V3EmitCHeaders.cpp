@@ -479,6 +479,19 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         putns(sdtypep, "bool operator!=(const " + EmitCUtil::prefixNameProtect(sdtypep)
                            + "& rhs) const {\n");
         puts("return !(*this == rhs);\n}\n");
+        if (sdtypep->emitChanged()) {
+            // Change detection, by the bits of reals, see VL_CHANGED
+            putns(sdtypep, "bool changed(const " + EmitCUtil::prefixNameProtect(sdtypep)
+                               + "& rhs) const {\n");
+            puts("return ");
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                if (itemp != sdtypep->membersp()) puts("\n    || ");
+                putns(itemp, "VL_CHANGED(" + itemp->nameProtect() + ", rhs." + itemp->nameProtect()
+                                 + ")");
+            }
+            puts(";\n");
+            puts("}\n");
+        }
         putns(sdtypep, "\nbool operator<(const " + EmitCUtil::prefixNameProtect(sdtypep)
                            + "& rhs) const {\n");
         for (const AstMemberDType* const itemp : sdtypep->memberspList()) {

@@ -3553,6 +3553,7 @@ void AstNodeUOrStructDType::dump(std::ostream& str) const {
     if (mimicsFourstate()) str << " [MIMICS4STATE]";
     if (isConstrainedRand()) str << " [CSRAND]";
     if (emitToString()) str << " [EMITSTR]";
+    if (emitChanged()) str << " [EMITCHG]";
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
     if (subDTypep()) str << " refDTypep=" << nodeAddr(subDTypep());
     if (!m_typedefName.empty()) str << " typedefName=" << m_typedefName;
@@ -3566,6 +3567,7 @@ void AstNodeUOrStructDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFourstate);
     dumpJsonBoolFuncIf(str, mimicsFourstate);
     dumpJsonBoolFuncIf(str, emitToString);
+    dumpJsonBoolFuncIf(str, emitChanged);
     if (!m_typedefName.empty()) dumpJsonStr(str, "typedefName", m_typedefName);
     dumpJsonGen(str);
 }

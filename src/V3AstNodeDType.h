@@ -311,6 +311,7 @@ class AstNodeUOrStructDType VL_NOT_FINAL : public AstNodeDType {
     bool m_mimicsFourstate = false;  // Optimized to 2-state from an originally 4-state type
     bool m_constrainedRand = false;  // True if struct has constraint expression
     bool m_emitToString = false;  // Generate to_string() for this struct/union if set
+    bool m_emitChanged = false;  // Generate changed(), for change detection, if set
 
 protected:
     AstNodeUOrStructDType(VNType t, FileLine* fl, VSigning numericUnpack)
@@ -383,6 +384,8 @@ public:
     void markConstrainedRand(bool flag) { m_constrainedRand = flag; }
     bool emitToString() const { return m_emitToString; }
     void setEmitToString() { m_emitToString = true; }
+    bool emitChanged() const { return m_emitChanged; }
+    void setEmitChanged() { m_emitChanged = true; }
     bool isAggregateType() const override { return !packed(); }
     AstNodeUOrStructDType* originalDTypep() const { return m_originalDTypep; }
     const AstNodeUOrStructDType* originalOrThisDTypep() const {

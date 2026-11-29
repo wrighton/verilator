@@ -452,11 +452,8 @@ void TriggerKit::addValueChangeTriggerAssignment(AstNetlist* netlistp, AstCFunc*
 
     // Build comparison: inst != prev
     AstNodeExpr* neqp;
-    if (VN_IS(dtypep, UnpackArrayDType)) {
-        AstCMethodHard* const cmhp
-            = new AstCMethodHard{flp, rdPrev(prevVscp), VCMethod::UNPACKED_NEQ, rdInst(instVscp)};
-        cmhp->dtypeSetBit();
-        neqp = cmhp;
+    if (SenExprBuilder::changesByMethod(dtypep)) {
+        neqp = SenExprBuilder::newChangedMethodp(flp, rdPrev(prevVscp), rdInst(instVscp));
     } else {
         neqp = new AstNeq{flp, rdInst(instVscp), rdPrev(prevVscp)};
     }
