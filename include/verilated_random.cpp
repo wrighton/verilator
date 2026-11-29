@@ -1532,14 +1532,15 @@ void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
     os << "(push 1)\n";
-    for (const auto& s : m_softConstraints) os << "(assert (= #b1 " << s << "))\n";
+    for (const SoftConstraint& s : m_softConstraints)
+        os << "(assert (= #b1 " << s.m_text << "))\n";
     os << "(check-sat)\n";
     const VlSolverStatus status = sess.readStatus();
     if (status == VlSolverStatus::SAT || status == VlSolverStatus::FAIL) return;
     os << "(pop 1)\n";
     for (auto it = m_softConstraints.rbegin(); it != m_softConstraints.rend(); ++it) {
         os << "(push 1)\n";
-        os << "(assert (= #b1 " << *it << "))\n";
+        os << "(assert (= #b1 " << it->m_text << "))\n";
         os << "(check-sat)\n";
         const VlSolverStatus probe = sess.readStatus();
         if (probe == VlSolverStatus::FAIL) return;
@@ -1790,25 +1791,51 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
     }
 }
 
-void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
-                        const char* /*source*/) {
-    m_softConstraints.emplace_back(std::move(constraint));
+void VlRandomizer::insertSoft(size_t at, std::string constraint,
+                              std::initializer_list<std::string> varNames, bool disablable) {
+    const size_t namesBegin = m_softVarNames.size();
+    m_softVarNames.insert(m_softVarNames.end(), varNames.begin(), varNames.end());
+    m_softConstraints.insert(
+        m_softConstraints.begin() + at,
+        SoftConstraint{std::move(constraint), namesBegin, m_softVarNames.size(), disablable});
 }
 
-void VlRandomizer::softDist(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
+void VlRandomizer::soft(std::string constraint, std::initializer_list<std::string> varNames,
+                        const char* /*filename*/, uint32_t /*linenum*/, const char* /*source*/) {
+    insertSoft(m_softConstraints.size(), std::move(constraint), varNames, true);
+}
+
+void VlRandomizer::softDist(std::string constraint, std::initializer_list<std::string> varNames,
+                            const char* /*filename*/, uint32_t /*linenum*/,
                             const char* /*source*/) {
     // After the earlier dist picks, before every other soft constraint
-    m_softConstraints.insert(m_softConstraints.begin() + m_distSoftCount, std::move(constraint));
-    ++m_distSoftCount;
+    insertSoft(m_distSoftCount++, std::move(constraint), varNames, false);
+}
+
+void VlRandomizer::softDistSoft(std::string constraint,
+                                std::initializer_list<std::string> varNames,
+                                const char* /*filename*/, uint32_t /*linenum*/,
+                                const char* /*source*/) {
+    insertSoft(m_distSoftCount++, std::move(constraint), varNames, true);
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
-    // IEEE 1800-2023 18.5.13.2: Remove all soft constraints referencing the variable. The
-    // picks of a dist are not soft constraints, so its weights stay
-    const auto refers = [&](const std::string& c) { return c.find(varName) != std::string::npos; };
-    m_softConstraints.erase(std::remove_if(m_softConstraints.begin() + m_distSoftCount,
-                                           m_softConstraints.end(), refers),
-                            m_softConstraints.end());
+    // IEEE 1800-2023 18.5.13.2: Remove the soft constraints naming the variable, keeping the
+    // order of the others. The picks of a hard dist are not soft constraints, so its weights
+    // stay, but those of a soft dist go with it.
+    size_t kept = 0;
+    size_t keptDist = 0;
+    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
+        SoftConstraint& softc = m_softConstraints[i];
+        const auto namesBegin = m_softVarNames.begin() + softc.m_namesBegin;
+        const auto namesEnd = m_softVarNames.begin() + softc.m_namesEnd;
+        if (softc.m_disablable && std::find(namesBegin, namesEnd, varName) != namesEnd) continue;
+        if (i < m_distSoftCount) ++keptDist;
+        if (kept != i) m_softConstraints[kept] = std::move(softc);
+        ++kept;
+    }
+    m_softConstraints.erase(m_softConstraints.begin() + kept, m_softConstraints.end());
+    m_distSoftCount = keptDist;
 }
 
 void VlRandomizer::clearConstraints() {
@@ -1818,6 +1845,7 @@ void VlRandomizer::clearConstraints() {
     m_constraints_line.clear();
     m_solveBefore.clear();
     m_softConstraints.clear();
+    m_softVarNames.clear();
     m_distSoftCount = 0;
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     // Keep m_vars for class member randomization

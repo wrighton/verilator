@@ -3079,6 +3079,7 @@ class AstConstraintExpr final : public AstNodeConstraintItem {
     bool m_isDisableSoft = false;  // Disable soft constraint expression
     bool m_isSoft = false;  // Soft constraint expression
     bool m_isDistPick = false;  // Soft pick of a dist, below every other soft constraint
+    bool m_isSoftDistPick = false;  // Pick of a soft dist, removed by 'disable soft' with it
 
 public:
     AstConstraintExpr(FileLine* fl, AstNodeExpr* exprp)
@@ -3091,7 +3092,8 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstConstraintExpr* const asamep = VN_DBG_AS(samep, ConstraintExpr);
         return isDisableSoft() == asamep->isDisableSoft() && isSoft() == asamep->isSoft()
-               && isDistPick() == asamep->isDistPick();
+               && isDistPick() == asamep->isDistPick()
+               && isSoftDistPick() == asamep->isSoftDistPick();
     }
     bool isDisableSoft() const { return m_isDisableSoft; }
     void isDisableSoft(bool flag) { m_isDisableSoft = flag; }
@@ -3099,6 +3101,8 @@ public:
     void isSoft(bool flag) { m_isSoft = flag; }
     bool isDistPick() const { return m_isDistPick; }
     void isDistPick(bool flag) { m_isDistPick = flag; }
+    bool isSoftDistPick() const { return m_isSoftDistPick; }
+    void isSoftDistPick(bool flag) { m_isSoftDistPick = flag; }
 };
 class AstConstraintForeach final : public AstNodeConstraintItem {
     // Constraint foreach item

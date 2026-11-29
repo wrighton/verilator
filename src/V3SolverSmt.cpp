@@ -179,12 +179,15 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Solver variables named by constraints folded into a single expression (m_wantSingle)
     // by a top-level if; empty except between that fold and m_foldTakerp taking them over
     std::set<std::string> m_constraintVars;
+    // Names of the members of array elements, formatted at runtime, like m_constraintVars
+    std::vector<AstNodeExpr*> m_constraintElemNames;
     // Constraint replacing the top-level if whose folded names m_constraintVars holds
     const AstConstraintExpr* m_foldTakerp = nullptr;
     // Where the variable references being lowered record their solver names. Set by
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
+    std::vector<AstNodeExpr*>* m_constraintElemNamesp = nullptr;  // Like m_constraintVarsp
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -1334,9 +1337,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         // (#8058). A name matching no registered variable, as a nested access path formatted
         // at runtime does, must be taken as a non-randc variable, so its constraint is never
         // randc-only.
+        // A nested access path is recorded by its root variable, as an element of an array is,
+        // so that a disable soft of a member of one of its elements finds it
         UASSERT_OBJ(m_constraintVarsp, nodep,
                     "Variable reference outside a constraint expression");
-        if (nodep->user1()) m_constraintVarsp->insert(smtName);
+        if (nodep->user1()) m_constraintVarsp->insert(m_nestedAccessp ? nodep->name() : smtName);
 
         if (memberRefp) varp = memberRefp->varp();
         // The SMT translation assumes bit-vector operands and does not
@@ -2121,6 +2126,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (elemDtp && VN_IS(elemDtp, ClassRefDType)) {
                     const bool isSimple
                         = nodep->fromp() == rootNodep && VN_IS(arraySelp->fromp(), VarRef);
+                    // The outermost member of the path names a solver variable
+                    if (!m_nestedAccessp) recordElemName(nodep);
                     if (!isSimple && !m_nestedAccessp) {
                         m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false),
                                                                &m_firstExpressionInsideIndexp);
@@ -2229,8 +2236,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Outside a fold, this if's branches are folded here and m_constraintVars collects
         // their names for the constraint replacing it; a nested if adds to its parent's fold
         const bool foldOwner = !m_wantSingle;
-        UASSERT_OBJ(!foldOwner || m_constraintVars.empty(), nodep,
-                    "Constraint names of an earlier fold were not taken over");
+        UASSERT_OBJ(!foldOwner || (m_constraintVars.empty() && m_constraintElemNames.empty()),
+                    nodep, "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
@@ -2524,16 +2531,20 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Outside a fold this constraint is emitted here with only its own names: those it
         // records, plus the folded names when it replaces an if (see visit(AstConstraintIf*))
         std::set<std::string> vars;
+        std::vector<AstNodeExpr*> elemNames;
         if (!m_wantSingle) {
             if (nodep == m_foldTakerp) {
                 vars.swap(m_constraintVars);
+                elemNames.swap(m_constraintElemNames);
                 m_foldTakerp = nullptr;
             }
-            UASSERT_OBJ(m_constraintVars.empty(), nodep,
+            UASSERT_OBJ(m_constraintVars.empty() && m_constraintElemNames.empty(), nodep,
                         "Constraint names carried over from another constraint");
         }
         VL_RESTORER(m_constraintVarsp);
+        VL_RESTORER(m_constraintElemNamesp);
         m_constraintVarsp = m_wantSingle ? &m_constraintVars : &vars;
+        m_constraintElemNamesp = m_wantSingle ? &m_constraintElemNames : &elemNames;
         if (nodep->isDisableSoft()) {
             nodep->replaceWith(buildDisableSoftCallStmt(nodep));
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -2562,20 +2573,35 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13
         // A dist's weights constrain nothing, so its picks yield to every other soft constraint
         // (IEEE 1800-2023 18.5.13)
-        const VCMethod method = !nodep->isSoft()      ? VCMethod::RANDOMIZER_HARD
-                                : nodep->isDistPick() ? VCMethod::RANDOMIZER_SOFT_DIST
-                                                      : VCMethod::RANDOMIZER_SOFT;
+        const VCMethod method = !nodep->isSoft()          ? VCMethod::RANDOMIZER_HARD
+                                : nodep->isSoftDistPick() ? VCMethod::RANDOMIZER_SOFT_DIST_SOFT
+                                : nodep->isDistPick()     ? VCMethod::RANDOMIZER_SOFT_DIST
+                                                          : VCMethod::RANDOMIZER_SOFT;
         AstCMethodHard* const callp = new AstCMethodHard{
             nodep->fileline(),
             new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
                           VAccess::READWRITE},
             method, nodep->exprp()->unlinkFrBack()};
         callp->dtypeSetVoid();
-        if (method == VCMethod::RANDOMIZER_HARD) {
-            // hard() pin layout is asserted in EmitCFunc: the variable list is always pin 2
-            callp->addPinsp(
-                new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, constraintVarsList(vars)});
+        // hard() pin layout is asserted in EmitCFunc: the variable list is always pin 2. A soft
+        // constraint's also has the names of the members of array elements it names, which
+        // disable soft removes it by.
+        AstCExpr* varsp = nullptr;
+        for (AstNodeExpr* const namep : elemNames) {
+            if (method == VCMethod::RANDOMIZER_HARD) {
+                VL_DO_DANGLING(namep->deleteTree(), namep);
+                continue;
+            }
+            if (!varsp) varsp = new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "{"};
+            varsp->add(namep);
+            varsp->add(", ");
         }
+        if (varsp) {
+            varsp->add(constraintVarsList(vars).substr(1));
+        } else {
+            varsp = new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, constraintVarsList(vars)};
+        }
+        callp->addPinsp(varsp);
         // Pass filename, lineno, and source as separate arguments
         // This allows EmitC to call protect() on filename, similar to VL_STOP
         // Add filename parameter
@@ -2975,24 +3001,104 @@ class ConstraintExprVisitor final : public VNVisitor {
             "Visit function missing? Constraint function missing for node: " << nodep);
     }
 
+    // Append to fmt and argsp the solver name of the variable, member, or member of an element of
+    // an array of handles exprp names, with the element by its index or key, as
+    // createWriteVarForClassFields registers it; false if a part of exprp is not one of these,
+    // or an index or key is random
+    static bool addSolverPathFormat(AstNodeExpr* exprp, std::string& fmt, AstNodeExpr*& argsp) {
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            fmt += refp->name();
+            return true;
+        }
+        AstNodeExpr* fromp;
+        std::string partFmt;  // Appended after the name of fromp
+        AstNodeExpr* indexp = nullptr;  // Index or key the part formats
+        if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            fromp = selp->fromp();
+            partFmt = "." + selp->name();
+        } else if (const AstArraySel* const arraySelp = VN_CAST(exprp, ArraySel)) {
+            fromp = arraySelp->fromp();
+            indexp = arraySelp->bitp();
+            partFmt = ".%0x";
+        } else if (const AstAssocSel* const assocSelp = VN_CAST(exprp, AssocSel)) {
+            fromp = assocSelp->fromp();
+            indexp = assocSelp->bitp();
+            partFmt = "." + keyHexFormat(indexp->dtypep()->skipRefp());
+        } else {
+            return false;
+        }
+        if (indexp) {
+            // An element of an array of handles; a random index is not known before solving
+            const AstNodeDType* const elemDtp = fromp->dtypep()->skipRefp()->subDTypep();
+            if (!elemDtp || !VN_IS(elemDtp->skipRefp(), ClassRefDType)) return false;
+            if (indexp->exists([](const AstNodeVarRef* refp) {
+                    return refp->varp()->rand().isRandomizable();
+                })) {
+                return false;
+            }
+        }
+        if (!addSolverPathFormat(fromp, fmt, argsp)) return false;
+        fmt += partFmt;
+        if (indexp) argsp = AstNode::addNext(argsp, indexp->cloneTreePure(false));
+        return true;
+    }
+    // Name exprp formats with addSolverPathFormat, or nullptr if none
+    static AstNodeExpr* newSolverPathNamep(AstNodeExpr* exprp) {
+        std::string fmt;
+        AstNodeExpr* argsp = nullptr;
+        if (!addSolverPathFormat(exprp, fmt, argsp)) {
+            if (argsp) VL_DO_DANGLING(argsp->deleteTree(), argsp);
+            return nullptr;
+        }
+        AstSFormatF* const namep = new AstSFormatF{exprp->fileline(), fmt, false, argsp};
+        namep->dtypeSetString();
+        return namep;
+    }
+    // Record the runtime name of the member of an array element nodep names, if it has one
+    void recordElemName(AstMemberRef* nodep) {
+        UASSERT_OBJ(m_constraintElemNamesp, nodep,
+                    "Variable reference outside a constraint expression");
+        if (AstNodeExpr* const namep = newSolverPathNamep(nodep)) {
+            m_constraintElemNamesp->push_back(namep);
+        }
+    }
+
     // Build the runtime statement that calls RANDOMIZER_DISABLE_SOFT on the
     // variable referenced by the given AstConstraintExpr.  Parser enforces
     // constraint_primary operand (verilog.y, IEEE 1800-2023 18.5.13).
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
+        FileLine* const fl = nodep->fileline();
         std::string varName;
+        AstNodeExpr* namep = nullptr;  // Name formatted at runtime, if any
         if (const AstNodeVarRef* const vrefp = VN_CAST(nodep->exprp(), NodeVarRef)) {
             varName = vrefp->name();
-        } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
-            varName = memberRefp->name();
+        } else if (AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
+            const AstNodeExpr* rootp = memberRefp->fromp();
+            while (const AstMemberRef* const fromRefp = VN_CAST(rootp, MemberRef)) {
+                rootp = fromRefp->fromp();
+            }
+            if (VN_IS(rootp, VarRef)) {
+                // The name the constraints record for it, see visit(AstNodeVarRef*)
+                varName = buildMemberPath(memberRefp);
+            } else if (!(namep = newSolverPathNamep(memberRefp))) {
+                // Not the name a constraint records for the member of an array element (see
+                // recordElemName()), e.g. by a random index, so this removes those on the
+                // members of all the elements under the root variable of the path, which every
+                // such constraint records (see visit(AstNodeVarRef*))
+                while (VN_IS(rootp, NodeSel) || VN_IS(rootp, MemberRef)) {
+                    rootp = VN_IS(rootp, NodeSel) ? VN_AS(rootp, NodeSel)->fromp()
+                                                  : VN_AS(rootp, MemberRef)->fromp();
+                }
+                UASSERT_OBJ(VN_IS(rootp, VarRef), nodep, "Disable soft of an unnamed path");
+                varName = VN_AS(rootp, VarRef)->name();
+            }
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
         }
         AstCMethodHard* const callp = new AstCMethodHard{
-            nodep->fileline(),
-            new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
-                          VAccess::READWRITE},
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
             VCMethod::RANDOMIZER_DISABLE_SOFT,
-            new AstConst{nodep->fileline(), AstConst::String{}, varName}};
+            namep ? namep : new AstConst{fl, AstConst::String{}, varName}};
         callp->dtypeSetVoid();
         return callp->makeStmt();
     }
@@ -3745,7 +3851,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                                 const std::vector<DistBucket>& buckets,
                                                 AstVar* bucketVarp,
                                                 const std::vector<AstNodeExpr*>& cumSums,
-                                                bool pick) {
+                                                bool pick, bool soft) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* chainp = nullptr;
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
@@ -3777,6 +3883,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstConstraintExpr* const chainExprp = new AstConstraintExpr{fl, chainp};
         chainExprp->isSoft(true);
         chainExprp->isDistPick(true);
+        chainExprp->isSoftDistPick(soft);
         return chainExprp;
     }
 
@@ -3854,7 +3961,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                 continue;
             }
 
+            // A soft dist is a soft constraint, which a disable soft or a conflicting constraint
+            // removes with its picks (IEEE 1800-2023 18.5.13)
+            const bool soft = constrExprp->isSoft();
             AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            membershipp->isSoft(soft);
 
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
             AstNodeExpr* totalWeightExprp = nullptr;
@@ -3925,8 +4036,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                 std::vector<AstNodeExpr*> rangeCumSums(cumSums.size());
                 std::transform(cumSums.begin(), cumSums.end(), rangeCumSums.begin(),
                                [](AstNodeExpr* sump) { return sump->cloneTreePure(false); });
-                rangeChainp
-                    = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums, false);
+                rangeChainp = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums,
+                                                       false, soft);
                 pushDeletep(rangeCumSums.back());
                 // Gated as a soft implication, which stays soft whatever holds it
                 AstNodeExpr* gatep = newDistGate(distp->exprp(), randModeVarp, fl);
@@ -3939,7 +4050,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 rangeExprp->exprp(impliedp);
             }
             AstNodeConstraintItem* chainp
-                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true);
+                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true, soft);
 
             chainp = gateFrozenDist(chainp, distp, buckets, randModeVarp);
 
