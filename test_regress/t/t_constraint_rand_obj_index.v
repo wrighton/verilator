@@ -113,6 +113,25 @@ class Holder;
   endfunction
 endclass
 
+class SoftHolder;
+  rand Item items[4:1];
+  rand bit [2:0] r;
+  rand Item ditems[];
+  rand bit [1:0] rd;
+  rand value_t y;
+  constraint c {
+    soft items[r].v < 7'd10;
+    soft ditems[rd].w > 7'd100;
+    soft y < 7'd10;
+  }
+  function new();
+    foreach (items[i]) items[i] = new;
+    items[3] = null;
+    ditems = new[2];
+    foreach (ditems[i]) ditems[i] = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Holder h = new;
@@ -175,6 +194,42 @@ module t;
     ok = h.randomize() with {k == 3;};
     `checkd(ok, 1);
     `checkd(h.k, 3);
+    begin
+      // Test: a soft constraint holds for the object selected, with the index required to
+      // select one, all relaxed together where a hard constraint conflicts, as a soft
+      // constraint never makes randomize() fail (IEEE 1800-2023 18.5.13)
+      automatic SoftHolder sh = new;
+      automatic int seen = 0;
+      repeat (40) begin
+        ok = sh.randomize();
+        `checkd(ok, 1);
+        `checkd(sh.r inside {1, 2, 4}, 1'b1);
+        `checkd(sh.items[sh.r].v < 7'd10, 1'b1);
+        `checkd(sh.rd inside {[0 : 1]}, 1'b1);
+        `checkd(sh.ditems[sh.rd].w > 7'd100, 1'b1);
+        `checkd(sh.y < 7'd10, 1'b1);
+        seen |= 1 << sh.r;
+      end
+      // The index varies
+      `checkd($countones(seen) >= 2, 1'b1);
+      // An index out of range, or of a null object, drops the soft constraint only
+      ok = sh.randomize() with {r == 0;};
+      `checkd(ok, 1);
+      `checkd(sh.r, 0);
+      `checkd(sh.y < 7'd10, 1'b1);
+      ok = sh.randomize() with {r == 3;};
+      `checkd(ok, 1);
+      `checkd(sh.r, 3);
+      `checkd(sh.y < 7'd10, 1'b1);
+      // As does a conflicting hard constraint on the member
+      ok = sh.randomize() with {
+        r == 1;
+        items[r].v == 7'd50;
+      };
+      `checkd(ok, 1);
+      `checkd(sh.items[1].v, 50);
+      `checkd(sh.y < 7'd10, 1'b1);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
