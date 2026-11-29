@@ -133,8 +133,39 @@ interface WBus #(
   logic [$bits(nest_blk.nx)-1:0] nv;
 endinterface
 
+// An interface bound only into a module whose one instance is in a generate branch not taken
+interface MemIf;
+  task automatic wr(int idx, logic v);
+    u_wrap.u_ram.mem[idx] = v;
+  endtask
+  function automatic logic rd(int idx);
+    return u_wrap.u_ram.mem[idx];
+  endfunction
+endinterface
+
+module mem_ram;
+  logic mem[4];
+endmodule
+
+module mem_wrap;
+  mem_ram u_ram ();
+endmodule
+
+module mem_holder #(
+    parameter int DEPTH = 16
+);
+  if (DEPTH > 16) begin : g_ram
+    mem_wrap u_wrap ();
+  end else begin : g_flop
+    logic flop;
+  end
+endmodule
+
+bind mem_wrap MemIf u_mem_if ();
+
 class cls;
   virtual QBus vif1;
+  virtual MemIf mvif;
 
   function void foo(virtual QBus vif2);
     vif2.data = 1;
@@ -146,6 +177,7 @@ module t;
 
   cls bar;
   virtual WBus #(5) wb;
+  mem_holder u_holder ();
 
   initial begin
     if ($bits(wb.v) != 7) $stop;
