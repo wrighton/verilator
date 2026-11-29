@@ -4580,6 +4580,28 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    // The repetition of the least count of nodep, a repetition of a range of counts, or
+    // nullptr if nodep is not one
+    static AstNodeExpr* leastCountRepetitionp(AstNodeExpr* nodep) {
+        FileLine* const flp = nodep->fileline();
+        if (AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            if (!repp->maxCountp()) return nullptr;
+            return new AstSGotoRep{flp, repp->exprp()->cloneTree(false),
+                                   repp->countp()->cloneTree(false)};
+        }
+        if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            // An empty match of a count of zero is not of the repetition
+            if ((!repp->maxCountp() && !repp->unbounded()) || !countp || countp->isZero()) {
+                return nullptr;
+            }
+            AstSConsRep* const leastp = new AstSConsRep{flp, repp->exprp()->cloneTree(false),
+                                                        repp->countp()->cloneTree(false)};
+            leastp->dtypeFrom(repp);
+            return leastp;
+        }
+        return nullptr;
+    }
     static bool splitsImplicationPasssp(const AstNodeCoverOrAssert* assertp,
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
@@ -5016,6 +5038,18 @@ class AssertNfaVisitor final : public VNVisitor {
         while (AstLogNot* const notp = VN_CAST(seqBodyp, LogNot)) {
             negated = !negated;
             seqBodyp = notp->lhsp();
+        }
+
+        // A negated consequent fails on the first match of its operand (IEEE 1800-2023
+        // 16.12.3), and a repetition of a range of counts first matches with its least count,
+        // the other matches only extending it, so it is the repetition of that count
+        if (parts.hasImplication && !parts.isFollowedBy && negated) {
+            if (AstNodeExpr* const leastp = leastCountRepetitionp(seqBodyp)) {
+                seqBodyp->replaceWith(leastp);
+                VL_DO_DANGLING(pushDeletep(seqBodyp), seqBodyp);
+                seqBodyp = leastp;
+                parts = decomposeProperty(propp);
+            }
         }
 
         const char* const propertyControlp
