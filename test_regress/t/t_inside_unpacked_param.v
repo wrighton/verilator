@@ -54,6 +54,11 @@ module t;
   localparam bit [3:0] UNARROW_P[2] = '{4'd12, 4'd0};
   localparam bit NEG_HIT = -4'sd4 inside {UNARROW_P};
   localparam bit NARROW_VALUE_MISS = 3'sb111 inside {UNARROW_P};
+  localparam logic [2:0] U3_P[2] = '{3'b110, 3'b001};
+  localparam bit ZEXT_MISS = 2'sb10 inside {U3_P};
+  localparam bit ZEXT_HIT = 2'sb01 inside {U3_P};
+  localparam bit [3:0] F_P[1] = '{4'hf};
+  localparam bit ZEXT_F_MISS = 3'sb111 inside {F_P};
   /* verilator lint_on WIDTH */
 
   sub #(.LIST('{4, 5, 6}), .VALUE(6)) u_hit ();
@@ -64,6 +69,13 @@ module t;
   end else begin : g_hit
     localparam bit FOUND = 0;
   end
+  /* verilator lint_off WIDTH */
+  if (3'sb111 inside {F_P}) begin : g_zext
+    localparam bit FOUND = 1;
+  end else begin : g_zext
+    localparam bit FOUND = 0;
+  end
+  /* verilator lint_on WIDTH */
   if (2 inside {ASC_P}) begin : g_miss
     localparam bit FOUND = 1;
   end else begin : g_miss
@@ -92,6 +104,10 @@ module t;
     if (SWILD_LIST_HIT != 1) $stop;
     if (NEG_HIT != 1) $stop;
     if (NARROW_VALUE_MISS != 0) $stop;
+    if (ZEXT_MISS != 0) $stop;
+    if (ZEXT_HIT != 1) $stop;
+    if (ZEXT_F_MISS != 0) $stop;
+    if (g_zext.FOUND != 0) $stop;
     if (u_hit.IS_IN != 1) $stop;
     if (u_miss.IS_IN != 0) $stop;
     if (g_hit.FOUND != 1) $stop;

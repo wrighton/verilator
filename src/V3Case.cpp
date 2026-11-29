@@ -973,9 +973,22 @@ class CaseVisitor final : public VNVisitor {
         // A case inside item keeps its own width if signedness differs (see V3Width)
         if (itemExprp->width() != caseExprp->width()) {
             const AstConst* const itemConstp = VN_CAST(itemExprp, Const);
-            const bool wild = itemConstp && itemConstp->num().isFourState();
-            return AstNodeBiop::newTypedCompare(wild ? VNType::EqWild : VNType::Eq, flp, caseExprp,
-                                                itemExprp);
+            if (!itemConstp || !itemConstp->num().isFourState()) {
+                return AstNodeBiop::newTypedCompare(VNType::Eq, flp, caseExprp, itemExprp);
+            }
+            // X and Z bits of the item, extended to the pair, match any bit, as for an item of
+            // the expression's width below
+            AstNodeBiop* const eqp
+                = AstNodeBiop::newTypedCompare(VNType::Eq, flp, caseExprp, itemExprp);
+            AstNodeExpr* const lhsp = eqp->lhsp()->unlinkFrBack();
+            AstConst* const constp = VN_AS(eqp->rhsp()->unlinkFrBack(), Const);
+            VL_DO_DANGLING(pushDeletep(eqp), eqp);
+            const auto& match = matchPattern(casep, constp);
+            AstNodeExpr* const newp
+                = AstEq::newTyped(flp, new AstConst{flp, match.second},
+                                  new AstAnd{flp, lhsp, new AstConst{flp, match.first}});
+            VL_DO_DANGLING(pushDeletep(constp), constp);
+            return newp;
         }
 
         if (AstConst* const itemConstp = VN_CAST(itemExprp, Const)) {
