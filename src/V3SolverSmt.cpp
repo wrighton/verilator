@@ -16634,11 +16634,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             randp->dtypeSetUInt64();
             return new AstModDiv{fl, randp, countp};
         }
-        // Pure as an AstRand is, only so that it is evaluated in place, not lifted ahead: a
-        // draw is not pure, but is emitted only in the setup functions of constraints, which
-        // no pass optimizing pure expressions (V3Gate, DFG) runs on
-        AstCExpr* const callp
-            = new AstCExpr{fl, AstCExpr::Pure{}, "VL_RANDOM_BELOW_Q(", VL_QUADSIZE};
+        // Impure, as an AstRand is: a draw changes the random state
+        AstCExpr* const callp = new AstCExpr{fl, "VL_RANDOM_BELOW_Q(", VL_QUADSIZE};
         callp->add(countp);
         callp->add(")");
         return callp;
@@ -17132,16 +17129,20 @@ class SolverSmtLowering final : public V3SolverLowering {
             bucketVarp->isInternal(true);
             taskp->addDeclsp(bucketVarp);
 
-            AstNodeExpr* drawp;
-            if (width == VL_QUADSIZE) {
-                drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
-            } else {
-                AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-                setWidth(randp);
-                drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
-            }
-            addStmt(new AstAssign{fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
+            // A single bucket is the unconditional default, reading no bucket, so it draws none
+            if (buckets.size() > 1) {
+                AstNodeExpr* drawp;
+                if (width == VL_QUADSIZE) {
+                    drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
+                } else {
+                    AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+                    setWidth(randp);
+                    drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
+                }
+                addStmt(
+                    new AstAssign{fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
                                   new AstAdd{fl, newDistWeightConstp(distp, width, 1), drawp}});
+            }
 
             // Build cumulative sum expressions forward: cumSum[i] = w[0]+...+w[i]
             std::vector<AstNodeExpr*> cumSums;
