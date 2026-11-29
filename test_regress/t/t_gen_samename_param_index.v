@@ -63,7 +63,7 @@ module cond_sel #(
   else begin : cfg
     localparam int SELECTED = 0;
   end
-  if (tgt[cfg.SELECTED].W == 8) begin : g
+  if ($bits(tgt[cfg.SELECTED].x) == 8) begin : g
     localparam int OK = 1;
   end
   else begin : g
@@ -75,6 +75,7 @@ endmodule
 module sub #(
     parameter int W = 8
 );
+  logic [W-1:0] x;
 endmodule
 
 module t;
