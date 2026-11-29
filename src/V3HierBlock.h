@@ -38,14 +38,20 @@ class AstVar;
 //######################################################################
 
 class V3HierGraph final : public V3Graph {
+    // Input files the top module's Verilation needs
+    std::vector<VFileLibName> m_topInputs;
+
 public:
     V3HierGraph() = default;
     ~V3HierGraph() override = default;
     VL_UNCOPYABLE(V3HierGraph);
     VL_UNMOVABLE(V3HierGraph);
 
-    // Explicit HDL inputs followed by the library-discovered top module file, if any.
-    static VStringList sourceFiles(const string& topModuleFile = "") VL_MT_DISABLED;
+    const std::vector<VFileLibName>& topInputs() const { return m_topInputs; }
+    void topInputs(std::vector<VFileLibName>&& inputs) { m_topInputs = std::move(inputs); }
+    // Given HDL inputs followed by the library-discovered top module file, if any
+    static VStringList sourceFiles(const std::vector<VFileLibName>& inputs,
+                                   const string& topModuleFile = "") VL_MT_DISABLED;
     // Write command line arguments to .f files for child Verilation run
     void writeCommandArgsFiles(bool forMkJson) const VL_MT_DISABLED;
     void writeParametersFiles() const VL_MT_DISABLED;
@@ -66,6 +72,7 @@ class V3HierBlock final : public V3GraphVertex {
     const std::vector<AstVar*> m_params;
     // Types parameters that are overridden by #(.param(value)) syntax.
     const std::vector<AstParamTypeDType*> m_typeParams;
+    std::vector<VFileLibName> m_inputs;  // Input files its Verilation needs
 
     // METHODS
     static StrGParams stringifyParams(const std::vector<AstVar*>& params,
@@ -84,6 +91,8 @@ public:
     VL_UNMOVABLE(V3HierBlock);
 
     const AstModule* modp() const { return m_modp; }
+    const std::vector<VFileLibName>& inputs() const { return m_inputs; }
+    void inputs(std::vector<VFileLibName>&& inputs) { m_inputs = std::move(inputs); }
 
     // Whether a string parameter value can be passed to a hierarchical block's Verilation
     static bool stringParamPassable(const string& value) VL_PURE;
@@ -116,6 +125,8 @@ public:
 class V3Hierarchical final {
 public:
     static void createGraph(AstNetlist* nodep) VL_MT_DISABLED;
+    // For a --hierarchical plan, add the input file dependencies of linked references
+    static void addInputDeps(AstNetlist* netlistp) VL_MT_DISABLED;
 };
 
 #endif  // guard
