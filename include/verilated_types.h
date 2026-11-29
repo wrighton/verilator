@@ -2187,6 +2187,22 @@ public:
         }
         sliceAssignElements(lo, src, 0, count);
     }
+    // Assign the elements of src to those from lo, growing to hold them, as a stream target
+    // 'with [...]' is unpacked into (IEEE 1800-2023 11.4.14.4); a bounded queue discards those
+    // beyond its bound, with a warning (IEEE 1800-2023 7.10.5)
+    template <std::size_t N_SrcMaxSize>
+    void assignFromGrow(int32_t lo, const VlQueue<T_Value, N_SrcMaxSize>& src) {
+        this->assignFromGrowImpl(lo, src, 0);
+    }
+    template <std::size_t N_SrcMaxSize>
+    void assignFromGrowImpl(int32_t lo, const VlQueue<T_Value, N_SrcMaxSize>& src, size_t maxSize) {
+        const Deque& srcDeque = src.privateDeque();
+        if (VL_UNLIKELY(lo < 0 || srcDeque.empty())) return;
+        const size_t end = static_cast<size_t>(lo) + srcDeque.size();
+        if (end > m_deque.size()) resize(end);
+        std::copy(srcDeque.begin(), srcDeque.end(), m_deque.begin() + lo);
+        applyBound(maxSize);
+    }
     void sliceAssign(int32_t lsb, int32_t msb, const VlQueue& src, bool stream) {
         sliceAssignRange(lsb, msb, src, stream);
     }
@@ -2618,6 +2634,9 @@ public:
     void sliceAssignPlusBack(int32_t offset, int32_t width, const VlQueue<T_Value>& src,
                              bool stream) {
         sliceAssignPlus(this->backIndex(offset), width, src, stream);
+    }
+    void assignFromGrow(int32_t lo, const VlQueue<T_Value>& src) {
+        this->assignFromGrowImpl(lo, src, N_MaxSize);
     }
 };
 
@@ -3369,6 +3388,15 @@ public:
     bool neq(const VlUnpacked<T_Value, N_Depth>& that) const { return neq(*this, that); }
     // Similar to 'neq' above, *this = that used for change detection
     void assign(const VlUnpacked<T_Value, N_Depth>& that) { *this = that; }
+    // Assign the elements of src to those from offset that the array has, as a stream target
+    // 'with [...]' is unpacked into (IEEE 1800-2023 11.4.14.4)
+    template <std::size_t N_MaxSize>
+    void assignFromClip(int32_t offset, const VlQueue<T_Value, N_MaxSize>& src) {
+        for (int32_t i = 0; i < src.size(); ++i) {
+            const int64_t index = static_cast<int64_t>(offset) + i;
+            if (index >= 0 && index < static_cast<int64_t>(N_Depth)) m_storage[index] = src.at(i);
+        }
+    }
     bool operator==(const VlUnpacked<T_Value, N_Depth>& that) const { return !neq(that); }
     bool operator!=(const VlUnpacked<T_Value, N_Depth>& that) const { return neq(that); }
     // interface to C style arrays (used in ports), see issue #5125
