@@ -76,8 +76,8 @@ module t (
   assert property (@(posedge clk) cyc >= 0 |-> (b [= 2]) [* 1]) count_pass14++;
   else count_fail14 <= count_fail14 + 1;
 
-  // Tests 7-12 have a cycle delay. Their action blocks run at each failing match, not once per
-  // failing attempt, and the NBAs count the ticks with one.
+  // Tests 7-12 have a cycle delay. Their action blocks run once per failing attempt, and the
+  // NBAs count the ticks with one.
 
   // Test 7: followed by a cycle delay, as antecedent
   assert property (@(posedge clk) a [= 2] ##1 b |-> c)
@@ -168,10 +168,10 @@ module t (
       `checkd(count_fail5, 0);
       `checkd(count_pass6, 96);
       `checkd(count_fail6, 0);
-      `checkd(count_fail7, 19);  // Once per failing attempt: 15
-      `checkd(count_fail8, 21);  // Once per failing attempt: 16
+      `checkd(count_fail7, 15);
+      `checkd(count_fail8, 16);
       `checkd(count_fail9, count_fail7);
-      `checkd(count_fail10, 54);  // Once per failing attempt: 35
+      `checkd(count_fail10, 35);
       `checkd(count_fail11, count_fail7);
       `checkd(count_fail12, count_fail7);
       `checkd(count_fail13, count_fail1);

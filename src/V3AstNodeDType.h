@@ -612,6 +612,9 @@ public:
         return keyword() == VBasicDTypeKwd::MAILBOX_MESSAGE;
     }
     bool isWaitQueue() const VL_MT_SAFE { return keyword() == VBasicDTypeKwd::WAIT_QUEUE; }
+    bool isAssertAttempts() const VL_MT_SAFE {
+        return keyword() == VBasicDTypeKwd::ASSERT_ATTEMPTS;
+    }
     bool isOpaque() const VL_MT_SAFE { return keyword().isOpaque(); }
     bool isString() const VL_MT_STABLE { return keyword().isString(); }
     bool isZeroInit() const { return keyword().isZeroInit(); }
