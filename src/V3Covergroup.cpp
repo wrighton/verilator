@@ -1407,8 +1407,11 @@ class FunctionalCoverageVisitor final : public VNVisitor {
     // __Vcg_inst, which is a value handle; the item members are borrowed pointers into the
     // instance node.  Numeric arguments are AstConst; the rest are C++ text that has no AST
     // form (see ctext).
-    AstCMethodHard* itemCall(FileLine* fl, AstVar* varp, VCMethod method,
-                             const std::vector<AstNodeExpr*>& args = {}, bool usePtr = true) {
+    // A braced argument list is taken as an initializer_list, not built into a vector: GCC 14
+    // reports a false -Wstringop-overflow in the vector construction from one argument.
+    template <typename T_Args = std::initializer_list<AstNodeExpr*>>
+    AstCMethodHard* itemCall(FileLine* fl, AstVar* varp, VCMethod method, const T_Args& args = {},
+                             bool usePtr = true) {
         AstCMethodHard* const callp = new AstCMethodHard{fl, memberRef(fl, varp), method};
         for (AstNodeExpr* const argp : args) callp->addPinsp(argp);
         callp->usePtr(usePtr);
