@@ -169,6 +169,7 @@ class V3ParseImp final {
     int m_lexKwdDepth = 0;  // Inside a `begin_keywords
     int m_lexKwdLast;  // Last LEX state in `begin_keywords
     VOptionBool m_unconnectedDrive;  // Last unconnected drive
+    string m_unconnectedInput;  // Input file setting m_unconnectedDrive
 
     int m_lexPrevToken = 0;  // previous parsed token (for lexer)
     bool m_afterColonColon = false;  // The previous token was '::'
@@ -185,6 +186,8 @@ class V3ParseImp final {
     AstNode* m_tagNodep = nullptr;  // Points to the node to set to m_tag or nullptr to not set.
     VTimescale m_timeLastUnit;  // Last `timescale's unit
     VTimescale m_timeLastPrec;  // Last `timescale's precision
+    string m_timeLastInput;  // Input file setting m_timeLastUnit and m_timeLastPrec
+    string m_inputFilename;  // Input file being read
 
 public:
     VL_DEFINE_DEBUG_FUNCTIONS;
@@ -202,8 +205,14 @@ public:
     void lexTimescaleReset() VL_MT_DISABLED;
     AstNode* createTimescale(FileLine* fl, bool unitSet, double unitVal, bool precSet,
                              double precVal) VL_MT_DISABLED;
-    VTimescale timeLastUnit() const { return m_timeLastUnit; }
-    VTimescale timeLastPrec() const { return m_timeLastPrec; }
+    VTimescale timeLastUnit() const {
+        v3Global.hierInputDep(m_inputFilename, m_timeLastInput);
+        return m_timeLastUnit;
+    }
+    VTimescale timeLastPrec() const {
+        v3Global.hierInputDep(m_inputFilename, m_timeLastInput);
+        return m_timeLastPrec;
+    }
 
     void lexFileline(FileLine* fl) { m_lexFileline = fl; }
     FileLine* lexFileline() const { return m_lexFileline; }
@@ -285,8 +294,14 @@ public:
     bool inLibrary() const { return m_inLibrary; }
     bool stdPackageInput() const { return m_stdPackageInput; }
     string libname() const { return m_libname; }
-    VOptionBool unconnectedDrive() const { return m_unconnectedDrive; }
-    void unconnectedDrive(const VOptionBool flag) { m_unconnectedDrive = flag; }
+    VOptionBool unconnectedDrive() const {
+        v3Global.hierInputDep(m_inputFilename, m_unconnectedInput);
+        return m_unconnectedDrive;
+    }
+    void unconnectedDrive(const VOptionBool flag) {
+        m_unconnectedDrive = flag;
+        m_unconnectedInput = m_inputFilename;
+    }
 
     // Interactions with parser
     int bisonParse() VL_MT_DISABLED;
