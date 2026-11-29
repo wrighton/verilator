@@ -18,7 +18,7 @@ test.compile(verilator_flags2=['--stats'])
 
 test.execute(all_run_flags=['+verilator+wno+unsatconstr+1'])
 
-test.file_grep(test.stats, r'Randomize, object selects at a random index\s+(\d+)', 17)
-test.file_grep(test.stats, r'Randomize, comparisons requiring an object select\s+(\d+)', 16)
+test.file_grep(test.stats, r'Randomize, object selects at a random index\s+(\d+)', 20)
+test.file_grep(test.stats, r'Randomize, comparisons requiring an object select\s+(\d+)', 19)
 
 test.passes()
