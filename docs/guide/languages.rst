@@ -450,6 +450,13 @@ Assertions
 Verilator partially supports assertions and assertion-driven functional
 coverage.
 
+An implication whose antecedent can end more than once in an attempt, such
+as one with a goto repetition range, or with a nonconsecutive repetition
+followed by a later sequence element, reports a failure once per clock tick
+on which some attempt fails, rather than once per failing attempt. Its pass
+action, and the statement of a cover of it, do not run once per succeeding
+attempt.
+
 A strong property, such as ``s_always [m:n]`` or ``s_until``, that is still
 pending at the end of simulation fails, and its fail action runs from a
 final block (IEEE 1800-2023 16.12.11). A timing control could not resume
