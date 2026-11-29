@@ -533,6 +533,7 @@ public:
         RANDOM_GENERATOR,
         RANDOM_STDGENERATOR,
         COVERGROUP_INSTHANDLE,
+        ASSERT_ATTEMPTS,
         // Unsigned and two state; fundamental types
         UINT32,
         UINT64,
@@ -573,10 +574,13 @@ public:
                                                       "VlRandomizer",
                                                       "VlStdRandomizer",
                                                       "VlCovInstHandle",
+                                                      "VlAssertAttempts",
                                                       "IData",
                                                       "QData",
                                                       "LOGIC_IMPLICIT",
                                                       " MAX"};
+        static_assert(sizeof(names) / sizeof(names[0]) == _ENUM_MAX + 1,
+                      "ascii names must cover every VBasicDTypeKwd");
         return names[m_e];
     }
     const char* typeName() const VL_MT_SAFE {
@@ -588,40 +592,16 @@ public:
         }
     }
     const char* dpiType() const {
-        static constexpr const char* const names[] = {"%E-unk",
-                                                      "svBit",
-                                                      "char",
-                                                      "void*",
-                                                      "void",
-                                                      "null",
-                                                      "char",
-                                                      "int",
-                                                      "%E-integer",
-                                                      "%E-integer",
-                                                      "svLogic",
-                                                      "svLogic",
-                                                      "long long",
-                                                      "double",
-                                                      "short",
-                                                      "%E-time",
-                                                      "%E-time",
-                                                      "const char*",
-                                                      "%E-untyped",
-                                                      "dpiScope",
-                                                      "const char*",
-                                                      "%E-dly-sched",
-                                                      "%E-trig-sched",
-                                                      "%E-dyn-sched",
-                                                      "%E-nba-queue",
-                                                      "%E-fork",
-                                                      "%E-proc-ref",
-                                                      "%E-rand-gen",
-                                                      "%E-stdrand-gen",
-                                                      "%E-cg-insthandle",
-                                                      "IData",
-                                                      "QData",
-                                                      "%E-logic-implct",
-                                                      " MAX"};
+        static constexpr const char* const names[] = {
+            "%E-unk",      "svBit",        "char",          "void*",           "void",
+            "null",        "char",         "int",           "%E-integer",      "%E-integer",
+            "svLogic",     "svLogic",      "long long",     "double",          "short",
+            "%E-time",     "%E-time",      "const char*",   "%E-untyped",      "dpiScope",
+            "const char*", "%E-dly-sched", "%E-trig-sched", "%E-dyn-sched",    "%E-nba-queue",
+            "%E-fork",     "%E-proc-ref",  "%E-rand-gen",   "%E-stdrand-gen",  "%E-cg-insthandle",
+            "%E-attempts", "IData",        "QData",         "%E-logic-implct", " MAX"};
+        static_assert(sizeof(names) / sizeof(names[0]) == _ENUM_MAX + 1,
+                      "dpiType names must cover every VBasicDTypeKwd");
         return names[m_e];
     }
     static void selfTest() {
@@ -629,6 +609,18 @@ public:
                 "SelfTest: Enum mismatch");
         UASSERT(0 == std::strcmp(VBasicDTypeKwd{_ENUM_MAX}.dpiType(), " MAX"),
                 "SelfTest: Enum mismatch");
+        // The tables are in the order of the enum
+        UASSERT(0 == std::strcmp(VBasicDTypeKwd{ASSERT_ATTEMPTS}.ascii(), "VlAssertAttempts")
+                    && 0 == std::strcmp(VBasicDTypeKwd{UINT32}.ascii(), "IData")
+                    && 0 == std::strcmp(VBasicDTypeKwd{UINT64}.ascii(), "QData")
+                    && 0 == std::strcmp(VBasicDTypeKwd{LOGIC_IMPLICIT}.ascii(), "LOGIC_IMPLICIT"),
+                "SelfTest: Enum mismatch");
+        UASSERT(
+            0 == std::strcmp(VBasicDTypeKwd{ASSERT_ATTEMPTS}.dpiType(), "%E-attempts")
+                && 0 == std::strcmp(VBasicDTypeKwd{UINT32}.dpiType(), "IData")
+                && 0 == std::strcmp(VBasicDTypeKwd{UINT64}.dpiType(), "QData")
+                && 0 == std::strcmp(VBasicDTypeKwd{LOGIC_IMPLICIT}.dpiType(), "%E-logic-implct"),
+            "SelfTest: Enum mismatch");
     }
     VBasicDTypeKwd() VL_MT_SAFE : m_e{UNKNOWN} {}
     // cppcheck-suppress noExplicitConstructor
@@ -665,6 +657,7 @@ public:
         case RANDOM_GENERATOR: return 0;  // opaque
         case RANDOM_STDGENERATOR: return 0;  // opaque
         case COVERGROUP_INSTHANDLE: return 0;  // opaque
+        case ASSERT_ATTEMPTS: return 0;  // opaque
         case UINT32: return 32;
         case UINT64: return 64;
         default: return 0;
@@ -709,8 +702,8 @@ public:
                 || m_e == DELAY_SCHEDULER || m_e == TRIGGER_SCHEDULER
                 || m_e == DYNAMIC_TRIGGER_SCHEDULER || m_e == NBA_GENERIC_QUEUE || m_e == FORK_SYNC
                 || m_e == PROCESS_REFERENCE || m_e == RANDOM_GENERATOR
-                || m_e == RANDOM_STDGENERATOR || m_e == COVERGROUP_INSTHANDLE || m_e == DOUBLE
-                || m_e == UNTYPED);
+                || m_e == RANDOM_STDGENERATOR || m_e == COVERGROUP_INSTHANDLE
+                || m_e == ASSERT_ATTEMPTS || m_e == DOUBLE || m_e == UNTYPED);
     }
     bool isCHandle() const VL_MT_SAFE { return m_e == CHANDLE; }
     bool isDouble() const VL_MT_SAFE { return m_e == DOUBLE; }
@@ -804,6 +797,7 @@ public:
             /* RANDOM_GENERATOR:          */ "",  // Not described
             /* RANDOM_STD_GENERATOR:      */ "",  // Not described
             /* COVERGROUP_INSTHANDLE:     */ "",  // Not described
+            /* ASSERT_ATTEMPTS:           */ "",  // Not described
             /* UINT32:                    */ "",  // Not an atom, see V3Rtmd
             /* UINT64:                    */ "",  // Not an atom, see V3Rtmd
             /* LOGIC_IMPLICIT:            */ "",  // Not described
@@ -968,6 +962,12 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_SORT,                         "sort",                   false,  CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE,                       "unique",                 PURE,   CLEAN,  false,      "") \
     macro(ARRAY_UNIQUE_INDEX,                 "unique_index",           PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_COMMIT,             "commit",                 false,  CLEAN,  false,      "r") \
+    macro(ASSERT_ATTEMPTS_FAILS,              "fails",                  PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES,  "nonvacuousPasses",       PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_PENDING,            "pendingObligationAttempts", PURE, CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrr") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "") \
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r") \

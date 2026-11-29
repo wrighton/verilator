@@ -10,10 +10,8 @@
 // verilog_format: on
 
 // A consecutive repetition range followed in a property by an element other than '##0' or '##1'
-// and a boolean, or after a ranged cycle delay, keeps the earlier lowering, whose merged end
-// points reject when one count fails a later element while another count may still match
-// (IEEE 1800-2023 16.9.2). The checks pin the current failure counts, and each comment gives
-// the attempts that fail.
+// and a boolean, or after a ranged cycle delay: each attempt fails once (IEEE 1800-2023 16.9.2,
+// 16.14.1).
 
 module t (
     input clk
@@ -33,66 +31,52 @@ module t (
   wire e = V_E[cyc];
   wire b = V_B[cyc];
   int fails[NPROP];
-  // Known limit: 25 failures, where 23 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*1:2] ##2 c))
   else ++fails[0];
-  // Known limit: 19 failures, where 20 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*1:2] ##[1:2] c))
   else ++fails[1];
-  // Known limit: 25 failures, where 26 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*1:2] ##1 c ##1 d))
   else ++fails[2];
-  // Known limit: 26 failures, where 30 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*2:3] ##1 c[*2]))
   else ++fails[3];
-  // Known limit: 26 failures, where 22 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> ((!e)[*1:3] ##0 c ##1 d))
   else ++fails[4];
-  // Known limit: 29 failures, where 23 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[1:2] a[*1:2] ##1 c))
   else ++fails[5];
-  // Known limit: 32 failures, where 28 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[1:2] a[*2:3] ##0 c))
   else ++fails[6];
-  // Known limit: 21 failures, where 20 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*1:2] ##2 c))
   else ++fails[7];
-  // 20 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*1:2] ##[1:2] c))
   else ++fails[8];
-  // Known limit: 23 failures, where 26 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*1:2] ##1 c ##1 d))
   else ++fails[9];
-  // Known limit: 24 failures, where 28 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*2:3] ##1 c[*2]))
   else ++fails[10];
-  // Known limit: 30 failures, where 24 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ((!e)[*1:3] ##0 c ##1 d))
   else ++fails[11];
-  // Known limit: 29 failures, where 23 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[1:2] a[*1:2] ##1 c))
   else ++fails[12];
-  // Known limit: 32 failures, where 27 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[1:2] a[*2:3] ##0 c))
   else ++fails[13];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 120) begin
-      `checkd(fails[0], 25);
-      `checkd(fails[1], 19);
-      `checkd(fails[2], 25);
-      `checkd(fails[3], 26);
-      `checkd(fails[4], 26);
-      `checkd(fails[5], 29);
-      `checkd(fails[6], 32);
-      `checkd(fails[7], 21);
+      `checkd(fails[0], 23);
+      `checkd(fails[1], 20);
+      `checkd(fails[2], 26);
+      `checkd(fails[3], 30);
+      `checkd(fails[4], 22);
+      `checkd(fails[5], 23);
+      `checkd(fails[6], 28);
+      `checkd(fails[7], 20);
       `checkd(fails[8], 20);
-      `checkd(fails[9], 23);
-      `checkd(fails[10], 24);
-      `checkd(fails[11], 30);
-      `checkd(fails[12], 29);
-      `checkd(fails[13], 32);
+      `checkd(fails[9], 26);
+      `checkd(fails[10], 28);
+      `checkd(fails[11], 24);
+      `checkd(fails[12], 23);
+      `checkd(fails[13], 27);
       $write("*-* All Finished *-*\n");
       $finish;
     end

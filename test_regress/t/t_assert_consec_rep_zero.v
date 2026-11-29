@@ -55,9 +55,12 @@ module t (
   assert property (@(posedge clk) a ##1 (y [* 0: 1] ##0 x) |-> c)
   else fail_lhs_fused[$sampled(cyc)]++;
 
-  // An antecedent match at 'at' fails there when c is false
-  function automatic void expectMatch(ref int exp[CYCLES], input int at);
-    if (at < CYCLES && !hist_c[at]) exp[at] = 1;
+  // An antecedent match at 'at' fails there when c is false, if no earlier match of its attempt
+  // failed: an attempt fails once (IEEE 1800-2023 16.14.1)
+  function automatic bit expectMatch(ref int exp[CYCLES], input bit failed, input int at);
+    if (failed || at >= CYCLES || hist_c[at]) return failed;
+    exp[at] = 1;
+    return 1;
   endfunction
 
   always @(posedge clk) begin
@@ -78,24 +81,25 @@ module t (
       int nexp[7];
       for (int s = 0; s < CYCLES - 4; ++s) begin
         if (hist_a[s]) begin
+          automatic bit failed[7] = '{default: 0};
           // The empty match ends at s, a match of k repetitions at s + k
-          expectMatch(exp_unb, s);
-          expectMatch(exp_bounded, s);
-          if (hist_x[s+1]) expectMatch(exp_unb_x, s + 1);
+          failed[0] = expectMatch(exp_unb, failed[0], s);
+          failed[2] = expectMatch(exp_bounded, failed[2], s);
+          if (hist_x[s+1]) failed[1] = expectMatch(exp_unb_x, failed[1], s + 1);
           for (int k = 1; s + k < CYCLES - 1 && hist_y[s+k]; ++k) begin
-            expectMatch(exp_unb, s + k);
-            if (k <= 2) expectMatch(exp_bounded, s + k);
-            if (hist_x[s+k+1]) expectMatch(exp_unb_x, s + k + 1);
+            failed[0] = expectMatch(exp_unb, failed[0], s + k);
+            if (k <= 2) failed[2] = expectMatch(exp_bounded, failed[2], s + k);
+            if (hist_x[s+k+1]) failed[1] = expectMatch(exp_unb_x, failed[1], s + k + 1);
           end
           // Fused, the first repetition is at s and there is no empty match
           if (hist_y[s]) begin
-            expectMatch(exp_fused, s);
-            if (hist_y[s+1]) expectMatch(exp_fused, s + 1);
+            failed[3] = expectMatch(exp_fused, failed[3], s);
+            if (hist_y[s+1]) failed[3] = expectMatch(exp_fused, failed[3], s + 1);
           end
-          if (hist_x[s+2]) expectMatch(exp_lhs, s + 2);
-          if (hist_y[s+2] && hist_x[s+3]) expectMatch(exp_lhs, s + 3);
+          if (hist_x[s+2]) failed[4] = expectMatch(exp_lhs, failed[4], s + 2);
+          if (hist_y[s+2] && hist_x[s+3]) failed[4] = expectMatch(exp_lhs, failed[4], s + 3);
           if (!hist_x[s] || !hist_y[s]) exp_cons_fused[s] = 1;
-          if (hist_y[s+1] && hist_x[s+1]) expectMatch(exp_lhs_fused, s + 1);
+          if (hist_y[s+1] && hist_x[s+1]) failed[6] = expectMatch(exp_lhs_fused, failed[6], s + 1);
         end
       end
       nexp = '{default: 0};
@@ -116,11 +120,11 @@ module t (
         nexp[6] += exp_lhs_fused[i];
       end
       // Failing ticks expected from the model, so each check above is exercised
-      `checkd(nexp[0], 37);
-      `checkd(nexp[1], 29);
-      `checkd(nexp[2], 34);
-      `checkd(nexp[3], 21);
-      `checkd(nexp[4], 24);
+      `checkd(nexp[0], 28);
+      `checkd(nexp[1], 23);
+      `checkd(nexp[2], 28);
+      `checkd(nexp[3], 20);
+      `checkd(nexp[4], 22);
       `checkd(nexp[5], 20);
       `checkd(nexp[6], 15);
       $write("*-* All Finished *-*\n");
