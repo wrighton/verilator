@@ -5092,7 +5092,8 @@ public:
             overlapping = untilp->isOverlapping();
             strongr = untilp->isStrong();
         } else if (AstEventually* const eventuallyp = VN_CAST(nodep, Eventually)) {
-            if (eventuallyp->loBoundp()) return false;
+            UASSERT_OBJ(!eventuallyp->loBoundp(), eventuallyp,
+                        "Ranged eventually should have been replaced by prepareAssertionProp");
             matchp = eventuallyp->exprp();
             strongr = eventuallyp->isStrong();
         } else {
@@ -5101,7 +5102,7 @@ public:
         if (!isBooleanLeaf(matchp) || (stayp && !isBooleanLeaf(stayp))) return false;
         const uint64_t stayGuard = stayp ? atomBit(stayp, false) : 0;
         const uint64_t matchGuard = atomBit(matchp, false) | (overlapping ? stayGuard : 0);
-        if (m_failed) return false;
+        UASSERT_OBJ(!m_failed, nodep, "Two atoms exceed the limit of a fresh builder");
         nfar = Nfa{};
         nfar.m_states = 1;
         nfar.m_init.push_back(0);
