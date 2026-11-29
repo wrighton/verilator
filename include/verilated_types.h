@@ -1770,7 +1770,13 @@ public:
             end = std::min(end, sz);
         }
         for (int64_t i = first; i < end; ++i) {
-            out.push_back((i >= 0 && i < sz) ? m_deque[i] : m_defaultValue);
+            if (i >= 0 && i < sz) {
+                out.push_back(m_deque[i]);
+            } else if (VlIsEvent<T_Value>::value) {
+                out.push_back(T_Value{});  // A new event, not one shared with the default's
+            } else {
+                out.push_back(m_defaultValue);
+            }
         }
         return out;
     }
