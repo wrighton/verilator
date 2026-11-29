@@ -92,6 +92,26 @@ public:
     static std::string sizeVarName(const AstVar* const varp) {
         return "__V" + varp->name() + "_size";
     }
+    // Whether varp is a static member of a class neither base nor derived of classp, e.g. of a
+    // rand sub-object, so not of the object classp solves
+    static bool isForeignStatic(const AstClass* classp, const AstVar* varp) {
+        const AstClass* const declClassp = VN_CAST(varp->user2p(), Class);
+        return classp && varp->lifetime().isStatic() && declClassp
+               && !AstClass::isClassRelated(classp, declClassp);
+    }
+    // The solver variable name of a foreign static: by the name of its class with the scopes
+    // declaring it, as $typename gives it, as an identifier, so a static of the same name of
+    // another class, or of a class of the same name of another package, and this object's
+    // variables are other variables. No other solver name starts with "__Vstatic.", as a
+    // variable's name has no '.'.
+    static std::string foreignStaticName(const AstVar* varp) {
+        const AstClass* const classp = VN_AS(varp->user2p(), Class);
+        return "__Vstatic." + AstNode::encodeName(classp->dtypeName(true)) + "." + varp->name();
+    }
+    // The solver variable name of varp, referenced by itself, in the solve of classp
+    static std::string solverVarName(const AstClass* classp, const AstVar* varp) {
+        return isForeignStatic(classp, varp) ? foreignStaticName(varp) : varp->name();
+    }
 
     // A solve-before item orders variables; it does not constrain container size.
     static bool isSolveBeforeItem(const AstNode* nodep) {
@@ -1086,22 +1106,11 @@ class ConstraintExprVisitor final : public VNVisitor {
     // A static member of a class neither base nor derived of this class, e.g. of a rand
     // sub-object, so not of this object
     bool isForeignStatic(const AstVar* varp) const {
-        const AstClass* const declClassp = VN_CAST(varp->user2p(), Class);
-        return m_classp && varp->lifetime().isStatic() && declClassp
-               && !AstClass::isClassRelated(m_classp, declClassp);
-    }
-    // The solver variable name of a foreign static: by the name of its class with the scopes
-    // declaring it, as $typename gives it, as an identifier, so a static of the same name of
-    // another class, or of a class of the same name of another package, and this object's
-    // variables are other variables. No other solver name starts with "__Vstatic.", as a
-    // variable's name has no '.'.
-    static std::string foreignStaticName(const AstVar* varp) {
-        const AstClass* const classp = VN_AS(varp->user2p(), Class);
-        return "__Vstatic." + AstNode::encodeName(classp->dtypeName(true)) + "." + varp->name();
+        return SmtUtil::isForeignStatic(m_classp, varp);
     }
     // The solver variable name of a variable referenced by itself, not as a member of an object
     std::string solverVarName(const AstNodeVarRef* refp) const {
-        return isForeignStatic(refp->varp()) ? foreignStaticName(refp->varp()) : refp->name();
+        return SmtUtil::solverVarName(m_classp, refp->varp());
     }
 
     AstBegin* getInitp(AstVar* const varp, const bool memberrefOrStructSel,
@@ -4742,8 +4751,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             // A static of another class by its name in the solve
             varName = solverVarName(vrefp);
         } else if (const AstMemberRef* const memberRefp = VN_CAST(nodep->exprp(), MemberRef)) {
-            varName = isForeignStatic(memberRefp->varp()) ? foreignStaticName(memberRefp->varp())
-                                                          : memberRefp->name();
+            varName = SmtUtil::solverVarName(m_classp, memberRefp->varp());
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
         }
@@ -4859,7 +4867,14 @@ class SolverSmtLowering final : public V3SolverLowering {
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    // Classes whose randomize() runs __VBasicRand before its final solve, see basicInClassSolve
+    std::unordered_set<const AstClass*> m_basicInSolveps;
+    // Of a static array whose size is constrained, the classes resizing it after their solves
+    std::unordered_map<const AstVar*, std::unordered_set<const AstClass*>> m_staticSizeClassps;
+    // The static arrays of other classes whose sizes the constraints of each class size
+    std::unordered_map<const AstClass*, std::unordered_set<const AstVar*>> m_classSizedStatics;
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
+    AstClass* m_solveClassp = nullptr;  // Class whose solve is lowered, naming foreign statics
 
     // METHODS
     AstVar* getStaticRandModeVar(AstClass* const classp) {
@@ -5026,9 +5041,15 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (!sizeVarp) {
             sizeVarp
                 = new AstVar{fl, VVarType::MEMBER, SmtUtil::sizeVarName(arrVarp), signed32DTypep};
-            classp->addMembersp(sizeVarp);
-            m_memberMap.insert(classp, sizeVarp);
-            sizeVarp->user2p(classp);
+            // The size of a static array is a static of its class, one for all the objects
+            AstClass* ownerp = classp;
+            if (arrVarp->lifetime().isStatic()) {
+                ownerp = VN_AS(arrVarp->user2p(), Class);
+                sizeVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+            }
+            ownerp->addMembersp(sizeVarp);
+            m_memberMap.insert(ownerp, sizeVarp);
+            sizeVarp->user2p(ownerp);
             arrVarp->user4p(sizeVarp);
             wasCreated = true;
         }
@@ -5679,8 +5700,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         const size_t width = SmtUtil::arrayElementDTypep(arrVarp->dtypep())->width();
 
         methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, width});
+        const std::string name = SmtUtil::solverVarName(m_solveClassp, arrVarp);
         AstNodeExpr* const varnamep
-            = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + arrVarp->name() + "\"", arrVarp->width()};
+            = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + name + "\"", arrVarp->width()};
         varnamep->dtypep(arrVarp->dtypep());
         methodp->addPinsp(varnamep);
         methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, unpackedDims});
@@ -5700,7 +5722,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             = new AstCMethodHard{fl, new AstVarRef{fl, genModp, genp, VAccess::READWRITE},
                                  VCMethod::RANDOMIZER_PIN_VAR};
         pinp->dtypeSetVoid();
-        AstCExpr* const namep = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + sizeVarp->name() + "\""};
+        const std::string name = SmtUtil::solverVarName(m_solveClassp, sizeVarp);
+        AstCExpr* const namep = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + name + "\""};
         namep->dtypeSetUInt32();
         pinp->addPinsp(namep);
         pinp->addPinsp(
@@ -5868,7 +5891,13 @@ public:
             bool wasCreated = false;
             AstVar* const sizeVarp
                 = createOrGetSizeVar(classp, queueVarp, fl, nodep->findIntDType(), wasCreated);
-            if (wasCreated) {
+            if (SmtUtil::isForeignStatic(classp, queueVarp)) {
+                m_classSizedStatics[classp].emplace(queueVarp);
+            }
+            // A static array, one for all the objects, is resized by each class solving its size
+            const bool newStaticSizer = queueVarp->lifetime().isStatic()
+                                        && m_staticSizeClassps[queueVarp].emplace(classp).second;
+            if (wasCreated || newStaticSizer) {
                 // Associative arrays have no resize(); only generate resize
                 // for dynamic arrays and queues
                 if (!VN_IS(queueVarp->dtypep()->skipRefp(), AssocArrayDType)) {
@@ -5896,8 +5925,35 @@ public:
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
         }
     }
+    // The arrays of arrVarps but the static arrays of other classes that neither a constraint of
+    // classp or of a class it extends nor, if given, a with-block (withSizedps) sizes
+    VInsertionSet<AstVar*> sizedHere(const AstClass* classp,
+                                     const VInsertionSet<AstVar*>& arrVarps,
+                                     const std::unordered_set<const AstVar*>* withSizedps) const {
+        VInsertionSet<AstVar*> keptps;
+        for (AstVar* const arrVarp : arrVarps) {
+            bool sized = !SmtUtil::isForeignStatic(classp, arrVarp)
+                         || (withSizedps && withSizedps->count(arrVarp));
+            for (const AstClass* cp = classp; cp && !sized;
+                 cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+                const auto it = m_classSizedStatics.find(cp);
+                sized = it != m_classSizedStatics.end() && it->second.count(arrVarp);
+            }
+            if (sized) keptps.insert(arrVarp);
+        }
+        return keptps;
+    }
+    // Whether arrVarps has a static array of a class other than classp
+    static bool sizesForeignStatic(const AstClass* classp,
+                                   const VInsertionSet<AstVar*>& arrVarps) {
+        return std::any_of(arrVarps.begin(), arrVarps.end(), [&](const AstVar* arrVarp) {
+            return SmtUtil::isForeignStatic(classp, arrVarp);
+        });
+    }
     AstNodeExpr* lowerClassRandomize(AstClass* nodep, AstFunc* randomizep,
                                      AstVar* randModeVarp) override {
+        VL_RESTORER(m_solveClassp);
+        m_solveClassp = nodep;
         m_distNum = 0;
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* beginValp = nullptr;
@@ -5946,6 +6002,13 @@ public:
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
+            // A static array of another class is resized here only where a constraint of this
+            // class or of a class it extends sizes it: else its size variable is of the
+            // constraints of another class, which this solve does not register
+            const auto sizedIt = m_sizeConstrainedArrays.find(nodep);
+            if (sizedIt != m_sizeConstrainedArrays.end()) {
+                sizedIt->second = sizedHere(nodep, sizedIt->second, nullptr);
+            }
 
             // Phase 2: Add setup task refs in depth order (deepest first = lowest priority)
             // Ensures outer-scope soft constraints override inner-scope (IEEE 18.5.13)
@@ -6019,6 +6082,12 @@ public:
             randomizep->addStmtsp(setupTaskRefp->makeStmt());
 
             if (!sizeArrayVars.empty()) {
+                // Basic randomization of the objects, after the solves of a size phase, would
+                // randomize again a static array of another class the solves solve, through an
+                // object of its class held, or a member of a rand member object only the
+                // holder's constraints constrain. So where a size phase solves such an array, it
+                // runs after the resize and before the final solve, which has the last word.
+                const bool basicInSolve = sizesForeignStatic(nodep, sizeArrayVars);
                 // Before the first solve, which writes the solution
                 AstNodeStmt* const undosp = newResizeUndop(randomizep, nodep, sizeArrayVars);
                 AstVar* const sizeOkVarp
@@ -6028,6 +6097,14 @@ public:
                     randomizep->addStmtsp(
                         new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
                                   (new AstTaskRef{fl, resizeAllTaskp})->makeStmt(), nullptr});
+                }
+                if (basicInSolve) {
+                    m_basicInSolveps.emplace(nodep);
+                    AstFunc* const basicRandomizep = V3Randomize::newRandomizeFunc(
+                        m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
+                    randomizep->addStmtsp(
+                        new AstAssign{fl, new AstVarRef{fl, randomizep->fvarp(), VAccess::WRITE},
+                                      new AstFuncRef{fl, basicRandomizep}});
                 }
                 addConstraintRebuild(randomizep, genp, genp, sizeArrayVars,
                                      (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
@@ -6046,6 +6123,10 @@ public:
 
                 beginValp = new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
                                        new AstVarRef{fl, finalOkVarp, VAccess::READ}};
+                if (basicInSolve) {
+                    beginValp = new AstAnd{
+                        fl, new AstVarRef{fl, randomizep->fvarp(), VAccess::READ}, beginValp};
+                }
             } else {
                 beginValp = newSolverCallp(genp);
             }
@@ -6069,6 +6150,7 @@ public:
         addUpdateRandVarsBody(nodep, randomizep);
         return beginValp;
     }
+    bool basicInClassSolve(AstClass* nodep) override { return m_basicInSolveps.count(nodep); }
     void addAfterClassSolve(AstClass* nodep, AstFunc* randomizep) override {
         const auto sizeArraysIt = m_sizeConstrainedArrays.find(nodep);
         const bool needsSizePhase
@@ -6085,6 +6167,8 @@ public:
     void lowerInlineRandomize(AstNodeFTaskRef* nodep, AstClass* classp, AstFunc* randomizeFuncp,
                               AstNode* capturedTreep, const AstVar* thisVarp,
                               AstNodeExpr* basicRandomizeFuncCallp) override {
+        VL_RESTORER(m_solveClassp);
+        m_solveClassp = classp;
         AstVar* const classGenp = SmtUtil::getRandomGenerator(classp);
         AstVar* const localGenp
             = new AstVar{nodep->fileline(), VVarType::BLOCKTEMP, "randomizer",
@@ -6138,6 +6222,7 @@ public:
         // statements to run after a successful solver call.
         AstNodeStmt* resizeStmtsp = nullptr;
         VInsertionSet<AstVar*> inlineSizedArrays;  // Arrays of the class this with-block sizes
+        std::unordered_set<const AstVar*> withSizedps;  // Every array this with-block sizes
         if (AstTask* const resizeAllTaskp
             = VN_AS(m_memberMap.findMember(classp, "__Vresize_constrained_arrays"), Task)) {
             resizeStmtsp = (new AstTaskRef{nodep->fileline(), resizeAllTaskp})->makeStmt();
@@ -6185,6 +6270,7 @@ public:
                 AstClass* const varClassp = VN_AS(arrVarp->user2p(), Class);
                 AstVar* const sizeVarp = createOrGetSizeVar(varClassp, arrVarp, fl,
                                                             methodp->findIntDType(), wasCreated);
+                withSizedps.emplace(arrVarp);
                 // Those of member objects keep the one-phase solve
                 if (AstClass::isClassExtendedFrom(classp, varClassp)) {
                     inlineSizedArrays.insert(arrVarp);
@@ -6237,6 +6323,7 @@ public:
         // Also an array this with-block sizes, so that the class constraints see its new
         // elements
         allSizeArrays.insert(inlineSizedArrays.begin(), inlineSizedArrays.end());
+        allSizeArrays = sizedHere(classp, allSizeArrays, &withSizedps);
         const bool needsSizePhase = !allSizeArrays.empty();
         AstVar* const retVarp = randomizeFuncp->fvarp();
 
@@ -6327,7 +6414,8 @@ public:
                     sizeMethodp->addPinsp(new AstConst{fl, AstConst::Unsized64{},
                                                        static_cast<uint64_t>(sizeVarp->width())});
                     AstNodeExpr* const sizeNamep = new AstCExpr{
-                        fl, AstCExpr::Pure{}, "\"" + sizeVarp->name() + "\"", sizeVarp->width()};
+                        fl, AstCExpr::Pure{},
+                        "\"" + SmtUtil::solverVarName(classp, sizeVarp) + "\"", sizeVarp->width()};
                     sizeMethodp->addPinsp(sizeNamep);
                     sizeMethodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0});
                     randomizeFuncp->addStmtsp(sizeMethodp->makeStmt());
@@ -6362,7 +6450,8 @@ public:
                 const size_t width = SmtUtil::arrayElementDTypep(arrVarp->dtypep())->width();
                 methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, width});
                 AstNodeExpr* const varnamep = new AstCExpr{
-                    fl, AstCExpr::Pure{}, "\"" + arrVarp->name() + "\"", arrVarp->width()};
+                    fl, AstCExpr::Pure{}, "\"" + SmtUtil::solverVarName(classp, arrVarp) + "\"",
+                    arrVarp->width()};
                 varnamep->dtypep(arrVarp->dtypep());
                 methodp->addPinsp(varnamep);
                 methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, dimension});
