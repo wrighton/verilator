@@ -14,6 +14,6 @@ test.scenarios('vlt')
 test.lint(verilator_flags2=['--stats'])
 
 test.file_grep(test.stats, r'Assertions, local variable lowering work\s+(\d+)', 4436)
-test.file_grep(test.stats, r'Assertions, local variable flow entries\s+(\d+)', 8250)
+test.file_grep(test.stats, r'Assertions, local variable flow entries\s+(\d+)', 8247)
 
 test.passes()
