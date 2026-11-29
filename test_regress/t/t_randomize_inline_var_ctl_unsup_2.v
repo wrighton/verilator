@@ -6,13 +6,22 @@
 
 class Foo;
   int x;
-
-  static function Foo get;
-    Foo foo = new;
-    return foo;
+  function Foo self();
+    return this;
+  endfunction
+  function int num();
+    return 1;
   endfunction
 endclass
 
+task automatic atask();
+endtask
+
 module t;
-  initial void'(Foo::get().randomize(x));
+  Foo foo = new;
+  initial void'(Foo'(foo).randomize(x));
+  initial void'(Foo'(foo).self().randomize(x));
+  initial void'(foo.num().self().randomize(x));
+  initial void'(foo.nosuch().randomize(x));
+  initial void'(atask().randomize(x));
 endmodule
