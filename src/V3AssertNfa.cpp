@@ -2749,18 +2749,19 @@ static bool isWholeProperty(const AstNode* nodep) {
 // operator an operator is lowered to is known to its operands. A chain of operators
 // lowered to one logical operator is balanced, as a long chain of one is costly to
 // optimize later. consequent is true if nodep, under any 'not's and sequence 'or's, is the
-// whole property or the consequent of an implication.
-static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfos& infos,
-                            size_t& lowered, size_t& lowerVisits, bool inLowered = false,
-                            bool consequent = false) {
+// whole property or the consequent of an implication; keepOrOperands keeps the operands of
+// sequence 'or's.
+static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, bool keepOrOperands,
+                            const BoolSeqInfos& infos, size_t& lowered, size_t& lowerVisits,
+                            bool inLowered = false, bool consequent = false) {
     ++lowerVisits;
     const BoolSeqLowering lowering
         = boolSeqLowering(nodep, nodep->backp(), false, countMatches, infos);
     // An 'and' of booleans as an operand of a sequence 'or' that is, also in other 'or's, the
     // whole property or the consequent of an implication is a boolean of the 'or', with one
     // match as the logical 'and'
-    const bool orOperand
-        = lowering == BoolSeqLowering::AND && VN_IS(nodep->backp(), SOr) && consequent;
+    const bool orOperand = lowering == BoolSeqLowering::AND && VN_IS(nodep->backp(), SOr)
+                           && consequent && !keepOrOperands;
     if (lowering != BoolSeqLowering::NONE && (inLowered || orOperand || isWholeProperty(nodep))) {
         std::vector<AstNodeExpr*> leaves;
         boolSeqChain(nodep, lowering, countMatches, infos, leaves, lowered);
@@ -2769,7 +2770,8 @@ static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfo
         nodep->replaceWith(logp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
         for (AstNodeExpr* const leafp : leaves) {
-            lowerBoolSeqOps(leafp, countMatches, infos, lowered, lowerVisits, true);
+            lowerBoolSeqOps(leafp, countMatches, keepOrOperands, infos, lowered, lowerVisits,
+                            true);
         }
         return;
     }
@@ -2780,18 +2782,18 @@ static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfo
             nextp = childp->nextp();
             const bool childConsequent
                 = VN_IS(nodep, PropSpec) || passesConsequent || (implp && implp->rhsp() == childp);
-            lowerBoolSeqOps(childp, countMatches, infos, lowered, lowerVisits, false,
-                            childConsequent);
+            lowerBoolSeqOps(childp, countMatches, keepOrOperands, infos, lowered, lowerVisits,
+                            false, childConsequent);
         }
     }
 }
-static void lowerBooleanSeqOps(AstNode* propp, bool countMatches) {
+static void lowerBooleanSeqOps(AstNode* propp, bool countMatches, bool keepOrOperands) {
     BoolSeqInfos infos;
     size_t visits = 0;
     size_t lowered = 0;
     size_t lowerVisits = 0;
     boolSeqInfo(propp, infos, visits);
-    lowerBoolSeqOps(propp, countMatches, infos, lowered, lowerVisits);
+    lowerBoolSeqOps(propp, countMatches, keepOrOperands, infos, lowered, lowerVisits);
     V3Stats::addStatSum("Assertions, NFA boolean sequence operators lowered", lowered);
     V3Stats::addStatSum("Assertions, NFA boolean sequence operator visits", visits);
     V3Stats::addStatSum("Assertions, NFA boolean sequence operator lowering visits", lowerVisits);
@@ -4694,6 +4696,23 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    // True if the pass actions of an implication with a negated consequent are split, see
+    // splitsImplicationPasssp, before the property is decomposed
+    static bool splitsNegatedConsequentPass(const AstNodeCoverOrAssert* assertp) {
+        const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        const AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec);
+        const AstImplication* const implp = specp ? VN_CAST(specp->propp(), Implication) : nullptr;
+        if (!assertAssertp || !assertAssertp->passsp() || !implp || implp->isFollowedBy()
+            || hasMultiCycleExpr(implp->lhsp())) {
+            return false;
+        }
+        bool negated = false;
+        for (const AstNode* np = implp->rhsp(); VN_IS(np, LogNot);
+             np = VN_AS(np, LogNot)->lhsp()) {
+            negated = !negated;
+        }
+        return negated;
+    }
     static bool splitsImplicationPasssp(const AstNodeCoverOrAssert* assertp,
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
@@ -5118,7 +5137,11 @@ class AssertNfaVisitor final : public VNVisitor {
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
-        lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
+        // The pass action of an implication with a negated consequent needs a condition of
+        // the operand rejected, not found for every operand, see below; a sequence 'or' then
+        // keeps its operands, for the same NFA
+        lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp),
+                           splitsNegatedConsequentPass(assertp));
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (lowerSingleTickProp(assertp) || !propp) return;
@@ -5276,9 +5299,25 @@ class AssertNfaVisitor final : public VNVisitor {
         if (threadFailCountp && !replayFails) {
             VL_DO_DANGLING(threadFailCountp->deleteTree(), threadFailCountp);
         }
+        AstNodeExpr* const failCountp = replayFails ? threadFailCountp : signals.successCountp;
+        if (!matchExprp && splitsImplicationPasssp(assertp, parts)) {
+            // The pass of a negated consequent is a rejection of its operand, whose condition
+            // is not found for each operand
+            assertp->v3warn(E_UNSUPPORTED,
+                            "Unsupported: pass action of an implication with a negated consequent"
+                            " of this form (IEEE 1800-2023 16.12.3).");
+            for (AstNodeExpr* const exprp :
+                 {outputExprp, signals.matchCountp, failCountp, signals.antecedentEndCountp,
+                  signals.rejectCountp, antecedentRejectp}) {
+                if (exprp) VL_DO_DANGLING(exprp->deleteTree(), exprp);
+            }
+            replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+            return;
+        }
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
-                        replayFails ? threadFailCountp : signals.successCountp,
-                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
+                        failCountp, signals.antecedentEndCountp, signals.rejectCountp,
+                        antecedentRejectp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
