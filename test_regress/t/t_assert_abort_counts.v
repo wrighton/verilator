@@ -19,13 +19,14 @@ module t (
   localparam int MAXA = 512;  // Attempts, one per tick
   int cyc = 0;
   bit [31:0] lfsr = 32'h1;
-  bit b, c, abrt;
+  bit b, c, d, abrt;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     lfsr <= {lfsr[30:0], lfsr[31] ^ lfsr[21] ^ lfsr[1] ^ lfsr[0]};
     b <= lfsr[0] & lfsr[3];
     c <= lfsr[7];
+    d <= lfsr[5] & lfsr[9];
     abrt <= lfsr[11] & lfsr[13] & lfsr[17];
   end
 
@@ -40,6 +41,17 @@ module t (
   else fail_accept++;
   assert property (@(posedge clk) b [-> 2] ##1 c)
   else fail_noabort++;
+  // A failing step after a fixed delay rejects only the thread at the end of the delay, so an
+  // abort on that tick still rejects the others in the delay
+  int fail_ring = 0, fail_ring_async = 0, fail_ring_or = 0, fail_ring_or_sync = 0;
+  assert property (@(posedge clk) sync_reject_on (abrt) (b ##2 c [*2]))
+  else fail_ring++;
+  assert property (@(posedge clk) reject_on (abrt) (b ##2 c [*2]))
+  else fail_ring_async++;
+  assert property (@(posedge clk) d or (reject_on (abrt) (b ##2 c [*2])))
+  else fail_ring_or++;
+  assert property (@(posedge clk) (sync_reject_on (abrt) (b ##2 c [*2])) or d)
+  else fail_ring_or_sync++;
   // A disable that never holds does not change the counts
   int fail_disable = 0;
   assert property (@(posedge clk) disable iff (cyc > 1000) sync_reject_on (abrt) (b [-> 2] ##1 c))
@@ -72,8 +84,9 @@ module t (
   // Model: per attempt, the number of occurrences of b so far, or the tick of the last step
   int cnt_goto3[MAXA], cnt_goto2c[MAXA], cnt_accept[MAXA], cnt_noabort[MAXA];
   bit live_goto3[MAXA], live_goto2c[MAXA], live_delay[MAXA], live_accept[MAXA];
-  bit live_noabort[MAXA];
+  bit live_noabort[MAXA], live_ring[MAXA], live_ring_or[MAXA];
   int exp_goto3 = 0, exp_goto2c = 0, exp_delay = 0, exp_accept = 0, exp_noabort = 0;
+  int exp_ring = 0, exp_ring_or = 0;
 
   always @(posedge clk) begin
     // Start this tick's attempt
@@ -82,6 +95,8 @@ module t (
     live_delay[cyc] = 1;
     live_accept[cyc] = 1;
     live_noabort[cyc] = 1;
+    live_ring[cyc] = 1;
+    live_ring_or[cyc] = !d;
     for (int k = 0; k <= cyc; ++k) begin
       // sync_reject_on (abrt) (b [-> 3]): matches at the third b
       if (live_goto3[k]) begin
@@ -129,6 +144,24 @@ module t (
           ++cnt_accept[k];
         end
       end
+      // reject_on (abrt) (b ##2 c [*2]), and in an 'or' with d, which passes the attempts
+      // starting with d
+      if (live_ring[k]) begin
+        if (abrt || (k == cyc && !b) || ((k == cyc - 2 || k == cyc - 3) && !c)) begin
+          ++exp_ring;
+          live_ring[k] = 0;
+        end else if (k == cyc - 3) begin
+          live_ring[k] = 0;
+        end
+      end
+      if (live_ring_or[k]) begin
+        if (abrt || (k == cyc && !b) || ((k == cyc - 2 || k == cyc - 3) && !c)) begin
+          ++exp_ring_or;
+          live_ring_or[k] = 0;
+        end else if (k == cyc - 3) begin
+          live_ring_or[k] = 0;
+        end
+      end
       // b [-> 2] ##1 c
       if (live_noabort[k]) begin
         if (cnt_noabort[k] == 2) begin
@@ -148,6 +181,10 @@ module t (
     `checkd(fail_delay, exp_delay);
     `checkd(fail_accept, exp_accept);
     `checkd(fail_noabort, exp_noabort);
+    `checkd(fail_ring, exp_ring);
+    `checkd(fail_ring_async, exp_ring);
+    `checkd(fail_ring_or, exp_ring_or);
+    `checkd(fail_ring_or_sync, exp_ring_or);
     `checkd(fail_disable, exp_goto2c);
     `checkd(fail_impure, exp_goto2c);
   end

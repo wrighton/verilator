@@ -3423,11 +3423,28 @@ class SvaNfaLowering final {
                                                     rejectCondp->cloneTreePure(false)});
             } else if (needThreadFailCount) {
                 AstNodeExpr* countCondp = rejectCondp->cloneTreePure(false);
-                if (AstNodeExpr* const holdp = newRequiredStepsHoldp(c, vtxp)) {
-                    countCondp = new AstLogAnd{c.flp, countCondp, holdp};
+                AstNodeExpr* contributionp = nullptr;
+                AstNodeExpr* const holdp = newRequiredStepsHoldp(c, vtxp);
+                if (holdp && vtxp->m_isFixedDelayRing) {
+                    // A failing step rejects only the threads at the output of a fixed ring,
+                    // and counts them, so the others are still counted here
+                    AstNodeExpr* const outputCountp
+                        = c.exactCounts
+                              ? vtxp->datap()->stateCountSigp->cloneTreePure(false)
+                              : new AstExtend{c.flp,
+                                              vtxp->datap()->stateSigp->cloneTreePure(false),
+                                              m_u32DTypep->width()};
+                    AstNodeExpr* const keptCountp = new AstSub{
+                        c.flp,
+                        new AstVarRef{c.flp, vtxp->datap()->delayRingLiveCountVarp, VAccess::READ},
+                        new AstCond{c.flp, holdp, newTypedConstp(c.flp, m_u32DTypep, 0),
+                                    outputCountp}};
+                    contributionp = addCountp(c.flp, nullptr, keptCountp, countCondp);
+                } else {
+                    if (holdp) countCondp = new AstLogAnd{c.flp, countCondp, holdp};
+                    contributionp = newThroughoutThreadFailCountp(
+                        c, vtxp->datap()->delayRingLiveCountVarp, stateExprp, countCondp);
                 }
-                AstNodeExpr* const contributionp = newThroughoutThreadFailCountp(
-                    c, vtxp->datap()->delayRingLiveCountVarp, stateExprp, countCondp);
                 sigs.threadFailCountp = addCountp(c.flp, sigs.threadFailCountp, contributionp);
                 if (vtxp->m_abortRejectp && vtxp->m_delayRingAdvanceCondp) {
                     // An advancing ring thread also occupies its same-tick match vertex in the
