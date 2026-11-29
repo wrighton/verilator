@@ -1,0 +1,6 @@
+%Error: t/t_gen_cond_type_query_self_bad.v:20:19: Parameter-resolved constants must not use dotted references: 'x'
+                                                : ... note: In instance 't'
+   20 |   if ($bits(t.one.x) == 5) begin : g
+      |                   ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
