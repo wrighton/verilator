@@ -5190,10 +5190,22 @@ class AssertNfaVisitor final : public VNVisitor {
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
+        // So do the failed attempts of an implication whose antecedent of a goto repetition of
+        // a fixed count has one thread for each attempt, and whose consequent is a sequence of
+        // fixed delays of booleans: attempts waiting together in a state of the antecedent are
+        // counted apart
+        const bool countImplicationFails
+            = replayFails && parts.hasImplication && !parts.isFollowedBy && !negated
+              && parts.triggerExprp->exists([](const AstSGotoRep*) { return true; })
+              && oneThreadPerAttempt(parts.triggerExprp, false)
+              && oneThreadPerAttempt(seqBodyp, false) && !seqBodyp->exists([](const AstNode* np) {
+                     return VN_IS(np, SGotoRep) || VN_IS(np, SConsRep);
+                 })
+              && !propp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const bool exactCounts
             = (replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
                && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); }))
-              || countImplicationAttempts || countCoverAttempts;
+              || countImplicationAttempts || countCoverAttempts || countImplicationFails;
         const bool countFails
             = replayFails || countPasses || countNegatedPasses || countNegatedCover;
         const auto signals = m_loweringp->lower(
