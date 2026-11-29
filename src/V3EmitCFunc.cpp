@@ -526,12 +526,18 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
     if (AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
         // Access std::array as C array
         const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        // A nonexistent element reads the default of its type, X for a 4-state one
+        // (IEEE 1800-2023 7.8.6), so as --x-assign gives X
+        VL_RESTORER(m_xAssignDefault);
+        m_xAssignDefault = adtypep->xDefault();
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefault()", nullptr);
     } else if (AstWildcardArrayDType* const adtypep = VN_CAST(dtypep, WildcardArrayDType)) {
         // Access std::array as C array
         const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        VL_RESTORER(m_xAssignDefault);
+        m_xAssignDefault = adtypep->xDefault();
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefault()", nullptr);
@@ -646,6 +652,19 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         return "";
     } else if (basicp && (basicp->isEvent())) {
         return "VlAssignableEvent{};\n";
+    } else if (basicp && m_xAssignDefault && !valuep && v3Global.opt.xAssign() != "unique") {
+        // The X default of an associative array's 4-state elements: all ones with
+        // --x-assign 1, else zero. With --x-assign unique it is random, as an X value, below.
+        splitSizeInc(1);
+        V3Number num{dtypep, dtypep->widthMin()};
+        if (v3Global.opt.xAssign() == "1") num.setAllBits1();
+        if (!dtypep->isWide()) return varNameProtected + suffix + " = " + num.emitC() + ";\n";
+        string out;
+        for (int w = 0; w < dtypep->widthWords(); ++w) {
+            out += varNameProtected + suffix + "[" + cvtToStr(w)
+                   + "] = " + cvtToStr(num.edataWord(w)) + "U;\n";
+        }
+        return out;
     } else if (basicp) {
         // An element value in an aggregate initializer is a constant of the element's width,
         // cast only to the element's C type
@@ -654,7 +673,8 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                         "Array initializer item cast changes width");
             valuep = castp->lhsp();
         }
-        const bool zeroit
+        const bool xAssignUnique = m_xAssignDefault && !valuep && !varp->isFuncLocal();
+        const bool zeroReset
             = (varp->attrFileDescr()  // Zero so we don't do file IO if never $fopen
                || varp->isFuncLocal()  // Randomization too slow
                || (basicp && basicp->isZeroInit())
@@ -663,6 +683,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                || (varp->isXTemp()
                        ? (v3Global.opt.xAssign() != "unique")
                        : (v3Global.opt.xInitial() == "fast" || v3Global.opt.xInitial() == "0")));
+        const bool zeroit = zeroReset && !xAssignUnique;
         splitSizeInc(1);
         if (dtypep->isWide()) {  // Handle unpacked; not basicp->isWide
             string out;
@@ -674,9 +695,10 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                     out += cvtToStr(constp->num().edataWord(w)) + "U;\n";
                 }
             } else {
-                out += zeroit ? "VL_ZERO_W("
-                              : (varp->isXTemp() ? "VL_SCOPED_RAND_RESET_ASSIGN_W("
-                                                 : "VL_SCOPED_RAND_RESET_W(");
+                out += zeroit
+                           ? "VL_ZERO_W("
+                           : (varp->isXTemp() || xAssignUnique ? "VL_SCOPED_RAND_RESET_ASSIGN_W("
+                                                               : "VL_SCOPED_RAND_RESET_W(");
                 out += cvtToStr(dtypep->widthMin());
                 out += ", " + varNameProtected + suffix;
                 if (!zeroit) {
@@ -709,7 +731,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
                 emitVarResetScopeHash();
                 const uint64_t salt = VString::hashMurmur(varp->prettyName());
                 out += " = VL_SCOPED_RAND_RESET_";
-                if (varp->isXTemp()) out += "ASSIGN_";
+                if (varp->isXTemp() || xAssignUnique) out += "ASSIGN_";
                 out += dtypep->charIQWN();
                 out += "(" + cvtToStr(dtypep->widthMin()) + ", "
                        + (m_classOrPackagep ? m_classOrPackageHash : "__VscopeHash") + ", "
