@@ -1,20 +1,23 @@
-%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:16:37: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
-   16 |   assert property (@(posedge clk) a or (accept_on (e) (c ##1 b))) ++n;
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:17:37: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
+   17 |   assert property (@(posedge clk) a or (accept_on (e) (reject_on (d) (c ##1 b)))) ++n;
       |                                     ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:17:66: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
-   17 |   assert property (@(posedge clk) (sync_accept_on (e) (c ##2 b)) or a) ++n;
-      |                                                                  ^~
-%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:19:42: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
-   19 |   assert property (@(posedge clk) not (a or sync_accept_on (e) (c ##1 b)));
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:18:87: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
+   18 |   assert property (@(posedge clk) (sync_reject_on (d) (sync_accept_on (e) (c ##2 b))) or a) ++n;
+      |                                                                                       ^~
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:20:42: Unsupported: property 'or' with an accept_on operand, negated or with a pass action.
+   20 |   assert property (@(posedge clk) not (a or sync_accept_on (e) (c ##1 b)));
       |                                          ^~
-%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:20:37: Unsupported: property 'or' with an accept_on operand in a nest of three aborts.
-   20 |   assert property (@(posedge clk) a or (reject_on (d) (reject_on (f) (accept_on (e) (c ##1 b)))));
-      |                                     ^~
 %Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:21:37: Unsupported: property 'or' with an accept_on operand in a nest of three aborts.
-   21 |   assert property (@(posedge clk) a or (sync_reject_on (d) (sync_accept_on (e) (sync_reject_on (f) (c ##1 b)))));
+   21 |   assert property (@(posedge clk) a or (reject_on (d) (reject_on (f) (accept_on (e) (c ##1 b)))));
       |                                     ^~
-%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:22:51: Unsupported: property 'or' with an accept_on operand after an antecedent of variable length.
-   22 |   assert property (@(posedge clk) e [-> 2] |-> (a or sync_accept_on (d) (b ##1 c)));
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:22:37: Unsupported: property 'or' with an accept_on operand in a nest of three aborts.
+   22 |   assert property (@(posedge clk) a or (sync_reject_on (d) (sync_accept_on (e) (sync_reject_on (f) (c ##1 b)))));
+      |                                     ^~
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:23:51: Unsupported: property 'or' with an accept_on operand after an antecedent of variable length.
+   23 |   assert property (@(posedge clk) e [-> 2] |-> (a or sync_accept_on (d) (b ##1 c)));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_accept_unsup.v:24:51: Unsupported: property 'or' with an accept_on operand after an antecedent of variable length.
+   24 |   assert property (@(posedge clk) e [-> 2] |-> (a or sync_accept_on (d) (b ##1 c))) ++n;
       |                                                   ^~
 %Error: Exiting due to
