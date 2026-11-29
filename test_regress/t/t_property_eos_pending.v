@@ -32,7 +32,7 @@ module t;
   assert property (@(posedge clk) disable iff (cyc == 5) not (1'b1 until (cyc == 100)))
   else if (cyc > 10) $display("EOS_DISABLED_NOT_UNTIL");
 
-  // Under an implication: attempts 0, 3, 6 and 9 pending, reported once for now
+  // Under an implication: attempts 0, 3, 6 and 9 pending
   assert property (@(posedge clk) (cyc % 3 == 0) |-> not (1'b1 until (cyc == 100)))
   else if (cyc > 10) $display("EOS_IMPLIED_NOT_UNTIL");
   assert property (@(posedge clk) (cyc % 3 == 0) |=> not (1'b1 until (cyc == 100)))
