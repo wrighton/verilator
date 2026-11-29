@@ -1,0 +1,12 @@
+%Error-UNSUPPORTED: t/t_constraint_struct_obj_array_unsup.v:20:16: Unsupported: Constraint on member 'x' of an object of an array of objects in a struct.
+   20 |     s.items[2].x > 200;
+      |                ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_constraint_struct_obj_array_unsup.v:21:16: Unsupported: Constraint on member 'x' of an object of an array of objects in a struct.
+   21 |     s.items[r].x < 10;
+      |                ^
+%Error-UNSUPPORTED: t/t_constraint_struct_obj_array_unsup.v:17:12: Unsupported: Constraint on rand struct 's' holding array of class handles 'items'.
+                                                                 : ... note: In instance 't'
+   17 |   rand s_t s;
+      |            ^
+%Error: Exiting due to

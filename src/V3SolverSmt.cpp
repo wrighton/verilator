@@ -354,6 +354,23 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
+    // A rand member of the unpacked struct dtypep, or of one in it, that is an array of class
+    // handles, else nullptr
+    static AstMemberDType* structHandleArrayMemberp(AstNodeDType* const dtypep) {
+        AstStructDType* const structp = VN_CAST(SmtUtil::arrayElementDTypep(dtypep), StructDType);
+        if (!structp || structp->packed()) return nullptr;
+        for (AstMemberDType* const memberp : structp->memberspList()) {
+            if (!memberp->rand().isRandomizable()) continue;
+            AstNodeDType* const memberDtp = memberp->subDTypep()->skipRefp();
+            if (memberDtp->isNonPackedArray()
+                && VN_IS(SmtUtil::arrayElementDTypep(memberDtp), ClassRefDType)) {
+                return memberp;
+            }
+            if (AstMemberDType* const innerp = structHandleArrayMemberp(memberDtp)) return innerp;
+        }
+        return nullptr;
+    }
+
     // Build full path for a MemberRef chain (e.g., "obj.l2.l3.l4")
     std::string buildMemberPath(const AstMemberRef* const memberRefp) {
         const AstNode* fromp = memberRefp->fromp();
@@ -1081,6 +1098,14 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (VN_IS(varp->dtypeSkipRefp(), StructDType)
             && !VN_AS(varp->dtypeSkipRefp(), StructDType)->packed()) {
+            // Not yet the objects of an array of handles in it, which are not solver variables
+            if (AstMemberDType* const memberp = structHandleArrayMemberp(varp->dtypep())) {
+                varp->v3warn(E_UNSUPPORTED, "Unsupported: Constraint on rand struct "
+                                                << varp->prettyNameQ()
+                                                << " holding array of class handles "
+                                                << memberp->prettyNameQ() << ".");
+                return;
+            }
             markStructConstrainedRandRecurse(varp->dtypeSkipRefp());
             unpackedDims = 1;
         }
@@ -2119,6 +2144,24 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstNodeDType* const elemDtp
                     = arrayDtp->subDTypep() ? arrayDtp->subDTypep()->skipRefp() : nullptr;
                 if (elemDtp && VN_IS(elemDtp, ClassRefDType)) {
+                    // Not yet the objects of an array in a struct, whose fields are not
+                    // registered as solver variables
+                    for (const AstNodeExpr* pathp = arraySelp->fromp(); pathp;) {
+                        if (VN_IS(pathp, StructSel)) {
+                            nodep->v3warn(E_UNSUPPORTED,
+                                          "Unsupported: Constraint on member "
+                                              << nodep->prettyNameQ()
+                                              << " of an object of an array of objects in a"
+                                                 " struct.");
+                            nodep->replaceWith(getConstFormat(new AstConst{
+                                fl, AstConst::WidthedValue{}, std::max(nodep->width(), 1), 0}));
+                            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                            return;
+                        }
+                        const AstMemberRef* const refp = VN_CAST(pathp, MemberRef);
+                        const AstNodeSel* const selp = VN_CAST(pathp, NodeSel);
+                        pathp = refp ? refp->fromp() : selp ? selp->fromp() : nullptr;
+                    }
                     const bool isSimple
                         = nodep->fromp() == rootNodep && VN_IS(arraySelp->fromp(), VarRef);
                     if (!isSimple && !m_nestedAccessp) {
