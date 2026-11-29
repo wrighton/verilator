@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -1235,6 +1236,12 @@ class RandomizeVisitor final : public VNVisitor {
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
+    // Whether a class, or one extending it, has pre/post_randomize, their wrappers built
+    std::unordered_map<const AstClass*, std::pair<bool, bool>> m_prePostBelow;
+    // The classes directly extending each class, found once (see prePostBelow)
+    std::unordered_map<const AstClass*, std::vector<AstClass*>> m_directDerivedps;
+    bool m_directDerivedFound = false;  // Whether m_directDerivedps is found
+    VDouble0 m_statPrePostClasses;  // Classes searched for pre/post_randomize to wrap
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
@@ -1877,29 +1884,47 @@ class RandomizeVisitor final : public VNVisitor {
     std::pair<bool, bool> buildPrePostVirtualWrappers(AstClass* const classp) {
         const auto cachedIt = m_prePostWrap.find(classp);
         if (cachedIt != m_prePostWrap.end()) return cachedIt->second;
-        std::vector<AstClass*> hierp{classp};
-        v3Global.rootp()->foreach([&](AstClass* subp) {
-            if (subp != classp && AstClass::isClassExtendedFrom(subp, classp))
-                hierp.push_back(subp);
-        });
-        bool hasPre = false;
-        bool hasPost = false;
-        for (AstClass* const cp : hierp) {
-            if (findPrePostTask(cp, "pre_randomize")) {
-                getCreatePrePostCallback(cp, "pre_randomize");
-                hasPre = true;
-            }
-            if (findPrePostTask(cp, "post_randomize")) {
-                getCreatePrePostCallback(cp, "post_randomize");
-                hasPost = true;
-            }
-        }
+        const std::pair<bool, bool> result = prePostBelow(classp);
         // Ensure the static handle type owns the slot whenever a subclass
         // overrides, so the virtual call resolves on a base handle.
-        if (hasPre) getCreatePrePostCallback(classp, "pre_randomize");
-        if (hasPost) getCreatePrePostCallback(classp, "post_randomize");
-        const std::pair<bool, bool> result{hasPre, hasPost};
+        if (result.first) getCreatePrePostCallback(classp, "pre_randomize");
+        if (result.second) getCreatePrePostCallback(classp, "post_randomize");
         m_prePostWrap.emplace(classp, result);
+        return result;
+    }
+    // Whether classp, or a class extending it, has pre/post_randomize, building the wrapper of
+    // each that has. Each class is searched once, its result kept for the classes it extends.
+    std::pair<bool, bool> prePostBelow(AstClass* const classp) {
+        const auto cachedIt = m_prePostBelow.find(classp);
+        if (cachedIt != m_prePostBelow.end()) return cachedIt->second;
+        if (!m_directDerivedFound) {
+            m_directDerivedFound = true;
+            v3Global.rootp()->foreach([&](AstClass* subp) {
+                if (subp->extendsp())
+                    m_directDerivedps[subp->extendsp()->classp()].push_back(subp);
+            });
+        }
+        ++m_statPrePostClasses;
+        bool hasPre = false;
+        bool hasPost = false;
+        if (findPrePostTask(classp, "pre_randomize")) {
+            getCreatePrePostCallback(classp, "pre_randomize");
+            hasPre = true;
+        }
+        if (findPrePostTask(classp, "post_randomize")) {
+            getCreatePrePostCallback(classp, "post_randomize");
+            hasPost = true;
+        }
+        const auto derivedIt = m_directDerivedps.find(classp);
+        if (derivedIt != m_directDerivedps.end()) {
+            for (AstClass* const subp : derivedIt->second) {
+                const std::pair<bool, bool> subResult = prePostBelow(subp);
+                hasPre |= subResult.first;
+                hasPost |= subResult.second;
+            }
+        }
+        const std::pair<bool, bool> result{hasPre, hasPost};
+        m_prePostBelow.emplace(classp, result);
         return result;
     }
     AstNodeStmt* newVirtualPrePostCall(AstClass* const classp, const string& which) {
@@ -2887,7 +2912,10 @@ public:
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
     }
-    ~RandomizeVisitor() override = default;
+    ~RandomizeVisitor() override {
+        V3Stats::addStatSum("Randomize, classes searched for pre/post_randomize to wrap",
+                            m_statPrePostClasses);
+    }
 };
 
 //######################################################################
