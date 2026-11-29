@@ -557,12 +557,12 @@ class ConstraintExprVisitor final : public VNVisitor {
     // through a null class handle: as for a member read, an evaluation error unless a false
     // guard keeps it out (IEEE 1800-2023 18.5.12, see newNullCheckedReadp)
     AstNodeExpr* newStateFormatp(AstNodeExpr* nodep) {
-        AstMemberRef* readp = nullptr;
-        const ReadsCheck check = newReadsOkp(nodep, readp, true);
+        std::vector<NullRead> reads;
+        const ReadsCheck check = newReadsOkp(nodep, &reads, true);
         if (!check.okp) return getConstFormat(nodep);
-        AstMemberRef* const namep = readp->cloneTree(false);
+        AstMemberRef* const namep = reads.front().readp->cloneTree(false);
         AstNodeExpr* textp = newNullCheckedReadp(
-            namep, check.okp, getConstFormat(check.blockp ? check.valuep : nodep), nodep);
+            namep, check.okp, getConstFormat(check.blockp ? check.valuep : nodep), nodep, &reads);
         VL_DO_DANGLING(namep->deleteTree(), namep);
         // Of statements, the text is in the block of their temporaries, of their value
         if (check.blockp) {
@@ -579,6 +579,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (!rhsp) return lhsp;
         return new AstLogAnd{lhsp->fileline(), lhsp, rhsp};
     }
+    // A read of a member through a class handle in a state expression
+    struct NullRead final {
+        AstMemberRef* readp;  // The read
+        AstNodeExpr* nonNullp;  // Whether its handle is not null, in the condition made for it
+    };
     // Check of a state expression for reads of members through null class handles
     struct ReadsCheck final {
         AstNodeExpr* okp;  // Whether it reads none, nullptr if it reads none through handles
@@ -586,36 +591,37 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* valuep;  // Of statements, if wanted, its value where okp holds
     };
     // Check whether evaluating state expression exprp reads no member through a null class
-    // handle; readpr is set to the first such read
-    ReadsCheck newReadsOkp(AstNodeExpr* exprp, AstMemberRef*& readpr, bool wantValue = false) {
+    // handle; readsp, if given, gets each such read
+    ReadsCheck newReadsOkp(AstNodeExpr* exprp, std::vector<NullRead>* readsp,
+                           bool wantValue = false) {
         bool checkCloned = false;
         bool decides = false;
-        AstNodeExpr* const okp = newReadsOkExprp(exprp, readpr, checkCloned, decides);
+        AstNodeExpr* const okp = newReadsOkExprp(exprp, readsp, checkCloned, decides);
         if (!checkCloned) return {okp, nullptr, nullptr};
         // An operand deciding whether later operands are evaluated is cloned with decisions
         // in its own check, as in a chain alternating '&&' and '||', so the expression would
         // grow with the square of exprp; or a guard follows its own truth tables: statements
         // check it instead, with temporaries
         if (okp) VL_DO_DANGLING(okp->deleteTree(), okp);
-        readpr = nullptr;
+        if (readsp) readsp->clear();
         FileLine* const fl = exprp->fileline();
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VnullCheck"), nullptr, true};
         VL_RESTORER(m_readsOkVarp);
         m_readsOkVarp = newCheckTempp(blockp, new AstConst{fl, AstConst::BitTrue{}});
-        AstNodeExpr* const valuep = addReadsOkStmts(blockp, exprp, nullptr, wantValue, readpr);
+        AstNodeExpr* const valuep = addReadsOkStmts(blockp, exprp, nullptr, wantValue, readsp);
         return {new AstVarRef{fl, m_readsOkVarp, VAccess::READ}, blockp, valuep};
     }
     // As newReadsOkp, an expression, setting checkClonedr if it clones such an operand, or
     // exprp holds a guard, and decidesr if it decides whether an operand of exprp is evaluated
-    AstNodeExpr* newReadsOkExprp(AstNodeExpr* exprp, AstMemberRef*& readpr, bool& checkClonedr,
-                                 bool& decidesr) {
+    AstNodeExpr* newReadsOkExprp(AstNodeExpr* exprp, std::vector<NullRead>* readsp,
+                                 bool& checkClonedr, bool& decidesr) {
         FileLine* const fl = exprp->fileline();
         // Nothing more is built once statements are to check it
         if (checkClonedr) return nullptr;
         // A guard reading members through handles is checked by statements
         if (m_guardps.erase(exprp)) {
-            AstNodeExpr* const okp = newReadsOkExprp(exprp, readpr, checkClonedr, decidesr);
+            AstNodeExpr* const okp = newReadsOkExprp(exprp, readsp, checkClonedr, decidesr);
             m_guardps.insert(exprp);
             if (!okp) return nullptr;
             checkClonedr = true;
@@ -624,7 +630,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
             AstNodeExpr* const okp = newNonNullp(refp->fromp());
-            if (okp && !readpr) readpr = refp;
+            if (okp && readsp) readsp->push_back({refp, okp});
             return okp;
         }
         if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
@@ -637,7 +643,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (size_t i = 0; i < operandps.size(); ++i) {
                 bool operandDecidesr = false;
                 okps.push_back(
-                    newReadsOkExprp(operandps[i], readpr, checkClonedr, operandDecidesr));
+                    newReadsOkExprp(operandps[i], readsp, checkClonedr, operandDecidesr));
                 operandDecides.push_back(operandDecidesr);
                 decidesr |= operandDecidesr;
             }
@@ -667,9 +673,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (AstCond* const condp = VN_CAST(exprp, Cond)) {
             bool condDecides = false;
             AstNodeExpr* const condOkp
-                = newReadsOkExprp(condp->condp(), readpr, checkClonedr, condDecides);
-            AstNodeExpr* thenOkp = newReadsOkExprp(condp->thenp(), readpr, checkClonedr, decidesr);
-            AstNodeExpr* elseOkp = newReadsOkExprp(condp->elsep(), readpr, checkClonedr, decidesr);
+                = newReadsOkExprp(condp->condp(), readsp, checkClonedr, condDecides);
+            AstNodeExpr* thenOkp = newReadsOkExprp(condp->thenp(), readsp, checkClonedr, decidesr);
+            AstNodeExpr* elseOkp = newReadsOkExprp(condp->elsep(), readsp, checkClonedr, decidesr);
             decidesr |= condDecides;
             // Only the branch the condition selects is evaluated
             AstNodeExpr* branchOkp = nullptr;
@@ -695,7 +701,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
                 if (AstNodeExpr* const itemExprp = VN_CAST(itemp, NodeExpr)) {
                     okp = newLogAndp(okp,
-                                     newReadsOkExprp(itemExprp, readpr, checkClonedr, decidesr));
+                                     newReadsOkExprp(itemExprp, readsp, checkClonedr, decidesr));
                 }
             }
         }
@@ -719,10 +725,10 @@ class ConstraintExprVisitor final : public VNVisitor {
     // the value of exprp where they hold and it does not, of temporaries they set and clones
     // of the expressions without short-circuit operators
     AstNodeExpr* addReadsOkStmts(AstBegin* blockp, AstNodeExpr* exprp, AstVar* guardp,
-                                 bool wantValue, AstMemberRef*& readpr) {
+                                 bool wantValue, std::vector<NullRead>* readsp) {
         FileLine* const fl = exprp->fileline();
         if (m_guardps.erase(exprp)) {
-            const GuardCheck check = addGuardStmts(blockp, exprp, guardp, readpr);
+            const GuardCheck check = addGuardStmts(blockp, exprp, guardp, readsp);
             AstNodeExpr* okp = new AstVarRef{fl, check.okp, VAccess::READ};
             if (guardp) {
                 okp = new AstLogOr{fl, new AstLogNot{fl, new AstVarRef{fl, guardp, VAccess::READ}},
@@ -757,7 +763,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                             : nullptr;
             for (size_t i = 0; i + 1 < operandps.size(); ++i) {
                 AstNodeExpr* decidesp
-                    = addReadsOkStmts(blockp, operandps[i], goingp, true, readpr);
+                    = addReadsOkStmts(blockp, operandps[i], goingp, true, readsp);
                 if (!VN_IS(exprp, LogOr)) decidesp = new AstLogNot{fl, decidesp};
                 AstVar* const decidedp
                     = newCheckTempp(blockp, new AstLogAnd{fl, newGoingp(goingp), decidesp});
@@ -774,13 +780,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                                   new AstLogNot{fl, new AstVarRef{fl, decidedp, VAccess::READ}}}});
             }
             AstNodeExpr* const lastp
-                = addReadsOkStmts(blockp, operandps.back(), goingp, wantValue, readpr);
+                = addReadsOkStmts(blockp, operandps.back(), goingp, wantValue, readsp);
             addSet(valuep, goingp, lastp);
             return valuep ? new AstVarRef{fl, valuep, VAccess::READ} : nullptr;
         }
         if (AstCond* const condp = VN_CAST(exprp, Cond)) {
             AstNodeExpr* const selectsp
-                = addReadsOkStmts(blockp, condp->condp(), guardp, true, readpr);
+                = addReadsOkStmts(blockp, condp->condp(), guardp, true, readsp);
             AstVar* const thenGuardp
                 = newCheckTempp(blockp, new AstLogAnd{fl, newGoingp(guardp), selectsp});
             AstVar* const elseGuardp = newCheckTempp(
@@ -790,16 +796,16 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstVar* const valuep
                 = wantValue ? newCheckTempp(blockp, nullptr, condp->dtypep()) : nullptr;
             AstNodeExpr* const thenp
-                = addReadsOkStmts(blockp, condp->thenp(), thenGuardp, wantValue, readpr);
+                = addReadsOkStmts(blockp, condp->thenp(), thenGuardp, wantValue, readsp);
             addSet(valuep, thenGuardp, thenp);
             AstNodeExpr* const elsep
-                = addReadsOkStmts(blockp, condp->elsep(), elseGuardp, wantValue, readpr);
+                = addReadsOkStmts(blockp, condp->elsep(), elseGuardp, wantValue, readsp);
             addSet(valuep, elseGuardp, elsep);
             return valuep ? new AstVarRef{fl, valuep, VAccess::READ} : nullptr;
         }
         if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
             if (AstNodeExpr* const nonNullp = newNonNullp(refp->fromp())) {
-                if (!readpr) readpr = refp;
+                if (readsp) readsp->push_back({refp, nonNullp});
                 AstNodeExpr* okp = nonNullp;
                 if (guardp) {
                     okp = new AstLogOr{
@@ -818,7 +824,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
                 if (AstNodeExpr* const itemExprp = VN_CAST(itemp, NodeExpr)) {
                     AstNodeExpr* const valuep
-                        = addReadsOkStmts(blockp, itemExprp, guardp, wantValue, readpr);
+                        = addReadsOkStmts(blockp, itemExprp, guardp, wantValue, readsp);
                     if (valuep) operandValues.emplace_back(itemExprp, valuep);
                 }
             }
@@ -847,7 +853,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // to ERROR makes it ERROR. A '->' is '!a || b' (IEEE 1800-2023 11.4.7); any other
     // operand is an ERROR where it reads a member through a null handle.
     GuardCheck addGuardStmts(AstBegin* blockp, AstNodeExpr* exprp, AstVar* guardp,
-                             AstMemberRef*& readpr) {
+                             std::vector<NullRead>* readsp) {
         FileLine* const fl = exprp->fileline();
         if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
             std::vector<AstNodeExpr*> operandps;
@@ -856,7 +862,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstVar* const decidedp = newCheckTempp(blockp, new AstConst{fl, AstConst::BitFalse{}});
             AstVar* const allOkp = newCheckTempp(blockp, new AstConst{fl, AstConst::BitTrue{}});
             for (size_t i = 0; i < operandps.size(); ++i) {
-                const GuardCheck check = addGuardStmts(blockp, operandps[i], guardp, readpr);
+                const GuardCheck check = addGuardStmts(blockp, operandps[i], guardp, readsp);
                 AstNodeExpr* decidesp = check.valuep;
                 if (isAnd || (i == 0 && VN_IS(exprp, LogIf))) {
                     decidesp = new AstLogNot{fl, decidesp};
@@ -882,12 +888,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             return {okp, valuep};
         }
         if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
-            const GuardCheck check = addGuardStmts(blockp, notp->lhsp(), guardp, readpr);
+            const GuardCheck check = addGuardStmts(blockp, notp->lhsp(), guardp, readsp);
             return {check.okp, new AstLogNot{fl, check.valuep}};
         }
         VL_RESTORER(m_readsOkVarp);
         m_readsOkVarp = newCheckTempp(blockp, new AstConst{fl, AstConst::BitTrue{}});
-        AstNodeExpr* const readValuep = addReadsOkStmts(blockp, exprp, guardp, true, readpr);
+        AstNodeExpr* const readValuep = addReadsOkStmts(blockp, exprp, guardp, true, readsp);
         AstVar* const valuep = newCheckTempp(blockp, new AstConst{fl, AstConst::BitFalse{}});
         AstNodeExpr* condp = new AstVarRef{fl, m_readsOkVarp, VAccess::READ};
         if (guardp) condp = new AstLogAnd{fl, new AstVarRef{fl, guardp, VAccess::READ}, condp};
@@ -970,9 +976,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     // through a null class handle, which it reports itself
     AstNodeExpr* newSafeGuardp(AstNodeExpr* condp, bool negate) {
         FileLine* const fl = condp->fileline();
-        AstMemberRef* readp = nullptr;
         if (isGuardLogic(condp)) m_guardps.insert(condp);
-        const ReadsCheck check = newReadsOkp(condp, readp, true);
+        const ReadsCheck check = newReadsOkp(condp, nullptr, true);
         m_guardps.erase(condp);
         if (!check.blockp) {
             if (negate) condp = new AstLogNot{fl, condp};
@@ -2275,8 +2280,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->dtypeSetString();
             // Not evaluated where the condition would read a member through a null handle;
             // of statements, as of a guard, their value selects the branch
-            AstMemberRef* readp = nullptr;
-            const ReadsCheck check = newReadsOkp(nodep->condp(), readp, true);
+            std::vector<NullRead> reads;
+            const ReadsCheck check = newReadsOkp(nodep->condp(), &reads, true);
             m_guardps.erase(nodep->condp());
             if (check.okp) {
                 if (check.blockp) {
@@ -2286,8 +2291,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 }
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
-                AstMemberRef* const namep = readp->cloneTree(false);
-                AstNodeExpr* textp = newNullCheckedReadp(namep, check.okp, nodep, nodep->condp());
+                AstMemberRef* const namep = reads.front().readp->cloneTree(false);
+                AstNodeExpr* textp
+                    = newNullCheckedReadp(namep, check.okp, nodep, nodep->condp(), &reads);
                 if (check.blockp) {
                     // Text, which a second visit leaves as it is
                     textp = new AstExprStmt{textp->fileline(), check.blockp, textp};
@@ -2702,12 +2708,36 @@ class ConstraintExprVisitor final : public VNVisitor {
             [this](AstBegin* blockp) { blockp->name(m_uniqueNames.get(blockp->name())); });
         return clonep;
     }
+    // Name of the member read nodep reads in the source
+    static AstSFormatF* newPathNamep(AstMemberRef* nodep) {
+        std::string fmt;
+        AstNodeExpr* argsp = nullptr;
+        addPathName(nodep, fmt, argsp);
+        AstSFormatF* const namep = new AstSFormatF{nodep->fileline(), fmt, false, argsp};
+        namep->dtypeSetString();
+        return namep;
+    }
+    // Make the null check of read record, where its handle is null, read as the one finding
+    // it so, smtName standing in for the expression reading it
+    void addNullCheck(const NullRead& read, const std::string& smtName) {
+        FileLine* const fl = read.nonNullp->fileline();
+        VNRelinker handle;
+        read.nonNullp->unlinkFrBack(&handle);
+        AstCMethodHard* const checkp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
+            VCMethod::RANDOMIZER_NULL_CHECK, read.nonNullp};
+        checkp->addPinsp(newPathNamep(read.readp));
+        checkp->addPinsp(new AstConst{fl, AstConst::String{}, smtName});
+        checkp->dtypeSetBit();
+        handle.relink(checkp);
+    }
     // Text of a read of member nodep, whose text is textp otherwise, through handles that are
     // null unless nonNullp: recorded, as an evaluation error that fails randomize() if a
     // constraint has the read (IEEE 1800-2023 18.5.12). For a state expression statep reading
     // nodep, textp is its text, and nonNullp holds where it reads no null handle.
     AstNodeExpr* newNullCheckedReadp(AstMemberRef* nodep, AstNodeExpr* nonNullp,
-                                     AstNodeExpr* textp, const AstNodeExpr* statep = nullptr) {
+                                     AstNodeExpr* textp, const AstNodeExpr* statep = nullptr,
+                                     const std::vector<NullRead>* readsp = nullptr) {
         // An object handle is read by the read of its member, which checks it, and an array
         // of a null object reads as empty
         if (!statep && !nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
@@ -2716,20 +2746,27 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         if (!nonNullp) return textp;
         FileLine* const fl = nodep->fileline();
-        std::string fmt;
-        AstNodeExpr* argsp = nullptr;
-        addPathName(nodep, fmt, argsp);
-        AstSFormatF* const namep = new AstSFormatF{fl, fmt, false, argsp};
-        namep->dtypeSetString();
-        // A read, so the text formatting the call is in stays pure
-        AstCMethodHard* const readp = new AstCMethodHard{
-            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
-            VCMethod::RANDOMIZER_NULL_READ, namep};
-        // A state value is not read through the null handle: a name only the text of that
-        // constraint has stands in for it
-        readp->addPinsp(statep ? new AstConst{fl, AstConst::String{}, m_uniqueNames.get("__Vnull")}
-                               : newSolverNamep(textp));
-        readp->dtypeSetString();
+        AstNodeExpr* readp;
+        if (readsp && readsp->size() > 1) {
+            // A state value is not read through the null handle: a name only the text of that
+            // constraint has stands in for it. Which of the reads finds its handle null only
+            // evaluating nonNullp tells, as each check records it.
+            const std::string smtName = m_uniqueNames.get("__Vnull");
+            for (const NullRead& read : *readsp) addNullCheck(read, smtName);
+            readp = new AstConst{fl, AstConst::String{}, smtName};
+        } else {
+            // A read, so the text formatting the call is in stays pure
+            AstCMethodHard* const methodp = new AstCMethodHard{
+                fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READ},
+                VCMethod::RANDOMIZER_NULL_READ, newPathNamep(nodep)};
+            // A state value is not read through the null handle: a name only the text of that
+            // constraint has stands in for it
+            methodp->addPinsp(
+                statep ? new AstConst{fl, AstConst::String{}, m_uniqueNames.get("__Vnull")}
+                       : newSolverNamep(textp));
+            methodp->dtypeSetString();
+            readp = methodp;
+        }
         // A nonexistent element, like an index out of bounds, is not read, see m_conditionp
         if (m_conditionp) {
             nonNullp
