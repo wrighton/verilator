@@ -13,7 +13,7 @@
 module t (
     input clk
 );
-  localparam int NPROP = 17;
+  localparam int NPROP = 18;
   localparam int END = 100;
   int cyc = 0;
   int tick = 0;  // cyc of the tick an action runs on
@@ -49,9 +49,10 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) a |=> not (b [-> 2:3])) pass(11); else fail(11);
   assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [* 1:2])) pass(12); else fail(12);
   assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [* 2:$])) pass(13); else fail(13);
-  assert property (@(posedge clk) disable iff (cyc > END) a [-> 2] |=> c) else fail(14);
-  assert property (@(posedge clk) disable iff (cyc > END) (b ##1 a [-> 2]) |=> c) else fail(15);
-  assert property (@(posedge clk) disable iff (cyc > END) a [-> 2] |=> (c ##1 b)) else fail(16);
+  assert property (@(posedge clk) disable iff (cyc > END) a [-> 2] |=> c) pass(14); else fail(14);
+  assert property (@(posedge clk) disable iff (cyc > END) (b ##1 a [-> 2]) |=> c) pass(15); else fail(15);
+  assert property (@(posedge clk) disable iff (cyc > END) a [-> 2] |=> (c ##1 b)) pass(16); else fail(16);
+  assert property (@(posedge clk) disable iff (cyc > END) (a [-> 2] ##1 b) |=> c) pass(17); else fail(17);
   // verilog_format: on
 
   bit ha[END + 8], hb[END + 8], hc[END + 8], he[END + 8];
@@ -145,14 +146,22 @@ module t (
           end
         end
       end
-      // An attempt waiting in a goto repetition antecedent with others fails on its own
+      // An attempt waiting in a goto repetition antecedent with others passes or fails on
+      // its own, vacuously where its antecedent does not match
       for (int s = 0; s < END; ++s) begin
         automatic int m = nthA(s);
         if (m >= 0 && !hc[m + 1]) ++expf[14][m + 1];
+        else if (m >= 0) ++expp[14][m + 1];
         if (m >= 0 && !hc[m + 1]) ++expf[16][m + 1];
         else if (m >= 0 && !hb[m + 2]) ++expf[16][m + 2];
+        else if (m >= 0) ++expp[16][m + 2];
+        if (m >= 0 && !hb[m + 1]) ++expp[17][m + 1];
+        else if (m >= 0 && !hc[m + 2]) ++expf[17][m + 2];
+        else if (m >= 0) ++expp[17][m + 2];
         m = hb[s] ? nthA(s + 1) : -1;
-        if (m >= 0 && !hc[m + 1]) ++expf[15][m + 1];
+        if (!hb[s]) ++expp[15][s];
+        else if (m >= 0 && !hc[m + 1]) ++expf[15][m + 1];
+        else if (m >= 0) ++expp[15][m + 1];
       end
       for (int i = 0; i < NPROP; ++i) begin
         for (int s = 0; s < END; ++s) begin

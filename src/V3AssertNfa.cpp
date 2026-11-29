@@ -3337,6 +3337,13 @@ class SvaNfaLowering final {
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
             if (!vtxp->m_isAntecedent && vtxp != c.graph.m_startVertexp) continue;
+            // A ring advancing on a condition and never cleared, as of a goto repetition,
+            // keeps each of its threads until it advances, counted exactly
+            if (c.exactCounts && vtxp->m_delayRingAdvanceCondp && !vtxp->m_delayRingClearCondp
+                && !vtxp->m_isAndCombiner && vtxp->m_throughoutConds.empty()
+                && !vtxp->m_abortClearp && !vtxp->m_abortRejectp) {
+                continue;
+            }
             // A ring not advancing on a tick keeps the thread at its output
             if (vtxp->m_isAndCombiner || !vtxp->m_throughoutConds.empty() || vtxp->m_abortClearp
                 || vtxp->m_abortRejectp || (vtxp->m_delayRingSize && !vtxp->m_isFixedDelayRing)
@@ -3368,6 +3375,15 @@ class SvaNfaLowering final {
             for (const V3GraphEdge& edger : vtxp->outEdges()) {
                 const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
                 continuesp = new AstLogOr{c.flp, continuesp, tedger.m_condp->cloneTreePure(false)};
+            }
+            // Each of the threads counted in the state ends together
+            AstNodeExpr* const countSigp = vtxp->datap()->stateCountSigp;
+            if (c.exactCounts && countSigp
+                && countSigp->dtypep()->width() == m_u32DTypep->width()) {
+                endps.push_back(new AstCond{c.flp, new AstLogNot{c.flp, continuesp},
+                                            countSigp->cloneTreePure(false),
+                                            newTypedConstp(c.flp, m_u32DTypep, 0)});
+                continue;
             }
             AstNodeExpr* const statep = vtxp->datap()->stateSigp->cloneTreePure(false);
             endps.push_back(
@@ -4677,19 +4693,26 @@ class AssertNfaVisitor final : public VNVisitor {
                 addCountedPassActions(assertAssertp, countp);
             } else if (antecedentEndCountp) {
                 // A vacuous success is the antecedent of an attempt ending without a match, and
-                // a nonvacuous one the consequent matching; starts are gated by assertOn, so the
-                // attempts already executing still pass after Off
+                // a nonvacuous one the consequent matching, each attempt once where its threads
+                // are counted; starts are gated by assertOn, so the attempts already executing
+                // still pass after Off
                 AstNodeExpr* const vacuousCountp
                     = new AstCond{flp,
                                   assertPassOnCond(flp, assertp->userType(), assertp->directive(),
                                                    /*vacuous=*/true),
                                   antecedentEndCountp, newTypedConstp(flp, u32DTypep(), 0)};
-                AstNodeExpr* const nonvacuousp
-                    = new AstLogAnd{flp, matchp,
-                                    assertPassOnCond(flp, assertp->userType(),
-                                                     assertp->directive(), /*vacuous=*/false)};
+                AstNodeExpr* const nonvacuousOnp = assertPassOnCond(
+                    flp, assertp->userType(), assertp->directive(), /*vacuous=*/false);
+                AstNodeExpr* nonvacuousCountp;
+                if (nonvacuousPassCountp) {
+                    nonvacuousCountp = new AstCond{flp, nonvacuousOnp, nonvacuousPassCountp,
+                                                   newTypedConstp(flp, u32DTypep(), 0)};
+                    VL_DO_DANGLING(matchp->deleteTree(), matchp);
+                } else {
+                    nonvacuousCountp = newCountp(flp, new AstLogAnd{flp, matchp, nonvacuousOnp});
+                }
                 addCountedPassActions(assertAssertp,
-                                      new AstAdd{flp, vacuousCountp, newCountp(flp, nonvacuousp)});
+                                      new AstAdd{flp, vacuousCountp, nonvacuousCountp});
             } else if (matchp && parts.hasImplication) {
                 // Without a match per attempt, the pass of a delayed antecedent follows from no
                 // rejection. After Off, only the attempts already executing still pass.
@@ -5202,6 +5225,8 @@ class AssertNfaVisitor final : public VNVisitor {
                      return VN_IS(np, SGotoRep) || VN_IS(np, SConsRep);
                  })
               && !propp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
+        // And its passes, the consequent matching for each attempt
+        const bool countImplicationPasses = countImplicationFails && needMatch;
         const bool exactCounts
             = (replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
                && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); }))
@@ -5214,7 +5239,8 @@ class AssertNfaVisitor final : public VNVisitor {
             exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
             coverp && !isCoverSeq && !negated && v3Global.opt.coverageUser()
                 && !countCoverAttempts,
-            countImplicationAttempts || (countCoverAttempts && !negated));
+            countImplicationAttempts || (countCoverAttempts && !negated)
+                || countImplicationPasses);
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp
             = m_loweringp->assembleResult(assertp, negated, result.finalCondp, signals,
@@ -5239,7 +5265,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (countImplicationAttempts && negated) {
             // Counted in the successes, which fail it
             VL_DO_DANGLING(matchCountp->deleteTree(), matchCountp);
-        } else if (countImplicationAttempts) {
+        } else if (countImplicationAttempts || (countImplicationPasses && matchCountp)) {
             nonvacuousPassCountp = matchCountp;
             matchCountp = nullptr;
         }
