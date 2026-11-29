@@ -1,0 +1,82 @@
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:13:51: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   13 |   assert property (@(posedge clk) (not (c ##0 b)) or g);
+      |                                                   ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:14:51: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   14 |   assert property (@(posedge clk) (not (a ##1 b)) or d);
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:15:37: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) g or (not (c |=> b)));
+      |                                     ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:16:45: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   16 |   assert property (@(posedge clk) (e |-> b) or (not (c ##1 d)));
+      |                                             ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:18:45: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   18 |   assert property (@(posedge clk) (e ##1 b) or (not (c |-> b)));
+      |                                             ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:19:51: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   19 |   assert property (@(posedge clk) (not (c |-> b)) or (e ##1 b));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:20:45: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) (e ##1 b) and (not (c |-> b)));
+      |                                             ^~~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:21:48: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   21 |   assert property (@(posedge clk) ((!a) ##1 b) or (not (c |-> d)));
+      |                                                ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:22:48: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) (a ##1 (!b)) or (not (c |-> d)));
+      |                                                ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:23:48: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) ((!a) ##1 b) and (not (c |-> d)));
+      |                                                ^~~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:24:45: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   24 |   assert property (@(posedge clk) (e |=> b) or (not (c |-> b)));
+      |                                             ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:25:45: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   25 |   assert property (@(posedge clk) (e |=> b) and (not (c |-> b)));
+      |                                             ^~~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:26:53: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   26 |   assert property (@(posedge clk) (e |-> (b ##1 d)) or (not (c |-> b)));
+      |                                                     ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:28:44: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   28 |   assert property (@(posedge clk) (a or e) or (not (c |-> d)));
+      |                                            ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:29:37: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   29 |   assert property (@(posedge clk) g or ((not (c |-> b)) or (not (d |-> e))));
+      |                                     ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:30:51: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   30 |   assert property (@(posedge clk) (not (c |-> b)) or ((not g) or d));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:31:37: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   31 |   assert property (@(posedge clk) d or ((e |-> b) or (not (c |-> b))));
+      |                                     ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:32:52: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   32 |   assert property (@(posedge clk) d |=> ((a ##1 b) or (not (c |-> d))));
+      |                                                    ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:34:51: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   34 |   assert property (@(posedge clk) (not (a ##1 b)) or a);
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_not_unsup.v:35:60: Unsupported: property 'or' or 'and' with a 'not' of a sequence or of an implication, other than of operands of one tick (IEEE 1800-2023 16.12.3-16.12.5).
+                                                     : ... note: In instance 't'
+   35 |   assert property (@(posedge clk) ((e [* 3]) or (d [* 1])) or
+      |                                                            ^~
+%Error: Exiting due to
