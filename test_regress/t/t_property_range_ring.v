@@ -92,7 +92,13 @@ module range_check #(
       if (b) pending[HI:LO] = '0;
       if (previous_b && c) pending_nested[HI+1:LO+1] = '0;
       if (pending[HI]) expected++;
+      // An attempt fails with its last candidate: at its last endpoint without b, or after it
+      // without c. Known limit: a range over 64 ticks fails after its last endpoint.
       if (pending_nested[HI+1]) expected_nested++;
+      if (HI <= 64 && pending_nested[HI] && !b) begin
+        expected_nested++;
+        pending_nested[HI] = 0;
+      end
       previous_b = b;
     end
   end
