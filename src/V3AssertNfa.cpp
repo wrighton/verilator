@@ -5968,6 +5968,18 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    // nodep if a property 'not' (IEEE 1800-2023 16.12.3), also written '!' over a sequence; not a
+    // Boolean '!' of an expression (11.4.7), which is part of a Boolean property
+    static AstLogNot* propertyNotp(AstNodeExpr* nodep) {
+        AstLogNot* const notp = VN_CAST(nodep, LogNot);
+        if (!notp) return nullptr;
+        if (notp->fromProperty()) return notp;
+        return notp->lhsp()->exists(
+                   [](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); })
+                   ? notp
+                   : nullptr;
+    }
+
     // A sequence 'and', 'intersect' or 'within' of booleans is the logical 'and', and an 'or'
     // of booleans the logical 'or' where its two matches are one, as in an operand of a boolean
     // operator like 'not' (IEEE 1800-2023 16.9.5-16.9.7, 16.9.10), which the lowering of a
@@ -6120,7 +6132,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // Unwrap `not` (IEEE 1800-2023 16.12.1); odd count -> negated semantics.
         AstNodeExpr* seqBodyp = parts.seqExprp;
         bool negated = false;
-        while (AstLogNot* const notp = VN_CAST(seqBodyp, LogNot)) {
+        while (AstLogNot* const notp = propertyNotp(seqBodyp)) {
             negated = !negated;
             seqBodyp = notp->lhsp();
         }
@@ -6164,7 +6176,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // Lowering replaced each match item with its subsequence
         parts = decomposeProperty(propp);
         seqBodyp = parts.seqExprp;
-        while (AstLogNot* const notp = VN_CAST(seqBodyp, LogNot)) seqBodyp = notp->lhsp();
+        while (AstLogNot* const notp = propertyNotp(seqBodyp)) seqBodyp = notp->lhsp();
 
         AstCover* const coverp = VN_CAST(assertp, Cover);
         AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
