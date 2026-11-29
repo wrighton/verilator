@@ -16,7 +16,7 @@ module t;
     @(posedge clk) a [= 1: 2] |-> b;
   endproperty
   property p_goto_range_seq;
-    @(posedge clk) a |-> b [-> 1: 2] ##1 a;
+    @(posedge clk) not (b [-> 1: 2] ##1 a);
   endproperty
   property p_cons_range_nested;
     @(posedge clk) a |-> (b ##1 a [* 1: 2]) ##1 b;
