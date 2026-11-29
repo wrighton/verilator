@@ -1596,6 +1596,7 @@ public:
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
     bool isPure() override;
+    bool isClonePure() override;
     bool sameNode(const AstNode* samep) const override {
         return isMatchItem() == VN_DBG_AS(samep, ExprStmt)->isMatchItem();
     }

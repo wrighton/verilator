@@ -1050,6 +1050,8 @@ public:
     virtual bool isPredictOptimizable() const { return !isTimingControl(); }
     // Else a $display, etc, that must be ordered with other displays
     virtual bool isPure() { return true; }
+    // Else a copy of it, evaluated besides it, may change what it does, see cloneTreePure
+    virtual bool isClonePure() { return isPure(); }
     // Iff isPure on current node and any nextp()
     bool isPureAndNext() { return isPure() && (!nextp() || nextp()->isPure()); }
     // An event control, delay, wait, etc.
