@@ -151,6 +151,8 @@ private:
 
 public:
     V3AssertReactive() VL_MT_DISABLED : m_killChecks{mayKill()} {}
+    // Remove what runs the pending actions of assertions whose evaluation was optimized away
+    static void dropUnreached(AstNetlist* nodep) VL_MT_DISABLED;
     ~V3AssertReactive() VL_MT_DISABLED;
     // Return what makes actionsp pending at the evaluation, or actionsp if it stays there
     AstNodeStmt* newPending(const Site& site, AstNodeStmt* actionsp,
