@@ -17,6 +17,11 @@ module t;
   typedef bit [7:0] pair_t[2];
   pair_t pq[$];
   bit [7:0] a2[2];
+  s_t sq[$];
+  byte unsigned qq[$][$];
+  bit [7:0] d8[];
+  bit [7:0] q8[$];
+  bit [31:0] p32;
 
   initial begin
     md = {>>{q}};
@@ -24,5 +29,11 @@ module t;
     sa = {<<8{q}};
     // A source of unpacked elements
     a2 = {>>{pq}};
+    // Queues or dynamic arrays of unpacked or dynamically sized elements, read or written
+    d8 = {>>{pq}};
+    q8 = {<<8{sq}};
+    p32 = {>>{qq}};
+    pq = {>>{p32}};
+    {>>{sq}} = p32;
   end
 endmodule
