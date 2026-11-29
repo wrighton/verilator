@@ -3285,8 +3285,6 @@ class SvaNfaLowering final {
                 sigs.terminalActivep
                     = orExprs(c.flp, sigs.terminalActivep, srcSigp->cloneTreePure(false));
                 // reject |= (wrapped || idx == size - 1) && head && final_condition;
-                // Only a range creates such a ring, and a range has several threads
-                UASSERT_OBJ(!c.exactCounts, fromVtxp, "Range ring with exact counts");
                 AstNodeExpr* expireContribp = delayRingOutputCount(c.flp, fromVtxp);
                 if (terminalCountpp) {
                     addTerminalCount(c, *terminalCountpp, *tedgep,
@@ -5223,20 +5221,26 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
-    // True if an evaluation attempt of a property has at most one thread at a time
-    static bool oneThreadPerAttempt(const AstNodeExpr* nodep, bool top) {
+    // True if an evaluation attempt of a property has at most one thread at a time. ends: the
+    // attempt ends where nodep does
+    static bool oneThreadPerAttempt(const AstNodeExpr* nodep, bool top, bool ends) {
         // Only a top-level synchronous abort keeps each live thread one whole attempt
         if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
             const VAbortKind kind = abortp->kind();
             return top
                    && (kind.m_e == VAbortKind::SYNC_ACCEPT_ON
                        || kind.m_e == VAbortKind::SYNC_REJECT_ON)
-                   && oneThreadPerAttempt(abortp->propp(), false);
+                   && oneThreadPerAttempt(abortp->propp(), false, ends);
         }
         if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
-            return !VN_AS(sexprp->delayp(), Delay)->isRangeDelay()
-                   && (!sexprp->preExprp() || oneThreadPerAttempt(sexprp->preExprp(), false))
-                   && oneThreadPerAttempt(sexprp->exprp(), false);
+            // A bounded range of a boolean ending the attempt keeps it in one slot of the range
+            // until it ends, at the first candidate matching or the last missing
+            const AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
+            return (!delayp->isRangeDelay()
+                    || (ends && !delayp->isUnbounded() && !hasMultiCycleExpr(sexprp->exprp())))
+                   && (!sexprp->preExprp()
+                       || oneThreadPerAttempt(sexprp->preExprp(), false, false))
+                   && oneThreadPerAttempt(sexprp->exprp(), false, ends);
         }
         // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2), so one of one count keeps
         // one thread; a consecutive repetition of a multi-cycle sequence is reported as
@@ -5254,7 +5258,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
             return !implp->isFollowedBy() && !implp->lhsp()->exists([](const AstNodeExpr* exprp) {
                 return exprp->isMultiCycleSva();
-            }) && oneThreadPerAttempt(implp->rhsp(), false);
+            }) && oneThreadPerAttempt(implp->rhsp(), false, ends);
         }
         // A boolean
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
@@ -5397,14 +5401,14 @@ class AssertNfaVisitor final : public VNVisitor {
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
         // The wait state of a goto repetition in a consequent holds the threads of several
-        // attempts, so they are counted, after a boolean antecedent starting at most one thread
-        // of the attempt
+        // attempts, so they are counted, after an antecedent of one thread of the attempt, so
+        // of at most one match
         const bool countsConsequent
             = !parts.hasImplication
-              || (!parts.isFollowedBy && !hasMultiCycleExpr(parts.triggerExprp)
+              || (!parts.isFollowedBy && oneThreadPerAttempt(parts.triggerExprp)
                   && seqBodyp->exists([](const AstSGotoRep*) { return true; }));
         const bool exactCounts
-            = replayFails && countsConsequent && oneThreadPerAttempt(seqBodyp, true)
+            = replayFails && countsConsequent && oneThreadPerAttempt(seqBodyp, true, true)
               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
