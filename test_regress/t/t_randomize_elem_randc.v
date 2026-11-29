@@ -108,6 +108,32 @@ class Coupled;
   }
 endclass
 
+// Held objects whose own constraint holds a state value changing at every call
+class HeldElem;
+  randc bit [2:0] x;
+  randc bit [1:0] y;
+  rand bit [6:0] v;
+  bit [6:0] state_value;
+  constraint local_b {
+    x inside {[3'd1 : 3'd5]};
+    y < 2'd3;
+    v != state_value;
+  }
+endclass
+
+class HeldHolder;
+  rand HeldElem a[2];
+  constraint h {
+    foreach (a[i]) {
+      a[i].x <= 3'd5;
+      a[i].y != 2'd3;
+    }
+  }
+  function new();
+    foreach (a[i]) a[i] = new;
+  endfunction
+endclass
+
 // Each window of a cycle's length draws no value twice
 class CycleCheck;
   int len;
@@ -373,6 +399,29 @@ module t;
         randomize_result = d.randomize(null);
         `checkd(randomize_result, 0);
         d.a = a;
+      end
+    end
+
+    // A state value changing at every call in the constraints of held objects changes no
+    // constraint on their randc fields: the cycles of x (5 values) and y (3 values) of each go on,
+    // steady and with y off at different calls in each object
+    for (int toggle = 0; toggle < 2; ++toggle) begin
+      automatic HeldHolder hh = new;
+      automatic CycleCheck checks[4];
+      foreach (checks[i]) checks[i] = new(i % 2 == 0 ? 5 : 3);
+      for (int k = 0; k < 63; ++k) begin
+        hh.a[0].state_value = 7'(k + 19);
+        hh.a[1].state_value = 7'(k + 29);
+        if (toggle != 0) begin
+          hh.a[0].y.rand_mode(k % 7 < 4 ? 1 : 0);
+          hh.a[1].y.rand_mode(k % 9 < 5 ? 1 : 0);
+        end
+        randomize_result = hh.randomize();
+        `checkd(randomize_result, 1);
+        checks[0].draw(int'(hh.a[0].x));
+        if (hh.a[0].y.rand_mode() != 0) checks[1].draw(int'(hh.a[0].y));
+        checks[2].draw(int'(hh.a[1].x));
+        if (hh.a[1].y.rand_mode() != 0) checks[3].draw(int'(hh.a[1].y));
       end
     end
 
