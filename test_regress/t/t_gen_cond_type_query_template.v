@@ -31,10 +31,37 @@ module pleaf #(
   assign o = ~i;
 endmodule
 
+interface bus ();
+  logic d;
+endinterface
+
+module ileaf #(
+    parameter int P = 9
+) (
+    bus b
+);
+  logic [P-1:0] x;
+  assign b.d = 1'b1;
+endmodule
+
 module mid #(
     parameter int Q = 4
 );
   leaf #(.P(Q * 2)) l ();
+endmodule
+
+// From the name of this module, beside a generate block of that name the path does not continue
+// through
+module self_gen;
+  leaf #(.P(22)) one ();
+  if (1) begin : self_gen
+    int unused;
+  end
+  if ($bits(self_gen.one.x) == 22) begin : g
+    localparam int OK = 1;
+  end else begin : g
+    localparam int OK = 0;
+  end
 endmodule
 
 module t;
@@ -43,6 +70,10 @@ module t;
   leaf #(.P(6)) two ();
   leaf #(.P(7)) four ();
   leaf #(.P(11)) eleven ();
+  leaf #(.P(22)) twentytwo ();
+  bus bi ();
+  bus bi3 ();
+  ileaf #(.P(12)) iface12 (.b(bi));
   mid md ();
   logic [8:0] i9, o9;
   logic [2:0] i3, o3;
@@ -90,6 +121,38 @@ module t;
       end
     end
   end
+  // From the name of this module, and from $root, which a name local to a task, or a block of
+  // that name the path does not continue through, does not hide
+  task automatic local_t;
+    int t;
+    t = 1;
+  endtask
+  initial begin : t
+    int unused;
+    unused = 1;
+  end
+  self_gen sg ();
+  if ($bits(t.twentytwo.x) == 22) begin : g_self
+    localparam int OK = 1;
+  end else begin : g_self
+    localparam int OK = 0;
+  end
+  // Also inside a generate block
+  if (1) begin : g_in
+    if ($bits(t.twentytwo.x) == 22) begin : g
+      localparam int OK = 1;
+    end else begin : g
+      localparam int OK = 0;
+    end
+  end
+  if ($bits($root.t.one.x) == 20) begin : g_root
+    localparam int OK = 1;
+  end else begin : g_root
+    localparam int OK = 0;
+  end
+  // An instance of a module with an interface port, read before it is specialized
+  if ($bits(iface12.x) == 12) begin : g_iface
+  end
   // Through an instance of a module not specialized
   if ($bits(md.l.x) == 8) begin : g_shared
     localparam int OK = 1;
@@ -109,6 +172,7 @@ module t;
   leaf #(.P(5)) five ();
   leaf dflt ();
   mid #(.Q(3)) m3 ();
+  ileaf #(.P(3)) iface3 (.b(bi3));
   pleaf #(.P(3)) p3 (
       .i(i3),
       .o(o3)
@@ -125,6 +189,13 @@ module t;
     `checkd(g_blk.g_two.OK, 1);
     `checkd(g_blk.g_inner.g_loc.OK, 1);
     `checkd(g_shared.OK, 1);
+    `checkd(g_self.OK, 1);
+    `checkd(g_root.OK, 1);
+    `checkd(g_in.g.OK, 1);
+    `checkd(sg.g.OK, 1);
+    `checkd($bits(twentytwo.x), 22);
+    `checkd($bits(iface12.x), 12);
+    `checkd($bits(iface3.x), 3);
     `checkd(B_SHARED, 8);
     `checkd(g_ports.OK, 1);
     `checkd($bits(p3.x), 3);
