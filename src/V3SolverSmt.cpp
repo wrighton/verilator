@@ -2273,10 +2273,17 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
-            // Not evaluated where the condition would read a member through a null handle
+            // Not evaluated where the condition would read a member through a null handle;
+            // of statements, as of a guard, their value selects the branch
             AstMemberRef* readp = nullptr;
-            const ReadsCheck check = newReadsOkp(nodep->condp(), readp);
+            const ReadsCheck check = newReadsOkp(nodep->condp(), readp, true);
+            m_guardps.erase(nodep->condp());
             if (check.okp) {
+                if (check.blockp) {
+                    AstNodeExpr* const condp = nodep->condp();
+                    swapOperand(condp, check.valuep);
+                    VL_DO_DANGLING(pushDeletep(condp), condp);
+                }
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
                 AstMemberRef* const namep = readp->cloneTree(false);
@@ -2975,6 +2982,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* const thenp = editStateGuarded(fl, nodep->thensp(), nodep->condp(), false);
         AstNodeExpr* const elsep = editStateGuarded(fl, nodep->elsesp(), nodep->condp(), true);
         if (thenp && elsep) {
+            // Its condition is a guard (IEEE 1800-2023 18.5.12)
+            markGuard(nodep->condp());
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
         } else if (thenp) {
             newp = new AstLogIf{fl, nodep->condp()->unlinkFrBack(), thenp};
