@@ -70,7 +70,6 @@
 #include "V3ConstPool.h"
 #include "V3Global.h"
 #include "V3Graph.h"
-#include "V3Hasher.h"
 #include "V3LinkDotIfaceCapture.h"
 #include "V3MemberMap.h"
 #include "V3Parse.h"
@@ -6160,21 +6159,6 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (nodep->name() == "matched") return m_seqMatchedCounts[seqp];
         return m_seqTriggeredEvents[seqp];
     }
-    // Hash of clock list clockp, which may be nullptr
-    static V3Hash clockHash(const AstSenItem* clockp) {
-        V3Hash hash;
-        for (const AstNode* itemp = clockp; itemp; itemp = itemp->nextp()) {
-            hash += V3Hasher::uncachedHash(itemp);
-        }
-        return hash;
-    }
-    // True if clock lists ap and bp, which may be nullptr, are the same
-    static bool sameClock(const AstNode* ap, const AstNode* bp) {
-        for (; ap && bp; ap = ap->nextp(), bp = bp->nextp()) {
-            if (!ap->sameTree(bp)) return false;
-        }
-        return ap == bp;
-    }
     // The clock of a sequence method nodep of unclocked sequence seqp, inferred from the context
     // as for a sampled value function (IEEE 1800-2023 16.13.6, 16.9.3): the clocking event of
     // the enclosing sequence declaration, assertion or property declaration, else the clock
@@ -7058,10 +7042,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     AstSenItem* const clockp = methodContextClock(nodep, seqp);
                     // Compare only with the clocks of equal hash
                     std::vector<SequenceMethodVar>& varsr
-                        = sequenceMethodVars(nodep, seqp)[clockHash(clockp)];
+                        = sequenceMethodVars(nodep, seqp)[V3AssertCommon::clockHash(clockp)];
                     for (const SequenceMethodVar& var : varsr) {
                         ++m_statSeqClockCompares;
-                        if (sameClock(var.clockp, clockp)) {
+                        if (V3AssertCommon::sameClock(var.clockp, clockp)) {
                             replaceWithSequenceMethod(nodep, var.varp);
                             return;
                         }
