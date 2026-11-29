@@ -4399,6 +4399,9 @@ class AssertNfaVisitor final : public VNVisitor {
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
     V3UniqueNames m_passCountNames{"__VnfaRemainingPassCount"};  // Pass replay counter names
+    // AstNodeFTaskRef::user4p() -> AstNodeFTaskRef*. Call with side effects in a match item of
+    // the property being lowered that a copy of it was made from, see markImpureCalls
+    const VNUser4InUse m_user4InUse;
     // Reactive action temporaries, and automatics of cloned actions
     V3UniqueNames m_actionNames{"__VnfaAction"};
     std::vector<const AstBegin*> m_namedBeginps;  // Named blocks around the current assertion
@@ -4807,6 +4810,96 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    static void reportImpureCopies(FileLine* flp) {
+        flp->v3warn(E_UNSUPPORTED, "Unsupported: match item assigning a value with side"
+                                   " effects, evaluated other than once by each attempt"
+                                   " reaching it (IEEE 1800-2023 16.10, 16.11).");
+    }
+    // Mark the calls with side effects in the values the match items of nodep assign to local
+    // variables, see m_user4InUse; return the fileline of the first, or nullptr if none. A
+    // subroutine call as a match item is evaluated as one, see liftMatchItemSubstitutions.
+    // untimedr is set if a match item with one has a boolean that may be false, as its
+    // statements are evaluated before its boolean.
+    static FileLine* markImpureCalls(AstNode* nodep, size_t& callsr, bool& untimedr) {
+        FileLine* flp = nullptr;
+        nodep->foreach([&](AstExprStmt* itemp) {
+            if (!itemp->isMatchItem()) return;
+            bool impure = false;
+            for (AstNode* stmtp = itemp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                AstAssign* const assignp = VN_CAST(stmtp, Assign);
+                if (!assignp) continue;
+                assignp->rhsp()->foreach([&](AstNodeFTaskRef* refp) {
+                    if (refp->isPure()) return;
+                    refp->user4p(refp);
+                    ++callsr;
+                    impure = true;
+                    if (!flp) flp = refp->fileline();
+                });
+            }
+            const AstConst* const constp = VN_CAST(itemp->resultp(), Const);
+            if (impure && (!constp || !constp->num().isNeqZero() || constp->num().isAnyXZ())) {
+                untimedr = true;
+            }
+        });
+        return flp;
+    }
+    // True if nodep is a constant true, or a match item of one
+    static bool alwaysTrue(const AstNodeExpr* nodep) {
+        if (const AstExprStmt* const itemp = VN_CAST(nodep, ExprStmt)) {
+            return itemp->isMatchItem() && alwaysTrue(itemp->resultp());
+        }
+        const AstConst* const constp = VN_CAST(nodep, Const);
+        return constp && constp->num().isNeqZero() && !constp->num().isAnyXZ();
+    }
+    // True if a marked call is in the right operand of an 'and' or 'intersect' of one tick
+    // whose left operand may be false, or of an 'or' of one tick, which the lowering evaluates
+    // only after its left operand and as it requires, or in the antecedent of an implication
+    // of one tick, which the lowering evaluates in a process of no clock
+    static bool impureCallSkipped(AstNode* nodep) {
+        const auto marked = [](const AstNode* np) {
+            return np->exists(
+                [](const AstNodeFTaskRef* refp) { return refp->user4p() != nullptr; });
+        };
+        return nodep->exists([&](const AstNode* np) {
+            if (VN_IS(np, SAnd) || VN_IS(np, SIntersect) || VN_IS(np, SOr)) {
+                const AstNodeBiop* const biopp = VN_AS(np, NodeBiop);
+                if (!VN_IS(np, SOr) && alwaysTrue(biopp->lhsp())) return false;
+                return !hasMultiCycleExpr(biopp->lhsp()) && !hasMultiCycleExpr(biopp->rhsp())
+                       && marked(biopp->rhsp());
+            }
+            if (const AstImplication* const implp = VN_CAST(np, Implication)) {
+                return !hasMultiCycleExpr(implp->lhsp()) && !hasMultiCycleExpr(implp->rhsp())
+                       && marked(implp->lhsp());
+            }
+            return false;
+        });
+    }
+    // True if each marked call has exactly one copy in the nodes from firstp on and in
+    // assertp, the lowering of the property, in a process on the clock: evaluated once on each
+    // tick, by the attempt reaching it
+    static bool impureCopiesOnce(AstNode* firstp, AstNode* assertp, size_t calls) {
+        std::unordered_map<const AstNode*, int> copies;
+        bool unclocked = false;
+        const auto count = [&](AstNode* nodep) {
+            const AstAlways* const alwaysp = VN_CAST(nodep, Always);
+            const bool clocked = !alwaysp || alwaysp->sentreep()
+                                 || alwaysp->keyword() == VAlwaysKwd::ASSERT_COVER;
+            nodep->foreach([&](AstNodeFTaskRef* refp) {
+                if (const AstNode* const origp = refp->user4p()) {
+                    ++copies[origp];
+                    if (!clocked) unclocked = true;
+                }
+            });
+        };
+        for (AstNode* nodep = firstp; nodep; nodep = nodep->nextp()) count(nodep);
+        count(assertp);
+        if (unclocked) return false;
+        if (copies.size() != calls) return false;
+        for (const auto& itr : copies) {
+            if (itr.second != 1) return false;
+        }
+        return true;
+    }
     static bool splitsImplicationPasssp(const AstNodeCoverOrAssert* assertp,
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
@@ -5255,8 +5348,35 @@ class AssertNfaVisitor final : public VNVisitor {
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
+        // A match item is evaluated only by an attempt reaching it (IEEE 1800-2023 16.10,
+        // 16.11). A value with side effects one assigns is evaluated so where the lowering
+        // keeps one copy of it, as the lowering of a property evaluates its conditions on each
+        // tick, a match item only where an attempt reaches it; the evaluation of other copies
+        // by each attempt on its own is left to a lowering of the attempts
+        size_t impureCalls = 0;
+        bool impureUntimed = false;
+        FileLine* const impureFlp = markImpureCalls(assertp->propp(), impureCalls, impureUntimed);
+        if (impureUntimed || (impureFlp && impureCallSkipped(assertp->propp()))) {
+            reportImpureCopies(impureFlp);
+            if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
+                replaceBodyOnBuildError(assertp->fileline(), specp, /*errorEmitted=*/true);
+            }
+            return;
+        }
+        AstNode* const lastStmtp = m_modp->stmtsp() ? m_modp->stmtsp()->lastp() : nullptr;
+        const auto checkImpureCopies = [&]() {
+            if (impureFlp
+                && !impureCopiesOnce(lastStmtp ? lastStmtp->nextp() : m_modp->stmtsp(), assertp,
+                                     impureCalls)) {
+                reportImpureCopies(impureFlp);
+            }
+        };
         AstPropSpec* const propp = prepareAssertionProp(assertp);
-        if (lowerSingleTickProp(assertp) || !propp) return;
+        if (lowerSingleTickProp(assertp)) {
+            checkImpureCopies();
+            return;
+        }
+        if (!propp) return;
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
@@ -5455,6 +5575,7 @@ class AssertNfaVisitor final : public VNVisitor {
                         replayFails ? threadFailCountp : signals.successCountp,
                         signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+        checkImpureCopies();
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
 

@@ -1,0 +1,62 @@
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:55:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   55 |     (1, w = f(1)) ##1 b;
+      |             ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:60:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   60 |     (1, w = f(1)) ##2 1;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:65:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   65 |     (1, w = f(1)) ##0 b;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:70:20: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   70 |     a |-> ((1, w = f(1)) ##1 b);
+      |                    ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:75:19: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   75 |     a |=> (1, w = f(1)) ##1 b;
+      |                   ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:81:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   81 |     (1, w = f(1)) |=> b;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:87:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   87 |     (a, w = f(x)) |=> (w >= 0);
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:92:19: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   92 |     b ##1 (a, w = f(x)) ##1 (w >= 0);
+      |                   ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:97:19: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+   97 |     b |-> (a, w = f(x)) ##1 (w >= 0);
+      |                   ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:102:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  102 |     (b, w = f(1)) and 1;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:107:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  107 |     (a, w = f(1)) |-> b;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:113:19: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  113 |     b and (1, w = f(1));
+      |                   ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:118:18: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  118 |     b or (1, w = f(1));
+      |                  ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:123:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  123 |     (1, w = f(1)) |-> b;
+      |             ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:128:19: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  128 |     a and (1, w = f(1));
+      |                   ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:133:18: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  133 |     1 or (1, w = f(1));
+      |                  ^
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:139:17: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  139 |     (a, w = obj.bump(x)) |=> (w >= 0);
+      |                 ^~~~
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:144:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  144 |     (a, w = dimp(x)) |=> (w >= 0);
+      |             ^~~~
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:149:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  149 |     (a, w = fout(x, o)) |=> (w >= 0);
+      |             ^~~~
+%Error-UNSUPPORTED: t/t_property_match_item_call_unsup.v:154:13: Unsupported: match item assigning a value with side effects, evaluated other than once by each attempt reaching it (IEEE 1800-2023 16.10, 16.11).
+  154 |     (a, w = fref(x, o)) |=> (w >= 0);
+      |             ^~~~
+%Error: Exiting due to
