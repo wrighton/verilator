@@ -349,9 +349,8 @@ static bool reachesThroughRandHandle(const AstClass* classp, const AstClass* dec
 
 // Whether a constraint selects members of array elements in a way a constraint cloned for an
 // object of its class does not support: by an index other than a constant, an enclosing foreach
-// constraint's index, or an expression of those, or by two such expressions in the constraint
-// ("Multiple expressions inside indices"). The foreach indices are tracked top-down, so the cost
-// is linear in the constraint's size.
+// constraint's index, or an expression of those, or by two such expressions in the constraint.
+// The foreach indices are tracked top-down, so the cost is linear in the constraint's size.
 class ElementIndexVisitor final : public VNVisitorConst {
     // STATE
     std::unordered_set<const AstVar*> m_idxVarps;  // Indices of the enclosing foreach constraints
