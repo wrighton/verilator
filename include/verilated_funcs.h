@@ -28,6 +28,7 @@
 #error "verilated_funcs.h should only be included by verilated.h"
 #endif
 
+#include <atomic>
 #include <new>
 #include <string>
 #include <type_traits>
@@ -4536,6 +4537,36 @@ inline IData VL_VALUEPLUSARGS_INQ(int rbits, const std::string& ld, double& rdr)
 extern IData VL_VALUEPLUSARGS_INN(int, const std::string& ld, std::string& rdr) VL_MT_SAFE;
 
 uint64_t VL_MURMUR64_HASH(const char* key) VL_PURE;
+
+//======================================================================
+// Pending actions of concurrent assertions, run in the Reactive region (see V3Assert).
+// 'pending' counts them, in its upper word the $assertkill count at their last evaluation, when
+// an $assertkill may drop them. The evaluation of one assertion and the process running its
+// actions alone access it.
+
+// An evaluation made one more action pending, noted for the process running the actions, with
+// the $assertkill count 'kill', dropping what was pending before an $assertkill since
+VL_ATTR_ALWINLINE void VL_ASSERT_ACTION_PEND(std::atomic<bool>& notedr, QData& pendingr,
+                                             IData kill) VL_MT_SAFE {
+    if (static_cast<IData>(pendingr >> 32ULL) != kill)
+        pendingr = static_cast<QData>(kill) << 32ULL;
+    ++pendingr;
+    notedr.store(true, std::memory_order_relaxed);
+}
+// Drop what is pending if an $assertkill came after its last evaluation, with count 'kill' now
+VL_ATTR_ALWINLINE void VL_ASSERT_ACTION_DROP(QData& pendingr, IData kill) VL_MT_SAFE {
+    if (static_cast<IData>(pendingr >> 32ULL) != kill) pendingr = 0;
+}
+// Take a pending action to run, false if none is, then also clearing the $assertkill count, so
+// nothing is pending
+VL_ATTR_ALWINLINE bool VL_ASSERT_ACTION_TAKE(QData& pendingr) VL_MT_SAFE {
+    if (!static_cast<IData>(pendingr)) {
+        pendingr = 0;
+        return false;
+    }
+    --pendingr;
+    return true;
+}
 
 //======================================================================
 
