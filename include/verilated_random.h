@@ -263,7 +263,17 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<size_t> m_constraintVarEnds;
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
-    std::vector<std::string> m_softConstraints;  // Soft constraints, lowest priority first
+    struct SoftConstraint final {
+        std::string m_text;  // Solver text
+        size_t m_namesBegin;  // Index of its first name in m_softVarNames
+        size_t m_namesEnd;  // Index after its last name in m_softVarNames
+        bool m_disablable;  // Removed by disable_soft of a variable it names
+    };
+    std::vector<SoftConstraint> m_softConstraints;  // Soft constraints, lowest priority first
+    // Solver variables the soft constraints name, as m_constraintVarNames, but copied, as the
+    // name of a member of an array element is formatted at runtime; never shrunk before
+    // clearConstraints(), so a removed constraint's names just stay unused
+    std::vector<std::string> m_softVarNames;
     size_t m_distSoftCount = 0;  // Leading m_softConstraints of dist picks
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
@@ -305,6 +315,9 @@ class VlRandomizer VL_NOT_FINAL {
         result.insert(result.begin(), int(idxWidth / 4) - result.size(), '0');
         return result;
     }
+    // Insert a soft constraint at position 'at' of m_softConstraints
+    void insertSoft(size_t at, std::string constraint, std::initializer_list<std::string> varNames,
+                    bool disablable);
     // Assert the maximal compatible soft-constraint set onto the open session.
     void relaxSoftConstraints(VlSolverSession& sess);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
@@ -954,10 +967,14 @@ public:
               const char* filename = "", uint32_t linenum = 0, const char* source = "");
     // A soft constraint picking a value of a dist, of lower priority than every other: a
     // dist's weights constrain nothing (IEEE 1800-2023 18.5.13)
-    void softDist(std::string constraint, const char* filename = "", uint32_t linenum = 0,
-                  const char* source = "");
-    void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
-              const char* source = "");
+    void softDist(std::string constraint, std::initializer_list<std::string> varNames = {},
+                  const char* filename = "", uint32_t linenum = 0, const char* source = "");
+    // A pick of a soft dist, as softDist(), but removed by disable_soft
+    void softDistSoft(std::string constraint, std::initializer_list<std::string> varNames = {},
+                      const char* filename = "", uint32_t linenum = 0, const char* source = "");
+    // varNames as hard()'s
+    void soft(std::string constraint, std::initializer_list<std::string> varNames = {},
+              const char* filename = "", uint32_t linenum = 0, const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
     void pin_var(const char* name, int width, uint64_t value) {
