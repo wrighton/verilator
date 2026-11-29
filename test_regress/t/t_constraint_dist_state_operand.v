@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // A dist on a state expression is a membership test of its value (IEEE 1800-2023 18.5.3):
-// randomize() never writes the state, and fails when the value is outside the set
+// randomize() never writes the state, and fails when the value is outside the set, unless the
+// dist is soft (18.5.13), as is the set of a soft dist on a random variable
 
 class Mixed;
   rand int unsigned d;
@@ -68,6 +69,30 @@ class Own;
   }
 endclass
 
+class SoftMember;
+  rand Mixed m;
+  constraint c {
+    soft m.nf dist {
+      5 := 9,
+      [100 : 200] :/ 1
+    };
+  }
+  function new();
+    m = new;
+  endfunction
+endclass
+
+class SoftRand;
+  rand bit [6:0] x;
+  constraint s {
+    soft x dist {
+      7'd14 := 1,
+      7'd32 := 1
+    };
+  }
+  constraint h {x == 7'd91;}
+endclass
+
 module t;
   int ok;
   initial begin
@@ -115,6 +140,24 @@ module t;
     ok = ow.randomize();
     `checkd(ok, 0);
     `checkd(ow.s, 5);
+    // A soft dist is dropped when the value is outside its set
+    begin
+      automatic SoftMember sm = new;
+      automatic SoftRand sr = new;
+      repeat (8) begin
+        sm.m.nf = 150;
+        ok = sm.randomize();
+        `checkd(ok, 1);
+        `checkd(sm.m.nf, 150);
+        sm.m.nf = 91;
+        ok = sm.randomize();
+        `checkd(ok, 1);
+        `checkd(sm.m.nf, 91);
+        ok = sr.randomize();
+        `checkd(ok, 1);
+        `checkd(sr.x, 7'd91);
+      end
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
