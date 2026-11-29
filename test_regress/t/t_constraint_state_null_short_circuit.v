@@ -109,6 +109,17 @@ class SiftOrRev;
   }
 endclass
 
+// A guard's -> is the || of its negated antecedent and its consequent (IEEE 1800-2023 11.4.7)
+class SiftIf;
+  rand O a;
+  rand O b;
+  rand bit [3:0] k;
+  constraint c {
+    (a.en -> b.en) -> k == 1;
+    !(a.en -> b.en) -> k == 2;
+  }
+endclass
+
 module t;
   int ok;
   GuardIf gi;
@@ -117,6 +128,7 @@ module t;
   SiftAndRev sar;
   SiftOr so;
   SiftOrRev sor;
+  SiftIf si;
   ValueCond vc;
   ValueAnd va;
   ValueOr vo;
@@ -244,6 +256,28 @@ module t;
     ok = sor.randomize();
     `checkd(ok, 0);
     `checkd(sor.k, 9);
+
+    // With a null antecedent, a true consequent decides the ->, a false one does not
+    si = new;
+    si.b = new;
+    si.b.en = 1;
+    si.k = 9;
+    ok = si.randomize();
+    `checkd(ok, 1);
+    `checkd(si.k, 1);
+    si.b.en = 0;
+    si.k = 9;
+    ok = si.randomize();
+    `checkd(ok, 0);
+    `checkd(si.k, 9);
+    // and with a null consequent, a false antecedent does
+    si.a = new;
+    si.a.en = 0;
+    si.b = null;
+    si.k = 9;
+    ok = si.randomize();
+    `checkd(ok, 1);
+    `checkd(si.k, 1);
 
     $write("*-* All Finished *-*\n");
     $finish;
