@@ -478,6 +478,10 @@ class RandomSaves final {
                 for (AstTask* const taskp : {restorep, discardp})
                     taskp->addStmtsp(newClearp(declClassp, copyp, dtypep));
             }
+        } else if (arrDTypep && fixedHandleArrayClassp(arrDTypep)) {
+            // Of a fixed-size array of fixed-size arrays of handles, each element's
+            addNestedElements(new AstVarRef{fl, declClassp, varp, VAccess::READ}, arrDTypep, savep,
+                              restorep, discardp);
         }
         // Other values holding class handles, as structs, are not copied, nor restored
     }
@@ -508,6 +512,30 @@ class RandomSaves final {
                                  assoc ? VCMethod::ASSOC_CLEAR : VCMethod::DYN_CLEAR};
         clearp->dtypeSetVoid();
         return clearp->makeStmt();
+    }
+    // The class of the objects of dtypep, a fixed-size array of handles, also of fixed-size
+    // arrays of them, or nullptr
+    static AstClass* fixedHandleArrayClassp(const AstNodeDType* dtypep) {
+        while (const AstUnpackArrayDType* const arrp = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = arrp->subDTypep()->skipRefp();
+        }
+        const AstClassRefDType* const objDTypep = VN_CAST(dtypep, ClassRefDType);
+        return objDTypep ? objDTypep->classp() : nullptr;
+    }
+    // Keep the objects of the elements of fromp, of dtypep, a fixed-size array of handles or of
+    // fixed-size arrays of them, consuming fromp
+    void addNestedElements(AstNodeExpr* fromp, const AstNodeDType* dtypep, AstTask* savep,
+                           AstTask* restorep, AstTask* discardp) {
+        if (const AstClassRefDType* const objDTypep = VN_CAST(dtypep, ClassRefDType)) {
+            addObject(fromp, objDTypep->classp(), savep, restorep, discardp);
+            return;
+        }
+        const AstUnpackArrayDType* const arrDTypep = VN_AS(dtypep, UnpackArrayDType);
+        for (int i = 0; i < arrDTypep->elementsConst(); ++i) {
+            addNestedElements(new AstArraySel{fromp->fileline(), fromp->cloneTree(false), i},
+                              arrDTypep->subDTypep()->skipRefp(), savep, restorep, discardp);
+        }
+        VL_DO_DANGLING(fromp->deleteTree(), fromp);
     }
     void addElements(AstClass* declClassp, AstVar* varp, int elements, AstClass* elemClassp,
                      AstTask* savep, AstTask* restorep, AstTask* discardp) {
