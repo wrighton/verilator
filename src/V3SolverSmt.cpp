@@ -228,11 +228,27 @@ static bool operandsRand(const AstNode* nodep) {
 }
 
 // Whether an array index depends on a variable being randomized
+// The arrays whose sizes index indexp reads, of sizes the solve does not size, which are
+// state, as of 'q[$]' selected from the front (see selectFromFront)
+static std::unordered_set<const AstNodeVarRef*> stateSizeRefs(const AstNodeExpr* indexp) {
+    std::unordered_set<const AstNodeVarRef*> refps;
+    indexp->foreach([&](const AstCMethodHard* const methodp) {
+        const AstNodeVarRef* const refp = VN_CAST(methodp->fromp(), NodeVarRef);
+        if (methodp->method() == VCMethod::DYN_SIZE && refp
+            && !VN_IS(refp->varp()->user4p(), Var)) {
+            refps.emplace(refp);
+        }
+    });
+    return refps;
+}
+
 static bool isRandIndex(const AstNodeExpr* indexp) {
+    const std::unordered_set<const AstNodeVarRef*> stateSizeRefps = stateSizeRefs(indexp);
     // Not user1, which can be over-marked in sum/with expansion contexts. A std::randomize()
     // with-clause argument carries no rand qualifier of its own but is still part of the solve.
-    return indexp->exists([](const AstNodeVarRef* const vrefp) {
-        return vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg();
+    return indexp->exists([&](const AstNodeVarRef* const vrefp) {
+        return (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg())
+               && !stateSizeRefps.count(vrefp);
     });
 }
 
@@ -273,8 +289,9 @@ static bool isRandIndexOf(const AstNodeExpr* indexp, const AstNodeExpr* arrayp) 
                                        return handlep->sameTree(refp->fromp());
                                    });
     });
+    const std::unordered_set<const AstNodeVarRef*> stateSizeRefps = stateSizeRefs(indexp);
     return offPath || indexp->exists([&](const AstNodeVarRef* refp) {
-        return !handlesp.count(refp)
+        return !handlesp.count(refp) && !stateSizeRefps.count(refp)
                && (refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg());
     }) || indexp->exists([&](const AstMemberRef* refp) {
         return !handlesp.count(refp) && refp->varp()->rand().isRandomizable();
@@ -8494,7 +8511,44 @@ private:
         }
         return namep;
     }
+    // Select the objects of queues of handles that the path of nodep selects counting back
+    // from the last element, as 'q[$ - k]', by their position from the front, as their fields
+    // are registered by; not of a queue of a solved size, known only after the setup of the
+    // constraints (see lastObjectMember)
+    static void selectFromFront(AstMemberRef* nodep) {
+        for (AstNodeExpr* exprp = nodep->fromp(); exprp;) {
+            AstQueueSel* const selp = VN_CAST(exprp, QueueSel);
+            const AstNodeVarRef* const arrayRefp
+                = selp ? VN_CAST(selp->fromp(), NodeVarRef) : nullptr;
+            if (selp && isLastObjectSel(selp)
+                && !(arrayRefp && VN_IS(arrayRefp->varp()->user4p(), Var))) {
+                FileLine* const fl = selp->fileline();
+                AstCMethodHard* const sizep = new AstCMethodHard{
+                    fl, selp->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
+                sizep->dtypeSetUInt32();
+                AstNodeExpr* indexp = selp->bitp()->unlinkFrBack();
+                if (indexp->width() != VL_IDATASIZE) {
+                    indexp = new AstExtend{fl, indexp, VL_IDATASIZE};
+                }
+                AstQueueSel* const frontp = new AstQueueSel{
+                    fl, selp->fromp()->unlinkFrBack(),
+                    new AstSub{fl, new AstSub{fl, sizep, new AstConst{fl, 1}}, indexp}};
+                frontp->dtypeFrom(selp);
+                frontp->user1(selp->user1());
+                selp->replaceWith(frontp);
+                VL_DO_DANGLING(selp->deleteTree(), selp);
+                exprp = frontp->fromp();
+            } else if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                exprp = refp->fromp();
+            } else if (AstNodeSel* const nselp = VN_CAST(exprp, NodeSel)) {
+                exprp = nselp->fromp();
+            } else {
+                exprp = nullptr;
+            }
+        }
+    }
     void visit(AstMemberRef* nodep) override {
+        selectFromFront(nodep);
         if (isRandObjIndexRead(nodep)) {
             // The validity of k is required with the comparison, so it is relaxed with a soft
             // constraint, which never makes randomize() fail (IEEE 1800-2023 18.5.13)
@@ -8890,31 +8944,10 @@ private:
         VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
     }
     void visit(AstSFormatF* nodep) override {}
-    // The member nodep of the last element of an array of objects
-    void lastObjectMember(AstMemberRef* nodep) {
-        AstNodeExpr* const arrayp = VN_AS(nodep->fromp(), QueueSel)->fromp();
-        const AstNodeVarRef* const arrayRefp = VN_CAST(arrayp, NodeVarRef);
-        if (arrayRefp && VN_IS(arrayRefp->varp()->user4p(), Var)) {
-            // Its index is of a solved size, known only after the setup of the constraints
-            unsupportedObjectRandIndex(nodep);
-            return;
-        }
-        // Read as state, or as out of range of an empty array
-        nodep->fromp()->v3warn(CONSTRAINTIGN,
-                               "Unsupported: randomizing this expression, treating as state");
-        FileLine* const fl = nodep->fileline();
-        AstCMethodHard* const sizep
-            = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
-        sizep->dtypeSetInt();
-        VNRelinker handle;
-        nodep->unlinkFrBack(&handle);
-        AstCond* const condp
-            = new AstCond{fl, new AstNeq{fl, sizep, new AstConst{fl, 0}}, nodep,
-                          new AstConst{fl, AstConst::WidthedValue{}, nodep->width(), 0}};
-        condp->dtypeFrom(nodep);
-        handle.relink(condp);
-        editFormat(condp);
-    }
+    // The member nodep of the last element of an array of objects of a solved size: not
+    // selected from the front (see selectFromFront), as its index is known only after the setup
+    // of the constraints
+    void lastObjectMember(AstMemberRef* nodep) { unsupportedObjectRandIndex(nodep); }
     // Move soft items of a constraint 'if' out to guarded soft constraints after 'lastp'
     void hoistGuardedSofts(AstNode*& lastp, AstConstraintIf* ifp, AstNodeExpr* outerCondp) {
         // The 'if' folds into one hard expression, so each soft item needs its own
