@@ -1232,6 +1232,8 @@ class RandomizeVisitor final : public VNVisitor {
     AstDynArrayDType* m_dynarrayDtp = nullptr;  // Dynamic array type (for rand mode)
     int m_randCaseNum = 0;  // Randcase number within a module for var naming
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
+    // The class-static cycle state of each static randc variable
+    std::unordered_map<const AstVar*, AstVar*> m_staticRandcVars;
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
@@ -1633,12 +1635,16 @@ class RandomizeVisitor final : public VNVisitor {
         return pair.first->second;
     }
 
-    AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp) {
+    AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp, AstClass* const varClassp) {
         // Might be called multiple times on same var, if var is referenced in class extends,
         // If so, each is randomized separately, so the select lands in the extending class
 
         // If a randc, make a VlRandC object to hold the state
         if (!varp->isRandC()) return nullptr;
+        // The cycle of a static randc variable is static too, one in the class declaring it,
+        // whichever object randomizes it (IEEE 1800-2023 18.4)
+        const bool isStatic = varp->lifetime().isStatic();
+        if (isStatic && m_staticRandcVars.count(varp)) return m_staticRandcVars.at(varp);
 
         uint64_t items = 0;
         if (AstEnumDType* const enumDtp
@@ -1671,9 +1677,16 @@ class RandomizeVisitor final : public VNVisitor {
         }
         AstCDType* const newdtp = findVlRandCDType(varp->fileline(), items);
         AstVar* const newp
-            = new AstVar{varp->fileline(), VVarType::MEMBER, varp->name() + "__Vrandc", newdtp};
+            = new AstVar{varp->fileline(), isStatic ? VVarType::MODULETEMP : VVarType::MEMBER,
+                         varp->name() + "__Vrandc", newdtp};
         newp->isInternal(true);
-        classp->addMembersp(newp);
+        if (isStatic) {
+            // V3Class moves it to the class package
+            newp->lifetime(VLifetime::STATIC_EXPLICIT);
+            newp->user2p(varClassp);
+            m_staticRandcVars.emplace(varp, newp);
+        }
+        (isStatic ? varClassp : classp)->addMembersp(newp);
         UINFO(9, "created " << varp);
         return newp;
     }
@@ -1814,7 +1827,8 @@ class RandomizeVisitor final : public VNVisitor {
                               AstNodeDType* const dtypep) {
         if (randcVarp) {
             AstCExpr* const cexprp = new AstCExpr{fl};
-            cexprp->add(new AstVarRef{fl, randcVarp, VAccess::READWRITE});
+            cexprp->add(new AstVarRef{fl, VN_CAST(randcVarp->user2p(), NodeModule), randcVarp,
+                                      VAccess::READWRITE});
             cexprp->add(".randomize(__Vm_rng)");
             cexprp->dtypep(dtypep);
             return cexprp;
@@ -2173,7 +2187,7 @@ class RandomizeVisitor final : public VNVisitor {
                                   new AstAnd{fl, basicFvarRefReadp, callp}}};
                 basicRandomizep->addStmtsp(wrapIfRandMode(nodep, memberVarp, assignIfNotNullp));
             } else {
-                AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep);
+                AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep, classp);
                 AstVarRef* const refp
                     = new AstVarRef{memberVarp->fileline(), classp, memberVarp, VAccess::WRITE};
                 AstNodeStmt* const stmtp = newRandStmtsp(fl, refp, randcVarp, basicFvarp);
