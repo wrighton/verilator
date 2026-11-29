@@ -1,0 +1,105 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+// An implication with a negated until consequent fails where the until holds (IEEE 1800-2023
+// 16.12.3), once for each attempt, also when several attempts fail on one tick: the failures
+// of each row are checked tick by tick against the attempts of the until, and the asserted
+// implication's passes too
+module t;
+  bit clk = 0;
+  always #5 clk = ~clk;
+  localparam int END = 80;
+  localparam int CYCLES = END + 20;
+  localparam int ROWS = 4;
+
+  int cyc = 0;
+  reg [63:0] crc = 64'h5aef0c8d_d70a4497;
+
+  wire a = crc[0] || crc[1];
+  wire b = crc[4] || crc[5] || crc[6];
+  wire c = crc[8] && crc[9];
+
+  bit ha[CYCLES], hb[CYCLES], hc[CYCLES];
+  int passes[ROWS][CYCLES];
+  int fails[ROWS][CYCLES];
+
+`define ROW(r, prop) \
+  assert property (@(posedge clk) disable iff (cyc > END) prop) passes[r][$sampled(cyc)]++; \
+  else fails[r][$sampled(cyc)]++;
+
+  `ROW(0, a |-> not (b until c))
+  `ROW(1, a |=> not (b until c))
+  `ROW(2, a |-> not (b until_with c))
+  `ROW(3, a |-> (b until c))
+
+  // The tick an attempt from s of 'b until c' (withp: until_with) is decided, and whether it
+  // holds; -1 if it is not decided by END
+  function automatic int untilEnd(int s, bit withp, output bit holds);
+    for (int t = s; t <= END; ++t) begin
+      if (withp ? hb[t] && hc[t] : hc[t]) begin
+        holds = 1;
+        return t;
+      end
+      if (!hb[t]) begin
+        holds = 0;
+        return t;
+      end
+    end
+    holds = 0;
+    return -1;
+  endfunction
+
+  int expPasses[ROWS][CYCLES];
+  int expFails[ROWS][CYCLES];
+  always @(posedge clk) begin
+    if (cyc < CYCLES) begin
+      ha[cyc] <= a;
+      hb[cyc] <= b;
+      hc[cyc] <= c;
+    end
+    cyc <= cyc + 1;
+    crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
+    if (cyc == CYCLES - 1) begin
+      expPasses = '{default: '{default: 0}};
+      expFails = '{default: '{default: 0}};
+      for (int s = 0; s <= END; ++s) begin
+        bit holds;
+        int t;
+        if (!ha[s]) begin
+          ++expPasses[3][s];
+          continue;
+        end
+        t = untilEnd(s, 0, holds);
+        if (t >= 0 && holds) ++expFails[0][t];
+        if (t >= 0) begin
+          if (holds) ++expPasses[3][t];
+          else ++expFails[3][t];
+        end
+        t = untilEnd(s + 1, 0, holds);
+        if (t >= 0 && holds) ++expFails[1][t];
+        t = untilEnd(s, 1, holds);
+        if (t >= 0 && holds) ++expFails[2][t];
+      end
+      for (int r = 0; r < ROWS; ++r) begin
+        for (int t = 0; t <= END; ++t) begin
+          if (fails[r][t] != expFails[r][t] || (r == 3 && passes[r][t] != expPasses[r][t]))
+          begin
+            $write("row %0d tick %0d\n", r, t);
+            `checkd(fails[r][t], expFails[r][t]);
+            if (r == 3) `checkd(passes[r][t], expPasses[r][t]);
+          end
+        end
+      end
+      $write("*-* All Finished *-*\n");
+      $finish;
+    end
+  end
+endmodule
