@@ -1051,6 +1051,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(COVERGROUP_WITH_NEXT,               "withNext",               false,  CLEAN,  false,      "") \
     macro(COVERGROUP_WITH_RUN,                "withRun",                false,  CLEAN,  false,      "rr") \
     macro(COVERGROUP_WITH_RUN_W,              "withRunW",               false,  CLEAN,  false,      "rr") \
+    macro(DYN_ASSIGN_GROW,                    "assignFromGrow",         false,  CLEAN,  false,      "rr") \
     macro(DYN_CLEAR,                          "clear",                  false,  CLEAN,  false,      "") \
     macro(DYN_ERASE,                          "erase",                  false,  CLEAN,  false,      "r") \
     macro(DYN_INSERT,                         "insert",                 false,  CLEAN,  false,      "rr") \
@@ -1176,6 +1177,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_TRIGGER,                      "trigger",                false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_WAIT_FOREVER,                 "waitForever",            false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(UNPACKED_ASSIGN,                    "assign",                 false,  CLEAN,  false,      "r") \
+    macro(UNPACKED_ASSIGN_CLIP,               "assignFromClip",         false,  CLEAN,  false,      "rr") \
     macro(UNPACKED_FILL,                      "fill",                   false,  CLEAN,  false,      "r") \
     macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r") \
     macro(WAIT_QUEUE_LISTED,                  "listed",                 false,  CLEAN,  false,      "") \
