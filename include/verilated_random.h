@@ -972,6 +972,9 @@ public:
     // constraint added after reads in an evaluation error that fails the next solve (IEEE
     // 1800-2023 18.5.12), unless a guard keeps it out. Return smtName, standing in for it.
     std::string null_read(const std::string& name, const std::string& smtName);
+    // Return nonNull, whether the read named name in the source finds its class handle not
+    // null; where it does not, record it as null_read does
+    bool null_check(bool nonNull, const std::string& name, const std::string& smtName);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
