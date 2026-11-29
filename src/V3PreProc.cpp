@@ -35,6 +35,9 @@
 #include <cstdlib>
 #include <fstream>
 #include <stack>
+#include <unordered_map>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -197,6 +200,12 @@ public:
 
     string m_tokenBuf;  // Token buffer, to avoid repeated alloc/free
 
+    // For a --hierarchical plan, see V3Global::hierInputDeps
+    string m_inputFilename;  // Input file being read
+    std::unordered_set<string> m_inputOpened;  // Files the input file has opened so far
+    // Input file and file that last defined or undefined each name
+    std::unordered_map<string, std::pair<string, string>> m_defOrigins;
+
     void v3errorEnd(std::ostringstream& str) VL_RELEASE(V3Error::s().m_mutex) {
         fileline()->v3errorEnd(str);
     }
@@ -212,6 +221,7 @@ private:
     string defineSubst(VDefineRef* refp);
 
     bool defExists(const string& name);
+    void defOrigin(const string& name, FileLine* fl);
     bool defCmdline(const string& name);
     string defValue(const string& name);
     string defParams(const string& name);
@@ -311,6 +321,7 @@ void V3PreProcImp::undef(const string& name) {
     if (v3Global.opt.preprocOnly() && v3Global.opt.preprocDefines())
         insertUnreadback("`undef " + name + "\n");
     m_defines.erase(name);
+    defOrigin(name, fileline());
 }
 void V3PreProcImp::undefineall() {
     if (v3Global.opt.preprocOnly() && v3Global.opt.preprocDefines())
@@ -318,12 +329,26 @@ void V3PreProcImp::undefineall() {
     for (DefinesMap::iterator nextit, it = m_defines.begin(); it != m_defines.end(); it = nextit) {
         nextit = it;
         ++nextit;
-        if (!it->second.cmdline()) m_defines.erase(it);
+        if (!it->second.cmdline()) {
+            defOrigin(it->first, fileline());
+            m_defines.erase(it);
+        }
     }
 }
 bool V3PreProcImp::defExists(const string& name) {
+    // The input file using the name needs the input file that set it last, unless that set it
+    // in a file this one also opened, as a header with include guards another one read first
+    const auto originIt = m_defOrigins.find(name);
+    if (originIt != m_defOrigins.end() && !m_inputOpened.count(originIt->second.second)) {
+        v3Global.hierInputDep(m_inputFilename, originIt->second.first);
+    }
     const auto iter = m_defines.find(name);
     return (iter != m_defines.end());
+}
+void V3PreProcImp::defOrigin(const string& name, FileLine* fl) {
+    if (v3Global.hierInputDepsOn() && !m_inputFilename.empty()) {
+        m_defOrigins[name] = {m_inputFilename, fl->filename()};
+    }
 }
 bool V3PreProcImp::defCmdline(const string& name) {
     const auto iter = m_defines.find(name);
@@ -373,7 +398,7 @@ void V3PreProcImp::define(FileLine* fl, const string& name, const string& value,
         fl->v3error("Attempting to define built-in directive: '`" << name
                                                                   << "' (IEEE 1800-2023 22.5.1)");
     } else {
-        if (defExists(name)) {
+        if (m_defines.count(name)) {  // Not a use of the name
             if (defCmdline(name) && !cmdline) {
                 fl->v3warn(DEFOVERRIDE,
                            "Overriding define: '"
@@ -406,6 +431,7 @@ void V3PreProcImp::define(FileLine* fl, const string& name, const string& value,
         }
 
         m_defines.emplace(name, VDefine{fl, value, params, cmdline});
+        if (!cmdline) defOrigin(name, fl);
     }
 }
 
@@ -894,6 +920,14 @@ void V3PreProcImp::openFile(FileLine*, VInFilter* filterp, const string& filenam
         return;
     }
 
+    if (v3Global.hierInputDepsOn()) {
+        if (m_preprocp->isEof()) {
+            m_inputFilename = filename;
+            m_inputOpened.clear();
+        }
+        m_inputOpened.emplace(filename);
+    }
+
     if (!m_preprocp->isEof()) {  // IE not the first file.
         // We allow the same include file twice, because occasionally it pops
         // up, with guards preventing a real recursion.
@@ -926,6 +960,8 @@ void V3PreProcImp::openFile(FileLine*, VInFilter* filterp, const string& filenam
         }
         if (!containsVlt) {
             for (const string& i : wholefile) V3Control::contentsPushText(i);
+        } else {
+            v3Global.hierInputDep("", m_inputFilename);
         }
     }
 
