@@ -170,6 +170,16 @@ class GuardIfElse;
   constraint c_value {x == ((a.v > 3 && b.v > 3) ? y : 7'd2);}
 endclass
 
+// A warning names the read that finds its handle null, not the first read through a handle
+class Several;
+  Item first;
+  Item second;
+  rand bit [6:0] k;
+  rand bit [6:0] m;
+  constraint c_chain {k == ((first.v > 3 && second.v > 3) ? 1 : 2);}
+  constraint c_arm {m == (first.v > 3 ? second.v : 7'd1);}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -221,6 +231,7 @@ module t;
     automatic GuardNot gn = new;
     automatic GuardForms gf = new;
     automatic GuardIfElse gi = new;
+    automatic Several sv = new;
     automatic Consequent cq = new;
     automatic Example1 e1 = new;
     automatic Example2 e2 = new;
@@ -393,6 +404,19 @@ module t;
     gi.b.v = 7'd2;
     randomize_result = gi.randomize();
     `checkd(randomize_result, 0);
+    // Test: the warnings name 'second.v', the read finding its handle null
+    sv.first = new;
+    sv.first.v = 7'd5;
+    sv.k = 7'd9;
+    randomize_result = sv.randomize();
+    `checkd(randomize_result, 0);
+    `checkd(sv.k, 7'd9);
+    sv.second = new;
+    sv.second.v = 7'd4;
+    randomize_result = sv.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(sv.k, 7'd1);
+    `checkd(sv.m, 7'd4);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
