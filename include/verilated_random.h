@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -282,7 +283,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::map<std::string, std::set<uint64_t>>
         m_randcUsedValues;  // Previously used values per randc var (exclusion-based cycling)
     std::set<std::string> m_randcSuppressed;  // Exhausted randc vars this solve restarts
-    size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
+    // Per randc var, hash of its constraints when its history was valid
+    std::unordered_map<std::string, size_t> m_randcConstraintHashes;
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
@@ -329,6 +331,8 @@ class VlRandomizer VL_NOT_FINAL {
     bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
                             std::vector<bool>& restartr);
     size_t hashConstraints(const std::vector<std::string>& extras) const;
+    // Restart the randc cycles whose constraints changed
+    void restartChangedRandc(const std::vector<std::string>& extras);
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly);
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string> buildUniqueExprs() const;
