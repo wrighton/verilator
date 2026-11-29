@@ -6,8 +6,8 @@
 
 // Zero min count in a repetition range is IEEE-legal (16.9.2 / 16.9.2.1
 // define an empty match for [*0]; the same applies to [->] and [=]) but
-// V3AssertNfa cannot represent a 0-iteration goto/nonconsec match today,
-// so V3Width emits E_UNSUPPORTED.
+// V3AssertNfa cannot represent a 0-iteration goto match today, so V3Width
+// emits E_UNSUPPORTED. See t_assert_nonconsec_zero_min_unsup for [=].
 
 module t;
   bit clk;
@@ -17,12 +17,7 @@ module t;
   property p_goto_zero_min;
     @(posedge clk) a |-> b [-> 0: 2];
   endproperty
-  property p_nc_zero_min;
-    @(posedge clk) a |-> b [= 0: 2];
-  endproperty
 
   a_goto_zero_min :
   assert property (p_goto_zero_min);
-  a_nc_zero_min :
-  assert property (p_nc_zero_min);
 endmodule

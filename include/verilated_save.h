@@ -323,6 +323,39 @@ inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertCtlT
 }
 inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertCtlTable&) { return os; }
 
+// The step caches belong to the constructed model, not to the saved state
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertAttempts& rhs) {
+    const uint32_t groups = static_cast<uint32_t>(rhs.m_groups.size());
+    os << groups;
+    for (const VlAssertAttempts::Group& group : rhs.m_groups) {
+        os << group.m_count << group.m_antecedent << group.m_first << group.m_obligations
+           << group.m_matched;
+    }
+    const uint32_t threads = static_cast<uint32_t>(rhs.m_threads.size());
+    os << threads;
+    for (const QData obligation : rhs.m_threads) os << obligation;
+    return os << rhs.m_fails << rhs.m_passes << rhs.m_nonvacuousPasses << rhs.m_overflow
+              << rhs.m_warned << rhs.m_commits;
+}
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttempts& rhs) {
+    uint32_t groups = 0;
+    os >> groups;
+    rhs.m_groups.resize(groups);
+    for (VlAssertAttempts::Group& group : rhs.m_groups) {
+        os >> group.m_count >> group.m_antecedent >> group.m_first >> group.m_obligations
+            >> group.m_matched;
+    }
+    uint32_t threads = 0;
+    os >> threads;
+    rhs.m_threads.resize(threads);
+    for (QData& obligation : rhs.m_threads) os >> obligation;
+    os >> rhs.m_fails >> rhs.m_passes >> rhs.m_nonvacuousPasses >> rhs.m_overflow >> rhs.m_warned
+        >> rhs.m_commits;
+    rhs.m_stepCurp = nullptr;
+    rhs.m_tickTablep = nullptr;
+    return os;
+}
+
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 
