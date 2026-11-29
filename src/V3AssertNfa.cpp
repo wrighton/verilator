@@ -1124,16 +1124,6 @@ private:
                                               " (IEEE 1800-2023 16.9.2)");
                 return BuildResult::failWithError();
             }
-            // A nonconsecutive repetition has several matches. A later step failing after one of
-            // them must not reject while another may still match, which the merged threads
-            // cannot tell apart, so the later steps would never reject.
-            if (!m_inAntecedent && !m_noEosFailure
-                && preExprp->exists([](const AstSNonConsRep*) { return true; })) {
-                sexprp->v3warn(E_UNSUPPORTED, "Unsupported: nonconsecutive repetition followed by"
-                                              " a later sequence element outside an implication"
-                                              " antecedent (IEEE 1800-2023 16.9.2)");
-                return BuildResult::failWithError();
-            }
             if (isTopLevelStep && !m_noEosFailure && preExprp->exists([](const AstSConsRep* repp) {
                     return repp->maxCountp() != nullptr;
                 })) {
@@ -1572,6 +1562,15 @@ private:
         FileLine* const flp = repp->fileline();
         if (m_isCoverSeq) {  // As for a goto repetition
             warnEndpointUnsupported(flp, "a nonconsecutive repetition");
+            return BuildResult::failWithError();
+        }
+        // A nonconsecutive repetition has several matches. A later step failing after one of
+        // them must not reject while another may still match, which the merged threads cannot
+        // tell apart, so the later steps would never reject.
+        if (m_inSequencePrefix && !m_inAntecedent && !m_noEosFailure) {
+            repp->v3warn(E_UNSUPPORTED, "Unsupported: nonconsecutive repetition followed by"
+                                        " a later sequence element outside an implication"
+                                        " antecedent (IEEE 1800-2023 16.9.2)");
             return BuildResult::failWithError();
         }
         const BuildResult gotoResult = buildGotoRep(repp, entryVtxp);
@@ -10038,6 +10037,22 @@ class AssertNfaVisitor final : public VNVisitor {
         V3Stats::addStatSum("Assertions, NFA boolean sequence operator visits", visits);
     }
 
+    // At the end of a property, b[=M:N] first matches and fails where b[->M] does, while each
+    // later tick it matches on would succeed the attempt again (IEEE 1800-2023 16.9.2)
+    void gotoPropertyEndNonCons(AstNodeExpr* nodep) {
+        if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            gotoPropertyEndNonCons(implp->rhsp());
+        } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            gotoPropertyEndNonCons(sexprp->exprp());
+        } else if (AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            AstSGotoRep* const gotop = new AstSGotoRep{
+                repp->fileline(), repp->exprp()->unlinkFrBack(), repp->countp()->unlinkFrBack()};
+            gotop->dtypeFrom(repp);
+            repp->replaceWith(gotop);
+            VL_DO_DANGLING(pushDeletep(repp), repp);
+        }
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
@@ -10066,6 +10081,10 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         if (!propp) return;
+        // Not of a property V3AssertPre lowers, see below
+        if (!countsMatches(assertp) && propp->exists([](const AstSExpr*) { return true; })) {
+            gotoPropertyEndNonCons(propp->propp());
+        }
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
