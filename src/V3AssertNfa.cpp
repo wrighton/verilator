@@ -3547,10 +3547,10 @@ class SvaNfaLowering final {
             }
             AstNodeExpr* const failp = gateNotKill(c, rawFailp);
             if (tedgep->m_followedByAntecedent) {
-                sigs.antecedentRejectp
-                    = orExprs(c.flp, sigs.antecedentRejectp, failp->cloneTreePure(false));
+                sigs.antecedentRejectp = orExprs(c.flp, sigs.antecedentRejectp, failp);
+            } else {
+                sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, failp);
             }
-            sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, failp);
         }
 
         computeThroughoutReject(c, sigs, needThroughoutThreadFailCount, vertexFailps);
@@ -3802,15 +3802,27 @@ class SvaNfaLowering final {
 
 public:
     // Combine terminal/reject signals into final output expression.
+    // With 'negatedConsequent', the negation is of the consequent of a followed-by, whose
+    // antecedent not matching fails the property, else of the whole property, which it passes
     static AstNodeExpr* assembleResult(AstNodeCoverOrAssert* const assertp, const bool negated,
-                                       AstNodeExpr* const matchCondp, const SignalSet& sigs,
-                                       AstNodeExpr** const outMatchpp) {
+                                       const bool negatedConsequent, AstNodeExpr* const matchCondp,
+                                       const SignalSet& sigs, AstNodeExpr** const outMatchpp) {
         FileLine* const flp = assertp->fileline();
         const bool isCover = VN_IS(assertp, Cover);
         AstNodeExpr* const terminalActivep = sigs.terminalActivep;
         AstNodeExpr* const rejectBasep = sigs.rejectBasep;
         AstNodeExpr* const throughoutRejectp = sigs.throughoutRejectp;
-        AstNodeExpr* const requiredStepRejectp = sigs.requiredStepRejectp;
+        AstNodeExpr* requiredStepRejectp = sigs.requiredStepRejectp;
+        // The antecedent of a followed-by not matching fails the followed-by (16.12.9)
+        AstNodeExpr* antecedentFailp = nullptr;
+        if (sigs.antecedentRejectp) {
+            if (negated && !negatedConsequent) {
+                requiredStepRejectp = orExprs(flp, requiredStepRejectp,
+                                              sigs.antecedentRejectp->cloneTreePure(false));
+            } else {
+                antecedentFailp = sigs.antecedentRejectp->cloneTreePure(false);
+            }
+        }
         // Property negation (IEEE 1800-2023 16.12.1 `not`): invert match/reject.
         if (negated) {
             if (isCover) {
@@ -3826,12 +3838,15 @@ public:
                 if (throughoutRejectp) negRejectp = orExprs(flp, negRejectp, throughoutRejectp);
                 if (requiredStepRejectp)
                     negRejectp = orExprs(flp, negRejectp, requiredStepRejectp);
+                if (antecedentFailp)
+                    VL_DO_DANGLING(antecedentFailp->deleteTree(), antecedentFailp);
                 return negRejectp ? negRejectp : new AstConst{flp, AstConst::BitFalse{}};
             }
             // Negated assert/assume: output = !match, where a vacuous success is a match.
             AstNodeExpr* matchp = terminalActivep;
             if (matchCondp) matchp = new AstLogAnd{flp, matchp, sampledClone(matchCondp)};
             if (sigs.vacuousp) matchp = new AstLogOr{flp, matchp, sigs.vacuousp};
+            if (antecedentFailp) matchp = orExprs(flp, matchp, antecedentFailp);
             if (outMatchpp) {
                 // Without a final condition, reaching a terminal is a match, not a rejection
                 AstNodeExpr* notPMatchp = nullptr;
@@ -3844,6 +3859,11 @@ public:
                 if (requiredStepRejectp)
                     notPMatchp
                         = orExprs(flp, notPMatchp, requiredStepRejectp->cloneTreePure(false));
+                // The pass action of an implication is split by its match, which an operand
+                // that never fails never gives
+                if (!notPMatchp && negatedConsequent) {
+                    notPMatchp = new AstConst{flp, AstConst::BitFalse{}};
+                }
                 *outMatchpp = notPMatchp;
             }
             if (throughoutRejectp)
@@ -3855,6 +3875,7 @@ public:
             return resultExprp;
         }
         if (isCover) {
+            if (antecedentFailp) VL_DO_DANGLING(antecedentFailp->deleteTree(), antecedentFailp);
             if (throughoutRejectp)
                 VL_DO_DANGLING(throughoutRejectp->deleteTree(), throughoutRejectp);
             if (rejectBasep) VL_DO_DANGLING(rejectBasep->deleteTree(), rejectBasep);
@@ -3879,6 +3900,7 @@ public:
         if (terminalActivep) VL_DO_DANGLING(terminalActivep->deleteTree(), terminalActivep);
         if (throughoutRejectp) rejectp = orExprs(flp, rejectp, throughoutRejectp);
         if (requiredStepRejectp) rejectp = orExprs(flp, rejectp, requiredStepRejectp);
+        if (antecedentFailp) rejectp = orExprs(flp, rejectp, antecedentFailp);
         if (!rejectp) return new AstConst{flp, AstConst::BitTrue{}};
         AstNodeExpr* const resultExprp = new AstLogNot{flp, rejectp};
         return resultExprp;
@@ -4974,10 +4996,12 @@ class AssertNfaVisitor final : public VNVisitor {
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
 
-        // Unwrap `not` (IEEE 1800-2023 16.12.1); odd count -> negated semantics.
+        // Unwrap `not` (IEEE 1800-2023 16.12.1); odd count -> negated semantics. A boolean
+        // consequent is a boolean expression, also if negated.
         AstNodeExpr* seqBodyp = parts.seqExprp;
         bool negated = false;
         while (AstLogNot* const notp = VN_CAST(seqBodyp, LogNot)) {
+            if (parts.hasImplication && !hasMultiCycleExpr(seqBodyp)) break;
             negated = !negated;
             seqBodyp = notp->lhsp();
         }
@@ -5110,9 +5134,9 @@ class AssertNfaVisitor final : public VNVisitor {
             exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
             coverp && !isCoverSeq && !negated && v3Global.opt.coverageUser());
         AstNodeExpr* matchExprp = nullptr;
-        AstNodeExpr* const outputExprp
-            = m_loweringp->assembleResult(assertp, negated, result.finalCondp, signals,
-                                          needMatch && !countPasses ? &matchExprp : nullptr);
+        AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
+            assertp, negated, negated && parts.hasImplication, result.finalCondp, signals,
+            needMatch && !countPasses ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
         // The pass action is gated by a copy of the match, see withoutMatchItemsp
         if (matchExprp) matchExprp = withoutMatchItemsp(matchExprp);
