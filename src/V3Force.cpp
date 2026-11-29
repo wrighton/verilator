@@ -414,11 +414,14 @@ public:
         if (!isBitwiseDType(varp) && !info.m_hasArraySel && !VN_IS(lhsp, VarRef)) {
             // Non-bitwise member/struct paths cannot use a real bit range, so map each distinct
             // source path onto a synthetic index in VlForceVec and use that index consistently
-            // for force, release, and readback.
+            // for force, release, and readback. A packed part is forced by bit ranges of the
+            // element at its index, as a vector is, including through selections of it.
+            AstNodeExpr* const partp = packedPartp(lhsp);
             VarForceInfo& varInfo = getOrCreateVarInfo(getOneVarRef(lhsp)->varScopep());
-            const int index = varInfo.getOrCreateForcePathIndex(lhsp);
+            const int index = varInfo.getOrCreateForcePathIndex(partp ? partp : lhsp);
             info.m_rangeLsb = index;
             info.m_rangeMsb = index;
+            if (partp == lhsp) info.m_padMsb = partp->width() - 1;
         }
         return info;
     }
@@ -921,6 +924,17 @@ public:
         return unpackedStructDTypep(baseRefp) && !isBitwiseDType(baseRefp->varp());
     }
 
+    // The packed part of a layered variable that the path 'pathp' is or selects bits of, if any
+    static AstNodeExpr* packedPartp(AstNodeExpr* pathp) {
+        if (!isLayeredPath(pathp)) return nullptr;
+        AstNodeExpr* partp = pathp;
+        while (const AstSel* const selp = VN_CAST(partp, Sel)) partp = selp->fromp();
+        if (VN_IS(partp, VarRef) || !partp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return nullptr;
+        }
+        return partp;
+    }
+
     // A new temporary in 'scopep'
     AstVarScope* makeTmp(FileLine* flp, AstScope* scopep, AstNodeDType* dtypep) const {
         return m_tmps.make(flp, scopep, dtypep, "read");
@@ -1392,10 +1406,12 @@ class ForceConvertVisitor final : public VNVisitor {
         // Verilog pseudocode:
         //   forceVec.addForce(range_lsb, range_msb, &forceRHS[id], rhs_lsb);
         const AstSel* const selLhsp = VN_CAST(lhsp, Sel);
+        const AstNodeExpr* const partp = ForceState::packedPartp(lhsp);
         const bool arrayBitSel
-            = info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
-              && ForceState::isBitwiseDType(selLhsp->fromp())
-              && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width();
+            = partp
+              || (info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
+                  && ForceState::isBitwiseDType(selLhsp->fromp())
+                  && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width());
         AstNodeExpr* const rhsDatap = ForceState::buildRhsDataExpr(flp, info);
         AstCExpr* const rhsAddrp = new AstCExpr{flp};
         rhsAddrp->add("&(");
@@ -1411,7 +1427,8 @@ class ForceConvertVisitor final : public VNVisitor {
         if (arrayBitSel) {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padLsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
-            addForceCallp->addPinsp(ForceState::makeConst32(flp, selLhsp->fromp()->width()));
+            addForceCallp->addPinsp(
+                ForceState::makeConst32(flp, (partp ? partp : selLhsp->fromp())->width()));
         }
         addForceCallp->dtypeSetVoid();
         AstNodeStmt* const stmtp = addForceCallp->makeStmt();
@@ -1464,9 +1481,10 @@ class ForceConvertVisitor final : public VNVisitor {
 
         const AstSel* const selLhsp = VN_CAST(lhsp, Sel);
         const bool arrayBitSel
-            = rangeInfo.m_hasArraySel && selLhsp && rangeInfo.m_arrayInfo.m_hasBitSel
-              && ForceState::isBitwiseDType(selLhsp->fromp())
-              && (rangeInfo.m_padMsb - rangeInfo.m_padLsb + 1) < selLhsp->fromp()->width();
+            = ForceState::packedPartp(lhsp)
+              || (rangeInfo.m_hasArraySel && selLhsp && rangeInfo.m_arrayInfo.m_hasBitSel
+                  && ForceState::isBitwiseDType(selLhsp->fromp())
+                  && (rangeInfo.m_padMsb - rangeInfo.m_padLsb + 1) < selLhsp->fromp()->width());
         AstCMethodHard* const releaseCallp = new AstCMethodHard{
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE},
             VCMethod::FORCE_RELEASE, ForceState::makeConst32(flp, rangeInfo.m_rangeLsb)};
