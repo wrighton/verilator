@@ -102,6 +102,7 @@ public:
     bool m_isRejectSink = false;
     // Match-only sink of an accept_on (see buildAbortOn)
     bool m_isAcceptSink = false;
+    bool m_isOrMerge = false;  // The merge vertex of an 'or' of sequences, see buildOrMerge
     // In-window vertex of a strong s_always[m:n]: if its state is still set at
     // end-of-simulation the universal-quantifier window never completed, which is
     // a liveness failure (IEEE 1800-2023 16.12.11 strong semantics).
@@ -1591,7 +1592,24 @@ class SvaNfaBuilder final {
                 return {entryVtxp, orCondp, {}};
             }
         }
+        // The merge vertex of an operand that is itself an 'or' merges this one's operands
+        // too, so that a chain of 'or' merges in one vertex, whose state ORs its Links as a
+        // balanced tree instead of nesting one OR per level
+        if (!booleanOnly) {
+            for (const BuildResult* const innerp : {&rhs, &lhs}) {
+                SvaStateVertex* const innerVtxp = innerp->termVertexp;
+                if (innerp->finalCondp || !innerVtxp->m_isOrMerge || !innerVtxp->outEmpty()) {
+                    continue;
+                }
+                const BuildResult& other = innerp == &rhs ? lhs : rhs;
+                guardedLink(other.termVertexp, innerVtxp, sampledClone(other.finalCondp), flp);
+                freeUnlinkedCondp(other.finalCondp);
+                return {innerVtxp, nullptr, {}};
+            }
+        }
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
+        mergeVtxp->m_isOrMerge = !booleanOnly;
+        if (!booleanOnly) V3Stats::addStatSum("Assertions, NFA 'or' merge vertices", 1);
         if (booleanOnly) {
             UASSERT_OBJ(lhs.finalCondp && rhs.finalCondp, lhsp,
                         "Single-cycle SOr operands must have finalCondp");
@@ -3380,6 +3398,7 @@ class SvaNfaLowering final {
     // Phase 3b: Throughout-drop and ring-wide abort rejection.
     void computeThroughoutReject(LowerCtx& c, SignalSet& sigs, const bool needThreadFailCount,
                                  std::map<int, AstNodeExpr*>& vertexFailps) {
+        std::vector<AstNodeExpr*> throughoutRejectps;  // Terms of throughoutRejectp
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
             const bool guardRejects = !vtxp->m_throughoutConds.empty() && !vtxp->m_isAntecedent;
@@ -3422,9 +3441,11 @@ class SvaNfaLowering final {
                         = addCountp(c.flp, sigs.threadFailCountp, matchContributionp);
                 }
             }
-            sigs.throughoutRejectp = orExprs(c.flp, sigs.throughoutRejectp,
-                                             new AstLogAnd{c.flp, stateExprp, rejectCondp});
+            throughoutRejectps.push_back(new AstLogAnd{c.flp, stateExprp, rejectCondp});
         }
+        sigs.throughoutRejectp
+            = orExprs(c.flp, sigs.throughoutRejectp,
+                      newOrTree(c.flp, throughoutRejectps.cbegin(), throughoutRejectps.cend()));
     }
 
     // The number of attempts whose antecedent of the implication of the property ends without
@@ -3633,6 +3654,8 @@ class SvaNfaLowering final {
         // A thread failing several checks on one tick, such as its next step and a throughout
         // guard, is one rejected thread, so count the rejections by source vertex.
         std::map<int, AstNodeExpr*> vertexFailps;
+        std::vector<AstNodeExpr*> requiredStepFailps;  // Terms of requiredStepRejectp
+        std::vector<AstNodeExpr*> antecedentFailps;  // Terms of antecedentRejectp
         for (const SvaTransEdge* const tedgep : c.graph.allEdges()) {
             if (!tedgep->m_rejectOnFail) continue;
             const SvaStateVertex* const fromVtxp = tedgep->fromVtxp();
@@ -3655,12 +3678,16 @@ class SvaNfaLowering final {
                 vertexFailp = orExprs(c.flp, vertexFailp, rawFailp->cloneTreePure(false));
             }
             AstNodeExpr* const failp = gateNotKill(c, rawFailp);
-            if (tedgep->m_followedByAntecedent) {
-                sigs.antecedentRejectp
-                    = orExprs(c.flp, sigs.antecedentRejectp, failp->cloneTreePure(false));
-            }
-            sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, failp);
+            if (tedgep->m_followedByAntecedent)
+                antecedentFailps.push_back(failp->cloneTreePure(false));
+            requiredStepFailps.push_back(failp);
         }
+        sigs.antecedentRejectp
+            = orExprs(c.flp, sigs.antecedentRejectp,
+                      newOrTree(c.flp, antecedentFailps.cbegin(), antecedentFailps.cend()));
+        sigs.requiredStepRejectp
+            = orExprs(c.flp, sigs.requiredStepRejectp,
+                      newOrTree(c.flp, requiredStepFailps.cbegin(), requiredStepFailps.cend()));
 
         computeThroughoutReject(c, sigs, needThroughoutThreadFailCount, vertexFailps);
         for (const auto& it : vertexFailps) {
@@ -3889,6 +3916,7 @@ class SvaNfaLowering final {
             AstNodeExpr* nextStatep = nullptr;
             AstNodeExpr* nextStateCountp = nullptr;
             AstNodeExpr* nextStateCountOverflowp = nullptr;
+            std::vector<AstNodeExpr*> nextStateps;  // Terms of nextStatep, one per in-Link
             for (const V3GraphEdge& er : vtxp->inEdges()) {
                 ++m_statLinkEdgeVisits;
                 const SvaTransEdge& te = static_cast<const SvaTransEdge&>(er);
@@ -3902,7 +3930,7 @@ class SvaNfaLowering final {
                 const bool move = isMovedByReader(c, fromVtxp, pinned);
                 AstNodeExpr* const contributionp
                     = andCond(c.flp, takeSig(fromDatap->stateSigp, move), te.m_condp);
-                nextStatep = orExprs(c.flp, nextStatep, contributionp);
+                nextStateps.push_back(contributionp);
                 AstNodeExpr* countContributionp = takeSig(fromDatap->stateCountSigp, move);
                 AstNodeExpr* countContributionOverflowp
                     = countMatches && fromDatap->stateCountOverflowSigp
@@ -3919,6 +3947,8 @@ class SvaNfaLowering final {
                                              nextStateCountOverflowp, countContributionOverflowp)
                           : addCountp(c.flp, nextStateCountp, countContributionp);
             }
+            nextStatep = orExprs(c.flp, nextStatep,
+                                 newOrTree(c.flp, nextStateps.cbegin(), nextStateps.cend()));
             vtxp->datap()->stateSigp = nextStatep;
             vtxp->datap()->stateCountSigp = nextStateCountp;
             vtxp->datap()->stateCountOverflowSigp = nextStateCountOverflowp;
