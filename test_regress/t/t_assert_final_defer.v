@@ -85,6 +85,13 @@ module t;
   function automatic void nba_write();
     nba_writes <= nba_writes + 1;
   endfunction
+  int nba_deep;
+  function automatic void nba_inner();
+    nba_deep <= nba_deep + 1;
+  endfunction
+  function automatic void nba_outer();
+    nba_inner();
+  endfunction
   event nba_event;
   int nba_events;
   function automatic void nba_trigger();
@@ -143,6 +150,9 @@ module t;
     // Test: as does one making a nonblocking event trigger
     assert final (0)
     else nba_trigger();
+    // Test: as does one calling a subroutine that calls one making it
+    assert final (0)
+    else nba_outer();
     // Test: as may one calling a virtual method, whose override makes one
     nba_derived = new;
     nba_obj = nba_derived;
@@ -151,6 +161,7 @@ module t;
     #1;
     `checkd(nba_writes, 1);
     `checkd(nba_events, 1);
+    `checkd(nba_deep, 1);
     `checkd(nba_obj.n, 10);
     // Test: a virtual method called by the condition, evaluated at once, leaves the action in
     // the Postponed region

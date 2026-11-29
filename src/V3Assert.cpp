@@ -388,6 +388,11 @@ class AssertVisitor final : public VNVisitor {
     AstFinal* m_finalp = nullptr;  // Current final block
     VDouble0 m_statLiftedCaseExprs;  // Count of purified case expressions
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
+    // The subroutines that, or a subroutine they call, make a nonblocking assignment or event
+    // trigger, found for all of them once a final deferred assertion first asks
+    std::unordered_set<const AstNodeFTask*> m_nonblockingFTasks;
+    bool m_nonblockingFTasksFound = false;  // Whether m_nonblockingFTasks is found yet
+    VDouble0 m_statNonblockingFTasks;  // Subroutines looked at for nonblocking writes
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
@@ -1093,20 +1098,52 @@ class AssertVisitor final : public VNVisitor {
         return queuesp;
     }
 
-    // Whether nodep, or a subroutine it calls, makes a nonblocking assignment or event trigger.
-    // A call to a virtual method may run an override, which is not looked at, so may make one.
-    static bool hasNonblocking(const AstNode* nodep,
-                               std::unordered_set<const AstNodeFTask*>& visitedr) {
-        return nodep->exists([&](const AstNode* np) {
-            if (VN_IS(np, AssignDly)) return true;
-            if (const AstFireEvent* const firep = VN_CAST(np, FireEvent)) {
-                return firep->isDelayed();
+    // Whether the node is a nonblocking assignment or event trigger
+    static bool isNonblocking(const AstNode* np) {
+        if (VN_IS(np, AssignDly)) return true;
+        const AstFireEvent* const firep = VN_CAST(np, FireEvent);
+        return firep && firep->isDelayed();
+    }
+    // Find the subroutines making a nonblocking assignment or event trigger, or calling one that
+    // may. A virtual method may run an override, which is not looked at, so may make one. Each
+    // subroutine is looked at once, however many assertions or callers reach it.
+    void findNonblockingFTasks() {
+        m_nonblockingFTasksFound = true;
+        std::unordered_map<const AstNodeFTask*, std::vector<const AstNodeFTask*>> callerps;
+        std::vector<const AstNodeFTask*> stack;
+        v3Global.rootp()->foreach([&](const AstNodeFTask* taskp) {
+            ++m_statNonblockingFTasks;
+            const bool direct = taskp->exists([&](const AstNode* np) {
+                if (isNonblocking(np)) return true;
+                const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+                const AstNodeFTask* const calleep = refp ? refp->taskp() : nullptr;
+                if (!calleep) return false;
+                if (calleep->isVirtual()) return true;
+                callerps[calleep].push_back(taskp);
+                return false;
+            });
+            if (direct && m_nonblockingFTasks.insert(taskp).second) stack.push_back(taskp);
+        });
+        while (!stack.empty()) {
+            const AstNodeFTask* const taskp = stack.back();
+            stack.pop_back();
+            const auto it = callerps.find(taskp);
+            if (it == callerps.end()) continue;
+            for (const AstNodeFTask* const callerp : it->second) {
+                if (m_nonblockingFTasks.insert(callerp).second) stack.push_back(callerp);
             }
+        }
+    }
+    // Whether nodep, or a subroutine it calls, makes a nonblocking assignment or event trigger
+    bool hasNonblocking(const AstNode* nodep) {
+        return nodep->exists([&](const AstNode* np) {
+            if (isNonblocking(np)) return true;
             const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
             const AstNodeFTask* const taskp = refp ? refp->taskp() : nullptr;
             if (!taskp) return false;
             if (taskp->isVirtual()) return true;
-            return visitedr.insert(taskp).second && hasNonblocking(taskp, visitedr);
+            if (!m_nonblockingFTasksFound) findNonblockingFTasks();
+            return m_nonblockingFTasks.count(taskp) != 0;
         });
     }
 
@@ -1119,15 +1156,14 @@ class AssertVisitor final : public VNVisitor {
         // action calls a subroutine making a nonblocking assignment or event trigger, which the
         // Postponed region, followed by no NBA region, cannot make (IEEE 1800-2023 4.4.2.9). Its
         // condition is evaluated at once anyway.
-        const auto actionHasNonblocking = [nodep]() {
-            std::unordered_set<const AstNodeFTask*> visited;
+        const auto actionHasNonblocking = [this, nodep]() {
             const AstAssert* const assertp = VN_CAST(nodep, Assert);
             for (const AstNode* stmtp = nodep->passsp(); stmtp; stmtp = stmtp->nextp()) {
-                if (hasNonblocking(stmtp, visited)) return true;
+                if (hasNonblocking(stmtp)) return true;
             }
             for (const AstNode* stmtp = assertp ? assertp->failsp() : nullptr; stmtp;
                  stmtp = stmtp->nextp()) {
-                if (hasNonblocking(stmtp, visited)) return true;
+                if (hasNonblocking(stmtp)) return true;
             }
             return false;
         };
@@ -2098,6 +2134,8 @@ public:
         V3Stats::addStat("Assertions, assert non-immediate statements", m_statAsNotImm);
         V3Stats::addStat("Assertions, assert immediate statements", m_statAsImm);
         V3Stats::addStat("Assertions, cover statements", m_statCover);
+        V3Stats::addStat("Assertions, final deferred subroutines looked at",
+                         m_statNonblockingFTasks);
         V3Stats::addStat("Assertions, full/parallel case", m_statAsFull);
         V3Stats::addStat("Assertions, $past variables", m_statPastVars);
         V3Stats::addStat("Assertions, assertOn checks combined", m_statAssertOnCombined);
