@@ -847,6 +847,33 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         return use != StaticUse::RANDOM;
     }
+    // Mark the classes of the rand class handles in the rand members of unpacked structs that
+    // dtypep holds, also in arrays and nested structs, inStruct if dtypep is in one. Their
+    // objects are randomized by their own randomize() (newRandStmtsp), as when randomized
+    // alone, so their randomize() is generated.
+    void markStructHandleClasses(const AstNodeDType* dtypep, const bool inStruct) {
+        dtypep = dtypep->skipRefp();
+        if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            AstClass* const classp = classRefp->classp();
+            if (inStruct && classp->user1() == NONE) {
+                classp->user1(IS_RANDOMIZED);
+                markMembers(classp);
+                markDerived(classp);
+            }
+        } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            if (structp->packed()) return;
+            for (const AstMemberDType* const memberp : structp->memberspList()) {
+                // IEEE 1800-2023 18.4: a member is random by its own declaration
+                if (memberp->rand().isRandomizable()) {
+                    markStructHandleClasses(memberp->subDTypep(), true);
+                }
+            }
+        } else if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, DynArrayDType)
+                   || VN_IS(dtypep, QueueDType) || VN_IS(dtypep, AssocArrayDType)
+                   || VN_IS(dtypep, WildcardArrayDType)) {
+            markStructHandleClasses(dtypep->subDTypep(), inStruct);
+        }
+    }
     void markMembers(const AstClass* nodep) {
         for (const AstClass* classp = nodep; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
@@ -858,6 +885,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     // Also the elements of arrays of any dimension
                     const AstClassRefDType* const classRefp = VN_CAST(
                         RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
+                    // Of handles in rand unpacked structs, which their randomize() randomizes
+                    if (!classRefp) markStructHandleClasses(varp->dtypep(), false);
                     if (classRefp) {
                         AstClass* const rclassp = classRefp->classp();
                         if (!rclassp->user1()) {
@@ -2329,6 +2358,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     std::unordered_set<const AstClass*> m_visitedClasses;  // Classes visited so far
+    bool m_handlesOnly = false;  // newRandStmtsp randomizes only the objects of class handles
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     // Whether the basic randomization of the class is split, see basicRandSplit
     std::unordered_map<const AstClass*, bool> m_basicRandSplit;
@@ -2863,6 +2893,11 @@ class RandomizeVisitor final : public VNVisitor {
         arrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayp, randLoopIndxp};
         AstNodeStmt* randStmtsp = newElementStmtsp(tempElementp);
+        if (!randStmtsp) {
+            if (!tempElementp->backp()) VL_DO_DANGLING(pushDeletep(tempElementp), tempElementp);
+            VL_DO_DANGLING(pushDeletep(headerp), headerp);
+            return nullptr;
+        }
         if (elemModeVarp) {
             randStmtsp = new AstIf{
                 fl,
@@ -2901,6 +2936,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeDType* const memberDtp = fieldDtp->skipRefp();
         const AstPackArrayDType* const packArrayDtp = VN_CAST(memberDtp, PackArrayDType);
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
+            if (structDtp->packed() && m_handlesOnly) return nullptr;
             AstNodeStmt* stmtsp = nullptr;
             for (AstMemberDType* const smemberp : structDtp->memberspList()) {
                 AstNodeStmt* randp = nullptr;
@@ -2914,6 +2950,8 @@ class RandomizeVisitor final : public VNVisitor {
                     AstStructSel* structSelp
                         = new AstStructSel{fl, exprp->cloneTree(false), smemberp};
                     randp = newRandStmtsp(fl, structSelp, nullptr, outputVarp);
+                    // A nested struct's members select their own copies
+                    if (!structSelp->backp()) VL_DO_DANGLING(pushDeletep(structSelp), structSelp);
                 }
                 stmtsp = AstNode::addNextNull(stmtsp, randp);
             }
@@ -2964,6 +3002,8 @@ class RandomizeVisitor final : public VNVisitor {
             return createArrayForeachLoop(fl, memberDtp, exprp, [&](AstNodeExpr* elemp) {
                 return newRandStmtsp(fl, elemp, nullptr, outputVarp);
             });
+        } else if (m_handlesOnly) {
+            return nullptr;
         } else if (packArrayDtp && enumValues && packedHasEnum(packArrayDtp)) {
             // A loop over the elements, so each enum gets one of its values
             AstNodeDType* const elemDtp = packArrayDtp->subDTypep();
@@ -3285,6 +3325,23 @@ class RandomizeVisitor final : public VNVisitor {
         }
         return commonp;
     }
+    // Add to funcp the randomize() of the objects of the class handles in solver variable
+    // memberVarp of classp, if of unpacked structs, which the solver does not hold
+    // (IEEE 1800-2023 18.4)
+    void addSolvedHandleRandStmts(AstFunc* funcp, AstClass* classp, AstVar* memberVarp) {
+        const AstNodeDType* dtypep = memberVarp->dtypep()->skipRefp();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        if (!VN_IS(dtypep, StructDType)) return;
+        FileLine* const fl = memberVarp->fileline();
+        VL_RESTORER(m_handlesOnly);
+        m_handlesOnly = true;
+        AstNodeStmt* const stmtp = newMemberRandStmtsp(
+            fl, memberVarp, new AstVarRef{fl, classp, memberVarp, VAccess::WRITE}, nullptr,
+            funcp->fvarp());
+        if (stmtp) {
+            funcp->addStmtsp(new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false});
+        }
+    }
 
     // Whether an object of classp may reach one of targetp through rand handles
     bool reachesByRandHandle(AstClass* classp, AstClass* targetp,
@@ -3303,11 +3360,29 @@ class RandomizeVisitor final : public VNVisitor {
             if (reachesByRandHandle(implp, targetp, visited)) return true;
         }
         return classp->existsMember([&](const AstClass*, const AstVar* varp) {
-            const AstClassRefDType* const classRefp
-                = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
-            return varp->rand().isRandomizable() && classRefp
-                   && reachesByRandHandle(classRefp->classp(), targetp, visited);
+            return varp->rand().isRandomizable()
+                   && dtypeReachesByRandHandle(varp->dtypep(), targetp, visited);
         });
+    }
+    // Whether a rand value of dtypep may reach an object of targetp through rand handles: a
+    // handle, or array of handles, or the rand members of an unpacked struct, also in arrays
+    bool dtypeReachesByRandHandle(AstNodeDType* dtypep, AstClass* targetp,
+                                  std::set<const AstClass*>& visited) {
+        dtypep = RandomizeUtil::arrayElementDTypep(dtypep);
+        if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            return reachesByRandHandle(classRefp->classp(), targetp, visited);
+        }
+        if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            if (structp->packed()) return false;
+            for (AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (memberp->rand().isRandomizable()
+                    && dtypeReachesByRandHandle(memberp->subDTypep(), targetp, visited)) {
+                    return true;
+                }
+            }
+        }
+        return false;
     }
 
     // Whether classp is basep, or extends or implements it, directly or not
@@ -3317,11 +3392,9 @@ class RandomizeVisitor final : public VNVisitor {
     // Whether rand handle varp of classp, or rand array of handles, is part of a cycle of rand
     // handles
     bool inRandHandleCycle(const AstVar* varp, AstClass* classp) {
-        const AstClassRefDType* const classRefp
-            = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
         std::set<const AstClass*> visited;
-        return varp->rand().isRandomizable() && classRefp
-               && reachesByRandHandle(classRefp->classp(), classp, visited);
+        return varp->rand().isRandomizable()
+               && dtypeReachesByRandHandle(varp->dtypep(), classp, visited);
     }
     // The being-randomized flag of the objects of classp if on a cycle of rand handles
     bool classInRandHandleCycle(AstClass* classp) {
@@ -3712,7 +3785,11 @@ class RandomizeVisitor final : public VNVisitor {
                 setp->dtypeSetUInt32();
                 newp->addStmtsp(new AstAssign{fl, setp, new AstConst{fl, 0}});
             }
-            if (memberVarp->user3()) return;  // Handled in constraints
+            if (memberVarp->user3()) {
+                // Handled in constraints, but for the objects of class handles in it
+                addSolvedHandleRandStmts(varsFuncp, classp, memberVarp);
+                return;
+            }
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
             if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
                 if (classRefp->classp() == nodep) {
