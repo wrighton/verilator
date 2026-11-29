@@ -4715,6 +4715,7 @@ class ParamVisitor final : public VNVisitor {
     string m_generateHierName;  // Generate portion of hierarchy name
     const AstGenBlock* m_genBlockp = nullptr;  // Generate block being visited
     bool m_inGenerateCond = false;  // Traversing a generate condition; see iterateGenerateCond
+    VDouble0 m_statGenCondRefs;  // Statistic tracking
     bool m_inClassExtends = false;  // Traversing the base of a class
 
     // METHODS
@@ -5194,8 +5195,10 @@ class ParamVisitor final : public VNVisitor {
         // LCOV_EXCL_STOP
     }
 
-    // Flag hierarchical refs in a parameter value. Single top-down pass.
-    void checkParamNotHierRecurse(AstNode* nodesp, bool underTypeQuery = false) {
+    // Flag hierarchical refs in a parameter value, or in a generate condition. Single top-down
+    // pass.
+    void checkParamNotHierRecurse(AstNode* nodesp, bool underTypeQuery = false,
+                                  bool genCond = false) {
         for (AstNode* const nodep : VNList<AstNode>{nodesp}) {
             // Refs read only for their type ($bits etc.) are allowed
             const AstAttrOf* const attrp = VN_CAST(nodep, AttrOf);
@@ -5211,11 +5214,20 @@ class ParamVisitor final : public VNVisitor {
                         = !refname.empty()
                           && (m_ifacePortNames.count(refname) || m_ifaceInstCells.count(refname));
                 }
-                if (!isIfaceRef && !underTypeQuery) {
-                    refp->v3warn(HIERPARAM, "Parameter values cannot use hierarchical values"
-                                            " (IEEE 1800-2023 6.20.2)");
+                // A generate condition may also name a parameter in a generate block of this
+                // module (IEEE 1800-2023 A.8.4), so only one through an instance
+                if (genCond && !isIfaceRef && !underTypeQuery) ++m_statGenCondRefs;
+                if (!isIfaceRef && !underTypeQuery && (!genCond || refp->viaInstance())) {
+                    if (genCond) {
+                        refp->v3warn(HIERPARAM, "Generate conditions cannot use hierarchical"
+                                                " values (IEEE 1800-2023 27.5, A.8.4).");
+                    } else {
+                        refp->v3warn(HIERPARAM, "Parameter values cannot use hierarchical values"
+                                                " (IEEE 1800-2023 6.20.2)");
+                    }
                 }
-            } else if (AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef)) {
+            } else if (AstNodeFTaskRef* const refp
+                       = genCond ? nullptr : VN_CAST(nodep, NodeFTaskRef)) {
                 if (refp->dotted() != "") {
                     refp->v3error("Parameter values cannot call hierarchical functions"
                                   " (IEEE 1800-2023 6.20.2)");
@@ -5225,10 +5237,10 @@ class ParamVisitor final : public VNVisitor {
                     continue;
                 }
             }
-            checkParamNotHierRecurse(nodep->op1p(), childUnderQuery);
-            checkParamNotHierRecurse(nodep->op2p(), childUnderQuery);
-            checkParamNotHierRecurse(nodep->op3p(), childUnderQuery);
-            checkParamNotHierRecurse(nodep->op4p(), childUnderQuery);
+            checkParamNotHierRecurse(nodep->op1p(), childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op2p(), childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op3p(), childUnderQuery, genCond);
+            checkParamNotHierRecurse(nodep->op4p(), childUnderQuery, genCond);
         }
     }
 
@@ -6080,6 +6092,9 @@ class ParamVisitor final : public VNVisitor {
     void iterateGenerateCond(AstNode* nodep) {
         VL_RESTORER(m_inGenerateCond);
         m_inGenerateCond = true;
+        // A parameter of another instance would read as its module's default. Before
+        // iterating, which may replace the condition.
+        checkParamNotHierRecurse(nodep, false, true);
         iterateAndNextNull(nodep);
         // The condition may reference deferred lparams whose Dots are still pending.
         m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
@@ -6285,6 +6300,7 @@ public:
     }
     ~ParamVisitor() override {
         V3Stats::addStatSum("Param, Statements scanned for references", m_statStmtScans);
+        V3Stats::addStat("Param, Generate condition hierarchical references", m_statGenCondRefs);
     }
     ParamProcessor& processor() { return m_processor; }
     VL_UNCOPYABLE(ParamVisitor);
