@@ -282,11 +282,10 @@ class VlRandomizer VL_NOT_FINAL {
     // (exclusion-based cycling)
     std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
     std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
-    size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
+    // Per randc variable, hash of its constraints when its history was valid
+    std::unordered_map<std::string, size_t> m_randcConstraintHashes;
     // Names of the static randc variables, whose cycles all objects of their class share
     std::unordered_set<std::string> m_randcStaticNames;
-    // Per static randc variable, hash of its constraints when its history was valid
-    std::unordered_map<std::string, size_t> m_randcStaticHashes;
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
@@ -331,10 +330,9 @@ class VlRandomizer VL_NOT_FINAL {
                             std::vector<bool>& restartr);
     // The solver terms keying the used values of the elements of a randc variable
     void randcTerms(const std::string& name, std::vector<std::string>& termsr) const;
-    void clearRandcValues();  // Restart the cycles of the randc variables but the static ones
-    // randcNamesp: only the constraints on, and the variables of, these randc variables
-    size_t hashConstraints(const std::vector<std::string>& extras,
-                           const std::set<std::string>* randcNamesp = nullptr) const;
+    size_t hashConstraints(const std::vector<std::string>& extras) const;
+    // Restart the randc cycles whose constraints changed, or keep them if keep
+    void restartChangedRandc(const std::vector<std::string>& extras, bool keep);
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve = false);
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string> buildUniqueExprs() const;
@@ -416,8 +414,7 @@ public:
     /// Continue the randc cycles of another randomizer, which solved for the same object
     void randc_history_from(const VlRandomizer& other) {
         m_randcUsedValues = other.m_randcUsedValues;
-        m_randcConstraintHash = other.m_randcConstraintHash;
-        m_randcStaticHashes = other.m_randcStaticHashes;
+        m_randcConstraintHashes = other.m_randcConstraintHashes;
         m_sizeSolved = other.m_sizeSolved;
     }
     /// Continue the cycles of the static randc variables from the randomizer of their class
