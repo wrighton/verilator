@@ -41,6 +41,7 @@
 #include <string>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 class VlClass;
 template <typename T_Class>
@@ -2005,6 +2006,116 @@ void VlQueue<T_Value, N_MaxSize>::renew_copy(
     resize(size);
     for (size_t i = 0; i < std::min(size, N_UnpackedDepth); ++i) { m_deque[i] = rhs.m_storage[i]; }
 }
+
+class VerilatedSerialize;
+class VerilatedDeserialize;
+
+//===================================================================
+// VlAssertAttempts holds the attempts in flight of a concurrent assertion, in attempt groups
+// of the attempts in one state (internal use only: generated code calls it, see V3AssertNfa).
+// The state of an attempt is the set of threads of its antecedent automaton, whether that
+// matched, and the set of threads of each obligation of its consequent automaton started by an
+// antecedent match. Attempts of one state evolve alike, so a group keeps their count.
+
+class VlAssertAttempts final {
+public:
+    // Most groups, and most obligations of a group, kept apart; beyond them, groups or
+    // obligations are merged, which commit() reports, and from then on all attempts are one
+    // group, see stepMerged
+    static constexpr size_t MAX_GROUPS = 256;
+    static constexpr size_t MAX_OBLIGATIONS = 64;
+    // Most states of an automaton, a bit of a word of the threads each
+    static constexpr size_t MAX_STATES = 64;
+
+private:
+    // TYPES
+    struct Group final {
+        QData m_count;  // Attempts in this state
+        QData m_antecedent;  // Threads of the antecedent
+        IData m_first;  // First obligation, in the threads of the obligations
+        IData m_obligations;  // Number of obligations, of ascending threads
+        bool m_matched;  // The antecedent matched
+        QData m_failOffCount;  // Of them, started with the fail action off (20.11)
+    };
+    // The transitions of the automata on one tick
+    struct Tick final {
+        QData m_succps[2][MAX_STATES];  // Threads each state reaches, of each automaton
+        QData m_finals[2];  // States ending a match, of the antecedent and the consequent
+        QData m_consequentStart;  // Threads of a new obligation
+        bool m_negated;  // An obligation fails on a match of its threads, passes without one
+    };
+    // MEMBERS
+    std::vector<Group> m_groups;  // Groups in ascending order of their state
+    std::vector<QData> m_threads;  // Threads of each obligation of the groups
+    std::vector<Group> m_newGroups;  // Groups of a step before merging
+    std::vector<QData> m_newThreads;  // Obligations of m_newGroups
+    std::vector<uint32_t> m_order;  // m_newGroups in ascending order of their state
+    IData m_fails = 0;  // Attempts failing on the last step
+    IData m_passes = 0;  // Attempts passing on the last step
+    IData m_nonvacuousPasses = 0;  // Of those, the nonvacuous ones
+    bool m_overflow = false;  // The last step merged attempts of different states
+    bool m_warned = false;  // Some step committed merged attempts of different states, so the
+                            // attempts are stepped as one group from then on
+    QData m_commits = 0;  // Commits changing the groups, so a step is not repeated
+    // Inputs of the last step, whose result this holds
+    const VlAssertAttempts* m_stepCurp = nullptr;
+    QData m_stepCommits = 0;
+    QData m_stepAtoms = 0;
+    bool m_stepStart = false;
+    bool m_stepKeep = false;
+    bool m_stepFailOn = false;
+    Tick m_tick{};  // Transitions on the atoms of the last step
+    QData m_tickAtoms = 0;  // Atoms of m_tick
+    const QData* m_tickTablep = nullptr;  // Table of m_tick, if any
+
+    // METHODS
+    void stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms, bool start,
+                   bool keep, bool failOn);
+    void stepGroup(const Tick& tick, const Group& from, const QData* obligationsp);
+    void stepMerged(const Tick& tick, const VlAssertAttempts& cur, QData antecedentStart,
+                    bool start, bool keep);
+    void addObligation(Group& groupr, QData threads);
+    bool lessState(const Group& a, const Group& b) const;
+    bool sameState(const Group& a, const Group& b) const;
+    void mergeGroups();
+    void mergeOverLimit();
+    bool sameGroups(const VlAssertAttempts& other) const;
+    friend VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertAttempts& rhs);
+    friend VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttempts& rhs);
+
+public:
+    // Set this to the attempts of cur after one tick, where the atom bits of the guards hold as
+    // in atoms. The table holds the automata, see V3AssertNfa. A new attempt starts if start,
+    // the attempts of cur continue if keep.
+    template <std::size_t N_Depth>
+    void step(const VlAssertAttempts& cur, const VlUnpacked<QData, N_Depth>& table, QData atoms,
+              bool start, bool keep, bool failOn) {
+        stepTable(cur, table.data(), atoms, start, keep, failOn);
+    }
+    // Take the attempts of next; true the first time they merge different states
+    bool commit(const VlAssertAttempts& next) {
+        const bool first = next.m_overflow && !m_warned;
+        if (first || !sameGroups(next)) {
+            ++m_commits;
+            m_groups = next.m_groups;
+            m_threads = next.m_threads;
+        }
+        m_warned = m_warned || next.m_overflow;
+        return first;
+    }
+    // The outcomes of the last step
+    IData fails() const { return m_fails; }
+    IData passes() const { return m_passes; }
+    IData nonvacuousPasses() const { return m_nonvacuousPasses; }
+    // Attempts in flight with an obligation pending
+    IData pendingObligationAttempts() const {
+        QData count = 0;
+        for (const Group& group : m_groups) {
+            if (group.m_obligations) count += group.m_count - group.m_failOffCount;
+        }
+        return count > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(count);
+    }
+};
 
 //===================================================================
 // VlClosure is the base class for generated structures holding
