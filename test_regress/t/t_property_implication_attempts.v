@@ -13,7 +13,7 @@
 module t (
     input clk
 );
-  localparam int NPROP = 10;
+  localparam int NPROP = 14;
   localparam int END = 100;
   int cyc = 0;
   int tick = 0;  // cyc of the tick an action runs on
@@ -45,6 +45,10 @@ module t (
   cover property (@(posedge clk) disable iff (cyc > END) a |=> b [-> 2]) pass(7);
   assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [-> 2])) pass(8); else fail(8);
   assert property (@(posedge clk) disable iff (cyc > END) a |=> not (b [-> 2])) pass(9); else fail(9);
+  assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [-> 1:2])) pass(10); else fail(10);
+  assert property (@(posedge clk) disable iff (cyc > END) a |=> not (b [-> 2:3])) pass(11); else fail(11);
+  assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [* 1:2])) pass(12); else fail(12);
+  assert property (@(posedge clk) disable iff (cyc > END) a |-> not (b [* 2:$])) pass(13); else fail(13);
   // verilog_format: on
 
   bit ha[END + 8], hb[END + 8], hc[END + 8], he[END + 8];
@@ -62,8 +66,7 @@ module t (
       for (int s = 0; s < END; ++s) begin
         if (!ha[s]) begin
           for (int i = 0; i < 5; ++i) ++expp[i][s];
-          ++expp[8][s];
-          ++expp[9][s];
+          for (int i = 8; i < NPROP; ++i) ++expp[i][s];
           continue;
         end
         if (!hb[s]) ++expp[0][s];
@@ -104,6 +107,23 @@ module t (
             break;
           end
         end
+        // A negated repetition of a range of counts fails on its first match, of its least
+        for (int t = s; t < END + 8; ++t) begin
+          if (hb[t]) begin
+            ++expf[10][t];
+            break;
+          end
+        end
+        for (int t = s + 1, n = 0; t < END + 8; ++t) begin
+          if (hb[t] && ++n == 2) begin
+            ++expf[11][t];
+            break;
+          end
+        end
+        if (hb[s]) ++expf[12][s];
+        else ++expp[12][s];
+        if (hb[s] && hb[s + 1]) ++expf[13][s + 1];
+        else ++expp[13][hb[s] ? s + 1 : s];
         for (int t = s; t < END + 8; ++t) begin
           if (!he[t]) begin
             ++expp[4][t];
