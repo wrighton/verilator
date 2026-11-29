@@ -248,6 +248,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     using BaseToDerivedMap = std::unordered_map<const AstClass*, DerivedSet>;
 
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
+    // Interface classes to the classes implementing them other than as their first base, only
+    // for marking: other walks of the hierarchy follow the first bases alone
+    BaseToDerivedMap m_ifaceToImplMap;
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
@@ -357,8 +360,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void markDerived(const AstClass* nodep) {
-        const auto it = m_baseToDerivedMap.find(nodep);
-        if (it != m_baseToDerivedMap.end()) {
+        for (const BaseToDerivedMap* const mapp : {&m_baseToDerivedMap, &m_ifaceToImplMap}) {
+            const auto it = mapp->find(nodep);
+            if (it == mapp->end()) continue;
             for (auto* classp : it->second) {
                 if (classp->user1() < nodep->user1()) {
                     classp->user1(nodep->user1());
@@ -369,8 +373,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void markAllDerived() {
-        for (const auto& p : m_baseToDerivedMap) {
-            if (p.first->user1()) markDerived(p.first);
+        for (const BaseToDerivedMap* const mapp : {&m_baseToDerivedMap, &m_ifaceToImplMap}) {
+            for (const auto& p : *mapp) {
+                if (p.first->user1()) markDerived(p.first);
+            }
         }
     }
     void setPackageRefs() {
@@ -569,6 +575,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
             // Record derived class for inheritance hierarchy tracking
             const AstClass* const basep = nodep->extendsp()->classp();
             m_baseToDerivedMap[basep].insert(nodep);
+            // And under each further interface class it implements, which a rand class handle
+            // may be declared of
+            for (const AstClassExtends* extendsp = VN_AS(nodep->extendsp()->nextp(), ClassExtends);
+                 extendsp; extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                m_ifaceToImplMap[extendsp->classp()].insert(nodep);
+            }
         }
     }
     void visit(AstConstraint* nodep) override {
