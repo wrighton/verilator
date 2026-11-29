@@ -5352,6 +5352,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
             symp = symp->parentp();
         }
     }
+    bool outsideModule(const VSymEnt* symp) const {
+        // Whether a symbol found is not of the current module, nor of its blocks
+        for (symp = symp->parentp(); symp; symp = symp->parentp()) {
+            if (symp == m_modSymp) return false;
+            if (!VN_IS(symp->nodep(), NodeBlock) && !VN_IS(symp->nodep(), GenBlock)) return true;
+        }
+        return true;
+    }
     string resolvedScopePath(const VSymEnt* symp) const {
         // Use the resolved symbol's ancestry, independent of the reference's spelling.
         // Descendants are module-relative; upward references retain their rooted path.
@@ -7305,6 +7313,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         AstVarXRef* const xrefp = new AstVarXRef{nodep->fileline(), varp,
                                                                  m_ds.m_dotText, VAccess::READ};
                         xrefp->containsGenBlock(m_ds.m_genBlk);
+                        xrefp->viaInstance(outsideModule(foundp));
                         newp = xrefp;
                         // Through an instance array, as the last name, link after V3Param
                         if (m_ds.m_unresolvedCell && m_ds.m_dotPos == DP_FINAL
@@ -7372,6 +7381,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             }
                         }
                         refp->containsGenBlock(m_ds.m_genBlk);
+                        refp->viaInstance(outsideModule(foundp));
                         m_ds.m_dotText = "";
                         if (m_ds.m_unresolvedCell && m_ds.m_unlinkedScopep) {
                             const string dotted = refp->dotted();
