@@ -1843,6 +1843,11 @@ std::string VlRandomizer::null_read(const std::string& name, const std::string& 
     return smtName;
 }
 
+bool VlRandomizer::null_check(bool nonNull, const std::string& name, const std::string& smtName) {
+    if (VL_UNLIKELY(!nonNull)) null_read(name, smtName);
+    return nonNull;
+}
+
 void VlRandomizer::clearConstraints() {
     m_nullReads.clear();
     m_nullRead.clear();
