@@ -63,10 +63,6 @@ module t (
     return -1;
   endfunction
 
-  // Mark a failure at 'at' if it is inside the checked window and 'ok' is false
-  function automatic void expectFail(ref int exp[CYCLES], input int at, input bit ok);
-    if (at >= 0 && at < CYCLES - 1 && !ok) exp[at] = 1;
-  endfunction
   // Count a failure of an attempt, as one waiting in a consequent repetition fails on its own
   function automatic void expectAttemptFail(ref int exp[CYCLES], input int at, input bit ok);
     if (at >= 0 && at < CYCLES - 1 && !ok) ++exp[at];
@@ -83,6 +79,7 @@ module t (
       int exp_delay2[CYCLES];
       int exp_range[CYCLES];
       int exp_cons[CYCLES];
+      int exp_cons_eq[CYCLES];
       int exp_cons_nonover[CYCLES];
       int exp_cons_now[CYCLES];
       int nexp[6];
@@ -90,15 +87,18 @@ module t (
         if (hist_a[s]) begin
           int t;
           t = nthB(s + 1, 1);
-          expectFail(exp_delay1, t, t >= 0 && hist_c[t]);
+          expectAttemptFail(exp_delay1, t, t >= 0 && hist_c[t]);
           t = nthB(s + 1, 2);
-          expectFail(exp_delay2, t, t >= 0 && hist_c[t]);
+          expectAttemptFail(exp_delay2, t, t >= 0 && hist_c[t]);
+          // An attempt fails once, on its first match failing (IEEE 1800-2023 16.14.1)
           for (int n = 1; n <= 2; ++n) begin
             t = nthB(s + 2, n);
-            expectFail(exp_range, t, t >= 0 && hist_c[t]);
+            expectAttemptFail(exp_range, t, t >= 0 && hist_c[t]);
+            if (t >= 0 && !hist_c[t]) break;
           end
           t = nthB(s, 2);
           if (t >= 0) expectAttemptFail(exp_cons, t + 1, hist_c[t+1]);
+          if (t >= 0) expectAttemptFail(exp_cons_eq, t + 1, hist_c[t+1]);
           t = nthB(s + 1, 1);
           if (t >= 0) expectAttemptFail(exp_cons_nonover, t + 2, hist_c[t+2]);
           t = nthB(s, 1);
@@ -111,7 +111,7 @@ module t (
         `checkd(fail_delay2[i], exp_delay2[i]);
         `checkd(fail_range[i], exp_range[i]);
         `checkd(fail_cons[i], exp_cons[i]);
-        `checkd(fail_cons_eq[i], exp_cons[i]);
+        `checkd(fail_cons_eq[i], exp_cons_eq[i]);
         `checkd(fail_cons_nonover[i], exp_cons_nonover[i]);
         `checkd(fail_cons_now[i], exp_cons_now[i]);
         nexp[0] += exp_delay1[i];
@@ -121,11 +121,10 @@ module t (
         nexp[4] += exp_cons_nonover[i];
         nexp[5] += exp_cons_now[i];
       end
-      // Failing ticks, or failures of a consequent, expected from the model, so each check
-      // above is exercised
-      `checkd(nexp[0], 14);
-      `checkd(nexp[1], 16);
-      `checkd(nexp[2], 20);
+      // Failures expected from the model, so each check above is exercised
+      `checkd(nexp[0], 20);
+      `checkd(nexp[1], 23);
+      `checkd(nexp[2], 33);
       `checkd(nexp[3], 24);
       `checkd(nexp[4], 28);
       `checkd(nexp[5], 24);
