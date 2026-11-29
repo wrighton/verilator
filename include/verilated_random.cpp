@@ -957,22 +957,31 @@ static std::string randcElementTerm(const VlRandomVar& var, int j) {
     return termOs.str();
 }
 
-void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
+// The values the randc element of a solver term may not take in this solve, or nullptr if none
+const std::set<uint64_t>* VlRandomizer::randcExcludedValues(const std::string& term) const {
+    if (m_randcSuppressed.count(term)) return nullptr;
+    const auto usedIt = m_randcUsedValues.find(term);
+    return usedIt == m_randcUsedValues.end() ? nullptr : &usedIt->second;
+}
+
+bool VlRandomizer::emitRandcExclusions(std::ostream& os) const {
+    bool excluded = false;
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
             const std::string term = randcElementTerm(var, j);
-            if (m_randcSuppressed.count(term)) continue;
-            const auto usedIt = m_randcUsedValues.find(term);
-            if (usedIt == m_randcUsedValues.end()) continue;
-            for (const uint64_t val : usedIt->second) {
+            const std::set<uint64_t>* const usedp = randcExcludedValues(term);
+            if (!usedp) continue;
+            excluded = true;
+            for (const uint64_t val : *usedp) {
                 os << "(assert (not (=" << term << " (_ bv" << val << " " << var.width()
                    << "))))\n";
             }
         }
     }
+    return excluded;
 }
 
 void VlRandomizer::randcTerms(const std::string& name, std::vector<std::string>& termsr) const {
@@ -1046,6 +1055,7 @@ static uint64_t readVarValueU64(const void* datap, int width) {
 void VlRandomizer::recordRandcValues() {
     // Only the final solve picks the values
     if (m_sizeSolve) return;
+    for (const std::string& term : m_randcSuppressed) m_randcUsedValues.erase(term);
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
@@ -1053,62 +1063,116 @@ void VlRandomizer::recordRandcValues() {
         for (int j = 0; j < var.totalWidth() / var.width(); ++j) {
             const std::string term = randcElementTerm(var, j);
             const uint64_t value = readVarValueU64(var.datap(j), var.width());
-            std::set<uint64_t>& used = m_randcUsedValues[term];
-            // A cycle the retry left out restarts if its value repeats a used one, as it was
-            // exhausted; a fresh value continues it
-            if (m_randcSuppressed.count(term) && used.count(value)) used.clear();
-            used.insert(value);
+            m_randcUsedValues[term].insert(value);
         }
     }
 }
 
-// After a solve unsatisfiable with randc exclusions, as a cycle is exhausted: the next vars whose
-// exclusions the retry leaves out. First the vars that used the same values as the var with the
-// largest share of its values used, as cycles in phase exhaust together, then each var alone by
-// its share. Cycles need not be in
-// phase (as after a rand_mode pause of one), so only the exhausted cycles restart, their history
-// erased when the retry succeeds (recordRandcValues). If none of those does, all restart.
-bool VlRandomizer::nextRandcTrial() {
-    if (!m_randcTrialsStarted) {
-        m_randcTrialsStarted = true;
-        // The used values are keyed by the solver term of each element
-        std::unordered_map<std::string, int> termWidths;
-        std::vector<std::string> terms;
-        for (const std::string& name : m_randcVarNames) {
-            randcTerms(name, terms);
-            for (const std::string& term : terms) termWidths[term] = m_vars.at(name)->width();
+// Restart the randc elements probed, by their __Vr<i> literals, if the exclusions of none of them
+// can hold. Else, if refining, take out those whose exclusions hold in the solver's model and
+// probe the others again.
+bool VlRandomizer::restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
+                                      std::vector<bool>& restartr) VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    while (true) {
+        std::ostringstream literals;
+        for (size_t i = 0; i < probed.size(); ++i) {
+            if (probed[i]) literals << " __Vr" << i;
         }
-        std::vector<std::pair<double, std::string>> shares;
-        for (const auto& entry : m_randcUsedValues) {
-            if (entry.second.empty()) continue;
-            const auto widthIt = termWidths.find(entry.first);
-            const int width = widthIt == termWidths.end() ? 64 : widthIt->second;
-            shares.emplace_back(static_cast<double>(entry.second.size()) / std::ldexp(1.0, width),
-                                entry.first);
+        os << "(push 1)\n(assert (or false" << literals.str() << "))\n(check-sat)\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (status == VlSolverStatus::UNSAT) break;
+        if (status != VlSolverStatus::SAT) return false;
+        if (!refine) {
+            os << "(pop 1)\n";
+            return true;
         }
-        std::sort(shares.begin(), shares.end());  // Ascending share, so tried from the back
-        for (const auto& share : shares) m_randcTrials.push_back({share.second});
-        if (!shares.empty()) {
-            // Every name in shares has an entry
-            const std::set<uint64_t>& leaderUsed = m_randcUsedValues.at(shares.back().second);
-            std::vector<std::string> tied;
-            for (const auto& share : shares) {
-                if (m_randcUsedValues.at(share.second) == leaderUsed) {
-                    tied.push_back(share.second);
+        os << "(get-value (" << literals.str() << "))\n";
+        std::map<std::string, std::string> values;
+        if (!readPhaseValues(sess, values)) return false;
+        os << "(pop 1)\n";
+        bool any = false;
+        for (size_t i = 0; i < probed.size(); ++i) {
+            probed[i] = probed[i] && values["__Vr" + std::to_string(i)] != "true";
+            any = any || probed[i];
+        }
+        if (!any) return true;
+    }
+    os << "(pop 1)\n";
+    for (size_t i = 0; i < probed.size(); ++i) restartr[i] = restartr[i] || probed[i];
+    return true;
+}
+
+// After a solve unsatisfiable with randc exclusions, as cycles are exhausted: the cycles to
+// restart (m_randcSuppressed), so that the exclusions of the others hold together. Of an element
+// independent of the others they do unless its cycle is exhausted. The session holds the
+// constraints with no exclusions, and is reset after.
+bool VlRandomizer::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    std::vector<std::string> terms;  // Terms with exclusions, the i-th one's hold if __Vr<i>
+    std::vector<const std::set<uint64_t>*> useds;  // Their used values
+    std::vector<std::string> varTerms;
+    for (const auto& name : m_randcVarNames) {
+        randcTerms(name, varTerms);
+        for (const std::string& term : varTerms) {
+            const std::set<uint64_t>* const usedp = randcExcludedValues(term);
+            if (!usedp) continue;
+            const int w = m_vars.at(name)->width();
+            os << "(declare-fun __Vr" << terms.size() << " () Bool)\n";
+            os << "(assert (= __Vr" << terms.size();
+            // Listing the few values left lets the solver refute an exhausted cycle by
+            // propagation
+            if (w < 64 && (1ULL << w) - usedp->size() < usedp->size()) {
+                os << " (or false";
+                for (uint64_t val = 0; val < (1ULL << w); ++val) {
+                    if (usedp->count(val)) continue;
+                    os << " (=" << term << " (_ bv" << val << ' ' << w << "))";
+                }
+            } else {
+                os << " (and true";
+                for (const uint64_t val : *usedp) {
+                    os << " (not (=" << term << " (_ bv" << val << ' ' << w << ")))";
                 }
             }
-            if (tied.size() > 1) m_randcTrials.push_back(tied);
+            os << ")))\n";
+            terms.push_back(term);
+            useds.push_back(usedp);
         }
     }
-    m_randcSuppressed.clear();
-    if (!m_randcTrials.empty()) {
-        const std::vector<std::string>& trial = m_randcTrials.back();
-        m_randcSuppressed.insert(trial.begin(), trial.end());
-        m_randcTrials.pop_back();
-        return true;
+    std::vector<bool> restart(terms.size(), false);
+    const std::vector<bool> all(terms.size(), true);
+    // First all of them, as cycles in phase exhaust together
+    if (!restartUnheldRandc(sess, all, false, restart)) return false;
+    while (std::count(restart.begin(), restart.end(), false)) {
+        os << "(check-sat-assuming (";
+        for (size_t i = 0; i < terms.size(); ++i) {
+            if (!restart[i]) os << " __Vr" << i;
+        }
+        os << "))\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (status == VlSolverStatus::SAT) break;
+        if (status != VlSolverStatus::UNSAT) return false;
+        // An element whose exclusions alone cannot hold has its cycle exhausted; one of several
+        // that cannot hold together restarts
+        const std::vector<int> core = readUnsatAssumptions(sess);
+        const size_t first = core.empty() ? terms.size() : static_cast<size_t>(core[0]);
+        // A garbled reply may name no literal assumed, so the loop would not end
+        if (first >= terms.size() || restart[first]) return false;
+        restart[first] = true;
+        if (core.size() > 1) continue;
+        // Cycles in phase with it, as they used the same values, are likely exhausted too
+        std::vector<bool> same(terms.size(), false);
+        bool any = false;
+        for (size_t i = 0; i < terms.size(); ++i) {
+            same[i] = !restart[i] && *useds[i] == *useds[first];
+            any = any || same[i];
+        }
+        if (any && !restartUnheldRandc(sess, same, true, restart)) return false;
     }
-    if (m_randcUsedValues.empty()) return false;
-    m_randcUsedValues.clear();
+    for (size_t i = 0; i < terms.size(); ++i) {
+        if (restart[i]) m_randcSuppressed.insert(terms[i]);
+    }
+    os << "(reset)\n";
     return true;
 }
 
@@ -1180,9 +1244,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const bool 
         }
     }
 
-    m_randcTrials.clear();
     m_randcSuppressed.clear();
-    m_randcTrialsStarted = false;
 
     // Reseeded from outside, so everything cached came from the old seed.
     if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
@@ -1235,8 +1297,8 @@ static void emitSolverSeed(std::ostream& os, VlRNG& rngr) {
     os << "(set-option :random-seed " << (VL_RANDOM_RNG_I(rngr) & 0x7fffffffU) << ")\n";
 }
 
-// The runtime's own symbols (these, the __Va<N> and __Vd<N> literals and the __Vcons<N>
-// labels) use the __V prefix Verilator reserves, so no random variable shares them
+// The runtime's own symbols (these, the __Va<N>, __Vd<N> and __Vr<N> literals and the
+// __Vcons<N> labels) use the __V prefix Verilator reserves, so no random variable shares them
 void VlRandomizer::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbv ((b Bool)) (_ BitVec 1) (ite b #b1 #b0))\n";
     os << "(define-fun __Vbool ((v (_ BitVec 1))) Bool (= #b1 v))\n";
@@ -1290,10 +1352,14 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
     std::iostream& os = sess.os();
-    // Randc retry: if unsat due to randc exhaustion, restart a cycle and retry, once per randc
-    const bool hasRandc = !m_randcVarNames.empty();
-    const size_t attempts = hasRandc ? m_randcUsedValues.size() + 3 : 1;
-    for (size_t attempt = 0; attempt < attempts; ++attempt) {
+    const auto emitSetup = [&]() {
+        os << "(set-logic QF_ABV)\n";
+        emitDefines(os);
+        emitDeclares(os, m_checkOnly);
+        emitAsserts(os, uniqueExprs, false);
+    };
+    // Solved again, with the exhausted randc cycles restarted, if unsatisfiable with exclusions
+    for (int attempt = 0; attempt < 2; ++attempt) {
         os << "(set-option :produce-models true)\n";
         if (!solverSamples()) {
             // Lets the scalar pin path learn which free-bit assumptions conflict.
@@ -1302,14 +1368,11 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             // Check-only results are not random, so leave the random state alone
             emitSolverSeed(os, rngr);
         }
-        os << "(set-logic QF_ABV)\n";
-        emitDefines(os);
-        emitDeclares(os, m_checkOnly);
-        emitAsserts(os, uniqueExprs, false);
+        emitSetup();
 
         // randc exclusions vs. a pinned current value would make every check
         // trivially UNSAT after the first cycle.
-        if (!m_checkOnly) emitRandcExclusions(os);
+        const bool excluded = !m_checkOnly && emitRandcExclusions(os);
 
         relaxSoftConstraints(sess);
         os << "(check-sat)\n";
@@ -1318,8 +1381,13 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         if (status != VlSolverStatus::SAT) {
             if (status != VlSolverStatus::UNSAT) return false;
             os << "(reset)\n";
-            // If randc vars have used values, this may be cycle exhaustion - retry
-            if (hasRandc && nextRandcTrial()) continue;
+            if (excluded && !attempt) {
+                os << "(set-option :produce-models true)\n";
+                os << "(set-option :produce-unsat-assumptions true)\n";
+                emitSetup();
+                if (!restartExhaustedRandc(sess)) return false;
+                continue;
+            }
             // Skip the unsat-core path in check-only: it re-declares vars
             // without pinning, so the solver's free assignment would clobber
             // user state.
@@ -1755,7 +1823,8 @@ std::vector<int> VlRandomizer::readUnsatAssumptions(VlSolverSession& sess)
         warnSolverReply(reply);
         return {};
     }
-    // The response lists only "__Va<N>" literals; collect each full integer run.
+    // The response lists only the "__Va<N>" or "__Vr<N>" literals assumed; collect each full
+    // integer run.
     return scanIntRuns(reply);
 }
 
@@ -2081,20 +2150,12 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
 
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
-    // Retry with a randc cycle restarted, as nextFlat does
-    bool exhausted = false;
-    if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
-    while (exhausted && nextRandcTrial()) {
-        exhausted = false;
-        sess.os() << "(reset)\n";
-        if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
-    }
-    return false;
+    return solvePhases(rngr, sess, layers, uniqueExprs);
 }
 
 bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                                const std::vector<std::vector<std::string>>& layers,
-                               const std::vector<std::string>& uniqueExprs, bool& exhaustedr)
+                               const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
@@ -2102,32 +2163,40 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
 
     for (size_t phase = 0; phase < layers.size(); phase++) {
         const bool isFinalPhase = (phase == layers.size() - 1);
+        const auto emitPhase = [&]() {
+            os << "(set-logic " << logicp << ")\n";
+            emitDefines(os);
+            emitDeclares(os, false);
+            for (const auto& entry : solvedValues) {
+                os << "(assert (= " << entry.first << " " << entry.second << "))\n";
+            }
+            emitAsserts(os, uniqueExprs, false);
+        };
 
-        os << "(set-option :produce-models true)\n";
-        if (solverSamples()) emitSolverSeed(os, rngr);
-        os << "(set-logic " << logicp << ")\n";
-        emitDefines(os);
-        emitDeclares(os, false);
+        VlSolverStatus status = VlSolverStatus::FAIL;
+        // Solved again with the exhausted randc cycles restarted, as nextFlat does
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            os << "(set-option :produce-models true)\n";
+            if (solverSamples()) emitSolverSeed(os, rngr);
+            emitPhase();
 
-        for (const auto& entry : solvedValues) {
-            os << "(assert (= " << entry.first << " " << entry.second << "))\n";
+            // Randc: exclude previously used values
+            const bool excluded = emitRandcExclusions(os);
+
+            // Soft constraints participate in every phase, priority-ordered.
+            relaxSoftConstraints(sess);
+
+            // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
+            os << "(check-sat)\n";
+            status = sess.readStatus();
+            if (status != VlSolverStatus::UNSAT || !excluded || attempt) break;
+            os << "(reset)\n";
+            os << "(set-option :produce-models true)\n";
+            os << "(set-option :produce-unsat-assumptions true)\n";
+            emitPhase();
+            if (!restartExhaustedRandc(sess)) return false;
         }
-        emitAsserts(os, uniqueExprs, false);
-
-        // Randc: exclude previously used values
-        emitRandcExclusions(os);
-
-        // Soft constraints participate in every phase, priority-ordered.
-        relaxSoftConstraints(sess);
-
-        // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
-        os << "(check-sat)\n";
-        const VlSolverStatus status = sess.readStatus();
-        if (status != VlSolverStatus::SAT) {
-            // Only exhausted randc values are worth a retry; a lost solver is not
-            if (status == VlSolverStatus::UNSAT) exhaustedr = !m_randcUsedValues.empty();
-            return false;
-        }
+        if (status != VlSolverStatus::SAT) return false;
 
         if (isFinalPhase) {
             if (!applyModel(sess)) return false;
