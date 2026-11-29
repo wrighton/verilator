@@ -376,6 +376,7 @@ class VlRandomizer VL_NOT_FINAL {
     // Names and bytes of variables
     using KeptValues = std::vector<std::pair<std::string, std::string>>;
     KeptValues m_solution;  // The solved values, see keep_solution
+    std::vector<std::function<void()>> m_solutionNative;  // Those of native arrays, sampled
     KeptValues m_prior;  // The values before the solve, see keep_prior
     std::map<std::string, std::set<uint64_t>> m_priorRandc;  // m_randcUsedValues then
     KeptValues m_roundValues;  // The values before a function-call solve round first set them
@@ -583,6 +584,8 @@ class VlRandomizer VL_NOT_FINAL {
         // Write each element from a sampler, or tell whether every element fits a domain
         std::function<void(const std::function<QData()>&)> fill;
         std::function<bool(const FastRanges&)> check;
+        // A setter of the elements it holds now, back into it
+        std::function<std::function<void()>()> keep;
     };
     std::unordered_map<const void*, NativeArray> m_nativeArrays;  // By its storage
     FastConstraint* m_nativeLastp = nullptr;  // The constraint native_range adds to
@@ -637,6 +640,16 @@ class VlRandomizer VL_NOT_FINAL {
                 }
             }
             return true;
+        };
+        entry.keep = [arrayp]() -> std::function<void()> {
+            std::vector<std::decay_t<decltype(nativeElem(*arrayp, 0))>> values;
+            values.reserve(arrayp->size());
+            for (size_t i = 0; i < arrayp->size(); ++i) values.push_back(nativeElem(*arrayp, i));
+            return [arrayp, values]() {
+                for (size_t i = 0; i < values.size() && i < arrayp->size(); ++i) {
+                    nativeElem(*arrayp, i) = values[i];
+                }
+            };
         };
     }
     static bool fastSample(VlRNG& rngr, const FastRanges& domain, const FastConstraint* distp,

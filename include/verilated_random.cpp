@@ -1934,11 +1934,19 @@ void VlRandomizer::setValues(const KeptValues& values) const {
     }
 }
 
-void VlRandomizer::keep_solution() { keepVars(m_solution); }
+void VlRandomizer::keep_solution() {
+    keepVars(m_solution);
+    // And the elements of the arrays sampled natively, which the solve does not register
+    for (const void* const keyp : m_nativeOrder) {
+        m_solutionNative.push_back(m_nativeArrays.at(keyp).keep());
+    }
+}
 
 void VlRandomizer::restore_solution() {
     setValues(m_solution);
     m_solution.clear();
+    for (const std::function<void()>& setp : m_solutionNative) setp();
+    m_solutionNative.clear();
 }
 
 void VlRandomizer::keep_prior() {
