@@ -773,6 +773,21 @@ static const char* forcePinName(VForcePin status) {
     v3fatalSrc("Invalid force pin status");
 }
 
+// True if nodep has no sequence operator, nor any in a sequence it instances, looked through up
+// to depth instances deep; a property instance or an unresolved one may have some, and a let
+// instance is substituted by V3LinkResolve before any check
+static bool isSvaBoolean(const AstNode* nodep, int depth) {
+    return !nodep->exists([depth](const AstNode* np) {
+        if (VN_IS(np, SFirstMatch)) return false;  // As is its operand, which is visited
+        const AstNodeExpr* const exprp = VN_CAST(np, NodeExpr);
+        if (exprp && exprp->isMultiCycleSva()) return true;
+        const AstSchemaRef* const refp = VN_CAST(np, SchemaRef);
+        if (!refp) return false;
+        const AstSequence* const seqp = VN_CAST(refp->schemap(), Sequence);
+        return !seqp || depth == 0 || !isSvaBoolean(seqp->exprp(), depth - 1);
+    });
+}
+
 // dist-ast-style-sort
 
 void AstAbortOn::dump(std::ostream& str) const {
@@ -4965,6 +4980,7 @@ void AstSConsRep::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, unbounded);
     dumpJsonGen(str);
 }  // LCOV_EXCL_STOP
+bool AstSFirstMatch::isMultiCycleSva() const { return !isSvaBoolean(exprp(), 8); }
 void AstSFormatArg::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << formatAttr().ascii() << "]";
