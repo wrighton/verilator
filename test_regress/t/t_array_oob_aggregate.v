@@ -43,8 +43,9 @@ module t;
     virtual ifc vi;
     bit [7:0] x = 8'h3a;
   } vif_t;
-  // An unpacked union has no default value built, but a member read beside it still reads its
-  // default
+  // An unpacked union has no default value built: read whole, also in a struct read whole, it
+  // reads as a variable of its type never written, not another element, and a member read
+  // beside it or through it still reads its default
   typedef union {
     int a;
     bit [7:0] b;
@@ -54,6 +55,11 @@ module t;
     bit [7:0] x = 8'h39;
     bit [7:0] y;
   } un_t;
+  // A struct member holding a union, read whole
+  typedef struct {
+    int k;
+    un_t in;
+  } un2_t;
 
   C ch[3];
   int qa[3][$];
@@ -66,6 +72,11 @@ module t;
   vif_t va[3];
   vif_t vw;
   un_t ua[3];
+  un_t uw;
+  u_t uu[3];
+  u_t uuw;
+  un2_t ub[3];
+  un_t ubw;
   mixed_t mw;
   init_t iw;
   int idx;
@@ -94,6 +105,12 @@ module t;
       ua[i].u.a = 5;
       ua[i].x = 8'h11;
       ua[i].y = 8'h22;
+    end
+    foreach (uu[i]) uu[i].a = i + 7;
+    foreach (ub[i]) begin
+      ub[i].k = 3;
+      ub[i].in.u.a = 6;
+      ub[i].in.x = 8'h44;
     end
     foreach (ca[i]) begin
       ca[i].q = '{'{v: 8'h11}};
@@ -130,6 +147,19 @@ module t;
       `checkh(ua[idx].x, idx == 3 ? 8'h39 : 8'h11);
       `checkh(ua[idx].y, idx == 3 ? 8'h00 : 8'h22);
       `checkh(ua[idx].u.a, idx == 3 ? 0 : 5);
+      uw = ua[idx];
+      `checkh(uw.u.a, idx == 3 ? 0 : 5);
+      `checkh(uw.x, idx == 3 ? 8'h39 : 8'h11);
+      `checkh(uw.y, idx == 3 ? 8'h00 : 8'h22);
+      uuw = ua[idx].u;
+      `checkh(uuw.a, idx == 3 ? 0 : 5);
+      ubw = ub[idx].in;
+      `checkh(ubw.u.a, idx == 3 ? 0 : 6);
+      `checkh(ubw.x, idx == 3 ? 8'h39 : 8'h44);
+      `checkh(ub[idx].k, idx == 3 ? 0 : 3);
+      uuw = uu[idx];
+      `checkh(uuw.a, idx == 3 ? 0 : 9);
+      `checkh(uu[idx].a, idx == 3 ? 0 : 9);
     end
     $write("*-* All Finished *-*\n");
     $finish;
