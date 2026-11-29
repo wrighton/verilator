@@ -1019,9 +1019,9 @@ bool V3AssertCommon::procSuspends(AstNode* stmtsp) {
     return AssertProcSuspendsVisitor{stmtsp}.suspends();
 }
 
-// Return a new module temporary of the assertion's module, passing a value from the evaluation
-// of one assertion to the runner of its actions. Only these two processes read or write it, and
-// the regions already order them, so scheduling ignores its writes and ordering its reads.
+// Return a new module temporary of the assertion's module, of the evaluation of one assertion
+// and the runner of its actions. Only these two processes read or write it, and the regions
+// already order them, so scheduling ignores its writes and ordering its reads.
 static AstVar* newReactiveTemp(const V3AssertReactive::Site& site, V3UniqueNames& names,
                                const char* namep) {
     FileLine* const flp = site.assertp->fileline();
@@ -1064,7 +1064,7 @@ V3AssertReactive::Runner& V3AssertReactive::runnerFor(const Site& site, V3Unique
         new AstCStmt{
             flp, "vlSymsp->__Vm_assertActionPending.store(false, std::memory_order_relaxed);"}};
     runnerp->addStmtsp(bodyp);
-    runners.push_back({runnerp, bodyp, site.senTreep->cloneTree(false), nullptr});
+    runners.push_back({runnerp, bodyp, site.senTreep->cloneTree(false), nullptr, {}});
     ++m_statRunners;
     if (AstGenBlock* const genp = VN_CAST(site.containerp, GenBlock)) {
         genp->addItemsp(runnerp);
@@ -1076,8 +1076,11 @@ V3AssertReactive::Runner& V3AssertReactive::runnerFor(const Site& site, V3Unique
 
 V3AssertReactive::~V3AssertReactive() {
     for (const auto& it : m_runners) {
-        for (const Runner& runner : it.second)
+        for (const Runner& runner : it.second) {
             VL_DO_DANGLING(runner.clockp->deleteTree(), runner.clockp);
+            for (const auto& kit : runner.killNows)
+                VL_DO_DANGLING(kit.first->deleteTree(), kit.first);
+        }
     }
     V3Stats::addStatSum("Assertions, Reactive action runners", m_statRunners);
     V3Stats::addStatSum("Assertions, Reactive action kill checks", m_statKillChecks);
@@ -1110,11 +1113,11 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
     }
     Runner& runnerr = runnerFor(site, names);
     AstVar* const pendingp = newReactiveTemp(site, names, "Pending");
-    // The $assertkill count at the first evaluation making an action pending, if one may kill
+    // The $assertkill count at the last evaluation making an action pending, if one may kill
     AstVar* const killCountp
         = m_killChecks && !site.evalKills ? newReactiveTemp(site, names, "KillCount") : nullptr;
-    const auto newKilledp = [&]() {
-        return new AstNeq{flp, new AstVarRef{flp, killCountp, VAccess::READ}, newKillCountp(site)};
+    const auto newKilledp = [&](AstNodeExpr* countp) {
+        return new AstNeq{flp, new AstVarRef{flp, killCountp, VAccess::READ}, countp};
     };
     const auto newDropp = [&]() {
         return new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
@@ -1124,20 +1127,37 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
         // Drop what is pending if an $assertkill came after its evaluation, before any action
         // runs, which may call one too
         ++m_statKillChecks;
-        AstIf* const checkp = new AstIf{flp, newKilledp(), newDropp()};
         // The checks come before the actions of all assertions, after the flush, as an assertion
-        // ending its attempts itself on a kill adds no check
-        AstNode* afterp = runnerr.lastCheckp;
-        AstNode* const firstp = runnerr.bodyp->thensp();
-        if (!afterp && VN_IS(firstp, CStmt)) afterp = firstp;
-        if (afterp) {
-            afterp->addNextHere(checkp);
-        } else if (firstp) {
-            firstp->addHereThisAsNext(checkp);
-        } else {
-            runnerr.bodyp->addThensp(checkp);
+        // ending its attempts itself on a kill adds no check, each after a read of the count it
+        // compares, once per runner
+        const auto addCheckp = [&](AstNodeStmt* nodep) {
+            AstNode* afterp = runnerr.lastCheckp;
+            AstNode* const firstp = runnerr.bodyp->thensp();
+            if (!afterp && VN_IS(firstp, CStmt)) afterp = firstp;
+            if (afterp) {
+                afterp->addNextHere(nodep);
+            } else if (firstp) {
+                firstp->addHereThisAsNext(nodep);
+            } else {
+                runnerr.bodyp->addThensp(nodep);
+            }
+            runnerr.lastCheckp = nodep;
+        };
+        AstNodeExpr* const countp = newKillCountp(site);
+        AstVar* killNowp = nullptr;
+        for (const auto& it : runnerr.killNows) {
+            if (it.first->sameTree(countp)) killNowp = it.second;
         }
-        runnerr.lastCheckp = checkp;
+        if (!killNowp) {
+            killNowp = newReactiveTemp(site, names, "KillNow");
+            AstAssign* const readp = new AstAssign{
+                flp, new AstVarRef{flp, killNowp, VAccess::WRITE}, countp->cloneTree(false)};
+            addCheckp(readp);
+            runnerr.killNows.emplace_back(countp->cloneTree(false), killNowp);
+        }
+        VL_DO_DANGLING(countp->deleteTree(), countp);
+        addCheckp(
+            new AstIf{flp, newKilledp(new AstVarRef{flp, killNowp, VAccess::READ}), newDropp()});
     }
     AstLoop* const loopp = new AstLoop{flp};
     loopp->addStmtsp(new AstLoopTest{flp, loopp, new AstVarRef{flp, pendingp, VAccess::READ}});
@@ -1163,18 +1183,12 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
         flp, "vlSymsp->__Vm_assertActionPending.store(true, std::memory_order_relaxed);",
         VCStmtType::ASSERT_ACTION_NOTE});
     if (killCountp) {
-        // The first sets the count it is checked against; one after an $assertkill drops what
-        // is pending before it
-        AstIf* const armp
-            = new AstIf{flp,
-                        new AstLogOr{flp,
-                                     new AstEq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
-                                               new AstConst{flp, 0}},
-                                     newKilledp()},
-                        newDropp()};
-        armp->addThensp(new AstAssign{flp, new AstVarRef{flp, killCountp, VAccess::WRITE},
-                                      newKillCountp(site)});
-        return AstNode::addNext<AstNodeStmt, AstNodeStmt>(armp, stmtsp);
+        // Each sets the count it is checked against; one after an $assertkill drops what is
+        // pending before it
+        AstNodeStmt* const dropp = new AstIf{flp, newKilledp(newKillCountp(site)), newDropp()};
+        dropp->addNext(new AstAssign{flp, new AstVarRef{flp, killCountp, VAccess::WRITE},
+                                     newKillCountp(site)});
+        return AstNode::addNext<AstNodeStmt, AstNodeStmt>(dropp, stmtsp);
     }
     return stmtsp;
 }
