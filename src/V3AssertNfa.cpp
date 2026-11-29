@@ -9574,9 +9574,13 @@ class AssertNfaVisitor final : public VNVisitor {
         // A match and a vacuous success of its operand on one tick both fail a negated property
         const bool replaySuccesses = failActions && negated;
         // A negated consequent fails where its operand matches, once for each attempt, so its
-        // failures are counted as the nonvacuous passes of an asserted implication are
+        // failures are counted as the nonvacuous passes of an asserted implication are; only after
+        // an antecedent matching once an attempt, as each of several matches starts a consequent
+        // while the attempt fails once (IEEE 1800-2023 16.12.7)
         const bool countAttemptFails = replaySuccesses && parts.hasImplication
-                                       && !parts.isFollowedBy && oneThreadPerConsequent(seqBodyp);
+                                       && !parts.isFollowedBy
+                                       && oneThreadPerAttempt(parts.triggerExprp, false)
+                                       && oneThreadPerConsequent(seqBodyp);
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
