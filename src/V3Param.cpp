@@ -376,6 +376,11 @@ class ParamProcessor final {
     VStringSet m_virtIfaceNames;  // Interfaces with a virtual interface reference
     // Context of upward references each module specialized for one was copied for, by name
     std::unordered_map<string, string> m_upwardContexts;
+    // Type or typedef of a template -> the same in its default clone. Templates are not deleted
+    // during V3Param, but their types can be, so a key is used only for a node still in one.
+    std::unordered_map<const AstNode*, AstNode*> m_defaultCloneTypes;
+    // Type or typedef of a module -> the same in the copy keepOriginal kept of it
+    std::unordered_map<const AstNode*, AstNode*> m_originalTypes;
 
     // Scopes declaring the classes named in type values. Valid, as V3Param deletes classes only
     // at its end, adds class specializations next to their classes, and moves or deletes
@@ -1520,6 +1525,23 @@ private:
         AstNodeModule* const newModp
             = cloneModule(srcModp->user3p() ? VN_AS(srcModp->user3p(), NodeModule) : srcModp);
         V3Stats::addStatSum("Param, Specializations cloned", 1);
+        // Types of a default clone, for references V3Width linked to srcModp's (see
+        // retargetToDefaultClones), while clonep() is valid
+        if (useDefaults) {
+            srcModp->foreach([&](AstNode* np) {
+                if (!VN_IS(np, NodeDType) && !VN_IS(np, Typedef)) return;
+                // Cloned from the copy keepOriginal kept, if any
+                AstNode* fromp = np;
+                if (srcModp->user3p()) {
+                    const auto it = m_originalTypes.find(np);
+                    if (it == m_originalTypes.end()) return;
+                    fromp = it->second;
+                }
+                if (AstNode* const clonep = fromp->clonep()) {
+                    m_defaultCloneTypes.emplace(np, clonep);
+                }
+            });
+        }
         // References to an interface itself are specialized from srcModp, as their pins keep
         // srcModp's formals; specializing them from this clone would nest clones without bound
         if (AstIface* const newIfacep = VN_CAST(newModp, Iface)) {
@@ -4554,11 +4576,22 @@ public:
         modps.emplace(instanceName, modp);
         return modp;
     }
-    // Keep a copy of modp, not specialized yet, to specialize it from, see moduleFindOrClone
+    // Whether 'modp' is a definition as written: no specialization, as default clones keep the
+    // definition's name, nor renamed as one
+    bool isUnspecialized(const AstNodeModule* modp) const {
+        return modp->name() == modp->origName() && !m_cloneSources.count(modp);
+    }
+    // Keep a copy of modp, not specialized yet, to specialize it from, see deepCloneModule
     void keepOriginal(AstNodeModule* modp) {
         if (modp->user3p()) return;
         AstNodeModule* const origp = cloneModule(modp);
         m_deleter.pushDeletep(origp);
+        // Types of the copy, so a default clone made from it maps the template's (see
+        // m_defaultCloneTypes), while clonep() is valid
+        modp->foreach([&](AstNode* np) {
+            if (!VN_IS(np, NodeDType) && !VN_IS(np, Typedef)) return;
+            if (AstNode* const copyp = np->clonep()) m_originalTypes.emplace(np, copyp);
+        });
         modp->user3p(origp);
         storeOriginalParams(origp);
         recordOriginalIrefs(modp);
@@ -5217,6 +5250,11 @@ public:
 
     VMemberMap& memberMap() { return m_memberMap; }
 
+    // The default clone of 'srcModp', or nullptr if none was made
+    AstNodeModule* findDefaultClone(const AstNodeModule* srcModp) const {
+        const auto it = m_modNameMap.find(modFlavorKey(srcModp, srcModp->name()));
+        return it == m_modNameMap.end() ? nullptr : it->second.m_modp;
+    }
     // The default clone of interface 'ifacep', made if needed
     AstIface* ifaceDefaultClone(AstIface* ifacep) { return VN_AS(defaultClone(ifacep), Iface); }
     // Clone every root, keeping its specialization as the live root.
@@ -5230,6 +5268,65 @@ public:
             // Not a top, so elaboration starts at the specialization only
             srcModp->level(newModp->level() + 1);
         }
+    }
+
+    // A live reference to a type of a template, as made by widthing a type query read in the
+    // template before the instance was specialized, refers to the same type of the template's
+    // default clone instead, if that is the template's only specialization, so the reference is
+    // the default instance's, as the template elaborated in place was before always-clone. Any
+    // other is left to checkTemplateIsolation.
+    void retargetToDefaultClones(AstNetlist* netlistp) {
+        if (m_defaultCloneTypes.empty()) return;
+        // m_defaultCloneTypes is keyed by address, and a node in a template or a default clone
+        // may have been deleted since, its address reused. So an entry is followed only if its
+        // key is now in a template (user1p) and its value is now a type of that template's
+        // default clone (cloneTypes), of the same node type and name: any node it can be then
+        // is a declaration of that template and the same declaration of its default instance.
+        const VNUser1InUse user1InUse;  // AstNode::user1p -> AstNodeModule*, template it is in
+        std::unordered_map<const AstNode*, const AstNodeModule*> cloneTypes;
+        std::vector<AstNodeModule*> liveps;
+        for (AstNodeModule* const modp : netlistp->modulespList()) {
+            if (modp->parameterizedTemplate()) {
+                modp->foreach([modp](AstNode* np) { np->user1p(modp); });
+            } else if (!modp->dead()) {
+                liveps.push_back(modp);
+            }
+        }
+        // Only for a template whose one specialization is its default clone: else a reference
+        // may be another specialization's, left to checkTemplateIsolation
+        std::unordered_map<const AstNodeModule*, int> clones;
+        for (const auto& pair : m_cloneSources) ++clones[pair.second];
+        for (AstNodeModule* const modp : netlistp->modulespList()) {
+            if (!modp->parameterizedTemplate()) continue;
+            if (clones[modp] != 1) continue;
+            if (AstNodeModule* const clonep = findDefaultClone(modp)) {
+                clonep->foreach([&](const AstNode* np) {
+                    if (VN_IS(np, NodeDType) || VN_IS(np, Typedef)) cloneTypes.emplace(np, modp);
+                });
+            }
+        }
+        const auto mapped = [&](AstNode* targetp) -> AstNode* {
+            if (!targetp || !targetp->user1p()) return nullptr;
+            const auto it = m_defaultCloneTypes.find(targetp);
+            if (it == m_defaultCloneTypes.end()) return nullptr;
+            AstNode* const newp = it->second;
+            const auto cloneIt = cloneTypes.find(newp);
+            if (cloneIt == cloneTypes.end() || cloneIt->second != targetp->user1p()) {
+                return nullptr;
+            }
+            if (newp->type() != targetp->type() || newp->name() != targetp->name()) return nullptr;
+            return newp;
+        };
+        const auto retarget = [&](AstNode* nodep) {
+            if (AstNode* const newp = mapped(nodep->dtypep())) {
+                nodep->dtypep(VN_AS(newp, NodeDType));
+            }
+            nodep->foreachLink([&](AstNode** linkpp, const char*) {
+                if (AstNode* const newp = mapped(*linkpp)) *linkpp = newp;
+            });
+        };
+        for (AstNodeModule* const modp : liveps) modp->foreach(retarget);
+        netlistp->typeTablep()->foreach(retarget);
     }
 
     // Retire every source module, including unused ones; only clones stay live.
@@ -5474,6 +5571,14 @@ class ParamVisitor final : public VNVisitor {
         bool m_ifacePorts = false;  // Has an interface port
     };
     std::unordered_map<const AstNodeModule*, ModuleItems> m_moduleItems;
+    // A generate block being iterated, with its plain instances once a type query needs them
+    struct GenScope final {
+        const AstGenBlock* m_blockp;  // The block
+        string m_hierName;  // Its generate portion of the hierarchy name
+        std::unordered_map<std::string, AstCell*> m_cells;  // Its plain instances, by name
+        bool m_cellsFound = false;  // m_cells is gathered
+    };
+    std::vector<GenScope> m_genScopes;  // Enclosing generate blocks, innermost last
 
     // STATE - for current visit position (use VL_RESTORER)
     AstNodeModule* m_modp = nullptr;  // Module iterating
@@ -6031,18 +6136,19 @@ class ParamVisitor final : public VNVisitor {
     }
 
     // For each type query in parameter value 'valuep' of a reference into an instance below
-    // this module, specialize the instances on its path now, so it reads the declaration of
-    // the instance; widthing the declaration in a module that later instances are copied from
-    // would size theirs alike. Return false if a reference is not handled so, and is left to
-    // V3LinkDot to relink before the value is evaluated.
-    bool specializeTypeQueryRefs(AstNode* valuep) {
+    // this module, as its operand, or anywhere in it if 'anyOperand', specialize the instances
+    // on its path now, so it reads the declaration of the instance; widthing the declaration in
+    // a module that later instances are copied from would size theirs alike. Return false if a
+    // reference is not handled so, and is left to V3LinkDot to relink before the value is
+    // evaluated.
+    bool specializeTypeQueryRefs(AstNode* valuep, bool anyOperand) {
         std::vector<AstVarXRef*> xrefps;
         bool handled = true;
         valuep->foreach([&](AstAttrOf* attrp) {
             if (!attrp->attrType().isTypeQuery()) return;
             attrp->fromp()->foreach([&](AstVarXRef* xrefp) {
                 if (xrefp->dotted().empty()) return;
-                if (xrefp == attrp->fromp()) {
+                if (anyOperand || xrefp == attrp->fromp()) {
                     xrefps.push_back(xrefp);
                 } else {
                     handled = false;
@@ -6073,52 +6179,84 @@ class ParamVisitor final : public VNVisitor {
         }
         return itemsr;
     }
-    // Specialize the instances on the path of type query operand 'xrefp', a plain instance in
-    // each module from this one down, and link it to their declaration. If the module reached
-    // is not a specialization, the query reads a copy of the declaration's data type instead.
-    // Whether widthing a copy of 'nodep' could still resolve a data type, or constify a parameter
-    // value, that it reads in place
-    static bool widthsInPlace(const AstNode* nodep) {
-        return nodep->exists([](const AstNode* np) {
-            if (VN_IS(np, RefDType) || VN_IS(np, NodeFTaskRef) || VN_IS(np, VarXRef)) return true;
-            const AstVarRef* const refp = VN_CAST(np, VarRef);
-            return refp && (!refp->varp() || !VN_IS(refp->varp()->valuep(), Const));
-        });
+    // The plain instance named 'name' in the innermost generate block enclosing this position
+    // that has one, and that block's generate portion of the hierarchy name
+    AstCell* genScopeCell(const string& name, string& hierNamer) {
+        for (size_t i = m_genScopes.size(); i-- > 0;) {
+            GenScope& scope = m_genScopes[i];
+            if (!scope.m_cellsFound) {
+                scope.m_cellsFound = true;
+                for (AstNode* itemp = scope.m_blockp->itemsp(); itemp; itemp = itemp->nextp()) {
+                    AstCell* const cellp = VN_CAST(itemp, Cell);
+                    if (cellp && (!cellp->rangep() || cellp->arrayIdx() >= 0)) {
+                        scope.m_cells.emplace(cellp->name(), cellp);
+                    }
+                }
+            }
+            const auto it = scope.m_cells.find(name);
+            if (it != scope.m_cells.end()) {
+                hierNamer = scope.m_hierName;
+                return it->second;
+            }
+        }
+        return nullptr;
     }
+    // A type query is to read a declaration of 'modp' in place; keep an unaltered copy of it to
+    // specialize from first, unless it is a specialization already
+    void keepUnaltered(AstNodeModule* modp) {
+        // Interface references are fixed up on the module itself (see deepCloneModule)
+        if (!m_processor.isUnspecialized(modp) || moduleItems(modp).m_ifacePorts) return;
+        m_processor.keepOriginal(modp);
+    }
+    // Specialize the instances on the path of type query reference 'xrefp', a plain instance in
+    // each module from this one, or a generate block enclosing it, down, and link it to their
+    // declaration. A module read in place that is not a specialization keeps an unaltered copy
+    // for the specializations still to come, also when the reference is left to V3LinkDot.
     bool specializeTypeQueryRef(AstVarXRef* xrefp) {
-        // A generate block may hold an instance of the same name
-        if (!m_generateHierName.empty()) return false;
         AstNodeModule* modp = m_modp;
+        bool first = true;
         for (const string& name : VString::split(xrefp->dotted(), '.')) {
             // Below a module not specialized, its instances are shared with the specializations
             // still to be copied from it
-            const bool shared = modp != m_modp && modp->name() == modp->origName();
-            const ModuleItems& items = moduleItems(modp);
-            const auto it = items.m_cells.find(name);
-            if (it == items.m_cells.end()) return false;
-            AstCell* const cellp = it->second;
-            if (!VN_IS(cellp->modp(), Module) || cellp->modp()->hierBlock()) return false;
+            const bool shared = modp != m_modp && m_processor.isUnspecialized(modp);
+            string hierName;  // Generate portion of the hierarchy name of the instance
+            AstCell* cellp = first ? genScopeCell(name, hierName) : nullptr;
+            first = false;
+            if (!cellp) {
+                const ModuleItems& items = moduleItems(modp);
+                const auto it = items.m_cells.find(name);
+                if (it == items.m_cells.end()) return false;
+                cellp = it->second;
+            }
+            if (cellp->modp()->hierBlock()) return false;
             // An instance connected to an interface is specialized after the interface
-            if (moduleItems(cellp->modp()).m_ifacePorts) return false;
+            if (!VN_IS(cellp->modp(), Module) || moduleItems(cellp->modp()).m_ifacePorts) {
+                keepUnaltered(cellp->modp());
+                return false;
+            }
             // Below this module, a defparam's value is registered when its module is
             // specialized, which is still to come
             if (modp != m_modp) {
                 for (const AstPin* const pinp : cellp->paramspList()) {
-                    if (!pinp->paramPath().empty()) return false;
+                    if (!pinp->paramPath().empty()) {
+                        keepUnaltered(cellp->modp());
+                        return false;
+                    }
                 }
             }
-            if (!cellp->paramsp()) {
+            // One with its defaults is specialized too, to its default clone, as the module it
+            // is specialized from is retired
+            if (!m_processor.isUnspecialized(cellp->modp())) {
                 modp = cellp->modp();
             } else if (!shared) {
                 // On an error, the instance keeps the module it is specialized from
-                m_processor.nodeDeparam(cellp, cellp->modp(), modp, modp->someInstanceName());
+                m_processor.nodeDeparam(cellp, cellp->modp(), modp,
+                                        modp->someInstanceName() + hierName);
                 modp = cellp->modp();
             } else {
-                // So specialize a copy of a shared instance, if that constifies no parameter
-                // value of the shared module
-                for (const AstPin* const pinp : cellp->paramspList()) {
-                    if (widthsInPlace(pinp)) return false;
-                }
+                // So specialize a copy of a shared instance, whose parameter values are read in
+                // the shared module
+                keepUnaltered(modp);
                 AstCell* const copyp = cellp->cloneTree(false);
                 cellp->addNextHere(copyp);
                 m_processor.nodeDeparam(copyp, copyp->modp(), modp, modp->someInstanceName());
@@ -6130,18 +6268,13 @@ class ParamVisitor final : public VNVisitor {
         const auto varIt = vars.find(xrefp->name());
         if (varIt == vars.end()) return false;
         AstVar* const varp = varIt->second;
-        AstNodeDType* const dtypep = varp->subDTypep();
         // Widthing a reference in the data type into an instance still to be specialized would
         // size the declaration in the module that instance is specialized from
-        if (dtypep && dtypep->exists([](const AstVarXRef*) { return true; })) return false;
-        if (modp->name() != modp->origName()) {
-            xrefp->varp(varp);
-            return true;
+        if (varp->subDTypep()
+            && varp->subDTypep()->exists([](const AstVarXRef*) { return true; })) {
+            return false;
         }
-        // The query reads a copy of the data type, if widthing that changes nothing in place
-        if (!dtypep || widthsInPlace(dtypep)) return false;
-        xrefp->replaceWith(dtypep->cloneTree(false));
-        VL_DO_DANGLING(pushDeletep(xrefp), xrefp);
+        xrefp->varp(varp);
         return true;
     }
 
@@ -6406,13 +6539,19 @@ class ParamVisitor final : public VNVisitor {
             expandCellArrayDimensions(nodep, ifaceVarp, nodep->rangep(), "", 0);
             m_nestedSpecializedModps.erase(m_modp);
             // The elements are plain instances, for type queries through them
-            const auto itemsIt = m_moduleItems.find(m_modp);
-            if (itemsIt != m_moduleItems.end()) {
+            std::unordered_map<std::string, AstCell*>* cellsp = nullptr;
+            if (!m_genScopes.empty()) {
+                if (m_genScopes.back().m_cellsFound) cellsp = &m_genScopes.back().m_cells;
+            } else {
+                const auto itemsIt = m_moduleItems.find(m_modp);
+                if (itemsIt != m_moduleItems.end()) cellsp = &itemsIt->second.m_cells;
+            }
+            if (cellsp) {
                 const string elemPrefix = nodep->name() + "__BRA__";
                 for (AstNode* itemp = nodep->nextp(); itemp; itemp = itemp->nextp()) {
                     AstCell* const elemp = VN_CAST(itemp, Cell);
                     if (!elemp || !VString::startsWith(elemp->name(), elemPrefix)) break;
-                    itemsIt->second.m_cells.emplace(elemp->name(), elemp);
+                    cellsp->emplace(elemp->name(), elemp);
                 }
             }
             if (ifaceVarp) {
@@ -6569,7 +6708,7 @@ class ParamVisitor final : public VNVisitor {
                     }
                 });
                 if (hasUnresolvedLparamXRef) return;
-                if (!specializeTypeQueryRefs(nodep->valuep())) {
+                if (!specializeTypeQueryRefs(nodep->valuep(), false)) {
                     v3Global.rootp()->pushDeferredParamVarp(nodep);
                     return;
                 }
@@ -6889,12 +7028,12 @@ class ParamVisitor final : public VNVisitor {
     void specializeGenCondTypeQueryRefs(AstNode* nodep) {
         std::vector<AstUnlinkedRef*> unlinkedps;
         nodep->foreach([&](AstAttrOf* attrp) {
-            if (attrp->attrType().isTypeQuery() && VN_IS(attrp->fromp(), UnlinkedRef)) {
-                unlinkedps.push_back(VN_AS(attrp->fromp(), UnlinkedRef));
-            }
+            if (!attrp->attrType().isTypeQuery()) return;
+            attrp->fromp()->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
         });
-        for (AstUnlinkedRef* const refp : unlinkedps) iterate(refp);
-        specializeTypeQueryRefs(nodep);
+        // Innermost first, as naming one replaces those within it
+        for (AstUnlinkedRef* const refp : vlstd::reverse_view(unlinkedps)) iterate(refp);
+        specializeTypeQueryRefs(nodep, true);
     }
 
     void iterateGenerateCond(AstNode* nodep) {
@@ -6973,8 +7112,10 @@ class ParamVisitor final : public VNVisitor {
                 m_generateHierName += "." + defparamBlockName(nodep->name());
                 m_genBlockp = nodep;
             }
+            m_genScopes.push_back({nodep, m_generateHierName, {}, false});
             iterateDefParams(nodep->itemsp());
             iterateChildren(nodep);
+            m_genScopes.pop_back();
         }
     }
     void visit(AstGenFor* nodep) override {  // LCOV_EXCL_LINE
@@ -7269,6 +7410,7 @@ public:
         relinkDots(paramVisitor.processor());
 
         // Retire every definition; only specializations reach later passes.
+        paramVisitor.processor().retargetToDefaultClones(netlistp);
         paramVisitor.processor().retireSourceModules(netlistp);
 
         resortNetlistModules(netlistp);
