@@ -2709,9 +2709,9 @@ private:
     // Append to fmt and argsp the solver name of the variable, object field or object exprp
     // selects by state indices, with each object of an array by its index or key as
     // createWriteVarForClassFields and the nested access path register it; false if a part of
-    // exprp is not one of these
+    // exprp is not one of these. The element select starSelp is named '*', by any index.
     static bool addSolverPathFormat(const AstNodeExpr* exprp, std::string& fmt,
-                                    AstNodeExpr*& argsp) {
+                                    AstNodeExpr*& argsp, const AstNodeExpr* starSelp = nullptr) {
         if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
             fmt += refp->name();
             return true;
@@ -2747,7 +2747,11 @@ private:
                         "Selects of a 'disable soft' variable are elements and members");
             return false;
         }
-        if (!addSolverPathFormat(fromp, fmt, argsp)) return false;
+        if (!addSolverPathFormat(fromp, fmt, argsp, starSelp)) return false;
+        if (exprp == starSelp) {
+            fmt += ".*";
+            return true;
+        }
         fmt += partFmt;
         if (!indexp) return true;
         FileLine* const fl = indexp->fileline();
@@ -7344,6 +7348,19 @@ private:
             return;
         }
         ++m_randIndexLowerings;
+        // Named as the member of any object of the array, which a disable soft of the member of
+        // one of them removes (see buildDisableSoftCallStmt)
+        {
+            std::string fmt;
+            AstNodeExpr* argsp = nullptr;
+            // Nothing is formatted below a part not named
+            if (addSolverPathFormat(nodep, fmt, argsp, selp)) {
+                AstSFormatF* const namep = new AstSFormatF{fl, fmt, false, argsp};
+                namep->dtypeSetString();
+                addElemName(nodep, namep);
+                VL_DO_DANGLING(namep->deleteTree(), namep);
+            }
+        }
         const ObjIndexIter chain = makeObjIndexLoop(sel, chainIndexTextp);
         AstMemberRef* const elemp = new AstMemberRef{fl, chain.elemSelp, nodep->varp()};
         elemp->dtypeFrom(nodep);
@@ -10165,6 +10182,7 @@ private:
     AstNodeStmt* buildDisableSoftCallStmt(AstConstraintExpr* nodep) {
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* keyp = nullptr;
+        std::vector<AstNodeExpr*> starKeyps;  // Names of the member of any object of an array
         if (const AstNodeVarRef* const vrefp = VN_CAST(nodep->exprp(), NodeVarRef)) {
             keyp = new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(vrefp->name())};
         } else if (const AstMemberRef* const mselp = VN_CAST(nodep->exprp(), MemberRef)) {
@@ -10185,6 +10203,24 @@ private:
             } else if (addSolverPathFormat(mselp, fmt, argsp)) {
                 keyp = argsp ? static_cast<AstNodeExpr*>(new AstSFormatF{fl, fmt, false, argsp})
                              : new AstConst{fl, AstConst::String{}, fmt};
+                // A soft constraint on the member of an object of an array selected by a random
+                // index may name it, and goes with it (see lowerRandIndexedObjectMember)
+                for (const AstNodeExpr* pathp = mselp; !VN_IS(pathp, VarRef);) {
+                    if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+                        if (isCapturedThisSel(refp)) break;
+                        pathp = refp->fromp();
+                        continue;
+                    }
+                    const AstNodeSel* const selp = VN_AS(pathp, NodeSel);
+                    std::string starFmt;
+                    AstNodeExpr* starArgsp = nullptr;
+                    UASSERT_OBJ(addSolverPathFormat(mselp, starFmt, starArgsp, selp), selp,
+                                "Element of a named path not named");
+                    AstSFormatF* const starp = new AstSFormatF{fl, starFmt, false, starArgsp};
+                    starp->dtypeSetString();
+                    starKeyps.push_back(starp);
+                    pathp = selp->fromp();
+                }
             } else {
                 // Nothing was formatted below the part not named
                 UASSERT_OBJ(!argsp, mselp, "Indices formatted for an unnamed object");
@@ -10200,11 +10236,19 @@ private:
                                          " array or queue.");
             return nullptr;
         }
-        AstCMethodHard* const callp = new AstCMethodHard{
-            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
-            VCMethod::RANDOMIZER_DISABLE_SOFT, keyp};
-        callp->dtypeSetVoid();
-        return callp->makeStmt();
+        starKeyps.insert(starKeyps.begin(), keyp);
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNodeExpr* const namep : starKeyps) {
+            AstCMethodHard* const callp = new AstCMethodHard{
+                fl,
+                new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_DISABLE_SOFT, namep};
+            callp->dtypeSetVoid();
+            stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+        }
+        return stmtsp->nextp()
+                   ? new AstBegin{fl, m_uniqueNames.get("__VdisableSoft"), stmtsp, true}
+                   : stmtsp;
     }
 
 public:
