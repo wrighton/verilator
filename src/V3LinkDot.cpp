@@ -5018,11 +5018,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
                        || VN_IS(foundp->nodep(), Module)) {  // if top
                 if (allowScope) {
                     ok = true;
-                    // Like a task used as scope (see below), a block in one is not in the text.
-                    // Only such a task leaves no text before a later component: 'pkg::' and
-                    // 'Cls::' also leave none, but no block follows them but through a task,
-                    // and what follows 'local::' is first.
-                    if (first || m_ds.m_dotPos != DP_SCOPE || !m_ds.m_dotText.empty()) {
+                    // Like a task used as scope (see below), a block in one is not in the text,
+                    // unlike an instance found above it. Only such a task leaves no text before a
+                    // later component: 'pkg::' and 'Cls::' also leave none, but no block follows
+                    // them but through a task, and what follows 'local::' is first.
+                    if (first || m_ds.m_dotPos != DP_SCOPE || !m_ds.m_dotText.empty()
+                        || !VN_IS(foundp->nodep(), NodeBlock)) {
                         m_ds.m_dotText = VString::dot(m_ds.m_dotText, ".", nodep->name());
                     }
                     m_ds.m_dotSymp = foundp;
