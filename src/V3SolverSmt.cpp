@@ -2584,15 +2584,17 @@ private:
 
             methodp->addPinsp(m_topNestedArrayMemberRefp);  // Variable
 
-            const AstNodeDType* const dtypep = varp->dtypep();  // Width
-            const size_t width = m_topNestedArrayMemberRefp->varp()->dtypep()->width();
+            // Of an array, the width of an element and its dimensions, as createSolverVarHandle
+            AstNodeDType* const dtypep = m_topNestedArrayMemberRefp->varp()->dtypep();
+            const size_t width = RandomizeUtil::arrayElementDTypep(dtypep)->width();
             methodp->addPinsp(new AstConst{dtypep->fileline(), AstConst::Unsized64{}, width});
 
             methodp->addPinsp(m_nestedNameFormatTopp);  // Solver name
             m_nestedNameFormatp = nullptr;
 
-            methodp->addPinsp(
-                new AstConst{dtypep->fileline(), AstConst::Unsized64{}, 0});  // Dimension
+            const uint32_t dimension
+                = dtypep->skipRefp()->isNonPackedArray() ? dtypep->dimensions(false).second : 0;
+            methodp->addPinsp(new AstConst{dtypep->fileline(), AstConst::Unsized64{}, dimension});
 
             m_topNestedArrayMemberRefp = nullptr;
             return methodp->makeStmt();
@@ -2626,6 +2628,15 @@ private:
         }
     };
     NestedAccessPath* m_nestedAccessp = nullptr;  // Indicates state of nested access
+    // Whether dtypep is, or is an unpacked array of, a dynamic array, queue or associative
+    // array
+    static bool holdsDynamicArray(const AstNodeDType* dtypep) {
+        for (dtypep = dtypep->skipRefp(); dtypep->isNonPackedArray();
+             dtypep = dtypep->subDTypep()->skipRefp()) {
+            if (!VN_IS(dtypep, UnpackArrayDType)) return true;
+        }
+        return false;
+    }
 
     // Reference to the static rand_mode array of a static variable's own class, if any
     AstVarRef* newStaticRandModeRefp(const AstVar* varp) const {
@@ -4841,6 +4852,9 @@ private:
         AstNodeExpr* constFormatp = newStateFormatp(memberRefp ? memberRefp->cloneTree(false)
                                                                : static_cast<AstNodeExpr*>(nodep),
                                                     m_nestedAccessp ? std::string{} : smtName);
+        // Then nodep is not in the expression; a global constraint keeps it for write_var
+        // processing
+        if (memberRefp && !isGlobalConstrained) pushDeletep(nodep);
         if (!randMode.usesMode) {
             exprp = new AstCond{varp->fileline(), handlesActivep, exprp, constFormatp};
             exprp->user1(true);  // Mark as formatted
@@ -4887,6 +4901,11 @@ private:
         AstDynArraySel* const atp = new AstDynArraySel{
             nodep->fileline(), randModeAccessp, new AstConst{nodep->fileline(), randMode.index}};
         atp->dtypeSetUInt32();
+        // On through a null handle on the path of a member, so the name, which reads nothing,
+        // is chosen, as the text is formatted before the check of the handles around it
+        if (AstNodeExpr* const handlesp = memberRefp ? newHandlesNonNullp(memberRefp) : nullptr) {
+            return new AstLogOr{varp->fileline(), new AstLogNot{varp->fileline(), handlesp}, atp};
+        }
         return atp;
     }
     // Split the select nodep of an integral element by the random index indexp, from the array
@@ -5318,10 +5337,17 @@ private:
                 = foreignStatic ? m_classp : getLeftmostVarModulep(memberRefp, varp);
             const bool inRandomize = memberRefp || structSelOrCMeth || foreignStatic;
             AstBegin* const initp = getInitp(varp, inRandomize, classp);
-            if (m_nestedAccessp) {
+            if (m_nestedAccessp && holdsDynamicArray(varp->dtypep())) {
+                // Freed with the path
+                exprp->v3warn(E_UNSUPPORTED,
+                              "Unsupported: Constraint reading a dynamic array, queue or"
+                              " associative array through a multi-dimensional array of class"
+                              " handles or a member object.");
+            } else if (m_nestedAccessp) {
                 AstStmtExpr* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
-                addMemberRefRegistration(writeVarStmtp, varp, memberRefp, smtName,
-                                         isGlobalConstrained ? randMode : RandomizeMode{}, initp);
+                // Written back as the rand_mode of the member, varp, in its object allows
+                addMemberRefRegistration(writeVarStmtp, varp, memberRefp, smtName, randMode,
+                                         initp);
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
             } else if (isMultiDimHandleArray(varp->dtypep())) {
@@ -8257,6 +8283,10 @@ private:
     }
     // True iff exprp is an element of a class's own instance mode array.
     bool isRandModeGate(const AstNodeExpr* exprp) const {
+        // Also one guarded by the handles on the path of its member (see newRandModeOnp)
+        if (const AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
+            if (VN_IS(orp->lhsp(), LogNot)) exprp = orp->rhsp();
+        }
         const AstDynArraySel* const atp = VN_CAST(exprp, DynArraySel);
         if (!atp) return false;
         const AstVar* varp = nullptr;
