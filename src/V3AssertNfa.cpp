@@ -8581,6 +8581,7 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
     // STATE
     bool m_inAssertion = false;  // Under an assertion; a declaration is lowered where used
     bool m_coverSeq = false;  // Under a cover sequence, which counts each match
+    bool m_coverProp = false;  // Under a cover property, which counts each attempt once
     bool m_propSpec = false;  // Visiting the children of an assertion, so its property spec
     bool m_endsProperty = false;  // The node visited ends a property
     bool m_followed = false;  // A later element of a sequence follows the node visited
@@ -8590,6 +8591,7 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
     size_t m_statLowered = 0;  // first_match replaced with a sequence of only its first end
     size_t m_statRemoved = 0;  // first_match replaced with its operand, deciding the same
     size_t m_statVisits = 0;  // Nodes visited, again or not, bounding the work of the pass
+    size_t m_statCoverTails = 0;  // Sequences ending a cover property replaced by first_match
 
     // METHODS
     // True if nodep is a property operator, whose operands are properties
@@ -8644,16 +8646,54 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
         return errp;
     }
 
+    // A cover property counts an attempt once, when it succeeds (IEEE 1800-2023 16.14.3), and
+    // a sequence ending the property succeeds on its first match: so a repetition range ending
+    // it is lowered as its first_match; other sequences of several matches have each match
+    // counted, as before (known limit)
+    void lowerCoverTail(AstNodeExpr* nodep) {
+        if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            lowerCoverTail(implp->rhsp());
+            return;
+        }
+        if (AstSClocked* const clockedp = VN_CAST(nodep, SClocked)) {
+            lowerCoverTail(clockedp->exprp());
+            return;
+        }
+        if (isPropertyOperator(nodep) || SvaNfaBuilder::hasOneLength(nodep, &m_lengths)) return;
+        if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            // `y ##m s`, y of one length, first matches where s does
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            AstNodeExpr* const prep = sexprp->preExprp();
+            if (delayp && delayp->isCycleDelay() && !delayp->isRangeDelay()
+                && (!prep || SvaNfaBuilder::hasOneLength(prep, &m_lengths))) {
+                lowerCoverTail(sexprp->exprp());
+                return;
+            }
+        }
+        // Only `x[*m:n]`, whose first match `x[*m]` has one length: a first match of several
+        // lengths would join attempts ending together, which are now each counted
+        if (!VN_IS(nodep, SConsRep) || !SvaNfaBuilder::canFirstMatch(nodep, false, &m_lengths)) {
+            return;
+        }
+        ++m_statCoverTails;
+        AstNodeExpr* const newp = SvaNfaBuilder::newFirstMatch(nodep);
+        newp->user1(true);
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+
     // VISITORS
     void visit(AstNodeCoverOrAssert* nodep) override {
         ++m_statVisits;
         if (nodep->user1SetOnce()) return;
         VL_RESTORER(m_inAssertion);
         VL_RESTORER(m_coverSeq);
+        VL_RESTORER(m_coverProp);
         VL_RESTORER(m_propSpec);
         m_inAssertion = true;
         const AstCover* const coverp = VN_CAST(nodep, Cover);
         m_coverSeq = coverp && coverp->isCoverSeq();
+        m_coverProp = coverp && !coverp->isCoverSeq();
         m_propSpec = true;
         iterateChildren(nodep);
     }
@@ -8667,6 +8707,7 @@ class AssertNfaFirstMatchVisitor final : public VNVisitor {
         iterateWith(nodep->disablep(), false, false);
         iterateWith(nodep->propp(), endsProperty, false);
         iterateWith(nodep->matchCountp(), false, false);
+        if (m_propSpec && m_coverProp) lowerCoverTail(nodep->propp());
     }
     void visit(AstSExpr* nodep) override {
         ++m_statVisits;
@@ -8726,6 +8767,7 @@ public:
         V3Stats::addStatSum("Assertions, NFA first_match lowered", m_statLowered);
         V3Stats::addStatSum("Assertions, NFA first_match removed", m_statRemoved);
         V3Stats::addStatSum("Assertions, NFA first_match visits", m_statVisits);
+        V3Stats::addStatSum("Assertions, NFA cover property tails lowered", m_statCoverTails);
         V3Stats::addStatSum("Assertions, NFA first_match lengths found", m_lengths.size());
     }
 };
