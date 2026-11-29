@@ -1110,7 +1110,17 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_WAIT_FOREVER,                 "waitForever",            false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(UNPACKED_ASSIGN,                    "assign",                 false,  CLEAN,  false,      "r") \
     macro(UNPACKED_FILL,                      "fill",                   false,  CLEAN,  false,      "r") \
-    macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r")
+    macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r") \
+    macro(RANDOMIZER_INLINE_BEGIN,            "inline_begin",           false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_INLINE_CAPTURE,          "inline_capture",         false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_INLINE_LOAD,             "inline_load",            false,  CLEAN,  false,      "rw") \
+    macro(RANDOMIZER_INLINE_PIN,              "inline_pin",             false,  CLEAN,  false,      "rrr") \
+    macro(RANDOMIZER_INLINE_RESIZE,           "inline_resize",          false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_SITE,             "inline_site",            false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_SIZED,            "inline_sized",           false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_VARS_BEGIN,       "inline_vars_begin",      false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_VARS_END,         "inline_vars_end",        false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_RELEASE_INLINE,          "release_inline",         false,  CLEAN,  false,      "r")
 // clang-format on
 
 class VCMethod final {

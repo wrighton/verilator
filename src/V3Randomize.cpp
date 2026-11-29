@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -57,6 +58,10 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // General file-level definitions
 
 static constexpr const char* BASIC_RANDOMIZE_FUNC_NAME = "__VBasicRand";
+// How the randomize() of the object's class resizes arrays, see V3SolverLowering::arraySizing
+static constexpr const char* ARRAY_SIZING_FUNC_NAME = "__VrandSizes";
+// The randomization of randomize() without pre_randomize() and post_randomize()
+static constexpr const char* NO_CALLBACKS_FUNC_NAME = "__VrandNoCb";
 
 using ActiveSet = std::unordered_set<const AstClass*>;
 
@@ -1219,6 +1224,20 @@ class RandomizeVisitor final : public VNVisitor {
 
     // STATE
     V3UniqueNames m_inlineUniqueNames;  // For generating unique function names
+    VDouble0 m_statInlineFuncs;  // Functions made for 'randomize() with' calls
+    VDouble0 m_statNoCbFuncs;  // Randomizations without callbacks made
+    // Classes directly extending a class
+    std::unordered_map<const AstClass*, std::vector<AstClass*>> m_derivedps;
+    // Whether classes extending a class constrain arrays, see classesConstrainArrays
+    std::unordered_map<const AstClass*, bool> m_classesConstrainArrays;
+    // Classes declaring constraints on arrays, found before the constraints are lowered
+    std::unordered_set<const AstClass*> m_arrayConstrainers;
+    // Classes 'randomize() with' calls through a handle of which lowerInlineDelegated lowered
+    std::vector<AstClass*> m_inlineSetupClassps;
+    std::unordered_set<const AstClass*> m_inlineSetupClassSet;  // As m_inlineSetupClassps
+    // Classes whose randomization a 'randomize() with' call through a handle of a class they
+    // extend delegates to, see newDelegatingRandomizeFunc
+    std::unordered_set<const AstClass*> m_noCbClassps;
     V3UniqueNames m_randArrayUniqueNames{"__Vrandarr"};  // Random array loop indices
     V3UniqueNames m_modeUniqueNames{"__Vmode"};  // For generating unique rand/constraint
                                                  // mode state var names
@@ -2457,8 +2476,17 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
-        AstNodeExpr* const beginValp
-            = m_solverp->lowerClassRandomize(nodep, randomizep, randModeVarp);
+        // The randomization a delegating 'randomize() with' call runs (see
+        // newDelegatingRandomizeFunc), which randomize() runs between the callbacks
+        AstFunc* const solvep
+            = m_noCbClassps.count(nodep)
+                  ? V3Randomize::newRandomizeFunc(m_memberMap, nodep, NO_CALLBACKS_FUNC_NAME)
+                  : randomizep;
+        if (solvep != randomizep) {
+            randomizep->addStmtsp(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                                new AstFuncRef{fl, solvep}});
+        }
+        AstNodeExpr* const beginValp = m_solverp->lowerClassRandomize(nodep, solvep, randModeVarp);
 
         AstFunc* const basicRandomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_FUNC_NAME);
@@ -2466,23 +2494,23 @@ class RandomizeVisitor final : public VNVisitor {
         // A basicFirst owner basic-randomizes first, then the solver overrides the
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
-        AstVarRef* const fvarRefp = new AstVarRef{fl, fvarp, VAccess::WRITE};
-        randomizep->addStmtsp(new AstAssign{
+        AstVarRef* const fvarRefp = new AstVarRef{fl, solvep->fvarp(), VAccess::WRITE};
+        solvep->addStmtsp(new AstAssign{
             fl, fvarRefp, basicFirst ? new AstFuncRef{fl, basicRandomizep} : beginValp});
 
         // Back-end statements after the solver result; emit them after whichever
         // assignment below holds the solver call.
-        if (!basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
+        if (!basicFirst) m_solverp->addAfterClassSolve(nodep, solvep);
 
         AstVarRef* const fvarRefReadp = fvarRefp->cloneTree(false);
         fvarRefReadp->access(VAccess::READ);
 
         AstNodeExpr* const secondHalfp
             = basicFirst ? beginValp : new AstFuncRef{fl, basicRandomizep};
-        randomizep->addStmtsp(new AstAssign{fl, fvarRefp->cloneTree(false),
-                                            new AstAnd{fl, fvarRefReadp, secondHalfp}});
+        solvep->addStmtsp(new AstAssign{fl, fvarRefp->cloneTree(false),
+                                        new AstAnd{fl, fvarRefReadp, secondHalfp}});
 
-        if (basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
+        if (basicFirst) m_solverp->addAfterClassSolve(nodep, solvep);
 
         // Call nested post_randomize on rand class-type members (IEEE 18.4.1)
         AstNodeStmt* postp = nullptr;
@@ -2777,8 +2805,35 @@ class RandomizeVisitor final : public VNVisitor {
             iterate(classp);
         }
 
-        AstFunc* const randomizeFuncp = V3Randomize::newRandomizeFunc(
-            m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
+        // Through a handle of a class others constraining arrays extend, an object of a class
+        // constraining or resizing arrays is randomized by its own randomization, with these
+        // constraints
+        AstArg* argsp = nullptr;
+        AstFunc* const randomizeFuncp
+            = classesConstrainArrays(classp)
+                  ? newDelegatingRandomizeFunc(nodep, classp, withp, argsp)
+                  : newInlineRandomizeFunc(nodep, classp, m_inlineUniqueNames.get(nodep), withp,
+                                           argsp);
+
+        // Replace the node with a call to that function
+        nodep->name(randomizeFuncp->name());
+        nodep->addArgsp(argsp);
+        nodep->taskp(randomizeFuncp);
+        nodep->dtypeFrom(randomizeFuncp->dtypep());
+        nodep->classOrPackagep(classp);
+        UINFO(9, "Added `%s` randomization procedure");
+        wrapRandomizeCallWithNullGuard(nodep);
+        VL_DO_DANGLING(withp->deleteTree(), withp);
+    }
+    // The function of classp for 'randomize() with' nodep of the constraints of withp, named
+    // name; argsr is set to the arguments a call of it passes, and *capturedpr, if given, to a
+    // copy of the captured constraints
+    AstFunc* newInlineRandomizeFunc(AstNodeFTaskRef* nodep, AstClass* classp, const string& name,
+                                    AstWith* withp, AstArg*& argsr,
+                                    AstNode** capturedpr = nullptr) {
+        AstFunc* const randomizeFuncp
+            = V3Randomize::newRandomizeFunc(m_memberMap, classp, name, false);
+        ++m_statInlineFuncs;
 
         // A base-handle `randomize() with` must still reach a derived
         // pre/post_randomize. Route them through per-class virtual wrappers
@@ -2806,6 +2861,7 @@ class RandomizeVisitor final : public VNVisitor {
         const CaptureVisitor captured{withp->exprp(), m_modp, classp, !VN_IS(nodep, MethodCall)};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
+        if (capturedpr) *capturedpr = withp->exprp()->cloneTree(true);
 
         AstFunc* const basicRandomizeFuncp
             = V3Randomize::newRandomizeFunc(m_memberMap, classp, BASIC_RANDOMIZE_FUNC_NAME);
@@ -2830,16 +2886,136 @@ class RandomizeVisitor final : public VNVisitor {
                                                 ? newVirtualPrePostCall(classp, "post_randomize")
                                                 : newPrePostCall(classp, "post_randomize"));
         addPostRandomizeStmts(randomizeFuncp, postp);
-
-        // Replace the node with a call to that function
-        nodep->name(randomizeFuncp->name());
-        nodep->addArgsp(captured.getArgs());
-        nodep->taskp(randomizeFuncp);
-        nodep->dtypeFrom(randomizeFuncp->dtypep());
-        nodep->classOrPackagep(classp);
-        UINFO(9, "Added `%s` randomization procedure");
-        wrapRandomizeCallWithNullGuard(nodep);
-        VL_DO_DANGLING(withp->deleteTree(), withp);
+        argsr = captured.getArgs();
+        return randomizeFuncp;
+    }
+    // Whether a constraint classp declares reads an array, or sizes one
+    static bool declaresArrayConstraints(AstClass* const classp) {
+        bool reads = false;
+        classp->foreachMember([&](const AstClass* const ownerp, AstConstraint* const constrp) {
+            if (ownerp != classp) return;
+            constrp->foreach([&](const AstNodeVarRef* const refp) {
+                reads |= VN_IS(refp->varp()->dtypep()->skipRefp(), NodeArrayDType)
+                         || VN_IS(refp->varp()->dtypep()->skipRefp(), DynArrayDType)
+                         || VN_IS(refp->varp()->dtypep()->skipRefp(), QueueDType);
+            });
+            constrp->foreach([&](const AstCMethodHard* const methodp) {
+                reads |= methodp->method() == VCMethod::DYN_SIZE;
+            });
+        });
+        return reads;
+    }
+    // Whether classes extending classp have constraints on arrays
+    bool classesConstrainArrays(AstClass* const classp) {
+        const auto it = m_classesConstrainArrays.find(classp);
+        if (it != m_classesConstrainArrays.end()) return it->second;
+        bool constrains = false;
+        for (AstClass* const derivedp : derivedClasses(classp)) {
+            constrains |= m_arrayConstrainers.count(derivedp) != 0;
+        }
+        m_classesConstrainArrays.emplace(classp, constrains);
+        return constrains;
+    }
+    // The classes extending classp, at any depth
+    std::vector<AstClass*> derivedClasses(AstClass* const classp) const {
+        std::vector<AstClass*> classps{classp};
+        for (size_t i = 0; i < classps.size(); ++i) {
+            const auto it = m_derivedps.find(classps[i]);
+            if (it == m_derivedps.end()) continue;
+            classps.insert(classps.end(), it->second.begin(), it->second.end());
+        }
+        classps.erase(classps.begin());
+        return classps;
+    }
+    // The function for 'randomize() with' nodep of the constraints of withp through a handle of
+    // classp, which classes constraining arrays extend. An object of a class constraining or
+    // resizing arrays is randomized by its own randomization, with these constraints, between
+    // the callbacks; others by the function of newInlineRandomizeFunc. argsr is set as there.
+    AstFunc* newDelegatingRandomizeFunc(AstNodeFTaskRef* nodep, AstClass* classp, AstWith* withp,
+                                        AstArg*& argsr) {
+        FileLine* const fl = nodep->fileline();
+        AstFunc* const funcp = V3Randomize::newRandomizeFunc(
+            m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
+        ++m_statInlineFuncs;
+        AstNode* capturedp = nullptr;
+        AstFunc* const inlineFuncp = newInlineRandomizeFunc(
+            nodep, classp, m_inlineUniqueNames.get(nodep), withp, argsr, &capturedp);
+        // The same arguments, which it passes on, or captures for the delegated setup
+        std::vector<std::pair<AstVar*, AstVar*>> captures;
+        AstArg* passp = nullptr;
+        for (AstNode* itemp = inlineFuncp->declsp(); itemp; itemp = itemp->nextp()) {
+            AstVar* const argp = VN_CAST(itemp, Var);
+            if (!argp || !argp->isIO() || argp->isFuncReturn()) continue;
+            AstVar* const passedp = argp->cloneTree(false);
+            funcp->addDeclsp(passedp);
+            captures.emplace_back(argp, passedp);
+            passp = AstNode::addNext(
+                passp, new AstArg{fl, "", new AstVarRef{fl, passedp, VAccess::READ}});
+        }
+        AstVar* const fvarp = funcp->fvarp();
+        AstVar* const sizingVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsizing",
+                                              classp->findBitDType(32, 32, VSigning::SIGNED)};
+        sizingVarp->funcLocal(true);
+        funcp->addDeclsp(sizingVarp);
+        funcp->addStmtsp(
+            new AstAssign{fl, new AstVarRef{fl, sizingVarp, VAccess::WRITE},
+                          new AstFuncRef{fl, V3Randomize::newRandomizeFunc(
+                                                 m_memberMap, classp, ARRAY_SIZING_FUNC_NAME)}});
+        // The callbacks, also of a derived class (IEEE 1800-2023 18.6.2)
+        AstNodeStmt* delegatedp = newVirtualPrePostCall(classp, "pre_randomize");
+        AstNodeStmt* postp = newVirtualPrePostCall(classp, "post_randomize");
+        if (classHasRandClassMembers(classp)) {
+            // The callbacks of the rand object members, which the inline function populated
+            delegatedp->addNext(
+                (new AstTaskRef{fl, getCreateNestedCallbackTask(classp, "pre")})->makeStmt());
+            postp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                (new AstTaskRef{fl, getCreateNestedCallbackTask(classp, "post")})->makeStmt(),
+                postp);
+        }
+        delegatedp->addNext(m_solverp->lowerInlineDelegated(
+            nodep, classp, funcp, capturedp, captures,
+            V3Randomize::newRandomizeFunc(m_memberMap, classp, NO_CALLBACKS_FUNC_NAME),
+            sizingVarp));
+        delegatedp->addNext(new AstIf{fl, new AstVarRef{fl, fvarp, VAccess::READ}, postp});
+        if (m_inlineSetupClassSet.insert(classp).second) m_inlineSetupClassps.push_back(classp);
+        funcp->addStmtsp(new AstIf{fl,
+                                   new AstNeq{fl, new AstVarRef{fl, sizingVarp, VAccess::READ},
+                                              new AstConst{fl, AstConst::WidthedValue{}, 32, 0}},
+                                   delegatedp,
+                                   new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                                 new AstFuncRef{fl, inlineFuncp, passp}}});
+        return funcp;
+    }
+    // Have each class at or below a class 'randomize() with' calls delegate through run the
+    // setups of the calls, and give how its randomization resizes arrays
+    void addInlineDelegation() {
+        for (AstClass* const classp : m_inlineSetupClassps) {
+            std::vector<AstClass*> classps = derivedClasses(classp);
+            classps.push_back(classp);
+            m_solverp->addInlineSetupCalls(classp, classps);
+            for (AstClass* const sizerp : classps) {
+                if (!m_memberMap.findMember(sizerp, "randomize")) continue;
+                AstFunc* const funcp
+                    = V3Randomize::newRandomizeFunc(m_memberMap, sizerp, ARRAY_SIZING_FUNC_NAME);
+                if (!funcp->stmtsp()) {
+                    // A class constraining arrays below classp, or extending one, has its
+                    // randomize() solve the calls even if it resizes none
+                    bool below = false;
+                    for (AstClass* basep = sizerp; !below && basep != classp;
+                         basep = basep->extendsp()->classp()) {
+                        below = m_arrayConstrainers.count(basep) != 0;
+                    }
+                    const uint32_t sizing = m_solverp->arraySizing(sizerp);
+                    FileLine* const fl = sizerp->fileline();
+                    funcp->addStmtsp(
+                        new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                      new AstConst{fl, AstConst::WidthedValue{}, 32,
+                                                   sizing  ? sizing
+                                                   : below ? 2U
+                                                           : 0U}});
+                }
+            }
+        }
     }
     void visit(AstConstraint* nodep) override {
         VL_RESTORER(m_constraintp);
@@ -2882,12 +3058,48 @@ public:
             });
         });
 
+        nodep->foreach([&](AstClass* const classp) {
+            if (declaresArrayConstraints(classp)) m_arrayConstrainers.insert(classp);
+            const AstClassExtends* const extendsp = classp->extendsp();
+            if (extendsp && !extendsp->isImplements()) {
+                m_derivedps[extendsp->classp()].push_back(classp);
+            }
+        });
+        // Classes 'randomize() with' calls through a handle of a class they extend delegate to
+        std::unordered_set<const AstClass*> handleClassps;
+        const auto addDelegates = [&](AstClass* const classp) {
+            if (!handleClassps.insert(classp).second || !classesConstrainArrays(classp)) return;
+            std::vector<AstClass*> classps = derivedClasses(classp);
+            classps.push_back(classp);
+            for (AstClass* const delegatep : classps) {
+                if (delegatep->user1() && m_noCbClassps.insert(delegatep).second) {
+                    V3Randomize::newRandomizeFunc(m_memberMap, delegatep, NO_CALLBACKS_FUNC_NAME);
+                    ++m_statNoCbFuncs;
+                }
+            }
+        };
+        nodep->foreach([&](AstMethodCall* const callp) {
+            if (callp->name() != "randomize" || !callp->withp()) return;
+            if (AstClassRefDType* const refDTypep
+                = VN_CAST(callp->fromp()->dtypep()->skipRefp(), ClassRefDType)) {
+                addDelegates(refDTypep->classp());
+            }
+        });
+        nodep->foreach([&](AstClass* const classp) {
+            classp->foreach([&](const AstFuncRef* const refp) {
+                if (refp->name() == "randomize" && refp->withp()) addDelegates(classp);
+            });
+        });
         iterate(nodep);
+        addInlineDelegation();
         nodep->foreach([&](AstConstraint* constrp) {
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
     }
-    ~RandomizeVisitor() override = default;
+    ~RandomizeVisitor() override {
+        V3Stats::addStatSum("Randomize, randomize() with functions", m_statInlineFuncs);
+        V3Stats::addStatSum("Randomize, randomizations without callbacks", m_statNoCbFuncs);
+    }
 };
 
 //######################################################################

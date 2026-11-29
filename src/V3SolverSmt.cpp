@@ -75,6 +75,14 @@ public:
 
     // Create __Vsetup_constraints function if non existant inside memberMap,
     // if existant return one already present
+    // The function of classp registering the variables of its randomization: its randomization
+    // without callbacks, if it has one, else its randomize()
+    static AstFunc* registrationsFuncp(AstNodeModule* classp, VMemberMap& memberMap) {
+        if (AstFunc* const funcp = VN_CAST(memberMap.findMember(classp, "__VrandNoCb"), Func)) {
+            return funcp;
+        }
+        return VN_CAST(memberMap.findMember(classp, "randomize"), Func);
+    }
     static AstTask* getCreateConstraintSetupFunc(AstClass* classp, VMemberMap& memberMap) {
         static const char* const name = "__Vsetup_constraints";
         AstTask* setupAllTaskp = VN_AS(memberMap.findMember(classp, name), Task);
@@ -943,8 +951,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             return newInitBlockp(m_setupTaskp);
         }
         if (memberrefOrStructSel) {
-            if (AstNodeFTask* const taskp
-                = VN_AS(m_memberMap.findMember(classp, "randomize"), NodeFTask)) {
+            if (AstNodeFTask* const taskp = SmtUtil::registrationsFuncp(classp, m_memberMap)) {
                 return newInitBlockp(taskp);
             }
             // Inherited rand members may belong to a base class
@@ -3111,6 +3118,11 @@ class SolverSmtLowering final : public V3SolverLowering {
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    // Classes whose randomize() solves array sizes before its final solve
+    std::unordered_set<const AstClass*> m_sizePhaseClasses;
+    // Task of a class running the setup of a 'randomize() with' call through a handle of it
+    std::unordered_map<const AstClass*, AstTask*> m_inlineSetupTasks;
+    uint32_t m_inlineSites = 0;  // 'randomize() with' calls lowered by lowerInlineDelegated
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
 
     // METHODS
@@ -4197,7 +4209,7 @@ public:
                 collectSizeConstrainedArrays(parentClassp, sizeArrayVars);
                 while (parentClassp) {
                     AstFunc* const parentRandomizep
-                        = VN_CAST(m_memberMap.findMember(parentClassp, "randomize"), Func);
+                        = SmtUtil::registrationsFuncp(parentClassp, m_memberMap);
                     if (parentRandomizep) copyVariableRegistrations(parentRandomizep, randomizep);
                     parentClassp
                         = parentClassp->extendsp() ? parentClassp->extendsp()->classp() : nullptr;
@@ -4228,6 +4240,7 @@ public:
             randomizep->addStmtsp(setupTaskRefp->makeStmt());
 
             if (!sizeArrayVars.empty()) {
+                m_sizePhaseClasses.insert(nodep);
                 AstVar* const sizeOkVarp
                     = addSizeSolvep(randomizep, genp, randModeVarp, sizeArrayVars);
                 if (AstTask* const resizeAllTaskp
@@ -4284,6 +4297,240 @@ public:
             randomizep->addStmtsp(resizeTaskRefp->makeStmt());
         }
     }
+    uint32_t arraySizing(AstClass* classp) const override {
+        if (m_sizePhaseClasses.count(classp)) return 2;
+        return m_memberMap.findMember(classp, "__Vresize_constrained_arrays") ? 1 : 0;
+    }
+    static AstNodeStmt* newGenCallp(AstVar* genp, VCMethod method, AstNodeExpr* argsp = nullptr) {
+        FileLine* const fl = genp->fileline();
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            method, argsp};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
+    static AstCMethodHard* newGenExprp(FileLine* fl, AstVar* genp, VCMethod method) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            method};
+        callp->dtypeSetBit();
+        return callp;
+    }
+    // The task of classp that runs the setup of the 'randomize() with' call in progress through a
+    // handle of it, see lowerInlineDelegated
+    AstTask* getCreateInlineSetupTask(AstClass* const classp) {
+        AstTask*& taskpr = m_inlineSetupTasks[classp];
+        if (!taskpr) {
+            taskpr = new AstTask{classp->fileline(), "__Vrandwith_setup"};
+            taskpr->classMethod(true);
+            classp->addMembersp(taskpr);
+            m_memberMap.insert(classp, taskpr);
+        }
+        return taskpr;
+    }
+    void addInlineSetupCalls(AstClass* classp, const std::vector<AstClass*>& classps) override {
+        AstTask* const taskp = getCreateInlineSetupTask(classp);
+        for (AstClass* const setupClassp : classps) {
+            if (AstTask* const setupp
+                = VN_CAST(m_memberMap.findMember(setupClassp, "__Vsetup_constraints"), Task)) {
+                AstTaskRef* const callp = new AstTaskRef{classp->fileline(), taskp};
+                callp->classOrPackagep(classp);
+                setupp->addStmtsp(callp->makeStmt());
+            }
+        }
+    }
+    // The values a 'randomize() with' call captures, each loaded by setupTaskp, which runs its
+    // setup setupsp, from the variable of the call's function holding it (see
+    // VlRandomizer::inline_load); the captures are added to capturesr
+    AstNodeStmt* newInlineLoadsp(FileLine* fl, AstVar* genp, AstTask* setupTaskp,
+                                 AstNodeStmt* setupsp,
+                                 const std::vector<std::pair<AstVar*, AstVar*>>& captures,
+                                 AstNodeStmt*& capturesr) {
+        AstNodeStmt* loadsp = nullptr;
+        std::unordered_map<const AstVar*, AstVar*> localps;
+        uint32_t index = 0;
+        for (const auto& capture : captures) {
+            AstVar* const localp = capture.first->cloneTree(false);
+            localp->name(m_uniqueNames.get(capture.first->name()));
+            localp->direction(VDirection::NONE);
+            setupTaskp->addDeclsp(localp);
+            localps.emplace(capture.first, localp);
+            loadsp = AstNode::addNext(loadsp,
+                                      newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_LOAD,
+                                                  AstNode::addNext<AstNodeExpr, AstNodeExpr>(
+                                                      new AstConst{fl, index++},
+                                                      new AstVarRef{fl, localp, VAccess::WRITE})));
+            capturesr = AstNode::addNext(
+                capturesr, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_CAPTURE,
+                                       new AstVarRef{fl, capture.second, VAccess::READ}));
+        }
+        setupsp->foreachAndNext([&](AstNodeVarRef* const refp) {
+            const auto it = localps.find(refp->varp());
+            if (it != localps.end()) refp->varp(it->second);
+        });
+        return loadsp;
+    }
+    // The setup of the captured constraints of a 'randomize() with' call through a handle of
+    // classp: once the sizes are solved, it resizes the arrays the constraints size (sizedr),
+    // and pins the sizes of the arrays they read (readr) for the solve after
+    AstNodeStmt* newInlineSetupp(FileLine* fl, AstClass* classp, AstVar* genp,
+                                 AstNode* capturedTreep, VInsertionSet<AstVar*>& sizedr,
+                                 VInsertionSet<AstVar*>& readr) {
+        capturedTreep->foreachAndNext([&](AstVarRef* const refp) {
+            AstVar* const varp = refp->varp();
+            const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+            if (varp->isClassMember() && varp->rand().isRandomizable()
+                && (VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType))) {
+                readr.insert(varp);
+            }
+        });
+        std::vector<AstCMethodHard*> sizeMethodps;
+        capturedTreep->foreachAndNext([&](AstCMethodHard* methodp) {
+            if (methodp->method() == VCMethod::DYN_SIZE && !SmtUtil::isSolveBeforeItem(methodp)) {
+                sizeMethodps.push_back(methodp);
+            }
+        });
+        AstNodeStmt* resizesp = nullptr;
+        for (AstCMethodHard* const methodp : sizeMethodps) {
+            AstVarRef* const varRefp = VN_CAST(methodp->fromp(), VarRef);
+            if (!varRefp || !varRefp->varp()->rand().isRandomizable()) continue;
+            AstVar* const arrVarp = varRefp->varp();
+            bool wasCreated = false;
+            AstVar* const sizeVarp = createOrGetSizeVar(VN_AS(arrVarp->user2p(), Class), arrVarp,
+                                                        fl, methodp->findIntDType(), wasCreated);
+            if (sizedr.insert(arrVarp)) {
+                capturedTreep->addNext(createSizeGteZeroConstraint(fl, sizeVarp, varRefp));
+                AstCMethodHard* const resizep = new AstCMethodHard{
+                    fl, buildMemberRefExprp(varRefp, arrVarp), VCMethod::DYN_RESIZE,
+                    buildMemberRefExprp(varRefp, sizeVarp)};
+                resizep->dtypeSetVoid();
+                resizesp = AstNode::addNext(resizesp, resizep->makeStmt());
+            }
+            methodp->replaceWith(buildMemberRefExprp(varRefp, sizeVarp));
+            VL_DO_DANGLING(methodp->deleteTree(), methodp);
+        }
+        AstNodeStmt* setupsp = nullptr;
+        if (resizesp) {
+            setupsp = new AstIf{fl, newGenExprp(fl, genp, VCMethod::RANDOMIZER_INLINE_SIZED),
+                                resizesp};
+        }
+        setupsp
+            = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_VARS_BEGIN));
+        AstBegin* const holderp = SmtUtil::newItemsHolderp(fl, capturedTreep);
+        AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
+        setupsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(setupsp, setupBlockp);
+        VInsertionSet<AstVar*> allSizeArrays;
+        expandUniqueElementList(holderp->declsp());
+        ConstraintExprVisitor{classp,
+                              m_memberMap,
+                              holderp->declsp(),
+                              setupBlockp,
+                              genp,
+                              RandModeVars::randModeVarp(classp),
+                              m_writtenVars,
+                              &m_uniqueConstraintId,
+                              m_uniqueNames,
+                              nullptr,
+                              &allSizeArrays};
+        SmtUtil::replaceWithLowered(holderp);
+        setupsp
+            = AstNode::addNext(setupsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_VARS_END));
+        // Each array the constraints read keeps its size, once the sizes are solved
+        AstNodeStmt* pinsp = nullptr;
+        for (AstVar* const arrVarp : readr) {
+            AstVar* const sizeVarp = VN_CAST(arrVarp->user4p(), Var);
+            if (!sizeVarp) continue;  // No constraint sizes it
+            AstCMethodHard* const pinp = new AstCMethodHard{
+                fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_INLINE_PIN};
+            pinp->dtypeSetVoid();
+            AstCExpr* const namep
+                = new AstCExpr{fl, AstCExpr::Pure{}, "\"" + sizeVarp->name() + "\""};
+            namep->dtypeSetUInt32();
+            pinp->addPinsp(namep);
+            pinp->addPinsp(
+                new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(sizeVarp->width())});
+            AstCMethodHard* const sizep = new AstCMethodHard{
+                fl,
+                new AstVarRef{fl, VN_AS(arrVarp->user2p(), NodeModule), arrVarp, VAccess::READ},
+                VCMethod::DYN_SIZE};
+            sizep->dtypeSetUInt32();
+            pinp->addPinsp(sizep);
+            pinsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(pinsp, pinp->makeStmt());
+        }
+        if (pinsp) {
+            setupsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                setupsp,
+                new AstIf{fl, newGenExprp(fl, genp, VCMethod::RANDOMIZER_INLINE_SIZED), pinsp});
+        }
+        return setupsp;
+    }
+    AstNodeStmt* lowerInlineDelegated(AstNodeFTaskRef* nodep, AstClass* classp, AstFunc* sitep,
+                                      AstNode* capturedTreep,
+                                      const std::vector<std::pair<AstVar*, AstVar*>>& captures,
+                                      AstFunc* noCbFuncp, AstVar* sizingVarp) override {
+        FileLine* const fl = nodep->fileline();
+        AstVar* const genp = SmtUtil::getRandomGenerator(classp);
+        UASSERT_OBJ(genp, nodep, "No generator in a class others constrain arrays of");
+        const uint32_t site = ++m_inlineSites;
+        AstTask* const setupTaskp = getCreateInlineSetupTask(classp);
+        VInsertionSet<AstVar*> sizedps;
+        VInsertionSet<AstVar*> readps;
+        AstNodeStmt* setupsp = newInlineSetupp(fl, classp, genp, capturedTreep, sizedps, readps);
+        AstNodeStmt* capturesp = nullptr;
+        setupsp = AstNode::addNext(
+            newInlineLoadsp(fl, genp, setupTaskp, setupsp, captures, capturesp), setupsp);
+        AstCMethodHard* const siteExprp = newGenExprp(fl, genp, VCMethod::RANDOMIZER_INLINE_SITE);
+        siteExprp->dtypeSetUInt32();
+        setupTaskp->addStmtsp(
+            new AstIf{fl, new AstEq{fl, siteExprp, new AstConst{fl, site}}, setupsp});
+        // The arrays the call sizes, which a failed call leaves as they were
+        AstNodeStmt* savesp = nullptr;
+        AstNodeStmt* restoresp = nullptr;
+        for (AstVar* const arrVarp : sizedps) {
+            AstVar* const savedp = new AstVar{fl, VVarType::BLOCKTEMP,
+                                              m_uniqueNames.get("__Vresized"), arrVarp->dtypep()};
+            savedp->funcLocal(true);
+            sitep->addDeclsp(savedp);
+            AstNodeModule* const arrModp = VN_AS(arrVarp->user2p(), NodeModule);
+            savesp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                savesp, new AstAssign{fl, new AstVarRef{fl, savedp, VAccess::WRITE},
+                                      new AstVarRef{fl, arrModp, arrVarp, VAccess::READ}});
+            restoresp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                restoresp, new AstAssign{fl, new AstVarRef{fl, arrModp, arrVarp, VAccess::WRITE},
+                                         new AstVarRef{fl, savedp, VAccess::READ}});
+        }
+        AstVar* const fvarp = sitep->fvarp();
+        AstNodeStmt* stmtsp = savesp;
+        stmtsp = AstNode::addNext(
+            stmtsp, newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_BEGIN, new AstConst{fl, site}));
+        stmtsp = AstNode::addNext(stmtsp, capturesp);
+        stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+            stmtsp, new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                  new AstFuncRef{fl, noCbFuncp}});
+        if (!readps.empty()) {
+            // Randomized again with the sizes it solved, by a class that resizes its arrays
+            // after its only solve, so the constraints read the arrays it resized
+            AstNodeStmt* const againp = newGenCallp(genp, VCMethod::RANDOMIZER_INLINE_RESIZE);
+            againp->addNext(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                          new AstFuncRef{fl, noCbFuncp}});
+            AstNodeExpr* const kindp
+                = new AstEq{fl, new AstVarRef{fl, sizingVarp, VAccess::READ},
+                            new AstConst{fl, AstConst::WidthedValue{}, 32, 1}};
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                stmtsp,
+                new AstIf{fl, new AstLogAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, kindp},
+                          againp});
+        }
+        stmtsp = AstNode::addNext(stmtsp, newGenCallp(genp, VCMethod::RANDOMIZER_RELEASE_INLINE,
+                                                      new AstVarRef{fl, fvarp, VAccess::READ}));
+        if (restoresp) {
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                stmtsp, new AstIf{fl, new AstLogNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}},
+                                  restoresp});
+        }
+        return stmtsp;
+    }
     void lowerInlineRandomize(AstNodeFTaskRef* nodep, AstClass* classp, AstFunc* randomizeFuncp,
                               AstNode* capturedTreep, const AstVar* thisVarp,
                               AstNodeExpr* basicRandomizeFuncCallp) override {
@@ -4296,8 +4543,7 @@ public:
         // Add constraints clearing code
         if (classGenp) {
             // Clone write_var calls from main randomize() for path-connected variables
-            AstFunc* const mainRandomizep
-                = VN_CAST(m_memberMap.findMember(classp, "randomize"), Func);
+            AstFunc* const mainRandomizep = SmtUtil::registrationsFuncp(classp, m_memberMap);
             if (mainRandomizep) copyVariableRegistrations(mainRandomizep, randomizeFuncp);
             randomizeFuncp->addStmtsp(
                 implementConstraintsClear(randomizeFuncp->fileline(), classGenp));
