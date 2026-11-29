@@ -92,8 +92,9 @@ module t;
     pbus bus ();
   end
   // Sized through an element of an interface array port, connected to an array declared later
+  // that overrides its parameters
   kport dl (.b(dlarr));
-  if ($bits(dl.y) == 4) begin : g_port
+  if ($bits(dl.y) == 5) begin : g_port
   end
-  pbus dlarr[2] ();
+  pbus #(.W(5)) dlarr[2] ();
 endmodule
