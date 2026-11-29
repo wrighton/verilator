@@ -67,7 +67,7 @@
 //    (which block uses other blocks..)
 // 9) In V3EmitMk.cpp, ${prefix}_hier.mk is created in run a).
 //
-// There are four hidden command options:
+// There are five hidden command options:
 //   --hierarchical-child is added to Verilator run b).
 //   --hierarchical-assert-control is added to Verilator run b) for a block that a scoped
 //       assertion control selects from above (see AstNodeModule::hierAssertCtl).
@@ -85,6 +85,10 @@
 //
 //      Added in a), used for b).
 //      Each de-parameterized module version has exactly one hier params file specified.
+//   --hierarchical-time-precision precision
+//      precision   :Time precision of the whole design, as b) and c) read only part of it
+//
+//      Added in a), used for b) and c).
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
@@ -98,8 +102,11 @@
 #include "V3String.h"
 
 #include <cctype>
+#include <deque>
 #include <memory>
 #include <sstream>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -212,6 +219,7 @@ VStringList V3HierBlock::commandArgs(bool forMkJson) const {
     if (v3Global.opt.protectKeyProvided())
         opts.push_back(" --protect-key " + v3Global.opt.protectKeyDefaulted());
     opts.push_back(" --hierarchical-child " + cvtToStr(v3Global.opt.threads()));
+    opts.push_back(" --hierarchical-time-precision "s + v3Global.rootp()->timeprecision().ascii());
     if (m_assertCtl) opts.push_back(" --hierarchical-assert-control");
 
     const StrGParams gparamsStr = stringifyParams(m_params, true);
@@ -447,10 +455,11 @@ public:
     }
 };
 
-VStringList V3HierGraph::sourceFiles(const string& topModuleFile) {
+VStringList V3HierGraph::sourceFiles(const std::vector<VFileLibName>& inputs,
+                                     const string& topModuleFile) {
     VStringList sources;
-    sources.reserve(v3Global.opt.vFiles().size() + 1);
-    for (const VFileLibName& vfile : v3Global.opt.vFiles()) sources.emplace_back(vfile.filename());
+    sources.reserve(inputs.size() + 1);
+    for (const VFileLibName& vfile : inputs) sources.emplace_back(vfile.filename());
     // Library-discovered blocks may depend on packages in the explicit input files.
     if (!topModuleFile.empty()) sources.emplace_back(topModuleFile);
     return sources;
@@ -490,6 +499,7 @@ void V3HierGraph::writeCommandArgsFiles(bool forMkJson) const {
         *of << "--protect-key " << v3Global.opt.protectKeyDefaulted() << "\n";
     }
     *of << "--threads " << cvtToStr(v3Global.opt.threads()) << "\n";
+    *of << "--hierarchical-time-precision " << v3Global.rootp()->timeprecision().ascii() << "\n";
     *of << (v3Global.opt.systemC() ? "--sc" : "--cc") << "\n";
     *of << v3Global.opt.allArgsStringForHierBlock(true) << "\n";
 }
@@ -503,6 +513,254 @@ void V3HierGraph::writeParametersFiles() const {
 }
 
 //######################################################################
+// Input files of each hierarchical Verilation
+//
+// A Verilation parses and links its input files whole, so it needs the input files declaring
+// what they reference, which are the dependencies between input files of
+// V3Global::hierInputDeps: of macros and directives, from the preprocessor and parser, and of
+// declarations, from V3Hierarchical::addInputDeps, before V3Param removes the unused generate
+// branches and parameter values. Of the modules, it needs those it elaborates: its top module
+// and the instances below it, without those of other hierarchical blocks, which their wrappers
+// replace; except a parameterized block's own module, which V3Param matches with the wrapper
+// for its parameters. The input files of a module are those of its nodes, other than the nodes
+// of parameter values and types, which V3Param copies from an instance.
+
+// The line of the input file that the parser read flp from, directly or by an include. The
+// parser makes an input file the child of its command line.
+static const FileLine* hierInputFileline(const FileLine* flp) {
+    while (flp->parent() && flp->parent()->parent()) flp = flp->parent();
+    return flp;
+}
+
+// Find the input files of declarations that nodes reference
+class HierInputDepVisitor final : public VNVisitorConst {
+    // METHODS
+    // That the input file of nodep needs the input file of declp
+    static void dep(const AstNode* nodep, const AstNode* declp) {
+        if (!declp) return;
+        const FileLine* const flp = hierInputFileline(nodep->fileline());
+        const FileLine* const declFlp = hierInputFileline(declp->fileline());
+        if (flp->filenameno() != declFlp->filenameno()) {
+            v3Global.hierInputDep(flp->filename(), declFlp->filename());
+        }
+    }
+
+    // VISITORS
+    void visit(AstClassRefDType* nodep) override {
+        dep(nodep, nodep->classp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstEnumItemRef* nodep) override {
+        dep(nodep, nodep->itemp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstIfaceRefDType* nodep) override {
+        dep(nodep, nodep->ifacep());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        dep(nodep, nodep->taskp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        dep(nodep, nodep->varp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstPackageExport* nodep) override { dep(nodep, nodep->packagep()); }
+    void visit(AstPackageImport* nodep) override { dep(nodep, nodep->packagep()); }
+    void visit(AstRefDType* nodep) override {
+        dep(nodep, nodep->refDTypep());
+        dep(nodep, nodep->typedefp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    explicit HierInputDepVisitor(AstNetlist* netlistp) { iterateConst(netlistp); }
+};
+
+class HierInputs;
+
+// Find the input files and instances of a module
+class HierInputModuleVisitor final : public VNVisitorConst {
+    // STATE
+    HierInputs& m_inputs;  // Index of input files
+    std::unordered_set<int>& m_filesr;  // Indices of the input files of the module
+    std::vector<const AstNodeModule*>& m_cellModpsr;  // Modules it instantiates
+    // Under a parameter's value or type, which V3Param sets from an instance
+    bool m_inParam = false;
+
+    // METHODS
+    void iterateNode(AstNode* nodep);
+
+    // VISITORS
+    void visit(AstCell* nodep) override {
+        if (nodep->modp()) m_cellModpsr.push_back(nodep->modp());
+        iterateNode(nodep);
+    }
+    void visit(AstParamTypeDType* nodep) override {
+        VL_RESTORER(m_inParam);
+        m_inParam = true;
+        iterateNode(nodep);
+    }
+    void visit(AstVar* nodep) override {
+        if (!nodep->isGParam()) {
+            iterateNode(nodep);
+            return;
+        }
+        VL_RESTORER(m_inParam);
+        m_inParam = true;
+        iterateNode(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateNode(nodep); }
+
+public:
+    // CONSTRUCTORS
+    HierInputModuleVisitor(HierInputs& inputs, AstNodeModule* modp,
+                           std::unordered_set<int>& filesr,
+                           std::vector<const AstNodeModule*>& cellModpsr)
+        : m_inputs{inputs}
+        , m_filesr{filesr}
+        , m_cellModpsr{cellModpsr} {
+        iterateConst(modp);
+    }
+};
+
+class HierInputs final {
+    // TYPES
+    struct Module final {
+        std::unordered_set<int> m_files;  // Indices of its input files
+        std::vector<const AstNodeModule*> m_cellModps;  // Modules it instantiates
+    };
+
+    // STATE
+    std::unordered_map<const AstNodeModule*, Module> m_modules;  // Modules of the netlist
+    std::unordered_map<string, int> m_fileIndex;  // Index of each file, by real path
+    std::vector<int> m_filenamenoIndex;  // Index of each FileLine::filenameno, or -1
+    std::vector<std::vector<int>> m_fileDeps;  // Indices of files each file needs
+    std::vector<int> m_everyDeps;  // Indices of files every Verilation needs
+    std::vector<int> m_vFileIndex;  // Index of each of v3Global.opt.vFiles()
+    // Each hierarchical block's module, and whether it is parameterized
+    std::unordered_map<const AstNodeModule*, bool> m_blockParameterized;
+
+    // METHODS
+    int fileIndex(const string& filename) {
+        const auto pair = m_fileIndex.emplace(V3Os::filenameRealPath(filename),
+                                              static_cast<int>(m_fileIndex.size()));
+        if (pair.second) m_fileDeps.emplace_back();
+        return pair.first->second;
+    }
+    void addModules(AstNetlist* netlistp) {
+        for (AstNodeModule* modp = netlistp->modulesp(); modp;
+             modp = VN_AS(modp->nextp(), NodeModule)) {
+            if (VN_IS(modp, Package) || VN_IS(modp, Class)) continue;
+            Module& module = m_modules[modp];
+            HierInputModuleVisitor{*this, modp, module.m_files, module.m_cellModps};
+        }
+    }
+    void addDeps() {
+        for (const auto& pair : v3Global.hierInputDeps()) {
+            std::vector<int> deps;
+            for (const string& dep : pair.second) deps.push_back(fileIndex(dep));
+            if (pair.first.empty()) {
+                m_everyDeps = std::move(deps);
+            } else {
+                const int index = fileIndex(pair.first);
+                m_fileDeps[index] = std::move(deps);
+            }
+        }
+    }
+    // Whether the Verilation of topp elaborates modp, which an instance in it names
+    bool elaborates(const AstNodeModule* topp, const AstNodeModule* modp) const {
+        if (modp == topp) return true;
+        const auto it = m_blockParameterized.find(modp);
+        return it == m_blockParameterized.end() || it->second;
+    }
+    // Input files of the Verilation of topp. Its cost is linear in the modules it elaborates
+    // and the input files, so over all blocks proportional to blocks times input files, as for
+    // writing all the input files to each block's arguments, which the plan already does.
+    std::vector<VFileLibName> inputs(const AstNodeModule* topp) const {
+        std::unordered_set<const AstNodeModule*> reached{topp};
+        std::vector<const AstNodeModule*> pending{topp};
+        std::vector<bool> needed(m_fileDeps.size());
+        std::vector<int> neededFiles;
+        const auto need = [&](int index) {
+            if (needed[index]) return;
+            needed[index] = true;
+            neededFiles.push_back(index);
+        };
+        while (!pending.empty()) {
+            const AstNodeModule* const modp = pending.back();
+            pending.pop_back();
+            UINFO(9, "  Elaborates " << modp);
+            const Module& module = m_modules.at(modp);
+            for (const int index : module.m_files) need(index);
+            // Not what a parameterized block other than topp instantiates
+            if (modp != topp && m_blockParameterized.count(modp)) continue;
+            for (const AstNodeModule* const cellModp : module.m_cellModps) {
+                if (elaborates(topp, cellModp) && reached.emplace(cellModp).second) {
+                    pending.push_back(cellModp);
+                }
+            }
+        }
+        for (const int index : m_everyDeps) need(index);
+        for (size_t i = 0; i < neededFiles.size(); ++i) {
+            for (const int index : m_fileDeps[neededFiles[i]]) need(index);
+        }
+        std::vector<VFileLibName> inputs;
+        for (size_t i = 0; i < m_vFileIndex.size(); ++i) {
+            if (needed[m_vFileIndex[i]]) inputs.push_back(v3Global.opt.vFiles()[i]);
+        }
+        return inputs;
+    }
+
+public:
+    // Index of the input file that flp is in, or included from
+    int fileIndex(const FileLine* flp) {
+        flp = hierInputFileline(flp);
+        const size_t filenameno = flp->filenameno();
+        if (filenameno >= m_filenamenoIndex.size()) m_filenamenoIndex.resize(filenameno + 1, -1);
+        int& indexr = m_filenamenoIndex[filenameno];
+        if (indexr < 0) indexr = fileIndex(flp->filename());
+        return indexr;
+    }
+
+    // CONSTRUCTORS
+    HierInputs(AstNetlist* netlistp, V3HierGraph* graphp) {
+        for (const VFileLibName& vfile : v3Global.opt.vFiles()) {
+            m_vFileIndex.push_back(fileIndex(vfile.filename()));
+        }
+        addModules(netlistp);
+        addDeps();
+        for (const V3GraphVertex& vtx : graphp->vertices()) {
+            const AstModule* const modp = vtx.as<V3HierBlock>()->modp();
+            m_blockParameterized.emplace(modp, modp->name() != modp->origName());
+        }
+        size_t total = 0;
+        for (V3GraphVertex& vtx : graphp->vertices()) {
+            V3HierBlock* const blockp = vtx.as<V3HierBlock>();
+            UINFO(9, "Inputs of " << blockp->modp());
+            blockp->inputs(inputs(blockp->modp()));
+            total += blockp->inputs().size();
+        }
+        UINFO(9, "Inputs of " << netlistp->topModulep());
+        graphp->topInputs(inputs(netlistp->topModulep()));
+        total += graphp->topInputs().size();
+        V3Stats::addStat("HierBlock, Input files", total);
+    }
+};
+
+void HierInputModuleVisitor::iterateNode(AstNode* nodep) {
+    if (!m_inParam) m_filesr.emplace(m_inputs.fileIndex(nodep->fileline()));
+    iterateChildrenConst(nodep);
+}
+
+//######################################################################
+
+void V3Hierarchical::addInputDeps(AstNetlist* netlistp) {
+    if (v3Global.hierInputDepsOn()) HierInputDepVisitor{netlistp};
+}
 
 void V3Hierarchical::createGraph(AstNetlist* netlistp) {
     UASSERT(!v3Global.hierGraphp(), "Should only be called once");
@@ -524,4 +782,5 @@ void V3Hierarchical::createGraph(AstNetlist* netlistp) {
     }
     // Hold on to the graph
     v3Global.hierGraphp(graphp);
+    HierInputs{netlistp, graphp};
 }
