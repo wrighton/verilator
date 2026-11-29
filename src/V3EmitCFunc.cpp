@@ -650,7 +650,7 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         return "";
     } else if (basicp
                && (basicp->isCovergroupInstHandle() || basicp->isMailboxMessage()
-                   || basicp->isWaitQueue())) {
+                   || basicp->isWaitQueue() || basicp->isAssertAttempts())) {
         // The type's own constructor deals with it.
         return "";
     } else if (basicp && (basicp->isEvent())) {
