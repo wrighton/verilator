@@ -4106,6 +4106,10 @@ bool AstNodeFTaskRef::getPurityRecurse() const {
     AstNodeFTask* const taskp = this->taskp();
     // Unlinked yet, so treat as impure
     if (!taskp) return false;
+    // The object a method is called on is evaluated too
+    if (const AstMethodCall* const callp = VN_CAST(this, MethodCall)) {
+        if (!callp->fromp()->isPure()) return false;
+    }
     // First compute the purity of arguments
     for (AstArg* const argp : this->argspList()) {
         if (!argp->isPure()) return false;
