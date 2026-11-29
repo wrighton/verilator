@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_property_negated_eventually_unsup.v:13:46: Unsupported: 's_eventually' in a negated property.
+                                                                 : ... note: In instance 't'
+   13 |   assert property (@(posedge clk) not (b |-> s_eventually c));
+      |                                              ^~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
