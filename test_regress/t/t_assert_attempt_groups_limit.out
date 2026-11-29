@@ -1,0 +1,12 @@
+-Info: t/t_assert_attempt_groups_limit.v:27:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their automata; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                             : ... note: In instance 't'
+   27 |   assert property (@(posedge clk) a [-> 1:70] ##1 b |-> c)
+      |   ^~~~~~
+-Info: t/t_assert_attempt_groups_limit.v:30:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their automata; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                             : ... note: In instance 't'
+   30 |   assert property (@(posedge clk) a [-> 1:2] |-> (s[0] or s[1] or s[2] or s[3])
+      |   ^~~~~~
+-Info: t/t_assert_attempt_groups_limit.v:35:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their automata; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                             : ... note: In instance 't'
+   35 |   assert property (@(posedge clk) a [-> 1:2] |-> (1'b1 ##0 (s[0] or s[1] or s[2] or s[3])
+      |   ^~~~~~
