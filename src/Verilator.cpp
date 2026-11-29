@@ -497,6 +497,9 @@ static void process() {
             // Remove SAMPLED
             if (v3Global.hasSampled()) V3Sampled::sampledAll(v3Global.rootp());
 
+            // Remove what runs the actions of assertions whose evaluation was optimized away
+            V3AssertReactive::dropUnreached(v3Global.rootp());
+
             if (v3Global.opt.stats()) V3Stats::statsStageAll(v3Global.rootp(), "PreOrder");
 
             // Schedule the logic
