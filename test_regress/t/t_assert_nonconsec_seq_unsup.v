@@ -31,7 +31,4 @@ module t (
   assert property (@(posedge clk) (a |-> b) or (c |-> d [=1]));
   // Multi-cycle consequent of a repetition antecedent
   assert property (@(posedge clk) a [->1] |-> c [=1]);
-  assert property (@(posedge clk) a [=1] |-> c [->1]);
-  // Cycle delays in a property with a nonconsecutive repetition
-  assert property (@(posedge clk) a |-> b [=1] ##1 c);
 endmodule

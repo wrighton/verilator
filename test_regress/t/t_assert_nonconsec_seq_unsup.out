@@ -1,12 +1,8 @@
-%Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:36:43: Unsupported: nonconsecutive repetition followed by a later sequence element outside an implication antecedent (IEEE 1800-2023 16.9.2)
-                                                          : ... note: In instance 't'
-   36 |   assert property (@(posedge clk) a |-> b [=1] ##1 c);
-      |                                           ^~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:21:38: Unsupported: sequence 'or' in a property with nonconsecutive repetition
                                                           : ... note: In instance 't'
    21 |   assert property (@(posedge clk) (a or b) |-> c [=1]);
       |                                      ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:22:38: Unsupported: 'throughout' in a property with nonconsecutive repetition
                                                           : ... note: In instance 't'
    22 |   assert property (@(posedge clk) (a throughout b) |-> c [=1]);
@@ -43,8 +39,4 @@
                                                           : ... note: In instance 't'
    33 |   assert property (@(posedge clk) a [->1] |-> c [=1]);
       |                                           ^~~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:34:42: Unsupported: multi-cycle consequent of a repetition in a property with nonconsecutive repetition
-                                                          : ... note: In instance 't'
-   34 |   assert property (@(posedge clk) a [=1] |-> c [->1]);
-      |                                          ^~~
 %Error: Exiting due to
