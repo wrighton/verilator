@@ -180,7 +180,6 @@ class ConstraintExprVisitor final : public VNVisitor {
                                        // the validity of a random object select
     // Why a random object select here cannot be required valid, or nullptr
     const char* m_objIndexRejectp = nullptr;
-    bool m_inSoftItem = false;  // Formatting a soft constraint
     AstQueueDType* m_textQueueDtp = nullptr;  // Of the queues of texts of a select's keys
     std::set<std::string>& m_writtenVars;  // Track which variable paths have write_var generated
                                            // (shared across all constraints)
@@ -3520,9 +3519,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Erased at once, as the address of a read freed later may be reused
         const bool unvalidated = m_unvalidatedReadps.erase(nodep);
         if (isRandObjIndexRead(nodep) && !(m_stateIndexAsBefore && isStateArrayRead(nodep))) {
-            // A soft constraint, unlike a hard one, would just be dropped for an invalid k
+            // The validity of k is required with the comparison, so it is relaxed with a soft
+            // constraint, which never makes randomize() fail (IEEE 1800-2023 18.5.13)
             const char* const whyp = m_objIndexRejectp ? m_objIndexRejectp
-                                     : m_inSoftItem    ? "in a soft constraint"
                                      : !m_inComparison ? "outside a comparison"
                                      : unvalidated     ? "in an if condition or antecedent"
                                                        : nullptr;
@@ -4194,8 +4193,6 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         VL_RESTORER(m_constraintVarsp);
         m_constraintVarsp = m_wantSingle ? &m_constraintVars : &vars;
-        VL_RESTORER(m_inSoftItem);
-        m_inSoftItem = nodep->isSoft();
         if (nodep->isDisableSoft()) {
             nodep->replaceWith(buildDisableSoftCallStmt(nodep));
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
