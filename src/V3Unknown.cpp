@@ -364,7 +364,8 @@ class UnknownVisitor final : public VNVisitor {
     // Default of a type V3Const::newDTypeDefaultp does not build, or nullptr: null for a class
     // handle or a virtual interface, and for a queue or a dynamic, associative or wildcard array
     // a read of a variable of its type never written, so empty, whose nonexistent elements read
-    // the default the variable's type gives them, as of member initializers
+    // the default the variable's type gives them, as of member initializers. So too for an
+    // unpacked union, which has no value built.
     AstNodeExpr* newOtherDefaultp(FileLine* flp, AstNodeDType* dtypep) {
         if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, IfaceRefDType)) {
             AstConst* const nullp = new AstConst{flp, AstConst::Null{}};
@@ -372,7 +373,8 @@ class UnknownVisitor final : public VNVisitor {
             return nullp;
         }
         if (!VN_IS(dtypep, QueueDType) && !VN_IS(dtypep, DynArrayDType)
-            && !VN_IS(dtypep, AssocArrayDType) && !VN_IS(dtypep, WildcardArrayDType)) {
+            && !VN_IS(dtypep, AssocArrayDType) && !VN_IS(dtypep, WildcardArrayDType)
+            && !VN_IS(dtypep, UnionDType)) {
             return nullptr;
         }
         AstVar*& varpr = m_emptyVarps[dtypep];
@@ -381,6 +383,24 @@ class UnknownVisitor final : public VNVisitor {
             addVar(varpr);
         }
         return new AstVarRef{flp, varpr, VAccess::READ};
+    }
+
+    // If 'dtypep' is 'innerp', or holds it as a member or element of an unpacked struct, union or
+    // array
+    static bool containsDType(const AstNodeDType* dtypep, const AstNodeDType* innerp) {
+        dtypep = dtypep->skipRefp();
+        if (dtypep == innerp) return true;
+        if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+            if (sdtypep->packed()) return false;
+            for (const AstMemberDType* const memberp : sdtypep->memberspList()) {
+                if (containsDType(memberp->subDTypep(), innerp)) return true;
+            }
+            return false;
+        }
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            return containsDType(adtypep->subDTypep(), innerp);
+        }
+        return false;
     }
 
     AstVar* createAddTemp(const AstNodeExpr* const nodep) {
@@ -1376,7 +1396,13 @@ class UnknownVisitor final : public VNVisitor {
             // Preserve declaration initializers and their containing-member overrides on the
             // pure selected path without broadening whole-aggregate default eligibility.
             if (!lvalue) convertMemberInitializers(nodep->dtypep());
-            const auto otherDefaultp = [&](AstNodeDType* dtypep) {
+            // An unpacked union read whole, also within a struct read whole, reads as a variable
+            // of its type never written, not the element at index 0. A member read through it
+            // keeps the default of the member's own type.
+            const auto otherDefaultp = [&](AstNodeDType* dtypep) -> AstNodeExpr* {
+                if (VN_IS(dtypep, UnionDType) && !containsDType(readp->dtypep(), dtypep)) {
+                    return nullptr;
+                }
                 return newOtherDefaultp(nodep->fileline(), dtypep);
             };
             AstNodeExpr* const defaultp
