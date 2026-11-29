@@ -2388,6 +2388,10 @@ class RandomizeVisitor final : public VNVisitor {
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
     ElemRandModes m_elemModes;  // Per-element rand_mode() state
     std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
+    // Whether a class implements an interface class, by interface class, see implementsIface
+    std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
+        m_implementsIface;
+    VDouble0 m_statIfaceSteps;  // Statistic tracking: extends entries looked at by implementsIface
     const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     // Classes implementing an interface class other than by their first extends entry
     std::map<const AstClass*, std::vector<AstClass*>> m_implementers;
@@ -3386,7 +3390,7 @@ class RandomizeVisitor final : public VNVisitor {
     }
 
     // Whether classp is basep, or extends or implements it, directly or not
-    static bool derivesFrom(const AstClass* classp, const AstClass* basep) {
+    bool derivesFrom(const AstClass* classp, const AstClass* basep) {
         return classp == basep || implementsIface(classp, basep);
     }
     // Whether rand handle varp of classp, or rand array of handles, is part of a cycle of rand
@@ -3608,13 +3612,21 @@ class RandomizeVisitor final : public VNVisitor {
         visitedr.erase(classp);
         return stmtsp;
     }
-    // Whether classp extends or implements class ifacep, directly or not
-    static bool implementsIface(const AstClass* classp, const AstClass* ifacep) {
-        for (const AstClassExtends* extp = classp->extendsp(); extp;
+    // Whether classp extends or implements class ifacep, directly or not. Found once per class
+    // and ifacep, as interface classes extending several can form diamonds, which have
+    // exponentially many paths
+    bool implementsIface(const AstClass* classp, const AstClass* ifacep) {
+        const auto pair = m_implementsIface[ifacep].emplace(classp, false);
+        if (!pair.second) return pair.first->second;
+        bool implements = false;
+        for (const AstClassExtends* extp = classp->extendsp(); extp && !implements;
              extp = VN_AS(extp->nextp(), ClassExtends)) {
-            if (extp->classp() == ifacep || implementsIface(extp->classp(), ifacep)) return true;
+            ++m_statIfaceSteps;
+            implements = extp->classp() == ifacep || implementsIface(extp->classp(), ifacep);
         }
-        return false;
+        // Not through pair: the recursion may have rehashed the map
+        m_implementsIface[ifacep][classp] = implements;
+        return implements;
     }
     // Get or create the method reading the being-randomized flag of an object of classp, pure
     // virtual in an interface class, which has no data members (IEEE 1800-2023 8.26)
@@ -4913,7 +4925,9 @@ public:
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
     }
-    ~RandomizeVisitor() override = default;
+    ~RandomizeVisitor() override {
+        V3Stats::addStatSum("Randomize, Interface class search steps", m_statIfaceSteps);
+    }
 };
 
 //######################################################################
