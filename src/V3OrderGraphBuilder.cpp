@@ -249,9 +249,12 @@ class OrderGraphBuilder final : public VNVisitorConst {
         // Compute whether the variable is produced (written) here
         const bool gen = !prevGen && access.isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
 
+        // Only processes of regions ordered otherwise read such a variable, both clocked
+        UASSERT_OBJ(!varscp->varp()->ignoreSchedRead() || m_inClocked, nodep,
+                    "Combinational logic reading a variable whose reads are not ordered");
         // Compute whether the value is consumed (read) here
         bool con = false;
-        if (!prevCon && access.isReadOrRW()) {
+        if (!prevCon && access.isReadOrRW() && !varscp->varp()->ignoreSchedRead()) {
             con = true;
             if (!m_inClocked) {
                 // Only its implicit sensitivities trigger combinational logic
