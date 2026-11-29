@@ -1,0 +1,23 @@
+EXPECT 10 EOS of row 2
+EXPECT 1 EOS of row 3
+EXPECT 1 EOS of row 4
+EXPECT 6 EOS of row 5
+*-* All Finished *-*
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS b [-> 1] |-> s_eventually e
+EOS d ##[1:2] b |=> c s_until e
+EOS disable iff (rst) b [-> 1:2] |-> c s_until_with e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
+EOS (a ##1 b) or (c ##2 d) |-> s_eventually e
