@@ -44,6 +44,7 @@
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
+#include "V3Stats.h"
 #include "V3UniqueNames.h"
 
 #include <queue>
@@ -260,6 +261,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
     // Constraints of members cloned into the classes solving them
     std::unordered_set<const AstConstraint*> m_cloneps;
+    ClonedConstraints& m_clonedConstraints;  // Clones with the object and constraint of each
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -324,17 +326,6 @@ class RandomizeMarkVisitor final : public VNVisitor {
         ActiveSet visited;
         return !hierarchyReaches(m_constraintClassp, declClassp, visited);
     }
-    // Whether classp is aClassp, a class it extends, or a class extending it
-    static bool inheritanceRelated(const AstClass* aClassp, const AstClass* classp) {
-        return extendsClass(aClassp, classp) || extendsClass(classp, aClassp);
-    }
-    // Whether classp is baseClassp or extends it
-    static bool extendsClass(const AstClass* classp, const AstClass* const baseClassp) {
-        while (classp && classp != baseClassp) {
-            classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
-        }
-        return classp;
-    }
     void markMembers(const AstClass* nodep) {
         for (const AstClass* classp = nodep; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
@@ -353,12 +344,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     if (classRefp) {
                         AstClass* const rclassp = classRefp->classp();
                         // Also a class randomized alone elsewhere, before or after, with or
-                        // without arguments, but for a member of the class's own type or
-                        // of a class it extends or that extends it (an unsupported cycle)
-                        if (rclassp->user1() == NONE
-                            || ((rclassp->user1() == IS_RANDOMIZED
-                                 || rclassp->user1() == IS_RANDOMIZED_INLINE)
-                                && !inheritanceRelated(nodep, rclassp))) {
+                        // without arguments, including a class this one extends: its object's
+                        // constraints are cloned with their own constraint modes
+                        if (rclassp->user1() == NONE || rclassp->user1() == IS_RANDOMIZED
+                            || rclassp->user1() == IS_RANDOMIZED_INLINE) {
                             rclassp->user1(IS_RANDOMIZED_GLOBAL);
                             markGlobalConstrainedVars(rclassp);
                             markMembers(rclassp);
@@ -459,6 +448,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
         m_cloneps.insert(cloneConstrp);
+        // A clone follows its constraint's constraint_mode() in the member object
+        m_clonedConstraints.emplace(
+            cloneConstrp, ClonedConstraint{buildMemberRefChain(rootVarRefp, newPath), constrp});
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
@@ -938,7 +930,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeMarkVisitor(AstNode* nodep) {
+    RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& clonedConstraints)
+        : m_clonedConstraints{clonedConstraints} {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
@@ -2889,10 +2882,10 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeVisitor(AstNetlist* nodep)
+    RandomizeVisitor(AstNetlist* nodep, const ClonedConstraints& clonedConstraints)
         : m_inlineUniqueNames{"__Vrandwith"}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
-                                                           deleter())} {
+                                                           deleter(), clonedConstraints)} {
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -2926,8 +2919,13 @@ public:
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
-        const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep};
+        ClonedConstraints clonedConstraints;
+        {
+            const RandomizeMarkVisitor markVisitor{nodep, clonedConstraints};
+            const RandomizeVisitor randomizeVisitor{nodep, clonedConstraints};
+        }
+        V3Stats::addStat("Randomize, Member object constraints cloned", clonedConstraints.size());
+        for (const auto& it : clonedConstraints) it.second.objp->deleteTree();
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }

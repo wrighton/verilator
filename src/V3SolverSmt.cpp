@@ -3221,8 +3221,51 @@ class SolverSmtLowering final : public V3SolverLowering {
         setp->dtypeSetVoid();
         ftaskp->addStmtsp(setp->makeStmt());
     }
+    // Read of the constraint_mode() of constraint constrp of objp, nullptr if never set
+    AstNodeExpr* newObjConstraintModep(AstNodeExpr* const objp, AstConstraint* const constrp) {
+        const RandomizeMode mode = {.asUQuad = constrp->user1()};
+        if (!mode.usesMode) return nullptr;
+        FileLine* const fl = objp->fileline();
+        AstClass* const classp = VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp();
+        AstNodeExpr* modesp;
+        if (constrp->isStatic()) {
+            AstVar* const modeVarp = getStaticConstraintModeVar(classp);
+            modesp = new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp,
+                                   VAccess::READ};
+        } else {
+            AstVar* const modeVarp = getConstraintModeVar(classp);
+            modesp = new AstMemberRef{fl, objp->cloneTree(false), modeVarp};
+            modesp->dtypep(modeVarp->dtypep());
+        }
+        AstDynArraySel* const atp = new AstDynArraySel{fl, modesp, new AstConst{fl, mode.index}};
+        atp->dtypeSetUInt32();
+        if (constrp->isStatic()) return atp;
+        // Through a null handle, as on: the constraint then reads through it as before
+        AstLogOr* const orp = new AstLogOr{fl, newPathNullp(objp), atp};
+        orp->dtypeSetBit();
+        return orp;
+    }
+    // Whether a handle on the member path objp is null, outermost first
+    static AstNodeExpr* newPathNullp(AstNodeExpr* const objp) {
+        FileLine* const fl = objp->fileline();
+        AstMemberRef* const selp = VN_CAST(objp, MemberRef);
+        AstEq* const eqp
+            = new AstEq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+        eqp->dtypeSetBit();
+        if (!selp) return eqp;
+        AstLogOr* const orp = new AstLogOr{fl, newPathNullp(selp->fromp()), eqp};
+        orp->dtypeSetBit();
+        return orp;
+    }
     AstNodeStmt* wrapIfConstraintMode(AstClass* classp, AstConstraint* const constrp,
                                       AstNodeStmt* stmtp) {
+        const auto it = m_clonedConstraints.find(constrp);
+        if (it != m_clonedConstraints.end()) {
+            // A clone has the mode of the constraint it was cloned from, in the object it was
+            // cloned for (IEEE 1800-2023 18.9), not one of the class constraining that object
+            AstNodeExpr* const modep = newObjConstraintModep(it->second.objp, it->second.origp);
+            return modep ? new AstIf{stmtp->fileline(), modep, stmtp} : stmtp;
+        }
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};
         AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
                                                      : getConstraintModeVar(classp);
@@ -4046,8 +4089,9 @@ class SolverSmtLowering final : public V3SolverLowering {
 public:
     // CONSTRUCTORS
     SolverSmtLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                      const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter} {}
+                      const RandModeVars& modeVars, VNDeleter& deleter,
+                      const ClonedConstraints& clonedConstraints)
+        : V3SolverLowering{memberMap, uniqueNames, modeVars, deleter, clonedConstraints} {}
     ~SolverSmtLowering() override = default;
 
     // V3SolverLowering
@@ -4640,9 +4684,10 @@ public:
 std::unique_ptr<V3SolverLowering> V3SolverSmt::newLowering(VMemberMap& memberMap,
                                                            V3UniqueNames& uniqueNames,
                                                            const RandModeVars& modeVars,
-                                                           VNDeleter& deleter) const {
+                                                           VNDeleter& deleter,
+                                                           const ClonedConstraints& clones) const {
     return std::unique_ptr<V3SolverLowering>{
-        new SolverSmtLowering{memberMap, uniqueNames, modeVars, deleter}};
+        new SolverSmtLowering{memberMap, uniqueNames, modeVars, deleter, clones}};
 }
 
 std::vector<std::string> V3SolverSmt::runtimeCFlags() const {

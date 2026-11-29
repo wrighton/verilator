@@ -27,6 +27,7 @@
 
 #include "V3Ast.h"
 
+#include <map>
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -87,6 +88,14 @@ public:
 // Lowering of the randomize sites of one V3Randomize pass, created by
 // V3SolverBackend::newLowering()
 
+// A constraint cloned into a class from a constraint of the object of its rand member, so the
+// member object is solved with the class (IEEE 1800-2023 18.5.8)
+struct ClonedConstraint final {
+    AstNodeExpr* objp;  // The member object it was cloned for, a member select from the class
+    AstConstraint* origp;  // The constraint it was cloned from
+};
+using ClonedConstraints = std::map<const AstConstraint*, ClonedConstraint>;
+
 class V3SolverLowering VL_NOT_FINAL {
 protected:
     // MEMBERS, shared with the front end for one V3Randomize pass
@@ -94,14 +103,17 @@ protected:
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     const RandModeVars& m_modeVars;  // rand_mode/constraint_mode state arrays
     VNDeleter& m_deleter;  // Deferred deletion of nodes removed by the back-end
+    const ClonedConstraints& m_clonedConstraints;  // Constraints cloned from member objects
 
     // CONSTRUCTORS
     V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
-                     const RandModeVars& modeVars, VNDeleter& deleter)
+                     const RandModeVars& modeVars, VNDeleter& deleter,
+                     const ClonedConstraints& clonedConstraints)
         : m_memberMap{memberMap}
         , m_uniqueNames{uniqueNames}
         , m_modeVars{modeVars}
-        , m_deleter{deleter} {}
+        , m_deleter{deleter}
+        , m_clonedConstraints{clonedConstraints} {}
 
     // METHODS
     void pushDeletep(AstNode* nodep) { m_deleter.pushDeletep(nodep); }
@@ -165,7 +177,8 @@ public:
     // Lowering for one V3Randomize pass, sharing the given state with the front end
     virtual std::unique_ptr<V3SolverLowering>
     newLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
-                VNDeleter& deleter) const VL_MT_DISABLED
+                VNDeleter& deleter,
+                const ClonedConstraints& clonedConstraints) const VL_MT_DISABLED
         = 0;
 };
 
