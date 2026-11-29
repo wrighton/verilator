@@ -24,6 +24,7 @@
 #include "verilated_random.h"
 
 #include <cassert>
+#include <cstring>
 #include <fstream>
 #include <iomanip>
 #include <iostream>
@@ -979,6 +980,47 @@ bool VlRandomizer::hasFrozenVar() const {
 bool VlRandomizer::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rngr, true); }
 
 bool VlRandomizer::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
+
+// Bytes of an element of var, whole, as set() writes it
+static size_t elemBytes(const VlRandomVar& var) {
+    const int w = var.width();
+    return w <= VL_BYTESIZE    ? sizeof(CData)
+           : w <= VL_SHORTSIZE ? sizeof(SData)
+           : w <= VL_IDATASIZE ? sizeof(IData)
+           : w <= VL_QUADSIZE  ? sizeof(QData)
+                               : VL_WORDS_I(w) * sizeof(EData);
+}
+
+void VlRandomizer::keep_solution() {
+    // Not those with rand_mode off, which the solve does not set (IEEE 1800-2023 18.8)
+    std::shared_ptr<const ArrayInfoMap> arrVarsp;  // Made for the first array, if any
+    m_solution.clear();
+    for (const auto& var : m_vars) {
+        if (isFrozenVar(var.first, *var.second)) continue;
+        if (var.second->dimension() > 0) {
+            if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+            var.second->setArrayInfo(arrVarsp);
+        }
+        const size_t bytes = elemBytes(*var.second);
+        std::string values;
+        for (int j = 0; j < var.second->elementCount(); ++j) {
+            values.append(static_cast<const char*>(var.second->datap(j)), bytes);
+        }
+        m_solution.emplace_back(var.first, std::move(values));
+    }
+}
+
+void VlRandomizer::restore_solution() {
+    // The basic randomization resizes no array, so the elements are where they were kept
+    for (const auto& kept : m_solution) {
+        const VlRandomVar& var = *m_vars.at(kept.first);
+        const size_t bytes = elemBytes(var);
+        for (size_t j = 0; j < kept.second.size() / bytes; ++j) {
+            std::memcpy(var.datap(static_cast<int>(j)), kept.second.data() + j * bytes, bytes);
+        }
+    }
+    m_solution.clear();
+}
 
 bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // No rand variables: randomize() still checks the constraints (IEEE 1800-2023 18.11.1)

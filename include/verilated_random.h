@@ -92,6 +92,8 @@ public:
     // Used by randomize(null) to pin a var to its existing value.
     virtual void emitConcreteValue(std::ostream& s) const;
     virtual int totalWidth() const;
+    // Number of elements: 1 for a scalar, the elements recorded for an array
+    int elementCount() const { return m_width ? totalWidth() / m_width : 0; }
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
         m_arrVarsRefp = arrVarsRefp;
@@ -285,6 +287,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
+    // The variables and the bytes of their elements a solve set, see keep_solution
+    std::vector<std::pair<std::string, std::string>> m_solution;
     bool isFrozenVar(const std::string& name,
                      const VlRandomVar& var) const;  // true if this var is currently frozen
     bool hasFrozenVar() const;  // true if any var is currently rand_mode(0)-frozen
@@ -388,6 +392,11 @@ public:
     // METHODS
     // Finds the next solution satisfying the constraints
     bool next(VlRNGReseeds& rngr);
+    /// Keep the values a successful solve set, which restore_solution sets again after the
+    /// basic randomization of the variables the solver does not own, as that may set them
+    void keep_solution();
+    /// Set the values keep_solution kept
+    void restore_solution();
     // Validate the constraints against the current runtime values of every
     // registered rand variable without picking new ones.
     bool next_check_only(VlRNGReseeds& rngr);
