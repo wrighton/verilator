@@ -273,6 +273,8 @@ module t (/*AUTOARG*/
   assign stream_cont = {>>{q}};  // AstStreamCheck of a continuous assignment
   int assoc[string];
   int assocassoc[string][real];
+  logic [7:0] assoc4[string];
+  logic [7:0] wild4[*];
   int dyn[];
 
   typedef struct packed {
