@@ -86,6 +86,7 @@ module karr #(
 );
   logic [P-1:0] x;
 endmodule
+
 // Below another module, so read before it is specialized
 module kfixed #(
     parameter int P = 9,
@@ -112,6 +113,13 @@ endmodule
 module kmid;
   pbus #(.W(5)) mb ();
   kfixed #(.P(19)) k (.b(mb));
+endmodule
+
+// Sized through an element of an interface array port
+module kport (
+    pbus b[2]
+);
+  logic [$bits(b[0].d)-1:0] y;
 endmodule
 
 module t;
@@ -182,6 +190,13 @@ module t;
   end else begin : g_arr
     localparam int OK = 0;
   end
+  kport pelem (.b(parr));
+  if ($bits(pelem.y) == 5) begin : g_port
+    localparam int OK = 1;
+  end else begin : g_port
+    localparam int OK = 0;
+  end
+
   // From a generate loop
   for (genvar k = 0; k < 2; ++k) begin : g_for
     kleaf #(.P(11)) ak (.b(parr[k]));
@@ -225,6 +240,7 @@ module t;
   pbus #(.W(3)) parr3[2] ();
   kleaf #(.P(2)) elem2 (.b(parr3[0]));
   karr #(.P(4)) whole4 (.b(parr3));
+  kport pelem3 (.b(parr3));
 
   // Specialized after the queries
   bus b3 ();
@@ -246,6 +262,8 @@ module t;
     `checkd(g_later.OK, 1);
     `checkd(g_below.OK, 1);
     `checkd($bits(km.k.x), 19);
+    `checkd(g_port.OK, 1);
+    `checkd($bits(pelem3.y), 3);
     `checkd($bits(elem2.x), 2);
     `checkd($bits(elem2.y), 3);
     `checkd($bits(whole4.x), 4);
