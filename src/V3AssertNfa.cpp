@@ -10766,8 +10766,10 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
+    // bodyp is the body of the property after the 'not's processAssertion took it to negate,
+    // so attempt groups count the property it lowers, not negated
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
-                            AstSenTree* senTreep, AstNodeExpr* disableExprp) {
+                            AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -10779,7 +10781,7 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         SvaGroupProperty prop;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
-                        parts.seqExprp)) {
+                        bodyp)) {
             // The merged automaton lowers it instead
             if (prop.m_overLimit) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
@@ -10807,9 +10809,10 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // True if each attempt of an implication of a waiting antecedent has one thread at a time,
     // so the merged automaton counts its failures, but not its passes
-    static bool countsWaitingFailures(const PropertyParts& parts) {
+    // bodyp is the body of the property after the 'not's processAssertion took it to negate
+    static bool countsWaitingFailures(const PropertyParts& parts, const AstNodeExpr* bodyp) {
         return waitingAntecedent(parts) && oneThreadPerAttempt(parts.triggerExprp, false)
-               && oneThreadPerConsequent(parts.seqExprp);
+               && oneThreadPerConsequent(bodyp);
     }
     // True if the merged automaton does not tell the attempts of a property apart, which
     // attempt groups do: of a waiting antecedent, unless it counts the failures of a
@@ -10817,8 +10820,9 @@ class AssertNfaVisitor final : public VNVisitor {
     // property, which the merged automaton does not support or merges, of an element after a
     // nonconsecutive repetition or a goto repetition range, of several threads after a goto
     // repetition, or an intersect of an operand without a length bound
-    static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
-        if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts))) {
+    static bool needsAttemptGroups(const PropertyParts& parts, const AstNodeExpr* bodyp,
+                                   bool hasPassAction, bool isCover) {
+        if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
             return true;
         }
         const auto unboundedp = [](const AstNode* np) {
@@ -11009,7 +11013,7 @@ class AssertNfaVisitor final : public VNVisitor {
             // Except a multi-cycle consequent of the repetition, which it does not support
             if (!negated && !propertyControlp && parts.hasImplication
                 && VN_IS(parts.triggerExprp, SNonConsRep) && !isBoolean(parts.seqExprp)
-                && lowerAttemptGroups(assertp, parts, senTreep, disableExprp)) {
+                && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
                 return;
             }
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
@@ -11064,9 +11068,9 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         if (!negated && !propertyControlp
-            && needsAttemptGroups(parts, assertAssertp && assertAssertp->passsp(),
+            && needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
                                   coverp != nullptr)
-            && lowerAttemptGroups(assertp, parts, senTreep, disableExprp)) {
+            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
             return;
         }
 
@@ -11175,8 +11179,8 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
-                  && oneThreadPerConsequent(parts.seqExprp))
-              || countAttemptFails || (replayFails && countsWaitingFailures(parts));
+                  && oneThreadPerConsequent(seqBodyp))
+              || countAttemptFails || (replayFails && countsWaitingFailures(parts, seqBodyp));
         // An antecedent of several matches, also of an implication in the consequent, starts a
         // wait for each
         const auto severalMatches = [](const AstImplication* implp) {
