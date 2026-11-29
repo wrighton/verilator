@@ -182,7 +182,9 @@ bool AstVar::sameNode(const AstNode* samep) const {
            && covergroupRefMember() == asamep->covergroupRefMember()
            && resolveWrittenInput() == asamep->resolveWrittenInput()
            && assertCtlMask() == asamep->assertCtlMask() && libInoutId() == asamep->libInoutId()
-           && libInoutEnable() == asamep->libInoutEnable();
+           && libInoutEnable() == asamep->libInoutEnable()
+           && ignoreSchedRead() == asamep->ignoreSchedRead()
+           && isAssertActionPending() == asamep->isAssertActionPending();
 }
 
 AstMatchMasked::AstMatchMasked(FileLine* fl, AstNodeExpr* lhsp, AstVarRef* matchp)
