@@ -1,0 +1,18 @@
+%Error-UNSUPPORTED: t/t_property_not_or_pass_unsup.v:22:3: Unsupported: pass action of an implication with a negated consequent of this form (IEEE 1800-2023 16.12.3).
+                                                         : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) e |-> not ((g or (c and a)) or (a ##1 b))) passes++;
+      |   ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_not_or_pass_unsup.v:23:3: Unsupported: pass action of an implication with a negated consequent of this form (IEEE 1800-2023 16.12.3).
+                                                         : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) e |-> not ((c intersect a) or (a ##1 b))) passes++; else fails++;
+      |   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_not_or_pass_unsup.v:24:3: Unsupported: pass action of an implication with a negated consequent of this form (IEEE 1800-2023 16.12.3).
+                                                         : ... note: In instance 't'
+   24 |   assert property (@(posedge clk) e |=> not (g or ((c within a) or (a ##1 b)))) passes++;
+      |   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_not_or_pass_unsup.v:25:3: Unsupported: pass action of an implication with a negated consequent of this form (IEEE 1800-2023 16.12.3).
+                                                         : ... note: In instance 't'
+   25 |   assert property (@(posedge clk) e |-> not ((a ##[1:2] b) or c)) passes++;
+      |   ^~~~~~
+%Error: Exiting due to
