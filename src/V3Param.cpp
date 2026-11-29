@@ -2472,12 +2472,15 @@ class ParamProcessor final {
     }
     // Link a pin through a generate block to the interface in the elaborated block
     // Returns false if not found, which V3LinkDot reports when it relinks the pin
-    bool relinkGenBlockPin(AstNode* exprp) {
-        AstVarXRef* const xrefp = unlinkedGenBlockPinRef(exprp);
-        return !xrefp || relinkGenBlockRef(m_modp->stmtsp(), xrefp);
-    }
+    bool relinkGenBlockPin(AstNode* exprp) { return relinkGenBlockPin(m_modp, exprp); }
 
 public:
+    // As relinkGenBlockPin, for a pin of an instance in 'modp'
+    static bool relinkGenBlockPin(const AstNodeModule* modp, AstNode* exprp) {
+        AstVarXRef* const xrefp = unlinkedGenBlockPinRef(exprp);
+        return !xrefp || relinkGenBlockRef(modp->stmtsp(), xrefp);
+    }
+
     // Link a reference through generate blocks among itemsp to the variable in the elaborated
     // blocks
     static bool relinkGenBlockRef(AstNode* itemsp, AstVarXRef* xrefp) {
@@ -4898,6 +4901,8 @@ class ParamVisitor final : public VNVisitor {
         VarsByName m_vars;  // Variables, by name
         bool m_ifacePorts = false;  // Has an interface port
         ScopeNames m_scopeNames;  // Names in its own scope
+        std::unordered_set<const AstNode*> m_typeDecls;  // Its typedefs and type parameters
+        bool m_typeDeclsFound = false;  // m_typeDecls is gathered
     };
     std::unordered_map<const AstNodeModule*, ModuleItems> m_moduleItems;
     // A generate block being iterated, with its plain instances once a type query needs them
@@ -5577,6 +5582,36 @@ class ParamVisitor final : public VNVisitor {
     void keepUnaltered(AstNodeModule* modp) {
         if (modp->name() != modp->origName()) return;
         m_processor.keepOriginal(modp);
+        // So too the interfaces of its ports, which its declarations may read through them
+        if (!moduleItems(modp).m_ifacePorts) return;
+        for (const auto& pair : moduleItems(modp).m_vars) {
+            const AstIfaceRefDType* const irefp = VN_CAST(pair.second->subDTypep(), IfaceRefDType);
+            AstIface* const ifacep = irefp ? irefp->ifaceViaCellp() : nullptr;
+            if (ifacep && ifacep->name() == ifacep->origName()) {
+                m_processor.keepOriginal(ifacep);
+            }
+        }
+    }
+    // Link each hierarchical reference in data type 'dtypep' of specialization 'modp', which can
+    // only be through one of its interface ports, to the interface it is specialized for, so
+    // widthing it reads that. Return false if one is not so; widthing a reference into an
+    // instance still to be specialized would size the declaration in the module that instance
+    // is specialized from.
+    bool relinkPortIfaceRefs(const AstNodeModule* modp, AstNodeDType* dtypep) {
+        return !dtypep->exists([&](AstVarXRef* refp) {
+            if (modp->name() == modp->origName()) return true;
+            const auto portIt = moduleItems(modp).m_vars.find(refp->dotted());
+            if (portIt == moduleItems(modp).m_vars.end()) return true;
+            const AstIfaceRefDType* const irefp
+                = VN_CAST(portIt->second->subDTypep(), IfaceRefDType);
+            AstIface* const ifacep = irefp ? irefp->ifaceViaCellp() : nullptr;
+            if (!ifacep) return true;
+            if (ifacep->name() == ifacep->origName()) m_processor.keepOriginal(ifacep);
+            const auto varIt = moduleItems(ifacep).m_vars.find(refp->name());
+            if (varIt == moduleItems(ifacep).m_vars.end()) return true;
+            refp->varp(varIt->second);
+            return false;
+        });
     }
     // Specialize the instances on the path of type query reference 'xrefp', a plain instance in
     // each module from this one, or a generate block enclosing it, down, and link it to their
@@ -5610,23 +5645,33 @@ class ParamVisitor final : public VNVisitor {
                 cellp = it->second;
             }
             if (cellp->modp()->hierBlock()) return false;
-            // An instance connected to an interface is specialized after the interface
-            if (!VN_IS(cellp->modp(), Module) || moduleItems(cellp->modp()).m_ifacePorts) {
-                keepUnaltered(cellp->modp());
+            // Its declarations are read in place unless it is specialized here, also by the
+            // reference left to V3LinkDot, so first keep its module unaltered
+            keepUnaltered(cellp->modp());
+            // An instance connected to an interface is specialized for it, after it, so specialize
+            // the interfaces of this module it connects to first
+            const bool ifacePorts = moduleItems(cellp->modp()).m_ifacePorts;
+            const bool specialized = cellp->modp()->name() != cellp->modp()->origName();
+            if (!VN_IS(cellp->modp(), Module)) return false;
+            if (ifacePorts && !specialized && (modp != m_modp || !specializePortIfaces(cellp))) {
+                // Its declarations in the module it is specialized from read the defaults, which
+                // matters unless the one queried has a type that what it overrides cannot change
+                const bool ifacesChanged = !ifacesDefault(cellp);
+                if ((cellp->paramsp() || ifacesChanged)
+                    && (&name != &names.back()
+                        || overrideChanges(cellp, ifacesChanged, xrefp->name()))) {
+                    unsupportedIfaceQuery(xrefp);
+                }
                 return false;
             }
             // Below this module, a defparam's value is registered when its module is
             // specialized, which is still to come
             if (modp != m_modp) {
                 for (const AstPin* const pinp : cellp->paramspList()) {
-                    if (!pinp->paramPath().empty()) {
-                        keepUnaltered(cellp->modp());
-                        return false;
-                    }
+                    if (!pinp->paramPath().empty()) return false;
                 }
             }
-            if (!cellp->paramsp()) {
-                keepUnaltered(cellp->modp());
+            if (!cellp->paramsp() && (!ifacePorts || specialized)) {
                 modp = cellp->modp();
             } else if (!shared) {
                 // On an error, the instance keeps the module it is specialized from
@@ -5635,8 +5680,7 @@ class ParamVisitor final : public VNVisitor {
                 modp = cellp->modp();
             } else {
                 // So specialize a copy of a shared instance, whose parameter values are read in
-                // the shared module
-                keepUnaltered(modp);
+                // the shared module, kept unaltered in its turn
                 AstCell* const copyp = cellp->cloneTree(false);
                 cellp->addNextHere(copyp);
                 m_processor.nodeDeparam(copyp, copyp->modp(), modp, modp->someInstanceName());
@@ -5646,12 +5690,8 @@ class ParamVisitor final : public VNVisitor {
         }
         const VarsByName& vars = moduleItems(modp).m_vars;
         const auto varIt = vars.find(xrefp->name());
-        if (varIt == vars.end()) return false;
-        AstVar* const varp = varIt->second;
-        // Widthing a reference in the data type into an instance still to be specialized would
-        // size the declaration in the module that instance is specialized from
-        if (varp->subDTypep()
-            && varp->subDTypep()->exists([](const AstVarXRef*) { return true; })) {
+        AstVar* const varp = varIt == vars.end() ? nullptr : varIt->second;
+        if (!varp || (varp->subDTypep() && !relinkPortIfaceRefs(modp, varp->subDTypep()))) {
             return false;
         }
         xrefp->varp(varp);
@@ -5790,30 +5830,234 @@ class ParamVisitor final : public VNVisitor {
         }
     }
 
+    // Deparameterize interface instance 'cellp' now, if it can be; return whether it is
+    // specialized
+    bool deparamIfaceCellEarly(AstCell* cellp, const string& hierName) {
+        if (!cellp->paramsp()) return true;
+        // A pin through a generate block is only linked once the block is elaborated
+        for (AstPin* const pinp : VNList<AstPin>{cellp->pinsp()}) {
+            if (unlinkedGenBlockPinRef(pinp->exprp())) return false;
+        }
+        if (cellParamsReferenceIfacePorts(cellp)) return false;
+        AstNodeModule* const srcModp = cellp->modp();
+        AstNodeModule* const newModp = m_processor.nodeDeparam(
+            cellp, srcModp, m_modp, m_modp->someInstanceName() + hierName);
+        // Retarget template REFDTYPEs to the clone's types.
+        if (V3LinkDotIfaceCapture::enabled() && cellp->modp() != srcModp) {
+            m_processor.retargetIfaceRefs(m_modp, cellp->name());
+        }
+        // Specialize nested iface cells even when the parent uses default parameters.
+        if (newModp) specializeNestedIfaceCells(newModp);
+        return !cellp->paramsp();
+    }
+    // Whether the interfaces instance 'cellp' connects to are all plain instances of this module
+    // with their default parameters, so its declarations read the same in the module it is
+    // specialized from
+    bool ifacesDefault(const AstCell* cellp) {
+        for (const AstPin* const pinp : cellp->pinspList()) {
+            if (!pinp->modVarp() || !pinp->modVarp()->isIfaceRef()) continue;
+            // Also an element of an interface instance array or the whole array
+            const AstNode* exprp = pinp->exprp();
+            if (const AstSelBit* const selp = VN_CAST(exprp, SelBit)) exprp = selp->fromp();
+            const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef);
+            if (!refp || !refp->varp() || refp->varp()->isIO()) return false;
+            const AstNodeDType* dtypep = refp->varp()->subDTypep();
+            if (dtypep && !VN_IS(dtypep, IfaceRefDType)) dtypep = dtypep->subDTypep();
+            const AstIfaceRefDType* const irefp = VN_CAST(dtypep, IfaceRefDType);
+            const AstCell* const ifaceCellp = irefp ? irefp->cellp() : nullptr;
+            if (!ifaceCellp || ifaceCellp->paramsp()
+                || ifaceCellp->modp()->name() != ifaceCellp->modp()->origName()) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // The typedefs and type parameters declared anywhere in 'modp', gathered once
+    const std::unordered_set<const AstNode*>& typeDecls(const AstNodeModule* modp) {
+        moduleItems(modp);  // So the entry exists
+        ModuleItems& itemsr = m_moduleItems.at(modp);
+        if (!itemsr.m_typeDeclsFound) {
+            itemsr.m_typeDeclsFound = true;
+            modp->foreach([&](const AstNode* np) {
+                if (VN_IS(np, Typedef) || VN_IS(np, ParamTypeDType)) {
+                    itemsr.m_typeDecls.emplace(np);
+                }
+            });
+        }
+        return itemsr.m_typeDecls;
+    }
+    // Whether the data type of variable 'name' of the module of instance 'cellp' may depend on
+    // a parameter the instance overrides, or, if 'ifacesChanged', on its interfaces
+    bool overrideChanges(const AstCell* cellp, bool ifacesChanged, const string& name) {
+        // Its declarations as written, which reading them in place may have widthed
+        const AstNodeModule* const srcModp
+            = cellp->modp()->user3p() ? VN_AS(cellp->modp()->user3p(), NodeModule) : cellp->modp();
+        const VarsByName& vars = moduleItems(srcModp).m_vars;
+        const auto it = vars.find(name);
+        if (it == vars.end() || !it->second->subDTypep()) return true;
+        // The parameters it overrides, of the module as written, not others of their names
+        std::unordered_set<std::string> overridden;
+        std::unordered_set<const AstVar*> overriddenVars;
+        for (const AstPin* const pinp : cellp->paramspList()) {
+            if (pinp->modPTypep()) {
+                // A type parameter, declared in the module (see below)
+                overridden.emplace(pinp->modPTypep()->name());
+                continue;
+            }
+            const string& paramName = pinp->modVarp() ? pinp->modVarp()->name() : pinp->name();
+            overridden.emplace(paramName);
+            const auto paramIt = vars.find(paramName);
+            if (paramIt == vars.end()) return true;  // Not known which, so maybe any
+            overriddenVars.emplace(paramIt->second);
+        }
+        // The data type, and the values of the parameters it refers to, in turn
+        std::vector<const AstNode*> pending{it->second->subDTypep()};
+        std::unordered_set<const AstVar*> seen;
+        std::unordered_set<const AstNode*> seenTypes;  // Also the functions called
+        std::unordered_set<const AstVar*> functionVars;  // The variables of those functions
+        bool changes = false;
+        while (!pending.empty() && !changes) {
+            const AstNode* const nodep = pending.back();
+            pending.pop_back();
+            nodep->foreach([&](const AstNode* np) {
+                if (changes) return;
+                if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                    const AstVar* const varp = refp->varp();
+                    if (varp && functionVars.count(varp)) {
+                    } else if (!varp || !varp->isParam() || overriddenVars.count(varp)) {
+                        changes = true;
+                    } else if (varp->valuep() && seen.insert(varp).second) {
+                        pending.push_back(varp->valuep());
+                    }
+                } else if (VN_IS(np, VarXRef) || VN_IS(np, UnlinkedRef)) {
+                    // Through an interface port, which only its interface can change, or an
+                    // instance specialized with this one, also an element of an array of them
+                    const AstVarXRef* const xrefp = VN_CAST(np, VarXRef);
+                    const string dotted = xrefp ? xrefp->dotted() : "";
+                    const auto portIt = vars.find(dotted.substr(0, dotted.find('.')));
+                    const bool viaPort = portIt != vars.end() && portIt->second->isIfaceRef();
+                    changes = ifacesChanged || (!viaPort && !overridden.empty());
+                } else if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                    // A type of a package or class, which the instance cannot change, or one
+                    // declared in its module, in turn
+                    const AstNode* const targetp
+                        = refp->typedefp() ? static_cast<const AstNode*>(refp->typedefp())
+                                           : refp->refDTypep();
+                    if (refp->classOrPackagep() || refp->classOrPackageOpp()) {
+                        // Unless one of a class it parameterizes
+                        changes = refp->paramsp();
+                    } else if (!targetp || refp->paramsp()) {
+                        changes = true;
+                    } else if (VN_IS(targetp, ParamTypeDType) && overridden.count(targetp->name())
+                               && typeDecls(srcModp).count(targetp)) {
+                        changes = true;
+                    } else if (typeDecls(srcModp).count(targetp)) {
+                        if (seenTypes.insert(targetp).second) pending.push_back(targetp);
+                    } else {
+                        // Declared elsewhere, e.g. in an interface, which only it can change
+                        changes = ifacesChanged;
+                    }
+                } else if (const AstNodeFTaskRef* const ftaskRefp = VN_CAST(np, NodeFTaskRef)) {
+                    // A function called, in turn, reading its own variables
+                    const AstNodeFTask* const ftaskp = ftaskRefp->taskp();
+                    changes = !ftaskp;
+                    if (ftaskp && seenTypes.insert(ftaskp).second) {
+                        ftaskp->foreach([&](const AstVar* varp) { functionVars.emplace(varp); });
+                        pending.push_back(ftaskp);
+                    }
+                } else {
+                    // Not resolved yet, so maybe anything
+                    changes = VN_IS(np, Dot) || VN_IS(np, ParseRef);
+                }
+            });
+        }
+        return changes;
+    }
+    // Report type query 'xrefp' through an instance connected to an interface, which it cannot
+    // be specialized for yet
+    static void unsupportedIfaceQuery(AstVarXRef* xrefp) {
+        xrefp->v3warn(E_UNSUPPORTED, "Unsupported: Type query through an instance connected to an "
+                                     "interface that cannot be specialized yet: "
+                                         << xrefp->prettyNameQ() << ".");
+    }
+    // Specialize the interface instances of this module that the ports of instance 'cellp'
+    // connect to, as they are when reached, so 'cellp' can be specialized now. Return false if a
+    // port connects to something else, or an interface instance cannot be specialized yet.
+    bool specializePortIfaces(AstCell* cellp) {
+        for (AstPin* const pinp : VNList<AstPin>{cellp->pinsp()}) {
+            if (!pinp->modVarp() || !pinp->modVarp()->isIfaceRef()) continue;
+            // One through a generate block built already, whose interfaces are specialized
+            const bool viaGenBlock = unlinkedGenBlockPinRef(pinp->exprp());
+            if (!ParamProcessor::relinkGenBlockPin(m_modp, pinp->exprp())) return false;
+            // An element of an interface instance array, split into its instances by now
+            if (AstSelBit* const selp = VN_CAST(pinp->exprp(), SelBit)) {
+                // The index may be a constant expression, e.g. '-2'
+                V3Const::constifyParamsEdit(selp->bitp());
+                const AstConst* const idxp = VN_CAST(selp->bitp(), Const);
+                const AstVarRef* const arrRefp = VN_CAST(selp->fromp(), VarRef);
+                if (!idxp || !arrRefp || !arrRefp->varp()->isIfaceArraySplit()) return false;
+                static const string topSuffix = "__Viftop";
+                const string& arrName = arrRefp->varp()->name();
+                if (!VString::endsWith(arrName, topSuffix)) return false;
+                const string elemName = arrName.substr(0, arrName.size() - topSuffix.size())
+                                        + "__BRA__" + AstNode::encodeNumber(idxp->toSInt())
+                                        + "__KET__";
+                const ModuleItems& items = moduleItems(m_modp);
+                const auto it = items.m_cells.find(elemName);
+                if (it == items.m_cells.end() || !deparamIfaceCellEarly(it->second, "")) {
+                    return false;
+                }
+                continue;
+            }
+            const AstNodeVarRef* const refp = VN_CAST(pinp->exprp(), NodeVarRef);
+            if (!refp) return false;
+            // A whole interface instance array, split into its instances by now
+            if (AstUnpackArrayDType* const arrayp
+                = VN_CAST(refp->varp()->subDTypep(), UnpackArrayDType)) {
+                if (!refp->varp()->isIfaceArraySplit()) return false;
+                // The bounds may be constant expressions, e.g. '-2:-3'
+                V3Const::constifyParamsEdit(arrayp->rangep());
+                static const string topSuffix = "__Viftop";
+                const string& arrName = refp->varp()->name();
+                if (!VString::endsWith(arrName, topSuffix)) return false;
+                const string prefix = arrName.substr(0, arrName.size() - topSuffix.size());
+                const ModuleItems& items = moduleItems(m_modp);
+                for (int idx = arrayp->lo(); idx <= arrayp->hi(); ++idx) {
+                    const auto it = items.m_cells.find(prefix + "__BRA__"
+                                                       + AstNode::encodeNumber(idx) + "__KET__");
+                    if (it == items.m_cells.end() || !deparamIfaceCellEarly(it->second, "")) {
+                        return false;
+                    }
+                }
+                continue;
+            }
+            const AstIfaceRefDType* const irefp
+                = VN_CAST(refp->varp()->subDTypep(), IfaceRefDType);
+            if (!irefp) return false;
+            // An interface port of this module is specialized with it
+            if (refp->varp()->isIO()) continue;
+            AstCell* const ifaceCellp = irefp->cellp();
+            if (!ifaceCellp) return false;
+            if (viaGenBlock) {
+                if (ifaceCellp->paramsp()) return false;
+                continue;
+            }
+            const ModuleItems& items = moduleItems(m_modp);
+            const auto it = items.m_cells.find(ifaceCellp->name());
+            if (it == items.m_cells.end() || it->second != ifaceCellp) return false;
+            if (!deparamIfaceCellEarly(ifaceCellp, "")) return false;
+        }
+        return true;
+    }
+
     // A generic visitor for cells and class refs
     void visitCellOrClassRef(AstNode* nodep, bool isIface) {
         // Must do ifaces first, so push to list and do in proper order
         m_genHierNames.emplace(nodep, m_generateHierName);
 
         // Deparameterize iface cells early so types are available for lparams.
-        if (isIface && VN_CAST(nodep, Cell) && VN_CAST(nodep, Cell)->paramsp()) {
-            AstCell* const cellp = VN_CAST(nodep, Cell);
-            // A pin through a generate block is only linked once the block is elaborated
-            bool pinsLinked = true;
-            for (AstPin* const pinp : VNList<AstPin>{cellp->pinsp()}) {
-                if (unlinkedGenBlockPinRef(pinp->exprp())) pinsLinked = false;
-            }
-            if (pinsLinked && !cellParamsReferenceIfacePorts(cellp)) {
-                AstNodeModule* const srcModp = cellp->modp();
-                AstNodeModule* const newModp
-                    = m_processor.nodeDeparam(cellp, srcModp, m_modp, cellScopeName(cellp));
-                // Retarget template REFDTYPEs to the clone's types.
-                if (V3LinkDotIfaceCapture::enabled() && cellp->modp() != srcModp) {
-                    m_processor.retargetIfaceRefs(m_modp, cellp->name());
-                }
-                // Specialize nested iface cells even when the parent uses default parameters.
-                if (newModp) { specializeNestedIfaceCells(newModp); }
-            }
+        if (isIface && VN_CAST(nodep, Cell)) {
+            deparamIfaceCellEarly(VN_AS(nodep, Cell), m_generateHierName);
         }
 
         // Visit parameters in the instantiation.
