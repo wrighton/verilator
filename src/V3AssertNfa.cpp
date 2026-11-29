@@ -2890,6 +2890,7 @@ public:
         int src;  // Source state
         uint64_t guard;  // Atom bits that must hold
         int dst;  // Target state, or FINAL
+        bool vacuous = false;  // A final transition of an implication's antecedent not holding
     };
     int m_states = 0;  // States, numbered from 0
     std::vector<int> m_init;  // States of the threads of a new attempt
@@ -3196,6 +3197,8 @@ private:
         countr = constp->toUInt();
         return true;
     }
+
+public:
     // A boolean sampled once per tick
     static bool isBooleanLeaf(AstNodeExpr* nodep) {
         return nodep->isPure() && !nodep->exists([](const AstNodeExpr* np) {
@@ -3205,6 +3208,8 @@ private:
                    || VN_IS(np, Steady);
         });
     }
+
+private:
     // b[->minCount:maxCount], as (!b[*0:$] ##1 b)[*minCount:maxCount], of one state waiting
     // for each b
     Nfa gotoRep(AstNodeExpr* exprp, uint32_t minCount, uint32_t maxCount) {
@@ -3304,8 +3309,27 @@ private:
 
 public:
     // The automaton of a sequence, or false if it is not supported or too large
-    bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) {
-        Nfa nfa = build(nodep);
+    bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) { return finishNfa(build(nodep), nfar); }
+    // The automaton of an operand of an obligation of operands: a sequence, or of an
+    // implication of a boolean antecedent, which passes where the antecedent does not hold,
+    // vacuously (IEEE 1800-2023 16.14.8), as the sequence !antecedent or antecedent ##0 seq
+    bool buildOperandNfa(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* nodep,
+                         Nfa& nfar) {
+        if (!antecedentp) return buildNfa(nodep, nfar);
+        if (!isBooleanLeaf(antecedentp)) return false;
+        Nfa vacuousNfa = boolean(antecedentp, true);
+        for (Trans& transr : vacuousNfa.m_trans) transr.vacuous = true;
+        const Nfa holdsNfa = boolean(antecedentp, false);
+        const Nfa seqNfa = build(nodep);
+        if (m_failed) return false;
+        return finishNfa(alternative(vacuousNfa, overlapped ? fuse(holdsNfa, seqNfa)
+                                                            : concat(holdsNfa, seqNfa)),
+                         nfar);
+    }
+
+private:
+    // The automaton of its states reachable, or false if not built or too large
+    bool finishNfa(Nfa nfa, Nfa& nfar) {
         if (m_failed) return false;
         // Number the states reachable from the initial ones in the order found
         std::vector<int> number(nfa.m_states, -1);
@@ -3339,11 +3363,14 @@ public:
             for (const Trans* const transp : outs[state]) {
                 nfar.m_trans.push_back(
                     {number[state], transp->guard,
-                     transp->dst == Nfa::FINAL ? Nfa::FINAL : number[transp->dst]});
+                     transp->dst == Nfa::FINAL ? Nfa::FINAL : number[transp->dst],
+                     transp->vacuous});
             }
         }
         return true;
     }
+
+public:
     // True if the last automaton was not built as it exceeds a limit
     bool isOverLimit() const { return m_overLimit; }
     const std::vector<const AstSIntersect*>& neverMatchps() const { return m_neverMatchps; }
@@ -3372,6 +3399,26 @@ public:
     }
 };
 
+// An operand of a property 'or' or 'and': a sequence, or an implication of a boolean
+// antecedent, or the negation of one
+struct SvaGroupOperand final {
+    AstNodeExpr* antecedentp;  // Boolean antecedent of an implication, or nullptr
+    bool overlapped;  // The implication is overlapped
+    AstNodeExpr* seqp;  // Sequence
+    bool negated;  // The operand is negated
+};
+
+// The operands of an obligation of operands, a flat property 'or' or 'and' (IEEE 1800-2023
+// 16.12.5, 16.12.6), after negations are moved to the operands (16.12.3)
+struct SvaGroupOperands final {
+    // Most operands, each with a tag bit of an obligation, see VlAssertAttempts
+    static constexpr size_t MAX_OPERANDS = 8;
+    std::vector<SvaGroupOperand> m_operands;  // Operands, in order
+    bool m_isAnd = false;  // An 'and' of the operands, else an 'or'
+    bool m_hasConnective = false;  // m_isAnd is known
+    bool m_hasNot = false;  // Has a property 'not', also of an operand not negated
+};
+
 // The automata of a property, which attempt groups run: an implication, or a sequence, an
 // implication of a boolean true
 struct SvaGroupProperty final {
@@ -3381,6 +3428,11 @@ struct SvaGroupProperty final {
     std::vector<const AstSIntersect*> m_neverMatchps;  // Intersects of no common length
     bool m_overLimit = false;  // Not built as the automata exceed a limit
     bool m_negated = false;  // The consequent is negated, failing where its sequence matches
+    // Of a consequent of operands, in its consequent automaton:
+    std::vector<uint64_t> m_operandMasks;  // The states of each operand
+    uint64_t m_operandNegations = 0;  // The operands negated
+    bool m_operandsAnd = false;  // An 'and' of the operands, else an 'or'
+    bool m_operandVacuity = false;  // All operands are implications, see VlAssertAttempts
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -3395,6 +3447,45 @@ struct SvaGroupProperty final {
         const bool built = builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
+        return buildAntecedent(builder, antecedentp, overlapped);
+    }
+    // Build the automata of the antecedent, if any, and of a consequent of operands, one
+    // automaton of the states of all operands and a tag bit of each. False as build is.
+    bool buildOperands(AstNodeExpr* antecedentp, bool overlapped,
+                       const SvaGroupOperands& operands) {
+        SvaGroupNfaBuilder builder;
+        m_consequent = SvaGroupNfa{};
+        m_operandsAnd = operands.m_isAnd;
+        m_operandVacuity = true;
+        for (size_t k = 0; k < operands.m_operands.size(); ++k) {
+            const SvaGroupOperand& operand = operands.m_operands[k];
+            SvaGroupNfa nfa;
+            const bool built = builder.buildOperandNfa(operand.antecedentp, operand.overlapped,
+                                                       operand.seqp, nfa);
+            m_overLimit = builder.isOverLimit();
+            if (!built || nfa.m_nullable) return false;
+            const int offset = m_consequent.m_states;
+            if (offset + nfa.m_states + operands.m_operands.size()
+                > SvaGroupNfaBuilder::MAX_STATES) {
+                m_overLimit = true;
+                return false;
+            }
+            for (const int init : nfa.m_init) m_consequent.m_init.push_back(init + offset);
+            for (SvaGroupNfa::Trans trans : nfa.m_trans) {
+                trans.src += offset;
+                if (trans.dst != SvaGroupNfa::FINAL) trans.dst += offset;
+                m_consequent.m_trans.push_back(trans);
+            }
+            m_consequent.m_states += nfa.m_states;
+            m_operandMasks.push_back(((1ULL << nfa.m_states) - 1) << offset);
+            if (operand.negated) m_operandNegations |= 1ULL << k;
+            if (!operand.antecedentp) m_operandVacuity = false;
+        }
+        return buildAntecedent(builder, antecedentp, overlapped);
+    }
+
+private:
+    bool buildAntecedent(SvaGroupNfaBuilder& builder, AstNodeExpr* antecedentp, bool overlapped) {
         if (!antecedentp) {
             m_antecedent = builder.newTrueNfa();
         } else if (!builder.buildNfa(antecedentp, m_antecedent)) {
@@ -4585,12 +4676,13 @@ class SvaNfaLowering final {
     // A constant table of the automata of prop, see VlAssertAttempts::step
     static AstVarRef* newGroupTablep(FileLine* flp, const SvaGroupProperty& prop) {
         // Transitions of one source and guard, in a fixed order
-        using Key = std::tuple<bool, int, uint64_t, bool>;  // Consequent, source, guard, final
+        // Consequent, source, guard, final, vacuous
+        using Key = std::tuple<bool, int, uint64_t, bool, bool>;
         std::map<Key, uint64_t> targets;
         const auto addTrans = [&](const SvaGroupNfa& nfa, bool consequent) {
             for (const SvaGroupNfa::Trans& trans : nfa.m_trans) {
                 const bool final = trans.dst == SvaGroupNfa::FINAL;
-                const Key key{consequent, trans.src, trans.guard, final};
+                const Key key{consequent, trans.src, trans.guard, final, trans.vacuous};
                 if (final) {
                     targets.emplace(key, 0);
                 } else {
@@ -4608,14 +4700,23 @@ class SvaNfaLowering final {
         std::vector<uint64_t> words;
         words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
                         | (static_cast<uint64_t>(targets.size()) << 16)
-                        | (prop.m_negated ? 1ULL << 63 : 0));
+                        | (prop.m_negated ? 1ULL << 63 : 0)
+                        | (prop.m_operandMasks.empty() ? 0 : 1ULL << 61));
         words.push_back(initMask(prop.m_antecedent));
         words.push_back(initMask(prop.m_consequent));
         for (const auto& it : targets) {
             words.push_back(std::get<1>(it.first) | (std::get<0>(it.first) ? 1ULL << 8 : 0)
-                            | (std::get<3>(it.first) ? 1ULL << 9 : 0));
+                            | (std::get<3>(it.first) ? 1ULL << 9 : 0)
+                            | (std::get<4>(it.first) ? 1ULL << 10 : 0));
             words.push_back(std::get<2>(it.first));
             words.push_back(it.second);
+        }
+        // Of a consequent of operands, after the transitions
+        if (!prop.m_operandMasks.empty()) {
+            words.push_back(prop.m_operandMasks.size() | (prop.m_operandsAnd ? 1ULL << 8 : 0)
+                            | (prop.m_operandVacuity ? 1ULL << 9 : 0)
+                            | (prop.m_operandNegations << 16));
+            for (const uint64_t mask : prop.m_operandMasks) words.push_back(mask);
         }
         AstNetlist* const netlistp = v3Global.rootp();
         AstUnpackArrayDType* const dtypep
@@ -6268,7 +6369,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // senTreep; false if not, with overLimitr set if over the limits of the attempt groups
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             bool negated, AstSenTree* senTreep, AstNodeExpr* disableExprp,
-                            bool& overLimitr) {
+                            bool& overLimitr, const SvaGroupOperands* operandsp = nullptr) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -6283,8 +6384,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         SvaGroupProperty prop;
         prop.m_negated = negated;
-        if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
-                        parts.seqExprp)) {
+        AstNodeExpr* const antecedentp = parts.hasImplication ? parts.triggerExprp : nullptr;
+        if (operandsp ? !prop.buildOperands(antecedentp, parts.isOverlapped, *operandsp)
+                      : !prop.build(antecedentp, parts.isOverlapped, parts.seqExprp)) {
             // The merged automaton lowers it instead, noted once it does
             overLimitr = prop.m_overLimit;
             return false;
@@ -6298,8 +6400,94 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp, m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp, m_evalProcp),
             senTreep);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+        if (operandsp) V3Stats::addStatSum("Assertions, NFA attempt group operand properties", 1);
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
         return true;
+    }
+    // Collect the operands of a property 'or' or 'and' of one connective, negated as negated,
+    // moving the negation of an 'or' or 'and' to its operands (IEEE 1800-2023 16.12.3). False
+    // if it has operands of both connectives, or an implication of another antecedent.
+    static bool collectOperands(AstNodeExpr* nodep, bool negated, SvaGroupOperands& operandsr) {
+        // Beyond the operands attempt groups take, so the walks of the operands stay bounded
+        if (operandsr.m_operands.size() > SvaGroupOperands::MAX_OPERANDS) return false;
+        if (SvaGroupNfaBuilder::isBooleanLeaf(nodep)) {
+            operandsr.m_operands.push_back({nullptr, true, nodep, negated});
+            return true;
+        }
+        if (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            operandsr.m_hasNot = true;
+            return collectOperands(notp->lhsp(), !negated, operandsr);
+        }
+        // An 'or' or 'and' of a property operand, a negation of more than a boolean or an
+        // implication, is a property 'or' or 'and'; of sequences only, a sequence
+        const bool ofProperties = nodep->exists([](AstNodeExpr* np) {
+            const AstLogNot* const notp = VN_CAST(np, LogNot);
+            return VN_IS(np, Implication)
+                   || (notp && !SvaGroupNfaBuilder::isBooleanLeaf(notp->lhsp()));
+        });
+        const AstSAnd* const sandp = VN_CAST(nodep, SAnd);
+        if (sandp && sandp->propertyControl()) return false;
+        AstNodeBiop* const biopp = ofProperties
+                                           && (VN_IS(nodep, SOr) || sandp || VN_IS(nodep, LogOr)
+                                               || VN_IS(nodep, LogAnd))
+                                       ? VN_AS(nodep, NodeBiop)
+                                       : nullptr;
+        if (biopp) {
+            const bool isAnd = (sandp || VN_IS(nodep, LogAnd)) != negated;
+            if (operandsr.m_hasConnective && operandsr.m_isAnd != isAnd) return false;
+            operandsr.m_hasConnective = true;
+            operandsr.m_isAnd = isAnd;
+            return collectOperands(biopp->lhsp(), negated, operandsr)
+                   && collectOperands(biopp->rhsp(), negated, operandsr);
+        }
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            if (implp->isFollowedBy() || !SvaGroupNfaBuilder::isBooleanLeaf(implp->lhsp())) {
+                return false;
+            }
+            operandsr.m_operands.push_back(
+                {implp->lhsp(), implp->isOverlapped(), implp->rhsp(), negated});
+            return true;
+        }
+        operandsr.m_operands.push_back({nullptr, true, nodep, negated});
+        return true;
+    }
+    // True if the merged automaton lowers a property 'or' or 'and' of operands not counting
+    // its attempts: of more than one tick, with a negated operand or a 'not', an 'and', which
+    // it does not support, or implication operands, or with one, of its passes, or with
+    // another operand of more than one tick; or of one tick, the cover of a negated implication
+    // or of implications
+    static bool needsOperandGroups(const SvaGroupOperands& operands, bool hasPassAction,
+                                   bool isCover) {
+        if (operands.m_operands.size() < 2
+            || operands.m_operands.size() > SvaGroupOperands::MAX_OPERANDS) {
+            return false;
+        }
+        bool multiCycle = false;
+        size_t multiCycles = 0;
+        bool negatedMultiCycle = false;
+        bool negatedImplication = false;
+        size_t implications = 0;
+        for (const SvaGroupOperand& operand : operands.m_operands) {
+            // A negated operand waiting without a bound, as a negated consequent
+            if (operand.negated
+                && operand.seqp->exists([](const AstNode* np) { return unboundedWait(np); })) {
+                return false;
+            }
+            const bool operandMultiCycle = (operand.antecedentp && !operand.overlapped)
+                                           || !SvaGroupNfaBuilder::isBooleanLeaf(operand.seqp);
+            multiCycle = multiCycle || operandMultiCycle;
+            if (operandMultiCycle) ++multiCycles;
+            negatedMultiCycle = negatedMultiCycle || (operand.negated && operandMultiCycle);
+            if (operand.antecedentp) {
+                ++implications;
+                negatedImplication = negatedImplication || operand.negated;
+            }
+        }
+        if (multiCycle) {
+            return negatedMultiCycle || operands.m_isAnd || operands.m_hasNot || implications > 1
+                   || (implications && (hasPassAction || isCover || multiCycles > 1));
+        }
+        return isCover && (negatedImplication || implications > 1);
     }
     // True if a cycle delay is a range of more than one count
     static bool variableDelay(const AstNode* nodep) {
@@ -6542,6 +6730,17 @@ class AssertNfaVisitor final : public VNVisitor {
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
                                   groupsOverLimit)) {
             return;
+        }
+        // A property 'or' or 'and' of operands, its obligations ending when their operands decide
+        if (!propertyControlp && !m_firstMatchps.count(assertp)) {
+            SvaGroupOperands operands;
+            if (collectOperands(seqBodyp, negated, operands)
+                && needsOperandGroups(operands, VN_IS(assertp, Assert) && assertp->passsp(),
+                                      coverp != nullptr)
+                && lowerAttemptGroups(assertp, groupParts, false, senTreep, disableExprp,
+                                      groupsOverLimit, &operands)) {
+                return;
+            }
         }
 
         SvaGraph graph;
