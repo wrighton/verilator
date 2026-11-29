@@ -1095,10 +1095,13 @@ class TaskVisitor final : public VNVisitor {
             }
         }
         UASSERT_OBJ(!refp->argsp(), refp, "Arg wasn't removed by above loop");
-        // A call in an assertion action block: so are the references of its body
+        // A call in an assertion action block: so are the references of its body, which follows
+        // the comment heading it
         if (refp->inAssertAction()) {
-            beginp->foreachAndNext([](AstNodeVarRef* nodep) { nodep->inAssertAction(true); });
-            beginp->foreachAndNext([](AstNodeFTaskRef* nodep) { nodep->inAssertAction(true); });
+            if (AstNode* const bodyp = beginp->nextp()) {
+                bodyp->foreachAndNext([](AstNodeVarRef* nodep) { nodep->inAssertAction(true); });
+                bodyp->foreachAndNext([](AstNodeFTaskRef* nodep) { nodep->inAssertAction(true); });
+            }
         }
         // Create function output variables
         if (fvarp) {
