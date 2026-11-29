@@ -2709,13 +2709,14 @@ AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* l
     }
 
     // Normal case: [N:M] - check expr >= lhs && expr <= rhs
-    AstNodeExpr* const ap = newCompare(VNType::Gte, exprp, lhsp);
+    // Copy expr first, as a typed compare may replace and delete a constant operand
     AstNodeExpr* lteLhsp;
     if (const AstExprStmt* const exprStmtp = VN_CAST(exprp, ExprStmt)) {
         lteLhsp = exprStmtp->resultp()->cloneTreePure(true);
     } else {
         lteLhsp = exprp->cloneTreePure(true);
     }
+    AstNodeExpr* const ap = newCompare(VNType::Gte, exprp, lhsp);
     AstNodeExpr* const bp = newCompare(VNType::Lte, lteLhsp, rhsp);
     ap->fileline()->modifyWarnOff(V3ErrorCode::UNSIGNED, true);
     bp->fileline()->modifyWarnOff(V3ErrorCode::CMPCONST, true);
