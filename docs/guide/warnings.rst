@@ -545,6 +545,12 @@ List Of Warnings
    ``constraint``, ``constraint_mode``, or ``rand_mode``, and
    the construct was ignored.
 
+   For example, when a constraint reads a random member through a
+   non-``rand`` class handle, its object is solved as the object of a
+   ``rand`` class handle of the class being randomized, of the handle's
+   class or derived from it, for the first 8 such handles of that class
+   only; for the others, the read is a state value.
+
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
 
