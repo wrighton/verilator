@@ -84,7 +84,8 @@ module t (
     if (cyc == 8) begin
       `checkd(temporal_small_fail, 1);
       `checkd(temporal_ring_fail, 1);
-      `checkd(boolean_ant_fail, 1);
+      // Two attempts, each failing on the tick of b
+      `checkd(boolean_ant_fail, 2);
       `checkd(impossible_pass, 0);
       `checkd(impossible_fail, 0);
       $write("*-* All Finished *-*\n");
