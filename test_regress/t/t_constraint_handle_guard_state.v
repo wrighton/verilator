@@ -227,6 +227,32 @@ class Consequent;
   }
 endclass
 
+// A warning names a read through a struct by its path, an element of an array of them included
+typedef struct {Item h;} holder_t;
+class InStruct;
+  holder_t s[2];
+  holder_t one;
+  bit sel;
+  rand bit [6:0] k;
+  rand bit [6:0] m;
+  constraint c_arr {if ((sel == 0) ? s[0].h.v > 3 : s[1].h.v > 3) k == 1; else k == 2;}
+  constraint c_one {one.h.v > 3 -> m == 1;}
+endclass
+
+// A warning names an element by its declared address (IEEE 1800-2023 7.4.2)
+class InRanges;
+  holder_t dsc[5:3];
+  holder_t asc[3:5];
+  holder_t neg[-1:1];
+  holder_t grid[2:1][7:6];
+  int idx;
+  rand bit [6:0] m;
+  constraint c_dsc {dsc[idx].h.v > 3 -> m == 1;}
+  constraint c_asc {asc[4].h.v > 3 -> m == 1;}
+  constraint c_neg {neg[-1].h.v > 3 -> m == 1;}
+  constraint c_grid {grid[1][7].h.v > 3 -> m == 1;}
+endclass
+
 // Examples 1 to 3 of IEEE 1800-2023 18.5.12
 class D;
   int x;
@@ -268,6 +294,8 @@ module t;
     automatic Nested ne = new;
     automatic Decided de = new;
     automatic Consequent cq = new;
+    automatic InStruct is = new;
+    automatic InRanges ir = new;
     automatic Example1 e1 = new;
     automatic Example2 e2 = new;
     automatic Example3 e3 = new;
@@ -516,6 +544,31 @@ module t;
     `checkd(randomize_result, 1);
     `checkd(cq.x, 7'd5);
     `checkd(cq.y, 7'd6);
+    // Test: the warnings name 's[1].h.v' and 'one.h.v'
+    is.s[0].h = new;
+    is.sel = 1'b1;
+    is.k = 7'd9;
+    is.c_one.constraint_mode(0);
+    randomize_result = is.randomize();
+    `checkd(randomize_result, 0);
+    `checkd(is.k, 7'd9);
+    is.c_arr.constraint_mode(0);
+    is.c_one.constraint_mode(1);
+    randomize_result = is.randomize();
+    `checkd(randomize_result, 0);
+    // Test: the warnings name 'dsc[4].h.v', 'asc[4].h.v', 'neg[-1].h.v' and 'grid[1][7].h.v'
+    ir.idx = 4;
+    randomize_result = ir.randomize();
+    `checkd(randomize_result, 0);
+    ir.c_dsc.constraint_mode(0);
+    randomize_result = ir.randomize();
+    `checkd(randomize_result, 0);
+    ir.c_asc.constraint_mode(0);
+    randomize_result = ir.randomize();
+    `checkd(randomize_result, 0);
+    ir.c_neg.constraint_mode(0);
+    randomize_result = ir.randomize();
+    `checkd(randomize_result, 0);
     // Test: Example 1, cases 1 to 3
     e1.a = new;
     e1.a.x = 5;
