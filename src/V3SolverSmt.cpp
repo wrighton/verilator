@@ -1156,6 +1156,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                 writeVarp->addPinsp(namep);
                 writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
                 ifNonNullp->addThensp(writeVarp->makeStmt());
+                // A randc field cycles in each object (IEEE 1800-2023 18.4.2)
+                if (memberVarp->isRandC()) {
+                    AstCMethodHard* const markp = new AstCMethodHard{
+                        fl,
+                        new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                                      VAccess::READWRITE},
+                        VCMethod::RANDOMIZER_MARK_RANDC, namep->cloneTree(false)};
+                    markp->dtypeSetVoid();
+                    ifNonNullp->addThensp(markp->makeStmt());
+                }
                 // A field whose rand_mode is off in its object is state (IEEE 1800-2023 18.8):
                 // kept, and pinned to its value in the solve
                 const RandomizeMode rmode = {.asUQuad = memberVarp->user1()};
