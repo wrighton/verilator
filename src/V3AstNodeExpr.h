@@ -3041,7 +3041,8 @@ public:
 };
 class AstStreamWith final : public AstNodeExpr {
     // Items of an unpacked array selected by 'with [...]' in a stream (IEEE 1800-2023 11.4.14.4)
-    // Replaced with its select in V3Width
+    // Replaced with its select in V3Width, or as a stream target by the unpacking of its
+    // assignment
     // @astgen op1 := selp : AstNodePreSel
 public:
     AstStreamWith(FileLine* fl, AstNodePreSel* selp)
