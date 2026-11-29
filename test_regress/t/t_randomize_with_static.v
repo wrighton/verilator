@@ -109,11 +109,38 @@ class Caller extends CallerBase;
   endfunction
 endclass
 
+// Static members of a class without constraints, randc ones too, are random as well
+class Plain;
+  static rand bit [1:0] c;
+endclass
+
+class PlainCyclic;
+  static randc bit [1:0] c;
+endclass
+
+class PlainMember;
+  randc bit [1:0] c;
+endclass
+
 module t;
   initial begin
     automatic Caller cl = new;
     automatic Item c = new;
+    automatic Plain p = new;
+    automatic PlainCyclic pc = new;
+    automatic PlainMember pm = new;
     automatic int randomize_result;
+    for (int i = 0; i < 24; i++) begin
+      randomize_result = p.randomize() with { c != 1; };
+      `checkd(randomize_result, 1);
+      `checkd(Plain::c == 1, 0);
+      randomize_result = pc.randomize() with { c != 1; };
+      `checkd(randomize_result, 1);
+      `checkd(PlainCyclic::c == 1, 0);
+      randomize_result = pm.randomize() with { c != 1; };
+      `checkd(randomize_result, 1);
+      `checkd(pm.c == 1, 0);
+    end
     cl.run();
     Caller::srun();
     cl.std_run();
