@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_cell_array_bad.v:23:15: Unsupported: Type query of a declaration sized through an element of an array: 'y'.
+                                                                  : ... note: In instance 't'
+   23 |   if ($bits(m.y) == 6) begin : g_plain
+      |               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_cell_array_bad.v:26:16: Unsupported: Type query of a declaration sized through an element of an array: 'y'.
+                                                                  : ... note: In instance 't'
+   26 |   if ($bits(mq.y) == 6) begin : g_spec
+      |                ^
+%Error: Exiting due to
