@@ -291,13 +291,17 @@ static void process() {
 
         // Assertion insertion
         //    After we've added block coverage, but before other nasty transforms
-        V3AssertCommon::collectDefaultDisable(v3Global.rootp());
-        V3AssertNfa::assertNfaAll(v3Global.rootp());
-        // V3AssertProp removed: NFA subsumes multi-cycle property lowering.
-        // Unsupported constructs fall through to V3AssertPre.
-        V3AssertPre::assertPreAll(v3Global.rootp());
-        //
-        V3Assert::assertAll(v3Global.rootp());
+        {
+            // Copying an unseeded random draw as before it was impure
+            const V3AssertDrawsPure drawsPure;
+            V3AssertCommon::collectDefaultDisable(v3Global.rootp());
+            V3AssertNfa::assertNfaAll(v3Global.rootp());
+            // V3AssertProp removed: NFA subsumes multi-cycle property lowering.
+            // Unsupported constructs fall through to V3AssertPre.
+            V3AssertPre::assertPreAll(v3Global.rootp());
+            //
+            V3Assert::assertAll(v3Global.rootp());
+        }
 
         // Propagate constants into expressions
         if (v3Global.opt.fConstBeforeDfg()) V3Const::constifyAllLint(v3Global.rootp());
