@@ -3646,18 +3646,21 @@ class SvaNfaLowering final {
         }
 
         // Matches and vacuous successes of different attempts can coincide; the NFA state
-        // aggregates attempts, so the match and each implication count at most once per tick
-        if (c.needSuccessCount) {
+        // aggregates attempts, so the match and each implication count at most once per tick,
+        // unless the threads are counted exactly
+        if (c.needSuccessCount && c.exactCounts && sigs.matchCountp) {
+            sigs.successCountp = sigs.matchCountp->cloneTreePure(false);
+        } else if (c.needSuccessCount) {
             AstNodeExpr* matchp = sigs.terminalActivep->cloneTreePure(false);
             if (c.matchCondp) {
                 matchp = new AstLogAnd{c.flp, matchp, sampled(c.matchCondp->cloneTreePure(false))};
             }
             sigs.successCountp
                 = addCountp(c.flp, nullptr, new AstExtend{c.flp, matchp, m_u32DTypep->width()});
-            if (vacuousCountp) {
-                sigs.successCountp = addCountp(c.flp, sigs.successCountp, vacuousCountp,
-                                               sigs.vacuousp->cloneTreePure(false));
-            }
+        }
+        if (vacuousCountp) {
+            sigs.successCountp = addCountp(c.flp, sigs.successCountp, vacuousCountp,
+                                           sigs.vacuousp->cloneTreePure(false));
         }
         // The rejected threads, each once, also at the end of the sequence
         if (c.needRejectCount && sigs.threadFailCountp) {
@@ -3901,7 +3904,7 @@ public:
                     const bool needThroughoutThreadFailCount, const bool trackAntecedentEnd,
                     const bool needSuccessCount = false, const bool needRejectCount = false,
                     const bool exactCounts = false, const AstAbortOn* const exactAbortp = nullptr,
-                    const bool countAttempts = false) {
+                    const bool countAttempts = false, const bool needPassCount = false) {
         FileLine* const flp = assertp->fileline();
         AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
@@ -4082,8 +4085,9 @@ public:
         emitKillAckNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs = computeSignals(
-            c, needThreadFailCount, needThroughoutThreadFailCount, countMatches, countAttempts);
+        const SignalSet sigs
+            = computeSignals(c, needThreadFailCount, needThroughoutThreadFailCount,
+                             countMatches || needPassCount, countAttempts);
 
         // Strong s_always[m:n] end-of-simulation liveness: if any in-window state
         // is still set at $finish, the universal-quantifier window never completed
@@ -4247,6 +4251,16 @@ class AssertNfaVisitor final : public VNVisitor {
         return !hasMultiCycleExpr(parts.triggerExprp);
     }
 
+    // True if each attempt of consequent nodep has at most one thread at a time, as also a weak
+    // 'until' of booleans, whose thread waits for its end
+    static bool consequentOneThread(const AstNodeExpr* nodep) {
+        if (const AstUntil* const untilp = VN_CAST(nodep, Until)) {
+            return !untilp->isStrong() && !hasMultiCycleExpr(untilp->lhsp())
+                   && !hasMultiCycleExpr(untilp->rhsp());
+        }
+        return oneThreadPerAttempt(nodep, false);
+    }
+
     // True if an attempt of a sequence has at most one thread at a time
     static bool oneThreadPerAttempt(const AstNodeExpr* nodep) {
         if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
@@ -4314,16 +4328,14 @@ class AssertNfaVisitor final : public VNVisitor {
         return countp;
     }
 
-    void addCountedPassActions(AstAssert* const assertp, AstNodeExpr* countp) {
-        FileLine* const flp = assertp->fileline();
-        countp = withoutMatchItemsp(countp);
-        AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
+    // Statements running passsp countp times, of which they take ownership
+    AstNodeStmt* newCountedPasssp(FileLine* flp, AstNodeStmt* passsp, AstNodeExpr* countp) {
         AstVar* const countVarp
             = new AstVar{flp, VVarType::MODULETEMP, m_passCountNames.get(""), u32DTypep()};
         countVarp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(countVarp);
-        AstNodeStmt* const stmtsp = new AstAssign{
-            flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, countp->cloneTreePure(false)};
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, countp};
         AstLoop* const loopp = new AstLoop{flp};
         loopp->addStmtsp(
             new AstLoopTest{flp, loopp,
@@ -4335,8 +4347,16 @@ class AssertNfaVisitor final : public VNVisitor {
                           new AstSub{flp, new AstVarRef{flp, countVarp, VAccess::READ},
                                      newTypedConstp(flp, countVarp->dtypep(), 1)}});
         stmtsp->addNext(loopp);
-        AstIf* const ifp = new AstIf{
-            flp, new AstNeq{flp, countp, newTypedConstp(flp, countVarp->dtypep(), 0)}, stmtsp};
+        return stmtsp;
+    }
+
+    void addCountedPassActions(AstAssert* const assertp, AstNodeExpr* countp) {
+        FileLine* const flp = assertp->fileline();
+        countp = withoutMatchItemsp(countp);
+        AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
+        AstNodeStmt* const stmtsp = newCountedPasssp(flp, passsp, countp->cloneTreePure(false));
+        AstIf* const ifp
+            = new AstIf{flp, new AstNeq{flp, countp, newTypedConstp(flp, u32DTypep(), 0)}, stmtsp};
         ifp->isBoundsCheck(true);
         ifp->isAssertPassGate(true);
         ifp->user1(true);
@@ -4345,8 +4365,11 @@ class AssertNfaVisitor final : public VNVisitor {
         assertp->addPasssp(ifp);
     }
 
+    // Takes ownership of nonvacuousMatchp, and of nonvacuousCountp, the number of attempts
+    // passing nonvacuously, if non-null
     void splitImplicationPassActions(AstAssert* const assertp, const PropertyParts& parts,
-                                     AstNodeExpr* const nonvacuousMatchp) {
+                                     AstNodeExpr* const nonvacuousMatchp,
+                                     AstNodeExpr* nonvacuousCountp) {
         FileLine* const flp = assertp->fileline();
 
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
@@ -4362,9 +4385,22 @@ class AssertNfaVisitor final : public VNVisitor {
                                   assertp->directive(), /*vacuous=*/true);
         }
 
-        AstIf* const nonvacuousp
-            = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp->userType(), assertp->directive(),
-                          /*vacuous=*/false);
+        AstIf* nonvacuousp = nullptr;
+        if (nonvacuousCountp) {
+            // Each attempt passing on this tick runs it
+            if (nonvacuousMatchp) {
+                VL_DO_DANGLING(nonvacuousMatchp->deleteTree(), nonvacuousMatchp);
+            }
+            nonvacuousCountp = withoutMatchItemsp(nonvacuousCountp);
+            AstNodeExpr* const firep = new AstNeq{flp, nonvacuousCountp->cloneTreePure(false),
+                                                  newTypedConstp(flp, u32DTypep(), 0)};
+            nonvacuousp = newPassOnIf(flp, firep, newCountedPasssp(flp, passsp, nonvacuousCountp),
+                                      assertp->userType(), assertp->directive(),
+                                      /*vacuous=*/false);
+        } else {
+            nonvacuousp = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp->userType(),
+                                      assertp->directive(), /*vacuous=*/false);
+        }
         splitsp = AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousp);
         // Another attempt failing on the same tick runs the fail action instead
         prependPassToFail(assertp, V3AssertCommon::cloneAction(splitsp, m_actionNames));
@@ -4556,7 +4592,7 @@ class AssertNfaVisitor final : public VNVisitor {
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
                          AstNodeExpr* antecedentEndCountp, AstNodeExpr* rejectCountp,
-                         AstNodeExpr* antecedentRejectp) {
+                         AstNodeExpr* antecedentRejectp, AstNodeExpr* nonvacuousPassCountp) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -4588,7 +4624,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 attachActionHandlers(assertAssertp, nullptr, senTreep->cloneTree(false),
                                      threadFailCountp);
             }
-            splitImplicationPassActions(assertAssertp, parts, matchp);
+            splitImplicationPassActions(assertAssertp, parts, matchp, nonvacuousPassCountp);
         } else {
             attachActionHandlers(assertAssertp, parts.hasImplication ? nullptr : matchp,
                                  threadFailCountp ? senTreep->cloneTree(false) : nullptr,
@@ -5097,18 +5133,42 @@ class AssertNfaVisitor final : public VNVisitor {
                        || VN_IS(m_modp, Class)));
         const bool replaySuccesses = assertAssertp && negated;
         const bool countPasses = needMatch && negated && !parts.hasImplication;
+        // Several attempts of an implication may pass or fail on one tick. With an antecedent of
+        // one tick and one thread an attempt in its consequent, counting the threads exactly
+        // counts them: a nonvacuous pass is a match of the consequent, and of a negated one a
+        // rejected thread of its operand, whose matches fail it (IEEE 1800-2023 16.12.3,
+        // 16.12.7); a match item would be run again by the count.
+        const bool countImplicationAttempts
+            = assertAssertp && parts.hasImplication && !parts.isFollowedBy
+              && canSplitImplicationPassActions(parts) && (negated || assertAssertp->passsp())
+              && consequentOneThread(seqBodyp)
+              && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
+        const bool countNegatedPasses
+            = countImplicationAttempts && negated && assertAssertp->passsp();
+        // So does a cover of one, which covers each attempt passing nonvacuously
+        const bool countCoverAttempts
+            = coverp && !isCoverSeq && v3Global.opt.coverageUser() && parts.hasImplication
+              && !parts.isFollowedBy && canSplitImplicationPassActions(parts)
+              && consequentOneThread(seqBodyp)
+              && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
+        const bool countNegatedCover = countCoverAttempts && negated;
         // Counting threads counts the failed attempts when each attempt has one thread
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
         const bool exactCounts
-            = replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
-              && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
+            = (replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
+               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); }))
+              || countImplicationAttempts || countCoverAttempts;
+        const bool countFails
+            = replayFails || countPasses || countNegatedPasses || countNegatedCover;
         const auto signals = m_loweringp->lower(
-            assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
-            replayFails || countPasses, trackAntecedentEnd, replaySuccesses, countPasses,
-            exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
-            coverp && !isCoverSeq && !negated && v3Global.opt.coverageUser());
+            assertp, graph, senTreep, result.finalCondp, disableExprp, countFails, countFails,
+            trackAntecedentEnd, replaySuccesses, countPasses, exactCounts,
+            exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
+            coverp && !isCoverSeq && !negated && v3Global.opt.coverageUser()
+                && !countCoverAttempts,
+            countImplicationAttempts || (countCoverAttempts && !negated));
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp
             = m_loweringp->assembleResult(assertp, negated, result.finalCondp, signals,
@@ -5121,12 +5181,26 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(antecedentRejectp->deleteTree(), antecedentRejectp);
         }
         AstNodeExpr* threadFailCountp = signals.threadFailCountp;
-        if (threadFailCountp && !replayFails) {
+        AstNodeExpr* matchCountp = signals.matchCountp;
+        AstNodeExpr* nonvacuousPassCountp = nullptr;
+        if (countNegatedPasses) {
+            nonvacuousPassCountp = threadFailCountp;
+        } else if (countNegatedCover) {
+            matchCountp = threadFailCountp;
+        } else if (threadFailCountp && !replayFails) {
             VL_DO_DANGLING(threadFailCountp->deleteTree(), threadFailCountp);
         }
-        finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
+        if (countImplicationAttempts && negated) {
+            // Counted in the successes, which fail it
+            VL_DO_DANGLING(matchCountp->deleteTree(), matchCountp);
+        } else if (countImplicationAttempts) {
+            nonvacuousPassCountp = matchCountp;
+            matchCountp = nullptr;
+        }
+        finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, matchCountp,
                         replayFails ? threadFailCountp : signals.successCountp,
-                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
+                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp,
+                        nonvacuousPassCountp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
