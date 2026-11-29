@@ -6087,6 +6087,61 @@ private:
             }
             return result;
         }
+        AstNodeBiop* const logicp = VN_CAST(nodep, NodeBiop);
+        if (logicp && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf))
+            && !logicp->lhsp()->user1()) {
+            // The right operand is only read when the left one does not decide the result
+            // (IEEE 1800-2023 11.4.7)
+            GuardRead result = editGuardReceivers(logicp->lhsp(), blockp, errorVarp,
+                                                  boundIterators, nativeCallbacks);
+            if (result.unresolved) return result;
+            AstBegin* const rhsBlockp
+                = new AstBegin{fl, m_uniqueNames.get("__VguardRhs"), nullptr, true};
+            const GuardRead rhsRead = editGuardReceivers(logicp->rhsp(), rhsBlockp, errorVarp,
+                                                         boundIterators, nativeCallbacks);
+            result.checked |= rhsRead.checked;
+            result.unresolved |= rhsRead.unresolved;
+            if (!rhsRead.sampled) {
+                VL_DO_DANGLING(rhsBlockp->deleteTree(), rhsBlockp);
+                return result;
+            }
+            // An || is decided by a true left operand, an && or -> by a false one
+            const bool decidedByTrue = VN_IS(nodep, LogOr);
+            const auto newNeedsRhsp = [&](AstNodeExpr* const lhsp) -> AstNodeExpr* {
+                return decidedByTrue ? new AstLogNot{fl, lhsp} : lhsp;
+            };
+            if (!nodep->user1() && !result.unresolved) {
+                AstVar* const lhsVarp = newGuardVarp(fl, blockp, nodep->findBitDType());
+                AstVar* const valueVarp = newGuardVarp(fl, blockp, nodep->findBitDType());
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstAssign{
+                        fl, newGuardRefp(lhsVarp, VAccess::WRITE),
+                        new AstLogNot{fl, new AstLogNot{fl, logicp->lhsp()->unlinkFrBack()}}}});
+                rhsBlockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstAssign{
+                        fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                        new AstLogNot{fl, new AstLogNot{fl, logicp->rhsp()->unlinkFrBack()}}}});
+                // An && is false where its left operand is, an || or -> true
+                AstConst* const decidedValuep = VN_IS(nodep, LogAnd)
+                                                    ? new AstConst{fl, AstConst::BitFalse{}}
+                                                    : new AstConst{fl, AstConst::BitTrue{}};
+                AstNodeStmt* const decidedp
+                    = new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), decidedValuep};
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, newNeedsRhsp(newGuardRefp(lhsVarp)), rhsBlockp, decidedp}});
+                nodep->replaceWith(newGuardRefp(valueVarp));
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            } else {
+                blockp->addStmtsp(new AstIf{
+                    fl, newNoGuardErrorp(errorVarp),
+                    new AstIf{fl, newNeedsRhsp(logicp->lhsp()->cloneTree(false)), rhsBlockp}});
+            }
+            result.sampled = true;
+            return result;
+        }
         if (nativeCallbacks) {
             if (AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard)) {
                 if (isStateReductionWith(methodp)) {
