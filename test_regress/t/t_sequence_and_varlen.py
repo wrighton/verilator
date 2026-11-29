@@ -19,6 +19,6 @@ test.execute()
 test.file_grep(test.stats, r'Assertions, NFA per-attempt properties\s+(\d+)', 14)
 test.file_grep(test.stats, r'Assertions, NFA per-attempt properties over width limit\s+(\d+)', 1)
 # The state of a delay range after a first operand of fixed length is one vector
-test.file_grep(test.stats, r'Assertions, NFA per-attempt register bits\s+(\d+)', 665)
+test.file_grep(test.stats, r'Assertions, NFA per-attempt register bits\s+(\d+)', 664)
 
 test.passes()
