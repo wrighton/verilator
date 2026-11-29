@@ -1160,8 +1160,18 @@ bool AstClass::isCacheableChild(const AstNode* nodep) {
 }
 bool AstClass::isClassDerivedFrom(const AstClass* refClassp, const AstClass* baseClassp) {
     if (refClassp == baseClassp) return true;
-    for (const AstClassExtends* const extp : refClassp->extendspList()) {
-        if (isClassDerivedFrom(extp->classp(), baseClassp)) return true;
+    // Each class extended or implemented once: interface classes extending several can form
+    // diamonds, which have exponentially many paths
+    std::unordered_set<const AstClass*> visited{refClassp};
+    std::vector<const AstClass*> todo{refClassp};
+    while (!todo.empty()) {
+        const AstClass* const classp = todo.back();
+        todo.pop_back();
+        for (const AstClassExtends* const extp : classp->extendspList()) {
+            const AstClass* const extClassp = extp->classp();
+            if (extClassp == baseClassp) return true;
+            if (visited.insert(extClassp).second) todo.push_back(extClassp);
+        }
     }
     return false;
 }
