@@ -2828,6 +2828,14 @@ void VlAssertAttempts::mergeGroups() {
     }
 }
 
+IData VlAssertAttempts::pendingObligationAttempts() const {
+    QData count = 0;
+    for (const Group& group : m_groups) {
+        if (group.m_obligations) count += group.m_count;
+    }
+    return count > 0xffffffffULL ? 0xffffffffU : static_cast<IData>(count);
+}
+
 bool VlAssertAttempts::sameGroups(const VlAssertAttempts& other) const {
     if (m_groups.size() != other.m_groups.size() || m_threads != other.m_threads) return false;
     for (size_t i = 0; i < m_groups.size(); ++i) {
