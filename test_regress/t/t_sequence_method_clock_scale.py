@@ -16,5 +16,6 @@ test.compile(verilator_flags2=['--assert', '--stats'])
 test.execute()
 
 test.file_grep(test.stats, r'LinkDot, Sequence method clock comparisons\s+(\d+)', 336)
+test.file_grep(test.stats, r'Assertions, sequence method clock comparisons\s+(\d+)', 336)
 
 test.passes()
