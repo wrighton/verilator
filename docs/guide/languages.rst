@@ -351,12 +351,31 @@ Assertions
 Verilator partially supports assertions and assertion-driven functional
 coverage.
 
-An implication whose antecedent can end more than once in an attempt, such
-as one with a goto repetition range, or with a nonconsecutive repetition
-followed by a later sequence element, reports a failure once per clock tick
-on which some attempt fails, rather than once per failing attempt. Its pass
-action, and the statement of a cover of it, do not run once per succeeding
-attempt.
+Each attempt of an implication whose antecedent may match several times, as
+with a goto or nonconsecutive repetition, a ranged cycle delay or
+consecutive repetition, or a sequence ``or``, and of a sequence with an
+element after a ranged cycle delay, a goto or nonconsecutive repetition, or
+a repetition range, is evaluated on its own, so its pass or fail action
+runs once for the attempt (IEEE 1800-2023 16.14.1), as does each attempt of
+an implication or sequence whose negated consequent or sequence has matches
+of several lengths. A property with ``first_match`` is not evaluated per
+attempt. An attempt of a negated consequent or sequence so evaluated that
+is still waiting at the end of simulation fails then (IEEE 1800-2023
+16.12.3), unless it was disabled or killed first; ``$assertoff`` and
+``$assertfailoff`` do not stop attempts already in flight, and an attempt
+started under ``$assertfailoff`` does not fail then (IEEE 1800-2023 20.11).
+Its fail action runs in a final block, so a timing control in it does not
+complete. A fail action before the end of simulation runs as
+``$assertfailoff`` and ``$assertfailon`` are when the attempt fails, not
+when it started. Other negated properties do not fail at the end of
+simulation. Where the attempts in flight of one assertion are in more than
+256 different states, or an attempt waits on more than 64 different matches
+of its consequent, a run-time warning is given once, and from then on the
+attempts of that assertion are no longer told apart: its actions may run
+once per tick, its results may be incorrect, and its attempts started under
+``$assertfailoff`` also fail at the end of simulation. A property too large
+for its attempts to be told apart is noted when it is verilated, and its
+actions may run once per tick.
 
 Coverage
 --------
