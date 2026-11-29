@@ -10726,6 +10726,15 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         return nullptr;
     }
+    // Whether nodep is a strong until or s_eventually of booleans, which attempt groups take as
+    // one-state automata, see SvaGroupNfaBuilder::buildLivenessNfa
+    static bool isStrongBooleanLiveness(const AstNodeExpr* nodep) {
+        if (const AstUntil* const untilp = VN_CAST(nodep, Until)) {
+            return untilp->isStrong() && isBoolean(untilp->lhsp()) && isBoolean(untilp->rhsp());
+        }
+        const AstEventually* const eventuallyp = VN_CAST(nodep, Eventually);
+        return eventuallyp && eventuallyp->isStrong() && isBoolean(eventuallyp->exprp());
+    }
     // An until, after any implications
     static bool isUntilConsequent(const AstNodeExpr* nodep) {
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
@@ -11241,10 +11250,16 @@ class AssertNfaVisitor final : public VNVisitor {
     // property without a pass action; or of a consequent, or the sequence of a sequence
     // property, which the merged automaton does not support or merges, of an element after a
     // nonconsecutive repetition or a goto repetition range, of several threads after a goto
-    // repetition, or an intersect of an operand without a length bound
+    // repetition, or an intersect of an operand without a length bound; or of a strong until or
+    // s_eventually consequent of booleans of an assertion, whose attempts pending at the end of
+    // simulation the merged automaton holds as one
     static bool needsAttemptGroups(const PropertyParts& parts, const AstNodeExpr* bodyp,
-                                   bool hasPassAction, bool isCover) {
+                                   bool hasPassAction, bool isCover, bool failsAtEnd) {
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
+            return true;
+        }
+        if (failsAtEnd && parts.hasImplication && !parts.isFollowedBy
+            && isStrongBooleanLiveness(bodyp)) {
             return true;
         }
         // The passes of a consequent waiting in a goto repetition range, of several threads an
@@ -11589,7 +11604,7 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (!negated && !propertyControlp
             && needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
-                                  coverp != nullptr)
+                                  coverp != nullptr, assertAssertp != nullptr)
             && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
             return;
         }
