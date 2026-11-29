@@ -6264,9 +6264,13 @@ private:
             return result;
         }
         const bool isAnd = VN_IS(exprp, LogAnd);
-        if (isAnd || VN_IS(exprp, LogOr)) {
+        const bool isIf = VN_IS(exprp, LogIf);
+        if (isAnd || isIf || VN_IS(exprp, LogOr)) {
             const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-            const GuardResult lhs = newGuardResult(biopp->lhsp(), blockp, flags);
+            GuardResult lhs = newGuardResult(biopp->lhsp(), blockp, flags);
+            // An implication is the disjunction of its negated antecedent and its consequent
+            // (IEEE 1800-2023 11.4.7)
+            if (isIf) std::swap(lhs.truep, lhs.falsep);
             const GuardResult rhs = newGuardResult(biopp->rhsp(), blockp, flags);
             AstNodeExpr* const truep
                 = newGuardProofp(newGuardJoinp(fl, lhs.truep, rhs.truep, isAnd), blockp);
@@ -6395,14 +6399,16 @@ private:
             smtp = new AstSFormatF{fl, "(bvnot %s)", false,
                                    formatGuardPredicateLevel(notp->lhsp()->unlinkFrBack(), flags)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
-        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
             AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
             AstNodeExpr* const lhsp
                 = formatGuardPredicateLevel(biopp->lhsp()->unlinkFrBack(), flags);
             AstNodeExpr* const rhsp
                 = formatGuardPredicateLevel(biopp->rhsp()->unlinkFrBack(), flags);
-            smtp = new AstSFormatF{fl, VN_IS(exprp, LogAnd) ? "(bvand %s %s)" : "(bvor %s %s)",
-                                   false, AstNode::addNext(lhsp, rhsp)};
+            const char* const formatp = VN_IS(exprp, LogAnd)  ? "(bvand %s %s)"
+                                        : VN_IS(exprp, LogOr) ? "(bvor %s %s)"
+                                                              : "(bvor (bvnot %s) %s)";
+            smtp = new AstSFormatF{fl, formatp, false, AstNode::addNext(lhsp, rhsp)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
         } else if (proof.state) {
             // State predicates use the sampled truth, not a repeated possibly invalid read.
