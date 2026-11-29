@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <initializer_list>
@@ -613,6 +614,26 @@ template <typename T_Class>
 class VlClassRef;
 
 //===================================================================
+// Change detection
+
+// Whether 'a' differs from 'b' for change detection. A real differs by its bits, as -0.0 == 0.0
+// though they differ, and so that an unchanged NaN does not differ. Containers, which can hold
+// reals, provide 'changed'.
+template <typename T>
+auto vl_changed(const T& a, const T& b, int) -> decltype(a.changed(b)) {
+    return a.changed(b);
+}
+template <typename T>
+bool vl_changed(const T& a, const T& b, long) VL_PURE {
+    return a != b;
+}
+template <typename T>
+bool VL_CHANGED(const T& a, const T& b) VL_PURE {
+    return vl_changed(a, b, 0);
+}
+inline bool VL_CHANGED(double a, double b) VL_PURE { return std::memcmp(&a, &b, sizeof(a)) != 0; }
+
+//===================================================================
 // Verilog queue and dynamic array container
 // There are no multithreaded locks on this; the base variable must
 // be protected by other means
@@ -729,6 +750,14 @@ public:
     template <typename T_Rhs, size_t N_RhsMaxSize>
     bool operator!=(const VlQueue<T_Rhs, N_RhsMaxSize>& rhs) const {
         return !(*this == rhs);
+    }
+    // Whether *this differs from rhs for change detection, see VL_CHANGED
+    bool changed(const VlQueue& rhs) const VL_PURE {
+        if (m_deque.size() != rhs.m_deque.size()) return true;
+        for (size_t i = 0; i < m_deque.size(); ++i) {
+            if (VL_CHANGED(m_deque[i], rhs.m_deque[i])) return true;
+        }
+        return false;
     }
     bool operator<(const VlQueue& rhs) const {
         for (int index = 0; index < m_deque.size(); ++index) {
@@ -1212,6 +1241,15 @@ public:
     VlAssocArray& operator=(VlAssocArray&&) = default;
     bool operator==(const VlAssocArray& rhs) const { return m_map == rhs.m_map; }
     bool operator!=(const VlAssocArray& rhs) const { return m_map != rhs.m_map; }
+    // Whether *this differs from rhs for change detection, see VL_CHANGED
+    bool changed(const VlAssocArray& rhs) const VL_PURE {
+        if (m_map.size() != rhs.m_map.size()) return true;
+        for (auto ait = m_map.cbegin(), bit = rhs.m_map.cbegin(); ait != m_map.cend();
+             ++ait, ++bit) {
+            if (ait->first != bit->first || VL_CHANGED(ait->second, bit->second)) return true;
+        }
+        return false;
+    }
     bool operator<(const VlAssocArray& rhs) const { return m_map < rhs.m_map; }
     // METHODS
     T_Value& atDefault() { return m_defaultValue; }
@@ -1689,6 +1727,16 @@ public:
     bool operator!=(const VlUnpacked<T_Value, N_Depth>& that) const { return neq(that); }
     // interface to C style arrays (used in ports), see issue #5125
     bool neq(const T_Value that[N_Depth]) const { return neq(*this, that); }
+    // Whether *this differs from that for change detection, see VL_CHANGED
+    bool changed(const VlUnpacked<T_Value, N_Depth>& that) const VL_PURE {
+        return changed(that.m_storage);
+    }
+    bool changed(const T_Value that[N_Depth]) const VL_PURE {
+        for (size_t i = 0; i < N_Depth; ++i) {
+            if (VL_CHANGED(m_storage[i], that[i])) return true;
+        }
+        return false;
+    }
     void assign(const T_Value that[N_Depth]) { std::copy_n(that, N_Depth, m_storage); }
     void operator=(const T_Value that[N_Depth]) { assign(that); }
     bool operator<(const VlUnpacked<T_Value, N_Depth>& that) const {
