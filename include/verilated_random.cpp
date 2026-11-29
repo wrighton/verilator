@@ -983,6 +983,8 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) con
 
 void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
+        // A disabled var is state, its cycle paused (IEEE 1800-2023 18.4.2, 18.8)
+        if (m_disabledVars.count(name) || m_randcSuppressed.count(name)) continue;
         const auto usedIt = m_randcUsedValues.find(name);
         if (usedIt != m_randcUsedValues.end()) {
             const int w = m_vars.at(name)->width();
@@ -1002,12 +1004,67 @@ static uint64_t readVarValueU64(const void* datap, int width) {
 }
 
 void VlRandomizer::recordRandcValues() {
+    // A cycle the retry left out restarts if its value repeats a used one, as it was exhausted;
+    // a fresh value continues it
+    for (const std::string& name : m_randcSuppressed) {
+        const auto usedIt = m_randcUsedValues.find(name);
+        const auto varIt = m_vars.find(name);
+        if (usedIt == m_randcUsedValues.end() || varIt == m_vars.end()) continue;
+        const VlRandomVar& var = *varIt->second;
+        if (usedIt->second.count(readVarValueU64(var.datap(0), var.width()))) {
+            m_randcUsedValues.erase(usedIt);
+        }
+    }
     for (const auto& name : m_randcVarNames) {
+        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
         const VlRandomVar& var = *varIt->second;
         m_randcUsedValues[name].insert(readVarValueU64(var.datap(0), var.width()));
     }
+}
+
+// After a solve unsatisfiable with randc exclusions, as a cycle is exhausted: the next vars whose
+// exclusions the retry leaves out. First the vars that used the same values as the var with the
+// largest share of its values used, as cycles in phase exhaust together, then each var alone by
+// its share. Cycles need not be in
+// phase (as after a rand_mode pause of one), so only the exhausted cycles restart, their history
+// erased when the retry succeeds (recordRandcValues). If none of those does, all restart.
+bool VlRandomizer::nextRandcTrial() {
+    if (!m_randcTrialsStarted) {
+        m_randcTrialsStarted = true;
+        std::vector<std::pair<double, std::string>> shares;
+        for (const auto& entry : m_randcUsedValues) {
+            if (entry.second.empty()) continue;
+            const auto varIt = m_vars.find(entry.first);
+            const int width = varIt == m_vars.end() ? 64 : varIt->second->width();
+            shares.emplace_back(static_cast<double>(entry.second.size()) / std::ldexp(1.0, width),
+                                entry.first);
+        }
+        std::sort(shares.begin(), shares.end());  // Ascending share, so tried from the back
+        for (const auto& share : shares) m_randcTrials.push_back({share.second});
+        if (!shares.empty()) {
+            // Every name in shares has an entry
+            const std::set<uint64_t>& leaderUsed = m_randcUsedValues.at(shares.back().second);
+            std::vector<std::string> tied;
+            for (const auto& share : shares) {
+                if (m_randcUsedValues.at(share.second) == leaderUsed) {
+                    tied.push_back(share.second);
+                }
+            }
+            if (tied.size() > 1) m_randcTrials.push_back(tied);
+        }
+    }
+    m_randcSuppressed.clear();
+    if (!m_randcTrials.empty()) {
+        const std::vector<std::string>& trial = m_randcTrials.back();
+        m_randcSuppressed.insert(trial.begin(), trial.end());
+        m_randcTrials.pop_back();
+        return true;
+    }
+    if (m_randcUsedValues.empty()) return false;
+    m_randcUsedValues.clear();
+    return true;
 }
 
 bool VlRandomizer::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
@@ -1070,6 +1127,10 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
             m_randcConstraintHash = currentHash;
         }
     }
+
+    m_randcTrials.clear();
+    m_randcSuppressed.clear();
+    m_randcTrialsStarted = false;
 
     // Reseeded from outside, so everything cached came from the old seed.
     if (m_ug2.rngReseeds != rngr.reseeds()) m_ug2 = Unigen2State{};
@@ -1187,9 +1248,10 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
     std::iostream& os = sess.os();
-    // Randc retry: if unsat due to randc exhaustion, clear history and retry once
+    // Randc retry: if unsat due to randc exhaustion, restart a cycle and retry, once per randc
     const bool hasRandc = !m_randcVarNames.empty();
-    for (int attempt = 0; attempt < (hasRandc ? 2 : 1); ++attempt) {
+    const size_t attempts = hasRandc ? m_randcVarNames.size() + 3 : 1;
+    for (size_t attempt = 0; attempt < attempts; ++attempt) {
         os << "(set-option :produce-models true)\n";
         if (!solverSamples()) {
             // Lets the diversity pins learn which assumptions conflict.
@@ -1207,10 +1269,7 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
             if (status != VlSolverStatus::UNSAT) return false;
             os << "(reset)\n";
             // If randc vars have used values, this may be cycle exhaustion - retry
-            if (hasRandc && !m_randcUsedValues.empty() && attempt == 0) {
-                m_randcUsedValues.clear();
-                continue;  // Retry without exclusions
-            }
+            if (hasRandc && nextRandcTrial()) continue;
             // Skip the unsat-core path in check-only: it re-declares vars
             // without pinning, so the solver's free assignment would clobber
             // user state.
@@ -2483,13 +2542,15 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
 
     VlSolverTxn txn{sess};
     if (!txn.ok()) return false;
-    // Retry once with the randc cycle cleared, as nextFlat does
+    // Retry with a randc cycle restarted, as nextFlat does
     bool exhausted = false;
     if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
-    if (!exhausted) return false;
-    m_randcUsedValues.clear();
-    sess.os() << "(reset)\n";
-    return solvePhases(rngr, sess, layers, uniqueExprs, exhausted);
+    while (exhausted && nextRandcTrial()) {
+        exhausted = false;
+        sess.os() << "(reset)\n";
+        if (solvePhases(rngr, sess, layers, uniqueExprs, exhausted)) return true;
+    }
+    return false;
 }
 
 bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
