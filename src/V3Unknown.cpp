@@ -678,6 +678,21 @@ class UnknownVisitor final : public VNVisitor {
         m_allowXUnique = false;
         iterateAndNextNull(nodep->valuep());
     }
+    // A nonexistent element of an associative array reads the default of its type, X for a
+    // 4-state one (IEEE 1800-2023 7.8.6), which V3EmitC gives as --x-assign gives X. Marked
+    // before KnownVisitor makes element types 2-state.
+    static bool isXDefault(const AstNodeDType* subDTypep) {
+        const AstNodeDType* const dtypep = subDTypep->skipRefp();
+        return dtypep->isIntegralOrPacked() && dtypep->isFourstate();
+    }
+    void visit(AstAssocArrayDType* nodep) override {
+        if (isXDefault(nodep->subDTypep())) nodep->xDefault(true);
+        visit(static_cast<AstNodeDType*>(nodep));
+    }
+    void visit(AstWildcardArrayDType* nodep) override {
+        if (isXDefault(nodep->subDTypep())) nodep->xDefault(true);
+        visit(static_cast<AstNodeDType*>(nodep));
+    }
     void visit(AstVar* nodep) override {
         VL_RESTORER(m_allowXUnique);
         if (nodep->isParam() || nodep->constPoolEntry()) m_allowXUnique = false;
