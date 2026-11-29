@@ -1,0 +1,17 @@
+%Error-UNSUPPORTED: t/t_randomize_elem_nested_dyn_unsup.v:19:62: Unsupported: Constraint reading a dynamic array, queue or associative array through a multi-dimensional array of class handles or a member object.
+   19 |   constraint c_dv {foreach (m[i, j]) foreach (m[i][j].dv[k]) m[i][j].dv[k] == 8'(k + 1);}
+      |                                                              ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randomize_elem_nested_dyn_unsup.v:20:20: Unsupported: Constraint reading a dynamic array, queue or associative array through a multi-dimensional array of class handles or a member object.
+   20 |   constraint c_dq {m[1][0].dq[0] == 8'd2;}
+      |                    ^
+%Error-UNSUPPORTED: t/t_randomize_elem_nested_dyn_unsup.v:21:20: Unsupported: Constraint reading a dynamic array, queue or associative array through a multi-dimensional array of class handles or a member object.
+   21 |   constraint c_da {m[0][1].da[5] == 8'd3;}
+      |                    ^
+%Error-UNSUPPORTED: t/t_randomize_elem_nested_dyn_unsup.v:22:20: Unsupported: Constraint reading a dynamic array, queue or associative array through a multi-dimensional array of class handles or a member object.
+   22 |   constraint c_fd {m[1][1].fd[0][1] == 8'd4;}
+      |                    ^
+%Error-UNSUPPORTED: t/t_randomize_elem_nested_dyn_unsup.v:37:17: Unsupported: Constraint reading a dynamic array, queue or associative array through a multi-dimensional array of class handles or a member object.
+   37 |   constraint c {m.arr[0].dv[1] == 8'd5;}
+      |                 ^
+%Error: Exiting due to
