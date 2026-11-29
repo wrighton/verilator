@@ -566,7 +566,7 @@ static bool solverSamples() {
 // Owns the solver process; serializes transactions and replaces a solver that
 // died or was left out of step with the reply stream
 class VlSolverSession final {
-    friend class VlRandomizer;
+    friend class VlRandomizerState;
     friend class VlSolverTxn;
     enum class State : uint8_t { UNSTARTED, LIVE, BROKEN, DISABLED };
     static constexpr int MAX_CONSEC_FAILS = 3;
@@ -745,7 +745,7 @@ static std::string parseNestedSelect(const std::string& nested_select_expr,
 }
 
 //======================================================================
-// VlRandomizer:: Methods
+// VlRandomizerState:: Methods
 
 void VlRandomVar::emitGetValue(std::ostream& s) const { s << ' ' << m_name; }
 void VlRandomVar::emitExtract(std::ostream& s, int i) const {
@@ -848,8 +848,8 @@ void VlRandomVar::set(const std::string& idx, const std::string& val) const {
     }
 }
 
-void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
-                                    const std::vector<std::string>* layerVarsp) {
+void VlRandomizerState::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
+                                         const std::vector<std::string>* layerVarsp) {
     // layerVarsp scopes sampling to the current phase's own layer, so a
     // phased solve's diversity constraint can't be built entirely out of a
     // later phase's (still-unsolved) variable instead of this one's.
@@ -904,7 +904,7 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
     os << ')';
 }
 
-size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) const {
+size_t VlRandomizerState::hashConstraints(const std::vector<std::string>& extras) const {
     size_t h = 0;
     for (const auto& c : m_constraints) {
         h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -924,7 +924,7 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) con
     return h;
 }
 
-void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
+void VlRandomizerState::emitRandcExclusions(std::ostream& os) const {
     for (const auto& name : m_randcVarNames) {
         const auto usedIt = m_randcUsedValues.find(name);
         if (usedIt != m_randcUsedValues.end()) {
@@ -944,7 +944,7 @@ static uint64_t readVarValueU64(const void* datap, int width) {
     return 0;
 }
 
-void VlRandomizer::recordRandcValues() {
+void VlRandomizerState::recordRandcValues() {
     for (const auto& name : m_randcVarNames) {
         const auto varIt = m_vars.find(name);
         if (varIt == m_vars.end()) continue;
@@ -953,7 +953,7 @@ void VlRandomizer::recordRandcValues() {
     }
 }
 
-bool VlRandomizer::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
+bool VlRandomizerState::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
     if (!var.randModeIdxNone()) {
         const VlQueue<CData>* const modep
             = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
@@ -966,7 +966,7 @@ bool VlRandomizer::isFrozenVar(const std::string& name, const VlRandomVar& var) 
     return m_disabledVars.count(name) != 0;
 }
 
-bool VlRandomizer::hasFrozenVar() const {
+bool VlRandomizerState::hasFrozenVar() const {
     // A disabled var may be another class's static, with no rand_mode in this class
     const bool mayBeFrozen = m_randmodep || m_static_randmodep || !m_disabledVars.empty();
     if (!mayBeFrozen) return false;
@@ -976,11 +976,11 @@ bool VlRandomizer::hasFrozenVar() const {
     return false;
 }
 
-bool VlRandomizer::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rngr, true); }
+bool VlRandomizerState::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rngr, true); }
 
-bool VlRandomizer::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
+bool VlRandomizerState::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
 
-bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
+bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // No rand variables: randomize() still checks the constraints (IEEE 1800-2023 18.11.1)
     if (!checkOnly && m_vars.empty() && m_uniqueArrays.empty() && m_constraints.empty()) {
         return true;
@@ -1017,7 +1017,7 @@ bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     return result;
 }
 
-std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
+std::vector<std::string> VlRandomizerState::buildUniqueExprs() const {
     std::vector<std::string> exprs;
     if (m_uniqueArrays.empty()) return exprs;
     const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -1053,12 +1053,12 @@ static void emitSolverSeed(std::ostream& os, VlRNG& rngr) {
 
 // The runtime's own symbols (these, the __Va<N> and __Vd<N> literals and the __Vcons<N>
 // labels) use the __V prefix Verilator reserves, so no random variable shares them
-void VlRandomizer::emitDefines(std::ostream& os) const {
+void VlRandomizerState::emitDefines(std::ostream& os) const {
     os << "(define-fun __Vbv ((b Bool)) (_ BitVec 1) (ite b #b1 #b0))\n";
     os << "(define-fun __Vbool ((v (_ BitVec 1))) Bool (= #b1 v))\n";
 }
 
-void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
+void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
             auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -1077,8 +1077,8 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
     }
 }
 
-void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
-                               bool named) const {
+void VlRandomizerState::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
+                                    bool named) const {
     int j = 0;
     for (const std::string& constraint : m_constraints) {
         if (named) {
@@ -1096,8 +1096,8 @@ void VlRandomizer::emitAsserts(std::ostream& os, const std::vector<std::string>&
     }
 }
 
-bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
-                            const std::vector<std::string>& uniqueExprs)
+bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
+                                 const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     if (!solverSamples() && m_randcVarNames.empty() && !m_checkOnly && !hasFrozenVar()
         && unigen2(rngr, sess, uniqueExprs)) {
@@ -1161,8 +1161,9 @@ bool VlRandomizer::nextFlat(VlRNG& rngr, VlSolverSession& sess,
 // Enumerate one cell of the solution space, and cache the solutions in m_ug2.loThreshWitnesses.
 // The next call with the same constraint set will drain the cache before running the full
 // mechanism again.
-bool VlRandomizer::unigen2(VlRNG& rngr, VlSolverSession& sess,
-                           const std::vector<std::string>& uniqueExprs) VL_REQUIRES(sess.m_mutex) {
+bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
+                                const std::vector<std::string>& uniqueExprs)
+    VL_REQUIRES(sess.m_mutex) {
     if (!m_softConstraints.empty()) return false;
 
     const size_t currentHash = hashConstraints(uniqueExprs);
@@ -1209,7 +1210,7 @@ bool VlRandomizer::unigen2(VlRNG& rngr, VlSolverSession& sess,
     return true;
 }
 
-void VlRandomizer::writeBackWitness(const Witness& witness) {
+void VlRandomizerState::writeBackWitness(const Witness& witness) {
     for (const auto& varEntry : witness) {
         const auto& varp = m_vars.at(varEntry.first);
         for (const auto& elemEntry : varEntry.second) {
@@ -1230,8 +1231,8 @@ void VlRandomizer::writeBackWitness(const Witness& witness) {
 }
 
 // Ask for a solution, block it, ask again - so every answer is a new one.
-int VlRandomizer::bsat(VlSolverSession& sess, size_t bound, std::vector<Witness>& witnesses,
-                       VlRNG* diversifyRngp) VL_REQUIRES(sess.m_mutex) {
+int VlRandomizerState::bsat(VlSolverSession& sess, size_t bound, std::vector<Witness>& witnesses,
+                            VlRNG* diversifyRngp) VL_REQUIRES(sess.m_mutex) {
     std::iostream& solver = sess.os();
     witnesses.clear();
     witnesses.reserve(bound);
@@ -1316,7 +1317,7 @@ int VlRandomizer::bsat(VlSolverSession& sess, size_t bound, std::vector<Witness>
 
 // Each equation selects a random subset of bits by a coin-flip for each bit, and then sets the XOR
 // of those bits to a random value.
-void VlRandomizer::unigenXors(std::iostream& solver, VlRNG& rngr, int bits) {
+void VlRandomizerState::unigenXors(std::iostream& solver, VlRNG& rngr, int bits) {
     if (bits <= 0) return;  // 0 hash constraints == no extra assertion needed at all
     std::vector<bool> target(bits);
     for (int k = 0; k < bits; ++k) target[k] = VL_RANDOM_RNG_I(rngr) & 1;
@@ -1350,7 +1351,7 @@ static constexpr int ug2BatchLargeSpace = 16;  // Num of solutions to cache
 static constexpr int ug2HashBitsLargeSpace
     = 10;  // Num of XORs to add to the solver, also cap of the bsat() search
 
-bool VlRandomizer::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
+bool VlRandomizerState::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& solver = sess.os();
     // Below formulas are taken from the UniGen2 paper, Sec. 4, Algorithm 1
@@ -1404,7 +1405,8 @@ bool VlRandomizer::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
     return true;
 }
 
-bool VlRandomizer::generateSamples(VlSolverSession& sess, VlRNG& rngr) VL_REQUIRES(sess.m_mutex) {
+bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
+    VL_REQUIRES(sess.m_mutex) {
     std::iostream& solver = sess.os();
     // Try whichever of hashBits number worked last call first
     // (UniGen2 Sec. 4, "leapfrogging" in spirit but without weakening guarantees).
@@ -1453,7 +1455,8 @@ bool VlRandomizer::generateSamples(VlSolverSession& sess, VlRNG& rngr) VL_REQUIR
     return false;
 }
 
-void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess)
+    VL_REQUIRES(sess.m_mutex) {
     bool hasArray = false;
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
@@ -1468,7 +1471,7 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess) VL_REQUIRE
     }
 }
 
-void VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess)
+void VlRandomizerState::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     // Tie each free bit to a random target via an assumption literal;
@@ -1514,7 +1517,7 @@ void VlRandomizer::solveDiversityPins(VlRNG& rngr, VlSolverSession& sess)
     }
 }
 
-void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
+void VlRandomizerState::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     for (int i = 0; i < _VL_SOLVER_HASH_LEN_TOTAL; ++i) {
@@ -1528,7 +1531,7 @@ void VlRandomizer::solveDiversityXor(VlRNG& rngr, VlSolverSession& sess)
 }
 
 // Re-add softs highest-priority first, dropping incompatible ones.
-void VlRandomizer::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+void VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     if (m_softConstraints.empty()) return;
     std::iostream& os = sess.os();
     os << "(push 1)\n";
@@ -1564,7 +1567,7 @@ static std::vector<int> scanIntRuns(const std::string& reply) {
     return idxs;
 }
 
-std::vector<int> VlRandomizer::readUnsatAssumptions(VlSolverSession& sess)
+std::vector<int> VlRandomizerState::readUnsatAssumptions(VlSolverSession& sess)
     VL_REQUIRES(sess.m_mutex) {
     sess.os() << "(get-unsat-assumptions)\n";
     std::string reply;
@@ -1578,8 +1581,8 @@ std::vector<int> VlRandomizer::readUnsatAssumptions(VlSolverSession& sess)
 }
 
 // Re-solve with named asserts so an unsat core can name the failing constraints
-void VlRandomizer::reportUnsatSetup(VlSolverSession& sess,
-                                    const std::vector<std::string>& uniqueExprs)
+void VlRandomizerState::reportUnsatSetup(VlSolverSession& sess,
+                                         const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     os << "(set-option :produce-unsat-cores true)\n";
@@ -1591,7 +1594,7 @@ void VlRandomizer::reportUnsatSetup(VlSolverSession& sess,
     if (sess.readStatus() == VlSolverStatus::UNSAT) reportUnsatCore(sess);
 }
 
-void VlRandomizer::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+void VlRandomizerState::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     sess.os() << "(get-unsat-core)\n";
     std::string reply;
     if (!sess.readSExpr(reply)) return;
@@ -1629,7 +1632,7 @@ void VlRandomizer::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
     }
 }
 
-bool VlRandomizer::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
+bool VlRandomizerState::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     size_t requested = 0;
     std::stringstream getValueStr;
@@ -1659,7 +1662,7 @@ bool VlRandomizer::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     return parseModel(is, requested);
 }
 
-bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
+bool VlRandomizerState::parseModel(std::istream& is, size_t requested) {
     // Quasi-parse S-expression of the form ((x #xVALUE) (y #bVALUE) (z #xVALUE))
     char c = 0;
     is >> c;  // The '(' opening the readSExpr-balanced reply
@@ -1769,8 +1772,8 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
     return true;
 }
 
-void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
-                        const char* filename, uint32_t linenum, const char* source) {
+void VlRandomizerState::hard(std::string constraint, std::initializer_list<const char*> varNames,
+                             const char* filename, uint32_t linenum, const char* source) {
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
     // before markRandc() marks its randc variables, so whether the names are needed isn't
@@ -1790,12 +1793,12 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
     }
 }
 
-void VlRandomizer::soft(std::string constraint, const char* /*filename*/, uint32_t /*linenum*/,
-                        const char* /*source*/) {
+void VlRandomizerState::soft(std::string constraint, const char* /*filename*/,
+                             uint32_t /*linenum*/, const char* /*source*/) {
     m_softConstraints.emplace_back(std::move(constraint));
 }
 
-void VlRandomizer::disable_soft(const std::string& varName) {
+void VlRandomizerState::disable_soft(const std::string& varName) {
     // IEEE 1800-2023 18.5.13: Remove all soft constraints referencing the variable
     m_softConstraints.erase(
         std::remove_if(m_softConstraints.begin(), m_softConstraints.end(),
@@ -1803,7 +1806,7 @@ void VlRandomizer::disable_soft(const std::string& varName) {
         m_softConstraints.end());
 }
 
-void VlRandomizer::clearConstraints() {
+void VlRandomizerState::clearConstraints() {
     m_constraints.clear();
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
@@ -1814,7 +1817,7 @@ void VlRandomizer::clearConstraints() {
     // Keep m_vars for class member randomization
 }
 
-void VlRandomizer::clearAll() {
+void VlRandomizerState::clearAll() {
     clearConstraints();
     m_vars.clear();
     m_randcVarNames.clear();
@@ -1822,13 +1825,13 @@ void VlRandomizer::clearAll() {
     m_randcConstraintHash = 0;
 }
 
-void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
+void VlRandomizerState::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
 
-void VlRandomizer::solveBefore(const std::string& beforeName, const std::string& afterName) {
+void VlRandomizerState::solveBefore(const std::string& beforeName, const std::string& afterName) {
     m_solveBefore.emplace_back(beforeName, afterName);
 }
 
-bool VlRandomizer::buildSolveLayers(std::vector<std::vector<std::string>>& layersr) {
+bool VlRandomizerState::buildSolveLayers(std::vector<std::vector<std::string>>& layersr) {
     std::map<std::string, std::set<std::string>> graph;
     std::map<std::string, int> inDegree;
     std::set<std::string> solveBeforeVars;
@@ -1872,7 +1875,7 @@ bool VlRandomizer::buildSolveLayers(std::vector<std::vector<std::string>>& layer
     return true;
 }
 
-const char* VlRandomizer::phasedLogic() const {
+const char* VlRandomizerState::phasedLogic() const {
     for (const auto& var : m_vars) {
         if (var.second->dimension() == 0) continue;
         if (!var.second->hasMatchingElements(m_arr_vars, var.second->name())) return "ALL";
@@ -1880,8 +1883,8 @@ const char* VlRandomizer::phasedLogic() const {
     return "QF_ABV";
 }
 
-bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
-                              const std::vector<std::string>& uniqueExprs)
+bool VlRandomizerState::nextPhased(VlRNG& rngr, VlSolverSession& sess,
+                                   const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     // Solve layer by layer with ALL constraints, pinning earlier layers
     std::vector<std::vector<std::string>> layers;
@@ -1901,9 +1904,9 @@ bool VlRandomizer::nextPhased(VlRNG& rngr, VlSolverSession& sess,
     return solvePhases(rngr, sess, layers, uniqueExprs, exhausted);
 }
 
-bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
-                               const std::vector<std::vector<std::string>>& layers,
-                               const std::vector<std::string>& uniqueExprs, bool& exhaustedr)
+bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
+                                    const std::vector<std::vector<std::string>>& layers,
+                                    const std::vector<std::string>& uniqueExprs, bool& exhaustedr)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     std::map<std::string, std::string> solvedValues;  // varName -> SMT value literal
@@ -1953,9 +1956,9 @@ bool VlRandomizer::solvePhases(VlRNG& rngr, VlSolverSession& sess,
 }
 
 // Intermediate phase: extract this layer's values, then optionally try one diversity round
-bool VlRandomizer::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
-                                    const std::vector<std::string>& layerVars,
-                                    std::map<std::string, std::string>& solvedValuesr)
+bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
+                                         const std::vector<std::string>& layerVars,
+                                         std::map<std::string, std::string>& solvedValuesr)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     const auto emitGetValueCmd = [&]() {
@@ -1999,8 +2002,8 @@ bool VlRandomizer::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
     return true;
 }
 
-bool VlRandomizer::readPhaseValues(VlSolverSession& sess,
-                                   std::map<std::string, std::string>& solvedValuesr)
+bool VlRandomizerState::readPhaseValues(VlSolverSession& sess,
+                                        std::map<std::string, std::string>& solvedValuesr)
     VL_REQUIRES(sess.m_mutex) {
     std::string reply;
     if (!sess.readSExpr(reply)) return false;
@@ -2012,8 +2015,8 @@ bool VlRandomizer::readPhaseValues(VlSolverSession& sess,
     return parsePhaseValues(is, solvedValuesr);
 }
 
-bool VlRandomizer::parsePhaseValues(std::istream& is,
-                                    std::map<std::string, std::string>& solvedValuesr) {
+bool VlRandomizerState::parsePhaseValues(std::istream& is,
+                                         std::map<std::string, std::string>& solvedValuesr) {
     // Parse ((name value) ...): one paren-depth counter drives every match.
     char c = 0;
     is >> c;  // outer '('
@@ -2054,8 +2057,25 @@ bool VlRandomizer::parsePhaseValues(std::istream& is,
     return true;
 }
 
+//======================================================================
+// VlRandomizer
+
 #ifdef VL_DEBUG
-void VlRandomizer::dump() const {
+std::atomic<uint64_t> VlRandomizer::s_pendingAdded{0};
+std::atomic<uint64_t> VlRandomizer::s_statesCreated{0};
+#endif
+
+void VlRandomizer::createState() {
+#ifdef VL_DEBUG
+    ++s_statesCreated;
+#endif
+    m_statep.reset(new VlRandomizerState);
+    for (const Pending& pending : m_pending) pending.m_makep(*m_statep, pending);
+    std::vector<Pending>{}.swap(m_pending);
+}
+
+#ifdef VL_DEBUG
+void VlRandomizerState::dump() const {
     for (const auto& var : m_vars) {
         VL_PRINTF("Variable (%d): %s\n", var.second->width(), var.second->name().c_str());
     }

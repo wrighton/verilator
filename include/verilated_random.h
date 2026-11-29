@@ -31,6 +31,7 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -253,7 +254,7 @@ class VlSolverSession;
 
 //=============================================================================
 // Object holding constraints and variable references.
-class VlRandomizer VL_NOT_FINAL {
+class VlRandomizerState VL_NOT_FINAL {
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     // Solver variables the hard constraints name, flattened in m_constraints order; the
@@ -380,8 +381,8 @@ class VlRandomizer VL_NOT_FINAL {
 
 public:
     // CONSTRUCTORS
-    VlRandomizer() = default;
-    ~VlRandomizer() = default;
+    VlRandomizerState() = default;
+    ~VlRandomizerState() = default;
 
     // METHODS
     // Finds the next solution satisfying the constraints
@@ -500,7 +501,7 @@ public:
     write_var(T& var, int width, const std::string& name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         if (m_vars.find(name) != m_vars.end()) return;
-        // TODO: make_unique once VlRandomizer is per-instance not per-ref
+        // TODO: make_unique once VlRandomizerState is per-instance not per-ref
         m_vars[name]
             = std::make_shared<const VlRandomVar>(name, width, &var, dimension, randmodeIdx);
     }
@@ -974,6 +975,211 @@ public:
 #ifdef VL_DEBUG
     void dump() const;
 #endif
+};
+
+//=============================================================================
+// VlRandomizer: the randomizer of a class object. Most objects of a randomizable class never
+// randomize, so its state is created on first use, and the registrations of its constructor
+// that only name a variable, as of a scalar, wait for that.
+
+class VlRandomizer VL_NOT_FINAL {
+    // TYPES
+    // A registration made before the state exists, made when state() creates it
+    struct Pending final {
+        void (*m_makep)(VlRandomizerState& state, const Pending& pending);  // Makes it
+        void* m_varp;  // The variable, of write_var(); the rand_mode state, of set_randmode()
+        std::string m_name;  // Of the variable
+        int m_width;  // Of write_var()
+        int m_dimension;  // Of write_var()
+        std::uint32_t m_randmodeIdx;  // Of write_var()
+    };
+    // Whether write_var() of a variable of type T registers only its address
+    template <typename T>
+    struct WritesAddress final
+        : std::integral_constant<bool, std::is_integral<T>::value || VlIsVlWide<T>::value> {};
+
+    // MEMBERS
+    std::unique_ptr<VlRandomizerState> m_statep;  // Created by state()
+    std::vector<Pending> m_pending;  // Registrations waiting for the state, in order
+
+    // METHODS
+    void createState() VL_ATTR_COLD;
+    void addPending(Pending&& pending) {
+        m_pending.push_back(std::move(pending));
+#ifdef VL_DEBUG
+        ++s_pendingAdded;
+#endif
+    }
+#ifdef VL_DEBUG
+    static std::atomic<uint64_t> s_pendingAdded;  // Registrations all randomizers recorded
+    static std::atomic<uint64_t> s_statesCreated;  // States all randomizers created
+#endif
+    static std::unique_ptr<VlRandomizerState> stateCopy(const VlRandomizer& other) {
+        if (!other.m_statep) return nullptr;
+        return std::unique_ptr<VlRandomizerState>{new VlRandomizerState{*other.m_statep}};
+    }
+    template <typename T>
+    static void makeWrite(VlRandomizerState& state, const Pending& pending) {
+        state.write_var(*static_cast<T*>(pending.m_varp), pending.m_width, pending.m_name,
+                        pending.m_dimension, pending.m_randmodeIdx);
+    }
+    // Make a registration now if the state exists, else when it is created. Each is
+    // idempotent, so one repeating the one before is not kept again.
+    void pend(void (*makep)(VlRandomizerState&, const Pending&), const std::string& name) {
+        if (m_statep) {
+            makep(*m_statep, Pending{makep, nullptr, name, 0, 0, 0});
+        } else if (m_pending.empty() || m_pending.back().m_makep != makep
+                   || m_pending.back().m_name != name) {
+            addPending(Pending{makep, nullptr, name, 0, 0, 0});
+        }
+    }
+    // Set a rand_mode state now if the state exists, else when it is created. The state
+    // keeps only the last one set, and no registration reads it, so one record is kept.
+    void pendRandmode(void (*makep)(VlRandomizerState&, const Pending&),
+                      const VlQueue<CData>& randmode) {
+        void* const varp = const_cast<VlQueue<CData>*>(&randmode);
+        if (m_statep) {
+            makep(*m_statep, Pending{makep, varp, "", 0, 0, 0});
+            return;
+        }
+        for (Pending& pending : m_pending) {
+            if (pending.m_makep == makep) {
+                pending.m_varp = varp;
+                return;
+            }
+        }
+        addPending(Pending{makep, varp, "", 0, 0, 0});
+    }
+
+public:
+    // CONSTRUCTORS
+    VlRandomizer() = default;
+    ~VlRandomizer() = default;
+    // A copy has a state only if the original has
+    VlRandomizer(const VlRandomizer& other)
+        : m_statep{stateCopy(other)}
+        , m_pending{other.m_pending} {}
+    VlRandomizer& operator=(const VlRandomizer& other) {
+        if (this == &other) return *this;
+        m_statep = stateCopy(other);
+        m_pending = other.m_pending;
+        return *this;
+    }
+    VlRandomizer(VlRandomizer&& other) = default;
+    VlRandomizer& operator=(VlRandomizer&& other) = default;
+
+    // METHODS
+#ifdef VL_DEBUG
+    // For tests: registrations recorded, and states created, by all randomizers
+    static uint64_t pendingAdded() { return s_pendingAdded; }
+    static uint64_t statesCreated() { return s_statesCreated; }
+#endif
+    // The state, created on first use
+    VlRandomizerState& state() {
+        if (VL_UNLIKELY(!m_statep)) createState();
+        return *m_statep;
+    }
+    // Registrations of the constructor
+    template <typename T>
+    typename std::enable_if<WritesAddress<T>::value, void>::type
+    write_var(T& var, int width, const std::string& name, int dimension,
+              std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        if (m_statep) {
+            m_statep->write_var(var, width, name, dimension, randmodeIdx);
+        } else if (m_pending.empty()
+                   || m_pending.back().m_makep != &makeWrite<T> || m_pending.back().m_varp != &var
+                   || m_pending.back().m_name != name || m_pending.back().m_width != width
+                   || m_pending.back().m_dimension != dimension
+                   || m_pending.back().m_randmodeIdx != randmodeIdx) {
+            addPending(Pending{&makeWrite<T>, &var, name, width, dimension, randmodeIdx});
+        }
+    }
+    template <typename T, typename... T_Args>
+    typename std::enable_if<!WritesAddress<T>::value, void>::type write_var(T& var,
+                                                                            T_Args&&... args) {
+        state().write_var(var, std::forward<T_Args>(args)...);
+    }
+    // After a copy, register the variables of the copy instead
+    template <typename T>
+    typename std::enable_if<WritesAddress<T>::value, void>::type update_var(T& var,
+                                                                            const char* name) {
+        if (!m_statep) {
+            // The variable registered first of this name, as the state's write_var() keeps
+            for (Pending& pending : m_pending) {
+                if (pending.m_makep == &makeWrite<T> && pending.m_name == name) {
+                    pending.m_varp = &var;
+                    return;
+                }
+            }
+        }
+        state().update_var(var, name);
+    }
+    template <typename T, typename... T_Args>
+    typename std::enable_if<!WritesAddress<T>::value, void>::type update_var(T& var,
+                                                                             T_Args&&... args) {
+        state().update_var(var, std::forward<T_Args>(args)...);
+    }
+    void markRandc(const std::string& name) {
+        pend([](VlRandomizerState& state, const Pending& p) { state.markRandc(p.m_name); }, name);
+    }
+    void mark_var_static(const char* const name) {
+        pend([](VlRandomizerState& state,
+                const Pending& p) { state.mark_var_static(p.m_name.c_str()); },
+             name);
+    }
+    void set_randmode(const VlQueue<CData>& randmode) {
+        pendRandmode(
+            [](VlRandomizerState& state, const Pending& p) {
+                state.set_randmode(*static_cast<const VlQueue<CData>*>(p.m_varp));
+            },
+            randmode);
+    }
+    void set_static_randmode(const VlQueue<CData>& randmode) {
+        pendRandmode(
+            [](VlRandomizerState& state, const Pending& p) {
+                state.set_static_randmode(*static_cast<const VlQueue<CData>*>(p.m_varp));
+            },
+            randmode);
+    }
+
+    static std::string generateKey(const std::string& name, int idx) {
+        return VlRandomizerState::generateKey(name, idx);
+    }
+    // Taking a braced list, which a forwarding template cannot
+    void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
+              const char* filename = "", uint32_t linenum = 0, const char* source = "") {
+        state().hard(std::move(constraint), varNames, filename, linenum, source);
+    }
+#ifdef VL_DEBUG
+    void dump() { state().dump(); }
+#endif
+    // The others
+#define VL_RANDOMIZER_FORWARD(name) \
+    template <typename... T_Args> \
+    auto name(T_Args&&... args) \
+        -> decltype(std::declval<VlRandomizerState&>().name(std::forward<T_Args>(args)...)) { \
+        return state().name(std::forward<T_Args>(args)...); \
+    }
+    VL_RANDOMIZER_FORWARD(clearAll)
+    VL_RANDOMIZER_FORWARD(clearConstraints)
+    VL_RANDOMIZER_FORWARD(clear_arr_table)
+    VL_RANDOMIZER_FORWARD(clear_var_disabled)
+    VL_RANDOMIZER_FORWARD(disable_soft)
+    VL_RANDOMIZER_FORWARD(modifyMembers)
+    VL_RANDOMIZER_FORWARD(next)
+    VL_RANDOMIZER_FORWARD(next_check_only)
+    VL_RANDOMIZER_FORWARD(pin_var)
+    VL_RANDOMIZER_FORWARD(process_key)
+    VL_RANDOMIZER_FORWARD(rand_unique)
+    VL_RANDOMIZER_FORWARD(record_arr_table)
+    VL_RANDOMIZER_FORWARD(record_struct_arr)
+    VL_RANDOMIZER_FORWARD(set_var_disabled)
+    VL_RANDOMIZER_FORWARD(soft)
+    VL_RANDOMIZER_FORWARD(solveBefore)
+    VL_RANDOMIZER_FORWARD(updateMembers)
+    VL_RANDOMIZER_FORWARD(update_arr_table)
+    VL_RANDOMIZER_FORWARD(update_struct_arr)
+#undef VL_RANDOMIZER_FORWARD
 };
 
 //=============================================================================
