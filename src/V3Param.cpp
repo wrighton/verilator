@@ -4020,6 +4020,10 @@ class ParamVisitor final : public VNVisitor {
     void iterateGenerateCond(AstNode* nodep) {
         VL_RESTORER(m_inGenerateCond);
         m_inGenerateCond = true;
+        // A type query of a reference into an instance reads the instance's declaration, as in
+        // a parameter value; one not handled so is evaluated as before, as the condition is
+        // needed now
+        specializeTypeQueryRefs(nodep);
         iterateAndNextNull(nodep);
         // The condition may reference deferred lparams whose Dots are still pending.
         m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
@@ -4104,10 +4108,12 @@ class ParamVisitor final : public VNVisitor {
         AstNode* keepp = nullptr;
         iterateGenerateCond(nodep->exprp());
         V3Case::caseLint(nodep);
-        // Case-item expressions must also be linked before widthing the case.
+        // Case-item expressions must also be linked before widthing the case, and their type
+        // queries read the instances' declarations, see iterateGenerateCond
         for (AstGenCaseItem* const itemp : nodep->itemspList()) {
             for (AstNode* const ep : itemp->condspList()) {
                 m_processor.resolveDeferredDotsReachableFrom(ep, m_modp);
+                specializeTypeQueryRefs(ep);
             }
         }
         V3Width::widthParamsEdit(nodep);  // Param typed widthing will NOT recurse the
