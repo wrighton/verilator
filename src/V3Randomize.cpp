@@ -437,6 +437,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
+    // Interface classes to the classes implementing them other than as their first base, only
+    // for marking: the walk naming shadowed members follows the first bases alone
+    BaseToDerivedMap m_ifaceToImplMap;
     // Whether a class's constraints select element members unsupported in clones, as computed
     std::unordered_map<const AstClass*, bool> m_byIndexClasses;
     VDouble0 m_statElementIndexNodes;  // Statistic tracking
@@ -906,8 +909,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
     void markDerived(const AstClass* nodep) {
-        const auto it = m_baseToDerivedMap.find(nodep);
-        if (it != m_baseToDerivedMap.end()) {
+        for (const BaseToDerivedMap* const mapp : {&m_baseToDerivedMap, &m_ifaceToImplMap}) {
+            const auto it = mapp->find(nodep);
+            if (it == mapp->end()) continue;
             for (AstClass* const classp : it->second) {
                 if (classp->user1() < nodep->user1()) {
                     classp->user1(nodep->user1());
@@ -1537,6 +1541,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
             // Record derived class for inheritance hierarchy tracking
             const AstClass* const basep = nodep->extendsp()->classp();
             m_baseToDerivedMap[basep].push_back(nodep);
+            // And under each further interface class it implements, which a rand class handle
+            // may be declared of
+            for (const AstClassExtends* extendsp = VN_AS(nodep->extendsp()->nextp(), ClassExtends);
+                 extendsp; extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                m_ifaceToImplMap[extendsp->classp()].push_back(nodep);
+            }
         }
     }
     void visit(AstConstraint* nodep) override {
