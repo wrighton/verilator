@@ -6283,8 +6283,10 @@ public:
                 AstVar* const sizeVarp = createOrGetSizeVar(varClassp, arrVarp, fl,
                                                             methodp->findIntDType(), wasCreated);
                 withSizedps.emplace(arrVarp);
-                // Those of member objects keep the one-phase solve
-                if (AstClass::isClassExtendedFrom(classp, varClassp)) {
+                // Those of member objects keep the one-phase solve; a static one is one variable
+                // for all the objects, solved here like one of the class
+                if (AstClass::isClassExtendedFrom(classp, varClassp)
+                    || arrVarp->lifetime().isStatic()) {
                     inlineSizedArrays.insert(arrVarp);
                 }
                 // arrVarp and sizeVarp may live in a base class when the
