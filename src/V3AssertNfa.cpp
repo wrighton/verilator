@@ -350,6 +350,9 @@ static AstAlways* newAssertAlways(FileLine* flp, VAlwaysKwd kwd, AstSenTree* sen
 // NFA Builder
 
 class SvaNfaBuilder final {
+    // NODE STATE
+    //  AstNode::user2() -> See RepetitionKindsVisitor
+    const VNUser2InUse m_user2InUse;
     SvaGraph& m_graph;  // NFA graph being built
     AstNodeModule* const m_modp;  // Module to receive hoisted sampled-prop temps
     V3UniqueNames& m_propTempNames;  // Module-shared temp-var name source
@@ -745,6 +748,41 @@ class SvaNfaBuilder final {
         rejectp->m_condVtxp = expiryMatchp;
     }
 
+    // Kinds of repetition in a sequence prefix that decide how buildSExpr builds the sequence
+    static constexpr uint8_t REP_GOTO_RANGE = 1;  // Goto repetition of a range of counts
+    static constexpr uint8_t REP_CONS_RANGE = 2;  // Consecutive repetition of a range of counts
+    // Finds the repetition kinds in a sequence once for each node, as the prefixes of a sequence
+    // nest, and a sequence's repetitions do not change while it is built
+    class RepetitionKindsVisitor final : public VNVisitorConst {
+        // NODE STATE
+        //  AstNode::user2() -> uint8_t. One plus the repetition kinds in the node, once found
+        uint8_t m_kinds = 0;  // Kinds in the node being visited
+        void visit(AstNode* nodep) override {
+            if (!nodep->user2()) {
+                VL_RESTORER(m_kinds);
+                m_kinds = 0;
+                if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+                    if (repp->maxCountp()
+                        && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp())) {
+                        m_kinds = REP_GOTO_RANGE;
+                    }
+                } else if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+                    if (repp->maxCountp()) m_kinds = REP_CONS_RANGE;
+                }
+                iterateChildrenConst(nodep);
+                nodep->user2(m_kinds + 1);
+            }
+            m_kinds |= nodep->user2() - 1;
+        }
+
+    public:
+        explicit RepetitionKindsVisitor(AstNode* nodep) { iterateConst(nodep); }
+        uint8_t kinds() const { return m_kinds; }
+    };
+    static uint8_t repetitionKinds(AstNode* nodep) {
+        return RepetitionKindsVisitor{nodep}.kinds();
+    }
+
     BuildResult buildSExpr(AstSExpr* sexprp, SvaStateVertex* entryVtxp,
                            bool isTopLevelStep = false) {
         AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
@@ -770,14 +808,12 @@ class SvaNfaBuilder final {
         // Handle LHS (preExpr)
         SvaStateVertex* currentp = entryVtxp;
         if (AstNodeExpr* const preExprp = sexprp->preExprp()) {
+            const uint8_t prefixKinds
+                = isTopLevelStep && !m_noEosFailure ? repetitionKinds(preExprp) : 0;
             // A goto repetition range ends at several occurrences, which the merged threads
             // cannot tell apart, so a later step keeps the earlier lowering
-            if (isTopLevelStep && !m_noEosFailure && isGotoRangeTail(sexprp)) {
-                m_rangeFallback = true;
-            }
-            if (isTopLevelStep && !m_noEosFailure && preExprp->exists([](const AstSConsRep* repp) {
-                    return repp->maxCountp() != nullptr;
-                })) {
+            if (prefixKinds & REP_GOTO_RANGE) m_rangeFallback = true;
+            if (prefixKinds & REP_CONS_RANGE) {
                 // Inside the candidates of a ranged delay the alternatives of each would fail
                 // the attempt on their own, while the earlier lowering merges the candidates
                 if (rangeTailRep(sexprp) && !m_inRangeCandidate) {
@@ -1777,6 +1813,13 @@ class SvaNfaBuilder final {
     // AstSExpr with fixed cycle delays over boolean leaves (e.g. throughout).
     static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset,
                                 std::map<int, std::vector<AstNodeExpr*>>& out) {
+        int length;
+        return flattenFixedSeq(nodep, baseOffset, out, length);
+    }
+    // The same, also setting lengthr to fixedLength of the sequence, found in the same pass, so
+    // the flattening is linear in the sequence: -1 for an implication leaf, as fixedLength
+    static bool flattenFixedSeq(AstNodeExpr* nodep, int baseOffset,
+                                std::map<int, std::vector<AstNodeExpr*>>& out, int& lengthr) {
         if (const AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways)) {
             // A bounded always of a boolean checks it on each tick of its range
             const int hi = fixedLength(nodep);
@@ -1784,6 +1827,7 @@ class SvaNfaBuilder final {
             for (int i = getConstUInt(alwaysp->loBoundp()); i <= hi; ++i) {
                 out[baseOffset + i].push_back(alwaysp->propp());
             }
+            lengthr = hi;
             return true;
         }
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
@@ -1794,20 +1838,27 @@ class SvaNfaBuilder final {
                 return false;
             int preLen = 0;
             if (AstNodeExpr* const prep = sexprp->preExprp()) {
-                if (!flattenFixedSeq(prep, baseOffset, out)) return false;
-                preLen = fixedLength(prep);
+                if (!flattenFixedSeq(prep, baseOffset, out, preLen)) return false;
                 if (preLen < 0) return false;
             }
-            return flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out);
+            int bodyLen;
+            if (!flattenFixedSeq(sexprp->exprp(), baseOffset + preLen + delayCycles, out,
+                                 bodyLen)) {
+                return false;
+            }
+            lengthr = bodyLen < 0 ? -1 : preLen + delayCycles + bodyLen;
+            return true;
         }
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
             // Over a single-cycle sequence, both conditions hold at that tick (IEEE 1800-2023
             // 16.9.9)
-            if (fixedLength(throughp->rhsp()) != 0 || !isPlainBoolean(throughp->lhsp())
-                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out)) {
+            int rhsLen;
+            if (!isPlainBoolean(throughp->lhsp())
+                || !flattenFixedSeq(throughp->rhsp(), baseOffset, out, rhsLen) || rhsLen != 0) {
                 return false;
             }
             out[baseOffset].push_back(throughp->lhsp());
+            lengthr = 0;
             return true;
         }
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
@@ -1821,10 +1872,12 @@ class SvaNfaBuilder final {
                 return false;
             }
             out[baseOffset].push_back(nodep);
+            lengthr = -1;  // As fixedLength
             return true;
         }
         if (!isPlainBoolean(nodep)) return false;
         out[baseOffset].push_back(nodep);
+        lengthr = 0;
         return true;
     }
     // The condition of a leaf of a fixed-length sequence (see flattenFixedSeq)
@@ -2392,19 +2445,11 @@ public:
     // Lower the property with the earlier lowering of its ranges of counts, before anything is
     // built (see needsRangeFallback)
     void presetRangeFallback() { m_rangeFallback = true; }
-    // True if sexprp follows a goto repetition range with a later element
-    static bool isGotoRangeTail(const AstSExpr* sexprp) {
-        const AstNodeExpr* const prep = sexprp->preExprp();
-        return prep && prep->exists([](const AstSGotoRep* repp) {
-            return repp->maxCountp()
-                   && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp());
-        });
-    }
     // True if a range of counts in bodyp, the body or consequent of a property, keeps its
     // earlier lowering (see m_rangeFallback): a goto repetition range followed by a later
     // element. The whole property is then so lowered, decided before anything is built, as a
     // vertex built before the range would take the other lowering.
-    static bool needsRangeFallback(AstNodeExpr* bodyp, AstNodeExpr* antp, bool noEosFailure) {
+    bool needsRangeFallback(AstNodeExpr* bodyp, AstNodeExpr* antp, bool noEosFailure) {
         // A zero-minimum repetition next to a ranged delay, or on both sides of one delay, in
         // the antecedent too
         const auto zeroMinNextToRange = [](AstSExpr* sexprp) {
@@ -2426,13 +2471,13 @@ public:
             sexprp->exprp()->foreach([&](const AstSExpr* innerp) { candps.insert(innerp); });
         });
         return bodyp->exists([&](AstSExpr* sexprp) {
-            if (isGotoRangeTail(sexprp)) return true;
+            AstNodeExpr* const prep = sexprp->preExprp();
+            const uint8_t prefixKinds = prep ? repetitionKinds(prep) : 0;
+            if (prefixKinds & REP_GOTO_RANGE) return true;
             // A consecutive repetition range followed by a later element, other than the form
             // buildConsRepRangeTail lowers outside the candidates of a ranged delay
-            const AstNodeExpr* const prep = sexprp->preExprp();
-            return prep && prep->exists([](const AstSConsRep* repp) {
-                return repp->maxCountp() != nullptr;
-            }) && (!rangeTailRep(sexprp) || candps.count(sexprp));
+            return (prefixKinds & REP_CONS_RANGE)
+                   && (!rangeTailRep(sexprp) || candps.count(sexprp));
         });
     }
     // Reset scope between antecedent and consequent: liveness must not leak.
@@ -5034,9 +5079,9 @@ class AssertNfaVisitor final : public VNVisitor {
         SvaNfaBuilder builder{graph,       m_modp,     m_propTempNames,
                               isCoverSeq,  isSeqEvent, coverp != nullptr,
                               trackVacuous};
-        if (SvaNfaBuilder::needsRangeFallback(seqBodyp,
-                                              parts.hasImplication ? parts.triggerExprp : nullptr,
-                                              coverp != nullptr)) {
+        if (builder.needsRangeFallback(seqBodyp,
+                                       parts.hasImplication ? parts.triggerExprp : nullptr,
+                                       coverp != nullptr)) {
             builder.presetRangeFallback();
         }
 
