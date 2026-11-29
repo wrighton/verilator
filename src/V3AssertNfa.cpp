@@ -1718,6 +1718,16 @@ class SvaNfaBuilder final {
     // The OR lives inside a single SIntersect so one AndCombiner done-latch
     // serves all offsets; lifting it out would double-count matches where
     // multiple offsets accept on the same seq2 end cycle.
+    // exprp without a repetition of one count around it, which matches as its operand does
+    // (IEEE 1800-2023 16.9.2)
+    static AstNodeExpr* withoutSingleRep(AstNodeExpr* exprp) {
+        while (const AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+            // cppcheck-suppress knownConditionTrueFalse
+            if (repp->unbounded() || repp->maxCountp() || getConstUInt(repp->countp()) != 1) break;
+            exprp = repp->exprp();
+        }
+        return exprp;
+    }
     BuildResult buildSWithin(AstSWithin* nodep, SvaStateVertex* entryVtxp,
                              bool isTopLevelStep = false) {
         const int innerLen = fixedLength(nodep->lhsp());
@@ -1736,7 +1746,7 @@ class SvaNfaBuilder final {
         AstNodeExpr* innerOrp = nullptr;
         for (int i = 0; i <= slack; ++i) {
             const int postPad = slack - i;
-            AstNodeExpr* branchp = nodep->lhsp()->cloneTreePure(false);
+            AstNodeExpr* branchp = withoutSingleRep(nodep->lhsp())->cloneTreePure(false);
             if (i > 0) {
                 AstConst* const prePadp = new AstConst{flp, AstConst::BitTrue{}};
                 AstDelay* const delayp
@@ -1756,20 +1766,11 @@ class SvaNfaBuilder final {
             innerOrp = innerOrp ? static_cast<AstNodeExpr*>(new AstSOr{flp, innerOrp, branchp})
                                 : branchp;
         }
-        AstNodeExpr* const outerClonep = nodep->rhsp()->cloneTreePure(false);
+        AstNodeExpr* const outerClonep = withoutSingleRep(nodep->rhsp())->cloneTreePure(false);
         AstNodeExpr* const combinedp = new AstSIntersect{flp, innerOrp, outerClonep};
-        BuildResult result = buildExpr(combinedp, entryVtxp, isTopLevelStep);
-        VL_DO_DANGLING(combinedp->deleteTree(), combinedp);
-        // When both operands are plain booleans, buildAndCombiner returns a
-        // freshly-allocated AstAnd as finalCondp with no parent. Callers up
-        // the chain clone-and-discard finalCondp, so leave it parent-less and
-        // it leaks; anchor it in the graph now via an edge.
-        if (result.valid() && result.finalCondp && !result.finalCondp->backp()) {
-            SvaStateVertex* const wrapVtxp = scopedCreateVertex();
-            guardedLink(result.termVertexp, wrapVtxp, sampled(result.finalCondp), flp);
-            result = {wrapVtxp, nullptr, result.midSources};
-        }
-        return result;
+        // Of operands of one tick, the final condition is their 'and', which an attempt fails
+        // without (IEEE 1800-2023 16.9.10)
+        return buildFromLoweringTree(combinedp, entryVtxp, isTopLevelStep);
     }
 
     // Collect the boolean leaf checks of a fixed-length sequence keyed by their
