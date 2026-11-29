@@ -5263,7 +5263,8 @@ class AssertVisitor final : public VNVisitor {
     }
     static AstCStmt* newControlCallp(FileLine* flp, AstVar* controlp, AstVar* typesp,
                                      VAssertDirectiveType directives) {
-        AstCStmt* const stmtp = new AstCStmt{flp, "vlSymsp->_vm_contextp__->assertCtl("};
+        AstCStmt* const stmtp
+            = new AstCStmt{flp, "vlSymsp->_vm_contextp__->assertCtl(", VCStmtType::ASSERT_CTL};
         stmtp->add(new AstVarRef{flp, controlp, VAccess::READ});
         stmtp->add(", ");
         stmtp->add(new AstVarRef{flp, typesp, VAccess::READ});
@@ -5458,8 +5459,8 @@ class AssertVisitor final : public VNVisitor {
         }
         FileLine* const fl = nodep->fileline();
         UINFO(9, "Generating assertctl for a module: " << m_modp);
-        AstCStmt* const newp = new AstCStmt{fl};
-        newp->add("vlSymsp->_vm_contextp__->assertCtl(");
+        AstCStmt* const newp
+            = new AstCStmt{fl, "vlSymsp->_vm_contextp__->assertCtl(", VCStmtType::ASSERT_CTL};
         newp->add(nodep->controlTypep()->unlinkFrBack());
         newp->add(", ");
         if (nodep->assertTypesp()) {
