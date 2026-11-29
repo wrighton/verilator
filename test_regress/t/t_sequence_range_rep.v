@@ -7,13 +7,10 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
-`define checkge(gotv,minv) do if ((gotv) < (minv)) begin $write("%%Error: %s:%0d:  got=%0d min=%0d\n", `__FILE__,`__LINE__, (gotv), (minv)); `stop; end while(0);
 // verilog_format: on
 
 // An attempt of a repetition after a ranged delay, a goto repetition or a repetition without a
-// maximum fails when every candidate misses (IEEE 1800-2023 16.7, 16.9.2). A miss of one
-// candidate rejects, so an attempt with several missing candidates is counted more than once
-// (known limit), but no failure is missed.
+// maximum fails once, when every candidate misses (IEEE 1800-2023 16.7, 16.9.2, 16.14.1).
 module t;
   localparam int NCYC = 60;
   logic clk = 0;
@@ -71,22 +68,16 @@ module t;
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == NCYC - 1) begin
-      `checkge(fails[0], 1);
-      `checkge(fails[1], 1);
-      `checkge(fails[2], 1);
+      `checkd(fails[0], 1);
+      `checkd(fails[1], 1);
+      `checkd(fails[2], 1);
       `checkd(fails[3], 0);
-      `checkge(fails[4], attemptFails());
+      `checkd(fails[4], attemptFails());
       `checkd(fails[5], 1);
-      `checkge(fails[6], 1);
+      `checkd(fails[6], 1);
       `checkd(fails[7], 0);
       `checkd(fails[8], 0);
       `checkd(fails[9], 0);
-      // Known limit: each missing candidate is counted
-      `checkd(fails[0], 2);
-      `checkd(fails[1], 2);
-      `checkd(fails[2], 2);
-      `checkd(fails[4], 28);
-      `checkd(fails[6], 3);
       $write("*-* All Finished *-*\n");
       $finish;
     end
