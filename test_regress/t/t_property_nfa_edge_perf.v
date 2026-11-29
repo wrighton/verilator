@@ -18,8 +18,8 @@ module t (
     input ack
 );
   assert property (@(posedge clk) `S4);
-  // Each opcode is acknowledged after its own latency. A cover, as an assertion of it is lowered
-  // per attempt, without the NFA
+  // Each opcode is acknowledged after its own latency. Its operands match an attempt on
+  // different ticks, so attempt groups take the cover, without the NFA
   cover property (@(posedge clk) req |-> (op == 3'd0) ##1 ack or (op == 3'd1) ##2 ack
       or (op == 3'd2) ##[1:2] ack or (op == 3'd3) ##[2:4] ack or (op == 3'd4) ##1 ack [*2]
       or (op == 3'd5) ##1 !ack ##1 ack or (op == 3'd6) ##[1:3] ack or (op == 3'd7) ##4 ack);
