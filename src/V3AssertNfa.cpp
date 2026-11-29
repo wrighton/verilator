@@ -7517,6 +7517,9 @@ public:
         argsp->addNext(atomsp);
         argsp->addNext(startp);
         argsp->addNext(keepp);
+        // Whether a new attempt starts with the fail action on, which an action control applies
+        // to from the start of an attempt (IEEE 1800-2023 20.11)
+        argsp->addNext(assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType));
         AstCMethodHard* const stepp
             = newGroupMethodp(flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
         stepp->dtypeSetVoid();
@@ -7552,7 +7555,8 @@ public:
                 new AstLoopTest{flp, loopp,
                                 new AstNeq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
                                            newTypedConstp(flp, m_u32DTypep, 0)}});
-            loopp->addStmtsp(newFinalFailp(assertp));
+            // The attempts counted started with the fail action on, so it is not checked again
+            loopp->addStmtsp(newFinalFailp(assertp, /*failOnNow=*/false));
             loopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
                               new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
@@ -7692,7 +7696,9 @@ public:
     }
 
     // Return the statements run by an assertion failing at end of simulation
-    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp) {
+    // The fail action at the end of simulation, subject to the fail action control there if
+    // failOnNow, as of attempts whose start the merged automaton does not tell apart
+    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp, bool failOnNow = true) {
         FileLine* const flp = assertp->fileline();
         // The fail action replaces the default error (IEEE 1800-2023 16.14.1), unless it has a
         // timing control, which could not resume in a final block (IEEE 1800-2023 9.2.3). A task
@@ -7720,6 +7726,7 @@ public:
             stmtsp = dispp;
             if (v3Global.opt.stopFail()) stmtsp->addNext(new AstStop{flp, false});
         }
+        if (!failOnNow) return stmtsp;
         // Like a failure during simulation, subject to $assertcontrol FailOff
         return newIfAssertFailOn(assertp->controlVarp(), stmtsp, assertp->directive(),
                                  assertp->userType());
