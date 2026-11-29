@@ -88,5 +88,15 @@ module t;
     $write("*-* All Finished *-*\n");
     $finish;
   end
+
+  // Zero-based: a negative index reads the default value
+  initial begin
+    automatic byte r = -4;
+    automatic byte a = 100;
+    automatic byte b = 100;
+    #4;
+    `checkd(a0[r], 0);
+    `checkd(a0[a + b], 0);
+  end
   // verilator lint_on WIDTH
 endmodule
