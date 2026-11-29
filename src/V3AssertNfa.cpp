@@ -1728,8 +1728,57 @@ class SvaNfaBuilder final {
         }
         return exprp;
     }
+    // The condition of a sequence of one tick of boolean leaves, through fusions, 'and's,
+    // 'intersect's and 'or's (IEEE 1800-2023 16.9.4, 16.9.5, 16.9.6, 16.9.7), or nullptr for
+    // other sequences
+    static AstNodeExpr* newOneTickCondp(AstNodeExpr* nodep, FileLine* flp) {
+        nodep = withoutSingleRep(nodep);
+        AstNodeExpr* lhsp = nullptr;
+        AstNodeExpr* rhsp = nullptr;
+        bool isOr = false;
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            lhsp = orp->lhsp();
+            rhsp = orp->rhsp();
+            isOr = true;
+        } else if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
+            lhsp = VN_AS(nodep, NodeBiop)->lhsp();
+            rhsp = VN_AS(nodep, NodeBiop)->rhsp();
+        } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            // A fusion, ##0
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (sexprp->preExprp() && delayp && delayp->isCycleDelay() && !delayp->isRangeDelay()
+                && !delayp->isUnbounded() && VN_IS(delayp->lhsp(), Const)
+                && getConstUInt(delayp->lhsp()) == 0) {
+                lhsp = sexprp->preExprp();
+                rhsp = sexprp->exprp();
+            }
+        }
+        if (!lhsp) return newZeroLengthCondp(nodep, flp);
+        AstNodeExpr* const lhsCondp = newOneTickCondp(lhsp, flp);
+        if (!lhsCondp) return nullptr;
+        AstNodeExpr* const rhsCondp = newOneTickCondp(rhsp, flp);
+        if (!rhsCondp) {
+            VL_DO_DANGLING(lhsCondp->deleteTree(), lhsCondp);
+            return nullptr;
+        }
+        if (isOr) return new AstLogOr{flp, lhsCondp, rhsCondp};
+        return new AstLogAnd{flp, lhsCondp, rhsCondp};
+    }
     BuildResult buildSWithin(AstSWithin* nodep, SvaStateVertex* entryVtxp,
                              bool isTopLevelStep = false) {
+        // Operands of one tick match together where both their conditions hold, which an
+        // attempt fails without (IEEE 1800-2023 16.9.10)
+        if (!nodep->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); })) {
+            if (AstNodeExpr* const innerCondp
+                = newOneTickCondp(nodep->lhsp(), nodep->fileline())) {
+                if (AstNodeExpr* const outerCondp
+                    = newOneTickCondp(nodep->rhsp(), nodep->fileline())) {
+                    return {
+                        entryVtxp, new AstLogAnd{nodep->fileline(), innerCondp, outerCondp}, {}};
+                }
+                VL_DO_DANGLING(innerCondp->deleteTree(), innerCondp);
+            }
+        }
         const int innerLen = fixedLength(nodep->lhsp());
         const int outerLen = fixedLength(nodep->rhsp());
         if (innerLen < 0 || outerLen < 0) {
