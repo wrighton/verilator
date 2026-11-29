@@ -21,7 +21,7 @@ module t;
   // An attempt ends with a PASS or a FAIL, or is left with a consequent PENDING, or WAITING
   // for more matches of its antecedent
   localparam int PENDING = 0, PASS = 1, FAIL = 2, WAITING = 3;
-  localparam int ROWS = 6;
+  localparam int ROWS = 8;
 
   logic clk = 0;
   always #5 clk = ~clk;
@@ -38,7 +38,7 @@ module t;
   wire rst = crc[10] & crc[11] & crc[12] & crc[13];
 
   int fails[ROWS][CYCLES + 1], passes[ROWS][CYCLES + 1];
-  int covers = 0;
+  int covers = 0, gotoCovers = 0;
   assert property (@(posedge clk) b [-> 1:2] |-> c until e) passes[0][$sampled(cyc)]++;
   else fails[0][$sampled(cyc)]++;
   assert property (@(posedge clk) d ##[1:2] b |-> c until_with e) passes[1][$sampled(cyc)]++;
@@ -57,7 +57,14 @@ module t;
     passes[5][$sampled(cyc)]++;
   else if (in_final) $display("EOS (a ##1 b) or (c ##2 d) |-> s_eventually e");
   else fails[5][$sampled(cyc)]++;
+  // A consequent of several threads, waiting in a goto repetition range, after an antecedent of
+  // one match
+  assert property (@(posedge clk) a ##2 d |=> b [-> 1:2]) passes[6][$sampled(cyc)]++;
+  else fails[6][$sampled(cyc)]++;
+  assert property (@(posedge clk) a ##2 d |-> b [-> 2:3]) passes[7][$sampled(cyc)]++;
+  else fails[7][$sampled(cyc)]++;
   cover property (@(posedge clk) b [-> 1:2] |-> c until e) covers++;
+  cover property (@(posedge clk) a ##2 d |=> b [-> 1:2]) gotoCovers++;
 
   final in_final = 1;
 
@@ -66,6 +73,7 @@ module t;
   // The consequent of row r started on tick m, ending its attempt with PASS or FAIL on tick
   // endr, or PENDING after the last tick
   function automatic int consequent(int r, int m, output int endr);
+    int nb = 0;  // The b of a goto repetition seen
     for (int t = m; t < CYCLES; ++t) begin
       endr = t;
       if (r == 1 || r == 4) begin  // c until_with e
@@ -73,6 +81,10 @@ module t;
         if (he[t]) return PASS;
       end else if (r == 2 || r == 5) begin  // s_eventually e
         if (he[t]) return PASS;
+      end else if (r == 6) begin  // b [-> 1:2], first matching on the first b
+        if (hb[t]) return PASS;
+      end else if (r == 7) begin  // b [-> 2:3], first matching on the second b
+        if (hb[t] && ++nb == 2) return PASS;
       end else begin  // c until e
         if (he[t]) return PASS;
         if (!hc[t]) return FAIL;
@@ -97,6 +109,9 @@ module t;
           break;
         end
       end
+    end else if (r == 6 || r == 7) begin  // a ##2 d
+      last = ha[s] ? s + 2 : s;
+      if (ha[s] && s + 2 < CYCLES && hd[s + 2]) matchEnds.push_back(s + 2);
     end else if (r == 1 || r == 3) begin  // d ##[1:2] b
       last = hd[s] ? s + 2 : s;
       if (hd[s] && s + 1 < CYCLES && hb[s + 1]) matchEnds.push_back(s + 1);
@@ -111,7 +126,7 @@ module t;
     foreach (matchEnds[i]) begin
       int cend;
       int cres;
-      cres = consequent(r, r == 3 ? matchEnds[i] + 1 : matchEnds[i], cend);
+      cres = consequent(r, r == 3 || r == 6 ? matchEnds[i] + 1 : matchEnds[i], cend);
       if (cres == FAIL && (failEnd < 0 || cend < failEnd)) failEnd = cend;
       if (cres == PENDING) pending = 1;
       if (cres == PASS && cend > endr) endr = cend;
@@ -138,6 +153,7 @@ module t;
       int expPasses[ROWS][CYCLES];
       int eos[ROWS];
       int expCovers;
+      int expGotoCovers;
       int nfails[ROWS];
       int npasses[ROWS];
       for (int r = 0; r < ROWS; ++r) begin
@@ -157,9 +173,11 @@ module t;
           if (cancelled) continue;
           if (res == FAIL) ++expFails[r][endt];
           if (res == PASS) ++expPasses[r][endt];
-          if (res == PENDING && r >= 2) ++eos[r];
+          // Rows 2 to 5 are strong
+          if (res == PENDING && r >= 2 && r <= 5) ++eos[r];
           // A cover counts the attempts passing nonvacuously
           if (r == 0 && res == PASS && matched) ++expCovers;
+          if (r == 6 && res == PASS && matched) ++expGotoCovers;
         end
       end
       // Ticks before this one; its own attempts report after this check
@@ -170,12 +188,14 @@ module t;
           nfails[r] += expFails[r][t];
           npasses[r] += expPasses[r][t];
         end
-        // Each row passes, and each but of an s_eventually also fails before the end
-        `checkd(nfails[r] > 0, r != 2 && r != 5);
+        // Each row passes, and each but of an s_eventually or a goto repetition also fails
+        // before the end
+        `checkd(nfails[r] > 0, r != 2 && r != 5 && r != 6 && r != 7);
         `checkd(npasses[r] > 0, 1'b1);
       end
       `checkd(covers, expCovers);
-      for (int r = 2; r < ROWS; ++r) $display("EXPECT %0d EOS of row %0d", eos[r], r);
+      `checkd(gotoCovers, expGotoCovers);
+      for (int r = 2; r <= 5; ++r) $display("EXPECT %0d EOS of row %0d", eos[r], r);
       $write("*-* All Finished *-*\n");
       $finish;
     end
