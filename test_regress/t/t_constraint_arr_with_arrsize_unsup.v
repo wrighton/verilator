@@ -51,13 +51,10 @@ class Node;
   endfunction
 endclass
 
-// A field of an object of the last element or of a method result's element
+// A field of an object of a method result's element
 class NodeQueue;
   rand Node q[$];
-  constraint c_state {
-    q[$].leaf.v < 5;
-    q.unique()[0].leaf.v < 5;
-  }
+  constraint c_state {q.unique()[0].leaf.v < 5;}
 endclass
 
 // Two state paths with unnamed indices in one constraint
