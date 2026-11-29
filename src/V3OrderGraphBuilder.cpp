@@ -107,6 +107,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
     const OrderDomain* m_hybridp = nullptr;
 
     bool m_inClocked = false;  // Processing clocked logic
+    bool m_logicAssertCtl = false;  // The current logic has an assertion control
+    bool m_logicAssertNote = false;  // The current logic makes an assertion action pending
+    std::vector<OrderLogicVertex*> m_assertCtlVxps;  // Logic with an assertion control
+    std::vector<OrderLogicVertex*> m_assertNoteVxps;  // Logic making an action pending
     bool m_inPre = false;  // Underneath AlwaysPre
     bool m_inPost = false;  // Underneath AstAlwaysPost
     const bool m_parallel;  // Ordering for multi-threaded execution (record variable accesses)
@@ -128,6 +132,10 @@ class OrderGraphBuilder final : public VNVisitorConst {
 
     void iterateLogic(AstNodeProcedure* nodep) {
         UASSERT_OBJ(!m_logicVxp, nodep, "Should not nest");
+        VL_RESTORER(m_logicAssertCtl);
+        VL_RESTORER(m_logicAssertNote);
+        m_logicAssertCtl = false;
+        m_logicAssertNote = false;
         // Reset VarUsage and VarAccess
         AstNode::user2ClearTree();
         AstNode::user4ClearTree();
@@ -148,8 +156,33 @@ class OrderGraphBuilder final : public VNVisitorConst {
             }
             m_accessedVscps.clear();
         }
+        if (m_logicAssertCtl) m_assertCtlVxps.push_back(m_logicVxp);
+        if (m_logicAssertNote) m_assertNoteVxps.push_back(m_logicVxp);
         // Finished with this logic
         m_logicVxp = nullptr;
+    }
+    // The assertion controls, as $assertkill, run in the Active region, before the Observed
+    // region evaluating the concurrent assertions of the same time step (IEEE 1800-2023 4.4.2,
+    // 20.11), which here evaluate in their processes, so order those controlling assertions
+    // before those making their actions pending, through one vertex
+    void connectAssertCtlBarrier(AstVarScope* vscp) {
+        if (m_assertCtlVxps.empty() || m_assertNoteVxps.empty()) return;
+        OrderVarVertex* const barrierp = new OrderVarBarrierVertex{m_graphp, vscp};
+        std::unordered_set<const OrderLogicVertex*> ctlps;
+        for (OrderLogicVertex* const logicp : m_assertCtlVxps) {
+            ctlps.emplace(logicp);
+            m_graphp->addSoftEdge(logicp, barrierp, WEIGHT_NORMAL);
+        }
+        for (OrderLogicVertex* const logicp : m_assertNoteVxps) {
+            if (!ctlps.count(logicp)) m_graphp->addSoftEdge(barrierp, logicp, WEIGHT_NORMAL);
+        }
+        V3Stats::addStatSum("Scheduling, assertion control ordering edges",
+                            m_assertCtlVxps.size() + m_assertNoteVxps.size());
+    }
+    void visit(AstCStmt* nodep) override {
+        if (nodep->stmtType() == VCStmtType::ASSERT_CTL) m_logicAssertCtl = true;
+        if (nodep->stmtType() == VCStmtType::ASSERT_ACTION_NOTE) m_logicAssertNote = true;
+        iterateChildrenConst(nodep);
     }
 
     OrderVarVertex* getVarVertex(AstVarScope* varscp, VarVertexType type) {
@@ -249,9 +282,12 @@ class OrderGraphBuilder final : public VNVisitorConst {
         // Compute whether the variable is produced (written) here
         const bool gen = !prevGen && access.isWriteOrRW() && !varscp->varp()->ignoreSchedWrite();
 
+        // Only processes of regions ordered otherwise read such a variable, both clocked
+        UASSERT_OBJ(!varscp->varp()->ignoreSchedRead() || m_inClocked, nodep,
+                    "Combinational logic reading a variable whose reads are not ordered");
         // Compute whether the value is consumed (read) here
         bool con = false;
-        if (!prevCon && access.isReadOrRW()) {
+        if (!prevCon && access.isReadOrRW() && !varscp->varp()->ignoreSchedRead()) {
             con = true;
             if (!m_inClocked) {
                 // Only its implicit sensitivities trigger combinational logic
@@ -493,6 +529,7 @@ class OrderGraphBuilder final : public VNVisitorConst {
             }
         }
         connectVirtIfaceBarriers();
+        connectAssertCtlBarrier(trigVscp);
     }
     ~OrderGraphBuilder() override = default;
 
