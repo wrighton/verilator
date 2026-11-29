@@ -18,4 +18,9 @@ test.compile()
 
 test.execute()
 
+test.file_grep(test.run_log_filename,
+               r"the constraints give 'q' 104857\d elements, over the 1048576")
+
+test.execute(all_run_flags=['+verilator+rand+array+max+1048580', '+raised'])
+
 test.passes()
