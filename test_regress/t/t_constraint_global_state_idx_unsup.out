@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_constraint_global_state_idx_unsup.v:20:22: Unsupported: Randomized index in complex expression
+   20 |   constraint c {items[cfg.k].x == 7'd7;}
+      |                      ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
