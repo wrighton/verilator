@@ -459,8 +459,7 @@ class RandomSaves final {
             addObject(new AstVarRef{fl, declClassp, varp, VAccess::READ}, objDTypep->classp(),
                       savep, restorep, discardp);
         } else if (elemDTypep) {
-            // Of a fixed-size array of handles, each element's; those of a dynamic array or
-            // queue of handles are not kept
+            // Of a fixed-size array of handles, each element's
             addElements(declClassp, varp, arrDTypep->elementsConst(), elemDTypep->classp(), savep,
                         restorep, discardp);
         } else if (!holdsClassHandles(dtypep) || isClearable(dtypep)) {
@@ -472,6 +471,23 @@ class RandomSaves final {
             restorep->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, declClassp, varp, VAccess::WRITE},
                               new AstVarRef{fl, declClassp, copyp, VAccess::READ}});
+            // Of a dynamic array, queue or associative array of handles, the objects it holds
+            // are kept too, as are those of a fixed-size array: the ones of the copy, which the
+            // array holds again when restored. Kept at every call, also when their class cannot
+            // fail: the objects the solve may constrain are randomized before the holder's solve,
+            // which can still fail after them.
+            if (const AstClassRefDType* const copyElemDTypep
+                = isClearable(dtypep) ? VN_CAST(dtypep->subDTypep()->skipRefp(), ClassRefDType)
+                                      : nullptr) {
+                AstClass* const elemClassp = copyElemDTypep->classp();
+                build(elemClassp);
+                savep->addStmtsp(
+                    newCopyObjectsCallp(declClassp, copyp, elemClassp, SAVE_FUNC_NAME));
+                restorep->addStmtsp(
+                    newCopyObjectsCallp(declClassp, copyp, elemClassp, RESTORE_FUNC_NAME));
+                discardp->addStmtsp(
+                    newCopyObjectsCallp(declClassp, copyp, elemClassp, DISCARD_FUNC_NAME));
+            }
             // A copy holding class handles is emptied when no longer needed, or it would keep
             // their objects alive, and through a cycle of handles back to the object, the object
             if (holdsClassHandles(dtypep)) {
@@ -497,6 +513,40 @@ class RandomSaves final {
     static bool isClearable(const AstNodeDType* dtypep) {
         return VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)
                || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType);
+    }
+    // Call the method name of each object, of elemClassp or a derived class, that the copy
+    // copyp of a dynamic array, queue or associative array of handles holds
+    AstNodeStmt* newCopyObjectsCallp(AstClass* declClassp, AstVar* copyp, AstClass* elemClassp,
+                                     const char* name) {
+        FileLine* const fl = copyp->fileline();
+        AstNodeDType* const dtypep = copyp->dtypep()->skipRefp();
+        AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
+        const bool wildcard = VN_IS(dtypep, WildcardArrayDType);
+        AstNodeDType* const idxDtp = assocDtp   ? assocDtp->keyDTypep()
+                                     : wildcard ? copyp->findStringDType()
+                                                : copyp->findIntDType();
+        AstVar* const idxVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, copyp->name() + "__Vi", idxDtp};
+        idxVarp->funcLocal(true);
+        idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstNodeExpr* const fromp = new AstVarRef{fl, declClassp, copyp, VAccess::READ};
+        AstNodeExpr* const idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
+        AstNodeExpr* elemp;
+        if (assocDtp) {
+            elemp = new AstAssocSel{fl, fromp, idxp};
+        } else if (wildcard) {
+            elemp = new AstWildcardSel{fl, fromp, idxp};
+        } else if (VN_IS(dtypep, QueueDType)) {
+            elemp = new AstQueueSel{fl, fromp, idxp};
+        } else {
+            elemp = new AstDynArraySel{fl, fromp, idxp};
+        }
+        elemp->dtypep(dtypep->subDTypep());
+        AstNodeStmt* const callp = newObjectCallp(elemp, elemClassp, name);
+        VL_DO_DANGLING(elemp->deleteTree(), elemp);
+        AstForeachHeader* const headerp = new AstForeachHeader{
+            fl, new AstVarRef{fl, declClassp, copyp, VAccess::READ}, idxVarp};
+        return new AstForeach{fl, headerp, callp};
     }
     // Empty the copy copyp of a value of dtypep
     static AstNodeStmt* newClearp(AstClass* declClassp, AstVar* copyp,
