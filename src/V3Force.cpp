@@ -915,12 +915,10 @@ public:
                                    nullptr);
     }
 
-    // Whether reads of the opaque path 'nodep' into a variable are layered reads. Forceable
-    // variables are read through their public force enable and value instead.
+    // Whether reads of the opaque path 'nodep' into a variable are layered reads
     static bool isLayeredPath(AstNodeExpr* nodep) {
         const AstVarRef* const baseRefp = VN_AS(nodep->baseFromp(true), VarRef);
-        const AstVar* const varp = baseRefp->varp();
-        return unpackedStructDTypep(baseRefp) && !isBitwiseDType(varp) && !varp->isForceable();
+        return unpackedStructDTypep(baseRefp) && !isBitwiseDType(baseRefp->varp());
     }
 
     // A new temporary in 'scopep'
@@ -973,6 +971,9 @@ public:
     // force of each forced path along it, from the whole variable down
     AstNodeExpr* createChainReadExpression(const VarForceInfo& varInfo, AstNodeExpr* pathp) const {
         if (AstVarRef* const refp = VN_CAST(pathp, VarRef)) {
+            // A forceable variable starts from its public force, which the force of the whole
+            // variable in code also sets
+            if (varInfo.m_forceRdVscp) return createForceRdExpression(varInfo, refp->fileline());
             AstVarRef* const readRefp = refp->cloneTreePure(false);
             readRefp->access(VAccess::READ);
             markNonReplaceable(readRefp);
@@ -1346,9 +1347,10 @@ class ForceConvertVisitor final : public VNVisitor {
         const bool bitwiseForcedVar = ForceState::isBitwiseDType(forcedVarp);
         // When an externally forceable signal is also forced in (System)Verilog code
         // keep the public __VforceEn/__VforceVal signals in sync with the procedural force too.
-        // Don't do this for array selections; those are represented only in VlForceVec.
+        // Don't do this for array selections, nor for parts of a non-bitwise variable, whose
+        // public enable is for the whole variable; those are represented only in VlForceVec.
         if (!nodep->user2() && varInfop->m_forceEnVscp && varInfop->m_forceValVscp
-            && !info.m_hasArraySel) {
+            && !info.m_hasArraySel && (bitwiseForcedVar || VN_IS(lhsp, VarRef))) {
             AstNodeExpr* baseExprp = nodep->rhsp()->cloneTreePure(false);
             baseExprp->foreach(
                 [](AstVarRef* const refp) { ForceState::markNonReplaceable(refp); });
@@ -1423,8 +1425,9 @@ class ForceConvertVisitor final : public VNVisitor {
             tailp->addNextHere(enAssignp);
             tailp = enAssignp;
         }
-        if (ForceState::isLayeredPath(lhsp)) {
-            // A force of a structure or member replaces the forces within it
+        if (!nodep->user2() && ForceState::isLayeredPath(lhsp)) {
+            // A force of a structure or member replaces the forces within it. The force
+            // mirroring the public force value stays under the forces in code.
             if (AstNodeStmt* const releasesp
                 = m_state.createSubPathReleaseStmts(*varInfop, lhsp)) {
                 tailp->addNextHere(releasesp);
@@ -1481,9 +1484,9 @@ class ForceConvertVisitor final : public VNVisitor {
 
         AstAssign* clearEnp = nullptr;
         // Releases must also clear the external/public force-enable, but only for
-        // directly forceable variables and only for non-array-select cases that use that external
-        // force.
-        if (releasedVarp->isForceable() && varInfop->m_forceEnVscp && !rangeInfo.m_hasArraySel) {
+        // directly forceable variables and only for the cases that use that external force.
+        if (releasedVarp->isForceable() && varInfop->m_forceEnVscp && !rangeInfo.m_hasArraySel
+            && (ForceState::isBitwiseDType(releasedVarp) || VN_IS(lhsp, VarRef))) {
             AstNodeExpr* const enWritep
                 = new AstVarRef{flp, varInfop->m_forceEnVscp, VAccess::WRITE};
             if (ForceState::isBitwiseDType(releasedVarp)) {
@@ -1862,6 +1865,12 @@ class ForceReplaceVisitor final : public VNVisitor {
                                   "Unsupported: Signals used via read-write reference cannot be "
                                   "forced");
                 }
+                return;
+            }
+            if (nodep->access().isReadOnly() && ForceState::isLayeredPath(nodep)
+                && !varInfop->forcedPathsBelow(nodep).empty()) {
+                // Parts forced in code are only in VlForceVec
+                replaceLayeredRead(*varInfop, nodep);
                 return;
             }
             if (nodep->access().isReadOnly()) {
