@@ -70,6 +70,7 @@
 #include "V3ConstPool.h"
 #include "V3Global.h"
 #include "V3Graph.h"
+#include "V3Hasher.h"
 #include "V3LinkDotIfaceCapture.h"
 #include "V3MemberMap.h"
 #include "V3Parse.h"
@@ -4877,14 +4878,23 @@ class LinkDotResolveVisitor final : public VNVisitor {
     std::vector<AstNode*>
         m_unelabps;  // Tasks, functions and processes to remove, see unelaborated
     AstMethodCall* m_randMethodCallp = nullptr;  // Current randomize() method call
-    // Per sequence in the current module, the event fired at its end points, see
+    // Per sequence and clock in the current module, the event fired at its end points, see
     // replaceSequenceMethod
-    std::map<const AstSequence*, AstVar*> m_seqTriggeredEvents;
+    struct SequenceMethodVar final {
+        // Context clock of the internal cover sequence, in the module; nullptr if its own
+        const AstSenItem* clockp;
+        AstVar* varp;  // Variable the method reads
+    };
+    // Variables of one sequence by a hash of the context clock, then by the clock
+    using SequenceMethodVars = std::unordered_map<V3Hash, std::vector<SequenceMethodVar>>;
+    std::map<const AstSequence*, SequenceMethodVars> m_seqTriggeredEvents;
     V3UniqueNames m_seqTriggeredNames{"__Vtriggered"};  // Names of those events
-    // Per sequence in the current module, the count of its end points, see replaceSequenceMethod
-    std::map<const AstSequence*, AstVar*> m_seqMatchedCounts;
+    // Per sequence and clock in the current module, the count of its end points, see
+    // replaceSequenceMethod
+    std::map<const AstSequence*, SequenceMethodVars> m_seqMatchedCounts;
     V3UniqueNames m_seqMatchedNames{"__Vmatched"};  // Names of those counts
     int m_modportNum = 0;  // Uniqueify modport numbers
+    VDouble0 m_statSeqClockCompares;  // Statistic tracking context clock comparisons
     bool m_assertCtlModuleRelative = false;  // Normalized selector path starts at module scope
     std::vector<AstNodeModule*> m_assertCtlTops;  // Top scopes for implicit selection
     // Lexical children indexed by declaration identity for replay in another instance.
@@ -6070,8 +6080,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
     // innermost of the current module and the generate blocks enclosing the method that
     // declares the sequence or a variable the instance references, or holds the loop of a
     // genvar it references, so the cover sees them all and the method sees the variable the
-    // cover sets. Null if a declaration is in none of them nor in a package.
-    AstNode* sequenceMethodScope(AstSchemaRef* refp) const {
+    // cover sets. The same applies to the variables of the cover's clock clockp, if any. Null if
+    // a declaration is in none of them nor in a package.
+    AstNode* sequenceMethodScope(AstSchemaRef* refp, AstSenItem* clockp) const {
         // The symbol of a module below the top is that of its instance, as is the parent symbol
         // of each of its declarations. Scopes enclosing the method, innermost first.
         std::vector<const VSymEnt*> scopes;
@@ -6092,20 +6103,24 @@ class LinkDotResolveVisitor final : public VNVisitor {
         };
         if (!declaredIn(refp->schemap())) return nullptr;
         // A genvar has a value only in the loop it is assigned by, enclosing the method
-        const bool allDeclared = !refp->exists([&](const AstVarRef* varRefp) {
+        const auto undeclared = [&](const AstVarRef* varRefp) {
             if (!varRefp->varp()->isGenVar()) return !declaredIn(varRefp->varp());
             innermost = 0;
             return false;
-        });
-        if (!allDeclared) return nullptr;
+        };
+        if (refp->exists(undeclared)) return nullptr;
+        for (AstNode* itemp = clockp; itemp; itemp = itemp->nextp()) {
+            if (itemp->exists(undeclared)) return nullptr;
+        }
         if (innermost == scopes.size() - 1) return m_modp;
         return VN_AS(scopes[innermost]->nodep(), GenBlock);
     }
     // Replace sequence method 'triggered' or 'matched' nodep, returning the variable it reads
-    AstVar* replaceSequenceMethod(AstParseRef* nodep, AstSchemaRef* refp) {
+    // The clock of the internal cover sequence is clockp, if not nullptr
+    AstVar* replaceSequenceMethod(AstParseRef* nodep, AstSchemaRef* refp, AstSenItem* clockp) {
         // The instance moves to the scope of its internal cover sequence, so cannot reference
         // e.g. a property's formal, a task's variable, or another instance
-        AstNode* scopep = sequenceMethodScope(refp);
+        AstNode* scopep = sequenceMethodScope(refp, clockp);
         if (!scopep) {
             const AstVar* autoVarp = nullptr;
             refp->exists([&](const AstVarRef* varRefp) {
@@ -6130,14 +6145,58 @@ class LinkDotResolveVisitor final : public VNVisitor {
             VL_DO_CLEAR(pushDeletep(refp), refp = nullptr);  // Null: no sequence to follow
             scopep = m_modp;
         }
+        AstSenItem* const sensesp = refp && clockp ? clockp->cloneTree(true) : nullptr;
         AstVar* const varp
             = nodep->name() == "matched"
-                  ? V3AssertCommon::newSequenceEndCount(nodep->fileline(), scopep,
-                                                        m_seqMatchedNames.get(nodep), refp)
-                  : V3AssertCommon::newSequenceEvent(nodep->fileline(), scopep,
-                                                     m_seqTriggeredNames.get(nodep), refp);
+                  ? V3AssertCommon::newSequenceEndCount(
+                        nodep->fileline(), scopep, m_seqMatchedNames.get(nodep), refp, sensesp)
+                  : V3AssertCommon::newSequenceEvent(
+                        nodep->fileline(), scopep, m_seqTriggeredNames.get(nodep), refp, sensesp);
         replaceWithSequenceMethod(nodep, varp);
         return varp;
+    }
+    // The variables of the sequence method nodep of sequence seqp
+    SequenceMethodVars& sequenceMethodVars(const AstParseRef* nodep, const AstSequence* seqp) {
+        if (nodep->name() == "matched") return m_seqMatchedCounts[seqp];
+        return m_seqTriggeredEvents[seqp];
+    }
+    // Hash of clock list clockp, which may be nullptr
+    static V3Hash clockHash(const AstSenItem* clockp) {
+        V3Hash hash;
+        for (const AstNode* itemp = clockp; itemp; itemp = itemp->nextp()) {
+            hash += V3Hasher::uncachedHash(itemp);
+        }
+        return hash;
+    }
+    // True if clock lists ap and bp, which may be nullptr, are the same
+    static bool sameClock(const AstNode* ap, const AstNode* bp) {
+        for (; ap && bp; ap = ap->nextp(), bp = bp->nextp()) {
+            if (!ap->sameTree(bp)) return false;
+        }
+        return ap == bp;
+    }
+    // The clock of a sequence method nodep of unclocked sequence seqp, inferred from the context
+    // as for a sampled value function (IEEE 1800-2023 16.13.6, 16.9.3): the clocking event of
+    // the enclosing sequence declaration, assertion or property declaration, else the clock
+    // inferred for the enclosing procedure (IEEE 1800-2023 16.14.6). Nullptr if seqp is clocked,
+    // or if none applies, so default clocking does.
+    static AstSenItem* methodContextClock(const AstNode* nodep, const AstSequence* seqp) {
+        if (VN_IS(seqp->exprp(), SClocked)) return nullptr;
+        for (const AstNode* abovep = nodep->aboveLoopp(); abovep; abovep = abovep->aboveLoopp()) {
+            if (const AstSClocked* const clockedp = VN_CAST(abovep, SClocked)) {
+                return clockedp->sensesp();
+            } else if (const AstPropSpec* const specp = VN_CAST(abovep, PropSpec)) {
+                if (specp->sensesp()) return specp->sensesp();
+            } else if (const AstAlways* const alwaysp = VN_CAST(abovep, Always)) {
+                AstSenItem* const itemp
+                    = alwaysp->sentreep() ? alwaysp->sentreep()->sensesp() : nullptr;
+                if (itemp && !itemp->nextp() && itemp->edgeType().anEdge()) return itemp;
+                return nullptr;
+            } else if (VN_IS(abovep, NodeProcedure)) {
+                return nullptr;
+            }
+        }
+        return nullptr;
     }
     // True if nodep is in the property of a concurrent assertion
     static bool inPropSpec(const AstNode* nodep) {
@@ -6916,7 +6975,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
                    && VN_IS(m_ds.m_dotp->lhsp(), SchemaRef)
                    && VN_IS(VN_AS(m_ds.m_dotp->lhsp(), SchemaRef)->schemap(), Sequence)) {
             // A sequence instance with arguments
-            replaceSequenceMethod(nodep, VN_AS(m_ds.m_dotp->lhsp()->unlinkFrBack(), SchemaRef));
+            AstSchemaRef* const refp = VN_AS(m_ds.m_dotp->lhsp()->unlinkFrBack(), SchemaRef);
+            replaceSequenceMethod(nodep, refp,
+                                  methodContextClock(nodep, VN_AS(refp->schemap(), Sequence)));
         } else if (m_ds.m_dotPos == DP_MEMBER) {
             // Found a Var, everything following is membership.  {scope}.{var}.HERE {member}
             if (m_ds.m_dotErr) {
@@ -6992,16 +7053,22 @@ class LinkDotResolveVisitor final : public VNVisitor {
             if (m_ds.m_dotPos == DP_FINAL
                 && (nodep->name() == "triggered" || nodep->name() == "matched")) {
                 if (AstSequence* const seqp = VN_CAST(m_ds.m_dotSymp->nodep(), Sequence)) {
-                    // A sequence without arguments, whose instances share the variable
-                    AstVar*& varpr = (nodep->name() == "matched" ? m_seqMatchedCounts
-                                                                 : m_seqTriggeredEvents)[seqp];
-                    if (varpr) {
-                        replaceWithSequenceMethod(nodep, varpr);
-                    } else {
-                        AstSchemaRef* const refp
-                            = new AstSchemaRef{nodep->fileline(), seqp, nullptr, nullptr};
-                        varpr = replaceSequenceMethod(nodep, refp);
+                    // A sequence without arguments, whose instances on one clock share the
+                    // variable
+                    AstSenItem* const clockp = methodContextClock(nodep, seqp);
+                    // Compare only with the clocks of equal hash
+                    std::vector<SequenceMethodVar>& varsr
+                        = sequenceMethodVars(nodep, seqp)[clockHash(clockp)];
+                    for (const SequenceMethodVar& var : varsr) {
+                        ++m_statSeqClockCompares;
+                        if (sameClock(var.clockp, clockp)) {
+                            replaceWithSequenceMethod(nodep, var.varp);
+                            return;
+                        }
                     }
+                    AstSchemaRef* const refp
+                        = new AstSchemaRef{nodep->fileline(), seqp, nullptr, nullptr};
+                    varsr.push_back({clockp, replaceSequenceMethod(nodep, refp, clockp)});
                     return;
                 }
             }
@@ -10863,7 +10930,9 @@ public:
                                      " (IEEE 1800-2023 26.6)");
         }
     }
-    ~LinkDotResolveVisitor() override = default;
+    ~LinkDotResolveVisitor() override {
+        V3Stats::addStatSum("LinkDot, Sequence method clock comparisons", m_statSeqClockCompares);
+    }
 };
 
 //######################################################################
