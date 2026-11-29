@@ -33,6 +33,7 @@
 #include <initializer_list>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <ostream>
 #include <set>
 #include <sstream>
@@ -327,7 +328,7 @@ enum class VlSolverStatus : uint8_t;
 
 //=============================================================================
 // Object holding constraints and variable references.
-class VlRandomizer VL_NOT_FINAL {
+class VlRandomizerState VL_NOT_FINAL {
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     std::vector<std::string> m_freshVars;  // Solver constants of fresh_const()
@@ -516,10 +517,10 @@ class VlRandomizer VL_NOT_FINAL {
     // While merging, the names of the variables registered here, by their storage
     std::unordered_map<const void*, std::string> m_nestedNames;
     // The name here of variable 'fromName' of a merged randomizer, registered if new
-    std::string mergeVar(const VlRandomizer& from, const std::string& fromName,
+    std::string mergeVar(const VlRandomizerState& from, const std::string& fromName,
                          const std::string& path, std::vector<std::string>& addedr);
     // Register the elements of array 'fromName' of a merged randomizer as of array 'name'
-    void mergeArrayElements(const VlRandomizer& from, const std::string& fromName,
+    void mergeArrayElements(const VlRandomizerState& from, const std::string& fromName,
                             const std::string& name);
     // The name here of a variable of a merged randomizer
     static std::string renamedVar(const std::unordered_map<std::string, std::string>& renames,
@@ -889,8 +890,8 @@ class VlRandomizer VL_NOT_FINAL {
 
 public:
     // CONSTRUCTORS
-    VlRandomizer() = default;
-    ~VlRandomizer() = default;
+    VlRandomizerState() = default;
+    ~VlRandomizerState() = default;
 
     // METHODS
     /// Start one original, univariate constraint, bound to the actual SV storage.
@@ -1013,15 +1014,15 @@ public:
     /// Set the values and randc cycles keep_prior kept, unless ok
     void end_prior(bool ok);
     /// Continue the randc cycles of another randomizer, which solved for the same object
-    void randc_history_from(const VlRandomizer& other) {
+    void randc_history_from(const VlRandomizerState& other) {
         m_randcUsedValues = other.m_randcUsedValues;
         m_randcConstraintHashes = other.m_randcConstraintHashes;
         m_sizeSolved = other.m_sizeSolved;
     }
     /// Continue the cycles of the static randc variables from the randomizer of their class
-    void randc_static_from(const VlRandomizer& other);
+    void randc_static_from(const VlRandomizerState& other);
     /// Keep the cycles of the static randc variables in the randomizer of their class
-    void randc_static_to(VlRandomizer& other) const;
+    void randc_static_to(VlRandomizerState& other) const;
 
     // ---  Process the key for associative array  ---
 
@@ -1141,7 +1142,7 @@ public:
         // Registered again when reached through a member object that may have been replaced
         const auto it = m_vars.find(name);
         if (it != m_vars.end() && it->second->datap(0) == &var) return;
-        // TODO: make_unique once VlRandomizer is per-instance not per-ref
+        // TODO: make_unique once VlRandomizerState is per-instance not per-ref
         m_vars[name]
             = std::make_shared<const VlRandomVar>(name, width, &var, dimension, randmodeIdx);
     }
@@ -1645,7 +1646,7 @@ public:
     std::string table_end(const std::string& otherwise);
     // Name the tables of an object merged into 'into' (see merge_nested) apart from the tables
     // of 'into' and of the other objects merged into it
-    void table_prefix_from(VlRandomizer& into);
+    void table_prefix_from(VlRandomizerState& into);
     void clearConstraints();
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
@@ -1670,12 +1671,12 @@ public:
     void func_round_start(int lastRound,
                           std::initializer_list<std::pair<const char*, int>> argRounds);
     // Fix the values solved by solvedr, and advance to the next round; false after the last
-    bool func_round_next(const VlRandomizer& solvedr);
+    bool func_round_next(const VlRandomizerState& solvedr);
     // Whether the final round is being solved
     bool func_round_final() const { return !funcPreRound(); }
     // Stop solving in rounds; if they failed, set the values they changed back through the
     // variables solvedr, which solved the final round, registered
-    void func_round_end(bool ok, const VlRandomizer& solvedr);
+    void func_round_end(bool ok, const VlRandomizerState& solvedr);
     // Whether the function argument variables are solved, so the call can be evaluated
     bool func_args_ready(std::initializer_list<const char*> names) const;
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
@@ -1691,7 +1692,7 @@ public:
     /// Stop excluding sizes, as the call ends. Returns true.
     // Add the size assignment this randomizer excluded last to 'to', which the setup of the
     // next try of randomize() with copies this randomizer from. Returns true.
-    bool carry_size_exclusions(VlRandomizer& to) {
+    bool carry_size_exclusions(VlRandomizerState& to) {
         if (!m_sizeExclusions.empty()) to.m_sizeExclusions.push_back(m_sizeExclusions.back());
         return true;
     }
@@ -1727,7 +1728,7 @@ public:
     // randomizer's. A variable named by 'path', the handle's path, prefixed to its name in
     // 'from', unless already registered here, as by a constraint of this randomizer's class.
     // A variable of 'from' with rand_mode off is disabled here.
-    void merge_nested(const VlRandomizer& from, const std::string& path);
+    void merge_nested(const VlRandomizerState& from, const std::string& path);
     // Remove what merge_nested() added for 'path', as its handle may hold another object
     void clear_nested(const std::string& path);
     // Whether merging the objects of rand class handles into this randomizer, so a cycle of
@@ -1741,6 +1742,301 @@ public:
 #ifdef VL_DEBUG
     void dump() const;
 #endif
+};
+
+//=============================================================================
+// VlRandomizer: the randomizer of a class object. Most objects of a randomizable class never
+// randomize, so its state is created on first use, and the registrations of its constructor
+// that only name a variable, as of a scalar, wait for that.
+
+class VlRandomizer VL_NOT_FINAL {
+    // TYPES
+    // A registration made before the state exists, made when state() creates it
+    struct Pending final {
+        void (*m_makep)(VlRandomizerState& state, const Pending& pending);  // Makes it
+        void* m_varp;  // The variable, of write_var(); the rand_mode state, of set_randmode()
+        std::string m_name;  // Of the variable
+        const char* m_textp;  // The domain, of enum_domain()
+        int m_width;  // Of write_var()
+        int m_dimension;  // Of write_var()
+        std::uint32_t m_randmodeIdx;  // Of write_var()
+    };
+    // Whether write_var() of a variable of type T registers only its address
+    template <typename T>
+    struct WritesAddress final
+        : std::integral_constant<bool, std::is_integral<T>::value || VlIsVlWide<T>::value> {};
+
+    // MEMBERS
+    std::unique_ptr<VlRandomizerState> m_statep;  // Created by state()
+    std::vector<Pending> m_pending;  // Registrations waiting for the state, in order
+
+    // METHODS
+    void createState() VL_ATTR_COLD;
+    void addPending(Pending&& pending) {
+        m_pending.push_back(std::move(pending));
+#ifdef VL_DEBUG
+        ++s_pendingAdded;
+#endif
+    }
+#ifdef VL_DEBUG
+    static std::atomic<uint64_t> s_pendingAdded;  // Registrations all randomizers recorded
+    static std::atomic<uint64_t> s_statesCreated;  // States all randomizers created
+#endif
+    static std::unique_ptr<VlRandomizerState> stateCopy(const VlRandomizer& other) {
+        if (!other.m_statep) return nullptr;
+        return std::unique_ptr<VlRandomizerState>{new VlRandomizerState{*other.m_statep}};
+    }
+    template <typename T>
+    static void makeWrite(VlRandomizerState& state, const Pending& pending) {
+        state.write_var(*static_cast<T*>(pending.m_varp), pending.m_width, pending.m_name,
+                        pending.m_dimension, pending.m_randmodeIdx);
+    }
+    // Make a registration now if the state exists, else when it is created. Each is
+    // idempotent, so one repeating the one before is not kept again.
+    void pend(void (*makep)(VlRandomizerState&, const Pending&), const std::string& name,
+              const char* textp = nullptr) {
+        if (m_statep) {
+            makep(*m_statep, Pending{makep, nullptr, name, textp, 0, 0, 0});
+        } else if (m_pending.empty() || m_pending.back().m_makep != makep
+                   || m_pending.back().m_name != name || m_pending.back().m_textp != textp) {
+            addPending(Pending{makep, nullptr, name, textp, 0, 0, 0});
+        }
+    }
+    // Set a rand_mode state now if the state exists, else when it is created. The state
+    // keeps only the last one set, and no registration reads it, so one record is kept.
+    void pendRandmode(void (*makep)(VlRandomizerState&, const Pending&),
+                      const VlQueue<CData>& randmode) {
+        void* const varp = const_cast<VlQueue<CData>*>(&randmode);
+        if (m_statep) {
+            makep(*m_statep, Pending{makep, varp, "", nullptr, 0, 0, 0});
+            return;
+        }
+        for (Pending& pending : m_pending) {
+            if (pending.m_makep == makep) {
+                pending.m_varp = varp;
+                return;
+            }
+        }
+        addPending(Pending{makep, varp, "", nullptr, 0, 0, 0});
+    }
+
+public:
+    // CONSTRUCTORS
+    VlRandomizer() = default;
+    ~VlRandomizer() = default;
+    // A copy has a state only if the original has
+    VlRandomizer(const VlRandomizer& other)
+        : m_statep{stateCopy(other)}
+        , m_pending{other.m_pending} {}
+    VlRandomizer& operator=(const VlRandomizer& other) {
+        if (this == &other) return *this;
+        m_statep = stateCopy(other);
+        m_pending = other.m_pending;
+        return *this;
+    }
+    VlRandomizer(VlRandomizer&& other) = default;
+    VlRandomizer& operator=(VlRandomizer&& other) = default;
+
+    // METHODS
+#ifdef VL_DEBUG
+    // For tests: registrations recorded, and states created, by all randomizers
+    static uint64_t pendingAdded() { return s_pendingAdded; }
+    static uint64_t statesCreated() { return s_statesCreated; }
+#endif
+    // The state, created on first use
+    VlRandomizerState& state() {
+        if (VL_UNLIKELY(!m_statep)) createState();
+        return *m_statep;
+    }
+    // Registrations of the constructor
+    template <typename T>
+    typename std::enable_if<WritesAddress<T>::value, void>::type
+    write_var(T& var, int width, const std::string& name, int dimension,
+              std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        if (m_statep) {
+            m_statep->write_var(var, width, name, dimension, randmodeIdx);
+        } else if (m_pending.empty()
+                   || m_pending.back().m_makep != &makeWrite<T> || m_pending.back().m_varp != &var
+                   || m_pending.back().m_name != name || m_pending.back().m_width != width
+                   || m_pending.back().m_dimension != dimension
+                   || m_pending.back().m_randmodeIdx != randmodeIdx) {
+            addPending(Pending{&makeWrite<T>, &var, name, nullptr, width, dimension, randmodeIdx});
+        }
+    }
+    template <typename T, typename... T_Args>
+    typename std::enable_if<!WritesAddress<T>::value, void>::type write_var(T& var,
+                                                                            T_Args&&... args) {
+        state().write_var(var, std::forward<T_Args>(args)...);
+    }
+    // After a copy, register the variables of the copy instead
+    template <typename T>
+    typename std::enable_if<WritesAddress<T>::value, void>::type update_var(T& var,
+                                                                            const char* name) {
+        if (!m_statep) {
+            // The variable registered last of this name, as the state's update_var() replaces
+            for (auto it = m_pending.rbegin(); it != m_pending.rend(); ++it) {
+                if (it->m_makep == &makeWrite<T> && it->m_name == name) {
+                    it->m_varp = &var;
+                    return;
+                }
+            }
+        }
+        state().update_var(var, name);
+    }
+    template <typename T, typename... T_Args>
+    typename std::enable_if<!WritesAddress<T>::value, void>::type update_var(T& var,
+                                                                             T_Args&&... args) {
+        state().update_var(var, std::forward<T_Args>(args)...);
+    }
+    void markSizeVar(const std::string& name) {
+        pend([](VlRandomizerState& state, const Pending& p) { state.markSizeVar(p.m_name); },
+             name);
+    }
+    void markRandc(const std::string& name) {
+        pend([](VlRandomizerState& state, const Pending& p) { state.markRandc(p.m_name); }, name);
+    }
+    void markRandcStatic(const std::string& name) {
+        pend([](VlRandomizerState& state, const Pending& p) { state.markRandcStatic(p.m_name); },
+             name);
+    }
+    void markScalar(const std::string& name) {
+        pend([](VlRandomizerState& state, const Pending& p) { state.markScalar(p.m_name); }, name);
+    }
+    void enum_domain(const std::string& name, const char* domain) {
+        pend([](VlRandomizerState& state,
+                const Pending& p) { state.enum_domain(p.m_name, p.m_textp); },
+             name, domain);
+    }
+    void mark_var_static(const char* const name) {
+        pend([](VlRandomizerState& state,
+                const Pending& p) { state.mark_var_static(p.m_name.c_str()); },
+             name);
+    }
+    void set_randmode(const VlQueue<CData>& randmode) {
+        pendRandmode(
+            [](VlRandomizerState& state, const Pending& p) {
+                state.set_randmode(*static_cast<const VlQueue<CData>*>(p.m_varp));
+            },
+            randmode);
+    }
+    void set_static_randmode(const VlQueue<CData>& randmode) {
+        pendRandmode(
+            [](VlRandomizerState& state, const Pending& p) {
+                state.set_static_randmode(*static_cast<const VlQueue<CData>*>(p.m_varp));
+            },
+            randmode);
+    }
+
+    // Those of another randomizer
+    void randc_history_from(VlRandomizer& other) { state().randc_history_from(other.state()); }
+    void randc_static_from(VlRandomizer& other) { state().randc_static_from(other.state()); }
+    void randc_static_to(VlRandomizer& other) { state().randc_static_to(other.state()); }
+    void table_prefix_from(VlRandomizer& into) { state().table_prefix_from(into.state()); }
+    bool func_round_next(VlRandomizer& solvedr) {
+        return state().func_round_next(solvedr.state());
+    }
+    void func_round_end(bool ok, VlRandomizer& solvedr) {
+        state().func_round_end(ok, solvedr.state());
+    }
+    bool carry_size_exclusions(VlRandomizer& to) {
+        return state().carry_size_exclusions(to.state());
+    }
+    void merge_nested(VlRandomizer& from, const std::string& path) {
+        state().merge_nested(from.state(), path);
+    }
+    static std::pair<std::string, int> generateKey(const std::string& name, int idx) {
+        return VlRandomizerState::generateKey(name, idx);
+    }
+    // Those taking a braced list, which a forwarding template cannot
+    void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
+              const char* filename = "", uint32_t linenum = 0, const char* source = "",
+              uint32_t column = 0) {
+        state().hard(std::move(constraint), varNames, filename, linenum, source, column);
+    }
+    void soft(std::string constraint, std::initializer_list<std::string> varNames,
+              const char* filename = "", uint32_t linenum = 0, const char* source = "",
+              uint32_t column = 0) {
+        state().soft(std::move(constraint), varNames, filename, linenum, source, column);
+    }
+    void func_round_start(int lastRound,
+                          std::initializer_list<std::pair<const char*, int>> argRounds) {
+        state().func_round_start(lastRound, argRounds);
+    }
+    bool func_args_ready(std::initializer_list<const char*> names) {
+        return state().func_args_ready(names);
+    }
+#ifdef VL_DEBUG
+    void dump() { state().dump(); }
+#endif
+    // The others, which create the state, as do const accessors
+#define VL_RANDOMIZER_FORWARD(name) \
+    template <typename... T_Args> \
+    auto name(T_Args&&... args) \
+        -> decltype(std::declval<VlRandomizerState&>().name(std::forward<T_Args>(args)...)) { \
+        return state().name(std::forward<T_Args>(args)...); \
+    }
+    VL_RANDOMIZER_FORWARD(array_size_ok)
+    VL_RANDOMIZER_FORWARD(clearAll)
+    VL_RANDOMIZER_FORWARD(clearConstraints)
+    VL_RANDOMIZER_FORWARD(clear_arr_table)
+    VL_RANDOMIZER_FORWARD(clear_elem_vars)
+    VL_RANDOMIZER_FORWARD(clear_nested)
+    VL_RANDOMIZER_FORWARD(clear_size_exclusions)
+    VL_RANDOMIZER_FORWARD(clear_struct_arr)
+    VL_RANDOMIZER_FORWARD(clear_var)
+    VL_RANDOMIZER_FORWARD(clear_var_disabled)
+    VL_RANDOMIZER_FORWARD(disable_soft)
+    VL_RANDOMIZER_FORWARD(elemChain)
+    VL_RANDOMIZER_FORWARD(elemTerm)
+    VL_RANDOMIZER_FORWARD(end_prior)
+    VL_RANDOMIZER_FORWARD(exclude_sizes)
+    VL_RANDOMIZER_FORWARD(fail_pending)
+    VL_RANDOMIZER_FORWARD(failed)
+    VL_RANDOMIZER_FORWARD(fast_begin)
+    VL_RANDOMIZER_FORWARD(fast_disable)
+    VL_RANDOMIZER_FORWARD(fast_dist_pick)
+    VL_RANDOMIZER_FORWARD(fast_queue)
+    VL_RANDOMIZER_FORWARD(fast_range)
+    VL_RANDOMIZER_FORWARD(fresh_const)
+    VL_RANDOMIZER_FORWARD(func_round_final)
+    VL_RANDOMIZER_FORWARD(keep_prior)
+    VL_RANDOMIZER_FORWARD(keep_solution)
+    VL_RANDOMIZER_FORWARD(markHeldLookup)
+    VL_RANDOMIZER_FORWARD(markResized)
+    VL_RANDOMIZER_FORWARD(modifyMembers)
+    VL_RANDOMIZER_FORWARD(nativeBegin)
+    VL_RANDOMIZER_FORWARD(native_begin)
+    VL_RANDOMIZER_FORWARD(native_on)
+    VL_RANDOMIZER_FORWARD(native_range)
+    VL_RANDOMIZER_FORWARD(nested_busy)
+    VL_RANDOMIZER_FORWARD(next)
+    VL_RANDOMIZER_FORWARD(next_check_only)
+    VL_RANDOMIZER_FORWARD(next_size)
+    VL_RANDOMIZER_FORWARD(null_read)
+    VL_RANDOMIZER_FORWARD(pin_frozen)
+    VL_RANDOMIZER_FORWARD(pin_var)
+    VL_RANDOMIZER_FORWARD(process_key)
+    VL_RANDOMIZER_FORWARD(quiet_unsat)
+    VL_RANDOMIZER_FORWARD(rand_unique)
+    VL_RANDOMIZER_FORWARD(record_arr_table)
+    VL_RANDOMIZER_FORWARD(record_struct_arr)
+    VL_RANDOMIZER_FORWARD(report_retry_failure)
+    VL_RANDOMIZER_FORWARD(report_unsat)
+    VL_RANDOMIZER_FORWARD(restore_solution)
+    VL_RANDOMIZER_FORWARD(set_nested_busy)
+    VL_RANDOMIZER_FORWARD(set_var_disabled)
+    VL_RANDOMIZER_FORWARD(solveBefore)
+    VL_RANDOMIZER_FORWARD(table_begin)
+    VL_RANDOMIZER_FORWARD(table_end)
+    VL_RANDOMIZER_FORWARD(table_entry)
+    VL_RANDOMIZER_FORWARD(termVarName)
+    VL_RANDOMIZER_FORWARD(unique_domain)
+    VL_RANDOMIZER_FORWARD(unique_range)
+    VL_RANDOMIZER_FORWARD(unsat)
+    VL_RANDOMIZER_FORWARD(updateMembers)
+    VL_RANDOMIZER_FORWARD(update_arr_table)
+    VL_RANDOMIZER_FORWARD(update_struct_arr)
+#undef VL_RANDOMIZER_FORWARD
 };
 
 //=============================================================================
