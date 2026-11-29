@@ -71,6 +71,24 @@ class Unguarded;
   constraint c_read {y > it.v;}
 endclass
 
+// A state implication as the antecedent of an implication
+class Implied;
+  Item a;
+  Item b;
+  rand bit [6:0] k;
+  constraint c_implied {(a.v > 3 -> b.v > 3) -> k == 1;}
+endclass
+
+// And a chain of them
+class ImpliedChain;
+  Item h0;
+  Item h1;
+  Item h2;
+  Item h3;
+  rand bit [6:0] k;
+  constraint c_chain {(((h0.v > 3 -> h1.v > 3) -> h2.v > 3) -> h3.v > 3) -> k == 1;}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -92,6 +110,8 @@ module t;
     automatic Unguarded u = new;
     automatic Conditions cn = new;
     automatic UnguardedCondition uc = new;
+    automatic Implied im = new;
+    automatic ImpliedChain ic = new;
     automatic Consequent cq = new;
     automatic int randomize_result;
     repeat (5) begin
@@ -136,6 +156,34 @@ module t;
     randomize_result = u.randomize();
     `checkd(randomize_result, 1);
     `checkd(u.y > 7'd60, 1'b1);
+    im.a = new;
+    im.b = new;
+    im.a.v = 7'd5;
+    im.b.v = 7'd5;
+    randomize_result = im.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(im.k, 7'd1);
+    im.a.v = 7'd2;
+    im.b = null;
+    randomize_result = im.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(im.k, 7'd1);
+    im.a = null;
+    im.k = 7'd9;
+    randomize_result = im.randomize();
+    `checkd(randomize_result, 0);
+    `checkd(im.k, 7'd9);
+    ic.h0 = new;
+    ic.h1 = new;
+    ic.h2 = new;
+    ic.h3 = new;
+    ic.h0.v = 7'd5;
+    ic.h1.v = 7'd5;
+    ic.h2.v = 7'd5;
+    ic.h3.v = 7'd5;
+    randomize_result = ic.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(ic.k, 7'd1);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
