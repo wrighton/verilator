@@ -1543,10 +1543,20 @@ string AstClass::embeddedCovergroupName() const {
     return origName().substr(prefix.size());
 }
 bool AstClass::implementsRNGAccessor() const {
-    for (const AstClassExtends* extp = extendsp(); extp;
-         extp = VN_AS(extp->nextp(), ClassExtends)) {
-        const AstClass* const classp = extp->classp();
-        if (classp->needRNGAccessor() || classp->implementsRNGAccessor()) return true;
+    // Each class extended or implemented once: interface classes extending several can form
+    // diamonds, which have exponentially many paths
+    std::unordered_set<const AstClass*> visited;
+    std::vector<const AstClass*> todo{this};
+    while (!todo.empty()) {
+        const AstClass* const nodep = todo.back();
+        todo.pop_back();
+        for (const AstClassExtends* extp = nodep->extendsp(); extp;
+             extp = VN_AS(extp->nextp(), ClassExtends)) {
+            const AstClass* const classp = extp->classp();
+            if (!visited.insert(classp).second) continue;
+            if (classp->needRNGAccessor()) return true;
+            todo.push_back(classp);
+        }
     }
     return false;
 }
