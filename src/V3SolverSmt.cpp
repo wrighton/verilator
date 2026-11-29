@@ -3635,19 +3635,25 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Weighted chain while the dist value can still be freshly drawn, membership
     // once it is frozen; membership only when it can never be re-drawn.
+    // The membership is soft if the dist is (IEEE 1800-2023 18.5.13).
     AstNodeConstraintItem* gateFrozenDist(AstNodeConstraintItem* chainp, AstDist* distp,
                                           const std::vector<DistBucket>& buckets,
-                                          AstVar* randModeVarp) {
+                                          AstVar* randModeVarp, bool soft) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* gatep = newDistGate(distp->exprp(), randModeVarp, fl);
+        AstConstraintExpr* const frozenp = buildFrozenMembership(distp, buckets);
+        frozenp->isSoft(soft);
         if (VN_IS(gatep, Const)) {
             const bool drawable = !VN_AS(gatep, Const)->isZero();
             VL_DO_DANGLING(pushDeletep(gatep), gatep);
-            if (drawable) return chainp;
-            VL_DO_DANGLING(pushDeletep(chainp), chainp);
-            return buildFrozenMembership(distp, buckets);
+            if (!drawable) {
+                VL_DO_DANGLING(pushDeletep(chainp), chainp);
+                return frozenp;
+            }
+            VL_DO_DANGLING(pushDeletep(frozenp), frozenp);
+            return chainp;
         }
-        return new AstConstraintIf{fl, gatep, chainp, buildFrozenMembership(distp, buckets)};
+        return new AstConstraintIf{fl, gatep, chainp, frozenp};
     }
 
     AstNodeExpr* newUniformRangePick(AstDist* distp, const AstInsideRange* irp) {
@@ -3795,6 +3801,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             }
 
             AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            membershipp->isSoft(constrExprp->isSoft());
 
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
             AstNodeExpr* totalWeightExprp = nullptr;
@@ -3856,7 +3863,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstNodeConstraintItem* chainp
                 = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums);
 
-            chainp = gateFrozenDist(chainp, distp, buckets, randModeVarp);
+            chainp = gateFrozenDist(chainp, distp, buckets, randModeVarp, constrExprp->isSoft());
 
             constrExprp->replaceWith(chainp);
             VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
