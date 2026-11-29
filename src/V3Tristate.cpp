@@ -2632,7 +2632,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // A procedurally written element of an unpacked array, queue or structure, or member
             // of an object, has no enable to hold z, so a z written to it is stored as two-state
             // like x bits, as in functions and tasks. A z compared with ===, !==, ==? or !=? is
-            // not written, but a test of an enable.
+            // not written; one compared with === or !== is a test of an enable.
             const auto writesZ = [](const AstConst* constp) {
                 const AstNode* const backp = constp->backp();
                 return constp->num().hasZ()
@@ -2652,6 +2652,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                         m_varAux(refp->varp()).elemZ = true;  // Its base variable
                     }
                 }
+                // A z compared with === or !== there is still a test of an enable
+                nodep->rhsp()->foreach([&](AstNodeBiop* cmpp) {
+                    if (VN_IS(cmpp, EqCase) || VN_IS(cmpp, NeqCase)) iterate(cmpp);
+                });
                 return;
             }
             if (nodep->user2() & U2_GRAPHING) return;
