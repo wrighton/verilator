@@ -7795,6 +7795,27 @@ class AssertNfaVisitor final : public VNVisitor {
 
         lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
         AstPropSpec* const propp = prepareAssertionProp(assertp);
+        if (!propp && !assertp->backp()) return;  // Removed after an error
+        // An s_eventually V3AssertPre lowers reports its operand's outcome as the property's
+        const AstNodeExpr* negBodyp = VN_AS(assertp->propp(), PropSpec)->propp();
+        bool negatedBody = false;
+        while (const AstLogNot* const notp = VN_CAST(negBodyp, LogNot)) {
+            negatedBody = !negatedBody;
+            negBodyp = notp->lhsp();
+        }
+        if (const AstImplication* const implp = VN_CAST(negBodyp, Implication)) {
+            // The consequent of the negated implication, as its vacuous successes have no outcome
+            // of the s_eventually to invert
+            const AstEventually* const eventuallyp = VN_CAST(implp->rhsp(), Eventually);
+            if (negatedBody && eventuallyp && !eventuallyp->loBoundp()) {
+                eventuallyp->v3warn(E_UNSUPPORTED, "Unsupported: '" << eventuallyp->verilogKwd()
+                                                                    << "' in a negated property.");
+                replaceBodyOnBuildError(assertp->fileline(), VN_AS(assertp->propp(), PropSpec),
+                                        /*errorEmitted=*/true);
+                return;
+            }
+        }
+
         if (!propp) return;
         // Not of a property V3AssertPre lowers, see below
         if (!countsMatches(assertp) && propp->exists([](const AstSExpr*) { return true; })) {
@@ -8079,9 +8100,20 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
+        AstNodeExpr* const passCountp = replayPasses ? signals.threadFailCountp : nullptr;
+        AstNodeExpr* antecedentEndp = signals.antecedentEndp;
+        // A negated property passes only when its operand fails (IEEE 1800-2023 16.12.3), so
+        // never if the operand cannot fail, as an implication of an unbounded consequent
+        if (negated && needMatch && !parts.isFollowedBy
+            && !(replayPasses ? passCountp : matchExprp)) {
+            AstNode* const passsp = assertAssertp->passsp()->unlinkFrBackWithNext();
+            VL_DO_DANGLING(pushDeletep(passsp), passsp);
+            if (antecedentEndp)
+                VL_DO_CLEAR(antecedentEndp->deleteTree(), antecedentEndp = nullptr);
+        }
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
                         replayFails ? signals.threadFailCountp : signals.successCountp,
-                        replayPasses ? signals.threadFailCountp : nullptr, signals.antecedentEndp);
+                        passCountp, antecedentEndp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
