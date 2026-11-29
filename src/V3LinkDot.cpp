@@ -628,6 +628,8 @@ private:
     bool m_assertCtlLookup = false;
     // Each instance of a module, as modp->user1p() keeps only the last
     std::unordered_map<const AstNodeModule*, std::vector<VSymEnt*>> m_modInstSyms;
+    std::unordered_set<const AstIface*> m_virtIfaceps;  // Interfaces with a virtual reference
+    std::unordered_set<const AstIface*> m_virtIfaceWarnedps;  // Warned about a reference out
     IfaceModSyms m_ifaceModSyms;  // List of AstIface+Symbols to be processed
     // Defparam -> the symbol of its scope in each instance of its module
     std::unordered_map<const AstDefParam*, std::vector<VSymEnt*>> m_defParamInstScopes;
@@ -755,6 +757,18 @@ public:
         if (m_assertCtlSitesp) m_assertCtlSitesp->attach();
     }
     bool forScopeCreation() const { return m_step == LDS_SCOPED; }
+    void addVirtIface(const AstIface* ifacep) { m_virtIfaceps.insert(ifacep); }
+    // Whether to warn about a reference out of a virtual interface's interface, once each
+    bool virtIfaceWarnOnce(const AstIface* ifacep) {
+        return m_virtIfaceWarnedps.insert(ifacep).second;
+    }
+    bool isVirtIface(const AstNodeModule* modp) const {
+        const AstIface* const ifacep = VN_CAST(modp, Iface);
+        return ifacep && m_virtIfaceps.count(ifacep);
+    }
+    const std::vector<VSymEnt*>& modInstSyms(const AstNodeModule* modp) {
+        return m_modInstSyms[modp];
+    }
 
     // METHODS
     static string nodeTextType(AstNode* nodep) {
@@ -2035,6 +2049,7 @@ class LinkDotFindVisitor final : public VNVisitor {
         if (!m_statep->forScopeCreation() && nodep->isVirtual() && nodep->ifacep()
             && !nodep->ifacep()->user3()) {
             m_virtIfaces.push_back(nodep->ifacep());
+            m_statep->addVirtIface(nodep->ifacep());
             nodep->ifacep()->user3(true);
         }
         iterateChildren(nodep);
@@ -7834,6 +7849,156 @@ class LinkDotResolveVisitor final : public VNVisitor {
         m_assertCtlModuleRelative = nodep->moduleRelative();
         iterateChildren(nodep);
     }
+    static const AstNodeDType* resolvedVarDTypep(AstVar* varp) {
+        // A variable's type with its parameters resolved, as V3Param does for type parameters
+        if (AstNodeDType* const childp = varp->childDTypep()) V3Width::widthParamsEdit(childp);
+        return varp->subDTypep();
+    }
+    static void resolvedDTypeKey(std::ostream& os, const AstNodeDType* dtypep) {
+        // Every compile-time fact of a resolved type. A kind not modelled here keys by its node,
+        // so differs from any other node
+        dtypep = dtypep->skipRefToEnump();
+        os << dtypep->typeName() << '/' << dtypep->width() << (dtypep->isSigned() ? 's' : 'u');
+        const AstNodeDType* subp = dtypep->subDTypep();
+        if (const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType)) {
+            if (basicp->rangep()) {  // Not yet resolved
+                os << '/' << cvtToHex(dtypep);
+                return;
+            }
+            os << '/' << basicp->prettyName() << '[' << basicp->declRange().left() << ':'
+               << basicp->declRange().right() << ']';
+            subp = nullptr;
+        } else if (const AstNodeArrayDType* const arrayp = VN_CAST(dtypep, NodeArrayDType)) {
+            if (!VN_IS(arrayp->rangep()->leftp(), Const)
+                || !VN_IS(arrayp->rangep()->rightp(), Const)) {
+                os << '/' << cvtToHex(dtypep);
+                return;
+            }
+            os << '[' << arrayp->left() << ':' << arrayp->right() << ']';
+        } else if (const AstQueueDType* const queuep = VN_CAST(dtypep, QueueDType)) {
+            if (queuep->boundp() && !VN_IS(queuep->boundp(), Const)) {
+                os << '/' << cvtToHex(dtypep);
+                return;
+            }
+            os << "[$";
+            if (queuep->boundp()) os << ':' << queuep->boundConst();
+            os << ']';
+        } else if (const AstAssocArrayDType* const assocp = VN_CAST(dtypep, AssocArrayDType)) {
+            os << '[';
+            resolvedDTypeKey(os, assocp->keyDTypep());
+            os << ']';
+        } else if (VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, WildcardArrayDType)
+                   || VN_IS(dtypep, ConstDType)) {
+        } else if (const AstEnumDType* const enump = VN_CAST(dtypep, EnumDType)) {
+            for (const AstEnumItem* itemp = enump->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), EnumItem)) {
+                const AstConst* const constp = VN_CAST(itemp->valuep(), Const);
+                os << '{' << itemp->name() << '=';
+                if (constp) {
+                    os << constp->num().ascii();
+                } else {
+                    os << cvtToHex(itemp);
+                }
+                os << '}';
+            }
+        } else if (const AstNodeUOrStructDType* const structp
+                   = VN_CAST(dtypep, NodeUOrStructDType)) {
+            os << (structp->packed() ? 'p' : 'u');
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                os << '{' << memberp->name() << '@' << memberp->lsb() << ':';
+                resolvedDTypeKey(os, memberp->subDTypep());
+                os << '}';
+            }
+            subp = nullptr;
+        } else if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            os << '/' << cvtToHex(classRefp->classp());
+        } else if (const AstIfaceRefDType* const ifaceRefp = VN_CAST(dtypep, IfaceRefDType)) {
+            os << '/' << cvtToHex(ifaceRefp->ifacep()) << '/' << cvtToHex(ifaceRefp->modportp());
+        } else {
+            os << '/' << cvtToHex(dtypep);
+            return;
+        }
+        if (subp) {
+            os << '(';
+            resolvedDTypeKey(os, subp);
+            os << ')';
+        }
+    }
+    static bool sameResolvedDType(const AstNodeDType* ap, const AstNodeDType* bp) {
+        if (!ap || !bp) return ap == bp;
+        if (ap == bp) return true;
+        std::ostringstream akey;
+        std::ostringstream bkey;
+        resolvedDTypeKey(akey, ap);
+        resolvedDTypeKey(bkey, bp);
+        return akey.str() == bkey.str();
+    }
+    static bool sameVirtIfaceTarget(AstNode* ap, AstNode* bp) {
+        // Whether reaching bp instead of ap gives the same compile-time facts
+        if (ap == bp) return true;
+        AstVar* const avarp = VN_CAST(ap, Var);
+        AstVar* const bvarp = VN_CAST(bp, Var);
+        if (!avarp || !bvarp || avarp->isParam() != bvarp->isParam()) return false;
+        if (!sameResolvedDType(resolvedVarDTypep(avarp), resolvedVarDTypep(bvarp))) return false;
+        return !avarp->isParam()
+               || (avarp->valuep() && bvarp->valuep()
+                   && avarp->valuep()->sameTree(bvarp->valuep()));
+    }
+    static string virtIfaceInstPath(const VSymEnt* symp) {
+        // Hierarchical name of an instance's symbol, e.g. 't.h1.g.p'
+        string path;
+        for (; symp && symp->parentp(); symp = symp->parentp()) {
+            if (VN_IS(symp->nodep(), NodeModule) && symp->parentp()->parentp()) continue;
+            const string name = AstNode::prettyName(symp->nodep()->name());
+            path = path.empty() ? name : name + "." + path;
+        }
+        return path;
+    }
+    void checkVirtIfaceRef(AstNode* refp, VSymEnt* dotSymp, const string& dotted,
+                           AstNode* targetp) {
+        // An interface used as a virtual interface has a single module (see V3Param), so a
+        // reference outside it is resolved for each instance after its one compilation
+        if (!m_statep->forParamed() || !m_statep->isVirtIface(m_modp) || dotted.empty()) return;
+        for (const VSymEnt* symp = dotSymp; symp; symp = symp->parentp()) {
+            if (symp == m_modSymp) return;  // Inside the interface
+        }
+        const string refName = AstNode::prettyNameQ(dotted + "." + refp->name());
+        if (m_statep->virtIfaceWarnOnce(VN_AS(m_modp, Iface))) {
+            refp->v3warn(NONSTD, "Non-standard hierarchical reference "
+                                     << refName << " outside interface " << m_modp->prettyNameQ()
+                                     << ", which is used as a virtual interface"
+                                        " (IEEE 1800-2023 25.9).");
+        }
+        for (VSymEnt* const instSymp : m_statep->modInstSyms(m_modp)) {
+            if (instSymp == m_modSymp) continue;
+            string baddot;
+            VSymEnt* okSymp = nullptr;
+            VSymEnt* const instDotSymp
+                = m_statep->findDotted(refp->fileline(), instSymp, dotted, baddot, okSymp, true);
+            VSymEnt* const foundp
+                = instDotSymp
+                      ? m_statep->findSymPrefixed(instDotSymp, refp->name(), baddot, true, true)
+                      : nullptr;
+            AstNode* const otherp = foundp ? foundp->nodep() : nullptr;
+            if (sameVirtIfaceTarget(targetp, otherp)) continue;
+            refp->v3error("Hierarchical reference "
+                          << refName << " outside interface " << m_modp->prettyNameQ()
+                          << ", which is used as a virtual interface, refers to different"
+                             " declarations in its instances (IEEE 1800-2023 25.9).\n"
+                          << refp->warnContextPrimary() << '\n'
+                          << refp->warnMore() << "... In instance "
+                          << AstNode::prettyNameQ(virtIfaceInstPath(m_modSymp)) << '\n'
+                          << targetp->warnOther() << "... Declaration\n"
+                          << targetp->warnContextSecondary() << '\n'
+                          << refp->warnMore() << "... In instance "
+                          << AstNode::prettyNameQ(virtIfaceInstPath(instSymp)) << '\n'
+                          << (otherp ? otherp->warnOther() + "... Declaration\n"
+                                           + otherp->warnContextSecondary()
+                                     : refp->warnMore() + "... Not found"));
+            return;
+        }
+    }
     void visit(AstVarXRef* nodep) override {
         // VarRef: Resolve its reference
         // We always link even if varp() is set, because the module we choose may change
@@ -7951,6 +8116,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                              << " used outside generate for loop"
                                                 " (IEEE 1800-2023 27.4)");
                 }
+                checkVirtIfaceRef(nodep, dotSymp, nodep->dotted(), nodep->varp());
             } else {
                 // A modport expression port name hides an interface item of the same name
                 AstVarScope* vscp = findVirtualPortVarScope(dotSymp, nodep->name());
@@ -8395,6 +8561,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
             AstNodeFTask* const taskp = foundp ? VN_CAST(foundp->nodep(), NodeFTask) : nullptr;
             AstNodeModule* const taskModulep = foundp ? foundp->classOrPackagep() : nullptr;
+            if (taskp && dotSymp) checkVirtIfaceRef(nodep, dotSymp, nodep->dotted(), taskp);
             // Ignore deferring linking of functions inside params of classes extending
             // parametric classes if referenced function can be linked in the first pass.
             if (!m_isParam || !taskp

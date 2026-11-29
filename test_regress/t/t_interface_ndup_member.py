@@ -11,6 +11,6 @@ import vltest_bootstrap
 
 test.scenarios('linter')
 
-test.lint()
+test.lint(verilator_flags2=["-Wno-NONSTD"])
 
 test.passes()
