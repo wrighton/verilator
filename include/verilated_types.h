@@ -3264,6 +3264,8 @@ public:
     IData fails() const { return m_fails; }
     IData passes() const { return m_passes; }
     IData nonvacuousPasses() const { return m_nonvacuousPasses; }
+    // Attempts with an obligation pending, which fail at the end of simulation if strong
+    IData pendingObligationAttempts() const;
 };
 
 //===================================================================
