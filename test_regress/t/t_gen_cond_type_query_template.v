@@ -64,6 +64,19 @@ module self_gen;
   end
 endmodule
 
+// From the name of this module, beside a generate block of that name never built
+module self_off;
+  leaf #(.P(22)) one ();
+  if ($bits(self_off.one.x) == 22) begin : g
+    localparam int OK = 1;
+  end else begin : g
+    localparam int OK = 0;
+  end
+  if (0) begin : self_off
+    leaf #(.P(5)) one ();
+  end
+endmodule
+
 module t;
   leaf #(.P(20)) one ();
   leaf #(.P(18)) arr[2] ();
@@ -132,6 +145,7 @@ module t;
     unused = 1;
   end
   self_gen sg ();
+  self_off so ();
   if ($bits(t.twentytwo.x) == 22) begin : g_self
     localparam int OK = 1;
   end else begin : g_self
@@ -193,6 +207,7 @@ module t;
     `checkd(g_root.OK, 1);
     `checkd(g_in.g.OK, 1);
     `checkd(sg.g.OK, 1);
+    `checkd(so.g.OK, 1);
     `checkd($bits(twentytwo.x), 22);
     `checkd($bits(iface12.x), 12);
     `checkd($bits(iface3.x), 3);
