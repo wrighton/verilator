@@ -9664,6 +9664,15 @@ class WidthVisitor final : public VNVisitor {
             }
         }
     }
+    // nodep if one visit_log_and_or visits, else nullptr
+    static AstNodeBiop* logAndOrp(AstNode* nodep) {
+        if (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, SAnd)
+            || VN_IS(nodep, SIntersect) || VN_IS(nodep, SOr) || VN_IS(nodep, SWithin)
+            || VN_IS(nodep, LogEq) || VN_IS(nodep, LogIf)) {
+            return VN_AS(nodep, NodeBiop);
+        }
+        return nullptr;
+    }
     void visit_log_and_or(AstNodeBiop* nodep) {
         // CALLER: LogAnd, LogOr, LogEq, LogIf
         // Widths: 1 bit out, lhs 1 bit, rhs 1 bit
@@ -9672,10 +9681,24 @@ class WidthVisitor final : public VNVisitor {
         //   RHS is self-determined
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
-            iterateCheckBool(nodep, "LHS", nodep->lhsp(), BOTH);
-            iterateCheckBool(nodep, "RHS", nodep->rhsp(), BOTH);
-            nodep->dtypeSetBitOrLogic(
-                AstNodeExpr::isFourstateOrNoDtype(nodep->lhsp(), nodep->rhsp()));
+            // The operators along a chain of left operands, as of `a && b && c`, from the
+            // innermost, each visited here rather than by recursing into its left operand
+            std::vector<AstNodeBiop*> chain{nodep};
+            while (AstNodeBiop* const lhsp = logAndOrp(chain.back()->lhsp())) {
+                chain.push_back(lhsp);
+            }
+            for (auto it = chain.rbegin(); it != chain.rend(); ++it) {
+                AstNodeBiop* const opp = *it;
+                assertAtExpr(opp);
+                if (it == chain.rbegin()) {
+                    iterateCheckBool(opp, "LHS", opp->lhsp(), BOTH);
+                } else {
+                    checkBool(opp, "LHS", opp->lhsp());
+                }
+                iterateCheckBool(opp, "RHS", opp->rhsp(), BOTH);
+                opp->dtypeSetBitOrLogic(
+                    AstNodeExpr::isFourstateOrNoDtype(opp->lhsp(), opp->rhsp()));
+            }
         }
     }
     void visitAbortProp(AstAbortOn* nodep) {
@@ -10948,6 +10971,11 @@ class WidthVisitor final : public VNVisitor {
         // underp may change as a result of replacement
         UASSERT_OBJ(underp, parentp, "Node has no child");
         underp = userIterateSubtreeReturnEdits(underp, WidthVP{SELF, BOTH}.p());
+        checkBool(parentp, side, underp);
+    }
+    // underp, already iterated, used in a self-determined but boolean context, see
+    // iterateCheckBool
+    void checkBool(AstNode* parentp, const char* side, AstNode* underp) {
         UASSERT_OBJ(underp, parentp, "Node has no child");
         UASSERT_OBJ(underp->dtypep(), underp,
                     "Node has no type");  // Perhaps forgot to do a prelim visit on it?
