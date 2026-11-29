@@ -274,6 +274,8 @@ public:
                                       AstFunc* basicRandomizep, AstNodeStmt* afterp,
                                       AstNodeStmt* failp)
         = 0;
+    // Before the first 'with' constraint of a randomize() call leaves the tree
+    virtual void prepareWith() = 0;
     // Ensure backend-required related classes are lowered before an inline site. The callback
     // remains front-end-owned so its visitor context is restored across nested class lowering.
     virtual void prepareInlineRandomize(AstClass* classp,
