@@ -1019,7 +1019,9 @@ bool V3AssertCommon::procSuspends(AstNode* stmtsp) {
     return AssertProcSuspendsVisitor{stmtsp}.suspends();
 }
 
-// Return a new module temporary of the assertion's module
+// Return a new module temporary of the assertion's module, passing a value from the evaluation
+// of one assertion to the runner of its actions. Only these two processes read or write it, and
+// the regions already order them, so scheduling ignores its writes and ordering its reads.
 static AstVar* newReactiveTemp(const V3AssertReactive::Site& site, V3UniqueNames& names,
                                const char* namep) {
     FileLine* const flp = site.assertp->fileline();
@@ -1028,6 +1030,7 @@ static AstVar* newReactiveTemp(const V3AssertReactive::Site& site, V3UniqueNames
     varp->isInternal(true);
     varp->lifetime(VLifetime::STATIC_EXPLICIT);
     varp->setIgnoreSchedWrite();
+    varp->setIgnoreSchedRead();
     site.modp->addStmtsp(varp);
     return varp;
 }
