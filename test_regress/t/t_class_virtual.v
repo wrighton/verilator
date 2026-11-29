@@ -101,9 +101,10 @@ package user_pkg;
       pack("x");
     endtask
   endclass
+  // Same signature as Obj::pack, so a call through an Obj handle shows which one runs
   class SigItem extends Item;
-    function bit [7:0] pack();
-      return 8'h5a;
+    function int pack(ref bit bits[], input int p = 0);
+      return 100 + p;
     endfunction
   endclass
 endpackage
@@ -163,8 +164,11 @@ module t;
       o = s;
       a.apply();
       `checkd(a.packed_cnt, 1);
-      `checkd(s.pack(), 8'h5a);
-      `checkd(o.pack(bits, 4), 5);
+      for (int p = 0; p < 4; ++p) begin
+        `checkd(s.pack(bits, p), 100 + p);
+        // Obj::pack is not virtual, so the call through an Obj handle calls it
+        `checkd(o.pack(bits, p), p + 1);
+      end
     end
     begin
       NonvirtualBase b;
