@@ -1517,22 +1517,9 @@ void VlRandomizer::randomConstraint(std::ostream& os, VlRNG& rngr, int bits,
     os << ')';
 }
 
-size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
-                                     bool randcOnly) const {
+size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras) const {
     size_t h = 0;
     for (size_t i = 0; i < m_constraints.size(); ++i) {
-        if (randcOnly) {
-            // Only a change of the constraints on a randc variable restarts its cycle
-            // (IEEE 1800-2023 18.4.2), not a state value changing in another constraint
-            const auto beginIt
-                = m_constraintVarNames.begin() + (i ? m_constraintVarEnds[i - 1] : 0);
-            const auto endIt = m_constraintVarNames.begin() + m_constraintVarEnds[i];
-            if (std::none_of(beginIt, endIt, [this](const char* namep) {
-                    return m_randcVarNames.count(namep) != 0;
-                })) {
-                continue;
-            }
-        }
         h ^= std::hash<std::string>{}(m_constraints[i]) + 0x9e3779b9 + (h << 6) + (h >> 2);
         // The tables it calls, as its text names them but does not hold them
         h ^= m_constraintTablesHash[i] + 0x9e3779b9 + (h << 6) + (h >> 2);
@@ -1540,26 +1527,15 @@ size_t VlRandomizer::hashConstraints(const std::vector<std::string>& extras,
     for (const auto& c : extras) {
         h ^= std::hash<std::string>{}(c) + 0x9e3779b9 + (h << 6) + (h >> 2);
     }
-    // Only the randc variables themselves, not others a randomize() with also registers
     for (const auto& var : m_vars) {
-        if (randcOnly && !m_randcVarNames.count(var.first)) continue;
         h ^= std::hash<std::string>{}(var.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(var.second->width()) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(var.second->dimension()) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        if (randcOnly && var.second->dimension() > 0) {
-            // The elements of a randc array, by their keys as VlRandomArrayVarTemplate::datap()
-            // finds them, so a resized array gets a different hash
-            int elements = 0;
-            while (m_arr_vars.count({var.first, elements})) ++elements;
-            h ^= std::hash<int>{}(elements) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        }
     }
     // Keys are one per array element, so a resized queue gets a different hash.
-    if (!randcOnly) {
-        for (const auto& elem : m_arr_vars) {
-            h ^= std::hash<std::string>{}(elem.first.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
-            h ^= std::hash<int>{}(elem.first.second) + 0x9e3779b9 + (h << 6) + (h >> 2);
-        }
+    for (const auto& elem : m_arr_vars) {
+        h ^= std::hash<std::string>{}(elem.first.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<int>{}(elem.first.second) + 0x9e3779b9 + (h << 6) + (h >> 2);
     }
     return h;
 }
@@ -1570,6 +1546,81 @@ static std::string randcElementTerm(const VlRandomVar& var, int j) {
     std::ostringstream termOs;
     var.emitElement(termOs, j);
     return termOs.str();
+}
+
+// Restart the cycle of each randc var whose constraints changed (IEEE 1800-2023 18.4.2): those
+// naming it or the array it is an element of, the uniqueness constraints, and its own
+// registration, or keep it if keep. While its rand_mode is off its value is state in their text,
+// so its cycle is paused rather than compared.
+void VlRandomizer::restartChangedRandc(const std::vector<std::string>& extras, bool keep) {
+    const auto mix
+        = [](size_t& hr, size_t value) { hr ^= value + 0x9e3779b9 + (hr << 6) + (hr >> 2); };
+    // Per name the constraints give, the hash of their texts and of the tables they call, for
+    // the var of that name, and of only the names of those constraints, for the elements of the
+    // array of that name: the text of a constraint on an array holds the state values of every
+    // element, so only which constraints name the array tells that those on an element changed.
+    // In name order, so that each var combines those of its names in one order.
+    std::map<std::string, std::pair<size_t, size_t>> nameHashes;
+    for (size_t i = 0; i < m_constraints.size(); ++i) {
+        const size_t beginj = i ? m_constraintVarEnds[i - 1] : 0;
+        size_t textHash = std::hash<std::string>{}(m_constraints[i]);
+        mix(textHash, m_constraintTablesHash[i]);
+        size_t namesHash = 0;
+        for (size_t j = beginj; j < m_constraintVarEnds[i]; ++j) {
+            mix(namesHash, std::hash<std::string>{}(m_constraintVarNames[j]));
+        }
+        for (size_t j = beginj; j < m_constraintVarEnds[i]; ++j) {
+            std::pair<size_t, size_t>& entryr = nameHashes[m_constraintVarNames[j]];
+            mix(entryr.first, textHash);
+            mix(entryr.second, namesHash);
+        }
+    }
+    std::vector<const std::string*> names;  // The randc vars, in name order
+    for (const std::string& name : m_randcVarNames) names.push_back(&name);
+    const auto lowerBound = [&](const std::string& key) {
+        return std::lower_bound(
+            names.begin(), names.end(), key,
+            [](const std::string* namep, const std::string& keyr) { return *namep < keyr; });
+    };
+    std::vector<size_t> hashes(names.size(), 0);
+    for (const auto& nameHash : nameHashes) {
+        const auto it = lowerBound(nameHash.first);
+        if (it != names.end() && **it == nameHash.first) {
+            mix(hashes[it - names.begin()], nameHash.second.first);
+        }
+        // An element of an array is registered as "<arrayName>.<index>.<field>"
+        const std::string prefix = nameHash.first + '.';
+        for (auto elemIt = lowerBound(prefix);
+             elemIt != names.end() && (*elemIt)->compare(0, prefix.size(), prefix) == 0;
+             ++elemIt) {
+            mix(hashes[elemIt - names.begin()], nameHash.second.second);
+        }
+    }
+    for (size_t k = 0; k < names.size(); ++k) {
+        const auto varIt = m_vars.find(*names[k]);
+        if (varIt == m_vars.end() || isFrozenVar(*names[k], *varIt->second)) continue;
+        const VlRandomVar& var = *varIt->second;
+        for (const std::string& extra : extras) mix(hashes[k], std::hash<std::string>{}(extra));
+        mix(hashes[k], std::hash<int>{}(var.width()));
+        mix(hashes[k], std::hash<int>{}(var.dimension()));
+        if (var.dimension() > 0) {
+            // The elements of a randc array, by their keys as VlRandomArrayVarTemplate::datap()
+            // finds them, so a resized array gets a different hash
+            int elements = 0;
+            while (m_arr_vars.count({*names[k], elements})) ++elements;
+            mix(hashes[k], std::hash<int>{}(elements));
+        }
+        const auto inserted = m_randcConstraintHashes.emplace(*names[k], hashes[k]);
+        if (inserted.second || inserted.first->second == hashes[k]) continue;
+        inserted.first->second = hashes[k];
+        if (keep) continue;
+        // The elements registered for this solve, not those of the last one
+        if (var.dimension() > 0)
+            var.setArrayInfo(std::make_shared<const ArrayInfoMap>(m_arr_vars));
+        for (int j = 0; j < var.elementCount(); ++j) {
+            m_randcUsedValues.erase(randcElementTerm(var, j));
+        }
+    }
 }
 
 // With the solver sampler, a variable that no enabled constraint names, as one whose constraints
@@ -1659,10 +1710,9 @@ const std::set<uint64_t>* VlRandomizer::randcExcludedValues(const std::string& t
 bool VlRandomizer::emitRandcExclusions(std::ostream& os) const {
     bool excluded = false;
     for (const auto& name : m_randcVarNames) {
-        // A disabled var is state, its cycle paused (IEEE 1800-2023 18.4.2, 18.8)
-        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
-        if (varIt == m_vars.end()) continue;
+        // A frozen var is state, its cycle paused (IEEE 1800-2023 18.4.2, 18.8)
+        if (varIt == m_vars.end() || isFrozenVar(name, *varIt->second)) continue;
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.elementCount(); ++j) {
             const std::string term = randcElementTerm(var, j);
@@ -1691,9 +1741,8 @@ void VlRandomizer::recordRandcValues() {
     if (funcPreRound() || m_sizeSolve) return;
     for (const std::string& term : m_randcSuppressed) m_randcUsedValues.erase(term);
     for (const auto& name : m_randcVarNames) {
-        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
-        if (varIt == m_vars.end()) continue;
+        if (varIt == m_vars.end() || isFrozenVar(name, *varIt->second)) continue;
         const VlRandomVar& var = *varIt->second;
         for (int j = 0; j < var.elementCount(); ++j) {
             m_randcUsedValues[randcElementTerm(var, j)].insert(
@@ -1760,9 +1809,8 @@ bool VlRandomizer::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES(sess
     std::vector<std::string> terms;  // Terms with exclusions, the i-th one's hold if __Vr<i>
     std::vector<const std::set<uint64_t>*> useds;  // Their used values
     for (const auto& name : m_randcVarNames) {
-        if (m_disabledVars.count(name)) continue;
         const auto varIt = m_vars.find(name);
-        if (varIt == m_vars.end()) continue;
+        if (varIt == m_vars.end() || isFrozenVar(name, *varIt->second)) continue;
         const VlRandomVar& var = *varIt->second;
         const int w = var.width();
         for (int j = 0; j < var.elementCount(); ++j) {
@@ -2528,13 +2576,9 @@ bool VlRandomizer::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool size
     // When solver returns unsat (all values exhausted), clear history for new cycle.
     // An earlier function-call solve round has fewer constraints, not changed ones
     if (!m_randcVarNames.empty() && !funcPreRound()) {
-        const size_t currentHash = hashConstraints(uniqueExprs, true);
         // The final solve continues the history its size solve checked, though the resize
         // changes the hash
-        const bool sizeSolved = std::exchange(m_sizeSolved, false);
-        // Invalidate history if constraints changed (e.g., constraint_mode toggled)
-        if (currentHash != m_randcConstraintHash && !sizeSolved) m_randcUsedValues.clear();
-        m_randcConstraintHash = currentHash;
+        restartChangedRandc(uniqueExprs, std::exchange(m_sizeSolved, false));
     }
     // A solve of the array sizes keeps only the sizes: the elements it holds are those of the old
     // sizes, which the final solve picks again, so it asks none of them to differ. Asked, more
@@ -5027,7 +5071,7 @@ void VlRandomizer::clearAll() {
     m_enumDomains.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
-    m_randcConstraintHash = 0;
+    m_randcConstraintHashes.clear();
 }
 
 bool VlRandomizer::clear_elem_vars(const std::string& arrayName) {
