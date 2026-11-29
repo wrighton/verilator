@@ -358,10 +358,12 @@ element after a ranged cycle delay, a goto or nonconsecutive repetition, or
 a repetition range, is evaluated on its own, so its pass or fail action
 runs once for the attempt (IEEE 1800-2023 16.14.1), as does each attempt of
 an implication or sequence whose negated consequent or sequence has matches
-of several lengths. A property with ``first_match`` is not evaluated per
-attempt. An attempt of a negated consequent or sequence so evaluated that
-is still waiting at the end of simulation fails then (IEEE 1800-2023
-16.12.3), unless it was disabled or killed first; ``$assertoff`` and
+of several lengths, and of a property ``or`` or ``and`` of operands of more
+than one tick: sequences, implications of a boolean antecedent, or their
+negations. A property with ``first_match`` is not evaluated per attempt. An
+attempt of a negated consequent or sequence so evaluated that is still
+waiting at the end of simulation fails then (IEEE 1800-2023 16.12.3),
+unless it was disabled or killed first; ``$assertoff`` and
 ``$assertfailoff`` do not stop attempts already in flight, and an attempt
 started under ``$assertfailoff`` does not fail then (IEEE 1800-2023 20.11).
 Its fail action runs in a final block, so a timing control in it does not
