@@ -75,4 +75,18 @@ module t;
 
     $finish;
   end
+
+  // A procedural continuous assignment follows a source read nowhere else
+  logic [7:0] pv;
+  logic [7:0] px;
+  initial begin
+    pv = 8'h5a;
+    assign px = pv;
+    #0;
+    `checkb(px, 8'h5a)
+    pv = 8'h3c;
+    #0;
+    `checkb(px, 8'h3c)
+    deassign px;
+  end
 endmodule
