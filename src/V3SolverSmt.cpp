@@ -2472,6 +2472,9 @@ private:
     GuardItem* m_guardItemp = nullptr;  // Shared by nested formatting within one item
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
+    // Blocks formatGuardPredicateLevel made in the current formatGuardPredicate, whose
+    // declarations are moved to the outermost one
+    std::unordered_set<const AstBegin*> m_guardPredicateBlocks;
     bool m_inGuardCondition = false;  // Lowering the condition of a constraint guard
     // Lowering the elements an index the solver picks may select, whose nulls read as zero
     bool m_inRandIndexElems = false;
@@ -6277,7 +6280,40 @@ private:
         reportp->addNext(new AstCReturn{fl, new AstSFormatF{fl, "#b0", false, nullptr}});
         return reportp;
     }
+    // Move the declarations of each guard predicate block nested in another to the outermost
+    // one, with unique names, as the names of nested declarations grow with the depth
+    void hoistGuardPredicateDecls(AstNode* const nodesp, AstBegin* const outerp) {
+        for (AstNode* nodep = nodesp; nodep; nodep = nodep->nextp()) {
+            AstBegin* innerOuterp = outerp;
+            AstBegin* const blockp = VN_CAST(nodep, Begin);
+            if (blockp && m_guardPredicateBlocks.erase(blockp)) {
+                if (!outerp) {
+                    innerOuterp = blockp;
+                } else if (blockp->declsp()) {
+                    for (AstNode* const declp : VNList<AstNode>{blockp->declsp()}) {
+                        AstVar* const varp = VN_AS(declp, Var);
+                        varp->name(m_uniqueNames.get(varp->name()));
+                    }
+                    outerp->addDeclsp(blockp->declsp()->unlinkFrBackWithNext());
+                }
+            }
+            if (nodep->op1p()) hoistGuardPredicateDecls(nodep->op1p(), innerOuterp);
+            if (nodep->op2p()) hoistGuardPredicateDecls(nodep->op2p(), innerOuterp);
+            if (nodep->op3p()) hoistGuardPredicateDecls(nodep->op3p(), innerOuterp);
+            if (nodep->op4p()) hoistGuardPredicateDecls(nodep->op4p(), innerOuterp);
+        }
+    }
     AstNodeExpr* formatGuardPredicate(AstNodeExpr* const exprp, GuardFlagsMap& flags) {
+        // A leaf may format another guard predicate, whose blocks are its own
+        std::unordered_set<const AstBegin*> outerBlocks;
+        outerBlocks.swap(m_guardPredicateBlocks);
+        AstNodeExpr* const resultp = formatGuardPredicateLevel(exprp, flags);
+        hoistGuardPredicateDecls(resultp, nullptr);
+        UASSERT_OBJ(m_guardPredicateBlocks.empty(), resultp, "Guard predicate block not reached");
+        m_guardPredicateBlocks.swap(outerBlocks);
+        return resultp;
+    }
+    AstNodeExpr* formatGuardPredicateLevel(AstNodeExpr* const exprp, GuardFlagsMap& flags) {
         FileLine* const fl = exprp->fileline();
         const auto it = flags.find(exprp);
         UASSERT_OBJ(it != flags.end(), exprp, "Missing guard proofs for predicate");
@@ -6286,12 +6322,14 @@ private:
         AstNodeExpr* smtp;
         if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
             smtp = new AstSFormatF{fl, "(bvnot %s)", false,
-                                   formatGuardPredicate(notp->lhsp()->unlinkFrBack(), flags)};
+                                   formatGuardPredicateLevel(notp->lhsp()->unlinkFrBack(), flags)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
         } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
             AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
-            AstNodeExpr* const lhsp = formatGuardPredicate(biopp->lhsp()->unlinkFrBack(), flags);
-            AstNodeExpr* const rhsp = formatGuardPredicate(biopp->rhsp()->unlinkFrBack(), flags);
+            AstNodeExpr* const lhsp
+                = formatGuardPredicateLevel(biopp->lhsp()->unlinkFrBack(), flags);
+            AstNodeExpr* const rhsp
+                = formatGuardPredicateLevel(biopp->rhsp()->unlinkFrBack(), flags);
             smtp = new AstSFormatF{fl, VN_IS(exprp, LogAnd) ? "(bvand %s %s)" : "(bvor %s %s)",
                                    false, AstNode::addNext(lhsp, rhsp)};
             VL_DO_DANGLING(pushDeletep(exprp), exprp);
@@ -6307,6 +6345,7 @@ private:
         if (!proof.trueVarp && !proof.falseVarp && !proof.errorVarp) return smtp;
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VguardPredicate"), nullptr, true};
+        m_guardPredicateBlocks.emplace(blockp);
         if (proof.errorVarp) {
             blockp->addStmtsp(
                 new AstIf{fl, newGuardRefp(proof.errorVarp), newGuardErrorReturnp(blockp)});
