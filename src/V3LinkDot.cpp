@@ -624,6 +624,7 @@ private:
     std::array<ScopeAliasMap, SAMN__MAX> m_scopeAliasMap;  // Map of <lhs,rhs> aliases
     std::vector<VSymEnt*> m_ifaceVarSyms;  // List of AstIfaceRefDType's to be imported
     std::vector<VSymEnt*> m_shadowingSyms;  // Generate blocks that replaced a same-named one
+    VDouble0 m_statAlternativesLinked;  // Statistic tracking same-named entries linked
     // Looking up an assertion control target, see markUpwardEscapes
     bool m_assertCtlLookup = false;
     // Each instance of a module, as modp->user1p() keeps only the last
@@ -705,6 +706,7 @@ public:
 
     // ACCESSORS
     VSymGraph* symsp() { return &m_syms; }
+    VDouble0 statAlternativesLinked() const { return m_statAlternativesLinked; }
     int stepNumber() const { return static_cast<int>(m_step); }
     bool forPrimary() const { return m_step == LDS_PRIMARY; }
     void defParamInstScope(const AstDefParam* nodep, VSymEnt* symp) {
@@ -1043,7 +1045,13 @@ public:
         return symp;
     }
     void linkShadowed() {
-        for (VSymEnt* const headp : m_shadowingSyms) linkAlternatives(ownChain(headp));
+        // Only from the newest block of each chain, as that links the blocks it replaced too
+        std::unordered_set<const VSymEnt*> replacedps;
+        replacedps.reserve(m_shadowingSyms.size());
+        for (const VSymEnt* const headp : m_shadowingSyms) replacedps.insert(headp->shadowedp());
+        for (VSymEnt* const headp : m_shadowingSyms) {
+            if (!replacedps.count(headp)) linkAlternatives(ownChain(headp));
+        }
     }
     static std::vector<VSymEnt*> ownChain(VSymEnt* symp) {
         // Entry and the same-named generate blocks it replaced within the same table
@@ -1054,9 +1062,10 @@ public:
         }
         return chain;
     }
-    static void linkAlternatives(const std::vector<VSymEnt*>& altps) {
+    void linkAlternatives(const std::vector<VSymEnt*>& altps) {
         // Chain same-named entries of generate alternatives, newest first, and recursively
         // their same-named children, so a dotted path through any alternative resolves
+        m_statAlternativesLinked += altps.size();
         for (size_t i = 0; i + 1 < altps.size(); ++i) altps[i]->shadowedp(altps[i + 1]);
         std::map<string, std::vector<VSymEnt*>> childps;
         for (VSymEnt* const altp : altps) {
@@ -11037,6 +11046,8 @@ void V3LinkDot::linkDotGuts(AstNetlist* rootp, VLinkDotStep step) {
     state.dumpSelf("linkdot-done");
     if (v3Global.opt.stats()) {
         V3Stats::addStatSum("LinkDot, Imported symbols", state.symsp()->importedCount());
+        V3Stats::addStatSum("LinkDot, Same-named generate entries linked",
+                            state.statAlternativesLinked());
         static const char* const stepNames[] = {"primary", "paramed", "scoped"};
         V3Stats::addStat("LinkDot, Interface symbols imported, "s + stepNames[step],
                          state.symsp()->ifaceImports());
