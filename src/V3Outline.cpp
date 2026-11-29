@@ -51,6 +51,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -143,6 +144,9 @@ class OutlineVisitor final : public VNVisitor {
     int m_depth = 0;  // Nesting depth of the statement being analyzed
     int m_targetDepth = 0;  // Least depth of the jump and loop test targets in the statement
     VDouble0 m_statFuncs;  // Number of functions created
+    size_t m_frameNum = 0;  // Number of frames made, for unique names
+    VDouble0 m_statFrames;  // Number of frames made
+    VDouble0 m_statFrameVars;  // Number of local variables moved into frames
 
     // METHODS - analysis
     // Analyze 'nodep', which jumps to or tests the loop of the statement at 'targetDepth'
@@ -222,6 +226,102 @@ class OutlineVisitor final : public VNVisitor {
         return size;
     }
 
+    // METHODS - frame
+    // Least number of local variables of the coroutine used by the statements to move, for them
+    // to move into frames, passed to each new function as one reference each instead of one
+    // reference to each variable. From about this many, C++ compilers take less time with
+    // frames; with fewer, about the same.
+    static constexpr size_t FRAME_MIN_VARS = 64;
+    // Most members of a frame. C++ compilers take super-linear time for a function using a
+    // structure with very many members, so many variables take several frames.
+    static constexpr size_t FRAME_MAX_MEMBERS = 256;
+    // Make a frame structure in 'modp', and a local of the coroutine holding one
+    AstVarScope* newFrame(AstNodeModule* modp, size_t num) {
+        FileLine* const flp = m_funcp->fileline();
+        // Unique in the netlist, as emitted outside of the class of the module
+        const std::string name = "__VoutlineFrame_" + std::to_string(m_frameNum++);
+        AstStructDType* const dtypep = new AstStructDType{flp, VSigning::NOSIGN};
+        dtypep->name(name);
+        dtypep->isFrame(true);
+        dtypep->classOrPackagep(modp);
+        dtypep->dtypep(dtypep);
+        dtypep->widthForce(1, 1);  // Same as what V3Width does
+        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        // Typedef needed for V3Emit to actually emit the struct
+        modp->addStmtsp(new AstTypedef{flp, name, dtypep, false});
+        AstVar* const framep
+            = new AstVar{flp, VVarType::BLOCKTEMP, "__Vframe" + std::to_string(num), dtypep};
+        framep->funcLocal(true);
+        framep->noReset(true);
+        m_funcp->addVarsp(framep);
+        AstVarScope* const frameVscp = new AstVarScope{flp, m_funcp->scopep(), framep};
+        m_funcp->scopep()->addVarsp(frameVscp);
+        ++m_statFrames;
+        return frameVscp;
+    }
+    // Move the local variables of the coroutine that the groups use into frames, structures
+    // declared in the coroutine, if there are many. Each new function then takes a reference to
+    // each frame it uses, rather than one reference to each variable, which C++ compilers need
+    // much more time for.
+    void makeFrames() {
+        // Local variables declared directly in the coroutine, live for its whole run
+        std::unordered_set<const AstVar*> localps;
+        for (AstVar* const varp : m_funcp->varspList()) {
+            if (!varp->valuep()) localps.emplace(varp);
+        }
+        // Those the groups use, in order of first use, so a group's variables share frames
+        std::vector<AstVarScope*> vscps;
+        std::unordered_set<const AstVar*> usedps;
+        for (const StmtRange& group : m_groups) {
+            for (AstNode* nodep = group.m_firstp; nodep != group.m_lastp->nextp();
+                 nodep = nodep->nextp()) {
+                nodep->foreach([&](const AstVarRef* refp) {
+                    AstVar* const varp = refp->varp();
+                    if (!localps.count(varp)) return;
+                    if (usedps.emplace(varp).second) vscps.push_back(refp->varScopep());
+                });
+            }
+        }
+        if (vscps.size() < FRAME_MIN_VARS) return;
+
+        // A class is emitted with its package, which declares its structures (see V3Class)
+        AstNodeModule* modp = m_funcp->scopep()->modp();
+        if (const AstClass* const classp = VN_CAST(modp, Class)) modp = classp->classOrPackagep();
+        // Variable -> member holding it, and the frame of the member
+        std::unordered_map<const AstVar*, std::pair<AstMemberDType*, AstVarScope*>> memberps;
+        for (size_t i = 0; i < vscps.size(); ++i) {
+            const size_t num = i / FRAME_MAX_MEMBERS;
+            const int index = static_cast<int>(i % FRAME_MAX_MEMBERS);
+            AstVarScope* const frameVscp
+                = index ? memberps.at(vscps[i - 1]->varp()).second : newFrame(modp, num);
+            AstStructDType* const dtypep = VN_AS(frameVscp->dtypep(), StructDType);
+            AstVar* const varp = vscps[i]->varp();
+            AstMemberDType* const memberp = new AstMemberDType{varp->fileline(), dtypep, index,
+                                                               varp->name(), varp->dtypep()};
+            dtypep->addMembersp(memberp);
+            memberps.emplace(varp, std::make_pair(memberp, frameVscp));
+        }
+
+        // Use the members instead of the variables, in the coroutine and the groups
+        std::vector<AstVarRef*> refps;
+        m_funcp->foreach([&](AstVarRef* refp) {
+            if (memberps.count(refp->varp())) refps.push_back(refp);
+        });
+        for (AstVarRef* const refp : refps) {
+            FileLine* const flp = refp->fileline();
+            const std::pair<AstMemberDType*, AstVarScope*>& member = memberps.at(refp->varp());
+            AstVarRef* const frameRefp = new AstVarRef{flp, member.second, refp->access()};
+            refp->replaceWith(new AstStructSel{flp, frameRefp, member.first});
+            VL_DO_DANGLING(pushDeletep(refp), refp);
+        }
+        for (AstVarScope* const vscp : vscps) {
+            AstVar* const varp = vscp->varp();
+            VL_DO_DANGLING(pushDeletep(vscp->unlinkFrBack()), vscp);
+            VL_DO_DANGLING(pushDeletep(varp->unlinkFrBack()), varp);
+        }
+        m_statFrameVars += vscps.size();
+    }
+
     // METHODS - rewrite
     // Move statements 'firstp' to 'lastp' into a new function, and call it in their place
     void outline(AstNodeStmt* firstp, AstNodeStmt* lastp) {
@@ -270,6 +370,7 @@ class OutlineVisitor final : public VNVisitor {
             AstNodeStmt* const stmtp = VN_CAST(nodep, NodeStmt);  // Else a declaration
             if (stmtp && m_info(stmtp).m_size > m_limit) reduce(stmtp);
         }
+        if (!m_groups.empty()) makeFrames();
         for (const StmtRange& group : m_groups) outline(group.m_firstp, group.m_lastp);
         m_groups.clear();
     }
@@ -302,7 +403,11 @@ class OutlineVisitor final : public VNVisitor {
         }
         for (AstCFunc* const funcp : funcps) outlineFunc(funcp);
     }
-    ~OutlineVisitor() override { V3Stats::addStat("Outline, functions created", m_statFuncs); }
+    ~OutlineVisitor() override {
+        V3Stats::addStat("Outline, functions created", m_statFuncs);
+        V3Stats::addStat("Outline, frames made", m_statFrames);
+        V3Stats::addStat("Outline, variables moved into frames", m_statFrameVars);
+    }
 
 public:
     static void apply(AstNetlist* netlistp) { OutlineVisitor{netlistp}; }

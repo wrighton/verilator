@@ -1707,17 +1707,21 @@ public:
 // === AstNodeUOrStructDType ===
 class AstStructDType final : public AstNodeUOrStructDType {
     bool m_isClosure = false;  // Is a closure, derived from VlClosure
+    bool m_isFrame = false;  // Holds locals of a function for the functions outlined from it
 
 public:
     // VSigning below is mispurposed to indicate if packed or not
     AstStructDType(FileLine* fl, VSigning numericUnpack)
         : ASTGEN_SUPER_StructDType(fl, numericUnpack) {}
     ASTGEN_MEMBERS_AstStructDType;
+    bool sameNode(const AstNode* samep) const override;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     string verilogKwd() const override { return "struct"; }
     bool isClosure() const { return m_isClosure; }
     void isClosure(bool flag) { m_isClosure = flag; }
+    bool isFrame() const { return m_isFrame; }
+    void isFrame(bool flag) { m_isFrame = flag; }
 };
 class AstUnionDType final : public AstNodeUOrStructDType {
     bool m_isSoft;  // Is a "union soft"

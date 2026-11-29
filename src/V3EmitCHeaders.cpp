@@ -406,6 +406,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
     void emitUnpackedUOrSBody(AstNodeUOrStructDType* sdtypep) {
         const AstStructDType* const structp = VN_CAST(sdtypep, StructDType);
         const bool isClosure = structp && structp->isClosure();
+        const bool isFrame = structp && structp->isFrame();
         putns(sdtypep, sdtypep->verilogKwd());  // "struct"/"union"
         puts(" " + EmitCUtil::prefixNameProtect(sdtypep));
         if (isClosure) puts(" : public VlClosure<" + EmitCUtil::symClassName() + ">");
@@ -414,8 +415,9 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             putns(itemp, itemp->dtypep()->cType(itemp->nameProtect(), false, false));
             puts(";\n");
         }
-        // Closures are only passed to their function, never compared. Might have no members.
-        if (isClosure) {
+        // Closures and frames are only passed to their functions, never compared or copied.
+        // Closures might have no members.
+        if (isClosure || isFrame) {
             puts("};\n");
             return;
         }
