@@ -11624,9 +11624,11 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         // Attempt groups take each negated consequent other than a boolean, as the merged
-        // automaton merges the obligations of its attempts
+        // automaton merges the obligations of its attempts, and a boolean one whose passes are
+        // counted, which the merged automaton counts once a tick
         if ((!negated || groupsNegate(parts)) && !propertyControlp
-            && ((negated && !isBoolean(seqBodyp))
+            && ((negated
+                 && (!isBoolean(seqBodyp) || (assertAssertp && assertAssertp->passsp()) || coverp))
                 || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
                                       coverp != nullptr, assertAssertp != nullptr))
             && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
