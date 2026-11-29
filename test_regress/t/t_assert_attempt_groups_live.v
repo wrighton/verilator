@@ -38,7 +38,7 @@ module t;
   wire rst = crc[10] & crc[11] & crc[12] & crc[13];
 
   int fails[ROWS][CYCLES + 1], passes[ROWS][CYCLES + 1];
-  int covers = 0, gotoCovers = 0;
+  int covers = 0, gotoCovers = 0, strongCovers = 0;
   assert property (@(posedge clk) b [-> 1:2] |-> c until e) passes[0][$sampled(cyc)]++;
   else fails[0][$sampled(cyc)]++;
   assert property (@(posedge clk) d ##[1:2] b |-> c until_with e) passes[1][$sampled(cyc)]++;
@@ -65,6 +65,8 @@ module t;
   else fails[7][$sampled(cyc)]++;
   cover property (@(posedge clk) b [-> 1:2] |-> c until e) covers++;
   cover property (@(posedge clk) a ##2 d |=> b [-> 1:2]) gotoCovers++;
+  // A cover of a strong consequent: no end-of-simulation failure
+  cover property (@(posedge clk) d ##[1:2] b |=> c s_until e) strongCovers++;
 
   final in_final = 1;
 
@@ -154,6 +156,7 @@ module t;
       int eos[ROWS];
       int expCovers;
       int expGotoCovers;
+      int expStrongCovers;
       int nfails[ROWS];
       int npasses[ROWS];
       for (int r = 0; r < ROWS; ++r) begin
@@ -178,6 +181,7 @@ module t;
           // A cover counts the attempts passing nonvacuously
           if (r == 0 && res == PASS && matched) ++expCovers;
           if (r == 6 && res == PASS && matched) ++expGotoCovers;
+          if (r == 3 && res == PASS && matched) ++expStrongCovers;
         end
       end
       // Ticks before this one; its own attempts report after this check
@@ -195,6 +199,7 @@ module t;
       end
       `checkd(covers, expCovers);
       `checkd(gotoCovers, expGotoCovers);
+      `checkd(strongCovers, expStrongCovers);
       for (int r = 2; r <= 5; ++r) $display("EXPECT %0d EOS of row %0d", eos[r], r);
       $write("*-* All Finished *-*\n");
       $finish;
