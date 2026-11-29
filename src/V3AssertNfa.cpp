@@ -1859,26 +1859,42 @@ class SvaNfaBuilder final {
 
     // Conjoin two fixed-length sequences starting together into one sequence, or null
     static AstNodeExpr* conjoinFixedSeqs(AstNodeExpr* lhsp, AstNodeExpr* rhsp, FileLine* flp) {
-        // At each clock offset AND the boolean checks of both operands. The result ends with the
-        // longer operand, which is exact for 'and' (IEEE 1800-2023 16.9.5), and for 'intersect'
-        // of equal lengths (16.9.6). Null if an operand is not a fixed sequence of boolean leaves.
+        return conjoinFixedSeqList({lhsp, rhsp}, flp);
+    }
+    // The conjunction of condps[beginIdx, endIdx), balanced so that its depth grows with the
+    // log of their number, as a long chain is costly to fold
+    static AstNodeExpr* balancedAnd(FileLine* flp, const std::vector<AstNodeExpr*>& condps,
+                                    size_t beginIdx, size_t endIdx) {
+        if (endIdx - beginIdx == 1) return condps[beginIdx];
+        const size_t midIdx = beginIdx + (endIdx - beginIdx) / 2;
+        AstNodeExpr* const andp = new AstLogAnd{flp, balancedAnd(flp, condps, beginIdx, midIdx),
+                                                balancedAnd(flp, condps, midIdx, endIdx)};
+        andp->dtypeSetBit();
+        return andp;
+    }
+    // Conjoin fixed-length sequences starting together into one sequence, or null
+    static AstNodeExpr* conjoinFixedSeqList(const std::vector<AstNodeExpr*>& opps, FileLine* flp) {
+        // At each clock offset AND the boolean checks of all operands. The result ends with the
+        // longest operand, which is exact for 'and' (IEEE 1800-2023 16.9.5), and for
+        // 'intersect' of equal lengths (16.9.6). Null if an operand is not a fixed sequence of
+        // boolean leaves.
         std::map<int, std::vector<AstNodeExpr*>> checks;
-        if (!flattenFixedSeq(lhsp, 0, checks) || !flattenFixedSeq(rhsp, 0, checks)) return nullptr;
+        for (AstNodeExpr* const opp : opps) {
+            if (!flattenFixedSeq(opp, 0, checks)) return nullptr;
+        }
         if (checks.empty()) return nullptr;
+        size_t clonedNodes = 0;
         AstNodeExpr* resultp = nullptr;
         int prevOffset = 0;
         for (const auto& offsetChecks : checks) {
             const int offset = offsetChecks.first;
-            AstNodeExpr* condp = nullptr;
+            std::vector<AstNodeExpr*> condps;
+            condps.reserve(offsetChecks.second.size());
             for (AstNodeExpr* const leafp : offsetChecks.second) {
-                AstNodeExpr* const clonep = newLeafCondp(leafp);
-                if (!condp) {
-                    condp = clonep;
-                } else {
-                    condp = new AstLogAnd{flp, condp, clonep};
-                    condp->dtypeSetBit();
-                }
+                condps.push_back(newLeafCondp(leafp));
+                clonedNodes += condps.back()->nodeCount();
             }
+            AstNodeExpr* const condp = balancedAnd(flp, condps, 0, condps.size());
             if (!resultp) {
                 if (offset > 0) {
                     AstDelay* const delayp = new AstDelay{
@@ -1898,7 +1914,44 @@ class SvaNfaBuilder final {
             }
             prevOffset = offset;
         }
+        V3Stats::addStatSum("Assertions, NFA conjoined sequence nodes cloned", clonedNodes);
         return resultp;
+    }
+    // An operand of an 'and' tree, which an 'and' that is not a property operator continues
+    static AstSAnd* andTreeNode(AstNode* nodep) {
+        AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        return andp && !andp->propertyControl() ? andp : nullptr;
+    }
+    // Append the operands of the 'and' tree under nodep to leafps, and conjoin its largest
+    // subtrees of fixed-length operands below it; true if all its operands are fixed-length
+    static bool conjoinFixedAndSubtree(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& leafps) {
+        AstSAnd* const andp = andTreeNode(nodep);
+        if (!andp) {
+            std::map<int, std::vector<AstNodeExpr*>> checks;
+            leafps.push_back(nodep);
+            return flattenFixedSeq(nodep, 0, checks);
+        }
+        const size_t lhsBegin = leafps.size();
+        const bool lhsFixed = conjoinFixedAndSubtree(andp->lhsp(), leafps);
+        const size_t rhsBegin = leafps.size();
+        const bool rhsFixed = conjoinFixedAndSubtree(andp->rhsp(), leafps);
+        if (lhsFixed && rhsFixed) return true;
+        // The operands of the other side stay as they are
+        if (lhsFixed) replaceByConjunction(andp->lhsp(), leafps, lhsBegin, rhsBegin);
+        if (rhsFixed) replaceByConjunction(andp->rhsp(), leafps, rhsBegin);
+        return false;
+    }
+    // Replace nodep, an 'and' subtree whose operands are leafps[beginIdx, endIdx), by their
+    // conjunction
+    static void replaceByConjunction(AstNodeExpr* nodep, const std::vector<AstNodeExpr*>& leafps,
+                                     size_t beginIdx, size_t endIdx = SIZE_MAX) {
+        if (!andTreeNode(nodep)) return;
+        if (endIdx == SIZE_MAX) endIdx = leafps.size();
+        const std::vector<AstNodeExpr*> opps{leafps.begin() + beginIdx, leafps.begin() + endIdx};
+        if (AstNodeExpr* const conjp = conjoinFixedSeqList(opps, nodep->fileline())) {
+            nodep->replaceWith(conjp);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        }
     }
 
     // `seq` is a simple ranged sequence `start ##[m:n] end` (start/end boolean,
@@ -2357,10 +2410,12 @@ class SvaNfaBuilder final {
     }
 
 public:
-    // The conjunction of the fixed-length operands of an 'and', or nullptr (see conjoinFixedSeqs)
-    static AstNodeExpr* conjoinFixedAnd(AstSAnd* andp) {
-        if (andp->propertyControl()) return nullptr;
-        return conjoinFixedSeqs(andp->lhsp(), andp->rhsp(), andp->fileline());
+    // Replace each largest 'and' subtree of fixed-length operands in the 'and' tree under
+    // rootp by the conjunction of all its operands at once, so that a long chain is flattened
+    // once instead of once per 'and' (see conjoinFixedSeqList)
+    static void conjoinFixedAndTree(AstSAnd* rootp) {
+        std::vector<AstNodeExpr*> leafps;
+        if (conjoinFixedAndSubtree(rootp, leafps)) replaceByConjunction(rootp, leafps, 0);
     }
     // Whether an 'and' combines its operands' matches, whose threads of one attempt can each
     // fail
@@ -4284,17 +4339,19 @@ class AssertNfaVisitor final : public VNVisitor {
     // An 'and' of fixed-length operands in an antecedent is their conjunction, so that the ends
     // of the antecedent are those of one sequence, as the NFA builds it
     static void conjoinAntecedentAnds(AstNode* propp) {
-        std::vector<AstSAnd*> andps;
-        propp->foreach([&andps](AstImplication* implp) {
-            implp->lhsp()->foreach([&andps](AstSAnd* andp) { andps.push_back(andp); });
+        // The roots of the 'and' trees: 'and's that are not an operand of another one
+        std::vector<AstSAnd*> rootps;
+        propp->foreach([&rootps](AstImplication* implp) {
+            implp->lhsp()->foreach([&rootps](AstSAnd* andp) {
+                if (andp->propertyControl()) return;
+                const AstSAnd* const parentp = VN_CAST(andp->backp(), SAnd);
+                if (!parentp || parentp->propertyControl()) rootps.push_back(andp);
+            });
         });
-        // Inner first, so an 'and' over a conjoined one can be conjoined too, and no 'and'
-        // left is inside a replaced one
-        for (auto it = andps.rbegin(); it != andps.rend(); ++it) {
-            if (AstNodeExpr* const conjp = SvaNfaBuilder::conjoinFixedAnd(*it)) {
-                (*it)->replaceWith(conjp);
-                VL_DO_DANGLING((*it)->deleteTree(), *it);
-            }
+        // Inner first, so an 'and' over a sequence holding a conjoined one can be conjoined
+        // too, and no root left is inside a replaced tree
+        for (auto it = rootps.rbegin(); it != rootps.rend(); ++it) {
+            SvaNfaBuilder::conjoinFixedAndTree(*it);
         }
     }
     static PropertyParts decomposeProperty(AstNode* propp) {
