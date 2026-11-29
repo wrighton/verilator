@@ -7558,9 +7558,22 @@ public:
                               new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
                                          newTypedConstp(flp, m_u32DTypep, 1)}});
             stmtsp->addNext(loopp);
-            AstCExpr* const assertOnp
-                = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
-            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, assertOnp, stmtsp}});
+            // Not the attempts a disable or an $assertkill since the last clock event ends; an
+            // $assertoff leaves the attempts in flight (IEEE 1800-2023 20.11)
+            AstNodeExpr* keepEndp = disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
+                                                       flp, disableExprp->cloneTreePure(false)})
+                                                 : new AstConst{flp, AstConst::BitTrue{}};
+            if (killVarp) {
+                keepEndp = new AstLogAnd{
+                    flp, keepEndp,
+                    new AstEq{flp, new AstVarRef{flp, killVarp, VAccess::READ}, newKillCountp(c)}};
+            }
+            if (abortedp) {
+                keepEndp = new AstLogAnd{
+                    flp, keepEndp,
+                    new AstLogNot{flp, new AstVarRef{flp, abortedp, VAccess::READ}}};
+            }
+            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, keepEndp, stmtsp}});
         }
         V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
         V3Stats::addStatSum("Assertions, NFA attempt group states",
