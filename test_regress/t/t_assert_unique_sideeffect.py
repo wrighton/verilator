@@ -16,6 +16,6 @@ test.compile(verilator_flags2=['--binary', '--assert', '-Wno-SIDEEFFECT', '--sta
 test.execute()
 
 # Each condition or case item of a statement with an impure one, and none of the pure statement
-test.file_grep(test.stats, r'Assertions, lifted unique conditions\s+(\d+)', 27)
+test.file_grep(test.stats, r'Assertions, lifted unique conditions\s+(\d+)', 31)
 
 test.passes()
