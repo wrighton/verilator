@@ -3507,7 +3507,8 @@ class SvaNfaLowering final {
                                        && !c.matchCondp->exists([](const AstNodeExpr* np) {
                                               return np->isMultiCycleSva();
                                           });
-        computeTerminalMatchAndReject(c, sigs, needMatchCount,
+        // Exact counts count each attempt of one thread completing, also of a cover property
+        computeTerminalMatchAndReject(c, sigs, needMatchCount || (countAttempts && c.exactCounts),
                                       needTerminalCount ? &terminalCountp : nullptr);
         if (terminalCountp) {
             // thread_fail_count += final_condition ? 0 : terminal_count;
@@ -3516,7 +3517,7 @@ class SvaNfaLowering final {
                             new AstLogNot{c.flp, sampled(c.matchCondp->cloneTreePure(false))});
         }
         // A cover property replays its pass action for each attempt completing
-        if (countAttempts) sigs.matchCountp = newAttemptMatchCountp(c);
+        if (countAttempts && !c.exactCounts) sigs.matchCountp = newAttemptMatchCountp(c);
 
         // Phase 3a: required-step rejection.
         // Builder only sets m_rejectOnFail on non-clocked Links with m_condp
@@ -4909,6 +4910,15 @@ class AssertNfaVisitor final : public VNVisitor {
     // Reject unsupported shapes.
     // Returns the PropSpec to lower, or nullptr when fully handled here.
     AstPropSpec* prepareAssertionProp(AstNodeCoverOrAssert* assertp) {
+        // ##[m:m] is ##m (IEEE 1800-2023 16.9.2), whatever the widths and signs of the bounds
+        assertp->propp()->foreach([this](AstDelay* delayp) {
+            const AstConst* const minp = VN_CAST(delayp->lhsp(), Const);
+            const AstConst* const maxp
+                = delayp->isRangeDelay() ? VN_CAST(delayp->rhsp(), Const) : nullptr;
+            if (minp && maxp && minp->toUInt() == maxp->toUInt()) {
+                VL_DO_DANGLING(pushDeletep(delayp->rhsp()->unlinkFrBack()), maxp);
+            }
+        });
         if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
             // Blackbox only the ranged eventually, leaving surrounding sequences to the NFA.
             specp->propp()->foreach([this](AstEventually* ep) {
@@ -5101,14 +5111,37 @@ class AssertNfaVisitor final : public VNVisitor {
         // Counting each state's threads evaluates the conditions of its incoming transitions
         // whether or not a thread takes them, so a sequence match item would run again or
         // without its thread (IEEE 1800-2023 16.10); such a property keeps the state bits
+        // A cover property runs its pass statement, and counts its coverage, once for each
+        // attempt succeeding (IEEE 1800-2023 16.14.3)
+        const bool countCovered = coverp && !isCoverSeq && !negated
+                                  && (v3Global.opt.coverageUser() || coverp->passsp());
+        // Those of one thread each, also waiting together in a goto repetition and completing on
+        // one tick, are counted by counting each state's threads, but not under an abort, whose
+        // acceptance and match would be counted apart
+        const bool countCoverThreads
+            = countCovered && !parts.hasImplication
+              && !seqBodyp->exists([](const AstAbortOn*) { return true; });
+        // So are the nonvacuous successes of a cover of an implication whose antecedent, a goto
+        // repetition of a fixed count with one thread for each attempt, is followed by fixed
+        // delays of booleans: attempts waiting together in a state of the antecedent complete
+        // apart (IEEE 1800-2023 16.12.7)
+        const bool countCoverImplication
+            = countCovered && parts.hasImplication && !parts.isFollowedBy
+              && parts.triggerExprp->exists([](const AstSGotoRep*) { return true; })
+              && oneThreadPerAttempt(parts.triggerExprp, false)
+              && oneThreadPerAttempt(seqBodyp, false) && !seqBodyp->exists([](const AstNode* np) {
+                     return VN_IS(np, SGotoRep) || VN_IS(np, SConsRep) || VN_IS(np, AbortOn);
+                 })
+              && !propp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
         const bool exactCounts
-            = replayFails && !parts.hasImplication && oneThreadPerAttempt(seqBodyp, true)
-              && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); });
+            = ((replayFails || countCoverThreads) && !parts.hasImplication
+               && oneThreadPerAttempt(seqBodyp, true)
+               && !seqBodyp->exists([](const AstExprStmt* itemp) { return itemp->isMatchItem(); }))
+              || countCoverImplication;
         const auto signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp, replayFails || countPasses,
             replayFails || countPasses, trackAntecedentEnd, replaySuccesses, countPasses,
-            exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr,
-            coverp && !isCoverSeq && !negated && v3Global.opt.coverageUser());
+            exactCounts, exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr, countCovered);
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp
             = m_loweringp->assembleResult(assertp, negated, result.finalCondp, signals,
