@@ -588,6 +588,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
     VDouble0 m_statValueAssigns;  // Stat: continuous assignments of tristate variables
+    VDouble0 m_statValueNetReads;  // Stat: nets read by those, found tristate one by one
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
 
@@ -2241,11 +2242,26 @@ class TristateVisitor final : public TristateBaseVisitor {
         // A continuous assignment of a variable's value, z included, to a net drives the net
         // with that variable's enable (IEEE 1800-2023 10.3.2), so the net is tristate if the
         // variable is. The graph does not propagate a tristate variable to the logic reading
-        // it, so mark these assignments, then walk the graph again. Not one also reading a net,
-        // as a tristate net's own enable does not include its pulls and other modules' drivers,
-        // and another net may be undriven. Only the assignments graphed, and not removed for a
-        // stronger driver.
-        bool marked = false;
+        // it, so mark these assignments, then walk the graph again. So too for a tristate net of
+        // this module, whose enable is resolved from its drivers, including a net that a marked
+        // assignment makes tristate; but not for a port or a pulled net, whose enable does not
+        // include its pulls and other modules' drivers, nor for another net, which may be
+        // undriven. Only the assignments graphed, and not removed for a stronger driver.
+        std::unordered_set<const AstVar*> pulledps;
+        nodep->foreach([&](const AstPull* pullp) {
+            const AstNode* lhsp = pullp->lhsp();
+            if (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+            if (const AstVarRef* const refp = VN_CAST(lhsp, VarRef)) pulledps.insert(refp->varp());
+        });
+        struct Candidate final {
+            AstAssignW* m_assp;  // The assignment
+            const AstVar* m_lhsVarp;  // The net it assigns
+            size_t m_pendingNets = 0;  // Nets it reads not yet tristate
+            bool m_tristateRead = false;  // Reads something tristate
+        };
+        std::vector<Candidate> candidates;
+        // Candidates by each net they read not yet tristate
+        std::unordered_map<const AstVar*, std::vector<size_t>> readerIndexes;
         nodep->foreach([&](AstAssignW* assp) {
             if (!m_tgraph.isGraphed(assp) || m_tgraph.isTristate(assp)) return;
             const AstNode* lhsp = assp->lhsp();
@@ -2254,17 +2270,49 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (!lhsRefp || !lhsRefp->varp()->isNet()) return;
             std::vector<const AstVar*> readps;
             if (!enabledValueReads(assp->rhsp(), readps)) return;
-            bool tristateVar = false;
             for (const AstVar* const readp : readps) {
-                if (readp->isNet() || readp->isIO()) return;
-                if (m_tgraph.isTristate(readp)) tristateVar = true;
+                if (readp->isIO() || (readp->isNet() && pulledps.count(readp))) return;
             }
-            if (!tristateVar) return;
-            UINFO(9, "     value of tristate variable " << assp);
-            m_tgraph.setTristate(assp);
+            const size_t index = candidates.size();
+            candidates.push_back({assp, lhsRefp->varp()});
+            Candidate& cand = candidates.back();
+            std::unordered_set<const AstVar*> pendingps;
+            for (const AstVar* const readp : readps) {
+                if (m_tgraph.isTristate(readp)) {
+                    cand.m_tristateRead = true;
+                } else if (readp->isNet() && pendingps.insert(readp).second) {
+                    readerIndexes[readp].push_back(index);
+                }
+            }
+            cand.m_pendingNets = pendingps.size();
+        });
+        // Mark each candidate once all the nets it reads are tristate, and it reads something
+        // tristate; a net it makes tristate may let others be marked
+        std::vector<size_t> readyIndexes;
+        for (size_t i = candidates.size(); i-- > 0;) {
+            if (!candidates[i].m_pendingNets && candidates[i].m_tristateRead) {
+                readyIndexes.push_back(i);
+            }
+        }
+        std::unordered_set<const AstVar*> tristatedps;  // Nets made tristate by the marking
+        bool marked = false;
+        while (!readyIndexes.empty()) {
+            const Candidate& cand = candidates[readyIndexes.back()];
+            readyIndexes.pop_back();
+            UINFO(9, "     value of tristate variable " << cand.m_assp);
+            m_tgraph.setTristate(cand.m_assp);
             ++m_statValueAssigns;
             marked = true;
-        });
+            if (!tristatedps.insert(cand.m_lhsVarp).second) continue;
+            const auto it = readerIndexes.find(cand.m_lhsVarp);
+            if (it == readerIndexes.end()) continue;
+            for (const size_t index : it->second) {
+                Candidate& readerr = candidates[index];
+                readerr.m_tristateRead = true;
+                ++m_statValueNetReads;
+                if (!--readerr.m_pendingNets) readyIndexes.push_back(index);
+            }
+        }
         if (marked) m_tgraph.graphWalk(nodep);
     }
     std::unordered_set<const AstVar*> mayBeZVars() {
@@ -4058,6 +4106,7 @@ public:
         UASSERT(m_renPins.empty(), "__ren pin left without its enable");
         V3Stats::addStat("Tristate, Tristate resolved nets", m_statTriSigs);
         V3Stats::addStat("Tristate, Assignments of tristate variables", m_statValueAssigns);
+        V3Stats::addStat("Tristate, Nets read by assignments resolved", m_statValueNetReads);
         V3Stats::addStat("Tristate, External interface rank pairs", m_statIfacePairs);
         V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
     }
