@@ -1,9 +1,21 @@
-%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:17:28: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
-   17 |   initial void'(Foo::get().randomize(x));
-      |                            ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:22:27: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
+   22 |   initial void'(Foo'(foo).randomize(x));
+      |                           ^~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: t/t_randomize_inline_var_ctl_unsup_2.v:17:38: Can't find definition of variable: 'x'
-   17 |   initial void'(Foo::get().randomize(x));
-      |                                      ^
+%Error: t/t_randomize_inline_var_ctl_unsup_2.v:22:37: Can't find definition of variable: 'x'
+   22 |   initial void'(Foo'(foo).randomize(x));
+      |                                     ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:23:34: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
+   23 |   initial void'(Foo'(foo).self().randomize(x));
+      |                                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:24:34: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
+   24 |   initial void'(foo.num().self().randomize(x));
+      |                                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:25:30: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
+   25 |   initial void'(foo.nosuch().randomize(x));
+      |                              ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_randomize_inline_var_ctl_unsup_2.v:26:25: Unsupported: Inline random variable control with 'randomize()' called on complex expressions
+   26 |   initial void'(atask().randomize(x));
+      |                         ^~~~~~~~~
 %Error: Exiting due to
