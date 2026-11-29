@@ -4965,6 +4965,18 @@ void VlRandomizer::clearConstraints() {
     m_uniqueDomains.clear();  // Likewise
     m_frozenPins.clear();  // Likewise re-added
     m_resized.clear();  // Marked again before a solve choosing sizes
+    // What was registered under the arrays clear_elem_vars() named, as they may hold other
+    // objects now, so objects that were removed or replaced are not referenced. Unregistered
+    // here rather than at the first clear_elem_vars() of the next call, which would also
+    // unregister the members of their objects an earlier setup of that call registered by
+    // another path.
+    for (const std::string& arrayName : m_elemVarsCleared) {
+        const std::string prefix = arrayName + ".";
+        auto it = m_vars.lower_bound(prefix);
+        while (it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0) {
+            it = m_vars.erase(it);
+        }
+    }
     m_elemVarsCleared.clear();
     m_tables.clear();
     m_tableHeads.clear();
@@ -4990,22 +5002,10 @@ void VlRandomizer::clearAll() {
 
 bool VlRandomizer::clear_elem_vars(const std::string& arrayName) {
     // Registered as "<arrayName>.<index>.<field>", and again for the objects the array holds
-    // at each randomize(), so objects that were removed or replaced are not referenced. Each
-    // constraint setup naming the array registers it, but only the first clears it, as a later
-    // one would also unregister the members of its objects an earlier one registered.
-    if (!m_elemVarsCleared.emplace(arrayName).second) return false;
-    const std::string prefix = arrayName + ".";
-    auto it = m_vars.lower_bound(prefix);
-    while (it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0) {
-        it = m_vars.erase(it);
-    }
-    // An array of those objects is unregistered with them, so registered again
-    auto clearedIt = m_elemVarsCleared.lower_bound(prefix);
-    while (clearedIt != m_elemVarsCleared.end()
-           && clearedIt->compare(0, prefix.size(), prefix) == 0) {
-        clearedIt = m_elemVarsCleared.erase(clearedIt);
-    }
-    return true;
+    // at each randomize(), as the next clearConstraints() unregisters them. Each constraint
+    // setup naming the array registers it, but only the first, as the others would register
+    // the same.
+    return m_elemVarsCleared.emplace(arrayName).second;
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
