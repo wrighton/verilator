@@ -196,9 +196,6 @@ class V3DfgPeephole final : public DfgVisitor {
         size_t m_generation = 0;  // Generation number of this vertex - for uniqueness check
         size_t m_id = 0;  // Unique vertex ID (0 means unassigned) - for sorting
         bool m_isCachedVertex = false;  // This vertex is the vertex cached for its operation
-        bool m_sinksQueued = false;  // 'replace' put all sinks of this vertex on the work list
-        size_t m_nPoppedSinks = 0;  // Number of sinks taken off the work list since then
-        DfgVertex* m_poppedSinkp = nullptr;  // The first of those, if it is still a sink
     };
 
     // STATE
@@ -345,13 +342,6 @@ class V3DfgPeephole final : public DfgVisitor {
         removeFromIterList(vtxp);
         if (m_iterList.size() > 2 * m_dfg.size()) compactIterList();
 
-        // It might be recorded as a sink taken off the work list, see 'replace'
-        vtxp->foreachSource([&](DfgVertex& src) {
-            VertexInfo& srcInfo = m_vInfo[src];
-            if (srcInfo.m_poppedSinkp == vtxp) srcInfo.m_poppedSinkp = nullptr;
-            return false;
-        });
-
         // Gather source vertices - they might be duplicates, make unique using generation number
         incrementGeneration();
         std::vector<DfgVertex*> srcps;
@@ -429,6 +419,14 @@ class V3DfgPeephole final : public DfgVisitor {
             m_movedSinks.push_back(&dst);
             return false;
         });
+        // Whether the replacement has just one sink, other than the original vertex, see below
+        bool singleOtherSink = false;
+        if (resp->hasSinks() && !resp->hasMultipleSinks()) {
+            resp->foreachSink([&](const DfgVertex& dst) {
+                singleOtherSink = &dst != m_vtxp;
+                return true;
+            });
+        }
         // Replace vertex with the replacement
         m_vtxp->replaceWith(resp);
         // The replacement itself might be an existing vertex that was cached, so it might
@@ -441,31 +439,23 @@ class V3DfgPeephole final : public DfgVisitor {
 
         // Add new vertex to iter list to consider neighborhood
         addToIterList(resp);
-        // Add new vertex and sinks to work list as likely to match. If all other sinks are still
-        // on the work list, add only the moved sinks, as going through all sinks each time
-        // would be quadratic when many vertices are replaced with the same one, e.g. along a
-        // chain.
+        // Add new vertex and the sinks moved to it to work list as likely to match, in the order
+        // of 'resp->foreachSink', which has the moved sinks first, reversed. Its other sinks see
+        // it get more sinks, which matters to a pattern only if it had just one, so add that one
+        // if so, the sink after the moved ones, unless it was deleted with the original vertex.
+        // A variable sink made removable by the original vertex going is revisited from the
+        // iter list. Adding all its sinks each time would be quadratic when many vertices are
+        // replaced with the same one that has other sinks, e.g. along a chain with taps.
         addToWorkList(resp);
-        VertexInfo& respInfo = m_vInfo[resp];
-        if (respInfo.m_sinksQueued && respInfo.m_nPoppedSinks <= 1) {
-            // In the order of 'resp->foreachSink', which has the moved sinks first, reversed
-            for (DfgVertex* const vtxp : vlstd::reverse_view(m_movedSinks)) addToWorkList(vtxp);
-            // Then the other sink taken off the work list since, if any. This gives the same
-            // work list as going through all sinks.
-            if (DfgVertex* const sinkp = respInfo.m_poppedSinkp) {
-                if (sinkp->foreachSource([&](const DfgVertex& src) { return &src == resp; })) {
-                    addToWorkList(sinkp);
-                }
-            }
-        } else {
-            respInfo.m_sinksQueued = true;
+        for (DfgVertex* const vtxp : vlstd::reverse_view(m_movedSinks)) addToWorkList(vtxp);
+        if (singleOtherSink) {
+            size_t nMoved = 0;
             resp->foreachSink([&](DfgVertex& dst) {
+                if (nMoved++ < m_movedSinks.size()) return false;
                 addToWorkList(&dst);
-                return false;
+                return true;
             });
         }
-        respInfo.m_nPoppedSinks = 0;
-        respInfo.m_poppedSinkp = nullptr;
     }
 
     // Create a 32-bit DfgConst vertex
@@ -3623,14 +3613,6 @@ class V3DfgPeephole final : public DfgVisitor {
                 m_workList.pop_back();
                 if (!m_vtxp) continue;  // If removed from worklist (deleted), move on
                 m_vInfo[m_vtxp].m_workListIndex = 0;  // No longer on work list
-                // Record it for sources with all their sinks queued, see 'replace'
-                m_vtxp->foreachSource([&](DfgVertex& src) {
-                    VertexInfo& srcInfo = m_vInfo[src];
-                    if (srcInfo.m_sinksQueued && ++srcInfo.m_nPoppedSinks == 1) {
-                        srcInfo.m_poppedSinkp = m_vtxp;
-                    }
-                    return false;
-                });
 
                 // Variables are special, just visit them, the visit might delete them
                 if (DfgVertexVar* const varp = m_vtxp->cast<DfgVertexVar>()) {
