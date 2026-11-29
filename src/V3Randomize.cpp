@@ -263,6 +263,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstClass*> m_structHandleClassps;
     // Constraints of members cloned into the classes solving them, with their objects' paths
     ClonedConstraints& m_clonedConstraints;
+    // Member paths the constraints of the class being cloned into select through
+    std::set<std::vector<const AstVar*>> m_selectedPaths;
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -329,7 +331,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // Clone into classp the constraints of its IS_RANDOMIZED_GLOBAL members, which classp's
     // randomize() solves
-    void cloneGlobalMemberConstraints(AstClass* classp, FileLine* fl) {
+    void cloneGlobalMemberConstraints(AstClass* classp, FileLine* fl,
+                                      const AstNodeFTaskRef* callp = nullptr) {
+        collectSelectedPaths(classp, callp);
         classp->foreachMember([&](AstClass* const containingClassp, AstVar* const memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
@@ -351,6 +355,38 @@ class RandomizeMarkVisitor final : public VNVisitor {
                                           activeClasses);
             // Delete the temporary VarRef created for constraint cloning
             VL_DO_DANGLING(rootVarRefp->deleteTree(), rootVarRefp);
+        });
+    }
+    // Collect the member paths that the constraints of classp, not clones, and the 'with'
+    // constraints of the randomize() call callp select through: each a member of classp then
+    // the handle members after it, with every prefix
+    void collectSelectedPaths(AstClass* classp, const AstNodeFTaskRef* callp) {
+        m_selectedPaths.clear();
+        classp->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
+            if (!m_clonedConstraints.count(constrp)) addSelectedPaths(constrp, nullptr);
+        });
+        const AstMethodCall* const methodCallp = VN_CAST(callp, MethodCall);
+        if (callp && callp->withp()) {
+            addSelectedPaths(callp->withp(), methodCallp ? methodCallp->fromp() : nullptr);
+        }
+    }
+    // Add the member paths selected in nodep; a path from objp, the object randomized, starts
+    // at the member after it
+    void addSelectedPaths(const AstNode* nodep, const AstNodeExpr* objp) {
+        nodep->foreach([&](const AstMemberRef* refp) {
+            std::vector<const AstVar*> path;
+            const AstNodeExpr* fromp = refp->fromp();
+            while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+                if (objp && fromp->sameTree(objp)) break;
+                path.push_back(fromRefp->varp());
+                fromp = fromRefp->fromp();
+            }
+            const AstVarRef* const rootp = VN_CAST(fromp, VarRef);
+            if (rootp && !(objp && rootp->sameTree(objp))) path.push_back(rootp->varp());
+            std::reverse(path.begin(), path.end());
+            for (auto it = path.begin(); it != path.end(); ++it) {
+                m_selectedPaths.emplace(path.begin(), it + 1);
+            }
         });
     }
     // Mark the classes of the rand class handles in the rand members of unpacked structs that
@@ -567,10 +603,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!memberClassRefp || !memberClassRefp->classp()) continue;
 
             AstClass* nestedClassp = memberClassRefp->classp();
-            if (!activeClasses.insert(nestedClassp).second) continue;
-
             std::vector<AstVar*> newPath = pathToClass;
             newPath.push_back(memberVarp);
+            // A class already on the path is cloned again only for an object a constraint
+            // selects through it, as its own constraints apply to it; that bounds the clones
+            const bool firstOnPath = activeClasses.insert(nestedClassp).second;
+            if (!firstOnPath && !isSelectedPath(rootVarRefp, newPath)) continue;
+
             // Replace all variable references inside the cloned constraint with proper
             // member selections
             for (AstConstraint* const constrp : constraintsToClone(nestedClassp)) {
@@ -578,8 +617,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             cloneNestedConstraintsRecurse(rootVarRefp, nestedClassp, newPath, targetClassp,
                                           activeClasses);
-            activeClasses.erase(nestedClassp);
+            if (firstOnPath) activeClasses.erase(nestedClassp);
         }
+    }
+    // Whether constraints of the class being cloned into select through the member path
+    bool isSelectedPath(const AstVarRef* rootVarRefp, const std::vector<AstVar*>& path) const {
+        std::vector<const AstVar*> key{rootVarRefp->varp()};
+        key.insert(key.end(), path.begin(), path.end());
+        return m_selectedPaths.count(key);
     }
 
     // Get randomized variables from (std::)randomize() arguments
@@ -815,7 +860,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (classp) {
             if (!classp->user1()) classp->user1(IS_RANDOMIZED);
             markMembers(classp);
-            cloneGlobalMemberConstraints(classp, nodep->fileline());
+            cloneGlobalMemberConstraints(classp, nodep->fileline(), nodep);
         }
         if (nodep->classOrPackagep()->name() == "std") {
             m_stdRandCallp = nullptr;
