@@ -9330,9 +9330,14 @@ class AssertNfaVisitor final : public VNVisitor {
                    && (!sexprp->preExprp() || oneThreadPerAttempt(sexprp->preExprp(), false))
                    && oneThreadPerAttempt(sexprp->exprp(), false);
         }
-        // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2); a consecutive repetition
-        // of a multi-cycle sequence is reported as unsupported
-        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) return !repp->maxCountp();
+        // A goto repetition repeats a boolean (IEEE 1800-2023 16.9.2), so one of one count keeps
+        // one thread; a consecutive repetition of a multi-cycle sequence is reported as
+        // unsupported
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            return !repp->maxCountp()
+                   || (maxp && maxp->toUInt() == VN_AS(repp->countp(), Const)->toUInt());
+        }
         if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
             return !repp->maxCountp() && !repp->unbounded();
         }
@@ -9833,14 +9838,17 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool replayThreads = replayFails || replayPasses;
         // Counting threads counts the failed attempts when each attempt has one thread, and
         // the passing ones of an implication whose consequent has one too.
-        // The wait state of an until holds the threads of several attempts, so they are counted,
-        // also after an antecedent starting at most one thread of the attempt, a boolean
+        // The wait state of an until or a goto repetition holds the threads of several attempts,
+        // so they are counted, also after an antecedent starting at most one thread of the
+        // attempt, a boolean
         // So does the sequence lowered as an until, also after antecedents of one match each
         const bool repTail = repTailp && oneThreadPerImplication(seqBodyp);
         const bool countsConsequent
             = !parts.hasImplication
               || (!parts.isFollowedBy
-                  && ((isUntilConsequent(seqBodyp) && isBoolean(parts.triggerExprp))
+                  && (((isUntilConsequent(seqBodyp)
+                        || seqBodyp->exists([](const AstSGotoRep*) { return true; }))
+                       && isBoolean(parts.triggerExprp))
                       || (repTail && oneThreadPerAttempt(parts.triggerExprp, false))));
         // A cover of a property counts its attempts succeeding (IEEE 1800-2023 16.14.3)
         const bool countCovered = coverp && !isCoverSeq && !negated
