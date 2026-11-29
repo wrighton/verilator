@@ -42,6 +42,9 @@ module t;
   `ROW(3, a |-> (b until c))
   `ROW(4, a ##1 b |=> !c)
   `ROW(5, !a ##1 c |-> not (c))
+  // A cover counts the attempts passing nonvacuously
+  int covers = 0;
+  cover property (@(posedge clk) disable iff (cyc > END) a ##1 b |=> !c) covers++;
 
   // The tick an attempt from s of 'b until c' (withp: until_with) is decided, and whether it
   // holds; -1 if it is not decided by END
@@ -61,6 +64,7 @@ module t;
   endfunction
 
   int expPasses[ROWS][CYCLES];
+  int expCovers;
   int expFails[ROWS][CYCLES];
   always @(posedge clk) begin
     if (cyc < CYCLES) begin
@@ -79,7 +83,10 @@ module t;
         // Attempts of rows 4 and 5, deciding by END
         if (!ha[s]) ++expPasses[4][s];
         else if (s + 1 <= END && !hb[s + 1]) ++expPasses[4][s + 1];
-        else if (s + 2 <= END && !hc[s + 2]) ++expPasses[4][s + 2];
+        else if (s + 2 <= END && !hc[s + 2]) begin
+          ++expPasses[4][s + 2];
+          ++expCovers;
+        end
         else if (s + 2 <= END) ++expFails[4][s + 2];
         if (ha[s]) ++expPasses[5][s];
         else if (s + 1 <= END && !hc[s + 1]) ++expPasses[5][s + 1];
@@ -109,6 +116,7 @@ module t;
           end
         end
       end
+      `checkd(covers, expCovers);
       $write("*-* All Finished *-*\n");
       $finish;
     end
