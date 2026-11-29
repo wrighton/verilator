@@ -3,14 +3,6 @@
    36 |   assert property (@(posedge clk) a |-> b [=1] ##1 c);
       |                                                ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:19:38: Unsupported: sequence 'and' in a property with nonconsecutive repetition
-                                                          : ... note: In instance 't'
-   19 |   assert property (@(posedge clk) (a and b) |-> c [=1]);
-      |                                      ^~~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:20:38: Unsupported: 'intersect' in a property with nonconsecutive repetition
-                                                          : ... note: In instance 't'
-   20 |   assert property (@(posedge clk) (a intersect b) |-> c [=1]);
-      |                                      ^~~~~~~~~
 %Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:21:38: Unsupported: sequence 'or' in a property with nonconsecutive repetition
                                                           : ... note: In instance 't'
    21 |   assert property (@(posedge clk) (a or b) |-> c [=1]);
@@ -19,10 +11,6 @@
                                                           : ... note: In instance 't'
    22 |   assert property (@(posedge clk) (a throughout b) |-> c [=1]);
       |                                      ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:23:38: Unsupported: 'within' in a property with nonconsecutive repetition
-                                                          : ... note: In instance 't'
-   23 |   assert property (@(posedge clk) (a within b) |-> c [=1]);
-      |                                      ^~~~~~
 %Error-UNSUPPORTED: t/t_assert_nonconsec_seq_unsup.v:24:37: Unsupported: ranged consecutive repetition in a property with nonconsecutive repetition
                                                           : ... note: In instance 't'
    24 |   assert property (@(posedge clk) a [*1:2] |-> c [=1]);
