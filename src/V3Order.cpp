@@ -75,6 +75,7 @@
 
 #include "V3OrderInternal.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 #include <memory>
 #include <vector>
@@ -111,6 +112,13 @@ AstCFunc* V3Order::order(const std::vector<V3Sched::ProcessList*>& logic,  //
     // Build the OrderGraph
     const std::unique_ptr<OrderGraph> graph
         = buildOrderGraph(trigKit, trigVscp, logic, cgRefBindings, vifReads, parallel);
+    if (v3Global.opt.stats()) {
+        size_t nVarVertices = 0;
+        for (const V3GraphVertex& vtx : graph->vertices()) {
+            if (vtx.is<OrderVarVertex>()) ++nVarVertices;
+        }
+        V3Stats::addStatSum("Scheduling, ordering variable vertices", nVarVertices);
+    }
     // Order it
     orderOrderGraph(*graph, tag);
     // Assign sensitivity domains to combinational logic
