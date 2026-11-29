@@ -1308,6 +1308,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_withp);
         m_withp = nodep;
+        // A static rand member of another class is random in the inline constraints of a
+        // randomize() only where the object randomized reaches it (IEEE 1800-2023 18.4)
+        VL_RESTORER(m_constraintClassp);
+        if (const AstMethodCall* const callp = VN_CAST(nodep->backp(), MethodCall)) {
+            m_constraintClassp
+                = VN_AS(callp->fromp()->dtypep()->skipRefp(), ClassRefDType)->classp();
+        }
         if (m_stdRandCallp && nodep == m_stdRandCallp->withp()) m_inStdWith = true;
         iterateChildrenConst(nodep);
         m_inStdWith = false;
@@ -1428,6 +1435,8 @@ class CaptureVisitor final : public VNVisitor {
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     AstVar* m_thisp = nullptr;  // Variable for outer context's object, if necessary
     const bool m_randomizesThis;  // True for randomize() in class method
+    // Static members of other classes some reference marks random, see getVarRefCaptureMode
+    std::unordered_set<const AstVar*> m_randomStatics;
 
     // METHODS
 
@@ -1499,6 +1508,12 @@ class CaptureVisitor final : public VNVisitor {
         if (varIsParam) return CaptureMode::CAP_VALUE;
         // Static var in function (will not be inlined, because it's in class)
         if (callerIsClass && varIsFuncLocal) return CaptureMode::CAP_VALUE;
+        // A random static member of a class other than the caller's, one the object randomized
+        // reaches through rand handles (IEEE 1800-2023 18.4), is referenced directly, so the
+        // solution is written to it, and a foreach over it sees its size after a size solve
+        if (varClassp && !varIsFieldOfCaller && m_randomStatics.count(varRefp->varp())) {
+            return CaptureMode::CAP_NO;
+        }
         // Static class members don't need 'this' capture;
         // V3Class will move both the function and the member to __Vclpkg
         if (varIsFieldOfCaller && varRefp->varp()->lifetime().isStatic())
@@ -1657,6 +1672,13 @@ public:
         : m_callerp{callerp}
         , m_targetp{targetp}
         , m_randomizesThis{randomizesThis} {
+        // Collected first, so an unmarked reference to one, as a foreach header, is not captured
+        nodep->foreachAndNext([&](const AstVarRef* refp) {
+            if (refp->user1() && refp->varp()->lifetime().isStatic()
+                && VN_IS(refp->varp()->user2p(), Class)) {
+                m_randomStatics.emplace(refp->varp());
+            }
+        });
         iterateAndNextNull(nodep);
     }
 
