@@ -140,6 +140,8 @@ static void foreachSolverElemField(const AstClass* classp, T_Func f) {
         for (AstNode* const mnodep : cp->memberspList()) {
             AstVar* const memberVarp = VN_CAST(mnodep, Var);
             if (!memberVarp || !memberVarp->rand().isRandomizable()) continue;
+            // A static member is one variable for all the objects, of its class
+            if (memberVarp->lifetime().isStatic()) continue;
             const AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
             if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()) continue;
             f(memberVarp);
@@ -2813,9 +2815,9 @@ private:
     }
 
     // Solver name of the variable referenced by the selects and array elements in 'nodep'
-    static AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) {
+    AstNodeExpr* buildNamePrefix(FileLine* fl, const AstNodeExpr* const nodep) const {
         if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, refp->name()};
+            return new AstConst{fl, AstConst::String{}, solverVarName(refp)};
         }
 
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
@@ -2845,8 +2847,8 @@ private:
 
     // Solver name of a solve-before variable reference, as a string expression.
     // Handles simple vars, struct selects, and array element selects (for foreach).
-    static AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
-                                      const std::string selName) {
+    AstNodeExpr* buildPathExpr(FileLine* const fl, const AstNodeExpr* nodep,
+                               const std::string selName) const {
         AstNodeExpr* const namep = buildNamePrefix(fl, nodep);
         if (selName.empty()) return namep;
         return new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "." + selName}};
@@ -2859,7 +2861,7 @@ private:
         return nodeSelp->fromp();
     }
     // Solver name of element select selp (see elemSelFromp), nullptr if unsupported
-    static AstNodeExpr* buildArraySelNameExpr(FileLine* fl, const AstNodeExpr* selp) {
+    AstNodeExpr* buildArraySelNameExpr(FileLine* fl, const AstNodeExpr* selp) {
         AstNodeExpr* indexp = nullptr;
         AstNodeExpr* const fromp = elemSelFromp(selp, indexp);
         AstNodeExpr* fromIndexp = nullptr;
@@ -2867,7 +2869,7 @@ private:
         if (elemSelFromp(fromp, fromIndexp)) {
             prefixp = buildArraySelNameExpr(fl, fromp);  // Of a multi-dimensional array
         } else if (const AstVarRef* const vp = VN_CAST(fromp, VarRef)) {
-            prefixp = new AstConst{fl, AstConst::String{}, vp->name()};
+            prefixp = new AstConst{fl, AstConst::String{}, solverVarName(vp)};
         } else if (const AstMemberRef* const mp = VN_CAST(fromp, MemberRef)) {
             prefixp = new AstConst{fl, AstConst::String{}, buildMemberPath(mp)};
         }
@@ -2887,7 +2889,8 @@ private:
     // Returns nullptr for unsupported expression types.
     AstNodeExpr* buildSolveBeforeNameExpr(FileLine* fl, AstNodeExpr* exprp) {
         if (const AstVarRef* const varrefp = VN_CAST(exprp, VarRef)) {
-            return new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(varrefp->name())};
+            return new AstConst{fl, AstConst::String{},
+                                SmtUtil::smtSymbol(solverVarName(varrefp))};
         }
         // Handle MemberRef or StructSel (V3Width converts MemberRef -> StructSel for structs)
         if (AstNodeExpr* const selFromp = getSelFromp(exprp)) {
@@ -2898,7 +2901,7 @@ private:
             }
             // Static member path (obj.field)
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
-                return new AstConst{fl, AstConst::String{}, vp->name() + "." + selName};
+                return new AstConst{fl, AstConst::String{}, solverVarName(vp) + "." + selName};
             }
             if (VN_IS(selFromp, MemberRef) || VN_IS(selFromp, StructSel)
                 || VN_IS(selFromp, DynArraySel) || VN_IS(selFromp, QueueSel)) {
@@ -4431,6 +4434,19 @@ private:
         return m_classp && varp->lifetime().isStatic() && declClassp
                && !AstClass::isClassRelated(m_classp, declClassp);
     }
+    // The solver variable name of a foreign static: by the name of its class with the scopes
+    // declaring it, as $typename gives it, as an identifier, so a static of the same name of
+    // another class, or of a class of the same name of another package, and this object's
+    // variables are other variables. No other solver name starts with "__Vstatic.", as a
+    // variable's name has no '.'.
+    static std::string foreignStaticName(const AstVar* varp) {
+        const AstClass* const classp = VN_AS(varp->user2p(), Class);
+        return "__Vstatic." + AstNode::encodeName(classp->dtypeName(true)) + "." + varp->name();
+    }
+    // The solver variable name of a variable referenced by itself, not as a member of an object
+    std::string solverVarName(const AstNodeVarRef* refp) const {
+        return isForeignStatic(refp->varp()) ? foreignStaticName(refp->varp()) : refp->name();
+    }
 
     AstBegin* getInitp(AstVar* const varp, const bool memberrefOrStructSel,
                        AstNodeModule* const classp) const {
@@ -4467,8 +4483,7 @@ private:
                                       AstVar* const iterVarp, const bool isUnpackedClassRefArray,
                                       AstNodeExpr* const arrayRefp, AstIf* const ifNonNullp,
                                       AstClassRefDType* elemClassRefDtp,
-                                      AstNodeExpr* const activep,
-                                      AstNodeExpr* const elemReadp) const {
+                                      AstNodeExpr* const activep, AstNodeExpr* const elemReadp) {
         FileLine* const fl = arrayRefp->fileline();
         const std::string idxFmt
             = isUnpackedClassRefArray ? "%0x" : keyHexFormat(iterVarp->dtypep()->skipRefp());
@@ -4558,6 +4573,29 @@ private:
                     = AstNode::addNext(fieldModesp, new AstIf{fl, modep, enablep, frozenp});
             }
         });
+        // The static members of the objects, one variable for all of them, registered as a
+        // static member of another class, when an object of the class is not null
+        for (const AstClass* cp = elemClassp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            for (AstNode* const mnodep : cp->memberspList()) {
+                AstVar* const memberVarp = VN_CAST(mnodep, Var);
+                if (!memberVarp || !memberVarp->rand().isRandomizable()
+                    || !memberVarp->lifetime().isStatic()) {
+                    continue;
+                }
+                const AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
+                if (VN_IS(memberDtp, ClassRefDType) || memberDtp->isNonPackedArray()
+                    || !isForeignStatic(memberVarp)) {
+                    continue;
+                }
+                AstNodeModule* const ownerp = VN_AS(memberVarp->user2p(), NodeModule);
+                AstBegin* const regp = new AstBegin{fl, "", nullptr, true};
+                const RandomizeMode randMode = {.asUQuad = memberVarp->user1()};
+                createSolverVarHandle(memberVarp, false, false, true, randMode, nullptr,
+                                      foreignStaticName(memberVarp), ownerp, ownerp, regp);
+                ifNonNullp->addThensp(regp);
+            }
+        }
         // The fields of the objects of an inactive array are not written back
         if (enablesp) {
             ifNonNullp->addThensp(new AstIf{fl, activep->cloneTree(false), enablesp, disablesp});
@@ -4568,7 +4606,7 @@ private:
 
     void createSolverArrayHandle(AstVar* const varp, AstClassRefDType* elemClassRefDtp,
                                  AstNodeExpr* const arrayRefp, const bool isUnpackedClassRefArray,
-                                 const std::string& smtName) const {
+                                 const std::string& smtName) {
         // arrayRefp is the array of this or of a member object, consumed
         FileLine* const fl = varp->fileline();
         AstClass* const elemClassp = elemClassRefDtp->classp();
@@ -5147,11 +5185,11 @@ private:
             if (memberRefp) smtName = buildMemberPath(memberRefp);
 
             // Above functions returned empty string, unrecognized node type,
-            // Using nodep->name();
-            if (smtName == "") smtName = SmtUtil::smtSymbol(nodep->name());
+            // so named as the variable referenced by itself
+            if (smtName == "") smtName = SmtUtil::smtSymbol(solverVarName(nodep));
         } else {
             // No MemberRef, StructSel, element select or CMethodHard: just variable name
-            smtName = SmtUtil::smtSymbol(nodep->name());
+            smtName = SmtUtil::smtSymbol(solverVarName(nodep));
         }
         // Recorded so the runtime can tell constraints naming only randc variables apart
         // (#8058). A name matching no registered variable, as a nested access path formatted
