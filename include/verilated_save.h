@@ -305,14 +305,6 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, std::string& r
     // cppcheck-suppress cstyleCast  // NOLINTNEXTLINE(google-readability-casting)
     return os.read((void*)(rhs.data()), len);
 }
-
-// A loop's position is not state; a restored loop finds its next element by index
-inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssocCursor&) { return os; }
-inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssocCursor& rhs) {
-    rhs = VlAssocCursor{};
-    return os;
-}
-
 // Save only semantic state (including field ownership in the flags word). The
 // known mask and live context registration belong to the constructed model.
 inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertControl& rhs) {
@@ -329,6 +321,13 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertContro
     return os;
 }
 
+// A loop's position is not state; a restored loop finds its next element by index
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssocCursor&) { return os; }
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssocCursor& rhs) {
+    rhs = VlAssocCursor{};
+    return os;
+}
+
 // Cached target pointers belong to the constructed model, not to the saved state.
 inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertCtlTable&) {
     return os;
@@ -341,7 +340,7 @@ inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertAtte
     os << groups;
     for (const VlAssertAttempts::Group& group : rhs.m_groups) {
         os << group.m_count << group.m_antecedent << group.m_first << group.m_obligations
-           << group.m_matched;
+           << group.m_matched << group.m_failOffCount;
     }
     const uint32_t threads = static_cast<uint32_t>(rhs.m_threads.size());
     os << threads;
@@ -355,7 +354,7 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
     rhs.m_groups.resize(groups);
     for (VlAssertAttempts::Group& group : rhs.m_groups) {
         os >> group.m_count >> group.m_antecedent >> group.m_first >> group.m_obligations
-            >> group.m_matched;
+            >> group.m_matched >> group.m_failOffCount;
     }
     uint32_t threads = 0;
     os >> threads;
