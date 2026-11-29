@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -280,7 +281,16 @@ class VlRandomizer VL_NOT_FINAL {
     // Previously used values per randc variable element, keyed by its solver term
     // (exclusion-based cycling)
     std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
+    // On a solve unsatisfiable with randc exclusions, the groups of vars whose cycles to try
+    // restarting (nextRandcTrial)
+    std::vector<std::vector<std::string>> m_randcTrials;  // Tried from the back
+    std::set<std::string> m_randcSuppressed;  // The vars whose exclusions the retry leaves out
+    bool m_randcTrialsStarted = false;  // m_randcTrials was built for this solve
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
+    // Names of the static randc variables, whose cycles all objects of their class share
+    std::unordered_set<std::string> m_randcStaticNames;
+    // Per static randc variable, hash of its constraints when its history was valid
+    std::unordered_map<std::string, size_t> m_randcStaticHashes;
     std::vector<std::pair<std::string, std::string>>
         m_solveBefore;  // Solve-before ordering pairs (beforeVar, afterVar)
     bool m_checkOnly = false;  // Set for randomize(null)
@@ -315,7 +325,13 @@ class VlRandomizer VL_NOT_FINAL {
     void reportUnsatCore(VlSolverSession& sess);
     void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
     void recordRandcValues();  // Record solved randc values for future exclusion
-    size_t hashConstraints(const std::vector<std::string>& extras, bool randcOnly = false) const;
+    bool nextRandcTrial();  // After an unsatisfiable solve, the next randc cycle to restart
+    // The solver terms keying the used values of the elements of a randc variable
+    void randcTerms(const std::string& name, std::vector<std::string>& termsr) const;
+    void clearRandcValues();  // Restart the cycles of the randc variables but the static ones
+    // randcNamesp: only the constraints on, and the variables of, these randc variables
+    size_t hashConstraints(const std::vector<std::string>& extras,
+                           const std::set<std::string>* randcNamesp = nullptr) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve = false);
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string> buildUniqueExprs() const;
@@ -398,8 +414,13 @@ public:
     void randc_history_from(const VlRandomizer& other) {
         m_randcUsedValues = other.m_randcUsedValues;
         m_randcConstraintHash = other.m_randcConstraintHash;
+        m_randcStaticHashes = other.m_randcStaticHashes;
         m_sizeSolved = other.m_sizeSolved;
     }
+    /// Continue the cycles of the static randc variables from the randomizer of their class
+    void randc_static_from(const VlRandomizer& other);
+    /// Keep the cycles of the static randc variables in the randomizer of their class
+    void randc_static_to(VlRandomizer& other) const;
 
     // ---  Process the key for associative array  ---
 
@@ -975,6 +996,7 @@ public:
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
+    void markRandcStatic(const std::string& name);  // Mark a static randc variable
     void solveBefore(const std::string& beforeName,
                      const std::string& afterName);  // Register solve-before ordering
     void set_randmode(const VlQueue<CData>& randmode) { m_randmodep = &randmode; }
