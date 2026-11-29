@@ -180,6 +180,39 @@ class Several;
   constraint c_arm {m == (first.v > 3 ? second.v : 7'd1);}
 endclass
 
+// A state operand of a guard reading random variables decides it also for the state operands
+// of its random operands
+class Nested;
+  Item a;
+  Item b;
+  Item c;
+  Item d;
+  rand int x, y;
+  rand bit [6:0] k;
+  rand bit [6:0] m;
+  rand bit [6:0] n;
+  constraint c_and {((x < y || a.v > 3 || b.v > 3) && c.v > 3) -> k == 1;}
+  constraint c_or {((x < y && a.v > 3 && b.v > 3) || c.v > 3) -> m == 1;}
+  constraint c_deep {(((x < y || a.v > 3 || b.v > 3) && d.v > 3) || c.v > 3) -> n == 1;}
+  constraint c_if {if ((x < y || a.v > 3 || b.v > 3) && c.v > 3) k == 2; else k == 3;}
+endclass
+
+// As does a random operand its own state operand decides, also through '!'
+class Decided;
+  Item a;
+  Item b;
+  rand bit r;
+  rand bit s;
+  rand bit [6:0] k;
+  rand bit [6:0] m;
+  rand bit [6:0] n;
+  rand bit [6:0] p;
+  constraint c_up {((a.v > 3 && (r || a.v > 3)) || b.v > 3) -> k == 1;}
+  constraint c_not {(!(r || a.v > 3) && b.v > 3) -> m == 1;}
+  constraint c_two {(!(r || s || a.v > 3) && b.v > 3) -> n == 1;}
+  constraint c_implied {((r -> a.v > 3) || b.v > 3) -> p == 1;}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -232,6 +265,8 @@ module t;
     automatic GuardForms gf = new;
     automatic GuardIfElse gi = new;
     automatic Several sv = new;
+    automatic Nested ne = new;
+    automatic Decided de = new;
     automatic Consequent cq = new;
     automatic Example1 e1 = new;
     automatic Example2 e2 = new;
@@ -417,6 +452,57 @@ module t;
     `checkd(randomize_result, 1);
     `checkd(sv.k, 7'd1);
     `checkd(sv.m, 7'd4);
+    // Test: nested state operands decided by state operands of enclosing chains
+    ne.c = new;
+    ne.d = new;
+    ne.d.v = 7'd5;
+    ne.c.v = 7'd2;
+    ne.c_or.constraint_mode(0);
+    ne.c_deep.constraint_mode(0);
+    ne.c_if.constraint_mode(0);
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 1);
+    ne.c.v = 7'd5;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 0);
+    ne.c_and.constraint_mode(0);
+    ne.c_or.constraint_mode(1);
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(ne.m, 7'd1);
+    ne.c.v = 7'd2;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 0);
+    ne.c_or.constraint_mode(0);
+    ne.c_deep.constraint_mode(1);
+    ne.c.v = 7'd5;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(ne.n, 7'd1);
+    ne.c.v = 7'd2;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 0);
+    ne.d.v = 7'd1;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 1);
+    ne.c_deep.constraint_mode(0);
+    ne.c_if.constraint_mode(1);
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(ne.k, 7'd3);
+    ne.c.v = 7'd5;
+    randomize_result = ne.randomize();
+    `checkd(randomize_result, 0);
+    // Test: random operands decided by their own state operands
+    de.a = new;
+    de.a.v = 7'd5;
+    randomize_result = de.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(de.k, 7'd1);
+    `checkd(de.p, 7'd1);
+    de.a.v = 7'd2;
+    randomize_result = de.randomize();
+    `checkd(randomize_result, 0);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
