@@ -1120,6 +1120,7 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
     AstVar* const pendingp = newReactiveTemp(site, names, "Pending",
                                              killChecks ? site.modp->findUInt64DType()
                                                         : site.modp->findUInt32DType());
+    pendingp->setAssertActionPending();
     const auto newPendingRefp
         = [&](VAccess access) { return new AstVarRef{flp, pendingp, access}; };
     if (killChecks) {
@@ -1203,6 +1204,91 @@ AstNodeStmt* V3AssertReactive::newPending(const Site& site, AstNodeStmt* actions
     stmtp->add(newKillCountp(site));
     stmtp->add(");");
     return stmtp;
+}
+
+//######################################################################
+// Remove pending actions of assertions whose evaluation was optimized away
+
+class AssertDropUnreachedVisitor final : public VNVisitor {
+    // NODE STATE
+    //  AstVarScope::user1()  -> bool. A pending count made pending outside the runners
+    //  AstAlwaysReactive::user2()  -> bool. Runs a pending count made pending elsewhere
+    const VNUser1InUse m_inuser1;
+    const VNUser2InUse m_inuser2;
+
+    // A reference of a runner to a pending count, with where it is
+    struct RunnerRef final {
+        AstVarRef* refp;  // The reference
+        AstAlwaysReactive* runnerp;  // Its runner
+        AstNodeStmt* stmtp;  // Its loop or statement to drop with the count, or nullptr
+    };
+    std::vector<RunnerRef> m_runnerRefs;
+    AstAlwaysReactive* m_runnerp = nullptr;  // Current runner
+    AstNodeStmt* m_stmtp = nullptr;  // Current loop or statement of the runner
+    size_t m_statDropped = 0;  // Statistic tracking
+
+    void visit(AstAlwaysReactive* nodep) override {
+        VL_RESTORER(m_runnerp);
+        m_runnerp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstLoop* nodep) override {
+        VL_RESTORER(m_stmtp);
+        if (m_runnerp && !m_stmtp) m_stmtp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstCStmt* nodep) override {
+        VL_RESTORER(m_stmtp);
+        if (m_runnerp && !m_stmtp) m_stmtp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        if (!nodep->varp()->isAssertActionPending()) return;
+        if (m_runnerp) {
+            m_runnerRefs.push_back({nodep, m_runnerp, m_stmtp});
+        } else if (nodep->access().isWriteOrRW()) {
+            nodep->varScopep()->user1(true);
+        }
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    explicit AssertDropUnreachedVisitor(AstNetlist* netlistp) {
+        iterate(netlistp);
+        for (const RunnerRef& ref : m_runnerRefs) {
+            if (ref.refp->varScopep()->user1()) ref.runnerp->user2(true);
+        }
+        // A runner of only counts never made pending goes as a whole; else a count never made
+        // pending reads as 0, and its loop and check go, so later passes remove the rest
+        std::unordered_set<AstNode*> dropps;
+        std::unordered_set<const AstVarScope*> countps;
+        for (const RunnerRef& ref : m_runnerRefs) {
+            if (ref.refp->varScopep()->user1()) continue;
+            if (countps.emplace(ref.refp->varScopep()).second) ++m_statDropped;
+            dropps.emplace(ref.runnerp->user2() ? static_cast<AstNode*>(ref.stmtp)
+                                                : static_cast<AstNode*>(ref.runnerp));
+        }
+        for (const RunnerRef& ref : m_runnerRefs) {
+            if (ref.refp->varScopep()->user1() || !ref.runnerp->user2() || ref.stmtp) continue;
+            UASSERT_OBJ(ref.refp->access().isReadOnly(), ref.refp,
+                        "Pending count written outside its loop or check");
+            ref.refp->replaceWith(
+                new AstConst{ref.refp->fileline(), AstConst::DTyped{}, ref.refp->dtypep()});
+            VL_DO_DANGLING(pushDeletep(ref.refp), ref.refp);
+        }
+        for (AstNode* const nodep : dropps) {
+            if (nodep) VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+        }
+    }
+    ~AssertDropUnreachedVisitor() override {
+        V3Stats::addStatSum("Assertions, Reactive action sites dropped", m_statDropped);
+    }
+};
+
+void V3AssertReactive::dropUnreached(AstNetlist* nodep) {
+    UINFO(2, __FUNCTION__ << ":");
+    { AssertDropUnreachedVisitor{nodep}; }
+    V3Global::dumpCheckGlobalTree("assert-drop", 0, dumpTreeEitherLevel() >= 3);
 }
 
 bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {

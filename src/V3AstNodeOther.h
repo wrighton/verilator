@@ -2642,6 +2642,7 @@ class AstVar final : public AstNode {
     bool m_ignorePostWrite : 1;  // Ignore writes in 'Post' blocks during ordering
     bool m_ignoreSchedWrite : 1;  // Ignore writes in scheduling (for special optimizations)
     bool m_ignoreSchedRead : 1;  // Ignore reads in ordering, its readers' regions order them
+    bool m_isAssertActionPending : 1;  // Counts pending concurrent assertion actions (V3Assert)
     bool m_dfgTriLowered : 1;  // Signal/temporary introduced by tristate lowering
     bool m_dfgAllowMultidriveTri : 1;  // Allow DFG MULTIDRIVEN warning for intentional tri nets
     bool m_globalConstrained : 1;  // Global constraint per IEEE 1800-2023 18.5.8
@@ -2723,6 +2724,7 @@ class AstVar final : public AstNode {
         m_ignorePostWrite = false;
         m_ignoreSchedWrite = false;
         m_ignoreSchedRead = false;
+        m_isAssertActionPending = false;
         m_dfgTriLowered = false;
         m_dfgAllowMultidriveTri = false;
         m_globalConstrained = false;
@@ -2956,6 +2958,8 @@ public:
     void setIgnoreSchedWrite() { m_ignoreSchedWrite = true; }
     bool ignoreSchedRead() const { return m_ignoreSchedRead; }
     void setIgnoreSchedRead() { m_ignoreSchedRead = true; }
+    bool isAssertActionPending() const { return m_isAssertActionPending; }
+    void setAssertActionPending() { m_isAssertActionPending = true; }
     bool dfgTriLowered() const { return m_dfgTriLowered; }
     void setDfgTriLowered() { m_dfgTriLowered = true; }
     bool dfgAllowMultidriveTri() const { return m_dfgAllowMultidriveTri; }
