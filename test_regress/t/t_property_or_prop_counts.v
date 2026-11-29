@@ -31,6 +31,7 @@ module t (
   int n_fail11 = 0, n_fail12 = 0, n_pass11 = 0, n_pass12 = 0;
   int n_fail13 = 0, n_pass13 = 0, n_fail14 = 0, n_pass14 = 0, n_fail15 = 0, n_pass15 = 0;
   int n_fail16 = 0, n_pass16 = 0, n_fail17 = 0, n_pass17 = 0, n_fail18 = 0, n_pass18 = 0;
+  int n_fail19 = 0, n_pass19 = 0, n_fail20 = 0, n_pass20 = 0, n_fail21 = 0, n_pass21 = 0;
 
   // An implication with a boolean operand
   assert property (@(posedge clk) disable iff (cyc > END) (a |-> ##1 b) or c)
@@ -126,6 +127,18 @@ module t (
                    b or (reject_on (e) (accept_on (a) (reject_on (d) (c |-> b)))))
     ++n_pass18;
   else ++n_fail18;
+  // A reject_on of a sequence, whose attempts can be rejected together
+  assert property (@(posedge clk) disable iff (cyc > END) a or (sync_reject_on (e) (c ##1 b)))
+    ++n_pass19;
+  else ++n_fail19;
+  // Through a delay ring, whose threads the abort accepts together
+  assert property (@(posedge clk) disable iff (cyc > END) a or (accept_on (e) (c ##2 b)))
+    ++n_pass20;
+  else ++n_fail20;
+  // A repetition ending on the tick of the abort, which decides the attempt
+  assert property (@(posedge clk) disable iff (cyc > END) a or (reject_on (e) (b [*2])))
+    ++n_pass21;
+  else ++n_fail21;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -140,9 +153,8 @@ module t (
     if (cyc == END + 3) begin
       automatic int e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0, e7 = 0, e8 = 0, e10 = 0;
       automatic int e11 = 0, e12 = 0, p11 = 0, p12 = 0, e13 = 0, p13 = 0, e14 = 0, p14 = 0;
-      automatic int e15 = 0, p15 = 0, t15 = 0, e16 = 0, p16 = 0, e17 = 0, p17 = 0;
-      automatic int e18 = 0, p18 = 0;
-      automatic bit pass15[END + 4];
+      automatic int e15 = 0, p15 = 0, e16 = 0, p16 = 0, e17 = 0, p17 = 0;
+      automatic int e18 = 0, p18 = 0, e19 = 0, p19 = 0, e20 = 0, p20 = 0, e21 = 0, p21 = 0;
       // Count the failures of attempts started on cycle s on the cycles they fail, up to END
       for (int s = 0; s <= END; ++s) begin
         if (!hc[s] && ha[s] && !hb[s+1] && s < END) ++e1;
@@ -166,16 +178,23 @@ module t (
         else ++p17;
         if (!hb[s] && (he[s] || (!ha[s] && (hd[s] || hc[s])))) ++e18;
         else ++p18;
+        if (ha[s]) ++p19;
+        else if (he[s] || !hc[s]) ++e19;
+        else if (s < END && (he[s+1] || !hb[s+1])) ++e19;
+        else if (s < END) ++p19;
+        if (ha[s] || he[s]) ++p20;
+        else if (!hc[s]) ++e20;
+        else if (s < END && he[s+1]) ++p20;
+        else if (s + 1 < END && (he[s+2] || hb[s+2])) ++p20;
+        else if (s + 1 < END) ++e20;
+        if (ha[s]) ++p21;
+        else if (he[s] || !hb[s]) ++e21;
+        else if (s < END && (he[s+1] || !hb[s+1])) ++e21;
+        else if (s < END) ++p21;
         // Accepted on the tick e holds, before c ##1 b fails
-        if (ha[s] || he[s]) begin
-          ++p15;
-          pass15[s] = 1;
-        end
+        if (ha[s] || he[s]) ++p15;
         else if (!hc[s]) ++e15;
-        else if (s < END && (he[s+1] || hb[s+1])) begin
-          ++p15;
-          pass15[s+1] = 1;
-        end
+        else if (s < END && (he[s+1] || hb[s+1])) ++p15;
         else if (s < END) ++e15;
         if (hd[s] && !hc[s]) ++e11;
         else ++p11;
@@ -210,16 +229,19 @@ module t (
       `checkd(n_fail13, e13);
       `checkd(n_pass13, p13);
       `checkd(n_fail15, e15);
-      // Known limit: attempts passing on one tick pass once
-      for (int k = 0; k <= END; ++k) t15 += pass15[k];
-      `checkd(n_pass15, t15);
-      `checkd(p15, 288);
+      `checkd(n_pass15, p15);
       `checkd(n_pass16, p16);
       `checkd(n_fail17, e17);
       `checkd(n_pass17, p17);
       `checkd(n_fail16, e16);
       `checkd(n_fail18, e18);
       `checkd(n_pass18, p18);
+      `checkd(n_fail19, e19);
+      `checkd(n_pass19, p19);
+      `checkd(n_fail20, e20);
+      `checkd(n_pass20, p20);
+      `checkd(n_fail21, e21);
+      `checkd(n_pass21, p21);
       `checkd(n_pass14, p14);
       // Known limit: a reject_on whose condition is that of a reject_on outside it never fires
       // on its own (see abortFireExpr), and with the levels of an accept_on between them some
