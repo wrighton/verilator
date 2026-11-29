@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_randomize_static_size_unsup.v:44:8: Unsupported: Constraint on a member of a rand member object in a class whose randomize() solves the size of a static array of another class.
+   44 |     p0.leaf == 7'd27;
+      |        ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
