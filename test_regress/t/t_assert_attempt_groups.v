@@ -113,6 +113,11 @@ module t;
   assert property (@(posedge clk) a [-> 2] |=> not not (b ##1 c))
   else f_not_not_fail_only++;
   cover property (@(posedge clk) a [-> 2] |=> not not (b ##1 c)) c_not_not++;
+  // An empty match of the antecedent of |=> starts no consequent
+  int p_empty_ante = 0, f_empty_ante = 0, c_empty_ante = 0;
+  assert property (@(posedge clk) (a [* 0:1] or b [-> 1]) |=> c) p_empty_ante++;
+  else f_empty_ante++;
+  cover property (@(posedge clk) (a [* 0:1] or b [-> 1]) |=> c) c_empty_ante++;
   int c_goto_range = 0, c_noncons = 0, c_cons_fused = 0, c_seq = 0, c_isect = 0;
   cover property (@(posedge clk) a [-> 1:2] ##2 b |-> c) c_goto_range++;
   cover property (@(posedge clk) a [= 2] ##1 b |-> c) c_noncons++;
@@ -159,6 +164,9 @@ module t;
       `checkd(c_cons_fused, 17);
       `checkd(c_seq, 73);
       `checkd(c_isect, 11);
+      `checkd(p_empty_ante, 60);
+      `checkd(f_empty_ante, 19);
+      `checkd(c_empty_ante, 60);
       `checkd(p_not_not, 40);
       `checkd(f_not_not, 35);
       `checkd(f_not_not_fail_only, 35);
