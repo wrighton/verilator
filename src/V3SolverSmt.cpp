@@ -155,6 +155,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Fallback for memberref write_var when
                                                // classp has no randomize() (inherited members)
+    AstNodeFTask* const m_setupTaskp;  // Setup of the class constraint visited, if one
     AstVar* const m_genp;  // VlRandomizer variable of the class
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
@@ -931,6 +932,16 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (m_inlineInitBlockp) return m_inlineInitBlockp;
         // Only this class's solver handles a foreign static; its own class still randomizes it
         if (!isForeignStatic(varp)) varp->user3(true);
+        // A member of a class extending another, or of an object it holds, is registered by
+        // the setup of the constraint, as a 'randomize() with' through a handle of the other
+        // class runs the setup of the object's constraints, but not its randomize(). Not an
+        // array, as only randomize() applies the size the solver may choose for it.
+        const AstClass* const varClassp = VN_CAST(classp, Class);
+        if (memberrefOrStructSel && varClassp && varClassp->extendsp()
+            && !varp->dtypeSkipRefp()->isNonPackedArray()) {
+            UASSERT_OBJ(m_setupTaskp, varp, "No setup task for the constraint");
+            return newInitBlockp(m_setupTaskp);
+        }
         if (memberrefOrStructSel) {
             if (AstNodeFTask* const taskp
                 = VN_AS(m_memberMap.findMember(classp, "randomize"), NodeFTask)) {
@@ -3066,10 +3077,12 @@ public:
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
                                    AstNodeFTask* memberrefInitTaskp = nullptr,
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr)
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   AstNodeFTask* setupTaskp = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
+        , m_setupTaskp{setupTaskp}
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
@@ -4137,7 +4150,8 @@ public:
                     ConstraintExprVisitor{
                         classp,        m_memberMap,  holderp->declsp(), nullptr,
                         genp,          randModeVarp, m_writtenVars,     &m_uniqueConstraintId,
-                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp};
+                        m_uniqueNames, randomizep,   &sizeArrays,       prepareArraysTaskp,
+                        taskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
