@@ -3020,7 +3020,9 @@ private:
         SvaStateVertex* const waitCp = scopedCreateVertex();
         SvaStateVertex* const waitRp = scopedCreateVertex();
         waitCp->m_isUnbounded = true;
-        waitRp->m_strongPending = nodep->isStrong() && !m_noEosFailure && !m_isNegated;
+        // Pending at the end of simulation a strong until fails, and a weak one holds, which
+        // fails a negation (IEEE 1800-2023 F.5.3)
+        waitRp->m_strongPending = nodep->isStrong() != m_isNegated && !m_noEosFailure;
         // A match of the antecedent has one thread waiting, as both operands are booleans
         waitRp->m_pendingAttemptThreads = true;
 
