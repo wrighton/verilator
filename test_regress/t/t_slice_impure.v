@@ -6,6 +6,7 @@
 
 // verilog_format: off
 `define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define checkp(gotv,expv_s) do begin string gotv_s; gotv_s = $sformatf("%p", gotv); if ((gotv_s) != (expv_s)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv_s), (expv_s)); `stop; end end while(0);
 // verilog_format: on
 
@@ -15,6 +16,32 @@ module t (
     input clk
 );
   typedef int pair_t[2];
+  typedef struct {
+    int x;
+    int y;
+  } xy_t;
+
+  int xy_calls = 0;
+  function automatic xy_t next_xy();
+    ++xy_calls;
+    return '{xy_calls * 10, xy_calls * 10 + 1};
+  endfunction
+
+  initial begin
+    // An impure source of a structure pattern target is read once
+    xy_t sq[$];
+    int c, d;
+    sq.push_back('{5, 6});
+    sq.push_back('{7, 8});
+    xy_t'{y: c, x: d} = sq.pop_front();
+    `checkd(d, 5);
+    `checkd(c, 6);
+    `checkd(sq.size(), 1);
+    xy_t'{y: c, x: d} = next_xy();
+    `checkd(d, 10);
+    `checkd(c, 11);
+    `checkd(xy_calls, 1);
+  end
 
   int cyc = 0;
   pair_t p;
