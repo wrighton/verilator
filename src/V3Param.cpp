@@ -3458,10 +3458,14 @@ class ParamVisitor final : public VNVisitor {
     bool relinkPortIfaceRefs(const AstNodeModule* modp, AstNodeDType* dtypep) {
         return !dtypep->exists([&](AstVarXRef* refp) {
             if (modp->name() == modp->origName()) return true;
-            const auto portIt = moduleItems(modp).m_vars.find(refp->dotted());
+            // Through an element of an interface array port, which all have one interface
+            const string& dotted = refp->dotted();
+            const auto portIt
+                = moduleItems(modp).m_vars.find(dotted.substr(0, dotted.find("__BRA__")));
             if (portIt == moduleItems(modp).m_vars.end()) return true;
-            const AstIfaceRefDType* const irefp
-                = VN_CAST(portIt->second->subDTypep(), IfaceRefDType);
+            const AstNodeDType* portDTypep = portIt->second->subDTypep();
+            if (dotted.find("__BRA__") != string::npos) portDTypep = portDTypep->subDTypep();
+            const AstIfaceRefDType* const irefp = VN_CAST(portDTypep, IfaceRefDType);
             AstIface* const ifacep = irefp ? irefp->ifaceViaCellp() : nullptr;
             if (!ifacep) return true;
             if (ifacep->name() == ifacep->origName()) m_processor.storeUnalteredCopy(ifacep);
@@ -3514,10 +3518,16 @@ class ParamVisitor final : public VNVisitor {
             if (ifacePorts && !specialized && (modp != m_modp || !specializePortIfaces(cellp))) {
                 // Its declarations in the module it is specialized from read the defaults, which
                 // matters unless the one queried has a type that what it overrides cannot change
+                // One through an element of an interface array port cannot be read at all
                 const bool ifacesChanged = !ifacesDefault(cellp);
-                if ((cellp->paramsp() || ifacesChanged)
-                    && (&name != &names.back()
-                        || overrideChanges(cellp, ifacesChanged, xrefp->name()))) {
+                if (&name == &names.back() && unlinkedVar(cellp->modp(), xrefp->name())) {
+                    unsupportedIfaceQuery(xrefp);
+                    // Not to be widthed, which it cannot be
+                    xrefp->replaceWith(new AstConst{xrefp->fileline(), AstConst::BitFalse{}});
+                    VL_DO_DANGLING(pushDeletep(xrefp), xrefp);
+                } else if ((cellp->paramsp() || ifacesChanged)
+                           && (&name != &names.back()
+                               || overrideChanges(cellp, ifacesChanged, xrefp->name()))) {
                     unsupportedIfaceQuery(xrefp);
                 }
                 return false;
@@ -3549,8 +3559,16 @@ class ParamVisitor final : public VNVisitor {
         const VarsByName& vars = moduleItems(modp).m_vars;
         const auto varIt = vars.find(xrefp->name());
         AstVar* const varp = varIt == vars.end() ? nullptr : varIt->second;
-        if (!varp || (varp->subDTypep() && !relinkPortIfaceRefs(modp, varp->subDTypep()))) {
-            return false;
+        if (!varp) return false;
+        if (AstNodeDType* const dtypep = varp->subDTypep()) {
+            // In a specialization, a reference through an element of an interface array port
+            // is named now, as when the module is reached, so it can be relinked
+            if (modp->name() != modp->origName()) {
+                std::vector<AstUnlinkedRef*> unlinkedps;
+                dtypep->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
+                for (AstUnlinkedRef* const refp : vlstd::reverse_view(unlinkedps)) iterate(refp);
+            }
+            if (!relinkPortIfaceRefs(modp, varp->subDTypep())) return false;
         }
         xrefp->varp(varp);
         return true;
@@ -3822,6 +3840,13 @@ class ParamVisitor final : public VNVisitor {
             });
         }
         return changes;
+    }
+    // Whether variable 'name' of 'modp' has a reference in its data type still to be named
+    bool unlinkedVar(const AstNodeModule* modp, const string& name) {
+        const VarsByName& vars = moduleItems(modp).m_vars;
+        const auto it = vars.find(name);
+        return it != vars.end() && it->second->subDTypep()
+               && it->second->subDTypep()->exists([](const AstUnlinkedRef*) { return true; });
     }
     // Report type query 'xrefp' through an instance connected to an interface, which it cannot
     // be specialized for yet
