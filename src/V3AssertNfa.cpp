@@ -34,6 +34,7 @@
 
 #include "V3Assert.h"
 #include "V3Const.h"
+#include "V3ConstPool.h"
 #include "V3Graph.h"
 #include "V3Stats.h"
 #include "V3UniqueNames.h"
@@ -1571,6 +1572,12 @@ private:
             repp->v3warn(E_UNSUPPORTED, "Unsupported: nonconsecutive repetition followed by"
                                         " a later sequence element outside an implication"
                                         " antecedent (IEEE 1800-2023 16.9.2)");
+            return BuildResult::failWithError();
+        }
+        // Only attempt groups lower the empty match of a range of a zero minimum count
+        if (!getConstUInt(repp->countp())) {
+            repp->v3warn(E_UNSUPPORTED, "Unsupported: zero min count in nonconsecutive"
+                                        " repetition range (IEEE 1800-2023 16.9.2).");
             return BuildResult::failWithError();
         }
         const BuildResult gotoResult = buildGotoRep(repp, entryVtxp);
@@ -4299,6 +4306,507 @@ public:
     }
 };
 
+//######################################################################
+// Attempt groups (see VlAssertAttempts): the automata of the antecedent and the consequent
+// of an implication, whose attempts in one state are counted together.
+//
+// A thread of an automaton in a state evaluates the guards of the transitions of the state on
+// the current tick: a transition whose guard holds moves the thread to its target on the next
+// tick, and a final transition whose guard holds ends a match on this tick. Each state stands
+// for a boolean evaluated by a thread, so a sequence has a thread while IEEE 1800-2023 16.9
+// evaluates one of its booleans. A guard is a conjunction of atoms: booleans, each sampled
+// once per tick, or their negations.
+
+class SvaGroupNfa final {
+public:
+    static constexpr int FINAL = -1;  // Target of a final transition
+    struct Trans final {
+        int src;  // Source state
+        uint64_t guard;  // Atom bits that must hold
+        int dst;  // Target state, or FINAL
+    };
+    int m_states = 0;  // States, numbered from 0
+    std::vector<int> m_init;  // States of the threads of a new attempt
+    std::vector<Trans> m_trans;  // Transitions
+    bool m_nullable = false;  // Has an empty match, which no transition ends
+};
+
+class SvaGroupNfaBuilder final {
+public:
+    // Most states of an automaton, the bits of a word of the threads of VlAssertAttempts
+    static constexpr int MAX_STATES = 64;
+    // Most atoms, the bits of the atom word of VlAssertAttempts
+    static constexpr size_t MAX_ATOMS = 64;
+
+private:
+    // Most states of an automaton under construction, before unreachable ones are removed
+    static constexpr int MAX_BUILD_STATES = 1024;
+    // Largest repetition or delay count
+    static constexpr uint32_t MAX_COUNT = 64;
+    struct Atom final {
+        AstNodeExpr* exprp;  // Boolean, not owned
+        bool negated;  // The atom is its negation
+    };
+    std::vector<Atom> m_atoms;  // Atom of each guard bit
+    std::vector<uint64_t> m_negations;  // Guard bits of the negation of the atom of each bit
+    bool m_failed = false;  // A construct is not supported, or a limit is exceeded
+    bool m_overLimit = false;  // A limit is exceeded
+
+    using Nfa = SvaGroupNfa;
+    using Trans = SvaGroupNfa::Trans;
+
+    // The guard bit of a boolean, found among at most MAX_ATOMS
+    uint64_t atomBit(AstNodeExpr* exprp, bool negated) {
+        for (size_t i = 0; i < m_atoms.size(); ++i) {
+            if (m_atoms[i].negated == negated && m_atoms[i].exprp->sameTree(exprp)) {
+                return 1ULL << i;
+            }
+        }
+        if (m_atoms.size() == MAX_ATOMS) {
+            overLimit();
+            return 0;
+        }
+        const uint64_t bit = 1ULL << m_atoms.size();
+        uint64_t negations = 0;
+        for (size_t i = 0; i < m_atoms.size(); ++i) {
+            if (m_atoms[i].negated != negated && m_atoms[i].exprp->sameTree(exprp)) {
+                negations |= 1ULL << i;
+                m_negations[i] |= bit;
+            }
+        }
+        m_atoms.push_back({exprp, negated});
+        m_negations.push_back(negations);
+        return bit;
+    }
+    // True if a guard has an atom and its negation, so never holds
+    bool contradicts(uint64_t guard) const {
+        for (size_t i = 0; i < m_atoms.size(); ++i) {
+            if ((guard & (1ULL << i)) && (guard & m_negations[i])) return true;
+        }
+        return false;
+    }
+    void overLimit() {
+        m_failed = true;
+        m_overLimit = true;
+    }
+    void checkSize(const Nfa& nfa) {
+        if (nfa.m_states > MAX_BUILD_STATES) overLimit();
+    }
+    static Nfa shifted(const Nfa& nfa, int offset) {
+        Nfa result = nfa;
+        for (int& stater : result.m_init) stater += offset;
+        for (Trans& transr : result.m_trans) {
+            transr.src += offset;
+            if (transr.dst != Nfa::FINAL) transr.dst += offset;
+        }
+        return result;
+    }
+    // A boolean evaluated on one tick
+    Nfa boolean(AstNodeExpr* exprp, bool negated) {
+        Nfa result;
+        result.m_states = 1;
+        result.m_init.push_back(0);
+        const AstConst* const constp = VN_CAST(exprp, Const);
+        if (!constp) {
+            result.m_trans.push_back({0, atomBit(exprp, negated), Nfa::FINAL});
+        } else if (constp->isZero() == negated) {
+            result.m_trans.push_back({0, 0, Nfa::FINAL});
+        }
+        return result;
+    }
+    Nfa trueNfa() {
+        Nfa result;
+        result.m_states = 1;
+        result.m_init.push_back(0);
+        result.m_trans.push_back({0, 0, Nfa::FINAL});
+        return result;
+    }
+    static Nfa emptyNfa() {
+        Nfa result;
+        result.m_nullable = true;
+        return result;
+    }
+    // lhs ##1 rhs
+    Nfa concat(const Nfa& lhs, const Nfa& rhs) {
+        const Nfa rhsShifted = shifted(rhs, lhs.m_states);
+        Nfa result;
+        result.m_states = lhs.m_states + rhs.m_states;
+        result.m_init = lhs.m_init;
+        if (lhs.m_nullable) {
+            result.m_init.insert(result.m_init.end(), rhsShifted.m_init.begin(),
+                                 rhsShifted.m_init.end());
+        }
+        for (const Trans& trans : lhs.m_trans) {
+            if (trans.dst != Nfa::FINAL || rhs.m_nullable) result.m_trans.push_back(trans);
+            if (trans.dst != Nfa::FINAL) continue;
+            for (const int init : rhsShifted.m_init) {
+                result.m_trans.push_back({trans.src, trans.guard, init});
+            }
+        }
+        result.m_trans.insert(result.m_trans.end(), rhsShifted.m_trans.begin(),
+                              rhsShifted.m_trans.end());
+        result.m_nullable = lhs.m_nullable && rhs.m_nullable;
+        checkSize(result);
+        return result;
+    }
+    // lhs ##0 rhs: the last boolean of lhs and the first of rhs on one tick. The pairs of
+    // transitions are at most the square of MAX_BUILD_STATES-bounded automata.
+    Nfa fuse(const Nfa& lhs, const Nfa& rhs) {
+        const Nfa rhsShifted = shifted(rhs, lhs.m_states);
+        std::vector<bool> rhsInit(lhs.m_states + rhs.m_states, false);
+        for (const int init : rhsShifted.m_init) rhsInit[init] = true;
+        Nfa result;
+        result.m_states = lhs.m_states + rhs.m_states;
+        result.m_init = lhs.m_init;
+        for (const Trans& trans : lhs.m_trans) {
+            if (trans.dst != Nfa::FINAL) {
+                result.m_trans.push_back(trans);
+                continue;
+            }
+            for (const Trans& rhsTrans : rhsShifted.m_trans) {
+                if (!rhsInit[rhsTrans.src]) continue;
+                result.m_trans.push_back({trans.src, trans.guard | rhsTrans.guard, rhsTrans.dst});
+            }
+        }
+        result.m_trans.insert(result.m_trans.end(), rhsShifted.m_trans.begin(),
+                              rhsShifted.m_trans.end());
+        checkSize(result);
+        return result;
+    }
+    // lhs or rhs
+    Nfa alternative(const Nfa& lhs, const Nfa& rhs) {
+        const Nfa rhsShifted = shifted(rhs, lhs.m_states);
+        Nfa result = lhs;
+        result.m_states += rhs.m_states;
+        result.m_init.insert(result.m_init.end(), rhsShifted.m_init.begin(),
+                             rhsShifted.m_init.end());
+        result.m_trans.insert(result.m_trans.end(), rhsShifted.m_trans.begin(),
+                              rhsShifted.m_trans.end());
+        result.m_nullable = lhs.m_nullable || rhs.m_nullable;
+        checkSize(result);
+        return result;
+    }
+    // nfa[*1:$]
+    static Nfa loop(const Nfa& nfa) {
+        Nfa result = nfa;
+        for (const Trans& trans : nfa.m_trans) {
+            if (trans.dst != Nfa::FINAL) continue;
+            for (const int init : nfa.m_init) {
+                result.m_trans.push_back({trans.src, trans.guard, init});
+            }
+        }
+        return result;
+    }
+    // nfa[*minCount:maxCount], or nfa[*minCount:$] if unbounded
+    Nfa repeat(const Nfa& nfa, uint32_t minCount, uint32_t maxCount, bool unbounded) {
+        Nfa result = emptyNfa();
+        if (unbounded) {
+            result = loop(nfa);
+            if (!minCount) result.m_nullable = true;
+            for (uint32_t i = 1; i < minCount && !m_failed; ++i) result = concat(nfa, result);
+            return result;
+        }
+        for (uint32_t i = minCount; i < maxCount && !m_failed; ++i) {
+            result = concat(nfa, result);
+            result.m_nullable = true;
+        }
+        for (uint32_t i = 0; i < minCount && !m_failed; ++i) result = concat(nfa, result);
+        return result;
+    }
+    // lhs intersect rhs, or lhs and rhs if isAnd, over the pairs of their states, at most
+    // MAX_BUILD_STATES of them. With 'and', the state of an operand that matched is DONE.
+    Nfa product(const Nfa& lhs, const Nfa& rhs, bool isAnd) {
+        static constexpr int DONE = -1;
+        std::vector<std::vector<Trans>> lhsOut(lhs.m_states);
+        std::vector<std::vector<Trans>> rhsOut(rhs.m_states);
+        for (const Trans& trans : lhs.m_trans) lhsOut[trans.src].push_back(trans);
+        for (const Trans& trans : rhs.m_trans) rhsOut[trans.src].push_back(trans);
+        Nfa result;
+        // Pair of states -> its state, only looked up; pairs holds their order
+        std::unordered_map<uint64_t, int> indexes;
+        std::vector<std::pair<int, int>> pairs;
+        const auto indexOf = [&](int lhsState, int rhsState) {
+            const uint64_t key = (static_cast<uint64_t>(static_cast<uint32_t>(lhsState)) << 32)
+                                 | static_cast<uint32_t>(rhsState);
+            const auto it = indexes.emplace(key, static_cast<int>(pairs.size()));
+            if (it.second) pairs.emplace_back(lhsState, rhsState);
+            return it.first->second;
+        };
+        for (const int lhsInit : lhs.m_init) {
+            for (const int rhsInit : rhs.m_init) {
+                result.m_init.push_back(indexOf(lhsInit, rhsInit));
+            }
+        }
+        if (isAnd && lhs.m_nullable) {
+            for (const int rhsInit : rhs.m_init) result.m_init.push_back(indexOf(DONE, rhsInit));
+        }
+        if (isAnd && rhs.m_nullable) {
+            for (const int lhsInit : lhs.m_init) result.m_init.push_back(indexOf(lhsInit, DONE));
+        }
+        // An operand that is done follows the other
+        const auto addDone = [&](int src, const Trans& trans, bool lhsDone) {
+            const int dst = trans.dst == Nfa::FINAL ? Nfa::FINAL
+                            : lhsDone               ? indexOf(DONE, trans.dst)
+                                                    : indexOf(trans.dst, DONE);
+            result.m_trans.push_back({src, trans.guard, dst});
+        };
+        for (size_t i = 0; i < pairs.size(); ++i) {
+            if (static_cast<int>(pairs.size()) > MAX_BUILD_STATES) {
+                overLimit();
+                return result;
+            }
+            const int src = static_cast<int>(i);
+            const int lhsState = pairs[i].first;
+            const int rhsState = pairs[i].second;
+            if (lhsState == DONE) {
+                for (const Trans& trans : rhsOut[rhsState]) addDone(src, trans, true);
+                continue;
+            }
+            if (rhsState == DONE) {
+                for (const Trans& trans : lhsOut[lhsState]) addDone(src, trans, false);
+                continue;
+            }
+            for (const Trans& lhsTrans : lhsOut[lhsState]) {
+                for (const Trans& rhsTrans : rhsOut[rhsState]) {
+                    const uint64_t guard = lhsTrans.guard | rhsTrans.guard;
+                    if (contradicts(guard)) continue;
+                    const bool lhsFinal = lhsTrans.dst == Nfa::FINAL;
+                    const bool rhsFinal = rhsTrans.dst == Nfa::FINAL;
+                    if (lhsFinal && rhsFinal) {
+                        result.m_trans.push_back({src, guard, Nfa::FINAL});
+                    } else if (!lhsFinal && !rhsFinal) {
+                        result.m_trans.push_back(
+                            {src, guard, indexOf(lhsTrans.dst, rhsTrans.dst)});
+                    } else if (isAnd) {
+                        result.m_trans.push_back({src, guard,
+                                                  lhsFinal ? indexOf(DONE, rhsTrans.dst)
+                                                           : indexOf(lhsTrans.dst, DONE)});
+                    }
+                }
+            }
+        }
+        result.m_states = static_cast<int>(pairs.size());
+        result.m_nullable = lhs.m_nullable && rhs.m_nullable;
+        return result;
+    }
+    // A count, or false if it is not a constant within the limit
+    bool count(const AstNodeExpr* exprp, uint32_t& countr) {
+        const AstConst* const constp = VN_CAST(exprp, Const);
+        if (!constp || constp->num().isFourState()) {
+            m_failed = true;
+            return false;
+        }
+        if (constp->toUQuad() > MAX_COUNT) {
+            overLimit();
+            return false;
+        }
+        countr = constp->toUInt();
+        return true;
+    }
+    // A boolean sampled once per tick
+    static bool isBooleanLeaf(AstNodeExpr* nodep) {
+        return nodep->isPure() && !nodep->exists([](const AstNodeExpr* np) {
+            return np->isMultiCycleSva() || VN_IS(np, Eventually) || VN_IS(np, ExprStmt)
+                   || VN_IS(np, Implication) || VN_IS(np, PExpr) || VN_IS(np, SClocked)
+                   || VN_IS(np, SStrength) || isFutureValueFn(np);
+        });
+    }
+    // b[->minCount:maxCount], as (!b[*0:$] ##1 b)[*minCount:maxCount], of one state waiting
+    // for each b
+    Nfa gotoRep(AstNodeExpr* exprp, uint32_t minCount, uint32_t maxCount) {
+        Nfa waitNfa = boolean(exprp, false);
+        waitNfa.m_trans.push_back({0, atomBit(exprp, true), 0});
+        return repeat(waitNfa, minCount, maxCount, false);
+    }
+    // Repetition counts, the maximum the minimum if none
+    template <typename T_Rep>
+    bool repCounts(const T_Rep* repp, uint32_t& minr, uint32_t& maxr) {
+        if (!count(repp->countp(), minr)) return false;
+        maxr = minr;
+        if (repp->maxCountp() && !count(repp->maxCountp(), maxr)) return false;
+        if (maxr < minr) m_failed = true;
+        return !m_failed;
+    }
+    Nfa build(AstNodeExpr* nodep) {
+        if (m_failed) return {};
+        if (isBooleanLeaf(nodep)) return boolean(nodep, false);
+        if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) return buildSExpr(sexprp);
+        if (AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            uint32_t minCount = 0;
+            uint32_t maxCount = 0;
+            if (!repCounts(repp, minCount, maxCount)) return {};
+            return repeat(build(repp->exprp()), minCount, maxCount, repp->unbounded());
+        }
+        if (AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            uint32_t minCount = 0;
+            uint32_t maxCount = 0;
+            if (!isBooleanLeaf(repp->exprp()) || !repCounts(repp, minCount, maxCount)) {
+                m_failed = true;
+                return {};
+            }
+            return gotoRep(repp->exprp(), minCount, maxCount);
+        }
+        if (AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            uint32_t minCount = 0;
+            uint32_t maxCount = 0;
+            if (!isBooleanLeaf(repp->exprp()) || !repCounts(repp, minCount, maxCount)) {
+                m_failed = true;
+                return {};
+            }
+            // b[=m:n] is b[->m:n] ##1 !b[*0:$] (IEEE 1800-2023 16.9.2)
+            return concat(gotoRep(repp->exprp(), minCount, maxCount),
+                          repeat(boolean(repp->exprp(), true), 0, 0, true));
+        }
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return alternative(build(orp->lhsp()), build(orp->rhsp()));
+        }
+        if (const AstSIntersect* const isectp = VN_CAST(nodep, SIntersect)) {
+            return product(build(isectp->lhsp()), build(isectp->rhsp()), false);
+        }
+        AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if (andp && !andp->propertyControl()) {
+            return product(build(andp->lhsp()), build(andp->rhsp()), true);
+        }
+        m_failed = true;
+        return {};
+    }
+    Nfa buildSExpr(AstSExpr* sexprp) {
+        const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay() || delayp->throughoutp()) {
+            m_failed = true;
+            return {};
+        }
+        uint32_t minDelay = 0;
+        uint32_t maxDelay = 0;
+        if (!count(delayp->lhsp(), minDelay)) return {};
+        const bool unbounded = delayp->isUnbounded();
+        maxDelay = minDelay;
+        if (delayp->isRangeDelay() && !unbounded && !count(delayp->rhsp(), maxDelay)) return {};
+        if (maxDelay < minDelay) {
+            m_failed = true;
+            return {};
+        }
+        // A sequence starting with a delay is the same after `1`
+        const Nfa lhs = sexprp->preExprp() ? build(sexprp->preExprp()) : trueNfa();
+        const Nfa rhs = build(sexprp->exprp());
+        // lhs ##k rhs, k > 0, is lhs ##1 1[*k-1] ##1 rhs
+        const auto delayed = [&](uint32_t minTicks) {
+            const Nfa gapNfa
+                = repeat(trueNfa(), minTicks - 1, unbounded ? 0 : maxDelay - 1, unbounded);
+            return concat(lhs, concat(gapNfa, rhs));
+        };
+        if (minDelay) return delayed(minDelay);
+        const Nfa fused = fuse(lhs, rhs);
+        if (!maxDelay && !unbounded) return fused;
+        return alternative(fused, delayed(1));
+    }
+
+public:
+    // The automaton of a sequence, or false if it is not supported or too large
+    bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) {
+        Nfa nfa = build(nodep);
+        if (m_failed) return false;
+        // Number the states reachable from the initial ones in the order found
+        std::vector<int> number(nfa.m_states, -1);
+        std::vector<std::vector<const Trans*>> outs(nfa.m_states);
+        for (const Trans& trans : nfa.m_trans) {
+            if (!contradicts(trans.guard)) outs[trans.src].push_back(&trans);
+        }
+        std::vector<int> order;
+        const auto reach = [&](int state) {
+            if (number[state] >= 0) return;
+            number[state] = static_cast<int>(order.size());
+            order.push_back(state);
+        };
+        for (const int init : nfa.m_init) reach(init);
+        for (size_t i = 0; i < order.size(); ++i) {
+            for (const Trans* const transp : outs[order[i]]) {
+                if (transp->dst != Nfa::FINAL) reach(transp->dst);
+            }
+        }
+        if (order.size() > MAX_STATES) {
+            overLimit();
+            return false;
+        }
+        nfar = Nfa{};
+        nfar.m_states = static_cast<int>(order.size());
+        nfar.m_nullable = nfa.m_nullable;
+        for (const int init : nfa.m_init) nfar.m_init.push_back(number[init]);
+        for (const int state : order) {
+            for (const Trans* const transp : outs[state]) {
+                nfar.m_trans.push_back(
+                    {number[state], transp->guard,
+                     transp->dst == Nfa::FINAL ? Nfa::FINAL : number[transp->dst]});
+            }
+        }
+        return true;
+    }
+    // True if the last automaton was not built as it exceeds a limit
+    bool isOverLimit() const { return m_overLimit; }
+    // The automaton of a boolean true, of one match on its tick
+    Nfa newTrueNfa() { return trueNfa(); }
+    // The automaton of nfa ##1 1, as an antecedent of |=> is that of |->, where an empty match
+    // of the antecedent does not start the consequent (IEEE 1800-2023 16.12.7)
+    Nfa newDelayedNfa(const Nfa& nfa) {
+        Nfa matches = nfa;
+        matches.m_nullable = false;
+        return concat(matches, trueNfa());
+    }
+    // The sampled boolean of each guard bit
+    std::vector<AstNodeExpr*> newAtomps() const {
+        std::vector<AstNodeExpr*> atomps;
+        for (const Atom& atom : m_atoms) {
+            AstNodeExpr* exprp = atom.exprp->cloneTreePure(false);
+            if (exprp->width() != 1) exprp = new AstRedOr{exprp->fileline(), exprp};
+            exprp = sampled(exprp);
+            if (atom.negated) {
+                exprp = new AstLogNot{exprp->fileline(), exprp};
+                exprp->dtypeSetBit();
+            }
+            atomps.push_back(exprp);
+        }
+        return atomps;
+    }
+};
+
+// The automata of a property, which attempt groups run: an implication, or a sequence, an
+// implication of a boolean true
+struct SvaGroupProperty final {
+    SvaGroupNfa m_antecedent;  // Of the antecedent, ending a match on the tick of the consequent
+    SvaGroupNfa m_consequent;  // Of the consequent
+    std::vector<AstNodeExpr*> m_atomps;  // OWNED until lowered; sampled atom of each guard bit
+    bool m_overLimit = false;  // Not built as the automata exceed a limit
+    SvaGroupProperty() = default;
+    ~SvaGroupProperty() {
+        for (AstNodeExpr* atomp : m_atomps) {
+            if (atomp) VL_DO_DANGLING(atomp->deleteTree(), atomp);
+        }
+    }
+    VL_UNCOPYABLE(SvaGroupProperty);
+    // Build the automata of the antecedent, if any, and the consequent. False if one is not
+    // supported, too large, or the consequent has an empty match, which no attempt can pass on.
+    bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp) {
+        SvaGroupNfaBuilder builder;
+        const bool built = builder.buildNfa(consequentp, m_consequent);
+        m_overLimit = builder.isOverLimit();
+        if (!built || m_consequent.m_nullable) return false;
+        if (!antecedentp) {
+            m_antecedent = builder.newTrueNfa();
+        } else if (!builder.buildNfa(antecedentp, m_antecedent)) {
+            m_overLimit = builder.isOverLimit();
+            return false;
+        } else if (!overlapped) {
+            m_antecedent = builder.newDelayedNfa(m_antecedent);
+            if (m_antecedent.m_states > SvaGroupNfaBuilder::MAX_STATES) {
+                m_overLimit = true;
+                return false;
+            }
+        }
+        m_atomps = builder.newAtomps();
+        return true;
+    }
+};
+
 // A cover sequence directive counts its matches; a sequence event control does not
 static bool countsMatches(const AstNodeCoverOrAssert* assertp) {
     const AstCover* const coverp = VN_CAST(assertp, Cover);
@@ -4410,10 +4918,15 @@ class SvaNfaLowering final {
         return resultp;
     }
     AstIf* newCountOverflowWarning(FileLine* const flp, AstNodeExpr* const condp) const {
-        AstDisplay* const dispp = new AstDisplay{
-            flp, VDisplayType::DT_WARNING,
-            "Cover sequence match count overflowed 32-bit storage; results may be incorrect.",
-            nullptr, nullptr};
+        return newRuntimeWarning(
+            flp, condp,
+            "Cover sequence match count overflowed 32-bit storage; results may be incorrect.");
+    }
+    // A warning of the simulation, when condp holds
+    AstIf* newRuntimeWarning(FileLine* const flp, AstNodeExpr* const condp,
+                             const std::string& message) const {
+        AstDisplay* const dispp
+            = new AstDisplay{flp, VDisplayType::DT_WARNING, message, nullptr, nullptr};
         dispp->fmtp()->timeunit(m_modp->timeunit());
         AstIf* const ifp = new AstIf{flp, condp, dispp};
         ifp->branchPred(VBranchPred::BP_UNLIKELY);
@@ -4565,6 +5078,7 @@ class SvaNfaLowering final {
                           newTypedConstp(c.flp, liveCountVarp->dtypep(), 0)};
     }
 
+public:
     // Phase 3 output signals
     struct SignalSet final {
         AstNodeExpr* terminalActivep = nullptr;  // OR of all successful terminal matches
@@ -4583,6 +5097,7 @@ class SvaNfaLowering final {
         AstNodeExpr* attemptNonvacuousPassCountp = nullptr;  // Of those, the nonvacuous ones
     };
 
+private:
     // Disable condition also aborts attempts between clock events. A constant disable
     // never rises, and $sampled is unsupported in a sensitivity list.
     static bool isAsyncDisable(const AstNodeExpr* const disableExprp) {
@@ -6588,6 +7103,176 @@ public:
         sigs.threadFailCountp = new AstCountOnes{flp, newAttemptRefp(a, failsp)};
         sigs.attemptPassCountp = new AstCountOnes{flp, newAttemptRefp(a, passesp)};
         sigs.attemptNonvacuousPassCountp = new AstCountOnes{flp, newAttemptRefp(a, nonvacPassesp)};
+        return sigs;
+    }
+
+private:
+    // A constant table of the automata of prop, see VlAssertAttempts::step
+    static AstVarRef* newGroupTablep(FileLine* flp, const SvaGroupProperty& prop) {
+        // Transitions of one source and guard, in a fixed order
+        using Key = std::tuple<bool, int, uint64_t, bool>;  // Consequent, source, guard, final
+        std::map<Key, uint64_t> targets;
+        const auto addTrans = [&](const SvaGroupNfa& nfa, bool consequent) {
+            for (const SvaGroupNfa::Trans& trans : nfa.m_trans) {
+                const bool final = trans.dst == SvaGroupNfa::FINAL;
+                const Key key{consequent, trans.src, trans.guard, final};
+                if (final) {
+                    targets.emplace(key, 0);
+                } else {
+                    targets[key] |= 1ULL << trans.dst;
+                }
+            }
+        };
+        addTrans(prop.m_antecedent, false);
+        addTrans(prop.m_consequent, true);
+        const auto initMask = [](const SvaGroupNfa& nfa) {
+            uint64_t mask = 0;
+            for (const int init : nfa.m_init) mask |= 1ULL << init;
+            return mask;
+        };
+        std::vector<uint64_t> words;
+        words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
+                        | (static_cast<uint64_t>(targets.size()) << 16));
+        words.push_back(initMask(prop.m_antecedent));
+        words.push_back(initMask(prop.m_consequent));
+        for (const auto& it : targets) {
+            words.push_back(std::get<1>(it.first) | (std::get<0>(it.first) ? 1ULL << 8 : 0)
+                            | (std::get<3>(it.first) ? 1ULL << 9 : 0));
+            words.push_back(std::get<2>(it.first));
+            words.push_back(it.second);
+        }
+        AstNetlist* const netlistp = v3Global.rootp();
+        AstUnpackArrayDType* const dtypep
+            = new AstUnpackArrayDType{flp, netlistp->findBitDType(64, 64, VSigning::UNSIGNED),
+                                      new AstRange{flp, static_cast<int>(words.size()) - 1, 0}};
+        netlistp->typeTablep()->addTypesp(dtypep);
+        AstConsArray* const consp
+            = new AstConsArray{flp, dtypep, new AstConst{flp, AstConst::Unsized64{}, 0}};
+        for (size_t i = 0; i < words.size(); ++i) {
+            if (words[i]) {
+                consp->valuep(static_cast<uint32_t>(i),
+                              new AstConst{flp, AstConst::Unsized64{}, words[i]});
+            }
+        }
+        AstVarRef* const refp = V3ConstPool::find(consp);
+        VL_DO_DANGLING(consp->deleteTree(), consp);
+        return refp;
+    }
+    AstCMethodHard* newGroupMethodp(FileLine* flp, AstVar* varp, VAccess access, VCMethod method,
+                                    AstNodeExpr* argsp = nullptr) {
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, varp, access}, method, argsp};
+        callp->dtypep(m_u32DTypep);
+        return callp;
+    }
+
+public:
+    // Lower an assertion to attempt groups of the automata of prop (see VlAssertAttempts):
+    // each tick a combinational step from the groups of the last tick, which a clocked block
+    // then takes. The step reads only the sampled atoms and the groups, written only by the
+    // clocked block, and the assertion reads the outcome counts of the step.
+    SignalSet lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
+                          AstSenTree* const senTreep, AstNodeExpr* const disableExprp) {
+        FileLine* const flp = assertp->fileline();
+        const std::string baseName = m_names.get("");
+        AstVar* const killVarp = newKillVarp(flp, baseName);
+        SvaGraph graph;  // None
+        LowerCtx c{flp,
+                   senTreep,
+                   disableExprp,
+                   nullptr,
+                   assertp->userType(),
+                   assertp->directive(),
+                   killVarp,
+                   assertp->controlVarp(),
+                   graph,
+                   false,
+                   nullptr,
+                   false,
+                   false,
+                   nullptr};
+        c.killEpochp = m_killEpochp;
+        c.modp = m_modp;
+        AstNodeDType* const groupsDTypep = m_modp->findBasicDType(VBasicDTypeKwd::ASSERT_ATTEMPTS);
+        const auto newVarp = [&](const std::string& name, AstNodeDType* dtypep) {
+            AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, baseName + name, dtypep};
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(varp);
+            return varp;
+        };
+        AstVar* const groupsp = newVarp("__groups", groupsDTypep);
+        AstVar* const nextp = newVarp("__groupsNext", groupsDTypep);
+        AstNodeStmt* combsp = nullptr;
+        // Attempts in flight continue while not disabled, killed or aborted
+        AstNodeExpr* keepp = disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
+                                                flp, disableExprp->cloneTreePure(false)})
+                                          : new AstConst{flp, AstConst::BitTrue{}};
+        // Attempts start while the assertion is on, and not disabled
+        AstNodeExpr* const startp
+            = new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+                            keepp->cloneTreePure(false)};
+        if (killVarp) {
+            c.killCountp = newVarp("__killcount", killVarp->dtypep());
+            combsp = AstNode::addNextNull<AstNodeStmt>(
+                combsp, new AstAssign{flp, new AstVarRef{flp, c.killCountp, VAccess::WRITE},
+                                      newKillCountp(c)});
+            keepp = new AstLogAnd{flp, keepp, new AstLogNot{flp, newKilledp(c, c.killCountp)}};
+        }
+        // A disable rising between clock events aborts the attempts in flight
+        AstVar* const abortedp = isAsyncDisable(disableExprp)
+                                     ? newVarp("__aborted", m_modp->findBitDType())
+                                     : nullptr;
+        if (abortedp) {
+            keepp = new AstLogAnd{flp, keepp,
+                                  new AstLogNot{flp, new AstVarRef{flp, abortedp, VAccess::READ}}};
+        }
+        // The atom bits, the last the most significant
+        AstNodeExpr* atomsp = nullptr;
+        for (AstNodeExpr*& atompr : prop.m_atomps) {
+            atomsp = atomsp ? new AstConcat{flp, atompr, atomsp} : atompr;
+            atompr = nullptr;
+        }
+        if (!atomsp) atomsp = new AstConst{flp, AstConst::Unsized64{}, 0};
+        AstNodeExpr* const argsp = new AstVarRef{flp, groupsp, VAccess::READ};
+        argsp->addNext(newGroupTablep(flp, prop));
+        argsp->addNext(atomsp);
+        argsp->addNext(startp);
+        argsp->addNext(keepp);
+        AstCMethodHard* const stepp
+            = newGroupMethodp(flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
+        stepp->dtypeSetVoid();
+        combsp = AstNode::addNextNull<AstNodeStmt>(combsp, new AstStmtExpr{flp, stepp});
+        m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, combsp));
+        // Attempts over the limit of the groups are merged, which is reported once
+        AstCMethodHard* const commitp
+            = newGroupMethodp(flp, groupsp, VAccess::READWRITE, VCMethod::ASSERT_ATTEMPTS_COMMIT,
+                              new AstVarRef{flp, nextp, VAccess::READ});
+        commitp->dtypeSetBit();
+        AstNodeStmt* regsp = newRuntimeWarning(
+            flp, commitp,
+            "Assertion attempts in flight have too many states to tell apart; merging them,"
+            " so results may be incorrect from here on.");
+        AstNodeStmt* clearsp = nullptr;
+        if (abortedp) {
+            regsp->addNext(new AstAssignDly{flp, new AstVarRef{flp, abortedp, VAccess::WRITE},
+                                            new AstConst{flp, AstConst::BitFalse{}}});
+            clearsp = new AstAssignDly{flp, new AstVarRef{flp, abortedp, VAccess::WRITE},
+                                       new AstConst{flp, AstConst::BitTrue{}}};
+        }
+        addStateAlways(c, regsp, clearsp);
+        emitKillAckNba(c);
+        V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
+        V3Stats::addStatSum("Assertions, NFA attempt group states",
+                            prop.m_antecedent.m_states + prop.m_consequent.m_states);
+
+        SignalSet sigs;
+        const auto newCountp
+            = [&](VCMethod method) { return newGroupMethodp(flp, nextp, VAccess::READ, method); };
+        sigs.threadFailCountp = newCountp(VCMethod::ASSERT_ATTEMPTS_FAILS);
+        sigs.requiredStepRejectp = new AstNeq{flp, newCountp(VCMethod::ASSERT_ATTEMPTS_FAILS),
+                                              newTypedConstp(flp, m_u32DTypep, 0)};
+        sigs.attemptPassCountp = newCountp(VCMethod::ASSERT_ATTEMPTS_PASSES);
+        sigs.attemptNonvacuousPassCountp = newCountp(VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES);
         return sigs;
     }
 
@@ -10045,6 +10730,9 @@ class AssertNfaVisitor final : public VNVisitor {
         } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             gotoPropertyEndNonCons(sexprp->exprp());
         } else if (AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            // A zero minimum count also matches empty, which b[->0] does not
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (!countp || countp->isZero()) return;
             AstSGotoRep* const gotop = new AstSGotoRep{
                 repp->fileline(), repp->exprp()->unlinkFrBack(), repp->countp()->unlinkFrBack()};
             gotop->dtypeFrom(repp);
@@ -10053,6 +10741,123 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    // Finish a directive of the outcome counts of each tick of its attempts
+    void finishAttemptDirective(AstNodeCoverOrAssert* assertp,
+                                const SvaNfaLowering::SignalSet& signals, AstSenTree* senTreep) {
+        FileLine* const flp = assertp->fileline();
+        AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        AstNodeExpr* failCountp = signals.threadFailCountp;
+        // An assertion without 'else' gets the default fail action, see finishDirective
+        if (!assertAssertp) VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
+        if (VN_IS(assertp, Cover)) {
+            // A cover counts the attempts succeeding nonvacuously
+            AstNodeExpr* rejectp = signals.requiredStepRejectp;
+            AstNodeExpr* passCountp = signals.attemptPassCountp;
+            VL_DO_DANGLING(rejectp->deleteTree(), rejectp);
+            VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
+            AstNodeExpr* const countp = signals.attemptNonvacuousPassCountp;
+            finishDirective(assertp, PropertyParts{}, senTreep,
+                            new AstNeq{flp, countp->cloneTreePure(false),
+                                       newTypedConstp(flp, countp->dtypep(), 0)},
+                            nullptr, countp, nullptr, nullptr, nullptr);
+            return;
+        }
+        finishDirective(assertp, PropertyParts{}, senTreep,
+                        SvaNfaLowering::assembleResult(assertp, false, nullptr, signals, nullptr),
+                        nullptr, nullptr, failCountp, nullptr, nullptr);
+        // After the replays, which clone the fail action without the pass action prefix
+        attachAttemptPassActions(assertAssertp, senTreep, signals.attemptPassCountp,
+                                 signals.attemptNonvacuousPassCountp);
+    }
+    // Lower a weak assertion or cover property to attempt groups, if they support it, taking
+    // senTreep; false if not
+    // bodyp is the body of the property after the 'not's processAssertion took it to negate,
+    // so attempt groups count the property it lowers, not negated
+    bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
+                            AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp) {
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
+            return false;
+        }
+        if (parts.isFollowedBy) return false;
+        if (effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
+            != VPropStrength::WEAK) {
+            return false;
+        }
+        SvaGroupProperty prop;
+        if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
+                        bodyp)) {
+            // The merged automaton lowers it instead
+            if (prop.m_overLimit) {
+                assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
+                                         " property exceeds the limits of their states; its"
+                                         " actions may run once per tick rather than once per"
+                                         " attempt (IEEE 1800-2023 16.14.1).");
+            }
+            return false;
+        }
+        finishAttemptDirective(
+            assertp, m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp), senTreep);
+        VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+        UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
+        return true;
+    }
+    // True if an implication's antecedent has matches after a wait of varying length, whose
+    // threads the merged automaton shares between attempts
+    static bool waitingAntecedent(const PropertyParts& parts) {
+        return parts.hasImplication && !parts.isFollowedBy
+               && parts.triggerExprp->exists([](const AstNode* np) {
+                      const AstDelay* const delayp = VN_CAST(np, Delay);
+                      return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || VN_IS(np, SOr)
+                             || (delayp && delayp->isRangeDelay());
+                  });
+    }
+    // True if each attempt of an implication of a waiting antecedent has one thread at a time,
+    // so the merged automaton counts its failures, but not its passes
+    // bodyp is the body of the property after the 'not's processAssertion took it to negate
+    static bool countsWaitingFailures(const PropertyParts& parts, const AstNodeExpr* bodyp) {
+        return waitingAntecedent(parts) && oneThreadPerAttempt(parts.triggerExprp, false)
+               && oneThreadPerConsequent(bodyp);
+    }
+    // True if the merged automaton does not tell the attempts of a property apart, which
+    // attempt groups do: of a waiting antecedent, unless it counts the failures of a
+    // property without a pass action; or of a consequent, or the sequence of a sequence
+    // property, which the merged automaton does not support or merges, of an element after a
+    // nonconsecutive repetition or a goto repetition range, of several threads after a goto
+    // repetition, or an intersect of an operand without a length bound
+    static bool needsAttemptGroups(const PropertyParts& parts, const AstNodeExpr* bodyp,
+                                   bool hasPassAction, bool isCover) {
+        if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
+            return true;
+        }
+        const auto unboundedp = [](const AstNode* np) {
+            const AstDelay* const delayp = VN_CAST(np, Delay);
+            const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+            return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
+                   || (delayp && delayp->isUnbounded());
+        };
+        return parts.seqExprp->exists([&](const AstNode* np) {
+            const AstSExpr* const sexprp = VN_CAST(np, SExpr);
+            if (sexprp && sexprp->preExprp()) {
+                bool gotoRep = false;
+                const bool severalMatches = sexprp->preExprp()->exists([&](const AstNode* prep) {
+                    const AstSGotoRep* const gotop = VN_CAST(prep, SGotoRep);
+                    gotoRep = gotoRep || gotop != nullptr;
+                    return VN_IS(prep, SNonConsRep) || (gotop && gotop->maxCountp());
+                });
+                // Also an element after a goto repetition, of several threads of an attempt,
+                // unless after a wait without bound, when only the passes are wrong
+                const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+                return severalMatches
+                       || (gotoRep && !oneThreadPerAttempt(sexprp, false)
+                           && (hasPassAction || isCover || !delayp || !delayp->isUnbounded()));
+            }
+            if (const AstSIntersect* const isectp = VN_CAST(np, SIntersect)) {
+                return isectp->lhsp()->exists(unboundedp) || isectp->rhsp()->exists(unboundedp);
+            }
+            return false;
+        });
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
@@ -10210,6 +11015,12 @@ class AssertNfaVisitor final : public VNVisitor {
         if (propp->exists([](const AstSNonConsRep*) { return true; })
             && !propp->exists([](const AstSExpr*) { return true; })
             && !propp->exists([](const AstAbortOn*) { return true; })) {
+            // Except a multi-cycle consequent of the repetition, which it does not support
+            if (!negated && !propertyControlp && parts.hasImplication
+                && VN_IS(parts.triggerExprp, SNonConsRep) && !isBoolean(parts.seqExprp)
+                && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
+                return;
+            }
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             return;
         }
@@ -10249,31 +11060,9 @@ class AssertNfaVisitor final : public VNVisitor {
             attemptTreep = attemptTree(assertp, propp->propp(), attemptErrored);
         }
         if (const std::unique_ptr<SvaAttemptNode> treep = std::move(attemptTreep)) {
-            const auto signals
-                = m_loweringp->lowerAttempts(assertp, *treep, senTreep, disableExprp);
-            AstNodeExpr* failCountp = signals.threadFailCountp;
-            // An assertion without 'else' gets the default fail action, see finishDirective
-            if (!assertAssertp) VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
-            if (coverp) {
-                // A cover counts the attempts succeeding nonvacuously
-                AstNodeExpr* rejectp = signals.requiredStepRejectp;
-                AstNodeExpr* passCountp = signals.attemptPassCountp;
-                VL_DO_DANGLING(rejectp->deleteTree(), rejectp);
-                VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
-                AstNodeExpr* const countp = signals.attemptNonvacuousPassCountp;
-                finishDirective(assertp, PropertyParts{}, senTreep,
-                                new AstNeq{flp, countp->cloneTreePure(false),
-                                           newTypedConstp(flp, countp->dtypep(), 0)},
-                                nullptr, countp, nullptr, nullptr, nullptr);
-            } else {
-                finishDirective(
-                    assertp, PropertyParts{}, senTreep,
-                    SvaNfaLowering::assembleResult(assertp, false, nullptr, signals, nullptr),
-                    nullptr, nullptr, failCountp, nullptr, nullptr);
-                // After the replays, which clone the fail action without the pass action prefix
-                attachAttemptPassActions(assertAssertp, senTreep, signals.attemptPassCountp,
-                                         signals.attemptNonvacuousPassCountp);
-            }
+            finishAttemptDirective(
+                assertp, m_loweringp->lowerAttempts(assertp, *treep, senTreep, disableExprp),
+                senTreep);
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             UINFO(4, "Per-attempt converted assertion at " << flp << endl);
             return;
@@ -10281,6 +11070,12 @@ class AssertNfaVisitor final : public VNVisitor {
         if (attemptErrored) {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+            return;
+        }
+        if (!negated && !propertyControlp
+            && needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
+                                  coverp != nullptr)
+            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
             return;
         }
 
@@ -10389,8 +11184,8 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
-                  && oneThreadPerConsequent(parts.seqExprp))
-              || countAttemptFails;
+                  && oneThreadPerConsequent(seqBodyp))
+              || countAttemptFails || (replayFails && countsWaitingFailures(parts, seqBodyp));
         // An antecedent of several matches, also of an implication in the consequent, starts a
         // wait for each
         const auto severalMatches = [](const AstImplication* implp) {
