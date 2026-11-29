@@ -5182,6 +5182,9 @@ struct SvaGroupProperty final {
     std::vector<AstNodeExpr*> m_atomps;  // OWNED until lowered; sampled atom of each guard bit
     bool m_overLimit = false;  // Not built as the automata exceed a limit
     bool m_strong = false;  // The consequent is strong, failing its attempts pending at the end
+    // The consequent is negated: an obligation fails on its first match, and succeeds when no
+    // thread of it is left (IEEE 1800-2023 16.12.3)
+    bool m_negated = false;
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -5193,8 +5196,9 @@ struct SvaGroupProperty final {
     // supported, too large, or the consequent has an empty match, which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp) {
         SvaGroupNfaBuilder builder;
-        const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
-                           || builder.buildNfa(consequentp, m_consequent);
+        const bool built
+            = (!m_negated && builder.buildLivenessNfa(consequentp, m_consequent, m_strong))
+              || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
         if (!antecedentp) {
@@ -7786,7 +7790,8 @@ private:
         };
         std::vector<uint64_t> words;
         words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
-                        | (static_cast<uint64_t>(targets.size()) << 16));
+                        | (static_cast<uint64_t>(targets.size()) << 16)
+                        | (prop.m_negated ? 1ULL << 63 : 0));
         words.push_back(initMask(prop.m_antecedent));
         words.push_back(initMask(prop.m_consequent));
         for (const auto& it : targets) {
@@ -7919,8 +7924,9 @@ public:
         addStateAlways(c, regsp, clearsp);
         emitKillAckNba(c);
         // An attempt whose strong consequent is pending at the end of simulation fails (IEEE
-        // 1800-2023 16.12.12, 16.12.13), as many times as the last committed groups hold
-        if (prop.m_strong && VN_IS(assertp, Assert)) {
+        // 1800-2023 16.12.12, 16.12.13), as many times as the last committed groups hold; so
+        // does one of a negated consequent, whose weak operand holds there (F.5.3)
+        if ((prop.m_strong || prop.m_negated) && VN_IS(assertp, Assert)) {
             AstVar* const pendingp = newVarp("__pending", m_u32DTypep);
             AstNodeStmt* const stmtsp = new AstAssign{
                 flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
@@ -11893,10 +11899,12 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
-    // bodyp is the body of the property after the 'not's processAssertion took it to negate,
-    // so attempt groups count the property it lowers, not negated
+    // bodyp is the body of the property after the 'not's processAssertion took it to negate;
+    // negated: the consequent is negated, which groups take for an implication (see
+    // groupsNegate)
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
-                            AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp) {
+                            AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp,
+                            bool negated) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -11907,6 +11915,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         SvaGroupProperty prop;
+        prop.m_negated = negated;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp)) {
             // The merged automaton lowers it instead, which may not count it per attempt
@@ -11924,6 +11933,11 @@ class AssertNfaVisitor final : public VNVisitor {
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
         return true;
+    }
+    // True if attempt groups take a negated property, of a negated consequent of an
+    // implication, whose obligations fail on a match (see SvaGroupProperty::m_negated)
+    static bool groupsNegate(const PropertyParts& parts) {
+        return parts.hasImplication && !parts.isFollowedBy;
     }
     // True if an implication's antecedent has matches after a wait of varying length, or a
     // consecutive repetition with an empty match, as a written-out first_match of a ranged
@@ -12595,9 +12609,9 @@ class AssertNfaVisitor final : public VNVisitor {
             && !propp->exists([](const AstSExpr*) { return true; })
             && !propp->exists([](const AstAbortOn*) { return true; })) {
             // Except a multi-cycle consequent of the repetition, which it does not support
-            if (!negated && !propertyControlp && parts.hasImplication
+            if ((!negated || groupsNegate(parts)) && !propertyControlp && parts.hasImplication
                 && VN_IS(parts.triggerExprp, SNonConsRep) && !isBoolean(parts.seqExprp)
-                && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
+                && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
                 return;
             }
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
@@ -12657,10 +12671,13 @@ class AssertNfaVisitor final : public VNVisitor {
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
         }
-        if (!negated && !propertyControlp
-            && needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
-                                  coverp != nullptr, assertAssertp != nullptr)
-            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp)) {
+        // Attempt groups take each negated consequent other than a boolean, as the merged
+        // automaton merges the obligations of its attempts
+        if ((!negated || groupsNegate(parts)) && !propertyControlp
+            && ((negated && !isBoolean(seqBodyp))
+                || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
+                                      coverp != nullptr, assertAssertp != nullptr))
+            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
             return;
         }
 
