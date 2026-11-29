@@ -9571,12 +9571,17 @@ class AssertNfaVisitor final : public VNVisitor {
         // A cover of a property counts its attempts succeeding (IEEE 1800-2023 16.14.3)
         const bool countCovered = coverp && !isCoverSeq && !negated
                                   && (v3Global.opt.coverageUser() || coverp->passsp());
+        // A match and a vacuous success of its operand on one tick both fail a negated property
+        const bool replaySuccesses = failActions && negated;
+        // A negated consequent fails where its operand matches, once for each attempt, so its
+        // failures are counted as the nonvacuous passes of an asserted implication are
+        const bool countAttemptFails = replaySuccesses && parts.hasImplication
+                                       && !parts.isFollowedBy && oneThreadPerConsequent(seqBodyp);
         const bool exactCounts
             = (replayFails && countsConsequent && (repTail || oneThreadPerAttempt(seqBodyp, true)))
               || ((countAttemptPasses || countCovered) && parts.hasImplication
-                  && oneThreadPerConsequent(parts.seqExprp));
-        // A match and a vacuous success of its operand on one tick both fail a negated property
-        const bool replaySuccesses = failActions && negated;
+                  && oneThreadPerConsequent(parts.seqExprp))
+              || countAttemptFails;
         // An antecedent of several matches, also of an implication in the consequent, starts a
         // wait for each
         const auto severalMatches = [](const AstImplication* implp) {
@@ -9588,11 +9593,20 @@ class AssertNfaVisitor final : public VNVisitor {
                 static_cast<SvaStateVertex&>(vtxr).m_pendingAttemptThreads = false;
             }
         }
-        const auto signals
+        auto signals
             = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
                                  replayThreads, replayThreads, replaySuccesses, exactCounts,
                                  exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr, countCovered,
-                                 trackAntecedentEnd, countAttemptPasses, vacuousTriggerp);
+                                 trackAntecedentEnd, countAttemptPasses || countAttemptFails,
+                                 countAttemptFails ? nullptr : vacuousTriggerp);
+        AstNodeExpr* attemptFailCountp = nullptr;
+        if (countAttemptFails && signals.attemptPassCountp) {
+            attemptFailCountp = signals.attemptNonvacuousPassCountp;
+            AstNodeExpr* passCountp = signals.attemptPassCountp;
+            VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
+            signals.attemptPassCountp = nullptr;
+            signals.attemptNonvacuousPassCountp = nullptr;
+        }
         const bool attemptPasses = signals.attemptPassCountp;
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp
@@ -9600,6 +9614,10 @@ class AssertNfaVisitor final : public VNVisitor {
                                           needMatch && !attemptPasses ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
         AstNodeExpr* failCountp = replayFails ? signals.threadFailCountp : signals.successCountp;
+        if (attemptFailCountp) {
+            if (failCountp) VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
+            failCountp = attemptFailCountp;
+        }
         AstNodeExpr* const passCountp = replayPasses ? signals.threadFailCountp : nullptr;
         // Exact counts count the failed threads also of an implication counting its passes
         if (signals.threadFailCountp && !replayThreads) {
