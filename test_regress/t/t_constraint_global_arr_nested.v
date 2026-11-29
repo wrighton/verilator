@@ -72,6 +72,29 @@ class GuardedNext;
   endfunction
 endclass
 
+// Members of objects selected by distinct index expressions, each solved, and by an
+// expression and a constant naming the same object
+class ExprIndexed;
+  rand Middle m_mids[4];
+  int k = 1;
+  constraint c_expr {
+    m_mids[k + 1].m_obj.m_x == 601;
+    m_mids[k + 2].m_obj.m_x == 602;
+    m_mids[2].m_obj.m_x < 700;
+    m_mids[k + 1].m_arr[k].m_x == 604;
+    m_mids[k + 1].m_arr[k + 1].m_x == 605;
+    foreach (m_mids[i])
+      if (i < 3) m_mids[((i * 2) / 2)].m_obj.m_y != m_mids[((i * 2) / 2) + 1].m_obj.m_y;
+  }
+  function new();
+    foreach (m_mids[i]) begin
+      m_mids[i] = new;
+      m_mids[i].m_obj = new;
+      foreach (m_mids[i].m_arr[j]) m_mids[i].m_arr[j] = new;
+    end
+  endfunction
+endclass
+
 class Outer;
   int m_idx;
   rand Middle m_mid;
@@ -288,10 +311,22 @@ module t_constraint_global_arr_nested;
     automatic bit [3:0] seen = 0;
     automatic int rand_res;
     automatic GuardedNext g = new;
+    automatic ExprIndexed e = new;
 
     rand_res = g.randomize();
     `checkd(rand_res, 1);
     foreach (g.m_mids[i]) `checkd(g.m_mids[i].m_obj.m_y, 5 + i);
+
+    repeat (5) begin
+      rand_res = e.randomize();
+      `checkd(rand_res, 1);
+      `checkd(e.m_mids[2].m_obj.m_x, 601);
+      `checkd(e.m_mids[3].m_obj.m_x, 602);
+      `checkd(e.m_mids[2].m_arr[1].m_x, 604);
+      `checkd(e.m_mids[2].m_arr[2].m_x, 605);
+      for (int i = 0; i < 3; ++i)
+        `checkd(e.m_mids[i].m_obj.m_y != e.m_mids[i + 1].m_obj.m_y, 1);
+    end
 
     rand_res = randmode_off_o.randomize();
     `checkd(rand_res, 1);
