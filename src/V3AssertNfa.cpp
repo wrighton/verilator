@@ -108,6 +108,7 @@ public:
     bool m_andAligned = false;
     // Reject sink for SAnd rejectOnFail wiring; not a state-signal source
     bool m_isRejectSink = false;
+    bool m_isAcceptSink = false;  // Reached when an accept_on accepts, a match of its operand
     // Vertex of a strong s_always[m:n] attempt: if its state is still set at
     // end-of-simulation the universal-quantifier window never completed, which is
     // a liveness failure (IEEE 1800-2023 16.12.11 strong semantics).
@@ -470,6 +471,8 @@ class SvaNfaBuilder final {
     // The whole sequence of the attempts, as `f[*m:$] ##1 g`, lowered by buildUnboundedRepTail
     const AstSExpr* m_repTailRootp = nullptr;
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
+    bool m_countsPasses = false;  // Its pass action runs, or its passes are failures
+    bool m_variableAntecedent = false;  // After an antecedent of variable length
     // A cover only records matches, so a pending obligation at $finish is not a failure
     bool m_noEosFailure = false;
     // Negated: a strong obligation pending at end-of-simulation makes the property hold
@@ -1607,6 +1610,16 @@ private:
         return implp && !implp->isFollowedBy() && isPlainBoolean(implp->lhsp())
                && !implp->rhsp()->exists([](const AstImplication*) { return true; });
     }
+    // The most aborts nested in one another in nodep
+    static int abortNestDepth(const AstNode* nodep) {
+        int most = 0;
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* np = childp; np; np = np->nextp())
+                most = std::max(most, abortNestDepth(np));
+        }
+        return most + (VN_IS(nodep, AbortOn) ? 1 : 0);
+    }
     // Build `b or p` at the end of an asserted property, with b boolean
     BuildResult buildBoolOrProp(AstNodeExpr* boolp, AstNodeExpr* propp, SvaStateVertex* entryVtxp,
                                 FileLine* flp) {
@@ -1641,10 +1654,39 @@ private:
         const BuildResult prop = buildExpr(propp, propEntryp, /*isTopLevelStep=*/true);
         if (!prop.valid()) return prop;
         SvaStateVertex* const propTermp = prop.termVertexp;
-        // A ranged end rejects through its ring at the match vertex, which p does not reach
-        if (!prop.midSources.empty()) {
-            flp->v3warn(E_UNSUPPORTED,
-                        "Unsupported: property 'or' with an operand ending in a ranged delay");
+        // The acceptance of an accept_on in p is a match of p of its own (see buildAbortOn). A
+        // ranged end rejects through its ring at the match vertex, which p does not reach
+        std::vector<SvaStateVertex*> acceptps;
+        for (SvaStateVertex* const midp : prop.midSources) {
+            if (!midp->m_isAcceptSink) {
+                flp->v3warn(E_UNSUPPORTED,
+                            "Unsupported: property 'or' with an operand ending in a ranged delay");
+                freeUnlinkedCondp(prop.finalCondp);
+                return BuildResult::failWithError();
+            }
+            acceptps.push_back(midp);
+        }
+        // An attempt starting as the outer of two reject_on over an accept_on fires would not be
+        // rejected, so nests of three aborts with an accept_on are not built here
+        if (!acceptps.empty() && abortNestDepth(propp) >= 3) {
+            flp->v3warn(E_UNSUPPORTED, "Unsupported: property 'or' with an accept_on operand "
+                                       "in a nest of three aborts.");
+            freeUnlinkedCondp(prop.finalCondp);
+            return BuildResult::failWithError();
+        }
+        // After an antecedent of variable length, the threads of several attempts would reach
+        // the acceptance together and fail once
+        if (!acceptps.empty() && m_variableAntecedent) {
+            flp->v3warn(E_UNSUPPORTED, "Unsupported: property 'or' with an accept_on operand "
+                                       "after an antecedent of variable length.");
+            freeUnlinkedCondp(prop.finalCondp);
+            return BuildResult::failWithError();
+        }
+        // Attempts passing together would pass once, as the merge vertex does not count them,
+        // also as failures of a negated property
+        if (!acceptps.empty() && m_countsPasses) {
+            flp->v3warn(E_UNSUPPORTED, "Unsupported: property 'or' with an accept_on operand, "
+                                       "negated or with a pass action.");
             freeUnlinkedCondp(prop.finalCondp);
             return BuildResult::failWithError();
         }
@@ -1653,6 +1695,7 @@ private:
         // Otherwise reach the merge vertex as p would reach the match vertex
         SvaStateVertex* const mergeVtxp = scopedCreateVertex();
         guardedLink(entryVtxp, mergeVtxp, sampled(boolp->cloneTreePure(false)), flp);
+        for (SvaStateVertex* const acceptp : acceptps) guardedLink(acceptp, mergeVtxp, flp);
         if (vacuousAtEntry) {
             guardedLink(propEntryp, mergeVtxp,
                         new AstLogNot{flp, sampled(implicationp->lhsp()->cloneTreePure(false))},
@@ -3234,6 +3277,7 @@ private:
             // Match-only sink fed by $sampled(abort-fire) from every live source;
             // registered as midSource so it never contributes a reject.
             SvaStateVertex* const acceptSinkp = scopedCreateVertex();
+            acceptSinkp->m_isAcceptSink = true;
             for (SvaStateVertex* const srcp : abortSources)
                 guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
@@ -3653,6 +3697,9 @@ public:
     }
 
     void repTailRoot(const AstSExpr* sexprp) { m_repTailRootp = sexprp; }
+    void countsPasses(bool flag) { m_countsPasses = flag; }
+    void variableAntecedent(bool flag) { m_variableAntecedent = flag; }
+    static bool isVariableLength(AstNodeExpr* nodep) { return fixedLength(nodep) < 0; }
     // True if sexprp is `f[*m:$] ##1 g` or `f[*m:$] ##0 g`, f and g booleans, m >= 1
     static bool isUnboundedRepTail(const AstSExpr* sexprp) {
         const AstSConsRep* const repp = VN_CAST(sexprp->preExprp(), SConsRep);
@@ -10281,6 +10328,12 @@ class AssertNfaVisitor final : public VNVisitor {
                               negated,    trackVacuous, isDeclarative};
         const AstSExpr* const repTailp = negated || coverp ? nullptr : repTailRoot(seqBodyp);
         builder.repTailRoot(repTailp);
+        builder.countsPasses(negated || (assertAssertp && assertAssertp->passsp()));
+        builder.variableAntecedent(
+            (parts.hasImplication && SvaNfaBuilder::isVariableLength(parts.triggerExprp))
+            || seqBodyp->exists([](AstImplication* implp) {
+                   return SvaNfaBuilder::isVariableLength(implp->lhsp());
+               }));
 
         const BuildResult result = buildAssertionGraph(builder, graph, seqBodyp, parts, flp);
         V3Stats::addStatSum("Assertions, NFA build nesting depth maxima", builder.maxDepth());
