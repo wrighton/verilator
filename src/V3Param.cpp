@@ -3382,8 +3382,10 @@ class ParamVisitor final : public VNVisitor {
                     addBlock(blockp->name(), blockp->stmtsp());
                 }
             } else if (const AstGenIf* const ifp = VN_CAST(itemp, GenIf)) {
-                addScopeNames(namesr, ifp->thensp());
-                addScopeNames(namesr, ifp->elsesp());
+                // Only the branch that a literal condition selects is built
+                const AstConst* const condp = VN_CAST(ifp->condp(), Const);
+                if (!condp || !condp->isZero()) addScopeNames(namesr, ifp->thensp());
+                if (!condp || condp->isZero()) addScopeNames(namesr, ifp->elsesp());
             } else if (const AstGenCase* const casep = VN_CAST(itemp, GenCase)) {
                 for (const AstGenCaseItem* const casItemp : casep->itemspList()) {
                     addScopeNames(namesr, casItemp->itemsp());
