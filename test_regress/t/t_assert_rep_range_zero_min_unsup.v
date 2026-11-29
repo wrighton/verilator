@@ -20,9 +20,14 @@ module t;
   property p_nc_zero_min;
     @(posedge clk) a |-> b [= 0: 2];
   endproperty
+  property p_nc_zero_min_delayed;
+    @(posedge clk) a |-> ##1 b [= 0: 2];
+  endproperty
 
   a_goto_zero_min :
   assert property (p_goto_zero_min);
   a_nc_zero_min :
   assert property (p_nc_zero_min);
+  a_nc_zero_min_delayed :
+  assert property (p_nc_zero_min_delayed);
 endmodule

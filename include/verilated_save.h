@@ -301,6 +301,39 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, std::string& r
     // cppcheck-suppress cstyleCast  // NOLINTNEXTLINE(google-readability-casting)
     return os.read((void*)(rhs.data()), len);
 }
+// The step caches belong to the constructed model, not to the saved state
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertAttempts& rhs) {
+    const IData groups = static_cast<IData>(rhs.m_groups.size());
+    os << groups;
+    for (const VlAssertAttempts::Group& group : rhs.m_groups) {
+        os << group.m_count << group.m_antecedent << group.m_first << group.m_obligations
+           << group.m_matched << group.m_failOffCount;
+    }
+    const IData threads = static_cast<IData>(rhs.m_threads.size());
+    os << threads;
+    for (const QData obligation : rhs.m_threads) os << obligation;
+    return os << rhs.m_fails << rhs.m_passes << rhs.m_nonvacuousPasses << rhs.m_overflow
+              << rhs.m_warned << rhs.m_commits;
+}
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttempts& rhs) {
+    IData groups = 0;
+    os >> groups;
+    rhs.m_groups.resize(groups);
+    for (VlAssertAttempts::Group& group : rhs.m_groups) {
+        os >> group.m_count >> group.m_antecedent >> group.m_first >> group.m_obligations
+            >> group.m_matched >> group.m_failOffCount;
+    }
+    IData threads = 0;
+    os >> threads;
+    rhs.m_threads.resize(threads);
+    for (QData& obligation : rhs.m_threads) os >> obligation;
+    os >> rhs.m_fails >> rhs.m_passes >> rhs.m_nonvacuousPasses >> rhs.m_overflow >> rhs.m_warned
+        >> rhs.m_commits;
+    rhs.m_stepCurp = nullptr;
+    rhs.m_tickTablep = nullptr;
+    return os;
+}
+
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 

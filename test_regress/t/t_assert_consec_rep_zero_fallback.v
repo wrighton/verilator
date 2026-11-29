@@ -10,9 +10,8 @@
 // verilog_format: on
 
 // A zero-minimum consecutive repetition next to a ranged cycle delay, or on both sides of one
-// delay, keeps the earlier lowering, whose empty match ends a cycle late (IEEE 1800-2023
-// 16.9.2.1). The checks pin the current failure counts, and each comment gives the attempts that
-// fail.
+// delay: each attempt fails once, its empty match ending on its tick (IEEE 1800-2023 16.9.2.1,
+// 16.14.1).
 
 module t (
     input clk
@@ -32,42 +31,34 @@ module t (
   wire e = V_E[cyc];
   wire b = V_B[cyc];
   int fails[NPROP];
-  // Known limit: 8 failures, where 4 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*0:1] ##[1:2] c))
   else ++fails[0];
-  // Known limit: 9 failures, where 4 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[*0:2] ##[2:3] c))
   else ++fails[1];
-  // Known limit: 12 failures, where 15 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[1:2] a[*0:1] ##1 c))
   else ++fails[2];
-  // Known limit: 12 failures, where 16 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[2:3] a[*0:2] ##1 c))
   else ++fails[3];
-  // Known limit: 10 failures, where 5 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*0:1] ##[1:2] c))
   else ++fails[4];
-  // 7 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[*0:2] ##[2:3] c))
   else ++fails[5];
-  // Known limit: 9 failures, where 14 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[1:2] a[*0:1] ##1 c))
   else ++fails[6];
-  // Known limit: 9 failures, where 11 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[2:3] a[*0:2] ##1 c))
   else ++fails[7];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 120) begin
-      `checkd(fails[0], 8);
-      `checkd(fails[1], 9);
-      `checkd(fails[2], 12);
-      `checkd(fails[3], 12);
-      `checkd(fails[4], 10);
+      `checkd(fails[0], 4);
+      `checkd(fails[1], 4);
+      `checkd(fails[2], 15);
+      `checkd(fails[3], 16);
+      `checkd(fails[4], 5);
       `checkd(fails[5], 7);
-      `checkd(fails[6], 9);
-      `checkd(fails[7], 9);
+      `checkd(fails[6], 14);
+      `checkd(fails[7], 11);
       $write("*-* All Finished *-*\n");
       $finish;
     end
