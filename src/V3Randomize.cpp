@@ -2123,11 +2123,16 @@ class RandomizeVisitor final : public VNVisitor {
         return refp->cloneTree(false);
     }
 
-    AstCDType* findVlRandCDType(FileLine* const fl, uint64_t items) {
+    // The randc state of a variable of items values; of each element of an array if array, by
+    // element keys of C++ type keyType, or by position if keyType is empty
+    AstCDType* findVlRandCDType(FileLine* const fl, uint64_t items, bool array = false,
+                                const std::string& keyType = "") {
         // For 8 items we need to have a 9 item LFSR so items is max count
         // width(items) = log2(items) + 1
         const std::string type = AstCDType::typeToHold(V3Number::log2bQuad(items) + 1);
-        const std::string name = "VlRandC<" + type + ", " + cvtToStr(items) + "ULL>";
+        const std::string name = (array ? "VlRandCArray<" : "VlRandC<") + type + ", "
+                                 + cvtToStr(items) + "ULL"
+                                 + (keyType.empty() ? "" : ", " + keyType) + ">";
         // Create or reuse (to avoid duplicates) randomization object dtype
         const auto pair = m_randcDtypes.emplace(name, nullptr);
         if (pair.second) {
@@ -2142,14 +2147,17 @@ class RandomizeVisitor final : public VNVisitor {
         // Might be called multiple times on same var, if var is referenced in class extends,
         // If so, each is randomized separately, so the select lands in the extending class
 
-        // If a randc, make a VlRandC object to hold the state
+        // If a randc, make a VlRandC object, or a VlRandCArray for an array, to hold the state
         if (!varp->isRandC()) return nullptr;
 
+        // Each element of a randc array is randc (IEEE 1800-2023 18.4)
+        AstNodeDType* const arrayDtp = varp->dtypep()->skipRefp();
+        AstNodeDType* elemDtp = varp->dtypep();
+        while (elemDtp->skipRefp()->isNonPackedArray()) elemDtp = elemDtp->skipRefp()->subDTypep();
         uint64_t items = 0;
-        if (AstEnumDType* const enumDtp
-            = VN_CAST(varp->dtypep()->skipRefToEnump(true), EnumDType)) {
+        if (AstEnumDType* const enumDtp = VN_CAST(elemDtp->skipRefToEnump(true), EnumDType)) {
             items = static_cast<uint64_t>(enumDtp->itemCount());
-        } else if (AstBasicDType* const basicp = varp->dtypep()->skipRefp()->basicp()) {
+        } else if (AstBasicDType* const basicp = elemDtp->skipRefp()->basicp()) {
             if (basicp->width() > 32) {
                 // Real/chandle/string/event are rejected by type upstream already;
                 // an over-width integral type isn't, so still needs its own message.
@@ -2161,7 +2169,7 @@ class RandomizeVisitor final : public VNVisitor {
                 return nullptr;
             }
             items = 1ULL << basicp->width();
-        } else if (AstStructDType* const dtp = VN_CAST(varp->dtypep()->skipRefp(), StructDType)) {
+        } else if (AstStructDType* const dtp = VN_CAST(elemDtp->skipRefp(), StructDType)) {
             UASSERT_OBJ(!dtp->packed(), dtp, "skipRef should have hidden packed before got here");
             dtp->v3error("Unpacked structs shall not be declared as randc"
                          " (IEEE 1800-2023 18.4)");
@@ -2174,7 +2182,19 @@ class RandomizeVisitor final : public VNVisitor {
             UASSERT_OBJ(V3Error::errorCount(), varp, "Unexpected randc variable dtype");
             return nullptr;
         }
-        AstCDType* const newdtp = findVlRandCDType(varp->fileline(), items);
+        // The elements of an associative array of values cycle by their keys, of other arrays by
+        // their positions
+        std::string keyType;
+        if (const AstAssocArrayDType* const assocDtp = VN_CAST(arrayDtp, AssocArrayDType)) {
+            if (!assocDtp->subDTypep()->skipRefp()->isNonPackedArray()) {
+                keyType = assocDtp->keyDTypep()->cType("", false, false);
+            }
+        } else if (const AstWildcardArrayDType* const wildDtp
+                   = VN_CAST(arrayDtp, WildcardArrayDType)) {
+            if (!wildDtp->subDTypep()->skipRefp()->isNonPackedArray()) keyType = "std::string";
+        }
+        AstCDType* const newdtp
+            = findVlRandCDType(varp->fileline(), items, arrayDtp->isNonPackedArray(), keyType);
         AstVar* const newp
             = new AstVar{varp->fileline(), VVarType::MEMBER, varp->name() + "__Vrandc", newdtp};
         newp->isInternal(true);
@@ -2182,13 +2202,14 @@ class RandomizeVisitor final : public VNVisitor {
         UINFO(9, "created " << varp);
         return newp;
     }
-    // Return a foreach loop over an array, randomizing each element, or with
-    // newElemStmtsp(element) as the body if given
+    // Return a foreach loop over an array, randomizing each element, by its own cycle in
+    // randcVarp if given, or with newElemStmtsp(element) as the body if given
     AstNodeStmt*
     createArrayForeachLoop(FileLine* const fl, AstNodeDType* const dtypep, AstNodeExpr* exprp,
                            AstVar* const outputVarp,
                            const std::function<AstNodeStmt*(AstNodeExpr*)>& newElemStmtsp
-                           = nullptr) {
+                           = nullptr,
+                           AstVar* const randcVarp = nullptr) {
         AstNodeDType* tempDTypep = dtypep;
         AstVar* randLoopIndxp = nullptr;
         auto createLoopIndex = [&](AstNodeDType* tempDTypep) {
@@ -2235,16 +2256,47 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeExpr* const arrayp = exprp->cloneTree(false);
         arrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayp, randLoopIndxp};
-        AstNodeStmt* const randStmtsp = newElemStmtsp
-                                            ? newElemStmtsp(tempElementp)
-                                            : newRandStmtsp(fl, tempElementp, nullptr, outputVarp);
+        // The cycle of a randc element is keyed by the key of an associative array of values
+        // (see newRandcVarsp), else by its position, which the loop counts
+        AstVar* positionVarp = nullptr;
+        AstNodeExpr* randcKeyp = nullptr;
+        if (randcVarp) {
+            if (!randLoopIndxp->nextp()
+                && (VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType))) {
+                randcKeyp = new AstVarRef{fl, randLoopIndxp, VAccess::READ};
+            } else {
+                positionVarp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, m_randArrayUniqueNames.get("__Vpos"),
+                                 dtypep->findBasicDType(VBasicDTypeKwd::UINT64)};
+                positionVarp->funcLocal(true);
+                randcKeyp = new AstVarRef{fl, positionVarp, VAccess::READ};
+            }
+        }
+        AstNodeStmt* randStmtsp = newElemStmtsp ? newElemStmtsp(tempElementp)
+                                                : newRandStmtsp(fl, tempElementp, randcVarp,
+                                                                outputVarp, 0, nullptr, randcKeyp);
         // TODO: we should just not clone in 'newRandStmtsp' if not necessary
         if (!tempElementp->backp()) VL_DO_DANGLING(pushDeletep(tempElementp), tempElementp);
-        return new AstForeach{fl, headerp, randStmtsp};
+        if (!positionVarp) return new AstForeach{fl, headerp, randStmtsp};
+        AstAdd* const nextp = new AstAdd{fl, new AstVarRef{fl, positionVarp, VAccess::READ},
+                                         new AstConst{fl, AstConst::Unsized64{}, 1}};
+        nextp->dtypeFrom(positionVarp);
+        randStmtsp = AstNode::addNext(
+            randStmtsp, new AstAssign{fl, new AstVarRef{fl, positionVarp, VAccess::WRITE}, nextp});
+        AstBegin* const beginp
+            = new AstBegin{fl, "",
+                           new AstAssign{fl, new AstVarRef{fl, positionVarp, VAccess::WRITE},
+                                         new AstConst{fl, AstConst::Unsized64{}, 0}},
+                           true};
+        beginp->addDeclsp(positionVarp);
+        beginp->addStmtsp(new AstForeach{fl, headerp, randStmtsp});
+        return beginp;
     }
+    // randcKeyp: the key of the cycle in randcVarp of an element of a randc array, consumed
     AstNodeStmt* newRandStmtsp(FileLine* fl, AstNodeExpr* exprp, AstVar* randcVarp,
                                AstVar* const outputVarp, int offset = 0,
-                               AstMemberDType* memberp = nullptr) {
+                               AstMemberDType* memberp = nullptr,
+                               AstNodeExpr* randcKeyp = nullptr) {
         AstNodeDType* const memberDtp
             = memberp ? memberp->subDTypep()->skipRefp() : exprp->dtypep()->skipRefp();
         if (const auto* const structDtp = VN_CAST(memberDtp, StructDType)) {
@@ -2284,30 +2336,32 @@ class RandomizeVisitor final : public VNVisitor {
                 fl, new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
                 assignp};
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
-            return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
+            return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp, nullptr, randcVarp);
         } else if (AstQueueDType* const queueDtp = VN_CAST(memberDtp, QueueDType)) {
-            return createArrayForeachLoop(fl, queueDtp, exprp, outputVarp);
+            return createArrayForeachLoop(fl, queueDtp, exprp, outputVarp, nullptr, randcVarp);
         } else if (AstUnpackArrayDType* const unpackarrayDtp
                    = VN_CAST(memberDtp, UnpackArrayDType)) {
-            return createArrayForeachLoop(fl, unpackarrayDtp, exprp, outputVarp);
+            return createArrayForeachLoop(fl, unpackarrayDtp, exprp, outputVarp, nullptr,
+                                          randcVarp);
         } else if (AstAssocArrayDType* const assocarrayDtp = VN_CAST(memberDtp, AssocArrayDType)) {
-            return createArrayForeachLoop(fl, assocarrayDtp, exprp, outputVarp);
+            return createArrayForeachLoop(fl, assocarrayDtp, exprp, outputVarp, nullptr,
+                                          randcVarp);
         } else if (AstWildcardArrayDType* const wildDtp = VN_CAST(memberDtp, WildcardArrayDType)) {
-            return createArrayForeachLoop(fl, wildDtp, exprp, outputVarp);
+            return createArrayForeachLoop(fl, wildDtp, exprp, outputVarp, nullptr, randcVarp);
         } else {
             AstNodeExpr* valp;
             AstNodeDType* const dtypep = memberp ? memberp->subDTypep() : exprp->dtypep();
             if (AstEnumDType* const enumDtp = VN_CAST(dtypep->skipRefToEnump(true), EnumDType)) {
                 AstVarRef* const tabRefp = enumValueTabRefp(enumDtp);
-                AstNodeExpr* const randp
-                    = newRandValue(fl, randcVarp, exprp->findBasicDType(VBasicDTypeKwd::UINT32));
+                AstNodeExpr* const randp = newRandValue(
+                    fl, randcVarp, exprp->findBasicDType(VBasicDTypeKwd::UINT32), randcKeyp);
                 AstNodeExpr* const moddivp = new AstModDiv{
                     fl, randp, new AstConst{fl, static_cast<uint32_t>(enumDtp->itemCount())}};
                 moddivp->dtypep(enumDtp);
                 valp = new AstArraySel{fl, tabRefp, moddivp};
             } else {
-                valp
-                    = newRandValue(fl, randcVarp, (memberp ? memberp->dtypep() : exprp->dtypep()));
+                valp = newRandValue(fl, randcVarp, (memberp ? memberp->dtypep() : exprp->dtypep()),
+                                    randcKeyp);
             }
             AstAssign* assignp
                 = new AstAssign{fl,
@@ -2322,12 +2376,19 @@ class RandomizeVisitor final : public VNVisitor {
             return wrapIfRandMode(VN_AS(m_modp, Class), varp, assignp);
         }
     }
+    // randcKeyp: the key of the cycle in randcVarp of an element of a randc array, consumed
     AstNodeExpr* newRandValue(FileLine* const fl, AstVar* const randcVarp,
-                              AstNodeDType* const dtypep) {
+                              AstNodeDType* const dtypep, AstNodeExpr* const randcKeyp = nullptr) {
         if (randcVarp) {
             AstCExpr* const cexprp = new AstCExpr{fl};
             cexprp->add(new AstVarRef{fl, randcVarp, VAccess::READWRITE});
-            cexprp->add(".randomize(__Vm_rng)");
+            if (randcKeyp) {
+                cexprp->add(".randomize(__Vm_rng, ");
+                cexprp->add(randcKeyp);
+                cexprp->add(")");
+            } else {
+                cexprp->add(".randomize(__Vm_rng)");
+            }
             cexprp->dtypep(dtypep);
             return cexprp;
         }
