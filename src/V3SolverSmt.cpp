@@ -177,6 +177,15 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Wholly state guards (IEEE 1800-2023 18.5.12), or such operands of the logical operators
     // of a guard, of '&&', '||' or '->', to be checked next by the guard truth tables
     std::unordered_set<const AstNodeExpr*> m_guardps;
+    // Logical operators of guards reading random variables, where an operand evaluating to
+    // FALSE or TRUE may keep an evaluation error of another out of the guard, to whether one
+    // of them, or of an enclosing operator, is so decided (see prepareSift)
+    std::unordered_map<const AstNodeExpr*, AstVar*> m_siftps;
+    // Such guards, to the statements computing their decisions
+    std::unordered_map<const AstNodeExpr*, AstBegin*> m_siftRootps;
+    // Whether an enclosing logical operator of a guard is decided (see m_siftps), no evaluation
+    // error under it failing the guard then (IEEE 1800-2023 18.5.12)
+    AstVar* m_siftVarp = nullptr;
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
@@ -958,6 +967,185 @@ class ConstraintExprVisitor final : public VNVisitor {
         exprp->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(exprp), exprp);
         return newp;
+    }
+    // Whether state expression exprp reads a member through a class handle
+    static bool readsThroughHandle(AstNodeExpr* exprp) {
+        return exprp->exists([](AstMemberRef* refp) {
+            AstNodeExpr* const nonNullp = newNonNullp(refp->fromp());
+            if (!nonNullp) return false;
+            VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
+            return true;
+        });
+    }
+    // Add to operandps the operands of guard operator exprp, and of its operands of its type
+    // reading random variables, but '->', left to right: a group of state operands stays one
+    static void addSiftOperands(AstNodeExpr* exprp, VNType type,
+                                std::vector<AstNodeExpr*>& operandps) {
+        const AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
+        for (AstNodeExpr* const operandp : {biopp->lhsp(), biopp->rhsp()}) {
+            if (operandp->type() == type && operandp->user1() && !VN_IS(operandp, LogIf)) {
+                addSiftOperands(operandp, type, operandps);
+            } else {
+                operandps.push_back(operandp);
+            }
+        }
+    }
+    // Whether an operand of guard exprp, a logical operator of it reading random variables,
+    // may read a member through a class handle, and whether one may evaluate to FALSE or TRUE;
+    // setting neededr where one may keep an evaluation error of another out
+    struct SiftKinds final {
+        bool reads;  // May read a member through a class handle
+        bool decides;  // May evaluate to FALSE or TRUE
+    };
+    static SiftKinds siftKinds(AstNodeExpr* exprp, bool& neededr) {
+        if (!exprp->user1()) return {readsThroughHandle(exprp), true};
+        if (AstLogNot* const notp = VN_CAST(exprp, LogNot))
+            return siftKinds(notp->lhsp(), neededr);
+        if (!VN_IS(exprp, LogAnd) && !VN_IS(exprp, LogOr) && !VN_IS(exprp, LogIf)) {
+            return {readsThroughHandle(exprp), false};
+        }
+        std::vector<AstNodeExpr*> operandps;
+        addSiftOperands(exprp, exprp->type(), operandps);
+        SiftKinds kinds{false, false};
+        size_t readers = 0;
+        size_t deciders = 0;
+        bool bothOne = false;
+        for (size_t i = 0; i < operandps.size(); ++i) {
+            const SiftKinds operandKinds = siftKinds(operandps[i], neededr);
+            readers += operandKinds.reads;
+            deciders += operandKinds.decides;
+            bothOne |= operandKinds.reads && operandKinds.decides;
+            kinds.reads |= operandKinds.reads;
+            kinds.decides |= operandKinds.decides;
+        }
+        neededr |= readers && deciders && !(readers == 1 && deciders == 1 && bothOne);
+        return kinds;
+    }
+    // Decision of a guard operand: whether it evaluates to FALSE or TRUE (IEEE 1800-2023
+    // 18.5.12), and to which; nullptr where it never does
+    struct SiftDecision final {
+        AstVar* decidedp;  // Whether it does
+        AstVar* valuep;  // Its value where it does
+    };
+    // Statements, added to blockp, computing the decision of guard operand exprp, and of the
+    // logical operators reading random variables under it, into decisionsr
+    SiftDecision addSiftDecision(AstBegin* blockp, AstNodeExpr* exprp,
+                                 std::unordered_map<const AstNodeExpr*, AstVar*>& decisionsr) {
+        FileLine* const fl = exprp->fileline();
+        if (!exprp->user1()) {
+            AstNodeExpr* const clonep = exprp->cloneTree(false);
+            const GuardCheck check = addGuardStmts(blockp, clonep, nullptr, nullptr);
+            VL_DO_DANGLING(clonep->deleteTree(), clonep);
+            return {check.okp, newCheckTempp(blockp, check.valuep)};
+        }
+        if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+            const SiftDecision decision = addSiftDecision(blockp, notp->lhsp(), decisionsr);
+            if (!decision.decidedp) return decision;
+            decisionsr.emplace(exprp, decision.decidedp);
+            return {decision.decidedp,
+                    newCheckTempp(blockp, new AstLogNot{fl, new AstVarRef{fl, decision.valuep,
+                                                                          VAccess::READ}})};
+        }
+        if (!VN_IS(exprp, LogAnd) && !VN_IS(exprp, LogOr) && !VN_IS(exprp, LogIf)) {
+            return {nullptr, nullptr};
+        }
+        // An operand evaluating to FALSE decides a '&&', or the first of a '->', to TRUE a '||',
+        // or the second of a '->'; else all evaluating to TRUE decide a '&&', to FALSE a '||'
+        std::vector<AstNodeExpr*> operandps;
+        addSiftOperands(exprp, exprp->type(), operandps);
+        AstNodeExpr* anyp = new AstConst{fl, AstConst::BitFalse{}};
+        AstNodeExpr* allp = new AstConst{fl, AstConst::BitTrue{}};
+        for (size_t i = 0; i < operandps.size(); ++i) {
+            const SiftDecision decision = addSiftDecision(blockp, operandps[i], decisionsr);
+            if (!decision.decidedp) {
+                VL_DO_DANGLING(allp->deleteTree(), allp);
+                allp = new AstConst{fl, AstConst::BitFalse{}};
+                continue;
+            }
+            const bool decidesOnTrue = VN_IS(exprp, LogOr) || (VN_IS(exprp, LogIf) && i == 1);
+            const auto newDecidedp = [&](bool value) -> AstNodeExpr* {
+                AstNodeExpr* valuep = new AstVarRef{fl, decision.valuep, VAccess::READ};
+                if (!value) valuep = new AstLogNot{fl, valuep};
+                return new AstLogAnd{fl, new AstVarRef{fl, decision.decidedp, VAccess::READ},
+                                     valuep};
+            };
+            anyp = new AstLogOr{fl, anyp, newDecidedp(decidesOnTrue)};
+            allp = new AstLogAnd{fl, allp, newDecidedp(!decidesOnTrue)};
+        }
+        AstVar* const decisivep = newCheckTempp(blockp, anyp);
+        AstVar* const decidedp = newCheckTempp(
+            blockp, new AstLogOr{fl, new AstVarRef{fl, decisivep, VAccess::READ}, allp});
+        decisionsr.emplace(exprp, decidedp);
+        AstNodeExpr* valuep = new AstVarRef{fl, decisivep, VAccess::READ};
+        if (VN_IS(exprp, LogAnd)) valuep = new AstLogNot{fl, valuep};
+        return {decidedp, newCheckTempp(blockp, valuep)};
+    }
+    // Statements, added to blockp, setting where each logical operator reading random
+    // variables under guard operand exprp, or one enclosing it, is decided (see m_siftps)
+    void addSiftVars(AstBegin* blockp, AstNodeExpr* exprp, AstVar* enclosingp,
+                     const std::unordered_map<const AstNodeExpr*, AstVar*>& decisions) {
+        if (!exprp->user1()) return;
+        if (decisions.count(exprp)) {
+            FileLine* const fl = exprp->fileline();
+            AstNodeExpr* decidedp = new AstVarRef{fl, decisions.at(exprp), VAccess::READ};
+            if (enclosingp) {
+                decidedp
+                    = new AstLogOr{fl, new AstVarRef{fl, enclosingp, VAccess::READ}, decidedp};
+            }
+            enclosingp = newCheckTempp(blockp, decidedp);
+            m_siftps.emplace(exprp, enclosingp);
+        }
+        if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+            addSiftVars(blockp, notp->lhsp(), enclosingp, decisions);
+        } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
+            std::vector<AstNodeExpr*> operandps;
+            addSiftOperands(exprp, exprp->type(), operandps);
+            for (AstNodeExpr* const operandp : operandps)
+                addSiftVars(blockp, operandp, enclosingp, decisions);
+        }
+    }
+    // Where an operand of guard exprp, reading random variables, evaluating to FALSE or TRUE
+    // may keep an evaluation error of another out of it (IEEE 1800-2023 18.5.12), statements
+    // computing so for its logical operators, once, into temporaries that the texts of the
+    // evaluation errors under them read (see m_siftps)
+    void prepareSift(AstNodeExpr* exprp) {
+        if (!exprp->user1()) return;
+        bool needed = false;
+        siftKinds(exprp, needed);
+        if (!needed) return;
+        AstBegin* const blockp
+            = new AstBegin{exprp->fileline(), m_uniqueNames.get("__VnullSift"), nullptr, true};
+        std::unordered_map<const AstNodeExpr*, AstVar*> decisions;
+        addSiftDecision(blockp, exprp, decisions);
+        addSiftVars(blockp, exprp, nullptr, decisions);
+        m_siftRootps.emplace(exprp, blockp);
+    }
+    // Make the text of logical operator nodep of a guard read where it, or one enclosing it,
+    // is decided (see m_siftps), before its statements compute so, if it is the guard; return
+    // whether it did
+    bool editSifted(AstNodeExpr* nodep) {
+        const auto it = m_siftps.find(nodep);
+        if (it == m_siftps.end()) return false;
+        VL_RESTORER(m_siftVarp);
+        m_siftVarp = it->second;
+        m_siftps.erase(it);
+        AstSFormatF* const textp
+            = VN_IS(nodep, LogNot)
+                  ? editSMT(nodep, VN_AS(nodep, LogNot)->lhsp())
+                  : editSMT(nodep, VN_AS(nodep, NodeBiop)->lhsp(), VN_AS(nodep, NodeBiop)->rhsp());
+        const auto rootIt = m_siftRootps.find(nodep);
+        if (rootIt == m_siftRootps.end()) return true;
+        AstBegin* const blockp = rootIt->second;
+        m_siftRootps.erase(rootIt);
+        FileLine* const fl = textp->fileline();
+        VNRelinker handle;
+        textp->unlinkFrBack(&handle);
+        // Text, which a second visit leaves as it is
+        AstSFormatF* const resultp
+            = new AstSFormatF{fl, "%s", false, new AstExprStmt{fl, blockp, textp}};
+        resultp->dtypeSetString();
+        handle.relink(resultp);
+        return true;
     }
     // Add to operandps the operands of exprp, and of operands of its type, but '->', left to
     // right
@@ -2256,10 +2444,12 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstShiftRS* nodep) override { handleShift(nodep); }
     void visit(AstNodeBiop* nodep) override {
         if (editFormat(nodep)) return;
+        if (editSifted(nodep)) return;
         editSMT(nodep, nodep->lhsp(), nodep->rhsp());
     }
     void visit(AstNodeUniop* nodep) override {
         if (editFormat(nodep)) return;
+        if (editSifted(nodep)) return;
         editSMT(nodep, nodep->lhsp());
     }
     void visit(AstNodeTriop* nodep) override {
@@ -2785,6 +2975,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                 fl, guardsp, readp,
                 getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0})};
         }
+        // Nor one under a decided logical operator of a guard (see m_siftps)
+        if (m_siftVarp) {
+            const int width = (statep ? statep : nodep)->width();
+            nullTextp = new AstCond{
+                fl, new AstVarRef{fl, m_siftVarp, VAccess::READ},
+                getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0}), nullTextp};
+        }
         AstCond* const condp = new AstCond{fl, nonNullp, textp, nullTextp};
         condp->user1(true);  // Mark as formatted
         return condp;
@@ -2956,7 +3153,12 @@ class ConstraintExprVisitor final : public VNVisitor {
     void formatGuardStates(AstNodeExpr* exprp) {
         if (!exprp->user1()) {
             iterate(exprp);
-        } else if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
+            return;
+        }
+        VL_RESTORER(m_siftVarp);
+        const auto it = m_siftps.find(exprp);
+        if (it != m_siftps.end()) m_siftVarp = it->second;
+        if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
             formatGuardStates(notp->lhsp());
         } else if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr) || VN_IS(exprp, LogIf)) {
             AstNodeBiop* const biopp = VN_AS(exprp, NodeBiop);
@@ -2997,7 +3199,16 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstLogIf* nodep) override {
         // Its antecedent is a guard (IEEE 1800-2023 18.5.12)
         VL_RESTORER_COPY(m_guardps);
-        markGuard(nodep->lhsp());
+        VL_RESTORER_COPY(m_siftps);
+        VL_RESTORER_COPY(m_siftRootps);
+        VL_RESTORER(m_siftVarp);
+        // Unless it is an operator of an enclosing guard, which then takes over its antecedent
+        const auto it = m_siftps.find(nodep);
+        if (it != m_siftps.end()) {
+            m_siftVarp = it->second;
+        } else {
+            prepareSift(markGuard(nodep->lhsp()));
+        }
         if (editFormat(nodep)) return;
         // Its antecedent guards its consequent, not itself: its state operands are formatted
         // first
@@ -3020,7 +3231,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* const elsep = editStateGuarded(fl, nodep->elsesp(), nodep->condp(), true);
         if (thenp && elsep) {
             // Its condition is a guard (IEEE 1800-2023 18.5.12)
-            markGuard(nodep->condp());
+            prepareSift(markGuard(nodep->condp()));
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
         } else if (thenp) {
             newp = new AstLogIf{fl, nodep->condp()->unlinkFrBack(), thenp};
