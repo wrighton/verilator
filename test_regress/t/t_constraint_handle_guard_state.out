@@ -16,7 +16,13 @@
 %Warning: t/t_constraint_handle_guard_state.v:196: randomize() constraint reads 'a.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
 %Warning: t/t_constraint_handle_guard_state.v:197: randomize() constraint reads 'a.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
 %Warning: t/t_constraint_handle_guard_state.v:210: randomize() constraint reads 'b.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
-%Warning: t/t_constraint_handle_guard_state.v:237: randomize() constraint reads 'a.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
-%Warning: t/t_constraint_handle_guard_state.v:242: randomize() constraint reads 'a.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
-%Warning: t/t_constraint_handle_guard_state.v:247: randomize() constraint reads 'b.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:238: randomize() constraint reads 's[1].h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:239: randomize() constraint reads 'one.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:250: randomize() constraint reads 'dsc[4].h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:251: randomize() constraint reads 'asc[4].h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:252: randomize() constraint reads 'neg[-1].h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:253: randomize() constraint reads 'grid[1][7].h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:263: randomize() constraint reads 'a.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:268: randomize() constraint reads 'a.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+%Warning: t/t_constraint_handle_guard_state.v:273: randomize() constraint reads 'b.x', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
 *-* All Finished *-*
