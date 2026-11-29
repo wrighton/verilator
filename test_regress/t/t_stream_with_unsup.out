@@ -1,16 +1,28 @@
-%Error-UNSUPPORTED: t/t_stream_with_unsup.v:13:14: Unsupported: with[] stream expression as a stream target
+%Error-UNSUPPORTED: t/t_stream_with_unsup.v:13:34: Unsupported: with[] stream expression as a stream target of other than a blocking assignment, of a descending range, of unpacked elements, or with '$'.
                                                  : ... note: In instance 't'
-   13 |     {>>{data with [0:n-1]}} = 16'h1234;
-      |              ^~~~
+   13 |   always @(posedge clk) {>>{data with [0:n-1]}} <= 16'h1234;
+      |                                  ^~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_stream_with_unsup.v:14:11: Unsupported: with[] stream expression as a stream target
+%Error-UNSUPPORTED: t/t_stream_with_unsup.v:16:11: Unsupported: with[] stream expression as a stream target of other than a blocking assignment, of a descending range, of unpacked elements, or with '$'.
                                                  : ... note: In instance 't'
-   14 |     {>>{f with [n+:2]}} = 16'h1234;
+   16 |     {>>{f with [n+:2]}} = 16'h1234;
       |           ^~~~
-%Warning-WIDTHEXPAND: t/t_stream_with_unsup.v:14:25: Stream target requires 32 bits, but source expression only provides 16 bits (IEEE 1800-2023 11.4.14.3)
+%Warning-WIDTHEXPAND: t/t_stream_with_unsup.v:16:25: Stream target requires 32 bits, but source expression only provides 16 bits (IEEE 1800-2023 11.4.14.3)
                                                    : ... note: In instance 't'
-   14 |     {>>{f with [n+:2]}} = 16'h1234;
+   16 |     {>>{f with [n+:2]}} = 16'h1234;
       |                         ^
                       ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
                       ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_stream_with_unsup.v:17:14: Unsupported: with[] stream expression as a stream target of other than a blocking assignment, of a descending range, of unpacked elements, or with '$'.
+                                                 : ... note: In instance 't'
+   17 |     {>>{data with [0:$]}} = 16'h1234;
+      |              ^~~~
+%Error-UNSUPPORTED: t/t_stream_with_unsup.v:18:35: Unsupported: with[] stream expression as a stream target in another streaming concatenation, or after a dynamically sized operand.
+                                                 : ... note: In instance 't'
+   18 |     {>>{more, data with [0:n-1]}} = 32'h12345678;
+      |                                   ^
+%Error-UNSUPPORTED: t/t_stream_with_unsup.v:19:36: Unsupported: with[] stream expression as a stream target in another streaming concatenation, or after a dynamically sized operand.
+                                                 : ... note: In instance 't'
+   19 |     {>>{{<<8{data with [0:n-1]}}}} = 16'h1234;
+      |                                    ^
 %Error: Exiting due to
