@@ -26,7 +26,7 @@ module t;
   wire e = crc[21];
 
   // Count of the attempts failing, or for the cover matching, on each tick
-  int got[7][N];
+  int got[11][N];
   function automatic void count(int i);
     if (cyc > 0 && cyc <= N) ++got[i][cyc-1];
   endfunction
@@ -37,6 +37,10 @@ module t;
   cover property (@(posedge clk) c within b) count(4);
   assert property (@(posedge clk) (c [* 1]) within b) else count(5);
   assert property (@(posedge clk) (a ##0 b) within e) else count(6);
+  assert property (@(posedge clk) (a ##0 b) within (c or d)) else count(7);
+  assert property (@(posedge clk) (c or d) within (a ##0 b)) else count(8);
+  assert property (@(posedge clk) (a and b) within (c or (d ##0 e))) else count(9);
+  assert property (@(posedge clk) ((a or b) intersect c) within (d or e)) else count(10);
   // verilator lint_on NEVERMATCH
 
   bit ha[N], hb[N], hc[N], hd[N], he[N];
@@ -54,8 +58,8 @@ module t;
 
   always @(negedge clk) begin
     if (cyc == N) begin
-      int exp[7][N];
-      for (int i = 0; i < 7; ++i) for (int s = 0; s < N; ++s) exp[i][s] = 0;
+      int exp[11][N];
+      for (int i = 0; i < 11; ++i) for (int s = 0; s < N; ++s) exp[i][s] = 0;
       for (int s = 0; s < N - 1; ++s) begin
         if (!(hc[s] && hb[s])) ++exp[0][s];
         if (!(hb[s] && (hd[s] || he[s]))) ++exp[1][s];
@@ -63,9 +67,13 @@ module t;
         if (hc[s] && hb[s]) ++exp[4][s];
         if (!(hc[s] && hb[s])) ++exp[5][s];
         if (!(ha[s] && hb[s] && he[s])) ++exp[6][s];
+        if (!(ha[s] && hb[s] && (hc[s] || hd[s]))) ++exp[7][s];
+        if (!(ha[s] && hb[s] && (hc[s] || hd[s]))) ++exp[8][s];
+        if (!(ha[s] && hb[s] && (hc[s] || (hd[s] && he[s])))) ++exp[9][s];
+        if (!((ha[s] || hb[s]) && hc[s] && (hd[s] || he[s]))) ++exp[10][s];
       end
       // The attempts of the last tick, still running for row 2, are not compared
-      for (int i = 0; i < 7; ++i) for (int s = 0; s < N - 1; ++s) `checkd(got[i][s], exp[i][s]);
+      for (int i = 0; i < 11; ++i) for (int s = 0; s < N - 1; ++s) `checkd(got[i][s], exp[i][s]);
       $write("*-* All Finished *-*\n");
       $finish;
     end
