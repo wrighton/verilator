@@ -3264,6 +3264,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     // m_writtenVars of each class, with those of its base classes
     std::map<const AstClass*, std::set<std::string>> m_classWrittenVars;
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    // Per constraint sizing arrays, the task checking their solved sizes
+    std::map<const AstConstraint*, AstTask*> m_constraintCheckTasks;
     std::map<const AstVar*, AstVar*> m_memberSizeVars;  // Size variables of member arrays
     // Arrays of member objects, by SMT name, each with its member select
     using MemberArrays = std::map<std::string, const AstMemberRef*>;
@@ -4440,6 +4442,59 @@ class SolverSmtLowering final : public V3SolverLowering {
         return callp;
     }
 
+    // Whether the solved size 'sizeRefp' of the array named 'name' is one its elements can be
+    // allocated for, recording a failure of randomize() in the generator if not
+    static AstCExpr* newArraySizeOkp(FileLine* const fl, const std::string& name,
+                                     AstNodeExpr* const sizeRefp, AstVar* const genp) {
+        AstCExpr* const callp = new AstCExpr{fl};
+        callp->dtypeSetBit();
+        callp->add(
+            new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE});
+        callp->add(".array_size_ok(");
+        callp->add(sizeRefp);
+        callp->add(", \"" + name + "\", \"" + fl->filename() + "\", " + cvtToStr(fl->lineno())
+                   + ")");
+        return callp;
+    }
+    // 'okVarp' &&= no failure recorded in 'genp'
+    static AstNodeStmt* newAndNotFailedp(FileLine* const fl, AstVar* const okVarp,
+                                         AstVar* const genp) {
+        AstCExpr* const notFailedp = new AstCExpr{fl};
+        notFailedp->dtypeSetBit();
+        notFailedp->add("!");
+        notFailedp->add(
+            new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE});
+        notFailedp->add(".failed()");
+        return new AstAssign{fl, new AstVarRef{fl, okVarp, VAccess::WRITE},
+                             new AstAnd{fl, new AstVarRef{fl, okVarp, VAccess::READ}, notFailedp}};
+    }
+    // Statements checking the solved sizes with 'checksp' if 'okVarp', before any array is
+    // resized, clearing 'okVarp' if one is over the limit, as recorded in the generators
+    static AstNodeStmt* newSizeChecksp(FileLine* const fl, AstVar* const okVarp,
+                                       AstNodeStmt* const checksp, AstVar* const genp,
+                                       AstVar* const otherGenp = nullptr) {
+        AstNodeStmt* const stmtsp
+            = new AstIf{fl, new AstVarRef{fl, okVarp, VAccess::READ}, checksp};
+        stmtsp->addNext(newAndNotFailedp(fl, okVarp, genp));
+        if (otherGenp) stmtsp->addNext(newAndNotFailedp(fl, okVarp, otherGenp));
+        return stmtsp;
+    }
+    AstTask* getCreateAggrCheckTask(AstClass* const classp) {
+        static constexpr const char* const name = "__Vcheck_constrained_arrays";
+        AstTask* checkTaskp = VN_AS(m_memberMap.findMember(classp, name), Task);
+        if (checkTaskp) return checkTaskp;
+        checkTaskp = new AstTask{classp->fileline(), name};
+        checkTaskp->classMethod(true);
+        checkTaskp->isVirtual(true);
+        classp->addMembersp(checkTaskp);
+        m_memberMap.insert(classp, checkTaskp);
+        return checkTaskp;
+    }
+    // The task checking the sizes the class's constraints in force solve, nullptr if none
+    AstTask* aggrCheckTaskp(AstClass* const classp) {
+        return VN_AS(m_memberMap.findMember(classp, "__Vcheck_constrained_arrays"), Task);
+    }
+
     AstVar* addSizeSolvep(AstFunc* const randomizep, AstVar* const genp) {
         FileLine* const fl = randomizep->fileline();
         AstVar* const sizeOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsize_ok",
@@ -4526,6 +4581,8 @@ public:
                 // Associative arrays have no resize(); only generate resize
                 // for dynamic arrays and queues
                 if (!VN_IS(queueVarp->dtypep()->skipRefp(), AssocArrayDType)) {
+                    // For messages, with the handles it is selected through
+                    const std::string arrayName = AstNode::prettyName(buildMemberPath(arrayp));
                     AstTask* resizerTaskp = VN_AS(constrp->user3p(), Task);
                     if (!resizerTaskp) {
                         resizerTaskp = newResizeConstrainedArrayTask(classp, constrp->name());
@@ -4535,6 +4592,18 @@ public:
                         fl, arrayp->unlinkFrBack(), VCMethod::DYN_RESIZE, newSizeRefp()};
                     resizep->dtypep(nodep->findVoidDType());
                     resizerTaskp->addStmtsp(new AstStmtExpr{fl, resizep});
+                    // An unbounded size constraint lets the solver give the array more
+                    // elements than can be allocated, so each size is checked before any array
+                    // is resized
+                    AstTask*& checkTaskp = m_constraintCheckTasks[constrp];
+                    if (!checkTaskp) {
+                        checkTaskp = new AstTask{fl, constrp->name() + "_check_array_size"};
+                        checkTaskp->classMethod(true);
+                        classp->addMembersp(checkTaskp);
+                    }
+                    checkTaskp->addStmtsp(
+                        new AstStmtExpr{fl, newArraySizeOkp(fl, arrayName, newSizeRefp(),
+                                                            SmtUtil::getRandomGenerator(classp))});
                 }
 
                 // Since size variable is signed int, we need additional constraint
@@ -4574,6 +4643,15 @@ public:
                     resizeTaskRefp->classOrPackagep(classp);
                     resizeAllTaskp->addStmtsp(
                         wrapIfConstraintMode(nodep, constrp, resizeTaskRefp->makeStmt()));
+                    // A constraint turned off does not check its arrays either
+                    const auto checkIt = m_constraintCheckTasks.find(constrp);
+                    if (checkIt != m_constraintCheckTasks.end()) {
+                        AstTaskRef* const checkTaskRefp
+                            = new AstTaskRef{constrp->fileline(), checkIt->second};
+                        checkTaskRefp->classOrPackagep(classp);
+                        getCreateAggrCheckTask(nodep)->addStmtsp(
+                            wrapIfConstraintMode(nodep, constrp, checkTaskRefp->makeStmt()));
+                    }
                 }
 
                 if (constrp->itemsp()) {
@@ -4686,6 +4764,11 @@ public:
             sizePhase = !sizeArrayVars.empty() || !memberArrays.empty();
             if (sizePhase) {
                 AstVar* const sizeOkVarp = addSizeSolvep(randomizep, genp);
+                // Every solved size is checked before any array is resized
+                if (AstTask* const checkAllTaskp = aggrCheckTaskp(nodep)) {
+                    randomizep->addStmtsp(newSizeChecksp(
+                        fl, sizeOkVarp, (new AstTaskRef{fl, checkAllTaskp})->makeStmt(), genp));
+                }
                 if (AstTask* const resizeAllTaskp
                     = VN_AS(m_memberMap.findMember(nodep, "__Vresize_constrained_arrays"), Task)) {
                     randomizep->addStmtsp(
@@ -4749,8 +4832,17 @@ public:
         if (needsSizePhase) return;
         if (AstTask* const resizeAllTaskp
             = VN_AS(m_memberMap.findMember(nodep, "__Vresize_constrained_arrays"), Task)) {
-            AstTaskRef* const resizeTaskRefp = new AstTaskRef{nodep->fileline(), resizeAllTaskp};
-            randomizep->addStmtsp(resizeTaskRefp->makeStmt());
+            FileLine* const fl = nodep->fileline();
+            // Every solved size is checked before any array is resized
+            if (AstTask* const checkAllTaskp = aggrCheckTaskp(nodep)) {
+                randomizep->addStmtsp(newSizeChecksp(
+                    fl, randomizep->fvarp(), (new AstTaskRef{fl, checkAllTaskp})->makeStmt(),
+                    SmtUtil::getRandomGenerator(nodep)));
+            }
+            // Not if the solve failed (IEEE 1800-2023 18.6.3)
+            randomizep->addStmtsp(new AstIf{fl,
+                                            new AstVarRef{fl, randomizep->fvarp(), VAccess::READ},
+                                            (new AstTaskRef{fl, resizeAllTaskp})->makeStmt()});
         }
     }
     void lowerInlineRandomize(AstNodeFTaskRef* nodep, AstClass* classp, AstFunc* randomizeFuncp,
@@ -4811,6 +4903,12 @@ public:
         if (AstTask* const resizeAllTaskp
             = VN_AS(m_memberMap.findMember(classp, "__Vresize_constrained_arrays"), Task)) {
             resizeStmtsp = (new AstTaskRef{nodep->fileline(), resizeAllTaskp})->makeStmt();
+        }
+        // Checks of the sizes so resized, run before any of them, recording a failure in the
+        // generators they name
+        AstNodeStmt* checkStmtsp = nullptr;
+        if (AstTask* const checkAllTaskp = aggrCheckTaskp(classp)) {
+            checkStmtsp = (new AstTaskRef{nodep->fileline(), checkAllTaskp})->makeStmt();
         }
         VInsertionSet<AstVar*> inlineSizedArrays;  // Arrays of classp this with-block resizes
         MemberArrays memberArrays;  // Arrays of member objects this call resizes
@@ -4875,6 +4973,13 @@ public:
                     AstNodeExpr* const sizeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
                     // Append size >= 0 constraint so ConstraintExprVisitor processes it
                     capturedTreep->addNext(createSizeGteZeroConstraint(fl, sizeVarp, rootExprp));
+                    checkStmtsp = AstNode::addNext(
+                        checkStmtsp,
+                        new AstStmtExpr{fl,
+                                        newArraySizeOkp(fl,
+                                                        viaMember ? AstNode::prettyName(memberPath)
+                                                                  : arrVarp->prettyName(),
+                                                        sizeExprp->cloneTree(false), localGenp)});
                     AstCMethodHard* const resizep
                         = new AstCMethodHard{fl, resizeVarRefp, VCMethod::DYN_RESIZE, sizeExprp};
                     resizep->dtypep(methodp->findVoidDType());
@@ -4946,6 +5051,12 @@ public:
 
             // First pass: solve to determine sizes
             AstVar* const sizeOkVarp = addSizeSolvep(randomizeFuncp, localGenp);
+            // Every solved size is checked before any array is resized
+            if (checkStmtsp) {
+                randomizeFuncp->addStmtsp(
+                    newSizeChecksp(fl, sizeOkVarp, checkStmtsp, localGenp, classGenp));
+                checkStmtsp = nullptr;
+            }
 
             // Resize constrained arrays before rebuilding constraints: both any
             // class-wide resize task (class-level size constraints) and this
@@ -5116,6 +5227,11 @@ public:
                 new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE},
                               new AstAnd{fl, basicRandomizeFuncCallp, solverCallp}});
 
+            // Every solved size is checked before any array is resized
+            if (checkStmtsp) {
+                randomizeFuncp->addStmtsp(
+                    newSizeChecksp(fl, retVarp, checkStmtsp, localGenp, classGenp));
+            }
             // Resize constrained arrays only when solver succeeds
             if (resizeStmtsp) {
                 AstIf* const ifp

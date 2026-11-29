@@ -118,7 +118,8 @@ class Coupled;
   }
 endclass
 
-// A size the constraints bound, sampled over a million elements, is kept as sampled
+// A size the constraints bound over the limit of +verilator+rand+array+max fails, unless the
+// limit is raised to it, when it is kept as sampled
 class Explicit;
   rand bit q[$];
   constraint c_explicit {q.size() inside {[1048577 : 1048580]};}
@@ -291,8 +292,14 @@ module t;
 
     repeat (3) begin
       randomize_result = explicit_size.randomize();
-      `checkd(randomize_result, 1);
-      `check_range(explicit_size.q.size(), 1048577, 1048580);
+      if ($test$plusargs("raised")) begin
+        `checkd(randomize_result, 1);
+        `check_range(explicit_size.q.size(), 1048577, 1048580);
+      end
+      else begin
+        `checkd(randomize_result, 0);
+        `checkd(explicit_size.q.size(), 0);
+      end
     end
 
     $write("*-* All Finished *-*\n");
