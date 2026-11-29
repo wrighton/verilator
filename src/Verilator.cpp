@@ -167,6 +167,8 @@ static void process() {
         // Cross-link signal names
         // Cross-link dotted hierarchical references
         V3LinkDot::linkDotPrimary(v3Global.rootp());
+        // Before V3Param removes the unused generate branches and parameter values
+        V3Hierarchical::addInputDeps(v3Global.rootp());
         v3Global.checkTree();  // Force a check, as link is most likely place for problems
         // Check if all parameters have been found
         v3Global.opt.checkParameters();
