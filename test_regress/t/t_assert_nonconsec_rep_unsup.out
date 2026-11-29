@@ -1,46 +1,22 @@
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:13:37: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
+%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:13:42: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
                                                           : ... note: In instance 't'
-   13 |   assert property (@(posedge clk) a [= 2] ##1 b);
-      |                                     ^~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:14:43: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   14 |   assert property (@(posedge clk) c |-> a [= 2] ##1 b);
-      |                                           ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:15:42: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   15 |   assert property (@(posedge clk) not (a [= 2] ##1 b));
+   13 |   assert property (@(posedge clk) not (a [= 2] ##1 b));
       |                                          ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:16:44: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:16:49: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
                                                           : ... note: In instance 't'
-   16 |   assert property (@(posedge clk) c |-> (a [= 2] or d) ##1 b);
-      |                                            ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:17:44: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   17 |   assert property (@(posedge clk) c |-> (a [= 2] ##1 b) and d);
-      |                                            ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:20:49: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   20 |   assert property (@(posedge clk) c |-> d ##1 a [= 2]);
+   16 |   assert property (@(posedge clk) c |-> d ##1 a [= 2]);
       |                                                 ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:21:36: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
+%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:17:36: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
                                                           : ... note: In instance 't'
-   21 |   cover property (@(posedge clk) a [= 2] ##1 b);
+   17 |   cover property (@(posedge clk) a [= 2] ##1 b);
       |                                    ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:22:36: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
+%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:18:36: Unsupported: nonconsecutive repetition outside an implication antecedent (IEEE 1800-2023 16.9.2).
                                                           : ... note: In instance 't'
-   22 |   cover property (@(posedge clk) a [= 1:2] ##1 b);
+   18 |   cover property (@(posedge clk) a [= 1:2] ##1 b);
       |                                    ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:25:51: Unsupported: nonconsecutive repetition ending an implication antecedent (IEEE 1800-2023 16.9.2).
+%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:21:44: Unsupported: nonconsecutive repetition ending an implication antecedent (IEEE 1800-2023 16.9.2).
                                                           : ... note: In instance 't'
-   25 |   assert property (@(posedge clk) (a [-> 1] ##1 b [= 1]) |-> c);
-      |                                                   ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:26:44: Unsupported: nonconsecutive repetition ending an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   26 |   assert property (@(posedge clk) (c ##1 a [= 1:2]) |-> d);
+   21 |   assert property (@(posedge clk) (c ##1 a [= 1:2]) #-# d);
       |                                            ^~
-%Error-UNSUPPORTED: t/t_assert_nonconsec_rep_unsup.v:27:45: Unsupported: nonconsecutive repetition ending an implication antecedent (IEEE 1800-2023 16.9.2).
-                                                          : ... note: In instance 't'
-   27 |   assert property (@(posedge clk) (c ##1 (a [= 2] and b)) |-> d);
-      |                                             ^~
 %Error: Exiting due to

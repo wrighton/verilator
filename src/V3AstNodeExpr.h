@@ -2447,6 +2447,22 @@ public:
     int instrCount() const override { return widthInstrs(); }
     bool isMultiCycleSva() const override { return true; }
 };
+class AstSFirstMatch final : public AstNodeExpr {
+    // first_match(sequence_expr) (IEEE 1800-2023 16.9.8), kept until V3AssertNfa so attempt
+    // groups can refuse it; V3AssertNfa then drops it, so the merged lowering ignores it
+    // @astgen op1 := exprp : AstNodeExpr // The sequence of the first match
+public:
+    AstSFirstMatch(FileLine* fl, AstNodeExpr* exprp)
+        : ASTGEN_SUPER_SFirstMatch(fl) {
+        this->exprp(exprp);
+        dtypeSetBit();
+    }
+    ASTGEN_MEMBERS_AstSFirstMatch;
+    string emitVerilog() override { return "%kfirst_match(%l)"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return true; }
+    bool isMultiCycleSva() const override { return exprp()->isMultiCycleSva(); }
+};
 class AstSFormatArg final : public AstNodeExpr {
     // Information for formatting each argument to AstSFormat,
     // used to pass to (potentially) runtime decoding of format arguments
