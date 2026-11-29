@@ -4969,6 +4969,26 @@ class AssertNfaVisitor final : public VNVisitor {
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
+        // An s_eventually V3AssertPre lowers reports its operand's outcome as the property's
+        const AstNodeExpr* negBodyp = VN_AS(assertp->propp(), PropSpec)->propp();
+        bool negatedBody = false;
+        while (const AstLogNot* const notp = VN_CAST(negBodyp, LogNot)) {
+            negatedBody = !negatedBody;
+            negBodyp = notp->lhsp();
+        }
+        if (const AstImplication* const implp = VN_CAST(negBodyp, Implication)) {
+            // The consequent of the negated implication, as its vacuous successes have no outcome
+            // of the s_eventually to invert
+            const AstEventually* const eventuallyp = VN_CAST(implp->rhsp(), Eventually);
+            if (negatedBody && eventuallyp && !eventuallyp->loBoundp()) {
+                eventuallyp->v3warn(E_UNSUPPORTED, "Unsupported: '" << eventuallyp->verilogKwd()
+                                                                    << "' in a negated property.");
+                replaceBodyOnBuildError(assertp->fileline(), VN_AS(assertp->propp(), PropSpec),
+                                        /*errorEmitted=*/true);
+                return;
+            }
+        }
+
         if (lowerSingleTickProp(assertp) || !propp) return;
 
         PropertyParts parts = decomposeProperty(propp);
@@ -5120,13 +5140,24 @@ class AssertNfaVisitor final : public VNVisitor {
         if (antecedentRejectp && !countPasses) {
             VL_DO_DANGLING(antecedentRejectp->deleteTree(), antecedentRejectp);
         }
+        AstNodeExpr* antecedentEndCountp = signals.antecedentEndCountp;
+        // A negated property passes only when its operand fails (IEEE 1800-2023 16.12.3), so
+        // never if the operand cannot fail, as an implication of an unbounded consequent
+        if (negated && needMatch && !parts.isFollowedBy
+            && !(countPasses ? signals.rejectCountp : matchExprp)) {
+            AstNode* const passsp = assertAssertp->passsp()->unlinkFrBackWithNext();
+            VL_DO_DANGLING(pushDeletep(passsp), passsp);
+            if (antecedentEndCountp) {
+                VL_DO_CLEAR(antecedentEndCountp->deleteTree(), antecedentEndCountp = nullptr);
+            }
+        }
         AstNodeExpr* threadFailCountp = signals.threadFailCountp;
         if (threadFailCountp && !replayFails) {
             VL_DO_DANGLING(threadFailCountp->deleteTree(), threadFailCountp);
         }
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
                         replayFails ? threadFailCountp : signals.successCountp,
-                        signals.antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
+                        antecedentEndCountp, signals.rejectCountp, antecedentRejectp);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
