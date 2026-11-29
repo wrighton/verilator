@@ -7,4 +7,8 @@
                                                                : ... note: In instance 't'
    21 |     @(posedge clk) a |-> b [= 0: 2];
       |                            ^~
+%Error-UNSUPPORTED: t/t_assert_rep_range_zero_min_unsup.v:24:32: Unsupported: zero min count in Nonconsecutive repetition range (IEEE 1800-2023 16.9.2)
+                                                               : ... note: In instance 't'
+   24 |     @(posedge clk) a |-> ##1 b [= 0: 2];
+      |                                ^~
 %Error: Exiting due to
