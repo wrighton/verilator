@@ -558,6 +558,8 @@ public:
         UINT64,
         // Internal types, eliminated after parsing
         LOGIC_IMPLICIT,
+        // Internal types for mid-steps
+        ASSERT_ATTEMPTS,
         // Leave last
         _ENUM_MAX
     };
@@ -598,6 +600,7 @@ public:
                                                       "IData",
                                                       "QData",
                                                       "LOGIC_IMPLICIT",
+                                                      "VlAssertAttempts",
                                                       " MAX"};
         return names[m_e];
     }
@@ -618,7 +621,7 @@ public:
             "const char*", "%E-dly-sched",  "%E-trig-sched", "%E-dyn-sched",   "%E-nba-queue",
             "%E-fork",     "%E-proc-ref",   "%E-rand-gen",   "%E-stdrand-gen", "%E-cg-insthandle",
             "%E-mbx-msg",  "%E-wait-queue", "IData",         "QData",          "%E-logic-implct",
-            " MAX"};
+            "%E-attempts", " MAX"};
         return names[m_e];
     }
     static void selfTest() {
@@ -664,6 +667,7 @@ public:
         case COVERGROUP_INSTHANDLE: return 0;  // opaque
         case MAILBOX_MESSAGE: return 64;  // opaque, nonzero for width checks of queue elements
         case WAIT_QUEUE: return 0;  // opaque
+        case ASSERT_ATTEMPTS: return 0;  // opaque
         case UINT32: return 32;
         case UINT64: return 64;
         default: return 0;
@@ -709,7 +713,8 @@ public:
                 || m_e == DYNAMIC_TRIGGER_SCHEDULER || m_e == NBA_GENERIC_QUEUE || m_e == FORK_SYNC
                 || m_e == PROCESS_REFERENCE || m_e == RANDOM_GENERATOR
                 || m_e == RANDOM_STDGENERATOR || m_e == COVERGROUP_INSTHANDLE
-                || m_e == MAILBOX_MESSAGE || m_e == WAIT_QUEUE || m_e == DOUBLE || m_e == UNTYPED);
+                || m_e == MAILBOX_MESSAGE || m_e == WAIT_QUEUE || m_e == ASSERT_ATTEMPTS
+                || m_e == DOUBLE || m_e == UNTYPED);
     }
     bool isCHandle() const VL_MT_SAFE { return m_e == CHANDLE; }
     bool isDouble() const VL_MT_SAFE { return m_e == DOUBLE; }
@@ -808,6 +813,7 @@ public:
             /* UINT32:                    */ "",  // Not an atom, see V3Rtmd
             /* UINT64:                    */ "",  // Not an atom, see V3Rtmd
             /* LOGIC_IMPLICIT:            */ "",  // Not described
+            /* ASSERT_ATTEMPTS:           */ "",  // Not described
         };
         static_assert(sizeof(lut) / sizeof(lut[0]) == _ENUM_MAX,
                       "rtmdAtomKind lut must cover every VBasicDTypeKwd");
@@ -1180,7 +1186,12 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_CLEAR_NESTED,            "clear_nested",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_MERGE_NESTED,            "merge_nested",           false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_NESTED_BUSY,             "nested_busy",            false,  CLEAN,  false,      "") \
-    macro(RANDOMIZER_SET_NESTED_BUSY,         "set_nested_busy",        false,  CLEAN,  false,      "r")
+    macro(RANDOMIZER_SET_NESTED_BUSY,         "set_nested_busy",        false,  CLEAN,  false,      "r") \
+    macro(ASSERT_ATTEMPTS_COMMIT,             "commit",                 false,  CLEAN,  false,      "r") \
+    macro(ASSERT_ATTEMPTS_FAILS,              "fails",                  PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES,  "nonvacuousPasses",       PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrr")
 // clang-format on
 
 class VCMethod final {
