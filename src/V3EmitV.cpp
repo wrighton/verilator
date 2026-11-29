@@ -1567,6 +1567,11 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         puts(" ");
         iterateConst(nodep->propp());
     }
+    void visit(AstSFirstMatch* nodep) override {
+        putfs(nodep, "first_match(");
+        iterateAndNextConstNull(nodep->exprp());
+        puts(")");
+    }
     void visit(AstSExpr* nodep) override {
         iterateConstNull(nodep->preExprp());
         {
