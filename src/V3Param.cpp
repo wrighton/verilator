@@ -377,6 +377,8 @@ class ParamProcessor final {
     // Recorded by ParamVisitor for the module it visits, as visiting may change it, else found
     // when first searched. The nodes are not deleted before the end of V3Param.
     std::unordered_map<const AstNode*, std::unordered_map<string, AstNode*>> m_scopeItems;
+    // The parameters of each module whose defaults read others, see defaultReadsOwnParams
+    std::unordered_map<const AstNodeModule*, std::unordered_set<const AstVar*>> m_ownParams;
     // Generate block of each item recorded for the module ParamVisitor visits
     std::unordered_map<const AstNode*, const AstGenBlock*> m_visitItemBlocks;
     // Modules whose parameters all have values, checked once (see nodeDeparamCommon)
@@ -2014,8 +2016,7 @@ private:
         });
     }
 
-    bool sameScalarDefault(AstConst* exprp, AstVar* varp) {
-        AstNode* const valuep = varp->valuep();
+    bool sameScalarDefault(AstConst* exprp, AstVar* varp, AstNode* valuep) {
         if (!valuep) return false;
         AstVar* holderp = nullptr;
         AstConst* origp = VN_CAST(valuep, Const);
@@ -2026,6 +2027,8 @@ private:
                 return false;
             // Fold only the copied expression; its declaration may depend on other parameters.
             holderp = varp->cloneTree(false);
+            if (holderp->valuep()) holderp->valuep()->unlinkFrBack()->deleteTree();
+            holderp->valuep(valuep->cloneTree(false));
             V3Const::constifyParamsEdit(holderp->valuep());
             origp = VN_CAST(holderp->valuep(), Const);
         }
@@ -2038,6 +2041,78 @@ private:
         }
         if (holderp) VL_DO_DANGLING(holderp->deleteTree(), holderp);
         return same;
+    }
+
+    // Return whether a default reads, besides package parameters, only other parameters of
+    // its module, e.g. 'B = N + 1', which newWidthedParamValue takes from the cell's pins
+    bool defaultReadsOwnParams(AstVar* modvarp, const AstNodeModule* srcModp) {
+        const auto pair = m_ownParams.emplace(srcModp, std::unordered_set<const AstVar*>{});
+        std::unordered_set<const AstVar*>& ownParams = pair.first->second;
+        if (pair.second) {
+            for (AstNode* stmtp = srcModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (const AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    if (varp->isGParam()) ownParams.emplace(varp);
+                }
+            }
+        }
+        return !modvarp->valuep()->exists([&](AstNode* np) {
+            if (AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                AstVar* const varp = refp->varp();
+                if (ownParams.count(varp)) return false;
+                if (!varp->isParam() || !VN_IS(refp->classOrPackagep(), Package)) return true;
+                V3Const::constifyParamsEdit(varp);
+                return !VN_IS(varp->valuep(), Const);
+            }
+            return VN_IS(np, NodeFTaskRef) || VN_IS(np, Dot);
+        });
+    }
+
+    // Return the value of the default of 'modvarp', reading other parameters of its module, for
+    // a cell with pins 'paramsp', or nullptr if not computable. Each of those parameters
+    // declared with a type takes the value of its pin or default in that type, so is read so,
+    // in the order declared, each reading the values of those before it.
+    AstConst* newDependentDefaultValue(AstVar* modvarp, AstPin* paramsp,
+                                       const AstNodeModule* srcModp) {
+        const std::unordered_set<const AstVar*>& ownParams = m_ownParams[srcModp];
+        AstPin* pinsp = nullptr;
+        std::unordered_map<const AstVar*, AstPin*> pinOf;
+        const auto addPin = [&](AstPin* pinp) {
+            if (pinsp) {
+                pinsp->addNext(pinp);
+            } else {
+                pinsp = pinp;
+            }
+            if (pinp->modVarp()) pinOf.emplace(pinp->modVarp(), pinp);
+        };
+        for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) addPin(pp->cloneTree(false));
+        bool computable = true;
+        for (AstNode* stmtp = srcModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !ownParams.count(varp) || varp->untypedParam() || varp == modvarp) {
+                continue;
+            }
+            const auto it = pinOf.find(varp);
+            AstPin* const pinp = it == pinOf.end() ? nullptr : it->second;
+            AstNode* const valuep = pinp ? pinp->exprp() : varp->valuep();
+            if (!valuep) continue;
+            AstConst* const typedp = newWidthedParamValue(varp, valuep, pinsp, srcModp);
+            computable = typedp;
+            if (!computable) break;
+            if (pinp) {
+                AstNode* const oldp = pinp->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(oldp->deleteTree(), oldp);
+                pinp->exprp(typedp);
+            } else {
+                AstPin* const newp = new AstPin{varp->fileline(), 0, varp->name(), typedp};
+                newp->modVarp(varp);
+                addPin(newp);
+            }
+        }
+        AstConst* const valuep
+            = computable ? newWidthedParamValue(modvarp, modvarp->valuep(), pinsp, srcModp)
+                         : nullptr;
+        if (pinsp) VL_DO_DANGLING(pinsp->deleteTree(), pinsp);
+        return valuep;
     }
 
     // Name the specialization by a value pin, or prepare a type pin, noting in
@@ -2070,6 +2145,7 @@ private:
                 // so they need to be converted.
                 if (isString(modvarp->subDTypep())) convertToStringp(pinp->exprp());
                 AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
+                AstNode* const defaultValuep = modvarp->valuep();
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
                 AstConst* defaultp = nullptr;
@@ -2081,6 +2157,23 @@ private:
                     if (normedNamep && modvarp->valuep() && defaultEvaluable(modvarp)) {
                         defaultp
                             = newWidthedParamValue(modvarp, modvarp->valuep(), paramsp, srcModp);
+                    }
+                }
+                // A default reading other parameters of the module takes this cell's values of
+                // them, so a pin of the value it computes, e.g. a specialization naming itself
+                // by its own parameters, keeps the specialization the default would give
+                bool dependentDefault = false;
+                if (normedNamep && !defaultp && modvarp->valuep()
+                    && !VN_IS(modvarp->valuep(), Const)
+                    && defaultReadsOwnParams(modvarp, srcModp)) {
+                    if (AstConst* const valuep
+                        = newDependentDefaultValue(modvarp, paramsp, srcModp)) {
+                        // An untyped parameter is of the type of its value, so the pin must
+                        // also be of the default's type (IEEE 1800-2023 6.20.2)
+                        dependentDefault = valuep->width() == normedNamep->width()
+                                           && valuep->isSigned() == normedNamep->isSigned()
+                                           && valuep->num().isCaseEq(normedNamep->num());
+                        VL_DO_DANGLING(valuep->deleteTree(), valuep);
                     }
                 }
                 AstConst* const namingExprp = normedNamep ? normedNamep : exprp;
@@ -2101,8 +2194,9 @@ private:
                               : new AstConst{pinp->fileline(), AstConst::Unsized32{}, 0};
                     pinExprp->replaceWith(zerop);
                     VL_DO_DANGLING(pinExprp->deleteTree(), pinExprp);
-                } else if (defaultp ? normedNamep->num().isCaseEq(defaultp->num())
-                                    : sameScalarDefault(exprp, modvarp)) {
+                } else if (dependentDefault
+                           || (defaultp ? normedNamep->num().isCaseEq(defaultp->num())
+                                        : sameScalarDefault(exprp, modvarp, defaultValuep))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
