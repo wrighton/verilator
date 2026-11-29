@@ -125,6 +125,7 @@ module t;
     automatic Nested ns = new;
     automatic IndexOnly io = new;
     automatic IndexValue iv = new;
+    automatic bit [30:0] sq[$];
     automatic bit [6:0] blank[$];
     automatic int ok;
     for (int k = 0; k < 16; ++k) begin
@@ -165,6 +166,16 @@ module t;
       ok = iv.randomize();
       `checkd(ok, 1);
       `checkd(iv.q.size(), 1);
+      // std::randomize() resizes, then randomizes the elements, its constraints left as they
+      // are (a guard on that path, holding also without the gating)
+      sq.delete();
+      ok = std::randomize(sq) with {
+        sq.size() == 8;
+        foreach (sq[i]) i < 8;
+      };
+      `checkd(ok, 1);
+      `checkd(sq.size(), 8);
+      `checkd(sq.or() != 0, 1'b1);
       ot.q.delete();
       ot.r.delete();
       ok = ot.randomize();
