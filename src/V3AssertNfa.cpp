@@ -5065,6 +5065,38 @@ private:
     }
 
 public:
+    // The automaton of an until or an s_eventually of booleans, or false if nodep is not one.
+    // Its state waits for the right operand, staying while the left one holds: `p until q`
+    // matches on q, `p until_with q` on p and q, `s_eventually q` on q, staying on any tick
+    // (IEEE 1800-2023 16.12.12, 16.12.13). strongr: the attempts it leaves pending at the end
+    // of simulation fail.
+    bool buildLivenessNfa(AstNodeExpr* nodep, Nfa& nfar, bool& strongr) {
+        AstNodeExpr* stayp = nullptr;
+        AstNodeExpr* matchp = nullptr;
+        bool overlapping = false;
+        if (AstUntil* const untilp = VN_CAST(nodep, Until)) {
+            stayp = untilp->lhsp();
+            matchp = untilp->rhsp();
+            overlapping = untilp->isOverlapping();
+            strongr = untilp->isStrong();
+        } else if (AstEventually* const eventuallyp = VN_CAST(nodep, Eventually)) {
+            if (eventuallyp->loBoundp()) return false;
+            matchp = eventuallyp->exprp();
+            strongr = eventuallyp->isStrong();
+        } else {
+            return false;
+        }
+        if (!isBooleanLeaf(matchp) || (stayp && !isBooleanLeaf(stayp))) return false;
+        const uint64_t stayGuard = stayp ? atomBit(stayp, false) : 0;
+        const uint64_t matchGuard = atomBit(matchp, false) | (overlapping ? stayGuard : 0);
+        if (m_failed) return false;
+        nfar = Nfa{};
+        nfar.m_states = 1;
+        nfar.m_init.push_back(0);
+        nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
+        nfar.m_trans.push_back({0, stayGuard, 0});
+        return true;
+    }
     // The automaton of a sequence, or false if it is not supported or too large
     bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) {
         Nfa nfa = build(nodep);
@@ -5139,6 +5171,7 @@ struct SvaGroupProperty final {
     SvaGroupNfa m_consequent;  // Of the consequent
     std::vector<AstNodeExpr*> m_atomps;  // OWNED until lowered; sampled atom of each guard bit
     bool m_overLimit = false;  // Not built as the automata exceed a limit
+    bool m_strong = false;  // The consequent is strong, failing its attempts pending at the end
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -5150,7 +5183,8 @@ struct SvaGroupProperty final {
     // supported, too large, or the consequent has an empty match, which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp) {
         SvaGroupNfaBuilder builder;
-        const bool built = builder.buildNfa(consequentp, m_consequent);
+        const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
+                           || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
         if (!antecedentp) {
@@ -7781,7 +7815,7 @@ public:
     // each tick a combinational step from the groups of the last tick, which a clocked block
     // then takes. The step reads only the sampled atoms and the groups, written only by the
     // clocked block, and the assertion reads the outcome counts of the step.
-    SignalSet lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
+    SignalSet lowerGroups(AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
                           AstSenTree* const senTreep, AstNodeExpr* const disableExprp) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
@@ -7848,6 +7882,9 @@ public:
         argsp->addNext(atomsp);
         argsp->addNext(startp);
         argsp->addNext(keepp);
+        // Whether a new attempt starts with the fail action on, which an action control applies
+        // to from the start of an attempt (IEEE 1800-2023 20.11)
+        argsp->addNext(assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType));
         AstCMethodHard* const stepp
             = newGroupMethodp(flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
         stepp->dtypeSetVoid();
@@ -7871,6 +7908,42 @@ public:
         }
         addStateAlways(c, regsp, clearsp);
         emitKillAckNba(c);
+        // An attempt whose strong consequent is pending at the end of simulation fails (IEEE
+        // 1800-2023 16.12.12, 16.12.13), as many times as the last committed groups hold
+        if (prop.m_strong && VN_IS(assertp, Assert)) {
+            AstVar* const pendingp = newVarp("__pending", m_u32DTypep);
+            AstNodeStmt* const stmtsp = new AstAssign{
+                flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                newGroupMethodp(flp, groupsp, VAccess::READ, VCMethod::ASSERT_ATTEMPTS_PENDING)};
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(
+                new AstLoopTest{flp, loopp,
+                                new AstNeq{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                           newTypedConstp(flp, m_u32DTypep, 0)}});
+            // The attempts counted started with the fail action on, so it is not checked again
+            loopp->addStmtsp(newFinalFailp(assertp, /*failOnNow=*/false));
+            loopp->addStmtsp(
+                new AstAssign{flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
+                              new AstSub{flp, new AstVarRef{flp, pendingp, VAccess::READ},
+                                         newTypedConstp(flp, m_u32DTypep, 1)}});
+            stmtsp->addNext(loopp);
+            // Not the attempts a disable or an $assertkill since the last clock event ends; an
+            // $assertoff leaves the attempts in flight (IEEE 1800-2023 20.11)
+            AstNodeExpr* keepEndp = disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
+                                                       flp, disableExprp->cloneTreePure(false)})
+                                                 : new AstConst{flp, AstConst::BitTrue{}};
+            if (killVarp) {
+                keepEndp = new AstLogAnd{
+                    flp, keepEndp,
+                    new AstEq{flp, new AstVarRef{flp, killVarp, VAccess::READ}, newKillCountp(c)}};
+            }
+            if (abortedp) {
+                keepEndp = new AstLogAnd{
+                    flp, keepEndp,
+                    new AstLogNot{flp, new AstVarRef{flp, abortedp, VAccess::READ}}};
+            }
+            m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, keepEndp, stmtsp}});
+        }
         V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
         V3Stats::addStatSum("Assertions, NFA attempt group states",
                             prop.m_antecedent.m_states + prop.m_consequent.m_states);
@@ -7989,7 +8062,9 @@ public:
     }
 
     // Return the statements run by an assertion failing at end of simulation
-    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp) {
+    // The fail action at the end of simulation, subject to the fail action control there if
+    // failOnNow, as of attempts whose start the merged automaton does not tell apart
+    AstNodeStmt* newFinalFailp(AstNodeCoverOrAssert* assertp, bool failOnNow = true) {
         FileLine* const flp = assertp->fileline();
         // The fail action replaces the default error (IEEE 1800-2023 16.14.1), unless it has a
         // timing control, which could not resume in a final block (IEEE 1800-2023 9.2.3). A task
@@ -8017,6 +8092,7 @@ public:
             stmtsp = dispp;
             if (v3Global.opt.stopFail()) stmtsp->addNext(new AstStop{flp, false});
         }
+        if (!failOnNow) return stmtsp;
         // Like a failure during simulation, subject to $assertcontrol FailOff
         return newIfAssertFailOn(assertp->controlVarp(), stmtsp, assertp->directive(),
                                  assertp->userType());
