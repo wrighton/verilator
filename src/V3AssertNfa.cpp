@@ -100,6 +100,8 @@ public:
     bool m_andAligned = false;
     // Reject sink for SAnd rejectOnFail wiring; not a state-signal source
     bool m_isRejectSink = false;
+    // Match-only sink of an accept_on (see buildAbortOn)
+    bool m_isAcceptSink = false;
     // In-window vertex of a strong s_always[m:n]: if its state is still set at
     // end-of-simulation the universal-quantifier window never completed, which is
     // a liveness failure (IEEE 1800-2023 16.12.11 strong semantics).
@@ -2263,12 +2265,8 @@ class SvaNfaBuilder final {
         }
         m_outerAbortStack.pop_back();
         if (!bodyResult.valid()) return bodyResult;
-        // Nested reject_on gate each body edge and source with each level's firing, so share it.
-        // Not with an accept_on, whose expressions fold only over the conditions themselves.
-        const auto isAccept = [](const AstAbortOn* abortp) { return abortp->kind().isAccept(); };
-        if (!kind.isAccept() && m_outerAcceptOns == 0 && !bodyp->exists(isAccept)
-            && (!m_outerAbortStack.empty()
-                || bodyp->exists([](const AstAbortOn*) { return true; }))) {
+        // Nested aborts gate each body edge and source with each level's firing, so share it
+        if (!m_outerAbortStack.empty() || bodyp->exists([](const AstAbortOn*) { return true; })) {
             AstNodeExpr* const firep = abortFireExpr(condp, flp);
             m_abortFireVarps.emplace(condp, tryHoistSampled(firep, flp, 2));
             VL_DO_DANGLING(firep->deleteTree(), firep);
@@ -2325,7 +2323,10 @@ class SvaNfaBuilder final {
                 sp->m_abortRejectp
                     = sp->m_abortRejectp ? new AstLogOr{flp, sp->m_abortRejectp, firep} : firep;
             }
-            if (sp->m_isRejectSink) continue;
+            // An attempt an inner accept_on accepts has ended: the acceptance requires that no
+            // outer abort fires on that tick, so the transitions of the outer ones from it never
+            // fire
+            if (sp->m_isRejectSink || sp->m_isAcceptSink) continue;
             abortSources.push_back(sp);
         }
 
@@ -2333,6 +2334,7 @@ class SvaNfaBuilder final {
             // Match-only sink fed by $sampled(abort-fire) from every live source;
             // registered as midSource so it never contributes a reject.
             SvaStateVertex* const acceptSinkp = scopedCreateVertex();
+            acceptSinkp->m_isAcceptSink = true;
             for (SvaStateVertex* const srcp : abortSources)
                 guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, flp), flp);
             std::vector<SvaStateVertex*> midSources = bodyResult.midSources;
