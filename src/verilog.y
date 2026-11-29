@@ -7187,7 +7187,7 @@ sexpr<nodeExprp>:  // ==IEEE: sequence_expr  (The name sexpr is important as reg
                         { $$ = new AstSIntersect{$2, $1, $3}; }
         //
         |       yFIRST_MATCH '(' sexpr ')'
-                        { $$ = $3; }  // IEEE 16.9.8: no-op in deterministic DFA model
+                        { $$ = new AstSFirstMatch{$1, $3}; }
         |       yFIRST_MATCH '(' sexpr ',' sequence_match_itemList ')'
                         { $$ = $3; BBUNSUP($1, "Unsupported: first_match with sequence_match_items"); DEL($5); }
         |       ~p~sexpr/*sexpression_or_dist*/ yTHROUGHOUT sexpr
