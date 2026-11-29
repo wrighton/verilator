@@ -9,11 +9,8 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
 // verilog_format: on
 
-// A goto repetition followed by a range of counts that keeps the earlier lowering (see
-// t_assert_goto_rep_fallback, t_assert_consec_rep_range_fallback and
-// t_assert_consec_rep_zero_fallback): the whole property keeps it, the goto repetition too.
-// The stimulus is sparse, then even, then dense. The checks pin the current failure counts, and
-// each comment gives the attempts that fail.
+// A goto repetition followed by a range of counts (see t_assert_goto_rep_fallback): each attempt
+// fails once (IEEE 1800-2023 16.14.1). The stimulus is sparse, then even, then dense.
 
 module t (
     input clk
@@ -33,74 +30,58 @@ module t (
   wire e = V_E[cyc];
   wire b = V_B[cyc];
   int fails[NPROP];
-  // Known limit: 8 failures, where 4 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->1] ##1 (c[*0:1] ##[1:2] d)))
   else ++fails[0];
-  // Known limit: 12 failures, where 21 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->1] ##1 (c[*1:2] ##2 d)))
   else ++fails[1];
-  // Known limit: no failure, where 6 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->1] ##1 (c[->1:2] ##1 d)))
   else ++fails[2];
-  // Known limit: 14 failures, where 21 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->1] ##1 (d ##[1:2] c[*1:2] ##1 e)))
   else ++fails[3];
-  // Known limit: 7 failures, where 4 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->2] ##1 (c[*0:1] ##[1:2] d)))
   else ++fails[4];
-  // Known limit: 12 failures, where 21 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->2] ##1 (c[*1:2] ##2 d)))
   else ++fails[5];
-  // Known limit: no failure, where 7 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->2] ##1 (c[->1:2] ##1 d)))
   else ++fails[6];
-  // Known limit: 10 failures, where 18 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (a[->2] ##1 (d ##[1:2] c[*1:2] ##1 e)))
   else ++fails[7];
-  // Known limit: 8 failures, where 4 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->1] ##1 (c[*0:1] ##[1:2] d)))
   else ++fails[8];
-  // Known limit: 12 failures, where 25 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->1] ##1 (c[*1:2] ##2 d)))
   else ++fails[9];
-  // Known limit: no failure, where 5 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->1] ##1 (c[->1:2] ##1 d)))
   else ++fails[10];
-  // Known limit: 13 failures, where 22 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->1] ##1 (d ##[1:2] c[*1:2] ##1 e)))
   else ++fails[11];
-  // Known limit: 7 failures, where 6 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->2] ##1 (c[*0:1] ##[1:2] d)))
   else ++fails[12];
-  // Known limit: 10 failures, where 19 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->2] ##1 (c[*1:2] ##2 d)))
   else ++fails[13];
-  // Known limit: no failure, where 8 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->2] ##1 (c[->1:2] ##1 d)))
   else ++fails[14];
-  // Known limit: 7 failures, where 18 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (a[->2] ##1 (d ##[1:2] c[*1:2] ##1 e)))
   else ++fails[15];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     if (cyc == 120) begin
-      `checkd(fails[0], 8);
-      `checkd(fails[1], 12);
-      `checkd(fails[2], 0);
-      `checkd(fails[3], 14);
-      `checkd(fails[4], 7);
-      `checkd(fails[5], 12);
-      `checkd(fails[6], 0);
-      `checkd(fails[7], 10);
-      `checkd(fails[8], 8);
-      `checkd(fails[9], 12);
-      `checkd(fails[10], 0);
-      `checkd(fails[11], 13);
-      `checkd(fails[12], 7);
-      `checkd(fails[13], 10);
-      `checkd(fails[14], 0);
-      `checkd(fails[15], 7);
+      `checkd(fails[0], 4);
+      `checkd(fails[1], 21);
+      `checkd(fails[2], 6);
+      `checkd(fails[3], 21);
+      `checkd(fails[4], 4);
+      `checkd(fails[5], 21);
+      `checkd(fails[6], 7);
+      `checkd(fails[7], 18);
+      `checkd(fails[8], 4);
+      `checkd(fails[9], 25);
+      `checkd(fails[10], 5);
+      `checkd(fails[11], 22);
+      `checkd(fails[12], 6);
+      `checkd(fails[13], 19);
+      `checkd(fails[14], 8);
+      `checkd(fails[15], 18);
       $write("*-* All Finished *-*\n");
       $finish;
     end
