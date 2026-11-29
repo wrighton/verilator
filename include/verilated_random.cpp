@@ -1612,20 +1612,38 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
         // changing all of them, which is slow on a large array
         const size_t nalone = conflicted.size();
         std::vector<size_t> nsamples;  // Per slot
+        // A slot of scalars is checked as a whole, in blocks, below: they are unrelated
+        // variables, so a few samples say nothing of the others
+        std::vector<bool> scalarSlot;
+        std::vector<PinTerm> scalarTerms;  // Of the scalar slots, in order
         for (const std::vector<PinTerm>& members : slots) {
+            scalarSlot.push_back(!members.empty()
+                                 && members.front().varp->totalWidth()
+                                        == members.front().varp->width());
+            if (scalarSlot.back()) {
+                nsamples.push_back(0);
+                scalarTerms.insert(scalarTerms.end(), members.begin(), members.end());
+                continue;
+            }
             nsamples.push_back(std::min<size_t>(diversitySlotSamples, members.size()));
             for (size_t i = 0; i < nsamples.back(); ++i) {
                 conflicted.push_back(members[diversitySample(i, members.size())]);
             }
         }
         // Out of checks, the last model, which satisfies keep, is the result
-        if (conflicted.empty() || checksLeft <= 0) break;
+        if ((conflicted.empty() && scalarTerms.empty()) || checksLeft <= 0) break;
         // Which conflicted terms can differ from the last model's values at all
         os << "(get-value (";
         for (const PinTerm& term : conflicted) emitTerm(term);
+        for (const PinTerm& term : scalarTerms) emitTerm(term);
         os << "))\n";
         std::vector<std::string> values;
-        if (!readValues(sess, values) || values.size() != conflicted.size()) return;
+        if (!readValues(sess, values) || values.size() != conflicted.size() + scalarTerms.size()) {
+            return;
+        }
+        const std::vector<std::string> scalarValues{values.begin() + conflicted.size(),
+                                                    values.end()};
+        values.resize(conflicted.size());
         for (size_t k = 0; k < conflicted.size(); ++k) {
             os << "(declare-fun __Va" << lits + k << " () Bool)\n";
             os << "(assert (= __Va" << lits + k << " (not (=";
@@ -1655,6 +1673,38 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
             }
         }
         lits += conflicted.size();
+        // Of a slot of scalars, whether any of each block of about the square root of their
+        // number can differ from the last model, in one check per block: a block of
+        // variables the constraints fix, which is common, costs one check rather than one
+        // per variable, and the variables of the others are split
+        std::vector<bool> scalarChangeable(scalarTerms.size(), false);
+        for (size_t first = 0, sloti = 0; sloti < slots.size(); ++sloti) {
+            if (!scalarSlot[sloti]) continue;
+            const size_t nmembers = slots[sloti].size();
+            size_t block = 1;  // Smallest with block * block >= nmembers
+            while (block * block < nmembers) ++block;
+            for (size_t b = 0; b < nmembers && checksLeft > 0; b += block) {
+                os << "(declare-fun __Va" << lits << " () Bool)\n";
+                os << "(assert (= __Va" << lits << " (or";
+                for (size_t i = b; i < std::min(nmembers, b + block); ++i) {
+                    os << " (not (=";
+                    emitTerm(scalarTerms[first + i]);
+                    os << ' ' << scalarValues[first + i] << "))";
+                }
+                os << ")))\n";
+                os << "(check-sat-assuming (" << keep << " __Va" << lits++ << "))\n";
+                --checksLeft;
+                const VlSolverStatus status = sess.readStatus();
+                settled = status == VlSolverStatus::SAT;
+                // Cut short or failed: no further check
+                if (!settled && status != VlSolverStatus::UNSAT) checksLeft = 0;
+                if (!settled) continue;
+                satisfied();
+                for (size_t i = b; i < std::min(nmembers, b + block); ++i)
+                    scalarChangeable[first + i] = true;
+            }
+            first += nmembers;
+        }
         std::map<int, std::vector<size_t>> changeable;  // Parts able to change, per element
         for (size_t k = 0; k < conflicted.size(); ++k) {
             if (!dropped[k]) changeable[conflicted[k].root].push_back(k);
@@ -1698,7 +1748,13 @@ void VlRandomizer::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
             if (splitting(k)) split(conflicted[k]);
         }
         size_t samplek = nalone;
-        for (size_t sloti = 0; sloti < slots.size(); ++sloti) {
+        for (size_t scalark = 0, sloti = 0; sloti < slots.size(); ++sloti) {
+            if (scalarSlot[sloti]) {
+                for (const PinTerm& term : slots[sloti]) {
+                    if (scalarChangeable[scalark++]) split(term);
+                }
+                continue;
+            }
             bool any = false;
             for (size_t i = 0; i < nsamples[sloti]; ++i) any |= splitting(samplek++);
             if (!any) continue;
@@ -1825,8 +1881,12 @@ bool VlRandomizer::assumeDropping(VlRNG& rngr, VlSolverSession& sess, const std:
         // check whose work grows with the square of its size.
         if (!slotIdsp) continue;
         const PinTerm& pickTerm = terms[pick];
+        // The same part of scalar variables of one width is one slot too, like that of an
+        // array's elements: many scalars each conflicting with its own constraint (say a
+        // range) would otherwise cost a check each
         const auto slotOf = [](const PinTerm& term) {
-            return std::make_tuple(term.varp, term.lsb, term.width,
+            const bool scalar = term.varp->totalWidth() == term.varp->width();
+            return std::make_tuple(scalar ? nullptr : term.varp, term.lsb, term.width,
                                    term.width == 1 ? term.value0 : 0);
         };
         std::pair<int, bool>& conflicts = slotConflicts[slotOf(pickTerm)];
