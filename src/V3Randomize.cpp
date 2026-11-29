@@ -5940,6 +5940,7 @@ class RandomizeVisitor final : public VNVisitor {
         if (AstWith* emptyp = nodep->withp()) {
             if (!emptyp->exprp()) VL_DO_DANGLING(pushDeletep(emptyp->unlinkFrBack()), emptyp);
         }
+        if (nodep->withp()) m_solverp->prepareWith();
 
         if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std") {
             // Handle std::randomize; create wrapper function that calls basicStdRandomization on
