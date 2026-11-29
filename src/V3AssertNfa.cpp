@@ -1400,22 +1400,6 @@ class SvaNfaBuilder final {
     // multi-cycle sequence is no boolean leaf.
     static bool boolOrKeepsMerge(const AstNodeExpr* boolp, const AstNodeExpr* propp) {
         if (VN_IS(boolp, Const)) return false;
-        // The vacuous success of an implication directly under a reject_on, inside an accept_on
-        // inside another reject_on, keeps the abort accounting of nests with an accept_on (see
-        // buildAbortOn), which misses the rejection of the outer reject_on
-        const auto isReject = [](const AstNode* nodep) {
-            const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn);
-            return abortp && !abortp->kind().isAccept();
-        };
-        const bool vacuousUnderAccept = propp->exists([&](const AstAbortOn* outerp) {
-            return isReject(outerp) && outerp->propp()->exists([&](const AstAbortOn* acceptp) {
-                return acceptp->kind().isAccept()
-                       && acceptp->propp()->exists([&](const AstAbortOn* innerp) {
-                              return isReject(innerp) && VN_IS(innerp->propp(), Implication);
-                          });
-            });
-        });
-        if (vacuousUnderAccept) return true;
         if (VN_IS(propp, LogNot)
             && propp->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
             return true;
@@ -2210,7 +2194,7 @@ class SvaNfaBuilder final {
     // attempt: a required-step Link covers both outcomes; followed-by pairs both edges.
     static bool chainAccountsSource(const SvaStateVertex* srcp,
                                     const std::unordered_set<const V3GraphEdge*>& preEdges,
-                                    bool isEntry = false) {
+                                    bool onFirstTick = false) {
         if (srcp->m_delayRingSize && srcp->m_throughoutConds.empty()) return true;
         for (const V3GraphEdge& edger : srcp->inEdges()) {
             if (preEdges.count(&edger)) continue;
@@ -2226,8 +2210,9 @@ class SvaNfaBuilder final {
             const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
             if (tedger.m_consumesCycle) continue;
             const SvaStateVertex* const top = static_cast<const SvaStateVertex*>(tedger.toVtxp());
-            // An attempt accepted by an accept_on on its first tick has ended there
-            if (top->m_isAcceptSink && isEntry) continue;
+            // From a vertex holding an attempt only on its first tick, as the entry or a
+            // mid-window source, an acceptance by an accept_on ends the attempt there
+            if (top->m_isAcceptSink && onFirstTick) continue;
             const bool sink = top->m_isRejectSink;
             if (tedger.m_rejectOnFail) {
                 if (!sink) return true;
@@ -2329,29 +2314,43 @@ class SvaNfaBuilder final {
         // A thread entering a body vertex only by links, on the tick it was at a vertex whose
         // abort rejection counts it, is that thread: such a covered vertex neither rejects on the
         // abort nor fails a step then
-        // Nested aborts of which one is an accept_on, and bodies whose threads can reach a vertex
-        // on different ticks, as with a repetition, a ranged delay or a sequence operator, keep a
-        // rejection for each (known limit)
+        // Bodies whose threads can reach a vertex on different ticks, as with a repetition, a
+        // ranged delay or a sequence operator, and in a nest with an accept_on an implication of
+        // more than one tick, keep a rejection for each (known limit)
         std::unordered_set<const SvaStateVertex*> coveredps;
         std::unordered_set<const SvaStateVertex*> rejectingps;
-        const bool nested = m_outerAcceptOns > 0 || bodyp->exists([](const AstNode* nodep) {
+        const bool inAcceptNest
+            = m_outerAcceptOns > 0
+              || bodyp->exists([](const AstAbortOn* abortp) { return abortp->kind().isAccept(); });
+        const bool nested = bodyp->exists([&](const AstNode* nodep) {
+            if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+                return inAcceptNest
+                       && (!implp->isOverlapped() || implp->lhsp()->isMultiCycleSva()
+                           || implp->rhsp()->isMultiCycleSva());
+            }
             if (const AstDelay* const delayp = VN_CAST(nodep, Delay)) {
                 return delayp->isRangeDelay() || delayp->isUnbounded();
-            }
-            if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
-                return abortp->kind().isAccept();
             }
             return VN_IS(nodep, SConsRep) || VN_IS(nodep, SGotoRep) || VN_IS(nodep, SNonConsRep)
                    || VN_IS(nodep, SThroughout) || VN_IS(nodep, SIntersect) || VN_IS(nodep, SAnd)
                    || VN_IS(nodep, SOr);
         });
         if (!kind.isAccept() && !nested) {
+            // A mid-window source matches on its own (see buildBoolOrProp), so it keeps the
+            // rejection of this level
+            const std::unordered_set<const SvaStateVertex*> midSourceps{
+                bodyResult.midSources.begin(), bodyResult.midSources.end()};
             for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
                 SvaStateVertex* const sp = static_cast<SvaStateVertex*>(&vtxr);
-                if (sp != entryVtxp && (preExisting.count(sp) || sp->m_isRejectSink)) continue;
-                if (sp != entryVtxp && linkedFromOnly(sp, coveredps, rejectingps, preEdges)) {
+                if (sp != entryVtxp
+                    && (preExisting.count(sp) || sp->m_isRejectSink || sp->m_isAcceptSink)) {
+                    continue;
+                }
+                const bool midSource = midSourceps.count(sp);
+                if (sp != entryVtxp && !midSource
+                    && linkedFromOnly(sp, coveredps, rejectingps, preEdges)) {
                     coveredps.insert(sp);
-                } else if (!chainAccountsSource(sp, preEdges)) {
+                } else if (!chainAccountsSource(sp, preEdges, sp == entryVtxp || midSource)) {
                     rejectingps.insert(sp);
                 }
             }
