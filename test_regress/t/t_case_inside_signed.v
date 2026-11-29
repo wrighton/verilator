@@ -37,6 +37,7 @@ module t;
     endcase
   endfunction
 
+  logic signed [3:0] xz = 4'sb0z01;
   int calls = 0;
   function automatic bit signed [7:0] next_value(input bit signed [7:0] value);
     ++calls;
@@ -85,6 +86,36 @@ module t;
         endcase
         `checkd(r, i < 0 ? 2 : 1);
       end
+    end
+    begin
+      // A constant case expression and range bounds of mixed signedness and width
+      int r;
+      case (4'sh7) inside
+        [9'sd1 : 4'hf]: r = 1;
+        4'sh2: r = 2;
+        default: r = 0;
+      endcase
+      `checkd(r, 1);
+      case (4'shf) inside
+        [9'sh1fe : 4'hf]: r = 1;
+        default: r = 0;
+      endcase
+      `checkd(r, 1);
+      `checkd(4'sh7 inside {[9'sd1 : 4'hf]}, 1'b1);
+    end
+    begin
+      // A wildcard item of another width than a signed case expression with X or Z bits
+      int r;
+      case (xz) inside
+        4'sb1z01, 8'b0z01: r = 1;
+        default: r = 0;
+      endcase
+      `checkd(r, 1);
+      case (xz) inside
+        4'sb1z01, 8'b1z01: r = 1;
+        default: r = 0;
+      endcase
+      `checkd(r, 0);
     end
 
     $write("*-* All Finished *-*\n");
