@@ -155,14 +155,17 @@ class SliceVisitor final : public VNVisitor {
         return newp;
     }
 
-    // Read an impure source of procedural assignment 'nodep', which is about to be split, once
-    // into a temporary, which the split then reads
+    // Read the source of procedural assignment 'nodep', which is about to be split, once into a
+    // temporary, which the split then reads, when it is impure or a blocking assignment waits for
+    // an intra-assignment timing control, which the temporary's assignment then waits for once
     void readRhsOnce(AstNodeAssign* nodep) {
-        if (nodep->rhsp()->isPure() || VN_IS(nodep, AssignW)) return;
+        const bool delayed = VN_IS(nodep, Assign) && nodep->timingControlp();
+        if ((nodep->rhsp()->isPure() && !delayed) || VN_IS(nodep, AssignW)) return;
         FileLine* const flp = nodep->rhsp()->fileline();
         AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep());
-        nodep->addHereThisAsNext(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
-                                               nodep->rhsp()->unlinkFrBack()});
+        nodep->addHereThisAsNext(new AstAssign{
+            flp, new AstVarRef{flp, vscp, VAccess::WRITE}, nodep->rhsp()->unlinkFrBack(),
+            delayed ? nodep->timingControlp()->unlinkFrBack() : nullptr});
         nodep->rhsp(new AstVarRef{flp, vscp, VAccess::READ});
     }
 
