@@ -2975,12 +2975,28 @@ private:
         return true;
     }
 
+    // Whether 'nodep' reads a member through a class handle below a ?:, &&, || or ->, which
+    // other operands may keep from being read (see collectMemberReads)
+    static bool readsMemberShortCircuited(const AstNode* const nodep, const bool below = false) {
+        const bool belowHere = below || VN_IS(nodep, Cond) || VN_IS(nodep, LogAnd)
+                               || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf);
+        if (belowHere && VN_IS(nodep, MemberRef)) return true;
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (readsMemberShortCircuited(itemp, belowHere)) return true;
+            }
+        }
+        return false;
+    }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return editStateArraySel(nodep);
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
-        if (m_inGuardPredicate) {
+        // A null read is an ERROR of the item only where it is evaluated (IEEE 1800-2023
+        // 11.4.7, 11.4.11, 18.5.12), as in a guard
+        if (m_inGuardPredicate || (m_guardItemp && readsMemberShortCircuited(nodep))) {
             handle.relink(formatStateGuardValue(nodep));
             return true;
         }
