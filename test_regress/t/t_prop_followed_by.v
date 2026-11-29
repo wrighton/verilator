@@ -29,6 +29,7 @@ module t (
   integer novb_p = 0, novb_f = 0, nnovb_p = 0, nnovb_f = 0;
   integer novs_pt = 0, novs_ft = 0, nnovs_pt = 0, nnovs_ft = 0;
   integer cov_ovb = 0, cov_novs_t = 0;
+  integer nnab_p = 0, nnab_f = 0, nab_p = 0, nab_f = 0, anb_p = 0, anb_f = 0;
   bit novs_p, novs_f, nnovs_p, nnovs_f, cov_novs;
 
   // Smoke: trivially-true forms must compile and never fail.
@@ -59,6 +60,13 @@ module t (
   else novs_f = 1;
   assert property (@(posedge clk) a #=# not (c ##1 wide)) nnovs_p = 1;
   else nnovs_f = 1;
+  // Negated operands, the antecedent's miss failing as any other
+  assert property (@(posedge clk) (!a) #=# (!a)) nnab_p++;
+  else nnab_f++;
+  assert property (@(posedge clk) (!a) #-# (!a)) nab_p++;
+  else nab_f++;
+  assert property (@(posedge clk) a #=# !b) anb_p++;
+  else anb_f++;
   cover property (@(posedge clk) a #-# c) cov_ovb++;
   cover property (@(posedge clk) a #-# not (c ##1 wide)) cov_novs = 1;
   always @(negedge clk) begin
@@ -95,6 +103,12 @@ module t (
       `checkd(novs_ft, 21);
       `checkd(nnovs_pt, 9);
       `checkd(nnovs_ft, 20);
+      `checkd(nnab_p, 10);
+      `checkd(nnab_f, 22);
+      `checkd(nab_p, 19);
+      `checkd(nab_f, 13);
+      `checkd(anb_p, 0);
+      `checkd(anb_f, 31);
       `checkd(cov_ovb, 5);
       `checkd(cov_novs_t, 9);
       $write("*-* All Finished *-*\n");
