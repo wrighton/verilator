@@ -236,6 +236,51 @@ static bool isRandIndex(const AstNodeExpr* indexp) {
     });
 }
 
+// Whether index indexp of array arrayp is random: whether it reads a variable the solver
+// randomizes, or a member through a random handle the array is not read through, which may
+// be null where the array's are not. A member is read by its own variable, not by the
+// handles of the array it is reached through, which may be random objects.
+static bool isRandIndexOf(const AstNodeExpr* indexp, const AstNodeExpr* arrayp) {
+    std::vector<const AstNodeExpr*> arrayHandlesp;  // Handles the array is read through
+    for (const AstNodeExpr* pathp = arrayp; pathp;) {
+        if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+            arrayHandlesp.push_back(refp->fromp());
+            pathp = refp->fromp();
+        } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+            pathp = selp->fromp();
+        } else {
+            break;
+        }
+    }
+    std::unordered_set<const AstNode*> handlesp;  // Expressions a member is reached through
+    bool offPath = false;  // A member is read through a random handle the array is not
+    indexp->foreach([&](const AstMemberRef* refp) {
+        handlesp.emplace(refp->fromp());
+        // The variable of the handle, of an array element for an element; a state handle
+        // reads its members as state, also through random handles, each checked itself
+        const AstNodeExpr* handleVarp = refp->fromp();
+        while (const AstNodeSel* const selp = VN_CAST(handleVarp, NodeSel)) {
+            handleVarp = selp->fromp();
+        }
+        const AstNodeVarRef* const handleVarRefp = VN_CAST(handleVarp, NodeVarRef);
+        const AstMemberRef* const handleMemberp = VN_CAST(handleVarp, MemberRef);
+        const bool randHandle
+            = (handleVarRefp && handleVarRefp->varp()->rand().isRandomizable())
+              || (handleMemberp && handleMemberp->varp()->rand().isRandomizable());
+        offPath |= randHandle
+                   && std::none_of(arrayHandlesp.begin(), arrayHandlesp.end(),
+                                   [&](const AstNodeExpr* handlep) {
+                                       return handlep->sameTree(refp->fromp());
+                                   });
+    });
+    return offPath || indexp->exists([&](const AstNodeVarRef* refp) {
+        return !handlesp.count(refp)
+               && (refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg());
+    }) || indexp->exists([&](const AstMemberRef* refp) {
+        return !handlesp.count(refp) && refp->varp()->rand().isRandomizable();
+    });
+}
+
 // Whether exprp selects the last element ('$') of an array of class handles
 static bool isLastObjectSel(const AstNodeExpr* exprp) {
     const AstQueueSel* const selp = VN_CAST(exprp, QueueSel);
@@ -4957,7 +5002,7 @@ private:
         }
 
         addStringNamePart(nodep->bitp(), "%x");
-        const bool indexIsRand = isRandIndex(nodep->bitp());
+        const bool indexIsRand = isRandIndexOf(nodep->bitp(), nodep->fromp());
         // An index of a solved size is known only after the setup of the constraints
         if ((indexIsRand || isSizeIndex(nodep->bitp())) && m_structSel && nodep->fromp()->user1()
             && VN_IS(RandomizeUtil::arrayElementDTypep(nodep->dtypep()), ClassRefDType)) {
@@ -8135,7 +8180,7 @@ private:
             }
         }
         if (editHeldArraySel(nodep, nodep->fromp(), nodep->bitp())) return;
-        const bool indexIsRand = isRandIndex(nodep->bitp());
+        const bool indexIsRand = isRandIndexOf(nodep->bitp(), nodep->fromp());
         // The range check of the non-random indices of a translated select, before they are
         // truncated below. An unpacked array has no zero to read instead, nor a named element.
         const int elemWidth = nodep->width();
