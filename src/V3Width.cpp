@@ -17263,12 +17263,29 @@ public:
     static bool lowerAsFixedAggregate(const AstNodeDType* const dtypep) {
         return dtypep->isStreamableFixedAggregate() && dtypep->containsUnpackedStruct();
     }
+    // Whether dtypep is a queue or dynamic array of unpacked elements, such as unpacked arrays
+    // or structures, whose streams are not lowered
+    static bool dynamicOfUnpacked(const AstNodeDType* dtypep) {
+        if (!VN_IS(dtypep, QueueDType) && !VN_IS(dtypep, DynArrayDType)) return false;
+        const AstNodeDType* const elemDTypep = dtypep->subDTypep()->skipRefp();
+        if (elemDTypep->isNonPackedArray()) return true;
+        const AstNodeUOrStructDType* const structp = VN_CAST(elemDTypep, NodeUOrStructDType);
+        return structp && !structp->packed();
+    }
     // Report an array whose elements streaming cannot fill, and return whether reported
     static bool badStreamTargetArray(AstNode* nodep, const AstNodeDType* dtypep) {
         // Elements are filled from the stream bits, so must have a fixed number of bits
         if (!dtypep->isNonPackedArray()) return false;
+        const AstNodeDType* const arrayDTypep = dtypep;
         while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
-        if (dtypep->isIntegralOrPacked() || VN_IS(dtypep, NodeUOrStructDType)) return false;
+        if (dtypep->isIntegralOrPacked() || VN_IS(dtypep, NodeUOrStructDType)) {
+            if (!dynamicOfUnpacked(arrayDTypep)) return false;
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: Stream assignment to a dynamically sized array of unpacked"
+                          " elements: "
+                              << arrayDTypep->prettyDTypeNameQ() << ".");
+            return true;
+        }
         if (dtypep->isString() || VN_IS(dtypep, ClassRefDType)) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: Stream assignment to an array of "
                                              << dtypep->prettyDTypeNameQ());
@@ -17480,8 +17497,9 @@ public:
                 }
             }
             const AstNodeDType* const srcDTypep = streamp->lhsp()->dtypep()->skipRefp();
-            if (lwidth != 0 && srcDTypep->isDynamicallySized()
-                && srcDTypep->subDTypep()->widthStream() > lwidth) {
+            const bool narrowElements = lwidth != 0 && srcDTypep->isDynamicallySized()
+                                        && srcDTypep->subDTypep()->widthStream() > lwidth;
+            if (narrowElements) {
                 nodep->v3error("Target fixed size variable ("
                                << lwidth << " bits) is narrower than each element of the stream ("
                                << srcDTypep->subDTypep()->widthStream()
@@ -17499,6 +17517,13 @@ public:
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Stream of a dynamically sized array into "
                                   << lhsDTypeSkippedRefp->prettyDTypeNameQ());
+            } else if (!fixedTarget && !narrowElements && !lhsDTypeSkippedRefp->isString()
+                       && dynamicOfUnpacked(srcDTypep)) {
+                // A string target is reported where the stream is converted to it
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: Stream of a dynamically sized array of unpacked"
+                              " elements: "
+                                  << srcDTypep->prettyDTypeNameQ() << ".");
             }
             const bool toDynamic
                 = (VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
