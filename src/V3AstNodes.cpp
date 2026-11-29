@@ -4312,10 +4312,16 @@ void AstStrengthSpec::dumpJson(std::ostream& str) const {
 void AstStructDType::dump(std::ostream& str) const {
     Super::dump(str);
     if (isClosure()) str << " [CLOSURE]";
+    if (isFrame()) str << " [FRAME]";
 }
 void AstStructDType::dumpJson(std::ostream& str) const {
     Super::dumpJson(str);
     dumpJsonBoolFuncIf(str, isClosure);
+    dumpJsonBoolFuncIf(str, isFrame);
+}
+bool AstStructDType::sameNode(const AstNode* samep) const {
+    const AstStructDType* const asamep = VN_DBG_AS(samep, StructDType);
+    return m_isFrame == asamep->m_isFrame;
 }
 void AstSystemCSection::dump(std::ostream& str) const {
     Super::dump(str);
