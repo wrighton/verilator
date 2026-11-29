@@ -11955,6 +11955,13 @@ class AssertNfaVisitor final : public VNVisitor {
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
             return true;
         }
+        // The passes of a consequent waiting in a goto repetition range, of several threads an
+        // attempt, which the merged automaton does not count by attempt
+        if ((hasPassAction || isCover) && parts.hasImplication && !parts.isFollowedBy
+            && bodyp->exists(
+                [](const AstSGotoRep* repp) { return repp->maxCountp() != nullptr; })) {
+            return true;
+        }
         // The passes of a consequent of a repetition range the lowering per attempt does not
         // take, as with an empty match grouped next to a cycle delay, of matches of several
         // lengths an attempt, which the merged automaton passes at each (IEEE 1800-2023 16.12.6,
