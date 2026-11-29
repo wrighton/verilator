@@ -56,8 +56,6 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // ######################################################################
 // General file-level definitions
 
-static constexpr const char* BASIC_RANDOMIZE_FUNC_NAME = "__VBasicRand";
-
 using ActiveSet = std::unordered_set<const AstClass*>;
 // Paths of rand class handles through which randomize() of a class clones the constraints of
 // objects, at most (see cloneNestedConstraintsRecurse)
@@ -2792,6 +2790,16 @@ class RandomizeVisitor final : public VNVisitor {
         }
         return funcpr;
     }
+    // The statement of randomizep assigning the result of basicRandomizep, which the solve of a
+    // size phase runs before its final solve (V3SolverLowering::basicInClassSolve)
+    static AstNode* basicCallp(AstFunc* randomizep, const AstFunc* basicRandomizep) {
+        for (AstNode* stmtp = randomizep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+            const AstFuncRef* const callp = assignp ? VN_CAST(assignp->rhsp(), FuncRef) : nullptr;
+            if (callp && callp->taskp() == basicRandomizep) return stmtp;
+        }
+        randomizep->v3fatalSrc("No basic randomization in the solve");
+    }
     // Statement randomizing those members of classp into fvarp unless it failed already, if
     // classp has a rand handle array
     AstNodeStmt* newElemObjsCallp(FileLine* fl, AstClass* classp, AstVar* fvarp) {
@@ -3182,30 +3190,45 @@ class RandomizeVisitor final : public VNVisitor {
         // constrained leaves, so a globally-constrained leaf (not user3) is still
         // basic-randomized when its type is randomized standalone.
         AstVarRef* const fvarRefp = new AstVarRef{fl, fvarp, VAccess::WRITE};
-        randomizep->addStmtsp(new AstAssign{
-            fl, fvarRefp, basicFirst ? new AstFuncRef{fl, basicRandomizep} : beginValp});
-        // The members of the objects of its rand handle arrays: before the solve of a class whose
-        // constraints read members of objects, so the solution is kept over them, otherwise
-        // after a successful solve
-        if (basicFirst) {
-            if (AstNodeStmt* const elemObjsp = newElemObjsCallp(fl, nodep, fvarp)) {
-                randomizep->addStmtsp(elemObjsp);
+        if (m_solverp->basicInClassSolve(nodep)) {
+            randomizep->addStmtsp(new AstAssign{fl, fvarRefp, beginValp});
+            // The members of the objects of its rand handle arrays of a class whose constraints
+            // read members of objects: right after the basic randomization that solve runs
+            // before its final solve, so the solution is kept over them
+            if (basicFirst) {
+                if (AstNodeStmt* const elemObjsp = newElemObjsCallp(fl, nodep, fvarp)) {
+                    basicCallp(randomizep, basicRandomizep)->addNextHere(elemObjsp);
+                }
             }
+        } else {
+            // A basicFirst owner basic-randomizes first, then the solver overrides the
+            // constrained leaves, so a globally-constrained leaf (not user3) is still
+            // basic-randomized when its type is randomized standalone.
+            randomizep->addStmtsp(new AstAssign{
+                fl, fvarRefp, basicFirst ? new AstFuncRef{fl, basicRandomizep} : beginValp});
+            // The members of the objects of its rand handle arrays: before the solve of a class
+            // whose constraints read members of objects, so the solution is kept over them,
+            // otherwise after a successful solve
+            if (basicFirst) {
+                if (AstNodeStmt* const elemObjsp = newElemObjsCallp(fl, nodep, fvarp)) {
+                    randomizep->addStmtsp(elemObjsp);
+                }
+            }
+
+            // Back-end statements after the solver result; emit them after whichever
+            // assignment below holds the solver call.
+            if (!basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
+
+            AstVarRef* const fvarRefReadp = fvarRefp->cloneTree(false);
+            fvarRefReadp->access(VAccess::READ);
+
+            AstNodeExpr* const secondHalfp
+                = basicFirst ? beginValp : new AstFuncRef{fl, basicRandomizep};
+            randomizep->addStmtsp(new AstAssign{fl, fvarRefp->cloneTree(false),
+                                                new AstAnd{fl, fvarRefReadp, secondHalfp}});
+
+            if (basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
         }
-
-        // Back-end statements after the solver result; emit them after whichever
-        // assignment below holds the solver call.
-        if (!basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
-
-        AstVarRef* const fvarRefReadp = fvarRefp->cloneTree(false);
-        fvarRefReadp->access(VAccess::READ);
-
-        AstNodeExpr* const secondHalfp
-            = basicFirst ? beginValp : new AstFuncRef{fl, basicRandomizep};
-        randomizep->addStmtsp(new AstAssign{fl, fvarRefp->cloneTree(false),
-                                            new AstAnd{fl, fvarRefReadp, secondHalfp}});
-
-        if (basicFirst) m_solverp->addAfterClassSolve(nodep, randomizep);
         if (!basicFirst) {
             if (AstNodeStmt* const elemObjsp = newElemObjsCallp(fl, nodep, fvarp)) {
                 randomizep->addStmtsp(elemObjsp);
