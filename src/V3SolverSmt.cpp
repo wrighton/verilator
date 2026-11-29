@@ -14340,16 +14340,20 @@ class SolverSmtLowering final : public V3SolverLowering {
             bucketVarp->isInternal(true);
             taskp->addDeclsp(bucketVarp);
 
-            AstNodeExpr* drawp;
-            if (width == VL_QUADSIZE) {
-                drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
-            } else {
-                AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-                setWidth(randp);
-                drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
-            }
-            addStmt(new AstAssign{fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
+            // A single bucket is the unconditional default, reading no bucket, so it draws none
+            if (buckets.size() > 1) {
+                AstNodeExpr* drawp;
+                if (width == VL_QUADSIZE) {
+                    drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
+                } else {
+                    AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+                    setWidth(randp);
+                    drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
+                }
+                addStmt(
+                    new AstAssign{fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
                                   new AstAdd{fl, newDistWeightConstp(distp, width, 1), drawp}});
+            }
 
             // Build cumulative sum expressions forward: cumSum[i] = w[0]+...+w[i]
             std::vector<AstNodeExpr*> cumSums;

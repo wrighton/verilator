@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
+#include "V3Const.h"
 #include "V3UniqueNames.h"
 
 //######################################################################

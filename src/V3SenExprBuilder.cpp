@@ -335,7 +335,9 @@ std::pair<AstNodeExpr*, bool> SenExprBuilder::createTerm(const AstSenItem* senIt
 std::pair<AstNodeExpr*, bool> SenExprBuilder::build(const AstSenItem* senItemp) {
     auto term = createTerm(senItemp);
     if (AstNodeExpr* const condp = senItemp->condp()) {
-        term.first = new AstAnd{senItemp->fileline(), condp->cloneTreePure(false), term.first};
+        // Evaluated instead of the condition, so its random draws are not drawn twice
+        term.first = new AstAnd{senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
+                                term.first};
     }
     return term;
 }
