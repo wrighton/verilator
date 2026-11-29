@@ -669,6 +669,13 @@ public:
                      + V3OutFormatter::quoteNameControls(protect(nodep->fileline()->filename()))
                      + "\", " + std::to_string(nodep->fileline()->lineno()) + ")->"),
                     memberVarp, resetp->constructing());
+            } else if (AstStructSel* const selp = VN_CAST(fromp, StructSel)) {
+                // A local variable that V3Outline moved into a frame, a local itself, so reset
+                // as the variable was
+                AstVar* const framep = VN_AS(selp->fromp(), NodeVarRef)->varp();
+                putns(nodep, emitVarResetRecurse(framep, resetp->constructing(),
+                                                 varName(framep) + "." + selp->nameProtect(),
+                                                 selp->dtypep()->skipRefp(), 0, "", nullptr));
             } else {
                 AstNodeVarRef* const fromVarRefp = VN_AS(fromp, NodeVarRef);
                 AstVar* const varp = fromVarRefp->varp();
