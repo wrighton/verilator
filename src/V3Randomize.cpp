@@ -1739,8 +1739,11 @@ class RandomizeVisitor final : public VNVisitor {
         UINFO(9, "created " << varp);
         return newp;
     }
+    // A loop randomizing the elements of the array exprp, or only the objects of the rand class
+    // handles of its struct elements if handlesOnly
     AstNodeStmt* createArrayForeachLoop(FileLine* const fl, AstNodeDType* const dtypep,
-                                        AstNodeExpr* exprp, AstVar* const outputVarp) {
+                                        AstNodeExpr* exprp, AstVar* const outputVarp,
+                                        bool handlesOnly = false) {
         AstNodeDType* tempDTypep = dtypep;
         AstVar* randLoopIndxp = nullptr;
         auto createLoopIndex = [&](AstNodeDType* tempDTypep) {
@@ -1787,7 +1790,9 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeExpr* const arrayp = exprp->cloneTree(false);
         arrayp->foreach([](AstVarRef* refp) { refp->access(VAccess::READ); });
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayp, randLoopIndxp};
-        AstNodeStmt* const randStmtsp = newRandStmtsp(fl, tempElementp, nullptr, outputVarp);
+        AstNodeStmt* const randStmtsp
+            = handlesOnly ? newStructHandleRandStmtsp(fl, tempElementp, outputVarp)
+                          : newRandStmtsp(fl, tempElementp, nullptr, outputVarp);
         // TODO: we should just not clone in 'newRandStmtsp' if not necessary
         if (!tempElementp->backp()) VL_DO_DANGLING(pushDeletep(tempElementp), tempElementp);
         return new AstForeach{fl, headerp, randStmtsp};
@@ -1973,6 +1978,48 @@ class RandomizeVisitor final : public VNVisitor {
             });
             return wrapIfRandMode(VN_AS(m_modp, Class), varp, assignp);
         }
+    }
+    // The element type of dtypep through its unpacked array dimensions
+    static AstNodeDType* elementDTypep(AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        return dtypep;
+    }
+    // Whether dtypep is, or holds in its arrays and the rand members of its unpacked structs, a
+    // class handle
+    static bool holdsRandHandles(AstNodeDType* dtypep) {
+        dtypep = elementDTypep(dtypep);
+        if (VN_IS(dtypep, ClassRefDType)) return true;
+        const AstStructDType* const structDtp = VN_CAST(dtypep, StructDType);
+        if (!structDtp || structDtp->packed()) return false;
+        for (AstMemberDType* const memberp : structDtp->memberspList()) {
+            if (memberp->rand().isRandomizable() && holdsRandHandles(memberp->subDTypep())) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // Statements randomizing the objects of the rand class handles of exprp, an unpacked struct
+    // or an array of them that holds some (holdsRandHandles)
+    AstNodeStmt* newStructHandleRandStmtsp(FileLine* fl, AstNodeExpr* exprp,
+                                           AstVar* const outputVarp) {
+        AstNodeDType* const dtypep = exprp->dtypep()->skipRefp();
+        if (dtypep->isNonPackedArray()) {
+            return createArrayForeachLoop(fl, dtypep, exprp, outputVarp, true);
+        }
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstMemberDType* const memberp : VN_AS(dtypep, StructDType)->memberspList()) {
+            if (!memberp->rand().isRandomizable() || !holdsRandHandles(memberp->subDTypep())) {
+                continue;
+            }
+            AstStructSel* const selp = new AstStructSel{fl, exprp->cloneTree(false), memberp};
+            AstNodeStmt* const stmtp = VN_IS(elementDTypep(memberp->subDTypep()), ClassRefDType)
+                                           ? newRandStmtsp(fl, selp, nullptr, outputVarp)
+                                           : newStructHandleRandStmtsp(fl, selp, outputVarp);
+            if (!selp->backp()) VL_DO_DANGLING(pushDeletep(selp), selp);
+            stmtsp = AstNode::addNextNull(stmtsp, stmtp);
+        }
+        return stmtsp;
     }
     AstNodeExpr* newRandValue(FileLine* const fl, AstVar* const randcVarp,
                               AstNodeDType* const dtypep) {
@@ -2302,7 +2349,19 @@ class RandomizeVisitor final : public VNVisitor {
                 setp->dtypeSetUInt32();
                 newp->addStmtsp(new AstAssign{fl, setp, new AstConst{fl, 0}});
             }
-            if (memberVarp->user3()) return;  // Handled in constraints
+            if (memberVarp->user3()) {  // Handled in constraints
+                // But for the objects of the class handles of an unpacked struct, which are no
+                // solver variables
+                if (VN_IS(elementDTypep(memberVarp->dtypep()), StructDType)
+                    && holdsRandHandles(memberVarp->dtypep())) {
+                    AstVarRef* const refp = new AstVarRef{fl, classp, memberVarp, VAccess::WRITE};
+                    AstNodeStmt* const stmtp = newStructHandleRandStmtsp(fl, refp, basicFvarp);
+                    if (!refp->backp()) VL_DO_DANGLING(pushDeletep(refp), refp);
+                    basicRandomizep->addStmtsp(
+                        new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false});
+                }
+                return;
+            }
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
             if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
                 if (classRefp->classp() == nodep) {

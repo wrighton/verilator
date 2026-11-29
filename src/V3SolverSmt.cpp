@@ -349,6 +349,9 @@ class ConstraintExprVisitor final : public VNVisitor {
             // Non-rand members keep their value. TODO: randc members are solved as
             // plain rand (uniform); per-member cyclic state is not generated for structs.
             if (!memberp->rand().isRandomizable()) continue;
+            // A class handle is no solver variable: its object is randomized by its own
+            // randomize() (see V3Randomize)
+            if (VN_IS(SmtUtil::arrayElementDTypep(memberp->subDTypep()), ClassRefDType)) continue;
             memberp->markConstrainedRand(true);
             markStructConstrainedRandRecurse(memberp->subDTypep());
         }
