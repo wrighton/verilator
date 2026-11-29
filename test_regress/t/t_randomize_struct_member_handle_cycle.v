@@ -204,6 +204,12 @@ module t;
     `checkd(ok, 1);
     `checkd(a.pre_count, 1);
     `checkd(a.x > 4'd10, 1'b1);
+    // Prevent leaks of the rings
+    self.s.h = null;
+    hr.sn.h.s.h = null;
+    hr.s1.h.s[1].h.s.h = null;
+    a.s.h = null;
+    mb.a = null;
     $write("*-* All Finished *-*\n");
     $finish;
   end
