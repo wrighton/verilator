@@ -4120,10 +4120,21 @@ class ConstraintExprVisitor final : public VNVisitor {
                 // has dropped its first-pass registration. This mirrors the general
                 // (non-unique) write_var dedup a few hundred lines up, which already
                 // makes exactly this distinction.
+                // A foreign static is named and registered in this class's solve, with the
+                // rand_mode of its own class, as its other references are (see
+                // visit(AstNodeVarRef))
+                const bool foreignStatic = isForeignStatic(varp);
+                const std::string name = SmtUtil::solverVarName(m_classp, varp);
                 const bool alreadyWritten = m_inlineInitBlockp
-                                                ? m_inlineWrittenVars.count(varp->name()) > 0
-                                                : varp->user3();
-                if (!alreadyWritten) {
+                                                ? m_inlineWrittenVars.count(name) > 0
+                                            : foreignStatic ? m_writtenVars.count(name) > 0
+                                                            : varp->user3();
+                if (!alreadyWritten && foreignStatic) {
+                    (m_inlineInitBlockp ? m_inlineWrittenVars : m_writtenVars).insert(name);
+                    createSolverVarHandle(varp, false, false, true, {.asUQuad = varp->user1()},
+                                          nullptr, name, varRefp->classOrPackagep(), m_classp,
+                                          getInitp(varp, true, m_classp));
+                } else if (!alreadyWritten) {
                     varp->user3(true);  // Solver owns it; __VBasicRand must not overwrite
                     if (m_inlineInitBlockp) m_inlineWrittenVars.insert(varp->name());
                     // Convert to C string
@@ -4159,10 +4170,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                     // Named in the text below, so the folded constraint must record it too.
                     // Visited from the if's fold, outside any constraint expression, so
                     // m_constraintVarsp is not set: add to the fold's names directly
-                    m_constraintVars.insert(varp->name());
+                    m_constraintVars.insert(name);
                     std::string exprStr = "(__Vbv (distinct";
                     for (uint32_t i = 0; i < staticSize; ++i) {
-                        exprStr += " (select " + varp->name() + " #x";
+                        exprStr += " (select " + name + " #x";
                         for (int shift = 28; shift >= 0; shift -= 4) {
                             exprStr += "0123456789abcdef"[(i >> shift) & 0xf];
                         }
@@ -4172,7 +4183,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     continue;
                 }
 
-                AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, varp->name()};
+                AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, name};
                 AstCMethodHard* const randUniqueCallp = new AstCMethodHard{
                     fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE, namep};
                 randUniqueCallp->dtypep(nodep->findVoidDType());
