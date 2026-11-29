@@ -4090,6 +4090,28 @@ class RandomizeVisitor final : public VNVisitor {
         relinker.relink(newp);
     }
 
+    // Evaluate the target of the call, which has side effects, once into a temporary ahead of
+    // the statement, and use the temporary also for the copies of the target in the arguments
+    void evalTargetOnce(AstMethodCall* const callp) {
+        FileLine* const fl = callp->fileline();
+        AstNodeExpr* const fromp = callp->fromp();
+        AstVar* const varp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vobj"), fromp->dtypep()};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        addTempVarsp(varp);
+        for (AstArg* const argp : callp->argspList()) {
+            for (AstNodeExpr* exprp = argp->exprp(); exprp; exprp = getFromp(exprp)) {
+                if (!V3Randomize::isRandomizeTarget(exprp, fromp)) continue;
+                exprp->replaceWith(new AstVarRef{fl, varp, VAccess::READ});
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
+                break;
+            }
+        }
+        m_stmtp->addHereThisAsNext(
+            new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, fromp->unlinkFrBack()});
+        callp->fromp(new AstVarRef{fl, varp, VAccess::READ});
+    }
+
     // Handle inline random variable control. After this, the randomize() call has no args
     // Lower the argument list of a randomize() call, and collect the variables it names
     void handleRandomizeArgs(AstNodeFTaskRef* const nodep,
@@ -4107,6 +4129,10 @@ class RandomizeVisitor final : public VNVisitor {
                 VL_DO_DANGLING(argp->unlinkFrBack()->deleteTree(), argp);
             }
         }
+        // V3LinkDot repeated the target in each argument, and the rand_mode settings below
+        // read it again, so a target with side effects is evaluated once, ahead of them
+        AstMethodCall* const randCallp = VN_CAST(nodep, MethodCall);
+        if (randCallp && !randCallp->fromp()->isPure()) evalTargetOnce(randCallp);
         // This assumes arguments to always be a member sel from nodep->fromp(), if applicable
         // e.g. LinkDot transformed a.randomize(b, a.c) -> a.randomize(a.b, a.c)
         // Merge pins with common prefixes so that setting their rand mode doesn't interfere
@@ -4225,8 +4251,15 @@ class RandomizeVisitor final : public VNVisitor {
             UASSERT_OBJ(storeStmtsp && setStmtsp && restoreStmtsp, nodep, "Should have stmts");
             VNRelinker relinker;
             m_stmtp->unlinkFrBack(&relinker);
-            AstNode* const stmtsp = storeStmtsp;
-            stmtsp->addNext(setStmtsp);
+            AstNode* stmtsp = AstNode::addNext(storeStmtsp, setStmtsp);
+            if (randCallp) {
+                // The call on a null object returns 0, leaving no rand_mode to save or set
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* const checkp = new AstNeq{fl, randCallp->fromp()->cloneTree(false),
+                                                       new AstConst{fl, AstConst::Null{}}};
+                stmtsp = new AstIf{fl, checkp, VN_AS(stmtsp, NodeStmt)};
+                restoreStmtsp = new AstIf{fl, checkp->cloneTree(false), restoreStmtsp};
+            }
             stmtsp->addNext(m_stmtp);
             stmtsp->addNext(restoreStmtsp);
             relinker.relink(stmtsp);
@@ -5111,6 +5144,20 @@ bool V3Randomize::isRandomizeTarget(const AstNodeExpr* exprp, const AstNodeExpr*
             if (!selp->bitp()->sameTree(fromSelp->bitp())) return false;
             exprp = selp->fromp();
             fromp = fromSelp->fromp();
+        } else if (const AstNodeFTaskRef* const callp = VN_CAST(exprp, NodeFTaskRef)) {
+            // The object a function or method returns
+            const AstNodeFTaskRef* const fromCallp = VN_AS(fromp, NodeFTaskRef);
+            if (callp->taskp() != fromCallp->taskp()) return false;
+            // V3Width gave both calls of the same function an argument per port
+            const AstArg* fromArgp = fromCallp->argsp();
+            for (const AstArg* argp = callp->argsp(); argp; argp = VN_AS(argp->nextp(), Arg)) {
+                if (!argp->sameTree(fromArgp)) return false;
+                fromArgp = VN_AS(fromArgp->nextp(), Arg);
+            }
+            const AstMethodCall* const methodCallp = VN_CAST(callp, MethodCall);
+            if (!methodCallp) return true;
+            exprp = methodCallp->fromp();
+            fromp = VN_AS(fromCallp, MethodCall)->fromp();
         } else {
             return false;
         }
