@@ -796,6 +796,21 @@ module mid_iface_direct_unrelated;
   mbus mb ();
   kq_iface_direct_unrelated #(.Q(3)) k (.b(mb));
 endmodule
+module kq_iface_typedef_none #(
+    parameter int P = 9,
+    parameter int Q = 1,
+    parameter type T = logic [1:0]
+) (
+    mbus b
+);
+  localparam int L = P + 1;
+  typedef b.word_t t_t;
+  t_t v;
+endmodule
+module mid_iface_typedef_none;
+  mbus mb ();
+  kq_iface_typedef_none k (.b(mb));
+endmodule
 module kq_iface_function_none #(
     parameter int P = 9,
     parameter int Q = 1,
@@ -1504,6 +1519,12 @@ module t;
   mid_iface_direct_unrelated m_iface_direct_unrelated ();
   if ($bits(m_iface_direct_unrelated.k.v) == 4) begin : g_iface_direct_unrelated
   end else begin : g_iface_direct_unrelated
+    $error("Wrong branch");
+  end
+
+  mid_iface_typedef_none m_iface_typedef_none ();
+  if ($bits(m_iface_typedef_none.k.v) == 4) begin : g_iface_typedef_none
+  end else begin : g_iface_typedef_none
     $error("Wrong branch");
   end
 
