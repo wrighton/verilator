@@ -156,6 +156,20 @@ class GuardForms;
   constraint c_implied {((x < y) -> (a.v > 3 || b.v == 5)) -> x + y == 7;}
 endclass
 
+// As are those of an if-else condition, the guard selecting its branch, while a '?:' of a value
+// evaluates its operands in order
+class GuardIfElse;
+  Item a;
+  Item b;
+  rand bit [6:0] k;
+  rand bit [6:0] m;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  constraint c_and {if (a.v > 3 && b.v > 3) k == 1; else k == 2;}
+  constraint c_or {if (a.v > 3 || b.v > 3) m == 1; else m == 2;}
+  constraint c_value {x == ((a.v > 3 && b.v > 3) ? y : 7'd2);}
+endclass
+
 // Guards checked by statements, guarding several reads of members through class handles
 class Consequent;
   Item a;
@@ -206,6 +220,7 @@ module t;
     automatic GuardOr go = new;
     automatic GuardNot gn = new;
     automatic GuardForms gf = new;
+    automatic GuardIfElse gi = new;
     automatic Consequent cq = new;
     automatic Example1 e1 = new;
     automatic Example2 e2 = new;
@@ -355,6 +370,29 @@ module t;
     randomize_result = gf.randomize();
     `checkd(randomize_result, 1);
     `checkd(gf.x + gf.y, 7);
+    // Test: if-else conditions as guards, and a '?:' of a value evaluated in order
+    gi.b = new;
+    gi.b.v = 7'd2;
+    gi.c_or.constraint_mode(0);
+    gi.c_value.constraint_mode(0);
+    randomize_result = gi.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(gi.k, 7'd2);
+    gi.c_value.constraint_mode(1);
+    randomize_result = gi.randomize();
+    `checkd(randomize_result, 0);
+    gi.c_value.constraint_mode(0);
+    gi.b.v = 7'd5;
+    randomize_result = gi.randomize();
+    `checkd(randomize_result, 0);
+    gi.c_and.constraint_mode(0);
+    gi.c_or.constraint_mode(1);
+    randomize_result = gi.randomize();
+    `checkd(randomize_result, 1);
+    `checkd(gi.m, 7'd1);
+    gi.b.v = 7'd2;
+    randomize_result = gi.randomize();
+    `checkd(randomize_result, 0);
     // Test: consequents of guards checked by statements
     cq.a = new;
     cq.b = new;
