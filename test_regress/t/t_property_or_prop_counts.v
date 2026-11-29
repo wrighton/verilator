@@ -30,7 +30,7 @@ module t (
   int n_fail7 = 0, n_fail8 = 0, n_fail9 = 0, n_fail10 = 0;
   int n_fail11 = 0, n_fail12 = 0, n_pass11 = 0, n_pass12 = 0;
   int n_fail13 = 0, n_pass13 = 0, n_fail14 = 0, n_pass14 = 0, n_fail15 = 0, n_pass15 = 0;
-  int n_fail16 = 0, n_pass16 = 0, n_fail17 = 0, n_pass17 = 0;
+  int n_fail16 = 0, n_pass16 = 0, n_fail17 = 0, n_pass17 = 0, n_fail18 = 0, n_pass18 = 0;
 
   // An implication with a boolean operand
   assert property (@(posedge clk) disable iff (cyc > END) (a |-> ##1 b) or c)
@@ -121,6 +121,11 @@ module t (
                    a or (reject_on (e) (sync_reject_on (d) (accept_on (c) b))))
     ++n_pass17;
   else ++n_fail17;
+  // An implication under a reject_on under an accept_on under another reject_on
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   b or (reject_on (e) (accept_on (a) (reject_on (d) (c |-> b)))))
+    ++n_pass18;
+  else ++n_fail18;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -136,6 +141,7 @@ module t (
       automatic int e1 = 0, e2 = 0, e3 = 0, e4 = 0, e5 = 0, e6 = 0, e7 = 0, e8 = 0, e10 = 0;
       automatic int e11 = 0, e12 = 0, p11 = 0, p12 = 0, e13 = 0, p13 = 0, e14 = 0, p14 = 0;
       automatic int e15 = 0, p15 = 0, t15 = 0, e16 = 0, p16 = 0, e17 = 0, p17 = 0;
+      automatic int e18 = 0, p18 = 0;
       automatic bit pass15[END + 4];
       // Count the failures of attempts started on cycle s on the cycles they fail, up to END
       for (int s = 0; s <= END; ++s) begin
@@ -158,6 +164,8 @@ module t (
         else ++p16;
         if (!ha[s] && (he[s] || hd[s] || (!hc[s] && !hb[s]))) ++e17;
         else ++p17;
+        if (!hb[s] && (he[s] || (!ha[s] && (hd[s] || hc[s])))) ++e18;
+        else ++p18;
         // Accepted on the tick e holds, before c ##1 b fails
         if (ha[s] || he[s]) begin
           ++p15;
@@ -209,17 +217,16 @@ module t (
       `checkd(n_pass16, p16);
       `checkd(n_fail17, e17);
       `checkd(n_pass17, p17);
-      // Known limit: in a nest with an accept_on, the reject_on also rejects the attempt in the
-      // implication its antecedent entered on that tick, so it fails twice (see buildAbortOn)
-      `checkd(e16, 24);
-      `checkd(n_fail16, 37);
-      // Known limit: an 'or' whose operand has an implication under a reject_on under an
-      // accept_on under another reject_on keeps its merge vertex, which never fails; compiled
-      // for its size and time with the aborts mixed
-      `checkd(p14, 277);
+      `checkd(n_fail16, e16);
+      `checkd(n_fail18, e18);
+      `checkd(n_pass18, p18);
+      `checkd(n_pass14, p14);
+      // Known limit: a reject_on whose condition is that of a reject_on outside it never fires
+      // on its own (see abortFireExpr), and with the levels of an accept_on between them some
+      // attempts its condition rejects get no result; compiled for its size and time with the
+      // aborts mixed
       `checkd(e14, 24);
-      `checkd(n_pass14, 272);
-      `checkd(n_fail14, 0);
+      `checkd(n_fail14, 11);
       if (e1 == 0 || e2 == 0 || e3 == 0 || e4 == 0 || e5 == 0 || e6 == 0 || e10 == 0) `stop;
       if (e11 == 0 || e12 == 0 || e13 == e12) `stop;
       $write("*-* All Finished *-*\n");
