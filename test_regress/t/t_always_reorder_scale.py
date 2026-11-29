@@ -15,6 +15,8 @@ test.scenarios('vlt')
 
 if test.have_dev_gcov:
     test.skip("Too slow with code coverage")
+if test.have_dev_asan or test.tsan:
+    test.skip("Recursion too deep for the stack with sanitizers")
 
 N_SMALL = 2500
 N_LARGE = N_SMALL * 4
