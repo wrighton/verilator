@@ -2358,6 +2358,9 @@ class SvaNfaBuilder final {
             // rejection of this level
             const std::unordered_set<const SvaStateVertex*> midSourceps{
                 bodyResult.midSources.begin(), bodyResult.midSources.end()};
+            // The rejecting vertices, and the delay rings of the body, which reject all their
+            // threads (see computeThroughoutReject), so cover the vertices their output enters
+            std::unordered_set<const SvaStateVertex*> accountingps;
             for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
                 SvaStateVertex* const sp = static_cast<SvaStateVertex*>(&vtxr);
                 if (sp != entryVtxp
@@ -2366,10 +2369,14 @@ class SvaNfaBuilder final {
                 }
                 const bool midSource = midSourceps.count(sp);
                 if (sp != entryVtxp && !midSource
-                    && linkedFromOnly(sp, coveredps, rejectingps, preEdges)) {
+                    && linkedFromOnly(sp, coveredps, accountingps, preEdges)) {
                     coveredps.insert(sp);
                 } else if (!chainAccountsSource(sp, preEdges, sp == entryVtxp || midSource)) {
                     rejectingps.insert(sp);
+                    accountingps.insert(sp);
+                } else if (sp != entryVtxp && sp->m_delayRingSize
+                           && sp->m_throughoutConds.empty()) {
+                    accountingps.insert(sp);
                 }
             }
         }
