@@ -17,6 +17,19 @@ class SimpleRandClass;
   endfunction
 endclass
 
+class Counted;
+  rand bit value;
+  int calls;
+  static int bound_calls;
+  function void post_randomize();
+    ++calls;
+  endfunction
+  static function int bound();
+    ++bound_calls;
+    return 1;
+  endfunction
+endclass
+
 int cnt;
 
 function automatic int idx();
@@ -88,6 +101,32 @@ module t;
     holder.run_fork();
     #1;
     `checkd(cnt, 7);
+
+    // A call tested against a set is evaluated once
+    begin
+      Counted c;
+      bit ok;
+      c = new;
+      ok = c.randomize() inside {0, 1};
+      `checkd(ok, 1);
+      `checkd(c.calls, 1);
+      ok = c.randomize() with {value == 1'b1;} inside {0, 1};
+      `checkd(ok, 1);
+      `checkd(c.calls, 2);
+      `checkd(c.value, 1);
+    end
+    // Likewise in an array method 'with' clause
+    begin
+      Counted c;
+      int q[$];
+      bit ok;
+      c = new;
+      q = '{1, 2};
+      ok = (q.sum() with (int'(c.randomize() with {int'(value) <= Counted::bound();}))) inside {[0 : 10]};
+      `checkd(ok, 1);
+      `checkd(c.calls, 2);
+      `checkd(Counted::bound_calls, 2);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
