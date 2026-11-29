@@ -1779,6 +1779,12 @@ List Of Warnings
    vector wider than 32 bits, which IEEE 1800-2023 35.5.5 does not allow.
    See :option:`import&32;"DPI-C"&32;function`.
 
+   Also warns when an interface used as a virtual interface has a
+   hierarchical reference outside its body, which IEEE 1800-2023 25.9 does
+   not allow. Verilator resolves such a reference for each instance of the
+   interface, and it is an error if the instances reach different
+   declarations.
+
    Also warns on an inout port declared as a variable, such as ``inout var
    logic y``, and on a variable connected to an inout port of an instance,
    which IEEE 1800-2023 23.3.3.2 does not allow. Verilator simulates them as
