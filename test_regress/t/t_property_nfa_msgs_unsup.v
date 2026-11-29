@@ -56,11 +56,10 @@ module t (
   // A boolean 'and' operand of a rejected cover-sequence 'or' is freed
   cover sequence (@(posedge clk) ((a and b) or(c ##1 d)));
 
-  // Bounded range prefixes cannot propagate every candidate through a suffix.
-  assert property (@(posedge clk) a |-> (1 ##[1:3] b) ##1 c);
-  assert property (@(posedge clk) a |-> (##[0:1] b) ##1 c);
+  // A bounded range prefix too long to tell its attempts apart cannot propagate every
+  // candidate through a suffix.
   assert property (@(posedge clk) a |-> (1 ##[1:258] b) ##1 c);
-  assert property (@(posedge clk)
-      a |-> ##[1:2] (a | b | c | d | e) ##1 (a | b | c | d | e));
+  // Nor one of first_match, which attempt groups do not take
+  assert property (@(posedge clk) b |-> first_match(a ##[1:2] !b) ##1 d);
 
 endmodule
