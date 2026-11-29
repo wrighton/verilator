@@ -2748,12 +2748,20 @@ static bool isWholeProperty(const AstNode* nodep) {
 // Lower the operators of nodep and of the nodes under it, from the top, so the boolean
 // operator an operator is lowered to is known to its operands. A chain of operators
 // lowered to one logical operator is balanced, as a long chain of one is costly to
-// optimize later.
+// optimize later. consequent is true if nodep, under any 'not's and sequence 'or's, is the
+// whole property or the consequent of an implication.
 static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfos& infos,
-                            size_t& lowered, bool inLowered = false) {
+                            size_t& lowered, size_t& lowerVisits, bool inLowered = false,
+                            bool consequent = false) {
+    ++lowerVisits;
     const BoolSeqLowering lowering
         = boolSeqLowering(nodep, nodep->backp(), false, countMatches, infos);
-    if (lowering != BoolSeqLowering::NONE && (inLowered || isWholeProperty(nodep))) {
+    // An 'and' of booleans as an operand of a sequence 'or' that is, also in other 'or's, the
+    // whole property or the consequent of an implication is a boolean of the 'or', with one
+    // match as the logical 'and'
+    const bool orOperand
+        = lowering == BoolSeqLowering::AND && VN_IS(nodep->backp(), SOr) && consequent;
+    if (lowering != BoolSeqLowering::NONE && (inLowered || orOperand || isWholeProperty(nodep))) {
         std::vector<AstNodeExpr*> leaves;
         boolSeqChain(nodep, lowering, countMatches, infos, leaves, lowered);
         for (AstNodeExpr* const leafp : leaves) leafp->unlinkFrBack();
@@ -2761,14 +2769,19 @@ static void lowerBoolSeqOps(AstNode* nodep, bool countMatches, const BoolSeqInfo
         nodep->replaceWith(logp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
         for (AstNodeExpr* const leafp : leaves) {
-            lowerBoolSeqOps(leafp, countMatches, infos, lowered, true);
+            lowerBoolSeqOps(leafp, countMatches, infos, lowered, lowerVisits, true);
         }
         return;
     }
+    const AstImplication* const implp = VN_CAST(nodep, Implication);
+    const bool passesConsequent = (VN_IS(nodep, LogNot) || VN_IS(nodep, SOr)) && consequent;
     for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
         for (AstNode *childp = opp, *nextp; childp; childp = nextp) {
             nextp = childp->nextp();
-            lowerBoolSeqOps(childp, countMatches, infos, lowered);
+            const bool childConsequent
+                = VN_IS(nodep, PropSpec) || passesConsequent || (implp && implp->rhsp() == childp);
+            lowerBoolSeqOps(childp, countMatches, infos, lowered, lowerVisits, false,
+                            childConsequent);
         }
     }
 }
@@ -2776,10 +2789,12 @@ static void lowerBooleanSeqOps(AstNode* propp, bool countMatches) {
     BoolSeqInfos infos;
     size_t visits = 0;
     size_t lowered = 0;
+    size_t lowerVisits = 0;
     boolSeqInfo(propp, infos, visits);
-    lowerBoolSeqOps(propp, countMatches, infos, lowered);
+    lowerBoolSeqOps(propp, countMatches, infos, lowered, lowerVisits);
     V3Stats::addStatSum("Assertions, NFA boolean sequence operators lowered", lowered);
     V3Stats::addStatSum("Assertions, NFA boolean sequence operator visits", visits);
+    V3Stats::addStatSum("Assertions, NFA boolean sequence operator lowering visits", lowerVisits);
 }
 
 //######################################################################
