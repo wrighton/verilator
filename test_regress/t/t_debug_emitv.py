@@ -74,7 +74,8 @@ required_queries = {
     'ASSERT_CTL_ON', 'ASSERT_CTL_KILL', 'ASSERT_CTL_PASS_ON_NONVACUOUS', 'ASSERT_CTL_FAIL_ON'
 }
 if not required_queries <= queries:
-    test.error('Missing assertion-control JSON queries: ' + str(sorted(required_queries - queries)))
+    test.error('Missing assertion-control JSON queries: ' +
+               str(sorted(required_queries - queries)))
 
 if test.verbose:
     # Print if that the output Verilog is clean
@@ -89,5 +90,12 @@ if test.verbose:
         fails=True,
         verilator_run=True,
     )
+
+# A hierarchical reference into another instance is marked so in the tree dumps
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree"),
+                   r'VARXREF .* \[VIAINST\]')
+test.file_grep_any(
+    test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
+    r'"type":"VARXREF"[^}]*"viaInstance":true')
 
 test.passes()
