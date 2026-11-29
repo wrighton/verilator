@@ -5,9 +5,6 @@
 %Error-UNSUPPORTED: t/t_constraint_unsup.v:14:19: Unsupported expression inside constraint
    14 |   constraint c { w[3] == 5; }
       |                   ^
-%Error-UNSUPPORTED: t/t_constraint_unsup.v:28:24: Unsupported: Randomized index into an array of class objects selecting a member in a soft constraint.
-   28 |     soft dynElems[idx].y == 4'h7;
-      |                        ^
 %Error-UNSUPPORTED: t/t_constraint_unsup.v:31:29: Unsupported: 'disable soft' of 'y' of an object selected by a random index
    31 |     disable soft elems[idx].y;
       |                             ^

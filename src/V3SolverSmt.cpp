@@ -8337,9 +8337,9 @@ private:
     }
     void visit(AstMemberRef* nodep) override {
         if (isRandObjIndexRead(nodep)) {
-            // A soft constraint, unlike a hard one, would just be dropped for an invalid k
+            // The validity of k is required with the comparison, so it is relaxed with a soft
+            // constraint, which never makes randomize() fail (IEEE 1800-2023 18.5.13)
             const char* const whyp = m_objIndexRejectp ? m_objIndexRejectp
-                                     : m_inSoftItem    ? "in a soft constraint"
                                      : !m_inComparison ? "outside a comparison"
                                                        : nullptr;
             if (whyp) {
