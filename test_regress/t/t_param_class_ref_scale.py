@@ -7,17 +7,20 @@
 # SPDX-FileCopyrightText: 2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
+import re
+
 import vltest_bootstrap
 
 test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/t_param_class_ref_scale.v"
 
 # Many modules, each calling a method of a class, whose class V3Param looks for from each call
-SIZE_RATIO = 4
-SIZE_SMALL = 200
-SIZE_LARGE = SIZE_SMALL * SIZE_RATIO
-RATIO_MIN = 3
-RATIO_MAX = 6  # Linear scaling gives 4x, the quadratic walk 8x already at these sizes
+N = 10000
+# V3Param time relative to the first V3LinkDot, which is linear in the design size
+# (about 0.5 when linear, near 3 when quadratic at this size)
+MAX_RATIO = 1.5
+# Ignore a high share of a short time, e.g. from a load spike
+MIN_SECONDS = 0.25
 
 
 def gen(filename, n):
@@ -35,13 +38,18 @@ def gen(filename, n):
         fh.write("endmodule\n")
 
 
-def verilation(n):
-    gen(test.top_filename, n)
-    test.lint(verilator_flags2=["--stats", "--debug", "--debugi 0", "--no-debug-check"])
-    return test.op_count_read(test.stats)
+gen(test.top_filename, N)
+test.lint(verilator_flags2=["--stats", "--no-debug-check"])
 
-
-test.op_count_ok(verilation(SIZE_SMALL), verilation(SIZE_LARGE), RATIO_MIN, RATIO_MAX,
-                 r'\d+_param$')
+stats = test.file_contents(test.stats)
+param = re.search(r'Stage, Elapsed time \(sec\), \d+_param\s+(\S+)', stats)
+link = re.search(r'Stage, Elapsed time \(sec\), \d+_linkdot\s+(\S+)', stats)
+if not param or not link:
+    test.error("Stage elapsed times not found in " + test.stats)
+seconds = float(param.group(1))
+ratio = seconds / max(float(link.group(1)), 1e-3)
+if seconds > MIN_SECONDS and ratio > MAX_RATIO:
+    test.error(f"V3Param took {ratio:.1f}x the V3LinkDot time with {N} modules (over " +
+               f"{MAX_RATIO}x)")
 
 test.passes()
