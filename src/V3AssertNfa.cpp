@@ -1394,25 +1394,29 @@ class SvaNfaBuilder final {
     // more than two ticks rejects through a delay ring, which would count the failures of the
     // attempts entering p on different ticks once per tick. A ranged or unbounded end rejects
     // through its ring at the match vertex, which p does not reach, and the attempts in an
-    // unbounded state share it, so they would fail together once, and so does an accept_on,
-    // whose acceptance ends p at any tick. A reject_on of an implication of more than one tick
-    // does not pass the attempts whose antecedent does not match, and rejects twice those whose
-    // antecedent matches on the tick of the abort. A 'not' of a multi-cycle sequence is no
-    // boolean leaf.
+    // unbounded state share it, so they would fail together once. A reject_on of an implication
+    // of more than one tick does not pass the attempts whose antecedent does not match, and
+    // rejects twice those whose antecedent matches on the tick of the abort. A 'not' of a
+    // multi-cycle sequence is no boolean leaf.
     static bool boolOrKeepsMerge(const AstNodeExpr* boolp, const AstNodeExpr* propp) {
         if (VN_IS(boolp, Const)) return false;
+        // An accept_on with two reject_on keeps the abort accounting of nests with an accept_on
+        // (see buildAbortOn), which counts some rejections of an attempt twice or not at all
+        int accepts = 0;
+        int rejects = 0;
+        propp->foreach(
+            [&](const AstAbortOn* abortp) { ++(abortp->kind().isAccept() ? accepts : rejects); });
+        if (accepts && rejects > 1) return true;
         if (VN_IS(propp, LogNot)
             && propp->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
             return true;
         }
         return propp->exists([](const AstNode* np) {
             if (const AstAbortOn* const abortp = VN_CAST(np, AbortOn)) {
-                return abortp->kind().isAccept()
-                       || abortp->propp()->exists([](const AstImplication* implp) {
-                              return !implp->isOverlapped() || implp->isFollowedBy()
-                                     || implp->lhsp()->isMultiCycleSva()
-                                     || implp->rhsp()->isMultiCycleSva();
-                          });
+                return abortp->propp()->exists([](const AstImplication* implp) {
+                    return !implp->isOverlapped() || implp->isFollowedBy()
+                           || implp->lhsp()->isMultiCycleSva() || implp->rhsp()->isMultiCycleSva();
+                });
             }
             if (const AstPropAlways* const alwaysp = VN_CAST(np, PropAlways)) {
                 return VN_IS(alwaysp->hiBoundp(), Unbounded)
@@ -1474,6 +1478,8 @@ class SvaNfaBuilder final {
             AstNodeExpr* holdsp = nullptr;
             for (const V3GraphEdge& edger : midp->outEdges()) {
                 const SvaTransEdge& tedge = static_cast<const SvaTransEdge&>(edger);
+                // The acceptance of an accept_on is a match of p of its own, see below
+                if (static_cast<const SvaStateVertex*>(tedge.top())->m_isAcceptSink) continue;
                 UASSERT_OBJ(tedge.m_rejectOnFail && tedge.m_condp
                                 && static_cast<const SvaStateVertex*>(tedge.top())->m_isRejectSink,
                             propp, "Ranged end of a property 'or' operand");
