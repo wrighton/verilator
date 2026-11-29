@@ -394,6 +394,80 @@ module t;
     release gs;
   end
 
+  // Overlapping bit ranges of packed parts, and packed union members
+  typedef union packed {
+    logic [7:0] w;
+    struct packed {
+      logic [3:0] h;
+      logic [3:0] l;
+    } p;
+  } ou_t;
+  typedef struct {
+    logic [3:0] a;
+    logic [14:0] v;
+    ou_t u;
+    logic [7:0] arr[3];
+    logic [94:0] wide;
+  } ov_t;
+  ov_t os;
+  logic [94:0] owsrc = 95'h1234_5678_9abc_def0_1234_5678;
+  int oi = 1;
+  initial begin
+    os.a = 4'h1;
+    os.v = 15'h1234;
+    os.u = 8'h56;
+    os.arr = '{8'h11, 8'h22, 8'h33};
+    os.wide = '1;
+    force os.v[7:4] = 4'h9;
+    #1;
+    `checkh({os.v, os.v[7:0], os.v[3:0]}, {15'h1294, 8'h94, 4'h4});
+    force os.v[11:0] = 12'h777;
+    #1;
+    `checkh({os.v, os.v[7:4]}, {15'h1777, 4'h7});
+    force os.v[5:2] = 4'h0;
+    #1;
+    `checkh(os.v, 15'h1743);
+    release os.v[7:4];
+    #1;
+    `checkh(os.v, 15'h1743);
+    release os.v;
+    os.v[3:0] = 4'h0;
+    #1;
+    `checkh(os.v, 15'h1740);
+    force os.u.p.h = 4'hf;
+    #1;
+    `checkh({os.u.w, os.u, os.u.p.l}, {8'hf6, 8'hf6, 4'h6});
+    force os.u.w = 8'h12;
+    #1;
+    `checkh(os.u.p.h, 4'h1);
+    force os.u.p.l = 4'he;
+    #1;
+    `checkh(os.u.w, 8'h1e);
+    release os.u;
+    #1;
+    `checkh(os.u, 8'h1e);
+    force os.arr[1][3:0] = 4'hc;
+    force os.wide[70:30] = owsrc[70:30];
+    #1;
+    `checkh({os.arr[oi], os.arr[1]}, {8'h2c, 8'h2c});
+    `checkh(os.wide, {24'hffffff, owsrc[70:30], 30'h3fffffff});
+    owsrc = 95'h0;
+    #1;
+    `checkh(os.wide, {24'hffffff, 41'h0, 30'h3fffffff});
+    force os = '{4'h5, 15'h0, 8'h0, '{8'h0, 8'h0, 8'h0}, 95'h0};
+    #1;
+    `checkh({os.v, os.arr[1], os.wide}, {15'h0, 8'h0, 95'h0});
+    force os.v[3:0] = 4'h3;
+    #1;
+    `checkh(os.v, 15'h3);
+    release os.v[3:0];
+    #1;
+    `checkh(os.v, 15'h0);
+    release os;
+    #1;
+    `checkh({os.a, os.v}, {4'h5, 15'h0});
+  end
+
   // Nested structures, as a whole and below a member
   nest_t ns;
   nest_t nu;
