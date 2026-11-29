@@ -1,0 +1,6 @@
+[0] %Error: t_stream_with_target_bad.v:26: Assertion failed in top.t: with[] range of a stream target outside its fixed-size array (IEEE 1800-2023 11.4.14.4).
+[0] %Error: t_stream_with_target_bad.v:30: Assertion failed in top.t: with[] range of a stream target is reversed or negative (IEEE 1800-2023 11.4.14.4).
+[0] %Error: t_stream_with_target_bad.v:33: Assertion failed in top.t: with[] range of a stream target is reversed or negative (IEEE 1800-2023 11.4.14.4).
+[0] %Error: t_stream_with_target_bad.v:35: Assertion failed in top.t: Streaming concatenation value has fewer bits than its operands (IEEE 1800-2023 11.4.14.3, 11.4.14.4).
+%Warning: Bounded queue [$:2] overflow, attempted size 4 exceeds maximum size 3, discarding out-of-bounds elements (IEEE 1800-2023 7.10.5)
+*-* All Finished *-*
