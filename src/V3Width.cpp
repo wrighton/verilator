@@ -5727,14 +5727,18 @@ class WidthVisitor final : public VNVisitor {
         iterateCheckSelf(nodep, "Dist expression", nodep->exprp(), SELF, FINAL);
         for (AstDistItem* const ditemp : nodep->itemspList()) {
             AstInsideRange* const rangep = VN_CAST(ditemp->rangep(), InsideRange);
-            for (AstNode* const valuep :
-                 {rangep ? rangep->lhsp() : ditemp->rangep(), rangep ? rangep->rhsp() : nullptr}) {
-                if (!valuep || VN_IS(valuep, Unbounded)) continue;
-                iterateCheckSelf(nodep, "Dist Item", valuep, SELF, FINAL);
+            for (int side = 0; side < (rangep ? 2 : 1); ++side) {
+                // Widthing a value may replace it, as with its signed operation, so the value
+                // is taken from its place each time
+                const auto placedp = [&]() -> AstNode* {
+                    return !rangep ? ditemp->rangep() : side ? rangep->rhsp() : rangep->lhsp();
+                };
+                if (VN_IS(placedp(), Unbounded)) continue;
+                iterateCheckSelf(nodep, "Dist Item", placedp(), SELF, FINAL);
+                AstNodeExpr* const valuep = VN_AS(placedp(), NodeExpr);
                 // Weights and picks of constant ranges are computed at compile time. Any other
                 // bound, including one with x or z bits, stays as written for later checks.
-                AstNodeExpr* const foldedp
-                    = V3Const::constifyEdit(VN_AS(valuep, NodeExpr)->cloneTree(false));
+                AstNodeExpr* const foldedp = V3Const::constifyEdit(valuep->cloneTree(false));
                 const AstConst* const constp = VN_CAST(foldedp, Const);
                 if (constp && !constp->num().isFourState()) {
                     valuep->replaceWith(foldedp);
