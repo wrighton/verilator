@@ -1963,6 +1963,30 @@ void AstExprStmt::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "isMatchItem", isMatchItem());
     dumpJsonGen(str);
 }
+bool AstExprStmt::isClonePure() {
+    // A copy of a match item assigning variables, its local variables (IEEE 1800-2023 16.10),
+    // assigns them the same values again, from pure values reading no variable that the same
+    // or a later assignment of the item assigns
+    if (!isMatchItem()) return isPure();
+    std::vector<const AstAssign*> assignps;
+    for (AstNode* stmtp = stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+        const AstAssign* const assignp = VN_CAST(stmtp, Assign);
+        if (!assignp || !VN_IS(assignp->lhsp(), VarRef) || !assignp->rhsp()->isPure()) {
+            return false;
+        }
+        assignps.push_back(assignp);
+    }
+    std::vector<const AstVar*> laterVarps;  // Assigned by the current and later assignments
+    for (auto it = assignps.rbegin(); it != assignps.rend(); ++it) {
+        laterVarps.push_back(VN_AS((*it)->lhsp(), VarRef)->varp());
+        const bool readsLater = (*it)->rhsp()->exists([&](const AstVarRef* refp) {
+            return std::find(laterVarps.begin(), laterVarps.end(), refp->varp())
+                   != laterVarps.end();
+        });
+        if (readsLater) return false;
+    }
+    return resultp()->isPure();
+}
 bool AstExprStmt::isPure() {
     if (AstNode::afterCommentp(stmtsp())) return false;
     return resultp()->isPure();
