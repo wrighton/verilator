@@ -28,6 +28,10 @@ module t (
   else ++fails;
   assert property (@(posedge clk) a [= 2] ##1 b |-> c) ++noncons_passes;
   else ++noncons_fails;
+  // Of a property 'or' of operands, with the tags of operands decided
+  int operand_passes = 0, operand_fails = 0;
+  assert property (@(posedge clk) (c |-> (a ##[1:2] b)) or (not (b ##1 c))) ++operand_passes;
+  else ++operand_fails;
 
   always @(posedge clk) begin
     if (cyc == 1 && $test$plusargs("save_restore")) begin
@@ -40,6 +44,8 @@ module t (
       `checkd(fails, 23);
       `checkd(noncons_passes, 32);
       `checkd(noncons_fails, 39);
+      `checkd(operand_passes, 58);
+      `checkd(operand_fails, 22);
       $write("*-* All Finished *-*\n");
       $finish;
     end

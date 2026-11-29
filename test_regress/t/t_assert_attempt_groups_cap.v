@@ -36,17 +36,28 @@ module t (
     ++tick_fails;
   end
 
+  // So also of a property 'and' of operands
+  int op_tick_passes = 0, op_tick_fails = 0, op_many_after = 0;
+  assert property (@(posedge clk) c [= 1:60] |-> (a [-> 1:30] ##1 c [-> 30]) and (not (c ##1 c)))
+    ++op_tick_passes;
+  else ++op_tick_fails;
+
   // The warning comes on cycle 530
   always @(negedge clk) begin
     if (cyc < 530) passes_before += tick_passes;
     else if (tick_passes > 1 || tick_fails > 1) ++many_after;
+    // Its warning comes on cycle 1660
+    if (cyc > 1660 && (op_tick_passes > 1 || op_tick_fails > 1)) ++op_many_after;
     tick_passes = 0;
     tick_fails = 0;
+    op_tick_passes = 0;
+    op_tick_fails = 0;
     if (cyc == 2000) begin
       `checkd(passes_before, 0);
       `checkd(many_after, 0);
       `checkd(passes, 7);
       `checkd(fails, 0);
+      `checkd(op_many_after, 0);
       $write("*-* All Finished *-*\n");
       $finish;
     end
