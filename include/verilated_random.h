@@ -281,11 +281,7 @@ class VlRandomizer VL_NOT_FINAL {
     // Previously used values per randc variable element, keyed by its solver term
     // (exclusion-based cycling)
     std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
-    // On a solve unsatisfiable with randc exclusions, the groups of vars whose cycles to try
-    // restarting (nextRandcTrial)
-    std::vector<std::vector<std::string>> m_randcTrials;  // Tried from the back
-    std::set<std::string> m_randcSuppressed;  // The vars whose exclusions the retry leaves out
-    bool m_randcTrialsStarted = false;  // m_randcTrials was built for this solve
+    std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
     size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
     // Names of the static randc variables, whose cycles all objects of their class share
     std::unordered_set<std::string> m_randcStaticNames;
@@ -319,13 +315,20 @@ class VlRandomizer VL_NOT_FINAL {
     }
     // Assert the maximal compatible soft-constraint set onto the open session.
     void relaxSoftConstraints(VlSolverSession& sess);
-    // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
+    // Indices of the "__Va<N>" or "__Vr<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     void reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
     void reportUnsatCore(VlSolverSession& sess);
-    void emitRandcExclusions(std::ostream& os) const;  // Emit randc exclusion constraints
+    // The values the randc element of a solver term may not take in this solve, or nullptr
+    const std::set<uint64_t>* randcExcludedValues(const std::string& term) const;
+    // Emit randc exclusion constraints, false if none
+    bool emitRandcExclusions(std::ostream& os) const;
     void recordRandcValues();  // Record solved randc values for future exclusion
-    bool nextRandcTrial();  // After an unsatisfiable solve, the next randc cycle to restart
+    // After an unsatisfiable solve, the exhausted randc cycles to restart
+    bool restartExhaustedRandc(VlSolverSession& sess);
+    // Restart the probed randc elements whose exclusions cannot hold
+    bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
+                            std::vector<bool>& restartr);
     // The solver terms keying the used values of the elements of a randc variable
     void randcTerms(const std::string& name, std::vector<std::string>& termsr) const;
     void clearRandcValues();  // Restart the cycles of the randc variables but the static ones
@@ -390,7 +393,7 @@ class VlRandomizer VL_NOT_FINAL {
                     const std::vector<std::string>& uniqueExprs);
     bool solvePhases(VlRNG& rngr, VlSolverSession& sess,
                      const std::vector<std::vector<std::string>>& layers,
-                     const std::vector<std::string>& uniqueExprs, bool& exhaustedr);
+                     const std::vector<std::string>& uniqueExprs);
     bool solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
