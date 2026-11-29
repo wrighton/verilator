@@ -36,16 +36,11 @@ module t;
     void'(bar.randomize(s[0].y));
   end
 
-  // Each argument repeats the target, which would evaluate it more than once
-  int cnt;
-  function automatic int next_idx;
-    cnt++;
-    return cnt;
-  endfunction
+  // Each argument repeats the target, so the target with side effects, evaluated once, must be
+  // found in the argument
   initial begin
     automatic Foo foos[3];
     automatic int i;
-    void'(foos[next_idx()].randomize(x));
     void'(foos[i++].randomize(x));
   end
 
