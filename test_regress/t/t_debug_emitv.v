@@ -824,6 +824,10 @@ module t (/*AUTOARG*/
   assert property (@(posedge clk) first_match(in ##[1:$] sum[0]) ##1 in);
 
   initial disable assert_observed_deferred_immediate;
+
+  program p_nested;
+    initial $display("nested");
+  endprogram
 endmodule
 
 module param_mod #(
