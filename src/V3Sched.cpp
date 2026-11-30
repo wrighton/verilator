@@ -1062,6 +1062,13 @@ bool icoInputChangeDetectable(const AstVarScope* vscp) {
            && !VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType) && !varp->isSc();
 }
 
+// Whether the input change detection is only there for -fico-public-change-detect: with --vpi,
+// it is otherwise off, and the logic reading the top level inputs runs at every evaluation
+bool icoInputDetectForPublic() {
+    return v3Global.opt.fIcoPublicChangeDetect() && v3Global.opt.vpi()
+           && v3Global.opt.fIcoChangeDetect().isDefault();
+}
+
 // Whether logic in the 'ico' region reading 'varp' gets the 'first iteration' trigger, so runs at
 // every evaluation, unless the region detects its changes: a top level input, a public variable
 // or a sampled one, as the 'ico' ordering in createIcoRegion falls back to
@@ -1071,7 +1078,8 @@ bool icoFirstIterationRead(const AstVar* varp) {
 
 // The 'ico' logic that, without the option, runs at every evaluation through the public variables
 // it reads, directly or through other 'ico' logic
-std::unordered_set<const AstNodeProcedure*> findIcoPublicFed(const ProcessList& logic) {
+std::unordered_set<const AstNodeProcedure*> findIcoPublicFed(const ProcessList& logic,
+                                                             bool inputsToo) {
     std::unordered_set<const AstNodeProcedure*> publicFedps;
     std::unordered_map<const AstVarScope*, std::vector<AstNodeProcedure*>> readers;
     std::vector<const AstVarScope*> pendingVscps;
@@ -1082,10 +1090,9 @@ std::unordered_set<const AstNodeProcedure*> findIcoPublicFed(const ProcessList& 
             AstVarScope* const vscp = refp->varScopep();
             readers[vscp].push_back(process.m_procp);
             const AstVar* const varp = vscp->varp();
-            if (varp->isSigUserRWPublic() && !varp->isPrimaryIO()
-                && fedVscps.emplace(vscp).second) {
-                pendingVscps.push_back(vscp);
-            }
+            const bool seed = (varp->isSigUserRWPublic() && !varp->isPrimaryIO())
+                              || (inputsToo && icoInputChangeDetectable(vscp));
+            if (seed && fedVscps.emplace(vscp).second) pendingVscps.push_back(vscp);
         });
     }
     while (!pendingVscps.empty()) {
@@ -1158,7 +1165,11 @@ IcoPublicAnalysis analyzeIcoPublic(AstNetlist* netlistp, ProcessList& logic,
                                    const LogicRegions& regions, IcoPublicChangeDetect& result) {
     IcoPublicAnalysis analysis;
     analysis.m_nowVscps = replaceIcoTimeReads(netlistp, logic, result);
-    const std::unordered_set<const AstNodeProcedure*> publicFedps = findIcoPublicFed(logic);
+    // The input change detection only there for the option makes the logic reading the top
+    // level inputs skipped too, which without it runs at every evaluation like the logic
+    // reading the public variables
+    const std::unordered_set<const AstNodeProcedure*> publicFedps
+        = findIcoPublicFed(logic, icoInputDetectForPublic());
     const std::vector<AstVarScope*> ctlVscps
         = replaceIcoAssertCtlReads(netlistp, logic, publicFedps, result);
     analysis.m_nowVscps.insert(analysis.m_nowVscps.end(), ctlVscps.begin(), ctlVscps.end());
@@ -1580,15 +1591,21 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
         publicAnalysis = analyzeIcoPublic(netlistp, logic, regions, publicChangeDetect);
     }
     size_t nHiddenInputs = 0;
+    const bool inputDetectForPublic = publicDetect && icoInputDetectForPublic();
     if (v3Global.opt.fIcoChangeDetect().isTrue()) {
         FileLine* const flp = netlistp->fileline();
         AstScope* const scopep = netlistp->topScopep()->scopep();
         for (AstVarScope* const vscp : scopep->varspList()) {
             // Only for top level ports, assume outputs don't change externally
             if (!icoInputChangeDetectable(vscp)) continue;
-            // With -fico-public-change-detect too, also if it feeds logic reading hidden state,
-            // which then runs when the input changes, as without the option
-            if (publicAnalysis.m_hiddenFedVscps.count(vscp)) ++nHiddenInputs;
+            // An input feeding logic that does more than compute values, which without the
+            // option runs at every evaluation, keeps it running at every evaluation when the
+            // input change detection is only there for the option. Otherwise the logic runs when
+            // the input changes, as without the option.
+            if (publicAnalysis.m_hiddenFedVscps.count(vscp)) {
+                ++nHiddenInputs;
+                if (inputDetectForPublic) continue;
+            }
             // Create a sen tree triggered when this input changes
             AstSenTree*& senTreepr = inp2changedp[vscp];
             UASSERT_OBJ(!senTreepr, vscp, "Duplicate input change detect trigger");
