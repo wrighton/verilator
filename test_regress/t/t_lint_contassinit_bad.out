@@ -1,66 +1,58 @@
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:89:24: Selection index out of range: 1'bx outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:94:24: Selection index out of range: 7 outside 1:0
                                                    : ... note: In instance 't'
-   89 |   initial unknown_index[1'bx] = 0;
+   94 |   initial invalid_index[7] = 0;
       |                        ^
                    ... For warning description see https://verilator.org/warn/SELRANGE?v=latest
                    ... Use "/* verilator lint_off SELRANGE */" and lint_on around source to disable this message.
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:93:24: Selection index out of range: 7 outside 1:0
-                                                   : ... note: In instance 't'
-   93 |   initial invalid_index[7] = 0;
-      |                        ^
-%Warning-WIDTHTRUNC: t/t_lint_contassinit_bad.v:97:21: Bit extraction of array[1:0] requires 1 bit index, not 80 bits.
+%Warning-WIDTHTRUNC: t/t_lint_contassinit_bad.v:98:21: Bit extraction of array[1:0] requires 1 bit index, not 80 bits.
                                                      : ... note: In instance 't'
-   97 |   initial wide_index[80'h10000000000] = 0;
+   98 |   initial wide_index[80'h10000000000] = 0;
       |                     ^
                      ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
                      ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:97:21: Selection index out of range: 1099511627776 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:98:21: Selection index out of range: 1099511627776 outside 1:0
                                                    : ... note: In instance 't'
-   97 |   initial wide_index[80'h10000000000] = 0;
+   98 |   initial wide_index[80'h10000000000] = 0;
       |                     ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:101:28: Selection index out of range: 1'bz outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:106:28: Selection index out of range: 5 outside 1:0
                                                     : ... note: In instance 't'
-  101 |   assign unknown_continuous[1'bz] = out;
+  106 |   assign invalid_continuous[5] = out;
       |                            ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:105:28: Selection index out of range: 5 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:109:29: Selection index out of range: 6 outside 1:0
                                                     : ... note: In instance 't'
-  105 |   assign invalid_continuous[5] = out;
-      |                            ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:108:29: Selection index out of range: 6 outside 1:0
-                                                    : ... note: In instance 't'
-  108 |   assign invalid_declaration[6] = out;
+  109 |   assign invalid_declaration[6] = out;
       |                             ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:111:23: Selection index out of range: 3 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:112:23: Selection index out of range: 3 outside 1:0
                                                     : ... note: In instance 't'
-  111 |   initial invalid_both[3] = 0;
+  112 |   initial invalid_both[3] = 0;
       |                       ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:112:22: Selection index out of range: 2 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:113:22: Selection index out of range: 2 outside 1:0
                                                     : ... note: In instance 't'
-  112 |   assign invalid_both[2] = out;
+  113 |   assign invalid_both[2] = out;
       |                      ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:120:31: Selection index out of range: 5 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:121:31: Selection index out of range: 5 outside 1:0
                                                     : ... note: In instance 't'
-  120 |   assign invalid_descendant[1][5] = out;
+  121 |   assign invalid_descendant[1][5] = out;
       |                               ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:124:32: Selection index out of range: 7 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:125:32: Selection index out of range: 7 outside 1:0
                                                     : ... note: In instance 't'
-  124 |   initial ignored_initial_first[7] = 0;
+  125 |   initial ignored_initial_first[7] = 0;
       |                                ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:129:34: Selection index out of range: 4 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:130:34: Selection index out of range: 4 outside 1:0
                                                     : ... note: In instance 't'
-  129 |   assign ignored_continuous_first[4] = out;
+  130 |   assign ignored_continuous_first[4] = out;
       |                                  ^
-%Warning-WIDTHTRUNC: t/t_lint_contassinit_bad.v:135:21: Bit extraction of array[1:0] requires 1 bit index, not 80 bits.
+%Warning-WIDTHTRUNC: t/t_lint_contassinit_bad.v:136:21: Bit extraction of array[1:0] requires 1 bit index, not 80 bits.
                                                       : ... note: In instance 't'
-  135 |   initial wide_valid[80'd1] = 0;
+  136 |   initial wide_valid[80'd1] = 0;
       |                     ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:141:33: Selection index out of range: 7 outside 1:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:142:33: Selection index out of range: 7 outside 1:0
                                                     : ... note: In instance 't'
-  141 |   initial dynamic_invalid[index][7] = 0;
+  142 |   initial dynamic_invalid[index][7] = 0;
       |                                 ^
-%Warning-SELRANGE: t/t_lint_contassinit_bad.v:171:26: Selection index out of range: -1 outside 3:0
+%Warning-SELRANGE: t/t_lint_contassinit_bad.v:172:26: Selection index out of range: -1 outside 3:0
                                                     : ... note: In instance 't'
-  171 |   initial signed_negative[2'sb11] = 0;
+  172 |   initial signed_negative[2'sb11] = 0;
       |                          ^
 %Error-CONTASSINIT: t/t_lint_contassinit_bad.v:17:13: Continuous assignment to variable with initial value: 'a'
                                                     : ... note: In instance 't'
@@ -167,148 +159,148 @@
                     t/t_lint_contassinit_bad.v:82:10: ... Location of continuous assignment
    82 |   assign packed_leaf[1][0] = out;
       |          ^~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:125:11: Continuous assignment to variable with initial value: 'ignored_initial_first'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:126:11: Continuous assignment to variable with initial value: 'ignored_initial_first'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  125 |   initial ignored_initial_first[1] = 0;
+  126 |   initial ignored_initial_first[1] = 0;
       |           ^~~~~~~~~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:126:10: ... Location of continuous assignment
-  126 |   assign ignored_initial_first[1] = out;
+                    t/t_lint_contassinit_bad.v:127:10: ... Location of continuous assignment
+  127 |   assign ignored_initial_first[1] = out;
       |          ^~~~~~~~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:131:11: Continuous assignment to variable with initial value: 'ignored_continuous_first'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:132:11: Continuous assignment to variable with initial value: 'ignored_continuous_first'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  131 |   initial ignored_continuous_first[0] = 0;
+  132 |   initial ignored_continuous_first[0] = 0;
       |           ^~~~~~~~~~~~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:130:10: ... Location of continuous assignment
-  130 |   assign ignored_continuous_first[0] = out;
+                    t/t_lint_contassinit_bad.v:131:10: ... Location of continuous assignment
+  131 |   assign ignored_continuous_first[0] = out;
       |          ^~~~~~~~~~~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:135:11: Continuous assignment to variable with initial value: 'wide_valid'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:136:11: Continuous assignment to variable with initial value: 'wide_valid'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  135 |   initial wide_valid[80'd1] = 0;
+  136 |   initial wide_valid[80'd1] = 0;
       |           ^~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:136:10: ... Location of continuous assignment
-  136 |   assign wide_valid[1] = out;
+                    t/t_lint_contassinit_bad.v:137:10: ... Location of continuous assignment
+  137 |   assign wide_valid[1] = out;
       |          ^~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:141:11: Continuous assignment to variable with initial value: 'dynamic_invalid'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:142:11: Continuous assignment to variable with initial value: 'dynamic_invalid'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  141 |   initial dynamic_invalid[index][7] = 0;
+  142 |   initial dynamic_invalid[index][7] = 0;
       |           ^~~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:140:10: ... Location of continuous assignment
-  140 |   assign dynamic_invalid[0][0] = out;
+                    t/t_lint_contassinit_bad.v:141:10: ... Location of continuous assignment
+  141 |   assign dynamic_invalid[0][0] = out;
       |          ^~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:146:11: Continuous assignment to variable with initial value: 'slice_overlap'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:147:11: Continuous assignment to variable with initial value: 'slice_overlap'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  146 |   initial slice_overlap[0:1] = '{default: 0};
+  147 |   initial slice_overlap[0:1] = '{default: 0};
       |           ^~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:145:10: ... Location of continuous assignment
-  145 |   assign slice_overlap[0] = out;
+                    t/t_lint_contassinit_bad.v:146:10: ... Location of continuous assignment
+  146 |   assign slice_overlap[0] = out;
       |          ^~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:157:26: Continuous assignment to variable with initial value: 'argument'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:158:26: Continuous assignment to variable with initial value: 'argument'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  157 |   initial sample = touch(argument) [0];
+  158 |   initial sample = touch(argument) [0];
       |                          ^~~~~~~~
-                    t/t_lint_contassinit_bad.v:156:10: ... Location of continuous assignment
-  156 |   assign argument[1] = out;
+                    t/t_lint_contassinit_bad.v:157:10: ... Location of continuous assignment
+  157 |   assign argument[1] = out;
       |          ^~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:166:11: Continuous assignment to variable with initial value: 'aliases'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:167:11: Continuous assignment to variable with initial value: 'aliases'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  166 |   initial aliases[0].b = 0;
+  167 |   initial aliases[0].b = 0;
       |           ^~~~~~~
-                    t/t_lint_contassinit_bad.v:165:10: ... Location of continuous assignment
-  165 |   assign aliases[0].a = out;
+                    t/t_lint_contassinit_bad.v:166:10: ... Location of continuous assignment
+  166 |   assign aliases[0].a = out;
       |          ^~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:179:11: Continuous assignment to variable with initial value: 'same_field'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:180:11: Continuous assignment to variable with initial value: 'same_field'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  179 |   initial same_field.x = 0;
+  180 |   initial same_field.x = 0;
       |           ^~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:178:10: ... Location of continuous assignment
-  178 |   assign same_field.x = out;
+                    t/t_lint_contassinit_bad.v:179:10: ... Location of continuous assignment
+  179 |   assign same_field.x = out;
       |          ^~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:181:11: Continuous assignment to variable with initial value: 'whole_struct'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:182:11: Continuous assignment to variable with initial value: 'whole_struct'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  181 |   initial whole_struct = '{default: 0};
+  182 |   initial whole_struct = '{default: 0};
       |           ^~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:182:10: ... Location of continuous assignment
-  182 |   assign whole_struct.y = out;
+                    t/t_lint_contassinit_bad.v:183:10: ... Location of continuous assignment
+  183 |   assign whole_struct.y = out;
       |          ^~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:183:31: Continuous assignment to variable with initial value: 'initialized_struct'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:184:31: Continuous assignment to variable with initial value: 'initialized_struct'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  183 |   pair_t initialized_struct = '{default: 0};
+  184 |   pair_t initialized_struct = '{default: 0};
       |                               ^~
-                    t/t_lint_contassinit_bad.v:184:10: ... Location of continuous assignment
-  184 |   assign initialized_struct.x = out;
+                    t/t_lint_contassinit_bad.v:185:10: ... Location of continuous assignment
+  185 |   assign initialized_struct.x = out;
       |          ^~~~~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:192:11: Continuous assignment to variable with initial value: 'same_element'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:193:11: Continuous assignment to variable with initial value: 'same_element'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  192 |   initial same_element.elements[0] = 0;
+  193 |   initial same_element.elements[0] = 0;
       |           ^~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:191:10: ... Location of continuous assignment
-  191 |   assign same_element.elements[0] = out;
+                    t/t_lint_contassinit_bad.v:192:10: ... Location of continuous assignment
+  192 |   assign same_element.elements[0] = out;
       |          ^~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:195:11: Continuous assignment to variable with initial value: 'dynamic_element'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:196:11: Continuous assignment to variable with initial value: 'dynamic_element'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  195 |   initial dynamic_element.elements[index[0]] = 0;
+  196 |   initial dynamic_element.elements[index[0]] = 0;
       |           ^~~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:194:10: ... Location of continuous assignment
-  194 |   assign dynamic_element.elements[0] = out;
+                    t/t_lint_contassinit_bad.v:195:10: ... Location of continuous assignment
+  195 |   assign dynamic_element.elements[0] = out;
       |          ^~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:201:11: Continuous assignment to variable with initial value: 'param_overlap'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:202:11: Continuous assignment to variable with initial value: 'param_overlap'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  201 |   initial param_overlap[1] = 0;
+  202 |   initial param_overlap[1] = 0;
       |           ^~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:200:10: ... Location of continuous assignment
-  200 |   assign param_overlap[SAME] = out;
+                    t/t_lint_contassinit_bad.v:201:10: ... Location of continuous assignment
+  201 |   assign param_overlap[SAME] = out;
       |          ^~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:203:11: Continuous assignment to variable with initial value: 'param_offset_overlap'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:204:11: Continuous assignment to variable with initial value: 'param_offset_overlap'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  203 |   initial param_offset_overlap[SAME+4] = 0;
+  204 |   initial param_offset_overlap[SAME+4] = 0;
       |           ^~~~~~~~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:204:10: ... Location of continuous assignment
-  204 |   assign param_offset_overlap[5] = out;
+                    t/t_lint_contassinit_bad.v:205:10: ... Location of continuous assignment
+  205 |   assign param_offset_overlap[5] = out;
       |          ^~~~~~~~~~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:220:11: Continuous assignment to variable with initial value: 'param_table'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:221:11: Continuous assignment to variable with initial value: 'param_table'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  220 |   initial param_table[1] = 0;
+  221 |   initial param_table[1] = 0;
       |           ^~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:219:10: ... Location of continuous assignment
-  219 |   assign param_table[TABLE[1]] = out;
+                    t/t_lint_contassinit_bad.v:220:10: ... Location of continuous assignment
+  220 |   assign param_table[TABLE[1]] = out;
       |          ^~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:223:11: Continuous assignment to variable with initial value: 'param_random'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:224:11: Continuous assignment to variable with initial value: 'param_random'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  223 |   initial param_random[$urandom_range(1, 0)] = 0;
+  224 |   initial param_random[$urandom_range(1, 0)] = 0;
       |           ^~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:222:10: ... Location of continuous assignment
-  222 |   assign param_random[1] = out;
+                    t/t_lint_contassinit_bad.v:223:10: ... Location of continuous assignment
+  223 |   assign param_random[1] = out;
       |          ^~~~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:229:11: Continuous assignment to variable with initial value: 'param_call'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:230:11: Continuous assignment to variable with initial value: 'param_call'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  229 |   initial param_call[pick()] = 0;
+  230 |   initial param_call[pick()] = 0;
       |           ^~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:228:10: ... Location of continuous assignment
-  228 |   assign param_call[1] = out;
+                    t/t_lint_contassinit_bad.v:229:10: ... Location of continuous assignment
+  229 |   assign param_call[1] = out;
       |          ^~~~~~~~~~
-%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:232:11: Continuous assignment to variable with initial value: 'param_call_sum'
+%Error-CONTASSINIT: t/t_lint_contassinit_bad.v:233:11: Continuous assignment to variable with initial value: 'param_call_sum'
                                                      : ... note: In instance 't'
                                                      : ... Location of variable initialization
-  232 |   initial param_call_sum[SAME + pick() - 1] = 0;
+  233 |   initial param_call_sum[SAME + pick() - 1] = 0;
       |           ^~~~~~~~~~~~~~
-                    t/t_lint_contassinit_bad.v:231:10: ... Location of continuous assignment
-  231 |   assign param_call_sum[1] = out;
+                    t/t_lint_contassinit_bad.v:232:10: ... Location of continuous assignment
+  232 |   assign param_call_sum[1] = out;
       |          ^~~~~~~~~~~~~~
 %Error: Exiting due to
