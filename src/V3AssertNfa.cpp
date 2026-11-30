@@ -4196,15 +4196,58 @@ class AssertNfaVisitor final : public VNVisitor {
         return !hasMultiCycleExpr(parts.triggerExprp);
     }
 
-    static void splitImplicationPassActions(AstAssert* assertp, const PropertyParts& parts,
+    // Prepend stmtsp, the pass actions of attempts passing on a tick another attempt fails, to
+    // the fail action, gated here by the fail control, which does not apply to the pass actions
+    // (IEEE 1800-2023 20.11)
+    static void prependFailAction(AstAssert* assertp, AstNodeStmt* stmtsp) {
+        if (!assertp->failsGated()) {
+            if (AstNodeStmt* const failsp = assertp->failsp()) {
+                failsp->unlinkFrBackWithNext();
+                assertp->addFailsp(
+                    newIfAssertFailOn(failsp, assertp->directive(), assertp->userType()));
+            }
+            assertp->failsGated(true);
+        }
+        assertp->prependFailsp(stmtsp);
+    }
+
+    // An implication of a boolean antecedent under one or more aborts, as
+    // `accept_on (r) (a |=> b)`, or nullptr
+    static const AstImplication* abortedImplication(const AstNodeExpr* propp) {
+        while (const AstAbortOn* const abortp = VN_CAST(propp, AbortOn)) propp = abortp->propp();
+        const AstImplication* const implp = VN_CAST(propp, Implication);
+        if (!implp || implp->isFollowedBy() || hasMultiCycleExpr(implp->lhsp())) return nullptr;
+        return implp;
+    }
+
+    // When an attempt succeeds vacuously, which the automaton does not match: on its start
+    // tick, the antecedent of the implication does not hold (IEEE 1800-2023 16.12.7) and, of
+    // one under aborts, none of them fires (16.12.14). nullptr if it cannot, as a followed-by.
+    static AstNodeExpr* newVacuousCondp(FileLine* flp, const PropertyParts& parts) {
+        if (parts.hasImplication) {
+            if (parts.isFollowedBy) return nullptr;
+            return new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+        }
+        const AstImplication* const implp = abortedImplication(parts.seqExprp);
+        UASSERT_OBJ(implp, parts.seqExprp, "Vacuous success of a property without implication");
+        AstNodeExpr* condp = new AstLogNot{flp, sampledClone(implp->lhsp())};
+        for (const AstAbortOn* abortp = VN_AS(parts.seqExprp, AbortOn); abortp;
+             abortp = VN_CAST(abortp->propp(), AbortOn)) {
+            condp = new AstLogAnd{flp, condp, new AstLogNot{flp, sampledClone(abortp->condp())}};
+        }
+        return condp;
+    }
+
+    // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, and
+    // its nonvacuous ones, when nonvacuousMatchp holds
+    static void splitImplicationPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
                                             AstNodeExpr* nonvacuousMatchp) {
         FileLine* const flp = assertp->fileline();
 
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeStmt* splitsp = nullptr;
 
-        if (!parts.isFollowedBy) {
-            AstNodeExpr* const vacuousp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+        if (vacuousp) {
             AstNodeStmt* const vacuousBodyp = passsp->cloneTree(false);
             splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
                                   assertp->directive(), /*vacuous=*/true);
@@ -4214,6 +4257,8 @@ class AssertNfaVisitor final : public VNVisitor {
             = newPassOnIf(flp, nonvacuousMatchp, passsp, assertp->userType(), assertp->directive(),
                           /*vacuous=*/false);
         splitsp = AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousp);
+        // Another attempt failing on the same tick runs the fail action instead
+        prependFailAction(assertp, splitsp->cloneTree(true));
         assertp->addPasssp(splitsp);
     }
 
@@ -4284,11 +4329,13 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(passsp, assertp, "needMatch set but passsp is null");
             passsp->unlinkFrBackWithNext();
             FileLine* const flp = assertp->fileline();
-            AstIf* const ifp = new AstIf{flp, matchExprp, passsp, nullptr};
+            // Gated by the pass control here, as V3Assert leaves an if it takes as gated
+            AstIf* const ifp = newPassOnIf(flp, matchExprp, passsp, assertp->userType(),
+                                           assertp->directive(), /*vacuous=*/false);
             assertp->addPasssp(ifp);
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
-            if (assertp->failsp()) assertp->prependFailsp(ifp->cloneTree(false));
+            prependFailAction(assertp, ifp->cloneTree(false));
         }
 
         if (threadFailCountp) {
@@ -4329,8 +4376,9 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool splitsImplicationPasssp(const AstNodeCoverOrAssert* assertp,
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
-        return assertAssertp && assertAssertp->passsp() && parts.hasImplication
-               && canSplitImplicationPassActions(parts);
+        if (!assertAssertp || !assertAssertp->passsp()) return false;
+        if (!parts.hasImplication) return abortedImplication(parts.seqExprp);
+        return canSplitImplicationPassActions(parts);
     }
 
     // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
@@ -4349,12 +4397,13 @@ class AssertNfaVisitor final : public VNVisitor {
                                      newTypedConstp(flp, matchCountp->dtypep(), 0)};
         }
 
-        if (splitsImplicationPasssp(assertp, parts)) {
-            splitImplicationPassActions(assertAssertp, parts, matchp);
-        } else {
-            attachActionHandlers(assertAssertp, matchp,
-                                 threadFailCountp ? senTreep->cloneTree(false) : nullptr,
-                                 threadFailCountp);
+        const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
+        attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp,
+                             threadFailCountp ? senTreep->cloneTree(false) : nullptr,
+                             threadFailCountp);
+        // After the replays, which clone the fail action without the pass actions
+        if (splitPasssp) {
+            splitImplicationPassActions(assertAssertp, newVacuousCondp(flp, parts), matchp);
         }
 
         AstNode* const innerPropp = propp->propp();
@@ -4550,7 +4599,7 @@ class AssertNfaVisitor final : public VNVisitor {
         ifp->isBoundsCheck(true);
         ifp->user1(true);
         // Another attempt failing on the same tick runs the fail action instead
-        assertp->prependFailsp(ifp->cloneTree(false));
+        prependFailAction(assertp, ifp->cloneTree(false));
         assertp->addPasssp(ifp);
     }
 
