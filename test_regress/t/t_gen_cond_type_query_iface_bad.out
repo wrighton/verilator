@@ -31,13 +31,9 @@
                                                              : ... note: In instance 't'
    89 |   if ($bits(gl.x) == 6) begin : g_gen
       |                ^
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:96:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'y'.
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:97:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'y'.
                                                              : ... note: In instance 't'
-   96 |   if ($bits(dl.y) == 4) begin : g_port
-      |                ^
-%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:102:16: Unsupported: Type query of a declaration sized through an element of an array: 'y'.
-                                                              : ... note: In instance 't'
-  102 |   if ($bits(wd.y) == 4) begin : g_port_arr
+   97 |   if ($bits(dl.y) == 5) begin : g_port
       |                ^
 %Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_bad.v:59:16: Unsupported: Type query through an instance connected to an interface that cannot be specialized yet: 'x'.
                                                              : ... note: In instance 't.mp'

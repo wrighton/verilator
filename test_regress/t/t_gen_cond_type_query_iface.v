@@ -137,6 +137,11 @@ module kport (
   logic [$bits(b[0].d)-1:0] y;
 endmodule
 
+module kmid_port;
+  pbus darr[2] ();
+  kport k (.b(darr));
+endmodule
+
 module t;
   bus b22 ();
   ileaf #(.P(22)) ipre (.b(b22));
@@ -211,6 +216,23 @@ module t;
   end else begin : g_port
     localparam int OK = 0;
   end
+  // The same, connected to an array with its default parameters, so not specialized, below
+  // another module, also first, or at this module, also to one declared later
+  kmid_port pmid ();
+  if ($bits(pmid.k.y) == 4) begin : g_port_mid
+    localparam int OK = 1;
+  end else begin : g_port_mid
+    localparam int OK = 0;
+  end
+  pbus darr[2] ();
+  kport pdflt (.b(darr));
+  kport plater (.b(darr_later));
+  if ($bits(pdflt.y) == 4 && $bits(plater.y) == 4 && $bits(pmid.k.y) == 4) begin : g_port_dflt
+    localparam int OK = 1;
+  end else begin : g_port_dflt
+    localparam int OK = 0;
+  end
+  pbus darr_later[2] ();
 
   // From a generate loop
   for (genvar k = 0; k < 2; ++k) begin : g_for
@@ -289,6 +311,9 @@ module t;
     `checkd($bits(kmt.k.x), 7);
     `checkd($bits(km.k.x), 19);
     `checkd(g_port.OK, 1);
+    `checkd(g_port_mid.OK, 1);
+    `checkd(g_port_dflt.OK, 1);
+    `checkd($bits(pdflt.y), 4);
     `checkd($bits(pelem3.y), 3);
     `checkd($bits(elem2.x), 2);
     `checkd($bits(elem2.y), 3);
