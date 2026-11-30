@@ -1649,6 +1649,7 @@ AstNodeModule* AstClassOrPackageRef::classOrPackageSkipp(const bool doRefs) cons
 void AstClassOrPackageRef::dump(std::ostream& str) const {
     Super::dump(str);
     if (classOrPackageNodep()) str << " cpkg=" << nodeAddr(classOrPackageNodep());
+    if (paramList()) str << " [PARAMLIST]";
     str << " -> ";
     if (classOrPackageNodep()) {
         classOrPackageNodep()->dump(str);
@@ -1656,7 +1657,10 @@ void AstClassOrPackageRef::dump(std::ostream& str) const {
         str << "UNLINKED";
     }
 }
-void AstClassOrPackageRef::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
+void AstClassOrPackageRef::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, paramList);
+    dumpJsonGen(str);
+}
 void AstClassRefDType::dump(std::ostream& str) const {
     Super::dump(str);
     if (classOrPackagep()) str << " cpkg=" << nodeAddr(classOrPackagep());
