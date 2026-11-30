@@ -247,4 +247,24 @@
                                                                : ... note: In instance 't'
   629 |     @(posedge clk) valid |=> ##1 (valid, t = cyc) |=> ((cyc > t) throughout (valid ##1 valid));
       |                                                                  ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:635:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  635 |     @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:640:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  640 |     @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:646:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  646 |     @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
+      |                                                 ^~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:651:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  651 |     @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
+      |                                                 ^~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:656:41: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  656 |     @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
+      |                                         ^~~~~~
 %Error: Exiting due to
