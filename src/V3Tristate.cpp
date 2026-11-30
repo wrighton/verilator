@@ -716,7 +716,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         U2_NONGRAPH = 2,  // bit[1] if did !m_graphing visit
         U2_BOTH = 3,  // Both visit bits set
         U2_PULL_UNSUPPORTED = 4,  // Pull propagation already diagnosed this node
-        U2_PIN_ASSIGN = 8  // Assignment of a port connection's output
+        U2_PIN_ASSIGN = 8,  // Assignment of a port connection's output
+        U2_IFACE_CASE = 16  // Comparison recorded in m_ifaceCaseVarps
     };
 
     // MEMBERS
@@ -776,14 +777,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         // A contribution an own driver of the whole net cannot disconnect: one that is no
         // continuous assignment of the whole net without delay
         bool fixedContrib = false;
+        bool converted = false;  // Its own drivers were made contributions
     };
     std::unordered_map<const AstVar*, IfaceOwn> m_ifaceOwn;  // Per interface net
+    // Case equalities and case statements reading interface variables, by the variable they
+    // read, to compare its enable when it is resolved (compareIfaceCaseEnables)
+    std::unordered_map<const AstNode*, AstVar*> m_ifaceCaseVarps;
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
     VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statValueNetReads;  // Stat: nets read by those, found tristate one by one
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
+    VDouble0 m_statIfaceOwnContribs;  // Stat: own drivers of interface nets made contributions
+    VDouble0 m_statIfaceCaseEnables;  // Stat: interface variable enables compared
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
 
     // METHODS
@@ -871,6 +878,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_modVarps.count(varp)) return m_modp;
         return findParentModule(varp);
     }
+    // Add the enable 'envarp' of a variable of module 'modp' to the modports that reference the
+    // variable, so VarXRefs through modport paths can resolve it
+    void addEnModportVarRefs(AstNodeModule* modp, AstVar* invarp, AstVar* envarp) {
+        for (AstNode* const stmtp : modp->stmtspList()) {
+            AstModport* const modportp = VN_CAST(stmtp, Modport);
+            if (!modportp) continue;
+            for (AstNode* const mrp : modportp->varspList()) {
+                AstModportVarRef* const mvrp = VN_CAST(mrp, ModportVarRef);
+                if (mvrp && mvrp->varp() == invarp) {
+                    addModportVarRefIfMissing(modportp, envarp, VDirection::INPUT);
+                    break;
+                }
+            }
+        }
+    }
     AstVar* getCreateEnVarp(AstVar* invarp, bool isTop) {
         // Return the master __en for the specified input variable
         if (!invarp->user1p()) {
@@ -884,19 +906,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeModule* const ownerModp = varModulep(invarp);
             if (ownerModp && ownerModp != m_modp) {
                 ownerModp->addStmtsp(newp);
-                // Add __en to any modports that reference the original var,
-                // so VarXRefs through modport paths can resolve it.
-                for (AstNode* const stmtp : ownerModp->stmtspList()) {
-                    AstModport* const modportp = VN_CAST(stmtp, Modport);
-                    if (!modportp) continue;
-                    for (AstNode* const mrp : modportp->varspList()) {
-                        AstModportVarRef* const mvrp = VN_CAST(mrp, ModportVarRef);
-                        if (mvrp && mvrp->varp() == invarp) {
-                            addModportVarRefIfMissing(modportp, newp, VDirection::INPUT);
-                            break;
-                        }
-                    }
-                }
+                addEnModportVarRefs(ownerModp, invarp, newp);
             } else {
                 modAddStmtp(invarp, newp);
             }
@@ -3333,6 +3343,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFO(9, "       newceq " << newp);
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            } else if (constp && !(nodep->user2() & U2_NONGRAPH) && !constp->num().isAnyXZ()
+                       && ifaceCaseVarp(nodep->rhsp())) {
+                m_ifaceCaseVarps.emplace(nodep, ifaceCaseVarp(nodep->rhsp()));
+                nodep->user2Or(U2_IFACE_CASE);
+                checkUnhandled(nodep);
             } else {
                 checkUnhandled(nodep);
             }
@@ -4059,25 +4074,40 @@ class TristateVisitor final : public TristateBaseVisitor {
             flp, new AstEq{flp, newAllZerosOrOnes(condp, true), enp->cloneTreePure(false)},
             AstEq::newTyped(flp, exprp->cloneTreePure(false), condp)};
     }
+    // The expression a select or extension, or a chain of them, reads
+    static AstNodeExpr* selectBasep(AstNodeExpr* exprp) {
+        while (true) {
+            if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+                exprp = selp->fromp();
+            } else if (AstExtend* const extendp = VN_CAST(exprp, Extend)) {
+                exprp = extendp->lhsp();
+            } else if (AstExtendS* const extendp = VN_CAST(exprp, ExtendS)) {
+                exprp = extendp->lhsp();
+            } else {
+                return exprp;
+            }
+        }
+    }
+    // The interface net an expression reads through selects and extensions, in its interface
+    // or from another module. Whether it is tristate, and its enable, are resolved when the
+    // contributions are combined, so comparing it waits until then (compareIfaceCaseEnables).
+    // Not a variable, which writes not followed here may set, as through a virtual interface;
+    // nor a port or a pulled net, whose enable leaves out drivers in other modules or the pull.
+    AstVar* ifaceCaseVarp(AstNodeExpr* exprp) {
+        if (!exprp->isPure() || exprp->user1p()) return nullptr;
+        const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
+        if (!refp) return nullptr;
+        AstVar* const varp = refp->varp();
+        if (!varp->isNet() || varp->isIO() || m_varAux(varp).pulled) return nullptr;
+        return VN_IS(varModulep(varp), Iface) ? varp : nullptr;
+    }
     // Whether an expression reads, through selects and extensions, a variable whose enable
     // can be compared: a tristate variable, or if otherModule, a variable of another module,
     // whose enable is resolved there as for '==='. Not a port, an interface variable or a
     // pulled variable, whose enable can leave out drivers in other modules or the pull.
     bool readsTristateVar(AstNodeExpr* exprp, bool otherModule) {
         if (!exprp->isPure() || exprp->user1p() || VN_IS(m_modp, Iface)) return false;
-        const AstNodeExpr* basep = exprp;
-        while (true) {
-            if (const AstSel* const selp = VN_CAST(basep, Sel)) {
-                basep = selp->fromp();
-            } else if (const AstExtend* const extendp = VN_CAST(basep, Extend)) {
-                basep = extendp->lhsp();
-            } else if (const AstExtendS* const extendp = VN_CAST(basep, ExtendS)) {
-                basep = extendp->lhsp();
-            } else {
-                break;
-            }
-        }
-        const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef);
+        const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
         if (!refp) return false;
         AstVar* const varp = refp->varp();
         if (VN_IS(refp, VarXRef)) return otherModule && !varp->isNet() && !varp->isIO();
@@ -4089,13 +4119,14 @@ class TristateVisitor final : public TristateBaseVisitor {
     // for each item, and the same in the checks of 'unique' V3Assert made from the items
     void compareCaseEnables(AstCase* nodep) {
         AstNodeExpr* const exprp = nodep->exprp();
-        if (!readsTristateVar(exprp, true)) return;
-        for (const AstCaseItem* itemp = nodep->itemsp(); itemp;
-             itemp = VN_AS(itemp->nextp(), CaseItem)) {
-            for (const AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
-                if (condp->width() != exprp->width()) return;
+        if (!readsTristateVar(exprp, true)) {
+            if (AstVar* const varp = ifaceCaseVarp(exprp)) {
+                m_ifaceCaseVarps.emplace(nodep, varp);
+                nodep->user2Or(U2_IFACE_CASE);
             }
+            return;
         }
+        if (!caseItemsMatchWidth(nodep)) return;
         UINFO(9, "       case on tristate " << nodep);
         // Warn of the items as V3Case would, before they become conditions
         V3Case::caseLint(nodep);
@@ -4107,6 +4138,22 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;
             }
         }
+        compareCaseEnablesWith(nodep, enp, true);
+    }
+    // Whether each item of a case statement has its expression's width
+    static bool caseItemsMatchWidth(const AstCase* nodep) {
+        for (const AstCaseItem* itemp = nodep->itemsp(); itemp;
+             itemp = VN_AS(itemp->nextp(), CaseItem)) {
+            for (const AstNode* condp = itemp->condsp(); condp; condp = condp->nextp()) {
+                if (condp->width() != nodep->exprp()->width()) return false;
+            }
+        }
+        return true;
+    }
+    // Make a case statement compare the enable 'enp' of its expression; 'graphed' if in the
+    // module being processed, whose graph saw the items' constants
+    void compareCaseEnablesWith(AstCase* nodep, AstNodeExpr* enp, bool graphed) {
+        AstNodeExpr* const exprp = nodep->exprp();
         for (AstCaseItem* itemp = nodep->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), CaseItem)) {
             for (AstNodeExpr *condp = itemp->condsp(), *nextp; condp; condp = nextp) {
@@ -4127,7 +4174,9 @@ class TristateVisitor final : public TristateBaseVisitor {
             });
             for (AstNodeBiop* const cmpp : cmpps) {
                 // The graph saw the items' constants here
-                cmpp->foreach([&](AstConst* constp) { m_tgraph.didProcess(constp, true); });
+                if (graphed) {
+                    cmpp->foreach([&](AstConst* constp) { m_tgraph.didProcess(constp, true); });
+                }
                 AstNodeExpr* const condp
                     = cmpp->lhsp()->sameTree(exprp) ? cmpp->rhsp() : cmpp->lhsp();
                 cmpp->replaceWith(newCaseMatchp(nodep, exprp, enp, condp->unlinkFrBack()));
@@ -4263,6 +4312,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                            contribs.end());
         }
         for (AstNodeAssign* const assignp : own.driverps) {
+            ++m_statIfaceOwnContribs;
             const string suffix = cvtToStr(n++);
             AstVar* const outVarp
                 = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__out" + suffix, invarp};
@@ -4319,6 +4369,76 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return VN_AS(invarp->user1p(), Var);
     }
+    // The enable of an expression reading an interface variable through selects and extensions
+    // (see ifaceCaseVarp), from the variable's enable 'envarp'
+    AstNodeExpr* newIfaceEnp(AstNodeExpr* exprp, AstVar* envarp) {
+        FileLine* const fl = exprp->fileline();
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+            return new AstSel{fl, newIfaceEnp(selp->fromp(), envarp),
+                              selp->lsbp()->cloneTreePure(false), selp->widthConst()};
+        }
+        if (AstExtend* const extendp = VN_CAST(exprp, Extend)) {
+            // The bits a zero extension adds are driven
+            AstNodeExpr* const enp = newIfaceEnp(extendp->lhsp(), envarp);
+            return new AstNot{fl, new AstExtend{fl, new AstNot{fl, enp}, extendp->width()}};
+        }
+        if (AstExtendS* const extendp = VN_CAST(exprp, ExtendS)) {
+            return new AstExtendS{fl, newIfaceEnp(extendp->lhsp(), envarp), extendp->width()};
+        }
+        if (const AstVarXRef* const xrefp = VN_CAST(exprp, VarXRef)) {
+            return newVarXRef(fl, envarp, xrefp->dotted(), VAccess::READ, xrefp->inlinedDots());
+        }
+        return new AstVarRef{fl, envarp, VAccess::READ};
+    }
+    // Make the case equalities and case statements recorded in m_ifaceCaseVarps compare the
+    // enables of the interface variables they read, now resolved from the contributions: only
+    // where all of a variable's drivers are contributions, as kept own drivers or other drivers
+    // are left out of its enable
+    void compareIfaceCaseEnables() {
+        if (m_ifaceCaseVarps.empty()) return;
+        // In tree order, so the result does not depend on pointers; flagged, as a recorded node
+        // may have been deleted and its address reused
+        std::vector<AstNode*> nodeps;
+        v3Global.rootp()->foreach([&](AstNode* nodep) {
+            if ((nodep->user2() & U2_IFACE_CASE) && m_ifaceCaseVarps.count(nodep)) {
+                nodeps.push_back(nodep);
+            }
+        });
+        for (AstNode* const nodep : nodeps) {
+            AstVar* const varp = m_ifaceCaseVarps.at(nodep);
+            if (!m_ifaceContribs.count(varp)) continue;
+            const auto ownIt = m_ifaceOwn.find(varp);
+            if (ownIt != m_ifaceOwn.end() && !ownIt->second.converted
+                && (!ownIt->second.driverps.empty() || ownIt->second.otherDriver)) {
+                continue;
+            }
+            AstNodeModule* const ifaceModp = findParentModule(varp);
+            AstVar* const envarp = getCreateIfaceEnVarp(ifaceModp, varp);
+            addEnModportVarRefs(ifaceModp, varp, envarp);
+            if (AstCase* const casep = VN_CAST(nodep, Case)) {
+                if (!caseItemsMatchWidth(casep)) continue;
+                ++m_statIfaceCaseEnables;
+                UINFO(9, "       case on interface tristate " << casep);
+                V3Case::caseLint(casep);
+                compareCaseEnablesWith(casep, newIfaceEnp(casep->exprp(), envarp), false);
+                continue;
+            }
+            // 3'b100 -> ((3'b111 == in__en) && (3'b100 == in)), as z matches only z
+            ++m_statIfaceCaseEnables;
+            AstNodeBiop* const cmpp = VN_AS(nodep, NodeBiop);
+            FileLine* const fl = cmpp->fileline();
+            AstConst* const constp = VN_AS(cmpp->lhsp()->unlinkFrBack(), Const);
+            AstNodeExpr* const rhsp = cmpp->rhsp()->unlinkFrBack();
+            AstNodeExpr* const enp = newIfaceEnp(rhsp, envarp);
+            AstNodeExpr* newp
+                = new AstLogAnd{fl, new AstEq{fl, newAllZerosOrOnes(constp, true), enp},
+                                AstEq::newTyped(fl, constp, rhsp)};
+            if (VN_IS(cmpp, NeqCase)) newp = new AstLogNot{fl, newp};
+            UINFO(9, "       interface newceq " << newp);
+            cmpp->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(cmpp), cmpp);
+        }
+    }
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
         // for each interface tristate signal into final resolution logic.
@@ -4357,6 +4477,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (const std::pair<AstVar*, bool>& candidate : candidates) {
             AstVar* const invarp = candidate.first;
             if (!candidate.second || isOwnContrib(*mayZp, invarp)) {
+                m_ifaceOwn.at(invarp).converted = true;
                 addOwnContribs(findParentModule(invarp), invarp, m_ifaceContribs.at(invarp));
             }
         }
@@ -4420,6 +4541,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Assign combined enable and final value to invarp
             addResolvedAssigns(ifaceModp, invarp, envarp, enp, invarp, orp);
         }
+        compareIfaceCaseEnables();
     }
 
 public:
@@ -4526,6 +4648,9 @@ public:
         V3Stats::addStat("Tristate, Assignments of tristate variables", m_statValueAssigns);
         V3Stats::addStat("Tristate, Nets read by assignments resolved", m_statValueNetReads);
         V3Stats::addStat("Tristate, External interface rank pairs", m_statIfacePairs);
+        V3Stats::addStat("Tristate, Interface own drivers as contributions",
+                         m_statIfaceOwnContribs);
+        V3Stats::addStat("Tristate, Interface enables compared", m_statIfaceCaseEnables);
         V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
     }
 };
