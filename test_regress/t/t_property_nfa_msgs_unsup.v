@@ -59,7 +59,5 @@ module t (
   // A bounded range prefix too long to tell its attempts apart cannot propagate every
   // candidate through a suffix.
   assert property (@(posedge clk) a |-> (1 ##[1:258] b) ##1 c);
-  // Nor one of first_match, which attempt groups do not take
-  assert property (@(posedge clk) b |-> first_match(a ##[1:2] !b) ##1 d);
 
 endmodule
