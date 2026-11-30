@@ -2836,7 +2836,69 @@ public:
         return condp;
     }
 
+public:
+    // Replace each largest 'and' subtree of fixed-length operands in the 'and' tree under
+    // rootp by the conjunction of all its operands at once, so that a long chain is flattened
+    // once instead of once per 'and' (see conjoinFixedSeqList)
+    static void conjoinFixedAndTree(AstSAnd* rootp) {
+        std::vector<AstNodeExpr*> leafps;
+        if (conjoinFixedAndSubtree(rootp, leafps)) replaceByConjunction(rootp, leafps, 0);
+    }
+
 private:
+    // Conjoin fixed-length sequences starting together into one sequence, or null
+    static AstNodeExpr* conjoinFixedSeqList(const std::vector<AstNodeExpr*>& opps, FileLine* flp) {
+        // At each clock offset AND the boolean checks of all operands, ending with the longest
+        // operand, which is exact for 'and' (IEEE 1800-2023 16.9.5). Null if an operand is not a
+        // fixed sequence of boolean leaves.
+        std::map<int, std::vector<AstNodeExpr*>> checks;
+        for (AstNodeExpr* const opp : opps) {
+            if (!flattenFixedSeq(opp, 0, checks)) return nullptr;
+        }
+        AstNodeExpr* const resultp = newCheckSeqp(checks, flp);
+        if (resultp) {
+            V3Stats::addStatSum("Assertions, NFA conjoined sequence nodes cloned",
+                                resultp->nodeCount());
+        }
+        return resultp;
+    }
+    // An operand of an 'and' tree, which an 'and' that is not a property operator continues
+    static AstSAnd* andTreeNode(AstNode* nodep) {
+        AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        return andp && !andp->propertyControl() ? andp : nullptr;
+    }
+    // Append the operands of the 'and' tree under nodep to leafps, and conjoin its largest
+    // subtrees of fixed-length operands below it; true if all its operands are fixed-length
+    static bool conjoinFixedAndSubtree(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& leafps) {
+        AstSAnd* const andp = andTreeNode(nodep);
+        if (!andp) {
+            // Not an operand with a match item, which a conjunction would clone
+            std::map<int, std::vector<AstNodeExpr*>> checks;
+            leafps.push_back(nodep);
+            return !hasExprStmt(nodep) && flattenFixedSeq(nodep, 0, checks);
+        }
+        const size_t lhsBegin = leafps.size();
+        const bool lhsFixed = conjoinFixedAndSubtree(andp->lhsp(), leafps);
+        const size_t rhsBegin = leafps.size();
+        const bool rhsFixed = conjoinFixedAndSubtree(andp->rhsp(), leafps);
+        if (lhsFixed && rhsFixed) return true;
+        // The operands of the other side stay as they are
+        if (lhsFixed) replaceByConjunction(andp->lhsp(), leafps, lhsBegin, rhsBegin);
+        if (rhsFixed) replaceByConjunction(andp->rhsp(), leafps, rhsBegin);
+        return false;
+    }
+    // Replace nodep, an 'and' subtree whose operands are leafps[beginIdx, endIdx), by their
+    // conjunction
+    static void replaceByConjunction(AstNodeExpr* nodep, const std::vector<AstNodeExpr*>& leafps,
+                                     size_t beginIdx, size_t endIdx = SIZE_MAX) {
+        if (!andTreeNode(nodep)) return;
+        if (endIdx == SIZE_MAX) endIdx = leafps.size();
+        const std::vector<AstNodeExpr*> opps{leafps.begin() + beginIdx, leafps.begin() + endIdx};
+        if (AstNodeExpr* const conjp = conjoinFixedSeqList(opps, nodep->fileline())) {
+            nodep->replaceWith(conjp);
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        }
+    }
     // Conjoin two fixed-length sequences starting together into one sequence, or null
     static AstNodeExpr* conjoinFixedSeqs(AstNodeExpr* lhsp, AstNodeExpr* rhsp, FileLine* flp) {
         // At each clock offset AND the boolean checks of both operands. The result ends with the
@@ -10313,6 +10375,24 @@ class AssertNfaVisitor final : public VNVisitor {
         bool isFollowedBy = false;  // True for #-# / #=# (non-vacuous-fail on antecedent miss)
     };
 
+    // An 'and' of fixed-length operands in an antecedent is their conjunction, so that the ends
+    // of the antecedent are those of one sequence, as the NFA builds it
+    static void conjoinAntecedentAnds(AstNode* propp) {
+        // The roots of the 'and' trees: 'and's that are not an operand of another one
+        std::vector<AstSAnd*> rootps;
+        propp->foreach([&rootps](AstImplication* implp) {
+            implp->lhsp()->foreach([&rootps](AstSAnd* andp) {
+                if (andp->propertyControl()) return;
+                const AstSAnd* const parentp = VN_CAST(andp->backp(), SAnd);
+                if (!parentp || parentp->propertyControl()) rootps.push_back(andp);
+            });
+        });
+        // Innermost first: conjoining an 'and' replaces the 'and's under its operands, also roots
+        // under an operand of another operator, which the walk found after it
+        for (auto it = rootps.rbegin(); it != rootps.rend(); ++it) {
+            SvaNfaBuilder::conjoinFixedAndTree(*it);
+        }
+    }
     static PropertyParts decomposeProperty(AstNode* propp) {
         PropertyParts parts;
         if (AstPropSpec* const specp = VN_CAST(propp, PropSpec)) { propp = specp->propp(); }
@@ -10320,6 +10400,7 @@ class AssertNfaVisitor final : public VNVisitor {
             parts.hasImplication = true;
             parts.isOverlapped = implp->isOverlapped();
             parts.isFollowedBy = implp->isFollowedBy();
+            conjoinAntecedentAnds(implp);
             parts.triggerExprp = implp->lhsp();
             parts.seqExprp = implp->rhsp();
         } else if (AstNodeExpr* const exprp = VN_CAST(propp, NodeExpr)) {
