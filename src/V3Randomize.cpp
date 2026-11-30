@@ -288,7 +288,10 @@ class NonSolverFieldReadVisitor final : public VNVisitorConst {
     void visit(AstVarRef* nodep) override {
         const AstVar* const varp = nodep->varp();
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-        if (!varp->isClassMember() || !varp->rand().isRandomizable()) return;
+        // A static member is one variable for all the objects, not a field of each
+        if (!varp->isClassMember() || varp->lifetime().isStatic()
+            || !varp->rand().isRandomizable())
+            return;
         // A member object read only for a scalar field through member objects, which the solve
         // registers by its path, or compared with null, a state of the solve
         if (!m_arraysOnly && VN_IS(dtypep, ClassRefDType)
