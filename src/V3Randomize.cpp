@@ -718,8 +718,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Make the items of cloneConstrp, a clone of a constraint of the object objp, apply only
     // where the handles on the path to the object are not null: the object of a null rand
     // handle is not randomized, so it has no constraints (IEEE 1800-2023 18.4). A unique item
-    // too, which the lowering takes apart into inequalities under the condition. A solve-before
-    // stays as it is, as it is not supported under a condition.
+    // too, which the lowering takes apart into inequalities under the condition, other than one
+    // with arrays. A solve-before stays as it is, as it is not supported under a condition.
     static void guardObjectPath(AstConstraint* cloneConstrp, AstNodeExpr* objp) {
         FileLine* const fl = objp->fileline();
         AstNodeExpr* condp = nullptr;  // Of the handles from the object up to the root
@@ -734,6 +734,23 @@ class RandomizeMarkVisitor final : public VNVisitor {
         for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp; itemp = nextp) {
             nextp = itemp->nextp();
             if (VN_IS(itemp, ConstraintBefore)) continue;
+            // A unique item with arrays, of variables only, is made distinct by name where they
+            // are registered, which the lowering does not take under a condition
+            if (const AstConstraintUnique* const uniquep = VN_CAST(itemp, ConstraintUnique)) {
+                bool hasArray = false;
+                bool allNamed = true;
+                for (const AstNodeExpr* const rangep : uniquep->rangespList()) {
+                    const AstNodeDType* const dtypep = rangep->dtypep()->skipRefp();
+                    hasArray |= VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, QueueDType)
+                                || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType);
+                    const AstNodeExpr* pathp = rangep;
+                    while (const AstMemberRef* const memberp = VN_CAST(pathp, MemberRef)) {
+                        pathp = memberp->fromp();
+                    }
+                    allNamed &= VN_IS(pathp, VarRef);
+                }
+                if (hasArray && allNamed) continue;
+            }
             guardedp
                 = AstNode::addNext(guardedp, VN_AS(itemp->unlinkFrBack(), NodeConstraintItem));
         }
@@ -760,6 +777,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
+        cloneConstrp->foreach([](AstConstraintUnique* uniquep) { uniquep->cloned(true); });
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
