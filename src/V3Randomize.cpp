@@ -647,9 +647,37 @@ class RandomizeMarkVisitor final : public VNVisitor {
         AstNodeExpr* const objp = buildMemberRefChain(rootVarRefp, newPath);
         if (AstConstraint* const cloneConstrp = cloneObjectConstraint(
                 constrp, objp, clonePathPrefix(rootVarRefp, newPath), targetClassp)) {
+            guardObjectPath(cloneConstrp, objp);
             addClonedConstraint(targetClassp, cloneConstrp);
         }
         VL_DO_DANGLING(objp->deleteTree(), objp);
+    }
+    // Make the items of cloneConstrp, a clone of a constraint of the object objp, apply only
+    // where the handles on the path to the object are not null: the object of a null rand
+    // handle is not randomized, so it has no constraints (IEEE 1800-2023 18.4). A solve-before
+    // or a unique item stays as it is, as neither is supported under a condition.
+    static void guardObjectPath(AstConstraint* cloneConstrp, AstNodeExpr* objp) {
+        FileLine* const fl = objp->fileline();
+        AstNodeExpr* condp = nullptr;  // Of the handles from the object up to the root
+        for (AstNodeExpr* exprp = objp; exprp;) {
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            condp = condp ? new AstLogAnd{fl, neqp, condp} : neqp;
+            AstMemberRef* const selp = VN_CAST(exprp, MemberRef);
+            exprp = selp ? selp->fromp() : nullptr;
+        }
+        AstNodeConstraintItem* guardedp = nullptr;
+        for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp; itemp = nextp) {
+            nextp = itemp->nextp();
+            if (VN_IS(itemp, ConstraintBefore) || VN_IS(itemp, ConstraintUnique)) continue;
+            guardedp
+                = AstNode::addNext(guardedp, VN_AS(itemp->unlinkFrBack(), NodeConstraintItem));
+        }
+        if (!guardedp) {
+            VL_DO_DANGLING(condp->deleteTree(), condp);
+            return;
+        }
+        cloneConstrp->addItemsp(new AstConstraintIf{fl, condp, guardedp, nullptr});
     }
     // Clone constraint constrp of the object objp, nullptr if targetClassp already has the clone
     AstConstraint* cloneObjectConstraint(AstConstraint* const constrp, AstNodeExpr* objp,
