@@ -198,6 +198,54 @@ class WidthSelVisitor final : public VNVisitor {
         return new AstConst{indexp->fileline(), AstConst::WidthedValue{}, VL_IDATASIZE,
                             0xffffffffU};
     }
+    // The constant value of parameter 'refp', else nullptr
+    static AstConst* paramValuep(AstVarRef* refp) {
+        if (!refp->varp()->isParam()) return nullptr;
+        return VN_CAST(refp->varp()->valuep(), Const);
+    }
+    // Return constant index 'indexp' as its value, if a parameter in it has X or Z bits, so that
+    // it selects nothing also when no V3Const pass folds it first (-fno-const-before-dfg) if the
+    // value has X or Z bits. The value is folded on a copy with the values of its parameters,
+    // which keep their Z bits, e.g. for case equality (IEEE 1800-2023 11.4.5); its Z bits are
+    // then made X, as an index takes them alike and V3Tristate would take them for tristate. An
+    // index that also reads a variable, or does not fold, is kept.
+    AstNodeExpr* newUnknownParamsFolded(AstNodeExpr* indexp) {
+        bool unknown = false;
+        bool constant = indexp->isPure();
+        indexp->foreach([&](AstNodeVarRef* refp) {
+            AstVarRef* const varRefp = VN_CAST(refp, VarRef);
+            const AstConst* const valuep = varRefp ? paramValuep(varRefp) : nullptr;
+            if (!valuep) {
+                constant = false;
+            } else if (valuep->num().isFourState()) {
+                unknown = true;
+            }
+        });
+        if (!unknown || !constant) return indexp;
+        AstNodeExpr* clonep = indexp->cloneTree(false);
+        std::vector<AstVarRef*> refps;
+        clonep->foreach([&](AstVarRef* refp) { refps.push_back(refp); });
+        for (AstVarRef* const refp : refps) {
+            AstConst* const newp = paramValuep(refp)->cloneTree(false);
+            if (refp == clonep) {
+                clonep = newp;
+            } else {
+                refp->replaceWith(newp);
+            }
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        clonep = V3Const::constifyEdit(clonep);
+        AstConst* const constp = VN_CAST(clonep, Const);
+        if (!constp) {
+            VL_DO_DANGLING(clonep->deleteTree(), clonep);
+            return indexp;
+        }
+        for (int bit = 0; bit < constp->width(); ++bit) {
+            if (constp->num().bitIsZ(bit)) constp->num().setBit(bit, 'x');
+        }
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+        return constp;
+    }
     // A select at an index with X or Z bits, out of range, is not reported as such
     static void unknownIndexNoSelRange(AstNode* nodep, const AstNodeExpr* indexp) {
         const AstConst* const constp = VN_CAST(indexp, Const);
@@ -581,7 +629,8 @@ class WidthSelVisitor final : public VNVisitor {
         UINFOTREE(9, nodep->backp(), "", "SELBT0");
         // lhsp/rhsp do not need to be constant
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
-        AstNodeExpr* const rhsp = nodep->bitp()->unlinkFrBack();  // bit we're extracting
+        // bit we're extracting
+        AstNodeExpr* const rhsp = newUnknownParamsFolded(nodep->bitp()->unlinkFrBack());
         UINFOTREE(9, nodep, "", "SELBT2");
         const FromData fromdata = fromDataForArray(nodep, fromp);
         AstNodeDType* const ddtypep = fromdata.m_dtypep;
