@@ -1238,7 +1238,9 @@ class ConstraintExprVisitor final : public VNVisitor {
                 = m_structSel ? new AstCMethodHard{fl, nodep->fromp()->cloneTreePure(false),
                                                    VCMethod::DYN_SIZE}
                               : nullptr;
-            AstNodeExpr* const originalBitp = nodep->bitp();
+            // A copy, as formatting the index may replace and delete it
+            AstNodeExpr* const originalBitp
+                = m_structSel ? nodep->bitp()->cloneTreePure(false) : nullptr;
             iterateChildren(nodep);
             AstNodeExpr* const bitp = nodep->bitp()->unlinkFrBack();
             AstSFormatF* newp;
@@ -1253,7 +1255,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                     new AstLteS{
                         fl, new AstConst{fl, AstConst::WidthedValue{}, originalBitp->width(), 0},
                         originalBitp->cloneTreePure(false)},
-                    new AstLtS{fl, originalBitp->cloneTreePure(false), sizep}};
+                    new AstLtS{fl, originalBitp, sizep}};
                 m_conditionp = m_conditionp ? new AstLogAnd{fl, m_conditionp, condp} : condp;
                 newp = new AstSFormatF{fl, "%s.%s", false, argsp};
             } else {
@@ -1843,8 +1845,31 @@ class ConstraintExprVisitor final : public VNVisitor {
 
         editSMT(nodep, nodep->fromp(), lsbp, msbp);
     }
+    // Whether nodep selects a member of an element of a queue or dynamic array at an index the
+    // solve gives, by a random variable or the array's solved size
+    static bool selectsSolvedElementMember(const AstStructSel* nodep) {
+        const AstNodeExpr* elemp = nodep->fromp();
+        while (const AstStructSel* const outerp = VN_CAST(elemp, StructSel)) {
+            elemp = outerp->fromp();
+        }
+        if (!VN_IS(elemp, DynArraySel) && !VN_IS(elemp, QueueSel)) return false;
+        const AstNodeSel* const selp = VN_AS(elemp, NodeSel);
+        return selp->fromp()->user1()
+               && (selp->bitp()->user1() || selp->bitp()->exists([](const AstNodeVarRef* refp) {
+                      return refp->varp()->rand().isRandomizable();
+                  }));
+    }
     void visit(AstStructSel* nodep) override {
         if (editFormat(nodep)) return;
+        // Such a member's solver variable is named by the index's value
+        if (!m_structSel && selectsSolvedElementMember(nodep)) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Member of a queue or dynamic array element"
+                                         " selected by a randomized index or size.");
+            nodep->replaceWith(getConstFormat(
+                new AstConst{nodep->fileline(), AstConst::WidthedValue{}, nodep->width(), 0}));
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         const bool outermost = !m_deferRandModeHoist;
         AstNodeExpr* const origp = outermost ? nodep->cloneTree(false) : nullptr;
         VL_RESTORER(m_structSel);

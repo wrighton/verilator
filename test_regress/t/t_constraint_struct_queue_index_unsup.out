@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_constraint_struct_queue_index_unsup.v:16:40: Unsupported: Member of a queue or dynamic array element selected by a randomized index or size.
+   16 |   constraint c_last {st[st.size() - 1].b == 1'b1;}
+      |                                        ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_constraint_struct_queue_index_unsup.v:22:40: Unsupported: Member of a queue or dynamic array element selected by a randomized index or size.
+   22 |   constraint c_last {sd[sd.size() - 2].a == 4'd5;}
+      |                                        ^
+%Error-UNSUPPORTED: t/t_constraint_struct_queue_index_unsup.v:30:28: Unsupported: Member of a queue or dynamic array element selected by a randomized index or size.
+   30 |   constraint c_elem {st[i].b == 1'b1;}
+      |                            ^
+%Error: Exiting due to
