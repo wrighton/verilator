@@ -82,6 +82,9 @@ class BeginVisitor final : public VNVisitor {
     std::map<const AstNodeFTask*, string> m_forkBranchScopes;  // m_displayScope at the call
     int m_ifDepth = 0;  // Current if depth
     VDouble0 m_statScopeChars;  // Characters appended to the scopes of blocks
+    bool m_inStaticInit = false;  // Initializer executes outside its containing subroutine
+    bool m_inPersistentRhs = false;  // Continuous evaluation outlives its activating subroutine
+    V3UniqueNames m_exprTempNames;  // Clone-distinct expression captures within a module
 
     // Restores the scopes when leaving a block. Its names were appended to them, so truncating
     // them back avoids copying them for each block, which is quadratic in the depth of nesting.
@@ -103,9 +106,6 @@ class BeginVisitor final : public VNVisitor {
             m_visitor.m_unnamedScope.resize(m_unnamed);
         }
     };
-    bool m_inStaticInit = false;  // Initializer executes outside its containing subroutine
-    bool m_inPersistentRhs = false;  // Continuous evaluation outlives its activating subroutine
-    V3UniqueNames m_exprTempNames;  // Clone-distinct expression captures within a module
 
     // METHODS
 
@@ -296,12 +296,9 @@ class BeginVisitor final : public VNVisitor {
             UASSERT_OBJ(m_ftaskp, nodep, "Unlifted declarations outside a function");
             m_liftedp = AstNode::addNextNull(m_liftedp, declsp->unlinkFrBackWithNext());
         }
-        AstNode* addsp = nullptr;
         if (AstNode* const stmtsp = nodep->stmtsp()) {
-            stmtsp->unlinkFrBackWithNext();
-            addsp = AstNode::addNext(addsp, stmtsp);
+            nodep->addHereThisAsNext(stmtsp->unlinkFrBackWithNext());
         }
-        if (addsp) nodep->addHereThisAsNext(addsp);
         nodep->name("");
     }
     void visit(AstAssignCont* nodep) override { iteratePersistentRhs(nodep); }
@@ -590,7 +587,10 @@ class BeginVisitor final : public VNVisitor {
         }
         for (AstNodeVarRef* const refp : m_paramRefps) moveToConstPool(refp, refp->varp());
         for (AstMemberRef* const refp : m_paramMemberRefps) moveToConstPool(refp, refp->varp());
-        for (AstNodeFTaskRef* const refp : m_ftaskRefps) refp->name(refp->taskp()->name());
+        for (AstNodeFTaskRef* const refp : m_ftaskRefps) {
+            // An upwards name is of a task in each instance, found again by V3LinkDot
+            if (!refp->upward()) refp->name(refp->taskp()->name());
+        }
         for (AstIfaceRefDType* const dtypep : m_ifaceRefDTypeps) {
             dtypep->cellName(dtypep->cellp()->name());
         }
