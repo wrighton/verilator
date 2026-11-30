@@ -15,6 +15,12 @@
 #include VM_PREFIX_INCLUDE
 #include VM_PREFIX_ROOT_INCLUDE
 
+// Whether the logic reading a top level input that does more than compute values runs at every
+// evaluation, as when the input changes are not detected
+#ifndef TEST_IN_EFFECTS_EVERY
+#define TEST_IN_EFFECTS_EVERY TEST_IN_EVERY
+#endif
+
 int errors = 0;
 static VM_PREFIX* s_topp = nullptr;
 static int s_counts[5] = {};
@@ -140,7 +146,7 @@ int main(int argc, char** argv) {
     topp->kick = 1;
     evalCheck(false, false);
     evalCheck(false, false);
-    if (!TEST_IN_EVERY) {
+    if (!TEST_IN_EFFECTS_EVERY) {
         TEST_CHECK_EQ(rootp->t__DOT__pubMix, 23);
         // Documented limitation of change detection: the reader is not evaluated again
         TEST_CHECK_EQ(topp->obsMix, TEST_PUB_DETECT ? (topp->in + 5) * 3 + 1 : 23 * 3 + 1);
@@ -184,7 +190,7 @@ int main(int argc, char** argv) {
     contextp->commandArgsAdd(3, addedArgs);
     evalCheck(false, false);
     // Input change detection alone does not see the command line
-    TEST_CHECK_EQ(topp->obsInPlusArg, TEST_IN_EVERY || TEST_PUB_DETECT ? 17 : 3);
+    TEST_CHECK_EQ(topp->obsInPlusArg, TEST_IN_EFFECTS_EVERY || TEST_PUB_DETECT ? 17 : 3);
     TEST_CHECK_EQ(topp->obsPlusArg, 17);
     TEST_CHECK_EQ(topp->obsPlusValue, 42);
 
