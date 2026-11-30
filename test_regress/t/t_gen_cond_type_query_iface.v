@@ -96,6 +96,7 @@ module kfixed #(
 );
   import tq_pkg::*;
   localparam int L = Q + 1;
+  typedef logic [Q-1:0] q_t;
   logic [P-1:0] x;
   logic [14:0] fixed_value;
   logic [Q-1:0] qdep;
@@ -109,10 +110,24 @@ module kfixed #(
   logic [width_of_3()-1:0] fdep;
   logic [tq_pkg::P-1:0] pkdep;
   logic [tq_pkg::p_less_1()-1:0] pfdep;
+  q_t tdep;
 endmodule
 module kmid;
   pbus #(.W(5)) mb ();
   kfixed #(.P(19)) k (.b(mb));
+endmodule
+module kport_td #(
+    parameter int P = 9
+) (
+    pbus b
+);
+  typedef b.word_t w_t;
+  logic [P-1:0] x;
+  w_t wdep;
+endmodule
+module kmid_td;
+  pbus mb ();
+  kport_td #(.P(7)) k (.b(mb));
 endmodule
 
 // Sized through an element of an interface array port
@@ -221,10 +236,19 @@ module t;
   kmid km ();
   if ($bits(km.k.fixed_value) == 15 && $bits(km.k.qdep) == 3 && $bits(km.k.ldep) == 4
       && $bits(km.k.pdep) == 6 && $bits(km.k.idep) == 6 && $bits(km.k.udep) == 3
-      && $bits(km.k.fdep) == 3 && $bits(km.k.pkdep) == 6 && $bits(km.k.pfdep) == 5)
+      && $bits(km.k.fdep) == 3 && $bits(km.k.pkdep) == 6 && $bits(km.k.pfdep) == 5
+      && $bits(km.k.tdep) == 3)
   begin : g_below
     localparam int OK = 1;
   end else begin : g_below
+    localparam int OK = 0;
+  end
+
+  // Of types declared in the module, the instance and its interface not changing them
+  kmid_td kmt ();
+  if ($bits(kmt.k.wdep) == 4) begin : g_below_td
+    localparam int OK = 1;
+  end else begin : g_below_td
     localparam int OK = 0;
   end
 
@@ -261,6 +285,8 @@ module t;
     `checkd(g_for[1].g.OK, 1);
     `checkd(g_later.OK, 1);
     `checkd(g_below.OK, 1);
+    `checkd(g_below_td.OK, 1);
+    `checkd($bits(kmt.k.x), 7);
     `checkd($bits(km.k.x), 19);
     `checkd(g_port.OK, 1);
     `checkd($bits(pelem3.y), 3);
