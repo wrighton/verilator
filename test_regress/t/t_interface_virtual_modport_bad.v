@@ -31,8 +31,11 @@ interface Ifc;
   modport impl(export task exp_unlisted());
 endinterface
 
+typedef virtual Ifc.mp mp_vif_t;
+
 class Cls;
   virtual Ifc.mp vif;
+  mp_vif_t tvif;
   int x;
   logic y;
   task run();
@@ -47,6 +50,7 @@ class Cls;
     vif.b = 1;  // Bad
     x = vif.not_listed_func();  // Bad
     @(vif.cb_not_listed);  // Bad
+    tvif.b = 1;  // Bad
   endtask
 endclass
 
