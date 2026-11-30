@@ -3320,6 +3320,54 @@ class AssertNfaVisitor final : public VNVisitor {
         return propp;
     }
 
+    // Whether the attempts of nodep, a sequence of a property counting failures only, can fail:
+    // a wait for a boolean, as b[->N], b[=N] or a delay without a maximum, cannot, nor can
+    // constant true steps before it
+    static bool canFail(const AstNodeExpr* nodep) {
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->isZero();
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return repp->exprp()->isMultiCycleSva();
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return repp->exprp()->isMultiCycleSva();
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay()) return true;
+            const bool preFails = sexprp->preExprp() && canFail(sexprp->preExprp());
+            // A wait without a maximum for a boolean
+            if (delayp->isUnbounded() && !sexprp->exprp()->isMultiCycleSva()) return preFails;
+            return preFails || canFail(sexprp->exprp());
+        }
+        if (const AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
+            return canFail(throughp->lhsp()) || canFail(throughp->rhsp());
+        }
+        return true;
+    }
+    // A bounded ranged cycle delay before a goto, nonconsecutive or unbounded repetition, or an
+    // unbounded cycle delay, if its outcome can be wrong: the automaton has no reject of the
+    // range for such an element, so its candidates reject on their own misses, and its passes
+    // are not counted per attempt. Fails of an element that cannot fail are right.
+    static const AstSExpr* wrongRangeBeforeWaitp(const AstNodeExpr* bodyp, bool countsPasses) {
+        const AstSExpr* foundp = nullptr;
+        bodyp->exists([&](const AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+                || delayp->isUnbounded()) {
+                return false;
+            }
+            const bool waits = sexprp->exprp()->exists([](const AstNode* np) {
+                const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+                const AstDelay* const innerDelayp = VN_CAST(np, Delay);
+                return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
+                       || (innerDelayp && innerDelayp->isUnbounded());
+            });
+            if (waits && (countsPasses || canFail(sexprp->exprp()))) foundp = sexprp;
+            return foundp != nullptr;
+        });
+        return foundp;
+    }
+
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
@@ -3382,6 +3430,26 @@ class AssertNfaVisitor final : public VNVisitor {
 
         FileLine* const flp = assertp->fileline();
 
+        {
+            const AstAssert* const passAssertp = VN_CAST(assertp, Assert);
+            // Also negated, as the matches of its operand are then its failures
+            const bool countsPasses
+                = negated || (coverp && !isCoverSeq) || (passAssertp && passAssertp->passsp());
+            // Of an antecedent, whose matches start the consequent, whatever the property counts
+            const AstSExpr* rangep = parts.hasImplication && parts.triggerExprp
+                                         ? wrongRangeBeforeWaitp(parts.triggerExprp, true)
+                                         : nullptr;
+            if (!rangep) rangep = wrongRangeBeforeWaitp(seqBodyp, countsPasses);
+            if (rangep) {
+                rangep->v3warn(E_UNSUPPORTED,
+                               "Unsupported: Bounded ranged cycle delay before a goto,"
+                               " nonconsecutive or unbounded repetition, or an unbounded cycle"
+                               " delay, in a property counting its passes or that can fail.");
+                replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+                VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+                return;
+            }
+        }
         SvaGraph graph;
         SvaNfaBuilder builder{graph,      m_modp,     m_propTempNames,
                               isCoverSeq, isSeqEvent, coverp != nullptr};
