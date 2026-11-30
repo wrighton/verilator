@@ -27,9 +27,10 @@
 
 #include "V3Ast.h"
 
-#include <map>
 #include <functional>
+#include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -177,6 +178,16 @@ class RandDispatch final {
     // While constructing
     std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_derivedps;
     std::vector<const AstClass*> m_pending;  // Merged classes whose relations to merge
+    // Classes solving the objects of their arrays of class handles of dispatching classes, and
+    // the arrays: the objects are merged, not solved by clones (see V3SolverSmt)
+    mutable std::set<std::pair<const AstClass*, const AstVar*>> m_elemMergeps;
+    // Of each class, the arrays of class handles of member objects whose objects its solve
+    // merges so too, each by the path of rand class handles to it from a member of the class,
+    // ending with the array, in the order made
+    mutable std::unordered_map<const AstClass*, std::vector<std::vector<AstVar*>>>
+        m_pathElemMergeps;
+    // The same, to find whether made
+    mutable std::set<std::pair<const AstClass*, std::vector<AstVar*>>> m_pathElemMergeSet;
 
     // METHODS
     static bool declaresDispatch(const AstClass* classp) VL_MT_DISABLED;
@@ -198,6 +209,33 @@ public:
     // the holder's object is merged, as its handles' constraints are not cloned into it
     bool mergesHandle(const AstClass* holderClassp, const AstClass* handleClassp) const {
         return m_dispatchps.count(handleClassp) || m_mergedps.count(holderClassp);
+    }
+    // Whether objects of classp may be of a derived class declaring constraints, so dispatch
+    bool dispatches(const AstClass* classp) const { return m_dispatchps.count(classp); }
+    // Make the solve of holderClassp merge each object of its array arrVarp of class handles
+    void mergeElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
+        m_elemMergeps.emplace(holderClassp, arrVarp);
+    }
+    // Whether the solve of holderClassp merges the objects of its array arrVarp
+    bool mergesElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
+        return m_elemMergeps.count({holderClassp, arrVarp});
+    }
+    // Make the solve of holderClassp merge each object of the array of class handles of a
+    // member object at the end of pathps, the rand class handles to it from a member of
+    // holderClassp
+    void mergePathElements(const AstClass* holderClassp,
+                           const std::vector<AstVar*>& pathps) const {
+        if (m_pathElemMergeSet.emplace(holderClassp, pathps).second) {
+            m_pathElemMergeps[holderClassp].push_back(pathps);
+        }
+    }
+    // The paths to the arrays of member objects whose objects the solve of holderClassp
+    // merges (see mergePathElements)
+    const std::vector<std::vector<AstVar*>>&
+    pathElementMerges(const AstClass* holderClassp) const {
+        static const std::vector<std::vector<AstVar*>> s_none;
+        const auto it = m_pathElemMergeps.find(holderClassp);
+        return it == m_pathElemMergeps.end() ? s_none : it->second;
     }
     // Class of a rand class handle member, else nullptr
     static AstClass* randHandleClassp(const AstVar* varp) VL_MT_DISABLED;
