@@ -56,4 +56,12 @@
    76 |     x <= @(negedge clk) a;
       |       ^~
                                                         : ... Suggest declare default clocking with the same event
+%Warning-NONSTD: t/t_assert_procedural_timing_bad.v:95:5: Non-standard clock inferred from a procedure with a blocking timing control or another event control (IEEE 1800-2023 16.14.6).
+                                                        : ... note: In instance 't'
+   95 |     assert property (b);
+      |     ^~~~~~
+                 t/t_assert_procedural_timing_bad.v:93:7: ... Location of the timing control
+   93 |       #1;
+      |       ^
+                                                        : ... Suggest declare default clocking with the same event
 %Error: Exiting due to
