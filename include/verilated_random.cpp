@@ -29,6 +29,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <iterator>
 #include <sstream>
 #include <streambuf>
 #include <tuple>
@@ -1704,6 +1705,7 @@ VlRandomizerState::FreeElements VlRandomizerState::freeElements() const {
     std::unordered_set<std::string> named{m_constraintVarNames.begin(),
                                           m_constraintVarNames.end()};
     named.insert(m_softVarNames.begin(), m_softVarNames.end());
+    named.insert(m_distPickVarNames.begin(), m_distPickVarNames.end());
     named.insert(m_sizeVars.begin(), m_sizeVars.end());
     named.insert(m_randcVarNames.begin(), m_randcVarNames.end());
     for (const auto& domain : m_enumDomains) named.insert(domain.first);
@@ -1979,6 +1981,7 @@ void VlRandomizerState::hideUnnamedFrozen(
     std::unordered_set<std::string> named{m_constraintVarNames.begin(),
                                           m_constraintVarNames.end()};
     named.insert(m_softVarNames.begin(), m_softVarNames.end());
+    named.insert(m_distPickVarNames.begin(), m_distPickVarNames.end());
     for (const auto& unique : m_uniqueArrays) {
         named.insert(unique.second.begin(), unique.second.end());
     }
@@ -3104,7 +3107,7 @@ static bool constraintsUseConstArray(const std::vector<std::string>& constraints
 
 bool VlRandomizerState::usesConstArrays() const {
     return constraintsUseConstArray(m_constraints) || constraintsUseConstArray(m_softConstraints)
-           || tablesNeed(TABLE_CONST_ARRAY);
+           || constraintsUseConstArray(m_distPicks) || tablesNeed(TABLE_CONST_ARRAY);
 }
 
 void VlRandomizerState::emitSetLogic(std::ostream& os, const char* logicp, bool constArrays) {
@@ -3211,7 +3214,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
                                 const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     // A size kept is kept by the flat solve: cached witnesses would hold earlier sizes
-    if (!m_softConstraints.empty() || m_keepSizes) return false;
+    if (!m_softConstraints.empty() || !m_distPicks.empty() || m_keepSizes) return false;
     // Its XORs span every bit, which gets slow to solve (about a minute per call at 16k
     // bits) while the large-space cells it can afford are poorly spread, so wide problems
     // use the flat path
@@ -3792,7 +3795,7 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         // the constraints again, which can cost many times the first check: after
         // assumptions, a solver such as z3 checks incrementally. Past the spreading limit,
         // a fresh session finds it again instead. Softs are kept only in this session.
-        if (keep.empty() && uniqueExprsp && m_softConstraints.empty()) {
+        if (keep.empty() && uniqueExprsp && m_softConstraints.empty() && m_distPicks.empty()) {
             os << "(check-sat-assuming ())\n";
             const VlSolverStatus status = sess.readStatus();
             if (status != VlSolverStatus::UNKNOWN) return status == VlSolverStatus::SAT;
@@ -4082,7 +4085,14 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     // n cost O(log n) checks each, rather than one check per soft; when most softs are
     // dropped, it takes up to about 1.5 checks per soft.
     std::iostream& os = sess.os();
-    const size_t nsofts = m_softConstraints.size();
+    // The picks of the dists, then the other soft constraints
+    std::vector<const std::string*> softps;
+    softps.reserve(m_distPicks.size() + m_softConstraints.size());
+    const auto addressOf = [](const std::string& constraint) { return &constraint; };
+    std::transform(m_distPicks.begin(), m_distPicks.end(), std::back_inserter(softps), addressOf);
+    std::transform(m_softConstraints.begin(), m_softConstraints.end(), std::back_inserter(softps),
+                   addressOf);
+    const size_t nsofts = softps.size();
     size_t chunk = nsofts;  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
     for (size_t done = 0; done < nsofts;) {
@@ -4090,7 +4100,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
         if (done + chunk != conflictEnd) {
             os << "(push 1)\n";
             for (size_t i = done; i < done + chunk; ++i) {
-                os << "(assert (= #b1 " << m_softConstraints[nsofts - 1 - i] << "))\n";
+                os << "(assert (= #b1 " << *softps[nsofts - 1 - i] << "))\n";
             }
             os << "(check-sat)\n";
             const VlSolverStatus status = sess.readStatus();
@@ -4794,33 +4804,51 @@ void VlRandomizerState::soft(std::string constraint, std::initializer_list<std::
     m_pendingTablesHash = 0;
 }
 
-void VlRandomizerState::disable_soft(const std::string& varName) {
-    m_fastDisabled = true;  // Retain the existing conditional disable-soft protocol
-    // IEEE 1800-2023 18.5.13.2: Remove the soft constraints the variable directly appears in,
-    // in one pass keeping the order of the others
+void VlRandomizerState::soft_dist(std::string constraint,
+                                  std::initializer_list<std::string> varNames,
+                                  const char* filename, uint32_t linenum, const char* /*source*/,
+                                  uint32_t /*column*/) {
+    if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    m_distPicks.emplace_back(std::move(constraint));
+    m_distPickVarNames.insert(m_distPickVarNames.end(), varNames.begin(), varNames.end());
+    m_distPickVarEnds.push_back(m_distPickVarNames.size());
+    m_pendingTablesHash = 0;
+}
+
+// Remove the soft constraints of 'constraints' with a name for which named(name) holds, their
+// names flattened in varNames and ended by varEnds, in one pass keeping the order of the others
+template <typename T_Named>
+static void removeSoftsIf(std::vector<std::string>& constraints,
+                          std::vector<std::string>& varNames, std::vector<size_t>& varEnds,
+                          T_Named named) {
     size_t kept = 0;
     size_t keptNames = 0;
     size_t begin = 0;
-    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
-        const size_t end = m_softVarEnds[i];
-        const bool named
-            = std::find(m_softVarNames.begin() + begin, m_softVarNames.begin() + end, varName)
-              != m_softVarNames.begin() + end;
-        if (!named) {
-            if (kept != i) m_softConstraints[kept] = std::move(m_softConstraints[i]);
+    for (size_t i = 0; i < constraints.size(); ++i) {
+        const size_t end = varEnds[i];
+        if (!std::any_of(varNames.begin() + begin, varNames.begin() + end, named)) {
+            if (kept != i) constraints[kept] = std::move(constraints[i]);
             // Names move only once an earlier constraint was removed, never onto themselves
             if (keptNames != begin) {
-                std::move(m_softVarNames.begin() + begin, m_softVarNames.begin() + end,
-                          m_softVarNames.begin() + keptNames);
+                std::move(varNames.begin() + begin, varNames.begin() + end,
+                          varNames.begin() + keptNames);
             }
             keptNames += end - begin;
-            m_softVarEnds[kept++] = keptNames;
+            varEnds[kept++] = keptNames;
         }
         begin = end;
     }
-    m_softConstraints.resize(kept);
-    m_softVarNames.resize(keptNames);
-    m_softVarEnds.resize(kept);
+    constraints.resize(kept);
+    varNames.resize(keptNames);
+    varEnds.resize(kept);
+}
+
+void VlRandomizerState::disable_soft(const std::string& varName) {
+    m_fastDisabled = true;  // Retain the existing conditional disable-soft protocol
+    // IEEE 1800-2023 18.5.13.2: Remove the soft constraints the variable directly appears in
+    const auto named = [&](const std::string& name) { return name == varName; };
+    removeSoftsIf(m_softConstraints, m_softVarNames, m_softVarEnds, named);
+    removeSoftsIf(m_distPicks, m_distPickVarNames, m_distPickVarEnds, named);
 }
 
 void VlRandomizerState::set_nested_busy(bool flag) {
@@ -4881,15 +4909,26 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
             m_constraintsColumn.push_back(from.m_constraintsColumn[i]);
         }
     }
-    size_t softBegin = 0;
-    for (size_t i = 0; i < from.m_softConstraints.size(); ++i) {
-        m_softConstraints.push_back(letBegin + from.m_softConstraints[i] + letEnd);
-        for (size_t n = softBegin; n < from.m_softVarEnds[i]; ++n) {
-            m_softVarNames.push_back(renamedVar(renames, from.m_softVarNames[n]));
-        }
-        m_softVarEnds.push_back(m_softVarNames.size());
-        softBegin = from.m_softVarEnds[i];
-    }
+    // Its soft constraints after those here, and the picks of its dists after the picks here
+    const auto mergeSofts
+        = [&](const std::vector<std::string>& fromConstraints,
+              const std::vector<std::string>& fromNames, const std::vector<size_t>& fromEnds,
+              std::vector<std::string>& constraints, std::vector<std::string>& names,
+              std::vector<size_t>& ends) {
+              size_t begin = 0;
+              for (size_t i = 0; i < fromConstraints.size(); ++i) {
+                  constraints.push_back(letBegin + fromConstraints[i] + letEnd);
+                  for (size_t n = begin; n < fromEnds[i]; ++n) {
+                      names.push_back(renamedVar(renames, fromNames[n]));
+                  }
+                  ends.push_back(names.size());
+                  begin = fromEnds[i];
+              }
+          };
+    mergeSofts(from.m_softConstraints, from.m_softVarNames, from.m_softVarEnds, m_softConstraints,
+               m_softVarNames, m_softVarEnds);
+    mergeSofts(from.m_distPicks, from.m_distPickVarNames, from.m_distPickVarEnds, m_distPicks,
+               m_distPickVarNames, m_distPickVarEnds);
     for (const auto& pin : from.m_frozenPins) {
         m_frozenPins.emplace_back(renamedVar(renames, pin.first), letBegin + pin.second + letEnd);
     }
@@ -5112,6 +5151,9 @@ void VlRandomizerState::clearConstraints() {
     m_softConstraints.clear();
     m_softVarNames.clear();
     m_softVarEnds.clear();
+    m_distPicks.clear();
+    m_distPickVarNames.clear();
+    m_distPickVarEnds.clear();
     // What merge_nested() added, also under the names it found for the same storage, as the
     // handles may hold other objects for the merges that follow (see clear_nested())
     while (!m_nested.empty()) clear_nested(m_nested.begin()->first);
@@ -5460,7 +5502,7 @@ const char* VlRandomizerState::solverLogic() const {
     // A constraint may hold an array term of its own, such as an array literal, also in a
     // table it calls
     if (tablesNeed(TABLE_ARRAY_TERMS)) return "QF_ABV";
-    for (const auto* const constraintsp : {&m_constraints, &m_softConstraints}) {
+    for (const auto* const constraintsp : {&m_constraints, &m_softConstraints, &m_distPicks}) {
         for (const std::string& constraint : *constraintsp) {
             if (constraint.find("(Array ") != std::string::npos) return "QF_ABV";
             if (smtHasNonlinear(constraint)) return "QF_ABV";
