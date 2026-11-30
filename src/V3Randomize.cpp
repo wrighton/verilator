@@ -269,6 +269,9 @@ static bool reachesThroughRandHandle(const AstClass* classp, const AstClass* dec
 class NonSolverFieldReadVisitor final : public VNVisitorConst {
     const bool m_arraysOnly;  // Only arrays count
     const bool m_solvesArrays;  // The solve has the arrays V3Randomize::isSolverElemArray
+    // Whether the solve has the scalar fields of member objects of a class, with the
+    // constraints of the class, see visit; nullptr if it has none
+    const std::function<bool(const AstClass*)>* const m_memberClassSolvedp;
     bool m_selected = false;  // Under an element select, as its array
     bool m_found = false;  // Such a read found
 
@@ -286,7 +289,13 @@ class NonSolverFieldReadVisitor final : public VNVisitorConst {
         const AstVar* const varp = nodep->varp();
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         if (!varp->isClassMember() || !varp->rand().isRandomizable()) return;
-        if (!m_arraysOnly && VN_IS(dtypep, ClassRefDType)) m_found = true;
+        // A member object read only for a scalar field through member objects, which the solve
+        // registers by its path, or compared with null, a state of the solve
+        if (!m_arraysOnly && VN_IS(dtypep, ClassRefDType)
+            && !(m_memberClassSolvedp
+                 && (isNullCheck(nodep) || isSolvedMemberChain(nodep, *m_memberClassSolvedp)))) {
+            m_found = true;
+        }
         if (dtypep->isNonPackedArray()
             && !(m_selected && m_solvesArrays && V3Randomize::isSolverElemArray(dtypep))) {
             m_found = true;
@@ -298,10 +307,42 @@ class NonSolverFieldReadVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
 
+    // Whether refp is read as the start of a select chain of members of objects only, of
+    // classes whose scalar fields the solve has, ending at a scalar field
+    static bool isSolvedMemberChain(const AstVarRef* refp,
+                                    const std::function<bool(const AstClass*)>& classSolved) {
+        const AstNodeExpr* exprp = refp;
+        while (const AstMemberRef* const selp = VN_CAST(exprp->backp(), MemberRef)) {
+            if (selp->fromp() != exprp) break;
+            const AstClassRefDType* const classRefp
+                = VN_CAST(exprp->dtypep()->skipRefp(), ClassRefDType);
+            if (!classRefp || !classSolved(classRefp->classp())) return false;
+            exprp = selp;
+        }
+        return exprp != refp && exprp->dtypep()->skipRefp()->isIntegralOrPacked();
+    }
+    // Whether refp, or a member object selected from it through member objects, is only
+    // compared with null
+    static bool isNullCheck(const AstVarRef* refp) {
+        const AstNodeExpr* exprp = refp;
+        while (const AstMemberRef* const selp = VN_CAST(exprp->backp(), MemberRef)) {
+            if (selp->fromp() != exprp) break;
+            exprp = selp;
+        }
+        const AstNodeBiop* const cmpp = VN_CAST(exprp->backp(), NodeBiop);
+        if (!VN_IS(cmpp, Eq) && !VN_IS(cmpp, Neq)) return false;
+        const AstConst* const constp
+            = VN_CAST(cmpp->lhsp() == exprp ? cmpp->rhsp() : cmpp->lhsp(), Const);
+        return constp && constp->num().isNull();
+    }
+
 public:
-    NonSolverFieldReadVisitor(AstNode* nodep, bool arraysOnly, bool solvesArrays)
+    NonSolverFieldReadVisitor(AstNode* nodep, bool arraysOnly, bool solvesArrays,
+                              const std::function<bool(const AstClass*)>* memberClassSolvedp
+                              = nullptr)
         : m_arraysOnly{arraysOnly}
-        , m_solvesArrays{solvesArrays} {
+        , m_solvesArrays{solvesArrays}
+        , m_memberClassSolvedp{memberClassSolvedp} {
         iterateConst(nodep);
     }
     ~NonSolverFieldReadVisitor() override = default;
@@ -342,10 +383,17 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstClass*> m_elemClassps;
     // Constraints cloned into them so, see cloneMemberConstraintsOfElems
     std::unordered_set<const AstConstraint*> m_elemMemberClonedps;
+    // Classes of the member objects whose constraints were cloned so
+    std::unordered_set<const AstClass*> m_elemMemberSolvedClassps;
+    bool m_cloningForElems = false;  // Cloning so, see cloneMemberConstraintsOfElems
     // Dropped constraint items already reported
     std::unordered_set<const AstNode*> m_droppedReportedps;
     bool m_solvesElemArrays
         = false;  // Array members of the objects are solved, see dropNonSolverItems
+    bool m_solvesMemberScalars = false;  // So are scalar fields of their member objects
+    // Report the items reading member objects dropped; not those of the constraints of the
+    // member objects, which their own randomize() solves (see cloneMemberConstraintsOfElems)
+    bool m_reportsObjectDrops = true;
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -473,7 +521,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
         std::unordered_set<const AstConstraint*> ownps;
         elemClassp->foreachMember(
             [&](AstClass*, AstConstraint* const constrp) { ownps.emplace(constrp); });
-        cloneGlobalMemberConstraints(elemClassp, fl, true);
+        {
+            VL_RESTORER(m_cloningForElems);
+            m_cloningForElems = true;
+            cloneGlobalMemberConstraints(elemClassp, fl, true);
+        }
         elemClassp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
             if (ownps.count(constrp)) return;
             m_elemMemberClonedps.emplace(constrp);
@@ -653,6 +705,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 constrp, objp, clonePathPrefix(rootVarRefp, newPath), targetClassp)) {
             guardObjectPath(cloneConstrp, objp);
             addClonedConstraint(targetClassp, cloneConstrp);
+        }
+        if (m_cloningForElems) {
+            m_elemMemberSolvedClassps.emplace(
+                VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp());
         }
         VL_DO_DANGLING(objp->deleteTree(), objp);
     }
@@ -845,7 +901,25 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Whether nodep reads a rand field that is an array or object, which is not a solver
     // variable of the elements of a rand handle array (see createWriteVarForClassFields)
     bool readsNonSolverField(AstNode* const nodep, bool arraysOnly = false) const {
-        return NonSolverFieldReadVisitor{nodep, arraysOnly, m_solvesElemArrays}.found();
+        // The constraints of a member object of a class that has none, or whose constraints its
+        // object's class cloned (see cloneMemberConstraintsOfElems), are in the solve
+        // Not of a class with a solve-before or a unique constraint, which a path through an
+        // element does not support
+        const std::function<bool(const AstClass*)> classSolved = [&](const AstClass* classp) {
+            const bool constrained
+                = classp->existsMember([](const AstClass*, const AstConstraint*) { return true; });
+            return !derivedConstrains(classp)
+                   && (m_elemMemberSolvedClassps.count(classp) || !constrained)
+                   && !classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
+                          return constrp->exists([](const AstNode* nodep) {
+                              return VN_IS(nodep, ConstraintBefore)
+                                     || VN_IS(nodep, ConstraintUnique);
+                          });
+                      });
+        };
+        return NonSolverFieldReadVisitor{nodep, arraysOnly, m_solvesElemArrays,
+                                         m_solvesMemberScalars ? &classSolved : nullptr}
+            .found();
     }
     // Whether constraint item origp, dropped, reads an array that is not a solver variable of
     // the elements itself, not only through the items of an if or a foreach. Its constraint is
@@ -862,6 +936,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
             return !fixedFrom && readsNonSolverField(foreachp->headerp(), true);
         }
         return readsNonSolverField(origp, true);
+    }
+    // Whether constraint item origp, dropped, reads a member object of the elements that the
+    // solve does not have the fields of, not only through the items of an if or a foreach, so
+    // the item is not solved
+    bool dropsObjectConstraint(AstNode* const origp) const {
+        if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
+            return readsNonSolverField(ifp->condp());
+        }
+        if (const AstConstraintForeach* const foreachp = VN_CAST(origp, ConstraintForeach)) {
+            return readsNonSolverField(foreachp->headerp());
+        }
+        return readsNonSolverField(origp);
     }
     // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
     // which stays ignored. Of an if or a foreach that does not in its condition or header,
@@ -897,6 +983,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
                                   "Unsupported: Constraint item on an array member of an element"
                                   " of a rand class handle array, which the containing class"
                                   " solves; ignored, and the array is not randomized.");
+                } else if (m_reportsObjectDrops && dropsObjectConstraint(origp)
+                           && m_droppedReportedps.insert(origp).second) {
+                    origp->v3warn(CONSTRAINTIGN,
+                                  "Unsupported: Constraint item on a member object of an element"
+                                  " of a rand class handle array, which the containing class"
+                                  " solves; ignored.");
                 }
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
@@ -970,12 +1062,16 @@ class RandomizeMarkVisitor final : public VNVisitor {
         // Also those reading a rand static member: one variable for all the objects, so
         // solving them apart would leave the constraints of the objects solved first violated
         if (!referenced && !readsRandStatic(elemDtp->classp())) return;
+        // The scalar fields of the member objects of the objects of a fixed-size array of this
+        // object are solved with them, by their path, as are the constraints of the member
+        // objects, which the objects' class cloned (see cloneMemberConstraintsOfElems)
+        const bool solvesMemberScalars = !arrSelp && VN_IS(arrDtp, UnpackArrayDType);
         // A constraint of a derived class overrides the one of the same name of a base class
         // (IEEE 1800-2023 18.5.2), which is visited first
         std::vector<AstConstraint*> constrps;
         std::map<std::string, size_t> nameIndex;
         elemDtp->classp()->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
-            if (m_elemMemberClonedps.count(constrp)) return;
+            if (m_elemMemberClonedps.count(constrp) && !solvesMemberScalars) return;
             const auto pair = nameIndex.emplace(constrp->name(), constrps.size());
             if (pair.second) {
                 constrps.push_back(constrp);
@@ -1032,7 +1128,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 // The array members of the objects of an array of this object are solved with
                 // them; those of an array reached through a member object are not
                 VL_RESTORER(m_solvesElemArrays);
+                VL_RESTORER(m_solvesMemberScalars);
+                VL_RESTORER(m_reportsObjectDrops);
                 m_solvesElemArrays = !arrSelp;
+                m_solvesMemberScalars = solvesMemberScalars;
+                m_reportsObjectDrops = !m_elemMemberClonedps.count(constrp);
                 dropNonSolverItems(constrp->itemsp(), cloneConstrp->itemsp());
             }
             if (!cloneConstrp || !cloneConstrp->itemsp()) {
