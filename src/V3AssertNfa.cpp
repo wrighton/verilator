@@ -3329,8 +3329,26 @@ class AssertNfaVisitor final : public VNVisitor {
         std::map<int, std::vector<AstNodeExpr*>> checks;  // Boolean leaves by clock offset
         int length = 0;  // Clock offset of its last tick
     };
-    // The operands of p, a sequence 'or' of fixed-length sequences of boolean leaves within the
-    // limits, or false
+    // The boolean leaf checks of an operand by clock offset, and its length: a fixed-length
+    // sequence of boolean leaves, or an 'and' of such, which holds the checks of both and ends
+    // with the longer (IEEE 1800-2023 16.9.5), or false
+    static bool alwaysChecks(AstNodeExpr* nodep, std::map<int, std::vector<AstNodeExpr*>>& checks,
+                             int& length) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if (!andp || andp->propertyControl()) {
+            return SvaNfaBuilder::fixedChecks(nodep, checks, length);
+        }
+        int lhsLength = 0;
+        int rhsLength = 0;
+        if (!alwaysChecks(andp->lhsp(), checks, lhsLength)
+            || !alwaysChecks(andp->rhsp(), checks, rhsLength)) {
+            return false;
+        }
+        length = std::max(lhsLength, rhsLength);
+        return true;
+    }
+    // The operands of p, a sequence 'or' of fixed-length sequences of boolean leaves or 'and's
+    // of such within the limits, or false
     static bool alwaysOperands(AstNodeExpr* bodyp, std::vector<AlwaysOperand>& operands) {
         if (bodyp->exists([](const AstExprStmt*) { return true; })) return false;
         std::vector<AstNodeExpr*> todo{bodyp};
@@ -3345,7 +3363,7 @@ class AssertNfaVisitor final : public VNVisitor {
             if (operands.size() == MAX_ALWAYS_OPERANDS) return false;
             operands.emplace_back();
             AlwaysOperand& operand = operands.back();
-            if (!SvaNfaBuilder::fixedChecks(nodep, operand.checks, operand.length)) return false;
+            if (!alwaysChecks(nodep, operand.checks, operand.length)) return false;
             if (operand.length >= MAX_ALWAYS_OFFSETS) return false;
         }
         return true;

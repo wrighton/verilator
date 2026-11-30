@@ -12,7 +12,7 @@
 // An attempt of a whole property 'always p' starts on every tick and fails on the first tick
 // where an evaluation of p started on or after its start fails (IEEE 1800-2023 16.12.11), each
 // failing attempt running the fail statements (16.14.1). Each check is the number of attempts
-// that fail, for p a sequence 'or' of fixed-length sequences.
+// that fail, for p a sequence 'or' of fixed-length sequences or of 'and's of such.
 module t (
     input clk
 );
@@ -27,7 +27,7 @@ module t (
   wire da = cyc != 1;
   wire db = cyc != 2;
   localparam int END = 200;
-  int fails[6];
+  int fails[8];
   // 2 failures, as attempts fail: the evaluation started on tick 0 fails on tick 2, but the
   // attempts started on ticks 0 and 1 already failed on tick 1, and the later ones do not fail
   assert property (@(posedge clk) disable iff (cyc > END) always (da ##2 db))
@@ -49,6 +49,14 @@ module t (
   // of more than 32 ticks is not tracked per attempt.
   assert property (@(posedge clk) disable iff (cyc > END) always (a ##40 b))
   else ++fails[5];
+  // 195 failures, as attempts fail, for an 'and' of fixed-length sequences, whose evaluation fails
+  // on the first tick where a check of either fails
+  assert property (@(posedge clk) disable iff (cyc > END) always ((a ##1 b) and (c ##2 d)))
+  else ++fails[6];
+  // 193 failures, as attempts fail
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   always ((a ##1 b ##1 c) or ((b ##1 c) and (d ##2 a))))
+  else ++fails[7];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -60,6 +68,8 @@ module t (
       `checkd(fails[3], 186);
       `checkd(fails[4], 165);
       `checkd(fails[5], 48);
+      `checkd(fails[6], 195);
+      `checkd(fails[7], 193);
       $write("*-* All Finished *-*\n");
       $finish;
     end
