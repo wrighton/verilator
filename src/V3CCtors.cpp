@@ -138,6 +138,8 @@ class CCtorsVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstCFunc* m_cfuncp = nullptr;  // Current function
     V3CCtorsBuilder* m_varResetp = nullptr;  // Builder of _ctor_var_reset
+    std::vector<AstNodeStmt*>* m_classResetsp = nullptr;  // Resets of the current class
+    std::vector<AstCStmt*>* m_classCallsp = nullptr;  // Its calls to _ctor_var_reset
     std::map<AstCStmt*, const AstNodeModule*> m_ctorCalls;  // Calls to _ctor_var_reset
 
     // METHODS
@@ -148,6 +150,30 @@ class CCtorsVisitor final : public VNVisitor {
         AstCStmtUser* const cstmtp = new AstCStmtUser{txtAndFlp.second};
         cstmtp->add(txtAndFlp.first);
         cfuncp->addStmtsp(cstmtp);
+    }
+    // Add a statement of the reset of the current module or class
+    void addReset(AstNodeStmt* stmtp) {
+        if (m_classResetsp) {
+            m_classResetsp->push_back(stmtp);
+        } else {
+            m_varResetp->add(stmtp);
+        }
+    }
+    // Put the resets of class 'classp' in place of the call of its _ctor_var_reset in its
+    // constructor, so the C++ compiler can drop a reset its initial value overwrites before it
+    // can be read; else, where too many or not called there, into its _ctor_var_reset
+    void placeClassResets(const std::vector<AstCStmt*>& callps,
+                          std::vector<AstNodeStmt*>& resetps) {
+        const int splitLimit = v3Global.opt.outputSplitCFuncs();
+        if (callps.size() == 1
+            && (!splitLimit || resetps.size() <= static_cast<size_t>(splitLimit))) {
+            AstCStmt* const callp = callps.front();
+            m_ctorCalls.erase(callp);
+            for (AstNodeStmt* const stmtp : resetps) callp->addHereThisAsNext(stmtp);
+            VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
+            return;
+        }
+        for (AstNodeStmt* const stmtp : resetps) m_varResetp->add(stmtp);
     }
     static AstAssign* newResetp(AstVar* varp) {
         FileLine* const flp = varp->fileline();
@@ -169,7 +195,18 @@ class CCtorsVisitor final : public VNVisitor {
                                   VN_IS(nodep, Class) ? VCtorType::CLASS : VCtorType::MODULE};
         // cppcheck-suppress danglingLifetime
         m_varResetp = &var_reset;
+        VL_RESTORER(m_classResetsp);
+        VL_RESTORER(m_classCallsp);
+        std::vector<AstNodeStmt*> classResetps;
+        std::vector<AstCStmt*> classCallps;
+        const bool isClass = VN_IS(nodep, Class);
+        m_classResetsp = isClass ? &classResetps : nullptr;
+        m_classCallsp = isClass ? &classCallps : nullptr;
         iterateChildren(nodep);
+        if (isClass) {
+            m_classResetsp = nullptr;
+            placeClassResets(classCallps, classResetps);
+        }
 
         if (v3Global.opt.coverage()) {
             V3CCtorsBuilder configure_coverage{nodep, "_configure_coverage", VCtorType::COVERAGE};
@@ -196,8 +233,10 @@ class CCtorsVisitor final : public VNVisitor {
 
     void visit(AstCFunc* nodep) override {
         VL_RESTORER(m_varResetp);
+        VL_RESTORER(m_classResetsp);
         VL_RESTORER(m_cfuncp);
         m_varResetp = nullptr;
+        m_classResetsp = nullptr;
         m_cfuncp = nodep;
         // Arguments are not reset, locals are reset at the start of the body
         AstAssign* resetsp = nullptr;
@@ -221,6 +260,7 @@ class CCtorsVisitor final : public VNVisitor {
         if (nodep->stmtType() == VCStmtType::CTOR_VAR_RESET_CALL) {
             UASSERT_OBJ(m_modp, nodep, "ctor_var_reset call not under module");
             m_ctorCalls.emplace(nodep, m_modp);
+            if (m_classCallsp) m_classCallsp->push_back(nodep);
         }
         iterateChildren(nodep);
     }
@@ -228,7 +268,7 @@ class CCtorsVisitor final : public VNVisitor {
         if (nodep->needsCReset()) {
             AstAssign* const crstp = newResetp(nodep);
             if (m_varResetp) {
-                m_varResetp->add(crstp);
+                addReset(crstp);
             } else if (m_cfuncp) {
                 nodep->addNextHere(crstp);
             } else {
