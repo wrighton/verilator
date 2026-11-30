@@ -39,6 +39,7 @@ module t (
   int count_fail15 = 0;
   int count_cover_nested = 0;
   int count_cover_inline = 0;
+  int count_pass_inline = 0;
 
   property p_b;
     b;
@@ -213,6 +214,10 @@ module t (
 
   cover property (@(posedge clk) disable iff (cyc < 2) a |-> b)
     count_cover_inline <= count_cover_inline + 1;
+  // Whose pass statements run on vacuous successes too, as the pass action of an assertion
+  assert property (@(posedge clk) disable iff (cyc < 2) a |-> b)
+    count_pass_inline <= count_pass_inline + 1;
+  else;
 
   // Test 29-32: the whole body of a clocked property is a property instance, directly
   // or through a chain, compared with the flat property and a reference model.
@@ -314,8 +319,9 @@ module t (
       `checkd(fail_cycs31, ref_fail_cycs31);
       `checkd(fail_cycs32, ref_fail_cycs31);
 `ifdef TEST_COVERAGE
-      `checkd(count_cover_nested, 28);
-      `checkd(count_cover_inline, 28);
+      `checkd(count_cover_nested, count_pass_inline);
+      `checkd(count_cover_inline, count_pass_inline);
+      `checkd(count_pass_inline, 78);
 `endif
       $write("*-* All Finished *-*\n");
       $finish;
