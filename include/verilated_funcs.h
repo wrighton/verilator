@@ -3091,8 +3091,17 @@ inline void _vl_q_copy_range(VlQueue<T_Dst>& q, int dstElementBits, const VlQueu
 template <typename T_Dst, typename T_Src>
 inline void _vl_copy_q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, uint32_t lbits,
                        int srcElementBits, int dstElementBits) VL_MT_SAFE {
-    const size_t srcTotalBits = static_cast<size_t>(from.size()) * srcElementBits;
-    const size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
+    size_t srcTotalBits = static_cast<size_t>(from.size()) * srcElementBits;
+    size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
+    // A queue's size and indices are int32_t
+    if (VL_UNLIKELY(dstSize > static_cast<size_t>(std::numeric_limits<int32_t>::max()))) {
+        const std::string msg = "Streaming concatenation of " + std::to_string(srcTotalBits)
+                                + " bits into a queue of " + std::to_string(dstElementBits)
+                                + "-bit elements exceeds the supported size.";
+        srcTotalBits = 0;  // Leaves the queue empty if the fatal error is deferred
+        dstSize = 0;
+        VL_FATAL_MT("", 0, "", msg.c_str());
+    }
     q.renew(dstSize);
     for (size_t i = 0; i < dstSize; ++i) VL_ZERO_INIT_QUEUE_ELEM(q.atWrite(i));
     if (srcElementBits == 1 && dstElementBits == 1) {
