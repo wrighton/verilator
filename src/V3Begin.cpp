@@ -583,7 +583,10 @@ class BeginVisitor final : public VNVisitor {
         }
         for (AstNodeVarRef* const refp : m_paramRefps) moveToConstPool(refp, refp->varp());
         for (AstMemberRef* const refp : m_paramMemberRefps) moveToConstPool(refp, refp->varp());
-        for (AstNodeFTaskRef* const refp : m_ftaskRefps) refp->name(refp->taskp()->name());
+        for (AstNodeFTaskRef* const refp : m_ftaskRefps) {
+            // An upwards name is of a task in each instance, found again by V3LinkDot
+            if (!refp->upward()) refp->name(refp->taskp()->name());
+        }
         for (AstIfaceRefDType* const dtypep : m_ifaceRefDTypeps) {
             dtypep->cellName(dtypep->cellp()->name());
         }
