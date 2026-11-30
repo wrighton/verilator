@@ -564,6 +564,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                || VN_IS(nodep, ModDivS) || VN_IS(nodep, Pow) || VN_IS(nodep, PowSS)
                || VN_IS(nodep, PowSU) || VN_IS(nodep, PowUS);
     }
+    // An x or z in index or key indexp of a select, written or of a 4-state parameter, is an
+    // error (IEEE 1800-2023 18.3); the index is then 0, so it is formatted as a value
+    void checkTwoStateIndex(AstNodeExpr* indexp) {
+        if (SmtUtil::checkTwoState(indexp)) return;
+        AstConst* const zerop
+            = new AstConst{indexp->fileline(), AstConst::WidthedValue{}, indexp->width(), 0};
+        zerop->dtypeFrom(indexp);
+        indexp->replaceWith(zerop);
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+    }
     AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
         // Constraints support only 2-state values (IEEE 1800-2023 18.3): an x or z written in
         // one, also by a 4-state parameter, is an error. As a computable value is formatted
@@ -1894,6 +1904,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     void visit(AstSel* nodep) override {
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->lsbp());
         VNRelinker handle;
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* const msbp = new AstSFormatF{
@@ -1976,6 +1987,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     void visit(AstAssocSel* nodep) override {
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->bitp());
         FileLine* const fl = nodep->fileline();
         // Keep a pre-edit clone for the rand_mode hoist below.
         AstNodeExpr* const origp = nodep->cloneTree(false);
@@ -2051,6 +2063,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     void visit(AstArraySel* nodep) override {
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->bitp());
         FileLine* const fl = nodep->fileline();
         VNRelinker handle;
         // Check if index actually references a rand variable (not just user1,

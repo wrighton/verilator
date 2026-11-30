@@ -52,13 +52,28 @@ class FourStateBounds;
   }
 endclass
 
+// An index or key that is an expression, rather than a constant (see t_constraint_xz_sel_bad)
+class FourStateIndex;
+  rand bit [3:0] bits, elem_value, key_value;
+  rand bit [3:0] elems[4];
+  rand int keyed[logic [3:0]];
+  constraint c_index {
+    bits[2'bx0 + 2'd0] == 1'b1;
+    elems[2'bz1 + 2'd0] == elem_value;
+    keyed[4'bx011 | 4'd0] == 32'(key_value);
+  }
+endclass
+
 module t;
   initial begin
     FourState #() c;
     FourStateBounds b;
+    FourStateIndex i;
     c = new;
     void'(c.randomize());
     b = new;
     void'(b.randomize());
+    i = new;
+    void'(i.randomize());
   end
 endmodule
