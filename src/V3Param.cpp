@@ -1569,6 +1569,13 @@ class ParamProcessor final {
                     if (patp && !patp->childDTypep() && targetp->childDTypep()) {
                         patp->childDTypep(targetp->childDTypep()->cloneTree(false));
                     }
+                    // So does an inlined value of a struct or union folded to a constant, as
+                    // a member select of it reads the type
+                    AstConst* const constp = VN_CAST(replacep, Const);
+                    if (constp && targetp->dtypep()
+                        && VN_IS(targetp->dtypep()->skipRefp(), NodeUOrStructDType)) {
+                        constp->dtypep(targetp->dtypep());
+                    }
                     if (replacep) {
                         varrefp->replaceWith(replacep);
                         VL_DO_DANGLING(varrefp->deleteTree(), varrefp);
