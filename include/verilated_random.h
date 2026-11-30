@@ -362,6 +362,7 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<size_t> m_constraintVarEnds;
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
+    std::vector<uint32_t> m_constraintsColumn;  // Per m_constraints_line, its item's column
     std::vector<std::string> m_softConstraints;  // Soft constraints
     // Solver variables the soft constraints are disabled by, flattened in m_softConstraints
     // order; copied, as the name of an object in an array is formatted at runtime
@@ -1582,11 +1583,15 @@ public:
     bool array_size_ok(IData size, const char* name, const char* filename, uint32_t linenum);
     // varNames are the solver variables the constraint names, kept without copying until
     // clearConstraints(), so they must live that long (the generated code passes literals)
+    // column is that of the constraint item, its copies, as for the elements of a foreach,
+    // reported unsatisfied once, or 0 for a constraint no item states
     void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
-              const char* filename = "", uint32_t linenum = 0, const char* source = "");
+              const char* filename = "", uint32_t linenum = 0, const char* source = "",
+              uint32_t column = 0);
     // varNames are the solver variables a disable_soft() removes the constraint by
     void soft(std::string constraint, std::initializer_list<std::string> varNames,
-              const char* filename = "", uint32_t linenum = 0, const char* source = "");
+              const char* filename = "", uint32_t linenum = 0, const char* source = "",
+              uint32_t column = 0);
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
     void pin_var(const char* name, int width, uint64_t value) {
@@ -1781,6 +1786,8 @@ public:
         return true;
     }
     bool next() { return VlRandomizer::next(m_rng); }
+    // Solve of the array sizes, before the final solve (next())
+    bool next_size() { return VlRandomizer::next_size(m_rng); }
 };
 
 #endif  // Guard
