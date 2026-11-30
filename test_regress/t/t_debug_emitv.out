@@ -1670,6 +1670,11 @@ module t;
             join_none
         end
     end
+    /* generate */ begin : p_nested
+        initial begin
+            $display("nested");
+        end
+    end : p_nested
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,

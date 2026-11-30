@@ -2032,10 +2032,12 @@ void AstGenBlock::dump(std::ostream& str) const {
     Super::dump(str);
     if (implied()) str << " [IMPLIED]";
     if (unnamed()) str << " [UNNAMED]";
+    if (program()) str << " [PROGRAM]";
 }
 void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
     dumpJsonBoolFuncIf(str, unnamed);
+    dumpJsonBoolFuncIf(str, program);
     dumpJsonGen(str);
 }
 AstNodeBiop* AstGte::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
@@ -2149,10 +2151,12 @@ void AstInitial::dump(std::ostream& str) const {
     Super::dump(str);
     if (inReactive()) str << " [REACTIVE]";
     if (fromSource()) str << " [SRC]";
+    if (!programName().empty()) str << " [PROGRAM " << programName() << "]";
 }
 void AstInitial::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, inReactive);
     dumpJsonBoolFuncIf(str, fromSource);
+    if (!programName().empty()) dumpJsonStrFunc(str, programName);
     Super::dumpJson(str);
 }
 AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp,
