@@ -45,6 +45,7 @@
 #include "V3Const.h"
 #include "V3EmitCBase.h"
 #include "V3EmitV.h"
+#include "V3Hasher.h"
 #include "V3Order.h"
 #include "V3SenExprBuilder.h"
 #include "V3SenTree.h"
@@ -639,6 +640,20 @@ struct IcoPublicChangeDetect final {
     AstCFunc* m_startp = nullptr;  // Takes the values at the start of an evaluation
     AstCFunc* m_nowp = nullptr;  // Takes the time before each trigger computation
     AstVarScope* m_atStartp = nullptr;  // Set until the first trigger computation of an evaluation
+    // The previous value of each public variable whose changes are detected, which logic writing
+    // the variable outside the 'ico' region also takes, as the readers it feeds follow its writes
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_prevps;
+    // The triggers of public variables, which logic emitted after logic that may call C++ code
+    // does not use alone (see createIcoRegion)
+    std::vector<AstSenTree*> m_publicSenTreeps;
+    // The assertion control read each temporary replaces, read again directly after logic that
+    // may call C++ code or change the controls (see icoAfterCppFirstIteration)
+    std::unordered_map<const AstVarScope*, AstNodeExpr*> m_ctlReadps;
+    // Whether the last run of the logic pushing to a deferred assertion value queue pushed, by
+    // queue
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_pushedps;
+    std::vector<AstVarScope*> m_pushedVscps;  // Those flags, in order of creation
+    AstCFunc* m_icoFuncp = nullptr;  // The 'ico' logic, once ordered
 };
 
 // Whether the formatting may format a time (%t), or has a format only known at run time
@@ -730,6 +745,26 @@ bool icoReadsHiddenState(AstNode* nodep) {
 // queue of deferred assertion reports
 bool icoIsCompilerState(const AstVar* varp) {
     return varp->isInternal() && varp->ignoreSchedWrite();
+}
+
+// The queue of deferred assertion values, compiler state, that the node pushes to or clears, or
+// with 'pop' also takes a value from, if it is such an operation (see icoReadsHiddenState())
+AstVarScope* icoReportQueueOp(const AstNode* nodep, bool pop = false) {
+    const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard);
+    if (!callp) return nullptr;
+    const VCMethod method = callp->method();
+    if (method != VCMethod::ARRAY_PUSH_BACK && method != VCMethod::DYN_CLEAR
+        && !(pop && method == VCMethod::ARRAY_POP_FRONT)) {
+        return nullptr;
+    }
+    const AstVarRef* const refp = VN_CAST(callp->fromp(), VarRef);
+    if (!refp) return nullptr;
+    const AstVar* const varp = refp->varp();
+    if (!icoIsCompilerState(varp) || varp->processQueue()
+        || !VN_IS(varp->dtypep()->skipRefp(), QueueDType)) {
+        return nullptr;
+    }
+    return refp->varScopep();
 }
 
 // Whether the node writes a variable that design logic can read, rather than compiler state or
@@ -864,12 +899,92 @@ std::vector<AstVarScope*> replaceIcoTimeReads(AstNetlist* netlistp, ProcessList&
     return vscps;
 }
 
+// Whether 'ico' logic only computes values: assignments, control flow, and pure expressions
+// reading no hidden state, so running it again on the same inputs only writes the values it
+// wrote. Any other logic, such as an output to the user, an event trigger, an assertion, or a
+// call to a function, keeps running at every evaluation, as without -fico-public-change-detect,
+// so its effects repeat as they do then.
+bool icoNodeOnlyComputes(AstNode* nodep, const std::unordered_set<const AstVar*>& reportEvents);
+bool icoLogicOnlyComputes(AstNode* logicp, const std::unordered_set<const AstVar*>& reportEvents) {
+    AstNode* offendingp = nullptr;
+    logicp->exists([&](AstNode* nodep) {
+        if (nodep == logicp) return false;
+        if (!icoNodeOnlyComputes(nodep, reportEvents)) {
+            offendingp = nodep;
+            return true;
+        }
+        return false;
+    });
+    if (offendingp && v3Global.opt.stats()) {
+        std::string kind = offendingp->typeName();
+        if (const AstStmtExpr* const stmtp = VN_CAST(offendingp, StmtExpr)) {
+            kind += std::string{"/"} + stmtp->exprp()->typeName();
+            if (const AstCMethodHard* const callp = VN_CAST(stmtp->exprp(), CMethodHard)) {
+                kind += std::string{"/"} + callp->method().ascii();
+            }
+        }
+        // The start of the text of a C++ expression, up to a call
+        if (const AstCExpr* const cexprp = VN_CAST(offendingp, CExpr)) {
+            for (const AstNode* itemp = cexprp->nodesp(); itemp; itemp = itemp->nextp()) {
+                if (const AstText* const textp = VN_CAST(itemp, Text)) {
+                    kind += "/" + textp->text().substr(0, textp->text().find('('));
+                    break;
+                }
+            }
+        }
+        V3Stats::addStatSum("Scheduling, 'ico' logic not only computing, first node: " + kind, 1);
+    }
+    return !offendingp;
+}
+
+// Whether the node does more than compute a value, so logic with it is not skipped (see
+// icoLogicOnlyComputes())
+bool icoNodeHasEffect(AstNode* nodep, const std::unordered_set<const AstVar*>& reportEvents) {
+    // Starting the reports of deferred assertions, which only happens with their values
+    // pushed to their queues
+    if (const AstFireEvent* const firep = VN_CAST(nodep, FireEvent)) {
+        const AstVarRef* const refp = VN_CAST(firep->operandp(), VarRef);
+        return !(refp && reportEvents.count(refp->varp()));
+    }
+    // Values of deferred assertions pushed to and cleared from their queues, which are
+    // handled by the triggers of their readers (see analyzeIcoPublic())
+    if (const AstStmtExpr* const stmtp = VN_CAST(nodep, StmtExpr)) {
+        if (icoReportQueueOp(stmtp->exprp())) return false;
+        // A call to a DPI import declared pure, judged below
+        return !VN_IS(stmtp->exprp(), NodeCCall);
+    }
+    if (icoReportQueueOp(nodep)) return false;
+    // The assertion controls are change detected temporaries, other C++ expressions are not
+    if (const AstCExpr* const cexprp = VN_CAST(nodep, CExpr)) return !cexprp->assertCtl();
+    if (VN_IS(nodep, NodeStmt)) {
+        return !(VN_IS(nodep, Assign) || VN_IS(nodep, AssignW) || VN_IS(nodep, If)
+                 || VN_IS(nodep, Case) || VN_IS(nodep, Loop) || VN_IS(nodep, LoopTest)
+                 || VN_IS(nodep, JumpBlock) || VN_IS(nodep, JumpGo) || VN_IS(nodep, Begin)
+                 || VN_IS(nodep, Comment));
+    }
+    if (AstNodeCCall* const callp = VN_CAST(nodep, NodeCCall)) {
+        // Only a call to a DPI import declared pure, which depends only on its arguments
+        // (IEEE 1800-2023 35.5.2). A function called may write variables it does not
+        // show here.
+        const AstCFunc* const funcp = callp->funcp();
+        return !(funcp->dpiImportWrapper() && callp->isPure());
+    }
+    if (VN_IS(nodep, NodeExpr)) return !nodep->isPure() || icoReadsHiddenState(nodep);
+    return false;
+}
+
+// Whether the node is allowed in logic that only computes
+bool icoNodeOnlyComputes(AstNode* nodep, const std::unordered_set<const AstVar*>& reportEvents) {
+    return !icoNodeHasEffect(nodep, reportEvents);
+}
+
 // The variables feeding logic whose result depends on hidden state: the ones it reads, and those
 // the logic computing them reads. Also collects the variables read by the logic, in order, and
 // those it writes.
 std::unordered_set<const AstVarScope*> findIcoHiddenStateFed(
     const ProcessList& logic, const std::unordered_set<const AstVar*>& reportEvents,
     std::vector<AstVarScope*>& readVscps, std::unordered_set<const AstVarScope*>& writtenVscps) {
+    size_t nNotOnlyComputes = 0;
     std::vector<size_t> readStarts;  // Where the reads of each process start in readVscps
     std::unordered_map<const AstVarScope*, std::vector<size_t>> writerIndices;
     std::unordered_set<const AstVarScope*> fedVscps;
@@ -877,7 +992,11 @@ std::unordered_set<const AstVarScope*> findIcoHiddenStateFed(
     for (const Process& process : logic) {
         const size_t index = readStarts.size();
         readStarts.push_back(readVscps.size());
-        const bool hidden = icoLogicReadsHiddenState(process.m_procp, reportEvents);
+        const bool readsHidden = icoLogicReadsHiddenState(process.m_procp, reportEvents);
+        const bool notOnlyComputes
+            = !readsHidden && !icoLogicOnlyComputes(process.m_procp, reportEvents);
+        if (notOnlyComputes) ++nNotOnlyComputes;
+        const bool hidden = readsHidden || notOnlyComputes;
         process.m_procp->foreach([&](const AstVarRef* refp) {
             AstVarScope* const vscp = refp->varScopep();
             if (refp->access().isWriteOrRW()) {
@@ -891,6 +1010,8 @@ std::unordered_set<const AstVarScope*> findIcoHiddenStateFed(
         });
     }
     readStarts.push_back(readVscps.size());
+    V3Stats::addStat("Scheduling, 'ico' logic on first iteration: not only computing",
+                     nNotOnlyComputes);
     // Walk back through the processes writing them. Each process and each variable is visited at
     // most once, so this is linear in the number of references.
     std::vector<bool> visited(readStarts.size(), false);
@@ -912,11 +1033,19 @@ std::unordered_set<const AstVarScope*> findIcoHiddenStateFed(
 
 // What the change detection of the public variables needs to know about the logic
 struct IcoPublicAnalysis final {
-    std::vector<AstVarScope*> m_nowVscps;  // Temporaries replacing the reads of the time
+    // Temporaries replacing the reads of the time, then those of the assertion controls
+    std::vector<AstVarScope*> m_nowVscps;
+    size_t m_nCtls = 0;  // Temporaries replacing the reads of the assertion controls
+    // Public variables written by the logic, whose changes also trigger their writers
+    std::vector<AstVarScope*> m_outVscps;
+    // A variable each writer of such a variable reads, standing for its change
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_outFlagps;
     std::vector<AstVarScope*> m_readVscps;  // Variables read by the logic, in order
     std::unordered_set<const AstVarScope*> m_writtenVscps;  // Variables written by the logic
     // Variables feeding logic whose result depends on hidden state
     std::unordered_set<const AstVarScope*> m_hiddenFedVscps;
+    // A flag read by each piece of logic pushing deferred assertion values, and their queues
+    std::vector<std::pair<AstVarScope*, std::vector<AstVarScope*>>> m_reportReaders;
 };
 
 // Replace the reads of the time in the logic, and find the variables feeding hidden state reads,
@@ -940,13 +1069,217 @@ bool icoFirstIterationRead(const AstVar* varp) {
     return varp->isPrimaryInish() || varp->isSigUserRWPublic() || varp->sampled();
 }
 
+// The 'ico' logic that, without the option, runs at every evaluation through the public variables
+// it reads, directly or through other 'ico' logic
+std::unordered_set<const AstNodeProcedure*> findIcoPublicFed(const ProcessList& logic) {
+    std::unordered_set<const AstNodeProcedure*> publicFedps;
+    std::unordered_map<const AstVarScope*, std::vector<AstNodeProcedure*>> readers;
+    std::vector<const AstVarScope*> pendingVscps;
+    std::unordered_set<const AstVarScope*> fedVscps;
+    for (const Process& process : logic) {
+        process.m_procp->foreach([&](const AstVarRef* refp) {
+            if (!refp->access().isReadOrRW()) return;
+            AstVarScope* const vscp = refp->varScopep();
+            readers[vscp].push_back(process.m_procp);
+            const AstVar* const varp = vscp->varp();
+            if (varp->isSigUserRWPublic() && !varp->isPrimaryIO()
+                && fedVscps.emplace(vscp).second) {
+                pendingVscps.push_back(vscp);
+            }
+        });
+    }
+    while (!pendingVscps.empty()) {
+        const AstVarScope* const vscp = pendingVscps.back();
+        pendingVscps.pop_back();
+        const auto it = readers.find(vscp);
+        if (it == readers.end()) continue;
+        for (AstNodeProcedure* const procp : it->second) {
+            if (!publicFedps.emplace(procp).second) continue;
+            procp->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW() && fedVscps.emplace(refp->varScopep()).second) {
+                    pendingVscps.push_back(refp->varScopep());
+                }
+            });
+        }
+    }
+    return publicFedps;
+}
+
+// Replace the reads of the assertion controls in the logic running at every evaluation through
+// public variables with temporaries taking them before each trigger computation, one per kind of
+// read, so that logic runs when C++ code or logic outside the 'ico' region changed them once they
+// are change detected. Returns the temporaries.
+std::vector<AstVarScope*>
+replaceIcoAssertCtlReads(AstNetlist* netlistp, ProcessList& logic,
+                         const std::unordered_set<const AstNodeProcedure*>& publicFedps,
+                         IcoPublicChangeDetect& result) {
+    FileLine* const flp = netlistp->fileline();
+    std::vector<std::pair<const AstNodeExpr*, AstVarScope*>> ctlVscps;
+    // Index into 'ctlVscps' by hash, as scoped controls give a kind of read per scope
+    std::unordered_multimap<V3Hash, size_t> hashIndex;
+    for (Process& process : logic) {
+        if (!publicFedps.count(process.m_procp)) continue;
+        std::vector<AstCExpr*> readps;
+        process.m_procp->foreach([&](AstCExpr* cexprp) {
+            if (cexprp->assertCtl()) readps.push_back(cexprp);
+        });
+        for (AstCExpr* const readp : readps) {
+            const V3Hash hash = V3Hasher::uncachedHash(readp);
+            AstVarScope* ctlp = nullptr;
+            const auto range = hashIndex.equal_range(hash);
+            for (auto it = range.first; it != range.second && !ctlp; ++it) {
+                if (readp->sameTree(ctlVscps[it->second].first))
+                    ctlp = ctlVscps[it->second].second;
+            }
+            if (!ctlp) {
+                if (!result.m_nowp) {
+                    result.m_nowp = util::makeSubFunction(netlistp, "_ico_public_now", false);
+                }
+                ctlp = netlistp->topScopep()->createTemp(
+                    "__VicoPublicCtl" + std::to_string(ctlVscps.size()), readp->dtypep());
+                AstNodeExpr* const valuep = readp->cloneTree(false);
+                result.m_nowp->addStmtsp(
+                    new AstAssign{flp, new AstVarRef{flp, ctlp, VAccess::WRITE}, valuep});
+                hashIndex.emplace(hash, ctlVscps.size());
+                ctlVscps.emplace_back(valuep, ctlp);
+                result.m_ctlReadps.emplace(ctlp, readp->cloneTree(false));
+            }
+            readp->replaceWith(new AstVarRef{flp, ctlp, VAccess::READ});
+            VL_DO_DANGLING(readp->deleteTree(), readp);
+            process.m_implicitSen.emplace(ctlp);
+        }
+    }
+    std::vector<AstVarScope*> vscps;
+    for (const auto& pair : ctlVscps) vscps.push_back(pair.second);
+    return vscps;
+}
+
 IcoPublicAnalysis analyzeIcoPublic(AstNetlist* netlistp, ProcessList& logic,
                                    const LogicRegions& regions, IcoPublicChangeDetect& result) {
     IcoPublicAnalysis analysis;
     analysis.m_nowVscps = replaceIcoTimeReads(netlistp, logic, result);
+    const std::unordered_set<const AstNodeProcedure*> publicFedps = findIcoPublicFed(logic);
+    const std::vector<AstVarScope*> ctlVscps
+        = replaceIcoAssertCtlReads(netlistp, logic, publicFedps, result);
+    analysis.m_nowVscps.insert(analysis.m_nowVscps.end(), ctlVscps.begin(), ctlVscps.end());
+    analysis.m_nCtls = ctlVscps.size();
+    V3Stats::addStat("Scheduling, 'ico' assertion control reads change detected", ctlVscps.size());
     analysis.m_hiddenFedVscps = findIcoHiddenStateFed(
         logic, findIcoReportEvents(regions), analysis.m_readVscps, analysis.m_writtenVscps);
+    FileLine* const flp = netlistp->fileline();
+    AstTopScope* const topScopep = netlistp->topScopep();
+    const auto addFlagRead = [&](Process& process, AstVarScope* flagp) {
+        AstNode* const stmtsp = process.m_procp->stmtsp();
+        UASSERT_OBJ(stmtsp, process.m_procp, "'ico' logic without a body");
+        stmtsp->addHereThisAsNext(
+            new AstIf{flp, new AstVarRef{flp, flagp, VAccess::READ}, nullptr});
+        process.m_implicitSen.emplace(flagp);
+    };
+    // A public variable written by the logic may also be written by C++ code, which the logic
+    // overwrites when it runs. Each writer reads a flag standing for its change, so it is
+    // triggered by it (see createIcoRegion), without a cycle through the variable itself. Only
+    // the logic that runs at every evaluation without the option: other logic does not overwrite
+    // them then either.
+    V3UniqueNames flagNames{"__VicoPublicOut"};
+    // The logic pushing deferred assertion values reads a flag standing for whether its last run,
+    // in any region, pushed, or values are pending, so it runs again as without the option
+    V3UniqueNames reportNames{"__VicoPublicReport"};
+    std::unordered_map<const AstVarScope*, const AstNodeProcedure*> queueOwners;
+    for (Process& process : logic) {
+        if (!publicFedps.count(process.m_procp)) continue;
+        // In order of first write, for stable output
+        std::vector<AstVarScope*> outps;
+        std::vector<AstVarScope*> queueps;
+        std::unordered_set<const AstVarScope*> seen;
+        process.m_procp->foreach([&](const AstNode* nodep) {
+            if (AstVarScope* const queuep = icoReportQueueOp(nodep)) {
+                if (seen.emplace(queuep).second) queueps.push_back(queuep);
+                return;
+            }
+            const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+            if (!refp || !refp->access().isWriteOrRW()) return;
+            AstVarScope* const vscp = refp->varScopep();
+            const AstVar* const varp = vscp->varp();
+            if (!varp->isSigUserRWPublic() || varp->isPrimaryIO()) return;
+            if (seen.emplace(vscp).second) outps.push_back(vscp);
+        });
+        for (AstVarScope* const vscp : outps) {
+            AstVarScope*& flagpr = analysis.m_outFlagps[vscp];
+            if (!flagpr) {
+                flagpr = topScopep->createTemp(flagNames.get(vscp->varp()->name()), 1);
+                analysis.m_outVscps.push_back(vscp);
+            }
+            addFlagRead(process, flagpr);
+        }
+        if (!queueps.empty()) {
+            for (const AstVarScope* const queuep : queueps) {
+                const auto pair = queueOwners.emplace(queuep, process.m_procp);
+                UASSERT_OBJ(pair.first->second == process.m_procp, queuep,
+                            "Deferred assertion value queue written by more than one process");
+            }
+            AstVarScope* const flagp = topScopep->createTemp(reportNames.get(""), 1);
+            addFlagRead(process, flagp);
+            analysis.m_reportReaders.emplace_back(flagp, queueps);
+        }
+    }
     return analysis;
+}
+
+// Create the functions and the flag of the change detection of public variables, if not yet
+void icoPublicMakeFuncs(AstNetlist* netlistp, IcoPublicChangeDetect& result) {
+    if (result.m_atStartp) return;
+    result.m_endp = util::makeSubFunction(netlistp, "_ico_public_end", false);
+    result.m_startp = util::makeSubFunction(netlistp, "_ico_public_start", false);
+    result.m_atStartp = netlistp->topScopep()->createTemp("__VicoPublicAtStart", 1);
+    if (!result.m_updatep) {
+        result.m_updatep = util::makeSubFunction(netlistp, "_ico_public_update", false);
+    }
+}
+
+// Create the trigger of each piece of logic pushing deferred assertion values (see
+// analyzeIcoPublic())
+void createIcoReportTriggers(AstNetlist* netlistp, const IcoPublicAnalysis& analysis,
+                             std::unordered_map<const AstVarScope*, AstSenTree*>& var2changedp,
+                             std::vector<AstSenTree*>& senTreeps, IcoPublicChangeDetect& result) {
+    FileLine* const flp = netlistp->fileline();
+    AstTopScope* const topScopep = netlistp->topScopep();
+    const auto newRead
+        = [flp](AstVarScope* vscp) { return new AstVarRef{flp, vscp, VAccess::READ}; };
+    // The logic pushing deferred assertion values runs again if its last run, in any region,
+    // pushed, or values are pending, as without the option. Otherwise it would not push now.
+    for (const auto& pair : analysis.m_reportReaders) {
+        icoPublicMakeFuncs(netlistp, result);
+        AstNodeExpr* pendingp = nullptr;
+        for (AstVarScope* const queuep : pair.second) {
+            AstVarScope*& pushedpr = result.m_pushedps[queuep];
+            if (!pushedpr) {
+                pushedpr
+                    = topScopep->createTemp("__VicoPublicPushed_" + queuep->varp()->name(), 1);
+                pushedpr->varp()->noReset(true);
+                result.m_pushedVscps.push_back(pushedpr);
+            }
+            AstCMethodHard* const sizep
+                = new AstCMethodHard{flp, newRead(queuep), VCMethod::DYN_SIZE};
+            sizep->dtypeSetUInt32();
+            AstNeq* const nonEmptyp = new AstNeq{flp, sizep, new AstConst{flp, 0}};
+            AstLogOr* const thisp = new AstLogOr{flp, newRead(pushedpr), nonEmptyp};
+            thisp->dtypeSetBit();
+            if (pendingp) {
+                pendingp = new AstLogOr{flp, pendingp, thisp};
+                pendingp->dtypeSetBit();
+            } else {
+                pendingp = thisp;
+            }
+        }
+        AstNodeExpr* const changedp = new AstLogAnd{flp, newRead(result.m_atStartp), pendingp};
+        changedp->dtypeSetBit();
+        AstSenTree* const senTreep
+            = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, changedp}};
+        senTreeps.push_back(senTreep);
+        var2changedp.emplace(pair.first, senTreep);
+    }
+    V3Stats::addStat("Scheduling, 'ico' deferred assertion value queues",
+                     result.m_pushedps.size());
 }
 
 void createIcoPublicChangeDetect(AstNetlist* netlistp, const IcoPublicAnalysis& analysis,
@@ -969,10 +1302,22 @@ void createIcoPublicChangeDetect(AstNetlist* netlistp, const IcoPublicAnalysis& 
     V3UniqueNames startNames{"__VicoPublicStart"};
     V3UniqueNames writtenNames{"__VicoPublicWritten"};
     size_t nPublic = 0;
+    size_t nOutputs = 0;
     std::unordered_set<const AstVarScope*> hiddenVscps;
+    std::vector<AstNodeExpr*> internalChangedps;  // Changes of the variables 'ico' logic writes
+    std::vector<const AstVarScope*> internalVscps;  // Those variables
     // The time temporaries, which only change between evaluations, and the public variables
     std::vector<AstVarScope*> candidateVscps = nowVscps;
     candidateVscps.insert(candidateVscps.end(), readVscps.begin(), readVscps.end());
+    // Public variables written by 'ico' logic: C++ code writing one makes its writers run, as
+    // they otherwise do at every evaluation, overwriting it
+    const size_t nInputCandidates = candidateVscps.size();
+    candidateVscps.insert(candidateVscps.end(), analysis.m_outVscps.begin(),
+                          analysis.m_outVscps.end());
+    // A change triggers only at the first trigger computation of an evaluation, where the
+    // readers run at every evaluation without this option. A change after it, within the
+    // evaluation, is seen at the next one, through 'written'.
+
     for (size_t i = 0; i < candidateVscps.size(); ++i) {
         AstVarScope* const vscp = candidateVscps[i];
         const AstVar* const varp = vscp->varp();
@@ -991,20 +1336,15 @@ void createIcoPublicChangeDetect(AstNetlist* netlistp, const IcoPublicAnalysis& 
         }
         const auto pair = var2changedp.emplace(vscp, nullptr);
         if (!pair.second) continue;
-        if (!result.m_updatep) {
-            result.m_updatep = util::makeSubFunction(netlistp, "_ico_public_update", false);
-        }
+        icoPublicMakeFuncs(netlistp, result);
         AstVarScope* const prevp
             = topScopep->createTemp(prevNames.get(varp->name()), vscp->dtypep());
         result.m_updatep->addStmtsp(newSet(prevp, newRead(vscp)));
         AstNodeExpr* changedp = new AstNeq{flp, newRead(vscp), newRead(prevp)};
         if (!isNow) {
             ++nPublic;
-            if (!result.m_endp) {
-                result.m_endp = util::makeSubFunction(netlistp, "_ico_public_end", false);
-                result.m_startp = util::makeSubFunction(netlistp, "_ico_public_start", false);
-                result.m_atStartp = topScopep->createTemp("__VicoPublicAtStart", 1);
-            }
+            if (i >= nInputCandidates) ++nOutputs;
+            result.m_prevps.emplace(vscp, prevp);
             AstVarScope* const startp
                 = topScopep->createTemp(startNames.get(varp->name()), vscp->dtypep());
             AstVarScope* const writtenp = topScopep->createTemp(writtenNames.get(varp->name()), 1);
@@ -1022,10 +1362,48 @@ void createIcoPublicChangeDetect(AstNetlist* netlistp, const IcoPublicAnalysis& 
                                            new AstNeq{flp, newRead(vscp), newRead(startp)}}));
             changedp = new AstOr{flp, changedp, newRead(writtenp)};
         }
+        // A variable 'ico' logic writes shares one trigger with all such variables: its readers
+        // also follow its writers, whose domains they include, so each having its own trigger
+        // only grows the domains along chains of such logic
+        if (!isNow && writtenVscps.count(vscp)) {
+            internalChangedps.push_back(changedp);
+            internalVscps.push_back(vscp);
+            continue;
+        }
+        changedp = new AstLogAnd{flp, newRead(result.m_atStartp), changedp};
+        changedp->dtypeSetBit();
         pair.first->second
             = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, changedp}};
         senTreeps.push_back(pair.first->second);
+        if (!isNow) result.m_publicSenTreeps.push_back(pair.first->second);
     }
+    if (!internalChangedps.empty()) {
+        // Whether any of them changed is taken before each trigger computation, one statement
+        // per variable, so neither the trigger expression nor any statement grows with them
+        AstVarScope* const anyp = topScopep->createTemp("__VicoPublicInternalChanged", 1);
+        if (!result.m_nowp) {
+            result.m_nowp = util::makeSubFunction(netlistp, "_ico_public_now", false);
+        }
+        result.m_nowp->addStmtsp(newSet(anyp, new AstConst{flp, AstConst::BitFalse{}}));
+        for (AstNodeExpr* const itemp : internalChangedps) {
+            AstOr* const orp = new AstOr{flp, newRead(anyp), itemp};
+            orp->dtypeSetBit();
+            result.m_nowp->addStmtsp(newSet(anyp, orp));
+        }
+        AstNodeExpr* const changedp
+            = new AstLogAnd{flp, newRead(result.m_atStartp), newRead(anyp)};
+        changedp->dtypeSetBit();
+        AstSenTree* const senTreep
+            = new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_TRUE, changedp}};
+        senTreeps.push_back(senTreep);
+        result.m_publicSenTreeps.push_back(senTreep);
+        for (const AstVarScope* const vscp : internalVscps) var2changedp[vscp] = senTreep;
+    }
+    V3Stats::addStat(
+        "Scheduling, 'ico' public variables written by 'ico' logic, sharing a trigger",
+        internalVscps.size());
+    createIcoReportTriggers(netlistp, analysis, var2changedp, senTreeps, result);
+
     if (result.m_atStartp) {
         result.m_startp->addStmtsp(
             newSet(result.m_atStartp, new AstConst{flp, AstConst::BitFalse{}}));
@@ -1035,15 +1413,123 @@ void createIcoPublicChangeDetect(AstNetlist* netlistp, const IcoPublicAnalysis& 
             newSet(result.m_atStartp, new AstConst{flp, AstConst::BitTrue{}}));
     }
     V3Stats::addStat("Scheduling, 'ico' public variable change detects", nPublic);
-    V3Stats::addStat("Scheduling, 'ico' time reads change detected", nowVscps.size());
+    V3Stats::addStat("Scheduling, 'ico' public outputs change detected", nOutputs);
+    V3Stats::addStat("Scheduling, 'ico' time reads change detected",
+                     nowVscps.size() - analysis.m_nCtls);
     V3Stats::addStat("Scheduling, 'ico' public variables feeding hidden state reads",
                      hiddenVscps.size());
 }
 
-void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
-                     SenExprBuilder& senExprBuilder, ProcessList& logic,
-                     const LogicRegions& regions, const VirtIfaceTriggers& virtIfaceTriggers,
-                     const CovergroupRefBindings& cgRefBindings) {
+// Whether the function may call C++ code, which may write public variables within an evaluation:
+// any node not pure in its own right other than an assignment
+bool icoMayCallCpp(AstCFunc* funcp) {
+    return funcp->exists([](AstNode* nodep) {
+        if (nodep->isPure() || VN_IS(nodep, NodeAssign) || VN_IS(nodep, NodeVarRef)) {
+            return false;
+        }
+        // Operating on the queues of deferred assertion values calls no C++ code of the user
+        if (icoReportQueueOp(nodep, true)) return false;
+        if (const AstStmtExpr* const stmtp = VN_CAST(nodep, StmtExpr)) {
+            if (icoReportQueueOp(stmtp->exprp(), true)) return false;
+        }
+        // A node impure only through an impure child is judged at that child: scan the children
+        // in every operand slot, whatever kind of node this is
+        for (AstNode* childp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (; childp; childp = childp->nextp()) {
+                if (!childp->isPure()) return false;
+            }
+        }
+        return true;
+    });
+}
+
+// The 'ico' logic emitted after logic that may call C++ code reads, without this option, a public
+// variable that C++ code wrote in the first iteration of the same evaluation. So once such logic
+// is called, the logic triggered by changes of public variables also runs in the first iteration,
+// as without this option, rather than only when a change is detected.
+void icoAfterCppFirstIteration(AstCFunc* icoFuncp, const TriggerKit& trigKit,
+                               const IcoPublicChangeDetect& publicChangeDetect,
+                               uint32_t firstIterTrigger) {
+    std::unordered_set<uint32_t> publicTriggers;
+    for (AstSenTree* const senTreep : publicChangeDetect.m_publicSenTreeps) {
+        publicTriggers.emplace(trigKit.senItem2TrigIdx(senTreep->sensesp()));
+    }
+    size_t nAfter = 0;
+    bool afterCpp = false;
+    std::unordered_set<AstCFunc*> restoredps;  // Functions reading the controls directly again
+    for (AstNode* nodep = icoFuncp->stmtsp(); nodep; nodep = nodep->nextp()) {
+        AstIf* const ifp = VN_CAST(nodep, If);
+        if (!ifp) continue;
+        AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered);
+        if (!trigp) continue;
+        if (!afterCpp) {
+            ifp->foreach([&](const AstCCall* callp) {
+                if (icoMayCallCpp(callp->funcp())) afterCpp = true;
+            });
+        }
+        if (!afterCpp) continue;
+        // The assertion controls are read directly, as an earlier C++ call may change them: in
+        // the logic and in all the functions it calls, directly or not
+        if (!publicChangeDetect.m_ctlReadps.empty()) {
+            std::vector<AstVarRef*> refps;
+            const auto noteRefs = [&](AstNode* nodep) {
+                nodep->foreach([&](AstVarRef* refp) {
+                    if (publicChangeDetect.m_ctlReadps.count(refp->varScopep())) {
+                        refps.push_back(refp);
+                    }
+                });
+            };
+            noteRefs(ifp);
+            std::vector<AstCFunc*> funcps;
+            const auto noteCalls = [&](AstNode* nodep) {
+                nodep->foreach([&](AstNodeCCall* callp) {
+                    if (restoredps.emplace(callp->funcp()).second) {
+                        funcps.push_back(callp->funcp());
+                    }
+                });
+            };
+            noteCalls(ifp);
+            for (size_t i = 0; i < funcps.size(); ++i) {
+                noteRefs(funcps[i]);
+                noteCalls(funcps[i]);
+            }
+            for (AstVarRef* const refp : refps) {
+                refp->replaceWith(
+                    publicChangeDetect.m_ctlReadps.at(refp->varScopep())->cloneTree(false));
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+            }
+        }
+        const std::vector<uint32_t>& indices = trigp->indices();
+        const bool isPublic = std::any_of(indices.begin(), indices.end(),
+                                          [&](uint32_t i) { return publicTriggers.count(i); });
+        if (!isPublic) continue;
+        if (std::find(indices.begin(), indices.end(), firstIterTrigger) != indices.end()) continue;
+        std::vector<uint32_t> newIndices = indices;
+        newIndices.push_back(firstIterTrigger);
+        std::sort(newIndices.begin(), newIndices.end());
+        trigp->replaceWith(
+            new AstTriggered{trigp->fileline(), trigp->trigRefp()->varScopep(), newIndices});
+        VL_DO_DANGLING(trigp->deleteTree(), trigp);
+        ++nAfter;
+    }
+    V3Stats::addStat("Scheduling, 'ico' public readers on first iteration: after C++ calls",
+                     nAfter);
+}
+
+// What logic outside the 'ico' region maintains for its change detection of public variables
+struct IcoPublicFollow final {
+    // The previous value of each public variable whose changes are detected
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_prevps;
+    // Whether the last push or clear of each deferred assertion value queue pushed
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_pushedps;
+    AstCFunc* m_icoFuncp = nullptr;  // The 'ico' logic, once ordered
+};
+
+IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
+                                SenExprBuilder& senExprBuilder, ProcessList& logic,
+                                const LogicRegions& regions,
+                                const VirtIfaceTriggers& virtIfaceTriggers,
+                                const CovergroupRefBindings& cgRefBindings) {
     // SystemC only: Any top level inputs feeding a combinational logic must be marked,
     // so we can make them sc_sensitive
     if (v3Global.opt.systemC()) {
@@ -1097,11 +1583,9 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
         for (AstVarScope* const vscp : scopep->varspList()) {
             // Only for top level ports, assume outputs don't change externally
             if (!icoInputChangeDetectable(vscp)) continue;
-            // With -fico-public-change-detect, nor if it feeds logic reading hidden state
-            if (publicAnalysis.m_hiddenFedVscps.count(vscp)) {
-                ++nHiddenInputs;
-                continue;
-            }
+            // With -fico-public-change-detect too, also if it feeds logic reading hidden state,
+            // which then runs when the input changes, as without the option
+            if (publicAnalysis.m_hiddenFedVscps.count(vscp)) ++nHiddenInputs;
             // Create a sen tree triggered when this input changes
             AstSenTree*& senTreepr = inp2changedp[vscp];
             UASSERT_OBJ(!senTreepr, vscp, "Duplicate input change detect trigger");
@@ -1141,6 +1625,10 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
             util::splitCheck(endp);
             util::splitCheck(publicChangeDetect.m_startp);
             initFuncp->addStmtsp(util::setVar(publicChangeDetect.m_atStartp, 1));
+            // The first evaluation runs the logic pushing deferred assertion values
+            for (AstVarScope* const pushedp : publicChangeDetect.m_pushedVscps) {
+                initFuncp->addStmtsp(util::setVar(pushedp, 1));
+            }
             netlistp->evalFuncp(VEval::POSTPONED)->addStmtsp(util::callVoidFunc(endp));
         }
     }
@@ -1159,11 +1647,26 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     const auto& vifIfaceToTrigIco
         = virtIfaceTriggers.makeIfaceToTrigMap(trigKit, firstVifTriggerIndex);
 
+    std::unordered_map<const AstVarScope*, const AstVarScope*> outFlag2varp;
+    for (const auto& pair : publicAnalysis.m_outFlagps)
+        outFlag2varp.emplace(pair.second, pair.first);
+
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
         {&logic}, trigKit, trigKit.vscp(), cgRefBindings, virtIfaceTriggers.m_clockedReads, "ico",
         false, false, [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
             AstVar* const varp = vscp->varp();
+            // The flag standing for the change of a public variable 'ico' logic writes
+            const auto flagIt = outFlag2varp.find(vscp);
+            if (flagIt != outFlag2varp.end()) {
+                const auto outIt = inp2changedp.find(flagIt->second);
+                if (outIt != inp2changedp.end()) {
+                    triggers.insert(trigKit.senItem2TrigIdx(outIt->second->sensesp()));
+                } else {
+                    triggers.insert(firstIterTrigger);
+                }
+                return;
+            }
             // If it has an explicit change detect trigger, use that,
             // otherwise fall back to using the 'first iteration' trigger
             auto it = inp2changedp.find(vscp);
@@ -1178,6 +1681,10 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
             addTriggeredIface(vscp, vifVscpToTrigIco, vifIfaceToTrigIco, virtIfaceTriggers,
                               triggers);
         });
+    if (publicDetect && icoFuncp) {
+        icoAfterCppFirstIteration(icoFuncp, trigKit, publicChangeDetect, firstIterTrigger);
+    }
+    publicChangeDetect.m_icoFuncp = icoFuncp;
     util::splitCheck(icoFuncp);
 
     // Create the region evaluation function
@@ -1201,6 +1708,88 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     for (AstSenTree* const senTreep : icoChangeSenTreeps)
         VL_DO_DANGLING(senTreep->deleteTree(), senTreep);
     icoChangeSenTreeps.clear();
+    for (const auto& pair : publicChangeDetect.m_ctlReadps) {
+        VL_DO_DANGLING(pair.second->deleteTree(), pair.second);
+    }
+    return {std::move(publicChangeDetect.m_prevps), std::move(publicChangeDetect.m_pushedps),
+            publicChangeDetect.m_icoFuncp};
+}
+
+// With -fico-public-change-detect, logic outside the 'ico' region writing a public variable whose
+// changes are detected takes its value as the previous one, as the readers it feeds there follow
+// the write. A later change by C++ code within the evaluation then still differs from it, so is
+// seen at the next evaluation, as without this option. This is added to the functions the
+// regions call once ordered, so ordering does not see these reads: after each assignment writing
+// the variable, including the commit of an NBA, and in the caller after a call to a DPI export,
+// whose body C++ code may also call.
+void icoPublicFollowWrites(const std::vector<AstCFunc*>& rootps, const IcoPublicFollow& follow) {
+    const std::unordered_map<const AstVarScope*, AstVarScope*>& prevps = follow.m_prevps;
+    const std::unordered_map<const AstVarScope*, AstVarScope*>& pushedps = follow.m_pushedps;
+    if (prevps.empty() && pushedps.empty()) return;
+    std::unordered_set<AstCFunc*> visited;
+    std::vector<AstCFunc*> pending;
+    for (AstCFunc* const funcp : rootps) {
+        if (funcp && visited.emplace(funcp).second) pending.push_back(funcp);
+    }
+    size_t nFollows = 0;
+    while (!pending.empty()) {
+        AstCFunc* const funcp = pending.back();
+        pending.pop_back();
+        std::vector<std::pair<AstNodeStmt*, AstVarScope*>> follows;
+        // Whether a deferred assertion value queue was pushed to, after each push or clear
+        std::vector<std::pair<AstNodeStmt*, AstNodeStmt*>> marks;
+        funcp->foreach([&](AstStmtExpr* stmtp) {
+            AstVarScope* const queuep = icoReportQueueOp(stmtp->exprp());
+            if (!queuep) return;
+            const auto it = pushedps.find(queuep);
+            if (it == pushedps.end()) return;
+            const bool push
+                = VN_AS(stmtp->exprp(), CMethodHard)->method() == VCMethod::ARRAY_PUSH_BACK;
+            marks.emplace_back(stmtp, util::setVar(it->second, push ? 1 : 0));
+        });
+        for (const auto& pair : marks) pair.first->addNextHere(pair.second);
+        funcp->foreach([&](AstNodeStmt* stmtp) {
+            std::vector<AstVarScope*> written;
+            const auto note = [&](AstVarScope* vscp) {
+                if (prevps.count(vscp)
+                    && std::find(written.begin(), written.end(), vscp) == written.end()) {
+                    written.push_back(vscp);
+                }
+            };
+            if (const AstNodeAssign* const assignp = VN_CAST(stmtp, NodeAssign)) {
+                if (VN_IS(assignp, AssignDly)) return;
+                assignp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) note(refp->varScopep());
+                });
+            } else if (!VN_IS(stmtp, StmtExpr)) {
+                return;
+            }
+            stmtp->foreach([&](AstNodeCCall* callp) {
+                AstCFunc* const calleep = callp->funcp();
+                if (!calleep->dpiExportImpl()) return;
+                calleep->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) note(refp->varScopep());
+                });
+            });
+            for (AstVarScope* const vscp : written) follows.emplace_back(stmtp, vscp);
+        });
+        // The functions called, including the MTasks of an execution graph, other than DPI
+        // exports, which C++ code may also call
+        funcp->foreach([&](AstNodeCCall* callp) {
+            AstCFunc* const calleep = callp->funcp();
+            if (!calleep->dpiExportImpl() && visited.emplace(calleep).second) {
+                pending.push_back(calleep);
+            }
+        });
+        for (const auto& pair : follows) {
+            FileLine* const flp = pair.first->fileline();
+            pair.first->addNextHere(
+                new AstAssign{flp, new AstVarRef{flp, prevps.at(pair.second), VAccess::WRITE},
+                              new AstVarRef{flp, pair.second, VAccess::READ}});
+            ++nFollows;
+        }
+    }
+    V3Stats::addStat("Scheduling, 'ico' public variable writes followed", nFollows);
 }
 
 //============================================================================
@@ -2211,8 +2800,10 @@ void schedule(AstNetlist* netlistp) {
     }
 
     // Step 9: Create the input combinational logic
-    createIcoRegion(netlistp, staticp, senExprBuilder, logicReplicas.m_ico, logicRegions,
-                    virtIfaceTriggers, cgRefBindings);
+    const IcoPublicFollow icoPublicFollow
+        = createIcoRegion(netlistp, staticp, senExprBuilder, logicReplicas.m_ico, logicRegions,
+                          virtIfaceTriggers, cgRefBindings);
+
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-ico");
 
     // Step 10: Create the triggers
@@ -2338,6 +2929,11 @@ void schedule(AstNetlist* netlistp) {
     }
     const EvalKit reactKit
         = orderIfNonEmpty("react", {&logicRegions.m_react, &logicReplicas.m_react});
+
+    // The writes outside the 'ico' region of public variables whose changes it detects
+    icoPublicFollowWrites({icoPublicFollow.m_icoFuncp, actKit.m_funcp, nbaKit.m_funcp,
+                           obsKit.m_funcp, reactKit.m_funcp},
+                          icoPublicFollow);
 
     // Step 15: Create the 'postponed' region evaluation function
     createPostponed(netlistp, logicClasses);
