@@ -11,11 +11,17 @@ module t;
   int n;
   logic clk;
   always @(posedge clk) {>>{data with [0:n-1]}} <= 16'h1234;
+  int calls;
+  function int width();
+    ++calls;
+    return 2;
+  endfunction
   initial begin
     n = 2;
     {>>{f with [n+:2]}} = 16'h1234;
     {>>{data with [0:$]}} = 16'h1234;
     {>>{more, data with [0:n-1]}} = 32'h12345678;
     {>>{{<<8{data with [0:n-1]}}}} = 16'h1234;
+    more = {>>{data with [n-:width()]}};
   end
 endmodule
