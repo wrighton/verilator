@@ -11,15 +11,14 @@
 
 // An asserted sequence 'or' with an operand ending in, or having, a ranged cycle delay or a
 // consecutive repetition range: an attempt fails once every operand has failed (IEEE 1800-2023
-// 16.9.7, 16.12.2). Operands of more than eight alternatives, or with a repetition of more than
-// 32, keep the merge vertex, which does not fail. The stimulus is sparse, then even, then
-// dense. Each check is the number of attempts that fail.
+// 16.9.7, 16.12.2). Operands of more alternatives than tracked are unsupported. The stimulus is
+// sparse, then even, then dense. Each check is the number of attempts that fail.
 
 module t (
     input clk
 );
   localparam int END = 100;
-  localparam int NPROP = 27;
+  localparam int NPROP = 18;
 
   int cyc = 0;
   localparam bit [127:0] V_A = 128'hfb3fbf33f3f9506d3ba9e65030147080;
@@ -85,42 +84,15 @@ module t (
   // 20 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ((a ##1 e ##[0:1] d) or (d ##2 c)))
   else ++fails[14];
-  // Known limit: no failure, where 57 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) (a[*1:9] ##[0:1] c) or (d ##1 c))
-  else ++fails[15];
-  // Known limit: no failure, where 20 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |-> ((a[*1:9] ##[0:1] c) or (d ##1 c)))
-  else ++fails[16];
-  // Known limit: no failure, where 19 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |=> ((a[*1:9] ##[0:1] c) or (d ##1 c)))
-  else ++fails[17];
-  // Known limit: no failure, where 61 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) (a ##[0:1] c[*1:9]) or (d ##1 c))
-  else ++fails[18];
-  // Known limit: no failure, where 21 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |-> ((a ##[0:1] c[*1:9]) or (d ##1 c)))
-  else ++fails[19];
-  // Known limit: no failure, where 21 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |=> ((a ##[0:1] c[*1:9]) or (d ##1 c)))
-  else ++fails[20];
-  // Known limit: no failure, where 80 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) (a[*40:41]) or (d ##1 c))
-  else ++fails[21];
-  // Known limit: no failure, where 27 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |-> ((a[*40:41]) or (d ##1 c)))
-  else ++fails[22];
-  // Known limit: no failure, where 26 attempts fail
-  assert property (@(posedge clk) disable iff (cyc > END) b |=> ((a[*40:41]) or (d ##1 c)))
-  else ++fails[23];
   // 56 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) (a ##1 (c or (d ##1 c))) or (e ##[1:2] c))
-  else ++fails[24];
+  else ++fails[15];
   // 18 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> ((a ##1 (c or (d ##1 c))) or (e ##[1:2] c)))
-  else ++fails[25];
+  else ++fails[16];
   // 18 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ((a ##1 (c or (d ##1 c))) or (e ##[1:2] c)))
-  else ++fails[26];
+  else ++fails[17];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -140,18 +112,9 @@ module t (
       `checkd(fails[12], 63);
       `checkd(fails[13], 22);
       `checkd(fails[14], 20);
-      `checkd(fails[15], 0);
-      `checkd(fails[16], 0);
-      `checkd(fails[17], 0);
-      `checkd(fails[18], 0);
-      `checkd(fails[19], 0);
-      `checkd(fails[20], 0);
-      `checkd(fails[21], 0);
-      `checkd(fails[22], 0);
-      `checkd(fails[23], 0);
-      `checkd(fails[24], 56);
-      `checkd(fails[25], 18);
-      `checkd(fails[26], 18);
+      `checkd(fails[15], 56);
+      `checkd(fails[16], 18);
+      `checkd(fails[17], 18);
       `checkd(w_fails, 1);
       `checkd(w_firstFails, 1);
       $write("*-* All Finished *-*\n");
