@@ -788,6 +788,10 @@ module t (/*AUTOARG*/
       end
     join_none
   end
+
+  program p_nested;
+    initial $display("nested");
+  endprogram
 endmodule
 
 module param_mod #(
