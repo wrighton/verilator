@@ -54,6 +54,7 @@
 #include "V3SolverSmt.h"
 
 #include "V3Const.h"
+#include "V3EmitV.h"
 #include "V3File.h"
 #include "V3MemberMap.h"
 #include "V3Randomize.h"
@@ -2529,8 +2530,6 @@ private:
     VDouble0 m_statUniqueTerms;  // Statistic tracking
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
-    // First expression found under an inside index
-    AstNode* m_firstExpressionInsideIndexp = nullptr;
     // Array 'inside's of the current constraint it is monotone in (see markPositiveInsides)
     std::unordered_set<const AstCMethodHard*> m_positiveInsides;
     const AstNodeExpr* m_freshIndexp = nullptr;  // Fresh element index, see newFreshInsidep
@@ -2595,10 +2594,6 @@ private:
             = nullptr;  // Top node of nested array/member access
         AstSFormatF* m_nestedNameFormatTopp = nullptr;  // Top node of variable's name format
         AstSFormatF* m_nestedNameFormatp = nullptr;  // Last node of variable's name format
-        AstNode** m_firstExpressionInsideIndexPointerp
-            = nullptr;  // First expression with no name, used for "Multiple expressions inside
-                        // indices of complex expression in constraint" error
-        AstNode* m_firstExpressionp = nullptr;  // This path's part recorded there, if any
 
         std::string m_smtName;  // string name for shouldWriteVar checking
 
@@ -2613,22 +2608,6 @@ private:
             m_nestedNameFormatp = nodep;
 
             m_smtName.insert(0, "." + name);
-            // Some expressions have empty name which can cause some variables to have the same
-            // name and only first one will be written
-            if (name == "") {
-                if (*m_firstExpressionInsideIndexPointerp) {
-                    (*m_firstExpressionInsideIndexPointerp)
-                        ->v3warn(
-                            E_UNSUPPORTED,
-                            "Unsupported: Multiple expressions inside indices of complex "
-                            "expression in constraint\n"
-                                << (*m_firstExpressionInsideIndexPointerp)->warnContextPrimary()
-                                << nodep->warnOther() << "... Location of second expression\n"
-                                << nodep->warnContextSecondary());
-                }
-                *m_firstExpressionInsideIndexPointerp = nodep;
-                m_firstExpressionp = nodep;
-            }
         }
 
         AstMemberRef* accessTree() { return m_topNestedArrayMemberRefp; }
@@ -2667,9 +2646,8 @@ private:
                         m_topNestedArrayMemberRefp = nullptr);
         }
 
-        NestedAccessPath(AstMemberRef* topMemberRefp, AstNode** pointerToFirstExprp)
-            : m_topNestedArrayMemberRefp{topMemberRefp}
-            , m_firstExpressionInsideIndexPointerp{pointerToFirstExprp} {}
+        explicit NestedAccessPath(AstMemberRef* topMemberRefp)
+            : m_topNestedArrayMemberRefp{topMemberRefp} {}
         ~NestedAccessPath() {
             // Not registered, as for a state expression or an already written variable
             if (m_topNestedArrayMemberRefp) {
@@ -2677,10 +2655,6 @@ private:
                                m_topNestedArrayMemberRefp);
             }
             if (m_nestedNameFormatp) {
-                // The recorded part is in the format being freed. This live helper is the only
-                // writer of the slot while it exists, and a nested constraint restores the slot
-                // before returning, so the slot still holds the part recorded here.
-                if (m_firstExpressionp) *m_firstExpressionInsideIndexPointerp = nullptr;
                 VL_DO_CLEAR(m_nestedNameFormatTopp->deleteTree(),
                             m_nestedNameFormatTopp = nullptr);
                 m_nestedNameFormatp = nullptr;
@@ -7695,6 +7669,22 @@ private:
         if (width <= 16) return 16;
         return VL_WORDS_I(width) * VL_EDATASIZE;
     }
+    // Key of index or key indexp in the name of a variable of a nested access path: the index
+    // as written, so variables of different indices have different names, with the characters
+    // other than identifier characters in hex, as the name is emitted in a C string
+    static std::string indexKey(const AstNode* indexp) {
+        std::ostringstream os;
+        V3EmitV::verilogForTree(indexp, os);
+        std::string key;
+        for (const char c : os.str()) {
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '_') {
+                key += c;
+            } else {
+                key += "%" + cvtToHex(static_cast<uint32_t>(static_cast<unsigned char>(c)));
+            }
+        }
+        return key;
+    }
     // Format of an array index or key in SMT names, normalized to standard bit widths
     static std::string keyHexFormat(const AstNodeDType* const keyDtp) {
         if (!keyDtp->isIntegralOrPacked()) return "%32x";  // String key
@@ -7706,7 +7696,7 @@ private:
             AstNodeExpr* const bitFormatp = new AstSFormatF{bitp->fileline(), fmt, false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{indexp->fileline(), "%s.%s", false, bitFormatp};
-            m_nestedAccessp->addVarNamePart(herep, indexp->name());
+            m_nestedAccessp->addVarNamePart(herep, indexKey(indexp));
         }
     }
     void visit(AstAssocSel* nodep) override {
@@ -8289,21 +8279,7 @@ private:
                                                 false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{nodep->fileline(), "%s.%s", false, bitFormatp};
-            // The index, under the truncation above
-            const AstNodeExpr* const namedp = VN_IS(bitp, Sel) ? VN_AS(bitp, Sel)->fromp() : bitp;
-            const AstSub* const subp = VN_CAST(namedp, Sub);
-            const AstAdd* const addp = VN_CAST(namedp, Add);
-            if (subp && VN_IS(subp->lhsp(), VarRef) && VN_IS(subp->rhsp(), Const)) {
-                // A variable index into an array with a nonzero low bound
-                m_nestedAccessp->addVarNamePart(herep,
-                                                subp->lhsp()->name() + "-" + subp->rhsp()->name());
-            } else if (addp && VN_IS(addp->lhsp(), VarRef) && VN_IS(addp->rhsp(), Const)) {
-                // Or a negative one
-                m_nestedAccessp->addVarNamePart(herep,
-                                                addp->lhsp()->name() + "+" + addp->rhsp()->name());
-            } else {
-                m_nestedAccessp->addVarNamePart(herep, namedp->name());
-            }
+            m_nestedAccessp->addVarNamePart(herep, indexKey(bitp));
             if (indexIsRand) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Randomized index in complex expression");
@@ -8591,8 +8567,7 @@ private:
                 if (elemDtp && VN_IS(elemDtp, ClassRefDType)) {
                     const bool isSimple = nodep->fromp() == rootNodep && VN_IS(selArrayp, VarRef);
                     if (!isSimple && !m_nestedAccessp) {
-                        m_nestedAccessp = new NestedAccessPath(nodep->cloneTree(false),
-                                                               &m_firstExpressionInsideIndexp);
+                        m_nestedAccessp = new NestedAccessPath{nodep->cloneTree(false)};
                         AstSFormatF* const formatp
                             = new AstSFormatF{fl, nodep->name(), false, nullptr};
                         m_nestedAccessp->addVarNamePart(
@@ -9835,7 +9810,6 @@ private:
         // call.  Conditional occurrences (if / implication body) are moved out
         // of the folded 'if' by hoistGuardedSofts(), so anything seen here is
         // unconditional.
-        VL_RESTORER(m_firstExpressionInsideIndexp);
         VL_RESTORER(m_guardItemp);
         VL_RESTORER(m_inSoftItem);
         m_inSoftItem = nodep->isSoft();
