@@ -59,6 +59,19 @@ class Driver;
   endtask
 endclass
 
+// A modport of a typedef and of a type parameter value
+typedef virtual my_if.signal_mp sig_vif_t;
+
+class TypedMonitor #(
+    type VIF = virtual my_if.passive_mp
+);
+  VIF vif;
+
+  function void connect(Context cntxt);
+    vif = cntxt.vif.passive_mp;
+  endfunction
+endclass
+
 class Reader;
   virtual my_if.signal_mp sig;
 
@@ -106,6 +119,21 @@ module t;
 
     `checkh(m1.mp.mon_cb.data, 8'hCD);
     `checkh(r.sig.data, 8'hCD);
+
+    begin
+      automatic TypedMonitor #(virtual my_if.passive_mp) tm = new;
+      automatic TypedMonitor tdflt = new;
+      automatic sig_vif_t sv;
+      tm.connect(c);
+      tdflt.connect(c);
+      sv = c.vif.signal_mp;
+      d.drive(8'hEF);
+      @(posedge clk);
+      @(posedge clk);
+      `checkh(tm.vif.mon_cb.data, 8'hEF);
+      `checkh(tdflt.vif.mon_cb.data, 8'hEF);
+      `checkh(sv.data, 8'hEF);
+    end
 
     // Modport expressions through a virtual interface
     begin
