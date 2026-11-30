@@ -333,6 +333,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Classes of rand object members of the objects of rand handle arrays, whose members'
     // constraints are cloned into them
     std::unordered_set<const AstClass*> m_elemMemberClassps;
+    // Classes of the objects of rand handle arrays, into which the constraints of their globally
+    // constrained rand object members are cloned
+    std::unordered_set<const AstClass*> m_elemClassps;
+    // Constraints cloned into them so, see cloneMemberConstraintsOfElems
+    std::unordered_set<const AstConstraint*> m_elemMemberClonedps;
     // Dropped constraint items already reported
     std::unordered_set<const AstNode*> m_droppedReportedps;
     bool m_solvesElemArrays
@@ -419,8 +424,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return !hierarchyReaches(m_constraintClassp, declClassp, visited);
     }
     // Clone into classp the constraints of its IS_RANDOMIZED_GLOBAL members, which classp's
-    // randomize() solves
-    void cloneGlobalMemberConstraints(AstClass* classp, FileLine* fl) {
+    // randomize() solves; if forElems, not those of a member whose class has a derived class
+    // declaring constraints, as its object's constraints may not be those of its class, nor of
+    // one whose constraints read the size of an array, which a member's solve does not give
+    void cloneGlobalMemberConstraints(AstClass* classp, FileLine* fl, bool forElems = false) {
         classp->foreachMember([&](AstClass* const containingClassp, AstVar* const memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
@@ -428,6 +435,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!classRefp || !classRefp->classp()) return;
             AstClass* const memberClassp = classRefp->classp();
             if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL) return;
+            if (forElems && (derivedConstrains(memberClassp) || readsArraySize(memberClassp)))
+                return;
             memberVarp->globalConstrained(true);
             // Clone constraints from this IS_RANDOMIZED_GLOBAL member class
             AstVarRef* rootVarRefp
@@ -443,6 +452,78 @@ class RandomizeMarkVisitor final : public VNVisitor {
             // Delete the temporary VarRef created for constraint cloning
             VL_DO_DANGLING(rootVarRefp->deleteTree(), rootVarRefp);
         });
+    }
+    // Clone into elemClassp, the class of the objects of a rand handle array, the constraints of
+    // its globally constrained rand object members. Not those a containing object solving the
+    // objects clones (cloneElementConstraints): then the members are randomized by their own
+    // randomize() (newElemObjectsRandp).
+    void cloneMemberConstraintsOfElems(AstClass* elemClassp, FileLine* fl) {
+        std::unordered_set<const AstConstraint*> ownps;
+        elemClassp->foreachMember(
+            [&](AstClass*, AstConstraint* const constrp) { ownps.emplace(constrp); });
+        cloneGlobalMemberConstraints(elemClassp, fl, true);
+        elemClassp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
+            if (ownps.count(constrp)) return;
+            m_elemMemberClonedps.emplace(constrp);
+            guardNullObjects(constrp);
+        });
+    }
+    // Make the items of constrp, cloned from the constraints of a rand object member, apply
+    // only while the handles through which they read are not null: there is no object through
+    // a null handle, so none of its constraints apply (IEEE 1800-2023 18.5.8)
+    static void guardNullObjects(AstConstraint* constrp) {
+        std::vector<std::pair<int, AstNodeExpr*>> handles;  // With their depth
+        int maxDepth = 0;
+        constrp->foreach([&](AstNodeExpr* exprp) {
+            const AstMemberRef* const fieldp = VN_CAST(exprp->backp(), MemberRef);
+            const AstVar* const varp = handleVarp(exprp);
+            if (!fieldp || fieldp->fromp() != exprp || !varp) return;
+            for (const auto& handle : handles)
+                if (handle.second->sameTree(exprp)) return;
+            handles.emplace_back(memberDepth(exprp), exprp);
+            maxDepth = std::max(maxDepth, handles.back().first);
+        });
+        if (handles.empty()) return;
+        // All but solve-before items, which only order the solve
+        AstNodeConstraintItem* itemsp = nullptr;
+        for (AstNode *itemp = constrp->itemsp(), *nextp; itemp; itemp = nextp) {
+            nextp = itemp->nextp();
+            if (VN_IS(itemp, ConstraintBefore)) continue;
+            itemsp = AstNode::addNext(itemsp, VN_AS(itemp->unlinkFrBack(), NodeConstraintItem));
+        }
+        if (!itemsp) return;
+        // Outermost first, each handle once
+        std::vector<AstNodeExpr*> condps;
+        for (int depth = 0; depth <= maxDepth; ++depth)
+            for (const auto& handle : handles)
+                if (handle.first == depth) condps.push_back(newNonNullp(handle.second));
+        for (auto it = condps.rbegin(); it != condps.rend(); ++it)
+            itemsp = new AstConstraintIf{(*it)->fileline(), *it, itemsp, nullptr};
+        constrp->addItemsp(itemsp);
+    }
+    // The variable of exprp if a reference to a rand class handle member, else nullptr
+    static const AstVar* handleVarp(const AstNodeExpr* exprp) {
+        const AstVar* varp = nullptr;
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) varp = refp->varp();
+        if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) varp = refp->varp();
+        const bool handle = varp && varp->isClassMember() && !varp->lifetime().isStatic()
+                            && varp->rand().isRandomizable()
+                            && VN_IS(varp->dtypep()->skipRefp(), ClassRefDType);
+        return handle ? varp : nullptr;
+    }
+    // The number of member selects of exprp
+    static int memberDepth(const AstNodeExpr* exprp) {
+        int depth = 0;
+        while (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            exprp = selp->fromp();
+            ++depth;
+        }
+        return depth;
+    }
+    // Whether exprp, a class handle, is not null
+    static AstNodeExpr* newNonNullp(AstNodeExpr* exprp) {
+        return new AstNeq{exprp->fileline(), exprp->cloneTreePure(false),
+                          new AstConst{exprp->fileline(), AstConst::Null{}}};
     }
     // Clone into the classes of the rand object members of the objects of a rand handle array
     // of class elemClassp the constraints of their members, once each
@@ -480,9 +561,17 @@ class RandomizeMarkVisitor final : public VNVisitor {
                             markMembers(rclassp);
                             markDerived(rclassp);
                         }
-                        // The objects' rand object members are randomized by their own
-                        // randomize() (newElemObjectsRandp), which solves their members
-                        if (classRefp != varDtypep) cloneElemMemberConstraints(rclassp);
+                        if (classRefp != varDtypep) {
+                            // The objects' rand object members are randomized by their own
+                            // randomize() (newElemObjectsRandp), which solves their members
+                            cloneElemMemberConstraints(rclassp);
+                            // The objects themselves, where the containing object does not
+                            // solve them, by theirs, which solves their globally constrained
+                            // rand object members, as a randomize() call of the class does
+                            if (m_elemClassps.insert(rclassp).second) {
+                                cloneMemberConstraintsOfElems(rclassp, varp->fileline());
+                            }
+                        }
                     }
                     // If the class is randomized inline, all members use rand mode
                     if (nodep->user1() == IS_RANDOMIZED_INLINE) {
@@ -630,6 +719,30 @@ class RandomizeMarkVisitor final : public VNVisitor {
         for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp())
             declares |= VN_IS(itemp, Constraint) && names.count(itemp->name());
         return declares;
+    }
+    // Whether a class derived from classp, or from one derived from it, declares a constraint
+    bool derivedConstrains(const AstClass* classp) const {
+        bool constrains = false;
+        if (m_allDerivedMap.count(classp)) {
+            for (const AstClass* const derivedp : m_allDerivedMap.at(classp))
+                constrains |= declaresAnyConstraint(derivedp) || derivedConstrains(derivedp);
+        }
+        return constrains;
+    }
+    // Whether a constraint of classp reads the size of an array
+    static bool readsArraySize(const AstClass* classp) {
+        return classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
+            return constrp->exists([](const AstCMethodHard* methodp) {
+                return methodp->method() == VCMethod::DYN_SIZE
+                       || methodp->method() == VCMethod::ASSOC_SIZE;
+            });
+        });
+    }
+    // Whether classp declares a constraint of its own
+    static bool declaresAnyConstraint(const AstClass* classp) {
+        for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp())
+            if (VN_IS(itemp, Constraint)) return true;
+        return false;
     }
     // Whether a class derived from classp overrides a constraint named in names
     bool derivedOverrides(const AstClass* classp,
@@ -785,6 +898,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         std::vector<AstConstraint*> constrps;
         std::map<std::string, size_t> nameIndex;
         elemDtp->classp()->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
+            if (m_elemMemberClonedps.count(constrp)) return;
             const auto pair = nameIndex.emplace(constrp->name(), constrps.size());
             if (pair.second) {
                 constrps.push_back(constrp);
