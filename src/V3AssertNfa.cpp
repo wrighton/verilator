@@ -2076,17 +2076,6 @@ private:
         collectOrOperands(nodep, opps);
         return opps.size() > MAX_FIXED_OR_OPERANDS;
     }
-    // Whether nodep follows a ranged delay, so that one attempt starts it on several ticks
-    static bool followsRangeDelay(const AstNode* nodep) {
-        for (const AstNode* abovep = nodep->aboveLoopp(); abovep;
-             nodep = abovep, abovep = abovep->aboveLoopp()) {
-            const AstSExpr* const sexprp = VN_CAST(abovep, SExpr);
-            if (!sexprp || nodep != sexprp->exprp()) continue;
-            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
-            if (delayp && delayp->isRangeDelay()) return true;
-        }
-        return false;
-    }
     // Build merge vertex for SOr / LogOr: both branches feed into one vertex.
     BuildResult buildOrMerge(AstNodeExpr* lhsp, AstNodeExpr* rhsp, SvaStateVertex* entryVtxp,
                              FileLine* flp, bool wantBoolLeaf) {
@@ -2140,15 +2129,6 @@ private:
                     return BuildResult::failWithError();
                 }
             }
-        }
-        const AstNode* const orp = lhsp->backp();
-        if (canFail && !wantBoolLeaf && !m_isNegated && !m_isSeqEvent && !m_inAndCombiner
-            && (hasMultiCycleExpr(lhsp) || hasMultiCycleExpr(rhsp)) && fixedLength(lhsp) > 0
-            && fixedLength(lhsp) == fixedLength(rhsp) && !VN_IS(orp->backp(), SOr)
-            && !followsRangeDelay(orp)) {
-            // Operands of one length have one match end, as a later step needs
-            const BuildResult fixedOr = buildFixedSeqOrProp(lhsp, rhsp, entryVtxp, flp);
-            if (fixedOr.valid() || fixedOr.errorEmitted) return fixedOr;
         }
         // Negated, each operand end the merge vertex below records fails the attempt again
         // (IEEE 1800-2023 16.12.3), unless every operand ends on the same tick. Quadratic in the
@@ -10934,7 +10914,15 @@ class AssertNfaVisitor final : public VNVisitor {
         findAttemptKinds(*treep, implications, other);
         // An implication split by the lengths of its antecedent has a pass of each attempt
         const bool lengthsSplit = treep->lengthsJoin || treep->antSeqp;
-        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp)
+        // The merged automaton does not lower a sequence 'or' of a multi-cycle operand inside
+        // another operator of the sequence of an asserted property or of its consequent (IEEE
+        // 1800-2023 16.9.7)
+        const AstImplication* const bodyImplp = VN_CAST(bodyp, Implication);
+        const AstNodeExpr* const seqp
+            = bodyImplp ? (bodyImplp->isFollowedBy() ? nullptr : bodyImplp->rhsp())
+                        : (treep->kind == SvaAttemptNode::Kind::SEQUENCE ? bodyp : nullptr);
+        const bool innerOr = !cover && seqp && hasInnerMultiCycleOr(seqp);
+        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
             && (cover || !implications || (!other && implications < 2))
             && (cover || (!isVarLenSequence(*treep) && !lengthsSplit))) {
             return nullptr;
@@ -11303,6 +11291,15 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool countsWaitingFailures(const PropertyParts& parts, const AstNodeExpr* bodyp) {
         return waitingAntecedent(parts) && oneThreadPerAttempt(parts.triggerExprp, false)
                && oneThreadPerConsequent(bodyp);
+    }
+    // Whether a sequence has, below the 'or's at its top, an 'or' of a multi-cycle operand
+    static bool hasInnerMultiCycleOr(const AstNodeExpr* nodep) {
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return hasInnerMultiCycleOr(orp->lhsp()) || hasInnerMultiCycleOr(orp->rhsp());
+        }
+        return nodep->exists([](const AstSOr* orp) {
+            return hasMultiCycleExpr(orp->lhsp()) || hasMultiCycleExpr(orp->rhsp());
+        });
     }
     // Whether nodep has a wait with no length bound: a goto or nonconsecutive repetition, or a
     // consecutive repetition or cycle delay with no upper bound

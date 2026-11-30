@@ -9,16 +9,16 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A sequence 'or' with an operand of no length bound inside another operator: an attempt passes
-// on its first match, and fails once every operand has failed (IEEE 1800-2023 16.9.7, 16.12.7,
-// 16.14.3). Each tick's failures of the assertions and covers of the covers are checked against a
-// model of each attempt.
+// A sequence 'or' with a multi-cycle operand, of no length bound or of a bound one, inside another
+// operator: an attempt passes on its first match, and fails once every operand has failed (IEEE
+// 1800-2023 16.9.7, 16.12.7, 16.14.3). Each tick's failures of the assertions and covers of the
+// covers are checked against a model of each attempt.
 module t (
     input clk
 );
   localparam int END = 90;
   localparam int NEVER = 1 << 20;
-  localparam int ROWS = 6;
+  localparam int ROWS = 9;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8d_d70a4497;
   wire a = crc[0] | crc[3];
@@ -47,8 +47,17 @@ module t (
   cover property (@(posedge clk) disable iff (cyc > END)
                   a |-> ##1 b ##0 ((c [*1:$]) or (!d)) ##1 (e || f))
     ++got[5][$sampled(cyc)];
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |-> b ##1 ((!d) or (c [*1:2])) ##1 (e || f))
+  else ++got[6][$sampled(cyc)];
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |=> ((b ##1 c) or (!d)) ##0 (e || f))
+  else ++got[7][$sampled(cyc)];
+  assert property (@(posedge clk) disable iff (cyc > END) a ##0 ((c [*2]) or (b ##1 c)) ##1 e)
+  else ++got[8][$sampled(cyc)];
 
-  // An operand starting at t: c [*min:$] (kind 0), !d (kind 1) or ##[min:$] d (kind 2). Sets
+  // An operand starting at t: c [*min:$] (kind 0), !d (kind 1), ##[min:$] d (kind 2), c [*1:2]
+  // (kind 3), b ##1 c (kind 4) or c [*2] (kind 5). Sets
   // the ticks it matches on in hits, before the end of the trace, and the tick it dies on: -1
   // if it ends with its matches, NEVER if it may still match at the end of the trace.
   function automatic void operand(input int kind, input int min, input int t,
@@ -66,6 +75,20 @@ module t (
     end else if (kind == 1) begin
       if (!hd[t]) hits[t] = 1;
       else death = t;
+    end else if (kind == 3) begin
+      if (!hc[t]) death = t;
+      else begin
+        hits[t] = 1;
+        if (hc[t+1]) hits[t+1] = 1;
+      end
+    end else if (kind == 4) begin
+      if (!hb[t]) death = t;
+      else if (!hc[t+1]) death = t + 1;
+      else hits[t+1] = 1;
+    end else if (kind == 5) begin
+      if (!hc[t]) death = t;
+      else if (!hc[t+1]) death = t + 1;
+      else hits[t+1] = 1;
     end else begin
       death = NEVER;
       for (int u = t + min; u < END + 8; ++u) if (hd[u]) hits[u] = 1;
@@ -145,6 +168,25 @@ module t (
         else begin
           r = resolve(s, 0, 1, 2, 2, 1, 0, passed);
           if (r <= END && !passed) ++exp[3][r];
+        end
+        // Row 6
+        if (!hb[s]) ++exp[6][s];
+        else begin
+          r = resolve(s + 1, 1, 0, 3, 0, 1, 0, passed);
+          if (r <= END && !passed) ++exp[6][r];
+        end
+        // Row 7
+        r = resolve(s + 1, 4, 0, 1, 0, 0, 0, passed);
+        if (r <= END && !passed) ++exp[7][r];
+      end
+      // Row 8, of the sequence, attempted on each tick
+      for (int s = 0; s <= END; ++s) begin
+        int r;
+        bit passed;
+        if (!ha[s]) ++exp[8][s];
+        else begin
+          r = resolve(s, 5, 0, 4, 0, 1, 1, passed);
+          if (r <= END && !passed) ++exp[8][r];
         end
       end
       for (int i = 0; i < ROWS; ++i) begin
