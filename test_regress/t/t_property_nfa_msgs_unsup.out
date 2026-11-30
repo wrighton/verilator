@@ -21,36 +21,27 @@
       |                                             ^~
                    ... For warning description see https://verilator.org/warn/COVERIGN?v=latest
                    ... Use "/* verilator lint_off COVERIGN */" and lint_on around source to disable this message.
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:51:44: Unsupported: Bounded ranged cycle delay in a sequence prefix
-   51 |   assert property (@(posedge clk) a |-> (1 ##[1:3] b) ##1 c);
-      |                                            ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:52:42: Unsupported: Bounded ranged cycle delay in a sequence prefix
-   52 |   assert property (@(posedge clk) a |-> (##[0:1] b) ##1 c);
-      |                                          ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:53:44: Unsupported: Bounded ranged cycle delay in a sequence prefix
-   53 |   assert property (@(posedge clk) a |-> (1 ##[1:258] b) ##1 c);
-      |                                            ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:55:13: Unsupported: Bounded ranged cycle delay in a sequence prefix
-   55 |       a |-> ##[1:2] (a | b | c | d | e) ##1 (a | b | c | d | e));
-      |             ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:59:43: Unsupported: sequence antecedent of an implication in a negated property
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:52:58: Unsupported: Bounded ranged cycle delay in a sequence prefix
+   52 |   assert property (@(posedge clk) a |-> (c throughout (1 ##[1:3] b)) ##1 c);
+      |                                                          ^~
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:56:43: Unsupported: sequence antecedent of an implication in a negated property
                                                        : ... note: In instance 't'
-   59 |   assert property (@(posedge clk) not ((a ##[1:$] b) |=> c));
+   56 |   assert property (@(posedge clk) not ((a ##[1:$] b) |=> c));
       |                                           ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:43: Unsupported: implication inside another property operator in a negated property
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:57:43: Unsupported: implication inside another property operator in a negated property
                                                        : ... note: In instance 't'
-   60 |   assert property (@(posedge clk) not ((a |=> b [* 1:$]) or c));
+   57 |   assert property (@(posedge clk) not ((a |=> b [* 1:$]) or c));
       |                                           ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:63:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
                                                        : ... note: In instance 't'
-   63 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
+   60 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
       |                                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:63:83: Unsupported: 'not' of a multi-cycle operand inside another property operator
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:83: Unsupported: 'not' of a multi-cycle operand inside another property operator
                                                        : ... note: In instance 't'
-   63 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
+   60 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
       |                                                                                   ^~~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:66:37: Unsupported: property 'or' with an operand ending in a ranged delay
-   66 |   assert property (@(posedge clk) a or (b [* 1:$] ##[1:2] c));
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:63:37: Unsupported: property 'or' with an operand ending in a ranged delay
+   63 |   assert property (@(posedge clk) a or (b [* 1:$] ##[1:2] c));
       |                                     ^~
 %Error: t/t_property_nfa_msgs_unsup.v:40:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
