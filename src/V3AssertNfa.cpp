@@ -10111,7 +10111,14 @@ class AssertNfaVisitor final : public VNVisitor {
             return ep->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); });
         };
         if (hasSeq(untilp->lhsp()) || hasSeq(untilp->rhsp())) return false;
-        return true;
+        // Nor of a sampled value function, whose attempts on one tick the lowering of
+        // V3AssertPre merges, while the NFA lowering tells them apart
+        const auto hasSampled = [](const AstNodeExpr* ep) {
+            return ep->exists([](const AstNodeExpr* np) {
+                return VN_IS(np, Past) || VN_IS(np, Rose) || VN_IS(np, Fell) || VN_IS(np, Stable);
+            });
+        };
+        return !hasSampled(untilp->lhsp()) && !hasSampled(untilp->rhsp());
     }
 
     struct PropertyParts final {
@@ -11519,6 +11526,12 @@ class AssertNfaVisitor final : public VNVisitor {
             && isStrongBooleanLiveness(bodyp)) {
             return true;
         }
+        // An until consequent after an antecedent that is not a boolean, whose wait the merged
+        // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
+        if (parts.hasImplication && !parts.isFollowedBy && VN_IS(bodyp, Until)
+            && !isBoolean(parts.triggerExprp)) {
+            return true;
+        }
         // The passes of a consequent of a repetition range the lowering per attempt does not
         // take, as with an empty match grouped next to a cycle delay, of matches of several
         // lengths an attempt, which the merged automaton passes at each (IEEE 1800-2023 16.12.6,
@@ -11924,16 +11937,51 @@ class AssertNfaVisitor final : public VNVisitor {
             = negated && (!isBoolean(seqBodyp) || countsPasses)
               && (countsPasses || !(VN_IS(seqBodyp, Until) || VN_IS(seqBodyp, Eventually))
                   || !oneThreadPerAttempt(parts.triggerExprp, false));
+        // An implication into an implication of an antecedent that is not a boolean, into an
+        // until, as nexttime [N] is, is `(a ##0 s) |-> p` for `a |-> (s |-> p)`, and
+        // `(a ##1 s) |-> p` for `a |=> (s |-> p)`, vacuous as the antecedent of either does not
+        // match (IEEE 1800-2023 16.12.7), which attempt groups tell apart
+        PropertyParts groupParts = parts;
+        AstNodeExpr* groupBodyp = seqBodyp;
+        AstNodeExpr* flatTriggerp = nullptr;
+        if (!negated && parts.hasImplication && !parts.isFollowedBy) {
+            bool multiCycle = false;
+            const AstNodeExpr* bodyp = seqBodyp;
+            while (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
+                if (implp->isFollowedBy()) break;
+                multiCycle = multiCycle || !isBoolean(implp->lhsp());
+                bodyp = implp->rhsp();
+            }
+            if (multiCycle && VN_IS(bodyp, Until)) {
+                flatTriggerp = parts.triggerExprp->cloneTreePure(false);
+                bool overlapped = parts.isOverlapped;
+                while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
+                    FileLine* const iflp = implp->fileline();
+                    AstDelay* const delayp
+                        = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
+                    flatTriggerp = new AstSExpr{iflp, flatTriggerp, delayp,
+                                                implp->lhsp()->cloneTreePure(false)};
+                    flatTriggerp->dtypeSetBit();
+                    overlapped = implp->isOverlapped();
+                    groupBodyp = implp->rhsp();
+                }
+                groupParts.triggerExprp = flatTriggerp;
+                groupParts.isOverlapped = overlapped;
+                groupParts.seqExprp = groupBodyp;
+            }
+        }
         m_groupsRefused = false;
         const bool groupsPicked
             = (!negated || groupsNegate(parts)) && !propertyControlp
               && (negatedGroups
-                  || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
+                  || needsAttemptGroups(groupParts, groupBodyp,
+                                        assertAssertp && assertAssertp->passsp(),
                                         coverp != nullptr, assertAssertp != nullptr));
-        if (groupsPicked
-            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
-            return;
-        }
+        const bool grouped = groupsPicked
+                             && lowerAttemptGroups(assertp, groupParts, groupBodyp, senTreep,
+                                                   disableExprp, negated);
+        if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
+        if (grouped) return;
         // The merged automaton does not count apart the attempts of what attempt groups refuse:
         // the obligations of an implication in the consequent, after an antecedent of several
         // matches or with pass actions or a cover counted by attempt (IEEE 1800-2023 16.12.7),
