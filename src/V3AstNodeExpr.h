@@ -334,6 +334,8 @@ private:
     bool m_pli = false;  // Pli system call ($name)
     bool m_superReference = false;  // Called with super reference
     bool m_inAssertAction = false;  // In the action block of an immediate assertion
+    // A simple name found upwards (IEEE 1800-2023 23.8), may refer to a task of each instance
+    bool m_upward = false;
     VIsCached m_purity;  // Pure state
 
 protected:
@@ -366,6 +368,8 @@ public:
     void superReference(bool flag) { m_superReference = flag; }
     bool inAssertAction() const { return m_inAssertAction; }
     void inAssertAction(bool flag) { m_inAssertAction = flag; }
+    bool upward() const { return m_upward; }
+    void upward(bool flag) { m_upward = flag; }
     bool isPure() override;
     bool isUnlikely() const override { return m_taskp && m_taskp->isUnlikely(); }
     bool sameNode(const AstNode* samep) const override {
@@ -377,7 +381,7 @@ public:
                && inlinedDots() == asamep->inlinedDots()  //
                && pli() == asamep->pli()  //
                && containsGenBlock() == asamep->containsGenBlock()
-               && superReference() == asamep->superReference();
+               && superReference() == asamep->superReference() && upward() == asamep->upward();
     }
     string emitVerilog() final override { V3ERROR_NA_RETURN(""); }
     string emitC() final override { V3ERROR_NA_RETURN(""); }
