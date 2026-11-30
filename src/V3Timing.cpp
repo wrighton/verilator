@@ -1804,7 +1804,7 @@ class TimingControlVisitor final : public VNVisitor {
         // A handle array is not compared, so its whole writes always notify
         if (TimingHandleVisitor::isHandleArrayDType(lhsp->dtypep())) return nullptr;
         // A virtual interface handle is a C++ pointer, which has no value before its first write
-        // if not reset, as with an initializer, so it cannot be read before
+        // if not reset, so it cannot be read before
         if (!lhsp->varp()->needsCReset() && VN_IS(lhsp->dtypep()->skipRefp(), IfaceRefDType)) {
             return nullptr;
         }
