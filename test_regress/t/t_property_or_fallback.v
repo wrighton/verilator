@@ -47,7 +47,7 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) a |-> ((##1 b) or (##2 c)) ##1 a)
     ++passes[3];
   else ++fails[3];
-  // Known limit: 61 passes and 34 failures, where attempts pass 61 times and fail 140 times
+  // 61 passes and 140 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END)
       ((a ##1 b) or (b ##1 a)) intersect (c ##1 c))
     ++passes[4];
@@ -179,7 +179,7 @@ module t (
       `checkd(passes[3], 175);
       `checkd(fails[3], 26);
       `checkd(passes[4], 61);
-      `checkd(fails[4], 34);
+      `checkd(fails[4], 140);
       `checkd(passes[5], 129);
       `checkd(fails[5], 107);
       `checkd(passes[6], 186);
