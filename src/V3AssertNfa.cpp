@@ -52,6 +52,28 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace {
 
+// A local variable read per attempt: a read of a value assigned on the single thread of fixed
+// cycle delays from the attempt start, made after a range delay or in a composite operator, so
+// a constant number of cycles from its assignment only for one attempt. The read is a reference
+// to a marker variable until the lowering per attempt replaces it, for the attempt of each age,
+// with $past of the temp computing the value (see AssertNfaMatchItemVisitor); a property not
+// lowered per attempt reports it unsupported.
+struct SvaAttemptLocal final {
+    AstVar* tempp;  // Temp computing the value every cycle
+    uint32_t cycle;  // Cycle of the attempt it is assigned in
+    const AstNode* nodep;  // Where it became untimed, for the message
+    std::string msg;  // The message reporting it unsupported
+};
+using SvaAttemptLocals = std::unordered_map<const AstVar*, SvaAttemptLocal>;
+// Of the pass, null outside it
+SvaAttemptLocals* s_attemptLocalsp = nullptr;
+// Whether nodep reads a local variable per attempt
+bool readsAttemptLocal(const AstNode* nodep) {
+    if (!s_attemptLocalsp || s_attemptLocalsp->empty()) return false;
+    return nodep->exists(
+        [](const AstVarRef* refp) { return s_attemptLocalsp->count(refp->varp()) != 0; });
+}
+
 class SvaStateVertex;
 
 // Per-vertex algorithm data, stored via V3GraphVertex::userp() during lowering
@@ -5804,6 +5826,58 @@ private:
     static AstNodeExpr* newAttemptCondp(AstNodeExpr* condp) {
         return sampled(condp->width() == 1 ? condp : new AstRedOr{condp->fileline(), condp});
     }
+    // condp, which it takes, with its local variables read per attempt replaced by their values
+    // for the attempt of the age: $past of the temp computing the value by the cycles since its
+    // assignment. Before its assignment, not reached by the attempt, a read is zero.
+    static AstNodeExpr* newAttemptLocalsp(AstNodeExpr* condp, int age, AstSenTree* senTreep) {
+        if (!readsAttemptLocal(condp)) return condp;
+        std::vector<AstVarRef*> refps;
+        condp->foreach([&](AstVarRef* refp) {
+            if (s_attemptLocalsp->count(refp->varp())) refps.push_back(refp);
+        });
+        for (AstVarRef* const refp : refps) {
+            const SvaAttemptLocal& localr = s_attemptLocalsp->at(refp->varp());
+            FileLine* const flp = refp->fileline();
+            const int ticks = age - static_cast<int>(localr.cycle);
+            AstNodeExpr* newp;
+            if (ticks < 0) {
+                newp = new AstConst{flp, AstConst::DTyped{}, refp->dtypep()};
+            } else {
+                newp = new AstVarRef{flp, localr.tempp, VAccess::READ};
+                if (ticks) {
+                    AstPast* const pastp
+                        = new AstPast{flp, newp,
+                                      new AstConst{flp, AstConst::WidthedValue{}, 32,
+                                                   static_cast<uint32_t>(ticks)},
+                                      senTreep->cloneTree(true), /* propertyTiming */ true};
+                    pastp->dtypeFrom(newp);
+                    newp = pastp;
+                }
+            }
+            if (refp == condp) {
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+                return newp;
+            }
+            refp->replaceWith(newp);
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+        return condp;
+    }
+    // The sampled boolean value of condp, which it takes, for the attempt of the age
+    static AstNodeExpr* newAttemptCondAtp(const AttemptCtx& a, AstNodeExpr* condp, int age) {
+        return newAttemptCondp(newAttemptLocalsp(condp, age, a.c.senTreep));
+    }
+    // A vector of the sampled boolean value of condp, which it takes, for the attempt of each age
+    static AstNodeExpr* newAttemptAllCondp(const AttemptCtx& a, AstNodeExpr* condp) {
+        if (!readsAttemptLocal(condp)) return newAttemptAllp(a, newAttemptCondp(condp));
+        AstNodeExpr* vecp = nullptr;
+        for (int age = 0; age < a.width; ++age) {
+            AstNodeExpr* const bitp = newAttemptCondAtp(a, condp->cloneTreePure(false), age);
+            vecp = vecp ? new AstConcat{a.c.flp, bitp, vecp} : bitp;
+        }
+        VL_DO_DANGLING(condp->deleteTree(), condp);
+        return vecp;
+    }
 
     // The attempt that started startOffset ticks ago, if startVarp holds
     AstNodeExpr* newAttemptStartp(const AttemptCtx& a, int startOffset, AstVar* startVarp) {
@@ -5811,15 +5885,15 @@ private:
         return new AstAnd{flp, newAttemptBitp(a, startOffset),
                           newAttemptAllp(a, new AstVarRef{flp, startVarp, VAccess::READ})};
     }
-    // The sampled conjunction of the checks of a tick
-    static AstNodeExpr* newAttemptChecksp(FileLine* flp, const std::vector<AstNodeExpr*>& checks) {
-        AstNodeExpr* condp = new AstConst{flp, AstConst::BitTrue{}};
-        for (AstNodeExpr* const checkp : checks) condp = newAttemptAndCheckp(flp, condp, checkp);
+    // The sampled conjunction of the checks of a tick, for the attempt of the age
+    static AstNodeExpr* newAttemptChecksp(const AttemptCtx& a,
+                                          const std::vector<AstNodeExpr*>& checks, int age) {
+        AstNodeExpr* condp = new AstConst{a.c.flp, AstConst::BitTrue{}};
+        for (AstNodeExpr* const checkp : checks) {
+            condp = new AstLogAnd{a.c.flp, condp,
+                                  newAttemptCondAtp(a, SvaNfaBuilder::newLeafCondp(checkp), age)};
+        }
         return condp;
-    }
-    static AstNodeExpr* newAttemptAndCheckp(FileLine* flp, AstNodeExpr* condp,
-                                            AstNodeExpr* checkp) {
-        return new AstLogAnd{flp, condp, newAttemptCondp(SvaNfaBuilder::newLeafCondp(checkp))};
     }
     // failAtp with the attempt of the checks of a tick of a sequence starting startOffset ticks
     // after the attempt start added, if they do not hold
@@ -5828,7 +5902,7 @@ private:
                       const std::pair<const int, std::vector<AstNodeExpr*>>& offsetChecks) {
         FileLine* const flp = a.c.flp;
         const int k = startOffset + offsetChecks.first;
-        AstNodeExpr* const condp = newAttemptChecksp(flp, offsetChecks.second);
+        AstNodeExpr* const condp = newAttemptChecksp(a, offsetChecks.second, k);
         return new AstOr{
             flp, failAtp,
             new AstAnd{flp, newAttemptBitp(a, k), newAttemptAllp(a, new AstLogNot{flp, condp})}};
@@ -5895,14 +5969,16 @@ private:
         switch (seq.kind) {
         case Kind::BOOL: {
             if (!seq.condp) return start;
-            AstNodeExpr* const condp = newAttemptCondp(seq.condp->cloneTreePure(false));
             if (start.age >= 0) {
+                AstNodeExpr* const condp
+                    = newAttemptCondAtp(a, seq.condp->cloneTreePure(false), start.age);
                 return {
                     newAttemptTempp(a, new AstLogAnd{flp, newAttemptRefp(a, start.varp), condp}),
                     start.age};
             }
-            return {newAttemptTempp(a, new AstAnd{flp, newAttemptRefp(a, start.varp),
-                                                  newAttemptAllp(a, condp)}),
+            return {newAttemptTempp(
+                        a, new AstAnd{flp, newAttemptRefp(a, start.varp),
+                                      newAttemptAllCondp(a, seq.condp->cloneTreePure(false))}),
                     -1};
         }
         case Kind::CAT: return lowerAttemptCatSeq(a, seq, start, livep);
@@ -6059,7 +6135,8 @@ private:
         AstNodeExpr* failAtp = newAttemptBitp(a, -1);  // Attempt ages whose check does not hold
         for (const auto& checks : node.checks)
             failAtp = newAttemptFailAtp(a, failAtp, startOffset, checks);
-        AstNodeExpr* const lastCondp = newAttemptChecksp(flp, node.checks.rbegin()->second);
+        AstNodeExpr* const lastCondp = newAttemptChecksp(
+            a, node.checks.rbegin()->second, startOffset + node.checks.rbegin()->first);
         events.failp
             = newAttemptTempp(a, new AstAnd{flp, newAttemptRefp(a, pendingVarp), failAtp});
         events.succp = newAttemptTempp(
@@ -6114,8 +6191,8 @@ private:
         }
         FileLine* const flp = a.c.flp;
         const auto startRefp = [&]() { return new AstVarRef{flp, startVarp, VAccess::READ}; };
-        AstVar* const antVarp
-            = newAttemptTempp(a, newAttemptCondp(node.condp->cloneTreePure(false)));
+        AstVar* const antVarp = newAttemptTempp(
+            a, newAttemptCondAtp(a, node.condp->cloneTreePure(false), startOffset));
         AstNodeExpr* consStartp
             = new AstLogAnd{flp, startRefp(), new AstVarRef{flp, antVarp, VAccess::READ}};
         if (node.delay) {
@@ -6235,7 +6312,7 @@ private:
             a, new AstAnd{flp,
                           new AstAnd{flp, newAttemptRefp(a, startedp),
                                      new AstNot{flp, newAttemptRefp(a, resolvedRegp)}},
-                          newAttemptAllp(a, newAttemptCondp(node.condp->cloneTreePure(false)))});
+                          newAttemptAllCondp(a, node.condp->cloneTreePure(false))});
         AstVar* const livep
             = newAttemptTempp(a, new AstNot{flp, new AstOr{flp, newAttemptRefp(a, resolvedRegp),
                                                            newAttemptRefp(a, abortedp)}});
@@ -8387,6 +8464,12 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
     // every attempt
     bool m_guarded = false;
     uint32_t m_cycle = 0;  // Current cycle of the walk, only ever increasing
+    // The walk is still on the single thread of fixed cycle delays from the attempt start, so
+    // m_cycle is the cycle of the attempt
+    bool m_attemptTimed = true;
+    // Values assigned on that thread, untimed since, by variable: read per attempt
+    // (SvaAttemptLocal) by the lowering per attempt
+    std::unordered_map<const AstVar*, Value> m_attemptValues;
     uint32_t m_operand = 0;  // Operand walk walking: an operand of a composite operator
     uint32_t m_undoDepth = 0;  // Number of operands walked whose changes are undone
     bool m_operandStart = false;  // Next node visited is an operand of a composite operator
@@ -8411,8 +8494,37 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         for (const auto& itr : m_values) {
             setState(itr.first,
                      State{State::UNTIMED, m_operand, Untimed{nodep, whatp, fromAntecedent}});
+            if (m_attemptTimed && !itr.second.impure) {
+                m_attemptValues[itr.first] = itr.second;
+            } else {
+                m_attemptValues.erase(itr.first);
+            }
         }
         m_values.clear();
+        m_attemptTimed = false;
+    }
+    // Read nodep, of an untimed value, per attempt if it was assigned on the single thread of
+    // fixed cycle delays from the attempt start and is not reassigned since (see
+    // SvaAttemptLocal); false if it is not
+    bool readPerAttempt(AstVarRef* const nodep, const Untimed& untimedr) {
+        // A value is computed every cycle, not for an attempt
+        if (m_inItems) return false;
+        const auto it = m_attemptValues.find(nodep->varp());
+        if (it == m_attemptValues.end() || !s_attemptLocalsp) return false;
+        if (m_probe) return true;
+        // A variable reassigned since has its new value or state instead
+        Value& valuer = it->second;
+        AstVar* const tempp = valueTempp(valuer);
+        FileLine* const flp = nodep->fileline();
+        AstVar* const markerp
+            = new AstVar{flp, VVarType::MODULETEMP, m_tempNames.get(nodep), nodep->dtypep()};
+        m_modp->addStmtsp(markerp);
+        s_attemptLocalsp->emplace(markerp, SvaAttemptLocal{tempp, valuer.cycle, untimedr.nodep,
+                                                           untimedMessage(untimedr)});
+        ++m_statReads;
+        nodep->replaceWith(new AstVarRef{flp, markerp, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
     }
     // The state of a variable, with an untimed value of an operand walk ended untracked
     State normalized(const State& stater) const {
@@ -8545,15 +8657,15 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         m_unsupportedMsg = msg;
     }
     void unsupportedUntimed(const Untimed& untimedr) {
+        unsupported(untimedr.nodep, untimedMessage(untimedr));
+    }
+    std::string untimedMessage(const Untimed& untimedr) const {
         if (m_inConsequent && untimedr.fromAntecedent) {
-            unsupported(untimedr.nodep, "Unsupported: property local variable used across "s
-                                            + untimedr.whatp
-                                            + " in consequent (IEEE 1800-2023 16.10)");
-        } else {
-            unsupported(untimedr.nodep, "Unsupported: local variable used across "s
-                                            + untimedr.whatp
-                                            + " in sequence (IEEE 1800-2023 16.10)");
+            return "Unsupported: property local variable used across "s + untimedr.whatp
+                   + " in consequent (IEEE 1800-2023 16.10)";
         }
+        return "Unsupported: local variable used across "s + untimedr.whatp
+               + " in sequence (IEEE 1800-2023 16.10)";
     }
     // A read of a variable assigned in an operand of a composite sequence operator
     void unsupportedUntrackedRead(AstNode* const nodep) {
@@ -8771,6 +8883,7 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
             if (!addItem(valuep, kindp)) return;
             m_values[lhsp->varp()] = Value{assignp->rhsp(), nullptr, m_cycle, !m_inConsequent,
                                            ordinal,         timed,   impure,  kindp};
+            m_attemptValues.erase(lhsp->varp());
             const bool inserted = m_valueps.emplace(ordinal, assignp->rhsp()).second;
             UASSERT_OBJ(inserted, assignp, "Assignment lowered twice");
             ++m_statValues;
@@ -9274,7 +9387,7 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         if (it == m_values.end()) {
             const State state = normalized(stateOf(nodep->varp()));
             if (state.kind == State::UNTIMED) {
-                unsupportedUntimed(state.untimed);
+                if (!readPerAttempt(nodep, state.untimed)) unsupportedUntimed(state.untimed);
             } else if (state.kind == State::UNTRACKED) {
                 unsupportedUntrackedRead(nodep);
             }  // Else reported after the walk
@@ -9319,6 +9432,23 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         if (m_inOperand || m_inItems) return;
         const AstConst* const constp = VN_CAST(nodep, Const);
         if (!constp || !constp->num().isNeqZero() || constp->num().isAnyXZ()) m_guarded = true;
+    }
+    // An implication nested on the walked thread is sequential: its antecedent's values flow
+    // into its consequent, starting on the tick of the antecedent's match, or the next one
+    // (IEEE 1800-2023 16.10, 16.12.7)
+    void visit(AstImplication* nodep) override {
+        ++m_statWork;
+        if (m_operandStart || m_inOperand || nodep->sentreep()) {
+            visit(static_cast<AstNodeExpr*>(nodep));
+            return;
+        }
+        markCondition(nodep);
+        iterateAndNextNull(nodep->lhsp());
+        if (m_failed) return;
+        if (!nodep->isOverlapped()) ++m_cycle;
+        VL_RESTORER(m_inConsequent);
+        m_inConsequent = true;
+        iterateAndNextNull(nodep->rhsp());
     }
     void visit(AstRand* nodep) override {
         if (m_randpsp) m_randpsp->push_back(nodep);
@@ -9848,6 +9978,7 @@ class AssertNfaVisitor final : public VNVisitor {
     AstSenItem* m_alwaysClockp = nullptr;  // Clock inferred from m_alwaysp
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_localValueNames{"__VnfaLocalValue"};  // Local variable value temps
+    SvaAttemptLocals m_attemptLocals;  // Local variables read per attempt, see SvaAttemptLocal
     AssertNfaFTaskInfo m_ftaskInfo;  // What functions and tasks do
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
     V3UniqueNames m_actionNames{"__VnfaAction"};  // Automatics of cloned actions
@@ -10067,6 +10198,18 @@ class AssertNfaVisitor final : public VNVisitor {
     // On a PropSpec-wrapped assertion whose NFA build failed with a semantic
     // error (errorEmitted), replace the body with a BitFalse const so later
     // passes see a well-formed AST. Returns true if replaced.
+    // Report the first local variable read per attempt in nodep as unsupported, if any
+    bool reportAttemptLocals(const AstNode* nodep) {
+        const AstVarRef* firstp = nullptr;
+        nodep->exists([&](const AstVarRef* refp) {
+            if (m_attemptLocals.count(refp->varp())) firstp = refp;
+            return firstp != nullptr;
+        });
+        if (!firstp) return false;
+        const SvaAttemptLocal& localr = m_attemptLocals.at(firstp->varp());
+        localr.nodep->v3warn(E_UNSUPPORTED, localr.msg);
+        return true;
+    }
     void replaceBodyOnBuildError(FileLine* flp, AstPropSpec* propSpecp, bool errorEmitted) {
         if (!errorEmitted) return;
         AstNode* const innerPropp = propSpecp->propp();
@@ -10873,7 +11016,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // A subroutine call of a match item or a future value is not on a tick of the attempt,
         // and a cover sequence counts each match. A local variable read is a sampled value of
         // a fixed number of ticks before (see AssertNfaMatchItemVisitor), the same for all the
-        // attempts reading it on a tick.
+        // attempts reading it on a tick, other than one read per attempt (SvaAttemptLocal),
+        // which only this lowering keeps apart.
         const bool cover = VN_IS(assertp, Cover);
         if ((!cover && !VN_IS(assertp, Assert)) || (cover && countsMatches(assertp))
             || bodyp->exists(
@@ -10902,7 +11046,7 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool passAttempts = assertAssertp && assertAssertp->passsp()
                                   && treep->kind == SvaAttemptNode::Kind::IMPLICATION
                                   && treep->lhsp && isVarLenSequence(*treep->lhsp);
-        const bool mergedTakes = !hasVarLenAnd(*treep)
+        const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (cover || !implications || (!other && implications < 2))
                                  && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
@@ -11723,6 +11867,12 @@ class AssertNfaVisitor final : public VNVisitor {
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
         }
+        // A local variable read per attempt needs the lowering per attempt
+        if (reportAttemptLocals(propp)) {
+            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+            replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+            return;
+        }
         // Attempt groups take each negated consequent other than a boolean, as the merged
         // automaton merges the obligations of its attempts, and a boolean one whose passes are
         // counted, which the merged automaton counts once a tick. Without them, a negated until
@@ -12107,9 +12257,18 @@ public:
             m_killEpochp = epochp;
             m_mayKill = true;
         }
+        s_attemptLocalsp = &m_attemptLocals;
         iterate(nodep);
+        // Every local variable read per attempt is lowered per attempt or reported above
+        if (!m_attemptLocals.empty()) {
+            nodep->foreach([&](const AstVarRef* refp) {
+                UASSERT_OBJ(!m_attemptLocals.count(refp->varp()), refp,
+                            "Local variable read per attempt left unlowered");
+            });
+        }
     }
     ~AssertNfaVisitor() override {
+        s_attemptLocalsp = nullptr;
         V3Stats::addStatSum("Assertions, local variable state summaries over limit",
                             m_ftaskInfo.statStateVarsUnknown);
         V3Stats::addStatSum("Assertions, NFA 'and' operand repetitions shortened",
