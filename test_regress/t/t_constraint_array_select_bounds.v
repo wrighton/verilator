@@ -10,8 +10,9 @@
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// An element selected out of range reads zero (IEEE 1800-2023 7.4.5); the expected values below
-// select only elements in range
+// An element selected out of range by a random index reads zero (IEEE 1800-2023 7.4.5); the
+// expected values below select only elements in range. Selected by a state index, it is an
+// evaluation error (IEEE 1800-2023 18.5.12).
 
 // verilator lint_off WIDTH
 
@@ -221,17 +222,20 @@ module t;
       end
     end
 
-    // Test: state indices out of range read zero
+    // Test: state indices out of range fail randomize()
     begin
       automatic StateIndex o = new;
       automatic int indices[$] = '{-3, -1, 0, 1, 2, 3, 4, 6, 32'h7fffffff};
       foreach (indices[n]) begin
+        automatic int inRange;
         o.i = indices[n];
         o.i8 = 8'(indices[n]);
         o.l = {8'(n % 2), 32'(indices[n])};
         o.s4 = 4'(indices[n]);
+        inRange = int'(o.i >= 0 && o.i < 2 && o.i8 < 2 && o.l < 2 && o.s4 >= 0 && o.s4 < 2);
         randomize_result = o.randomize();
-        `checkd(randomize_result, 1);
+        `checkd(randomize_result, inRange);
+        if (inRange == 0) continue;
         `checkh(o.y, o.i >= 0 && o.i < 4 ? 8'ha5 : 8'h0);
         `checkh(o.yc, o.i >= 0 && o.i < 4 ? 1'b0 : 1'b1);
         `checkh(o.yd, o.i >= 0 && o.i < 2 ? o.darr[o.i[0]] : 8'h0);
