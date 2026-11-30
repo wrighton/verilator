@@ -587,7 +587,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
-    VDouble0 m_statValueAssigns;  // Stat: continuous assignments of tristate variables
+    VDouble0 m_statValueAssigns;  // Stat: assignments of tristate variables to nets
     VDouble0 m_statValueNetReads;  // Stat: nets read by those, found tristate one by one
     VDouble0 m_statIfacePairs;  // External rank pairs, not individual drivers
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
@@ -2239,14 +2239,15 @@ class TristateVisitor final : public TristateBaseVisitor {
         return VN_IS(nodep, Const);
     }
     void markTristateValueAssigns(AstNodeModule* nodep) {
-        // A continuous assignment of a variable's value, z included, to a net drives the net
-        // with that variable's enable (IEEE 1800-2023 10.3.2), so the net is tristate if the
-        // variable is. The graph does not propagate a tristate variable to the logic reading
-        // it, so mark these assignments, then walk the graph again. So too for a tristate net of
-        // this module, whose enable is resolved from its drivers, including a net that a marked
-        // assignment makes tristate; but not for a port or a pulled net, whose enable does not
-        // include its pulls and other modules' drivers, nor for another net, which may be
-        // undriven. Only the assignments graphed, and not removed for a stronger driver.
+        // A continuous assignment of a variable's value, z included, to a net drives the net with
+        // that variable's enable (IEEE 1800-2023 10.3.2), so the net is tristate if the variable
+        // is; so does a blocking one, the update of a net from the clockvar of a clocking block
+        // output (IEEE 1800-2023 14.16). The graph does not propagate a tristate variable to the
+        // logic reading it, so mark these assignments, then walk the graph again. So too for a
+        // tristate net of this module, whose enable is resolved from its drivers, including a net
+        // that a marked assignment makes tristate; but not for a port or a pulled net, whose
+        // enable does not include its pulls and other modules' drivers, nor for another net, which
+        // may be undriven. Only the assignments graphed, and not removed for a stronger driver.
         std::unordered_set<const AstVar*> pulledps;
         nodep->foreach([&](const AstPull* pullp) {
             const AstNode* lhsp = pullp->lhsp();
@@ -2254,7 +2255,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (const AstVarRef* const refp = VN_CAST(lhsp, VarRef)) pulledps.insert(refp->varp());
         });
         struct Candidate final {
-            AstAssignW* m_assp;  // The assignment
+            AstNodeAssign* m_assp;  // The assignment
             const AstVar* m_lhsVarp;  // The net it assigns
             size_t m_pendingNets = 0;  // Nets it reads not yet tristate
             bool m_tristateRead = false;  // Reads something tristate
@@ -2262,7 +2263,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         std::vector<Candidate> candidates;
         // Candidates by each net they read not yet tristate
         std::unordered_map<const AstVar*, std::vector<size_t>> readerIndexes;
-        nodep->foreach([&](AstAssignW* assp) {
+        nodep->foreach([&](AstNodeAssign* assp) {
+            if (!VN_IS(assp, AssignW) && !VN_IS(assp, Assign)) return;
             if (!m_tgraph.isGraphed(assp) || m_tgraph.isTristate(assp)) return;
             const AstNode* lhsp = assp->lhsp();
             if (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
