@@ -1443,6 +1443,22 @@ class RandomizeMarkVisitor final : public VNVisitor {
                   && std::any_of(withIt->second.begin(), withIt->second.end(), referencesp));
         // Also those reading a rand static member
         if (!referenced && !readsRandStatic(elemDtp->classp())) return;
+        // An object of a derived class declaring constraints has those of its own class
+        // (IEEE 1800-2023 18.5.2): the solve merges each object by its class (see
+        // RandDispatch), for an array of this class of one dimension, not an associative one;
+        // and so the objects of the objects' rand class handles that dispatch, whose
+        // constraints the clones leave out (see cloneNestedConstraintsRecurse)
+        const AstNodeDType* const arrDtp = arrVarp->dtypep()->skipRefp();
+        const bool mergeable = !arrSelp && VN_IS(arrDtp->subDTypep()->skipRefp(), ClassRefDType)
+                               && !VN_IS(arrDtp, AssocArrayDType)
+                               && !VN_IS(arrDtp, WildcardArrayDType);
+        if (mergeable && m_dispatch.dispatches(elemDtp->classp())) {
+            m_dispatch.mergeElements(targetClassp, arrVarp);
+            return;
+        }
+        if (mergeable && !m_dispatch.mergedPaths(elemDtp->classp()).empty()) {
+            m_dispatch.mergeElements(targetClassp, arrVarp);
+        }
         const std::vector<AstConstraint*> constrps = constraints(elemDtp->classp());
         FileLine* const fl = arrVarp->fileline();
         for (AstConstraint* const constrp : constrps) {

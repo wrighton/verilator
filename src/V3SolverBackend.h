@@ -30,6 +30,7 @@
 #include <functional>
 #include <map>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -171,6 +172,9 @@ class RandDispatch final {
     // While constructing
     std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_derivedps;
     std::vector<const AstClass*> m_pending;  // Merged classes whose relations to merge
+    // Classes solving the objects of their arrays of class handles of dispatching classes, and
+    // the arrays: the objects are merged, not solved by clones (see V3SolverSmt)
+    mutable std::set<std::pair<const AstClass*, const AstVar*>> m_elemMergeps;
 
     // METHODS
     static bool declaresDispatch(const AstClass* classp) VL_MT_DISABLED;
@@ -192,6 +196,16 @@ public:
     // the holder's object is merged, as its handles' constraints are not cloned into it
     bool mergesHandle(const AstClass* holderClassp, const AstClass* handleClassp) const {
         return m_dispatchps.count(handleClassp) || m_mergedps.count(holderClassp);
+    }
+    // Whether objects of classp may be of a derived class declaring constraints, so dispatch
+    bool dispatches(const AstClass* classp) const { return m_dispatchps.count(classp); }
+    // Make the solve of holderClassp merge each object of its array arrVarp of class handles
+    void mergeElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
+        m_elemMergeps.emplace(holderClassp, arrVarp);
+    }
+    // Whether the solve of holderClassp merges the objects of its array arrVarp
+    bool mergesElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
+        return m_elemMergeps.count({holderClassp, arrVarp});
     }
     // Class of a rand class handle member, else nullptr
     static AstClass* randHandleClassp(const AstVar* varp) VL_MT_DISABLED;
