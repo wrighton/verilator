@@ -4601,9 +4601,14 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* const nonvacuousPassCountp = counts.nonvacuousPassCountp;
         AstNodeExpr* outputp;
         if (AstAssert* const assertAssertp = VN_CAST(assertp, Assert)) {
-            // Without 'else', a failure calls $error (IEEE 1800-2023 16.14.1), added here to be
-            // replayed for each attempt failing
-            if (!assertAssertp->failsp()) assertAssertp->addFailsp(newDefaultFailp(flp));
+            // Without any action, a failure calls $error (IEEE 1800-2023 16.14.1), added here to
+            // be replayed for each attempt failing. As in V3Assert, a pass action alone, which an
+            // explicit null 'else;' may follow, has no fail action.
+            if (!assertAssertp->failsp()) {
+                assertAssertp->addFailsp(assertAssertp->passsp()
+                                             ? new AstBegin{flp, "", nullptr, true}
+                                             : newDefaultFailp(flp));
+            }
             outputp = new AstEq{flp, failCountp->cloneTreePure(false),
                                 newTypedConstp(flp, failCountp->dtypep(), 0)};
             // The counts are of the attempts started with the actions on (IEEE 1800-2023
