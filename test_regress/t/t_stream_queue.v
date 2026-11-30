@@ -537,6 +537,21 @@ module t;
     `checks(s65_q.size(), 4);
     `checks_w(260, {>>{s65_q}}, {65'h1_0000_0000_0000_0012, 65'h65, 65'h2a,
                                  65'h1_0000_0000_0000_0078});
+    begin
+      bit b1_q[$];
+      bit r1_q[$];
+      bit [7:0] self_q[$];
+      // One-bit elements reversed in blocks of several bits, from the right, the last short
+      b1_q = '{1'b1, 1'b0, 1'b0, 1'b1, 1'b1, 1'b0, 1'b1, 1'b1, 1'b0, 1'b1};
+      r1_q = {<<4{b1_q}};
+      `checks(r1_q.size(), 10);
+      `checks_w(10, {>>{r1_q}}, 10'b1101_0110_10);
+      // A queue reversed into itself
+      self_q = '{8'h12, 8'h34, 8'h56};
+      self_q = {<<4{self_q}};
+      `checks(self_q.size(), 3);
+      `checks_w(24, {>>{self_q}}, 24'h654321);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
 
