@@ -1,0 +1,5 @@
+%Error: t/t_implements_constraint_bad.v:10:14: Interface class cannot contain constraints (IEEE 1800-2023 8.26): 'c_bad'.
+   10 |   constraint c_bad {1 == 1;}
+      |              ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
