@@ -17862,10 +17862,11 @@ public:
             const bool dynamic = VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType);
             const bool fixedTarget = VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
                                      || lowerAsFixedAggregate(lhsDTypeSkippedRefp);
-            // V3Const streams a dynamically sized operand as into a queue
+            // V3Const streams a dynamically sized operand of packed elements as into a queue
             const bool asQueue
                 = dynamic && VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
-                  && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked();
+                  && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                  && srcDTypep->subDTypep()->skipRefp()->isIntegralOrPacked();
             if (fixedTarget && dynamic && !asQueue) {
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Stream of a dynamically sized array into "
