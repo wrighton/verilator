@@ -1247,14 +1247,17 @@ void createIcoReportTriggers(AstNetlist* netlistp, const IcoPublicAnalysis& anal
         = [flp](AstVarScope* vscp) { return new AstVarRef{flp, vscp, VAccess::READ}; };
     // The logic pushing deferred assertion values runs again if its last run, in any region,
     // pushed, or values are pending, as without the option. Otherwise it would not push now.
+    // Unique, keeping the name of the first queue of each name
+    V3UniqueNames pushedNames{"__VicoPublicPushed", false};
     for (const auto& pair : analysis.m_reportReaders) {
         icoPublicMakeFuncs(netlistp, result);
         AstNodeExpr* pendingp = nullptr;
         for (AstVarScope* const queuep : pair.second) {
             AstVarScope*& pushedpr = result.m_pushedps[queuep];
             if (!pushedpr) {
-                pushedpr
-                    = topScopep->createTemp("__VicoPublicPushed_" + queuep->varp()->name(), 1);
+                // The queues of a module not inlined share their name in all its scopes
+                pushedpr = topScopep->createTemp(
+                    pushedNames.get("__VicoPublicPushed_" + queuep->varp()->name()), 1);
                 pushedpr->varp()->noReset(true);
                 result.m_pushedVscps.push_back(pushedpr);
             }
