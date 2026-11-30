@@ -1186,6 +1186,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         atp->dtypeSetUInt32();
         exprp = new AstCond{varp->fileline(), atp, exprp, constFormatp};
         exprp->user1(true);  // Mark as formatted
+        // Else nodep is the const format's, or kept for write_var processing as above
+        if (memberRefp && !isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return exprp;
     }
 
