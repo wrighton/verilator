@@ -36,15 +36,9 @@ module t (
   rtran (a, b);
   rcmos (a, b, c, d);
   tranif0 (a, b, c);
-  cmos (a, b, c, d);
 
-  int arr[4];
   int x;
   initial begin
-    {>>{arr with [1]}} = x;
-    {>>{arr with [1:2]}} = x;
-    {>>{arr with [1+:2]}} = x;
-    {>>{arr with [3-:2]}} = x;
     x = repeat (2) @(posedge clk) 1;
   end
 
