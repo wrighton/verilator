@@ -9666,7 +9666,48 @@ private:
         }
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    // The conjunction of the pairwise inequalities of the members of 'nodep' if they are
+    // singular, at least two, and one reads a member through a random index into an array of
+    // objects, which only a comparison requires to select an object (see isRandObjIndexRead);
+    // nullptr otherwise. Of n members it has n(n-1)/2 comparisons: the members are listed one
+    // by one, so a quadratic count in the items written, not in an array's size.
+    static AstNodeExpr* newUniquePairsp(AstConstraintUnique* nodep) {
+        std::vector<AstNodeExpr*> itemps;
+        bool objIndexRead = false;
+        for (AstNodeExpr* const itemp : nodep->rangespList()) {
+            if (isUniqueArrayDType(itemp->dtypep()->skipRefp())) return nullptr;
+            itemps.push_back(itemp);
+            if (!objIndexRead) {
+                objIndexRead = itemp->exists(
+                    [](const AstMemberRef* refp) { return isRandObjIndexRead(refp); });
+            }
+        }
+        if (!objIndexRead || itemps.size() < 2) return nullptr;
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* conjp = nullptr;
+        for (size_t i = 0; i < itemps.size(); ++i) {
+            for (size_t j = i + 1; j < itemps.size(); ++j) {
+                AstNeq* const neqp
+                    = new AstNeq{fl, itemps[i]->cloneTree(false), itemps[j]->cloneTree(false)};
+                neqp->user1(true);
+                if (!conjp) {
+                    conjp = neqp;
+                } else {
+                    conjp = new AstLogAnd{fl, conjp, neqp};
+                    conjp->user1(true);
+                }
+            }
+        }
+        return conjp;
+    }
     void visit(AstConstraintUnique* nodep) override {
+        // Its members distinct pairwise, each comparison requiring its random object selects
+        // to select objects (IEEE 1800-2023 18.5.4); iterated next
+        if (AstNodeExpr* const pairsp = newUniquePairsp(nodep)) {
+            nodep->replaceWith(new AstConstraintExpr{nodep->fileline(), pairsp});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         // IEEE 1800-2023 18.5.4: the members are the singular variables and the leaf elements
         // of the arrays named. Under a condition the distinctness is part of the guarded
         // expression, which needs the members listed when the constraint is set up.
