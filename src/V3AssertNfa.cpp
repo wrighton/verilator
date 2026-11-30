@@ -3029,13 +3029,77 @@ class SvaNfaLowering final {
                                 assertKillGet(c.flp, c.assertType, c.directiveType)};
     }
 
+    // Add the threads of a terminal Link that reach their final check this tick
+    static void addTerminalCount(LowerCtx& c, AstNodeExpr*& totalCountp, const SvaTransEdge& tedge,
+                                 AstNodeExpr* const countp) {
+        // Threads another check of the vertex rejects are counted by that check instead
+        UASSERT_OBJ(!tedge.m_condp, tedge.fromVtxp(),
+                    "Conditional terminal Link only comes from a mid-window source");
+        AstNodeExpr* enablep = newRequiredStepsHoldp(c, tedge.fromVtxp());
+        if (AstNodeExpr* const rejectCondp = newThroughoutRejectCondp(c, tedge.fromVtxp())) {
+            AstNodeExpr* const notRejectp = new AstLogNot{c.flp, rejectCondp};
+            enablep = enablep ? new AstLogAnd{c.flp, enablep, notRejectp} : notRejectp;
+        }
+        totalCountp = addCountp(c.flp, totalCountp, countp, enablep);
+    }
+    // Condition under which a rejectOnFail Link keeps its source threads
+    static AstNodeExpr* newRequiredStepCondp(LowerCtx& c, const SvaTransEdge& tedge) {
+        if (!tedge.m_condVtxp) return tedge.m_condp->cloneTreePure(false);
+        UASSERT_OBJ(tedge.m_condVtxp->datap()->stateSigp, tedge.m_condVtxp,
+                    "rejectOnFail condVtxp missing stateSig");
+        AstNodeExpr* const condp = tedge.m_condVtxp->datap()->stateSigp->cloneTreePure(false);
+        if (!tedge.m_condp) return condp;
+        return new AstLogOr{c.flp, condp, tedge.m_condp->cloneTreePure(false)};
+    }
+    // Condition under which every rejectOnFail Link leaving a vertex keeps its threads, or
+    // nullptr if there is none. A thread such a Link rejects is counted by that Link, so the
+    // other checks of the vertex count only the threads kept here.
+    static AstNodeExpr* newRequiredStepsHoldp(LowerCtx& c, const SvaStateVertex* const vtxp) {
+        AstNodeExpr* holdp = nullptr;
+        for (const V3GraphEdge& edger : vtxp->outEdges()) {
+            const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+            if (!tedger.m_rejectOnFail) continue;
+            AstNodeExpr* const condp = newRequiredStepCondp(c, tedger);
+            holdp = holdp ? new AstLogAnd{c.flp, holdp, condp} : condp;
+        }
+        return holdp;
+    }
+    // Condition rejecting a vertex's threads on a throughout drop or abort, or nullptr
+    static AstNodeExpr* newThroughoutRejectCondp(LowerCtx& c, const SvaStateVertex* const vtxp) {
+        // An antecedent's throughout guard only ends its match attempt, so does not reject
+        const bool guardRejects = !vtxp->m_throughoutConds.empty() && !vtxp->m_isAntecedent;
+        if (!guardRejects && !vtxp->m_abortRejectp) return nullptr;
+        AstNodeExpr* guardp
+            = guardRejects ? sampledConjunction(c.flp, vtxp->m_throughoutConds) : nullptr;
+        if (vtxp->m_abortRejectp) {
+            AstNodeExpr* const notAbortp
+                = new AstLogNot{c.flp, sampledClone(vtxp->m_abortRejectp)};
+            guardp = guardp ? static_cast<AstNodeExpr*>(new AstLogAnd{c.flp, guardp, notAbortp})
+                            : notAbortp;
+        }
+        AstNodeExpr* rejectCondp = new AstLogNot{c.flp, guardp};
+        if (vtxp->m_abortClearp) {
+            // Any abort clears the ring. Accept aborts suppress a simultaneous guard failure;
+            // reject aborts are restored below so they still force rejection.
+            AstNodeExpr* const notAbortClearp
+                = new AstLogNot{c.flp, sampledClone(vtxp->m_abortClearp)};
+            rejectCondp = new AstLogAnd{c.flp, rejectCondp, notAbortClearp};
+            if (vtxp->m_abortRejectp) {
+                rejectCondp = new AstLogOr{c.flp, rejectCondp, sampledClone(vtxp->m_abortRejectp)};
+            }
+        }
+        return rejectCondp;
+    }
+
     // Phase 3/3a/3b: Compute terminal match/reject signals, required-step reject,
     // throughout-drop reject; clean up intermediate state signals.
     // Phase 3: terminalActive and rejectBase from Links to matchVertex.
     // Builder only adds Links (non-clocked) to matchVertex via addLink in
     // wireMatchAndMidSources. For cover sequence, also count each end-of-match
     // so the action can be replayed without unrolling endpoints.
-    void computeTerminalMatchAndReject(LowerCtx& c, SignalSet& sigs, const bool needMatchCount) {
+    void computeTerminalMatchAndReject(LowerCtx& c, SignalSet& sigs, const bool needMatchCount,
+                                       AstNodeExpr** const terminalCountpp) {
+        // If terminalCountpp is set, also count the threads whose final check decides this tick
         for (const SvaTransEdge* const tedgep : c.graph.allEdges()) {
             if (tedgep->toVtxp() != c.graph.m_matchVertexp) continue;
             SvaStateVertex* const fromVtxp = tedgep->fromVtxp();
@@ -3067,12 +3131,21 @@ class SvaNfaLowering final {
                     = orExprs(c.flp, sigs.terminalActivep, srcSigp->cloneTreePure(false));
                 // reject |= (wrapped || idx == size - 1) && head && final_condition;
                 AstNodeExpr* expireContribp = delayRingOutputCount(c.flp, fromVtxp);
+                if (terminalCountpp) {
+                    addTerminalCount(c, *terminalCountpp, *tedgep,
+                                     expireContribp->cloneTreePure(false));
+                }
                 expireContribp = andCond(c.flp, expireContribp, tedgep->m_condp);
                 sigs.rejectBasep = orExprs(c.flp, sigs.rejectBasep, expireContribp);
                 VL_DO_DANGLING(srcSigp->deleteTree(), srcSigp);
             } else if (fromVtxp->m_isUnbounded || fromVtxp->m_isAndCombiner) {
                 sigs.terminalActivep = orExprs(c.flp, sigs.terminalActivep, srcSigp);
             } else {
+                if (terminalCountpp) {
+                    addTerminalCount(
+                        c, *terminalCountpp, *tedgep,
+                        new AstExtend{c.flp, srcSigp->cloneTreePure(false), m_u32DTypep->width()});
+                }
                 sigs.terminalActivep
                     = orExprs(c.flp, sigs.terminalActivep, srcSigp->cloneTreePure(false));
                 sigs.rejectBasep = orExprs(c.flp, sigs.rejectBasep, srcSigp);
@@ -3113,31 +3186,14 @@ class SvaNfaLowering final {
                             "Throughout-conds vertex missing state representation");
                 stateExprp = vtxp->datap()->stateSigp->cloneTreePure(false);
             }
-            AstNodeExpr* guardp
-                = guardRejects ? sampledConjunction(c.flp, vtxp->m_throughoutConds) : nullptr;
-            if (vtxp->m_abortRejectp) {
-                AstNodeExpr* const notAbortp
-                    = new AstLogNot{c.flp, sampledClone(vtxp->m_abortRejectp)};
-                guardp = guardp
-                             ? static_cast<AstNodeExpr*>(new AstLogAnd{c.flp, guardp, notAbortp})
-                             : notAbortp;
-            }
-            AstNodeExpr* rejectCondp = new AstLogNot{c.flp, guardp};
-            if (vtxp->m_abortClearp) {
-                // Any abort clears the ring. Accept aborts suppress a simultaneous guard failure;
-                // reject aborts are restored below so they still force rejection.
-                AstNodeExpr* const notAbortClearp
-                    = new AstLogNot{c.flp, sampledClone(vtxp->m_abortClearp)};
-                rejectCondp = new AstLogAnd{c.flp, rejectCondp, notAbortClearp};
-                if (vtxp->m_abortRejectp) {
-                    rejectCondp
-                        = new AstLogOr{c.flp, rejectCondp, sampledClone(vtxp->m_abortRejectp)};
-                }
-            }
+            AstNodeExpr* const rejectCondp = newThroughoutRejectCondp(c, vtxp);
             if (needThreadFailCount) {
-                AstNodeExpr* const contributionp
-                    = newThroughoutThreadFailCountp(c, vtxp->datap()->delayRingLiveCountVarp,
-                                                    stateExprp, rejectCondp->cloneTreePure(false));
+                AstNodeExpr* countCondp = rejectCondp->cloneTreePure(false);
+                if (AstNodeExpr* const holdp = newRequiredStepsHoldp(c, vtxp)) {
+                    countCondp = new AstLogAnd{c.flp, countCondp, holdp};
+                }
+                AstNodeExpr* const contributionp = newThroughoutThreadFailCountp(
+                    c, vtxp->datap()->delayRingLiveCountVarp, stateExprp, countCondp);
                 sigs.threadFailCountp = addCountp(c.flp, sigs.threadFailCountp, contributionp);
                 if (vtxp->m_abortRejectp && vtxp->m_delayRingAdvanceCondp) {
                     // An advancing ring thread also occupies its same-tick match vertex in the
@@ -3157,11 +3213,24 @@ class SvaNfaLowering final {
     }
 
     SignalSet computeSignals(LowerCtx& c, const bool needThreadFailCount,
-                             const bool needThroughoutThreadFailCount, const bool needMatchCount,
+                             const bool needRejectCount, const bool needMatchCount,
                              const bool needLiveCount) {
         SignalSet sigs;
 
-        computeTerminalMatchAndReject(c, sigs, needMatchCount);
+        // Each terminal thread fails when the final condition is false, a boolean, as the count
+        // is read outside the assertion
+        const bool needTerminalCount
+            = needRejectCount && c.matchCondp && !c.matchCondp->exists([](const AstNodeExpr* np) {
+                  return np->isMultiCycleSva();
+              });
+        AstNodeExpr* terminalCountp = nullptr;
+        computeTerminalMatchAndReject(c, sigs, needMatchCount,
+                                      needTerminalCount ? &terminalCountp : nullptr);
+        if (terminalCountp) {
+            // thread_fail_count += final_condition ? 0 : terminal_count;
+            sigs.threadFailCountp = addCountp(c.flp, sigs.threadFailCountp, terminalCountp,
+                                              new AstLogNot{c.flp, sampledClone(c.matchCondp)});
+        }
 
         // Phase 3a: required-step rejection.
         // Builder only sets m_rejectOnFail on non-clocked Links with m_condp
@@ -3173,30 +3242,28 @@ class SvaNfaLowering final {
                         fromVtxp,
                         "rejectOnFail Link must have condp/condVtxp and source stateSig");
             AstNodeExpr* const srcSigp = fromVtxp->datap()->stateSigp->cloneTreePure(false);
-            AstNodeExpr* condp = nullptr;
-            if (tedgep->m_condVtxp) {
-                UASSERT_OBJ(tedgep->m_condVtxp->datap()->stateSigp, tedgep->m_condVtxp,
-                            "rejectOnFail condVtxp missing stateSig");
-                condp = tedgep->m_condVtxp->datap()->stateSigp->cloneTreePure(false);
-                if (tedgep->m_condp) {
-                    condp = new AstLogOr{c.flp, condp, tedgep->m_condp->cloneTreePure(false)};
-                }
-            } else {
-                condp = tedgep->m_condp->cloneTreePure(false);
-            }
-            AstNodeExpr* const notCondp = new AstLogNot{c.flp, condp};
+            AstNodeExpr* const notCondp = new AstLogNot{c.flp, newRequiredStepCondp(c, *tedgep)};
             AstNodeExpr* const rawFailp = new AstLogAnd{c.flp, srcSigp, notCondp};
-            if (needThreadFailCount) {
-                // thread_fail_count += fail;
-                sigs.threadFailCountp = addCountp(
-                    c.flp, sigs.threadFailCountp,
-                    new AstExtend{c.flp, rawFailp->cloneTreePure(false), m_u32DTypep->width()});
-            }
             AstNodeExpr* const failp = gateNotKill(c, rawFailp);
             sigs.requiredStepRejectp = orExprs(c.flp, sigs.requiredStepRejectp, failp);
         }
+        if (needThreadFailCount) {
+            // A thread failing several required steps of its vertex fails once
+            for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
+                const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
+                AstNodeExpr* const holdp = newRequiredStepsHoldp(c, vtxp);
+                if (!holdp) continue;
+                // thread_fail_count += state && !hold;
+                AstNodeExpr* const failp
+                    = new AstLogAnd{c.flp, vtxp->datap()->stateSigp->cloneTreePure(false),
+                                    new AstLogNot{c.flp, holdp}};
+                sigs.threadFailCountp
+                    = addCountp(c.flp, sigs.threadFailCountp,
+                                new AstExtend{c.flp, failp, m_u32DTypep->width()});
+            }
+        }
 
-        computeThroughoutReject(c, sigs, needThroughoutThreadFailCount);
+        computeThroughoutReject(c, sigs, needRejectCount);
         if (sigs.threadFailCountp) {
             sigs.threadFailCountp
                 = addCountp(c.flp, nullptr, sigs.threadFailCountp, notKillActive(c));
@@ -3226,6 +3293,12 @@ class SvaNfaLowering final {
                 }
                 if (countp) sigs.liveCountp = addCountp(c.flp, sigs.liveCountp, countp);
             }
+            AstNodeExpr* enablep = notKillActive(c);
+            if (c.disableExprp) {
+                enablep = new AstLogAnd{
+                    c.flp, enablep, new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)}};
+            }
+            sigs.liveCountp = addCountp(c.flp, nullptr, sigs.liveCountp, enablep);
         }
 
         // Clean up intermediate state signals. These are orphan subtrees
@@ -3265,6 +3338,11 @@ class SvaNfaLowering final {
                 sigs.matchCountp = gateCheckedCountp(
                     c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
                     new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)});
+            }
+            if (sigs.threadFailCountp) {
+                sigs.threadFailCountp
+                    = addCountp(c.flp, nullptr, sigs.threadFailCountp,
+                                new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)});
             }
         }
 
@@ -3711,7 +3789,7 @@ public:
     SignalSet lower(AstNodeCoverOrAssert* const assertp, SvaGraph& graph,
                     AstSenTree* const senTreep, AstNodeExpr* const matchCondp,
                     AstNodeExpr* const disableExprp, const bool needThreadFailCount,
-                    const bool needThroughoutThreadFailCount, const bool needLiveCount) {
+                    const bool needRejectCount, const bool needLiveCount) {
         FileLine* const flp = assertp->fileline();
         AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
@@ -3878,8 +3956,8 @@ public:
         emitKillAckNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs = computeSignals(
-            c, needThreadFailCount, needThroughoutThreadFailCount, countMatches, needLiveCount);
+        const SignalSet sigs
+            = computeSignals(c, needThreadFailCount, needRejectCount, countMatches, needLiveCount);
 
         // Strong s_always[m:n] end-of-simulation liveness: if any in-window state
         // is still set at $finish, the universal-quantifier window never completed
@@ -4243,17 +4321,20 @@ class AssertNfaVisitor final : public VNVisitor {
                && fixedDelayChain(sexprp->exprp(), lastRange);
     }
 
-    // The accept_on or sync_accept_on of an assertion with a pass action, of no other abort,
-    // over a fixed delay chain or an implication of two, the last of which may end in a range,
-    // or nullptr. Each attempt in flight is then one thread of the automaton, so the attempts
-    // it accepts on a tick are counted.
-    static const AstAbortOn* acceptCountingAttempts(const AstNodeCoverOrAssert* assertp,
-                                                    const PropertyParts& parts) {
+    // The abort of an assertion, of no other abort, over a fixed delay chain or an
+    // implication of two, the last of which may end in a range, or nullptr; an accept of one
+    // with a pass action, a reject of one with a fail action, also the default one. Each
+    // attempt in flight is then one thread of the automaton, so the attempts it accepts or
+    // rejects on a tick are counted.
+    static const AstAbortOn* abortCountingAttempts(const AstNodeCoverOrAssert* assertp,
+                                                   const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
-        if (!assertAssertp || !assertAssertp->passsp() || !abortp || !abortp->kind().isAccept()) {
-            return nullptr;
-        }
+        if (!assertAssertp || !abortp) return nullptr;
+        const bool runsAction = abortp->kind().isAccept()
+                                    ? assertAssertp->passsp() != nullptr
+                                    : assertAssertp->failsp() || !assertAssertp->passsp();
+        if (!runsAction) return nullptr;
         AstNodeExpr* bodyp = abortp->propp();
         if (AstImplication* const implp = VN_CAST(bodyp, Implication)) {
             if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return nullptr;
@@ -4384,14 +4465,40 @@ class AssertNfaVisitor final : public VNVisitor {
                                              parts.triggerExprp, flp);
     }
 
-    // Install pass-action gating and replay simultaneous per-thread failures.
-    // evalProcp: the process evaluating the assertion, to replay the fail action in, if any
-    // actionsAtStart: threadFailCountp counts the attempts started with the fail action on
-    // (IEEE 1800-2023 20.11), so the replays are not gated again
+    // Run the action stmtsp, of the assertion, once more for each count of countp above one
+    AstNodeStmt* newActionReplayp(FileLine* flp, AstNodeExpr* countp, AstNodeStmt* stmtsp) {
+        AstVar* const remainingCountVarp
+            = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
+                         m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        remainingCountVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(remainingCountVarp);
+        AstNodeStmt* const replayStmtsp
+            = new AstAssign{flp, new AstVarRef{flp, remainingCountVarp, VAccess::WRITE}, countp};
+        replayStmtsp->addNext(newCountedLoopp(flp, remainingCountVarp, stmtsp, 1));
+        return replayStmtsp;
+    }
+
+    // Install pass-action gating and replay simultaneous per-thread failures, or, of a
+    // negated property, whose rejected threads of its operand are passes (IEEE 1800-2023
+    // 16.12.3), the passes. actionsAtStart: threadFailCountp counts the attempts started with
+    // the fail action on (IEEE 1800-2023 20.11), so the replays are not gated again
     void attachActionHandlers(AstAssert* const assertp, AstNodeExpr* matchExprp,
-                              AstSenTree* const threadFailReplaySenTreep,
-                              AstNodeExpr* const threadFailCountp,
-                              AstAlways* const evalProcp = nullptr, bool actionsAtStart = false) {
+                              AstNodeExpr* threadFailCountp, bool actionsAtStart = false,
+                              bool replayPasses = false) {
+        // IEEE 1800-2023 16.12 requires one action-block evaluation per failed thread. AstAssert
+        // handles the first, so replay the rest after it, in the action, which reports the
+        // assertion as its own
+        AstNodeExpr* passCountp = nullptr;
+        if (replayPasses) std::swap(passCountp, threadFailCountp);
+        if (threadFailCountp) {
+            AstNodeStmt* const replayFailsp = assertp->failsp()->cloneTree(true);
+            assertp->addFailsp(newActionReplayp(
+                assertp->fileline(), threadFailCountp,
+                actionsAtStart
+                    ? replayFailsp
+                    : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType())));
+        }
+
         // Gate pass handler on match to prevent vacuous-pass firings.
         if (matchExprp) {
             // needMatch implies passsp() was non-null when evaluated above;
@@ -4401,6 +4508,9 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(passsp, assertp, "needMatch set but passsp is null");
             passsp->unlinkFrBackWithNext();
             FileLine* const flp = assertp->fileline();
+            if (passCountp) {
+                passsp->addNext(newActionReplayp(flp, passCountp, passsp->cloneTree(true)));
+            }
             // Gated by the pass control here, as V3Assert leaves an if it takes as gated
             AstIf* const ifp = newPassOnIf(flp, matchExprp, passsp, assertp->userType(),
                                            assertp->directive(), /*vacuous=*/false);
@@ -4408,40 +4518,6 @@ class AssertNfaVisitor final : public VNVisitor {
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
             prependFailAction(assertp, ifp->cloneTree(false));
-        }
-
-        if (threadFailCountp) {
-            UASSERT_OBJ(threadFailReplaySenTreep, assertp,
-                        "Thread fail count missing sensitivity tree");
-            AstNodeStmt* const failsp = assertp->failsp();
-            FileLine* const flp = assertp->fileline();
-            // IEEE 1800-2023 16.12 requires one action-block evaluation per failed
-            // thread. AstAssert handles the first, so replay the rest here.
-            AstVar* const remainingFailCountVarp
-                = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
-                             m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
-            remainingFailCountVarp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(remainingFailCountVarp);
-            AstNodeStmt* const replayStmtsp = new AstAssign{
-                flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::WRITE}, threadFailCountp};
-            AstNodeStmt* const replayFailsp = failsp->cloneTree(true);
-            replayStmtsp->addNext(newCountedLoopp(
-                flp, remainingFailCountVarp,
-                actionsAtStart
-                    ? replayFailsp
-                    : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType()),
-                1));
-            if (evalProcp) {
-                // With the evaluation, as it reads what the evaluation steps
-                replayStmtsp->foreachAndNext([](AstNodeVarRef* refp) {
-                    refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
-                });
-                evalProcp->addStmtsp(replayStmtsp);
-                VL_DO_DANGLING(threadFailReplaySenTreep->deleteTree(), threadFailReplaySenTreep);
-            } else {
-                m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS,
-                                                  threadFailReplaySenTreep, replayStmtsp));
-            }
         }
     }
 
@@ -4456,7 +4532,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
-                         AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp) {
+                         AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
+                         bool replayPasses) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -4470,9 +4547,8 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
-        attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp,
-                             threadFailCountp ? senTreep->cloneTree(false) : nullptr,
-                             threadFailCountp);
+        attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp, threadFailCountp,
+                             false, replayPasses);
         // After the replays, which clone the fail action without the pass actions
         if (splitPasssp) {
             splitImplicationPassActions(assertAssertp, newVacuousCondp(flp, parts), matchp);
@@ -4735,11 +4811,11 @@ class AssertNfaVisitor final : public VNVisitor {
             // The counts are of the attempts started with the actions on (IEEE 1800-2023
             // 20.11), so the actions are not gated again by the controls on the tick
             assertAssertp->failsGated(true);
-            attachActionHandlers(assertAssertp, nullptr, senTreep->cloneTree(false), failCountp,
-                                 counts.inEvalProc ? m_evalProcp : nullptr, true);
+            // Before the replays, which the fail action holds
             if (counts.pendingFailCountp) {
                 addPendingFailActions(assertAssertp, counts.pendingFailCountp);
             }
+            attachActionHandlers(assertAssertp, nullptr, failCountp, true);
             // After the replays, which clone the fail action without the pass actions
             VL_DO_DANGLING(nonvacuousPassCountp->deleteTree(), nonvacuousPassCountp);
             if (assertAssertp->passsp()) {
@@ -5186,21 +5262,36 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool needMatch = assertAssertp && assertAssertp->passsp()
                                && (!parts.hasImplication || splitImplicationPasssp);
 
+        // Without any action, a failure calls $error (IEEE 1800-2023 16.14.1), added after the
+        // lowering to be replayed for each attempt failing
+        const bool defaultFail
+            = assertAssertp && !assertAssertp->passsp() && !assertAssertp->failsp();
+        // The rejected threads of a negated operand are passes, replayed of a negated property
         const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
-        const AstAbortOn* const countedAcceptp = acceptCountingAttempts(assertp, parts);
-        const auto signals = m_loweringp->lower(
-            assertp, graph, senTreep, result.finalCondp, disableExprp, needsThreadFailReplay,
-            needsThreadFailReplay && !negated, countedAcceptp != nullptr);
-        if (countedAcceptp) {
-            addAcceptedPassActions(assertAssertp, countedAcceptp, signals.liveCountp);
+            = assertAssertp && (assertAssertp->failsp() || defaultFail) && !negated;
+        const bool replayPasses
+            = assertAssertp && assertAssertp->passsp() && negated && !parts.hasImplication;
+        const AstAbortOn* const countedAbortp = abortCountingAttempts(assertp, parts);
+        // Every rejected thread of the operand of a negated property passes it
+        auto signals
+            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
+                                 needsThreadFailReplay || replayPasses,
+                                 needsThreadFailReplay || replayPasses, countedAbortp != nullptr);
+        if (defaultFail) assertAssertp->addFailsp(newDefaultFailp(flp));
+        if (countedAbortp && countedAbortp->kind().isAccept()) {
+            addAcceptedPassActions(assertAssertp, countedAbortp, signals.liveCountp);
+        } else if (countedAbortp) {
+            // A reject fails every attempt in flight (IEEE 1800-2023 16.12.14)
+            UASSERT_OBJ(signals.threadFailCountp, assertp, "Reject without a thread fail count");
+            signals.threadFailCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
+                                                   signals.liveCountp, signals.threadFailCountp};
         }
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
-                        signals.threadFailCountp);
+                        signals.threadFailCountp, replayPasses);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
