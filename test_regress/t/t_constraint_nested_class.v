@@ -12,7 +12,7 @@ class A;
   constraint a_c {
     x <= LEN;
     x >= LEN;
-    foreach (array[i]) {array[i] == array[i-1];}
+    foreach (array[i]) if (i > 0) {array[i] == array[i-1];}
   }
 endclass
 
