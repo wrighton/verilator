@@ -323,4 +323,24 @@
                                                                : ... note: In instance 't'
   749 |     @(posedge clk) valid |=> (1'b1 or ((1, t = bump()) ##0 (t != 0)));
       |                                                ^~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:761:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  761 |     @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:766:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  766 |     @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:772:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  772 |     @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
+      |                                                 ^~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:777:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  777 |     @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
+      |                                                 ^~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:782:41: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  782 |     @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
+      |                                         ^~~~~~
 %Error: Exiting due to
