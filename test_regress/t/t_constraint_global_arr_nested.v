@@ -57,6 +57,21 @@ class Holder;
   endfunction
 endclass
 
+// The last iteration's next element is past the array, under a false guard
+class GuardedNext;
+  rand Middle m_mids[4];
+  constraint c_next {
+    m_mids[0].m_obj.m_y == 5;
+    foreach (m_mids[i]) if (i < 3) m_mids[i + 1].m_obj.m_y == m_mids[i].m_obj.m_y + 1;
+  }
+  function new();
+    foreach (m_mids[i]) begin
+      m_mids[i] = new;
+      m_mids[i].m_obj = new;
+    end
+  endfunction
+endclass
+
 class Outer;
   int m_idx;
   rand Middle m_mid;
@@ -272,6 +287,11 @@ module t_constraint_global_arr_nested;
     automatic Outer randmode_off_o = new;
     automatic bit [3:0] seen = 0;
     automatic int rand_res;
+    automatic GuardedNext g = new;
+
+    rand_res = g.randomize();
+    `checkd(rand_res, 1);
+    foreach (g.m_mids[i]) `checkd(g.m_mids[i].m_obj.m_y, 5 + i);
 
     rand_res = randmode_off_o.randomize();
     `checkd(rand_res, 1);
