@@ -11,8 +11,8 @@ import vltest_bootstrap
 
 test.scenarios('vlt_all')
 
-test.compile(verilator_flags2=['--binary', '--stats', '-fdispatch-skip'],
-             threads=2 if test.vltmt else 1)
+# On by default
+test.compile(verilator_flags2=['--binary', '--stats'], threads=2 if test.vltmt else 1)
 
 test.execute()
 
