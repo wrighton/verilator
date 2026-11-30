@@ -263,19 +263,24 @@ class ScopeVisitor final : public VNVisitor {
         // are killed. Each ended procedure waits for its program's count to reach zero, then
         // disables its own forks. Without --timing there are no such threads.
         const bool killThreads = v3Global.opt.timing().isSetTrue();
-        std::map<const AstScope*, uint32_t> programCounts;
-        for (const auto& pair : m_programInitials) ++programCounts[pair.second];
-        std::map<const AstScope*, AstVarScope*> programCountps;
+        // A program instance is its scope, plus the name of a program nested in it
+        using ProgramInstance = std::pair<const AstScope*, std::string>;
+        const auto instanceOf = [](const std::pair<AstInitial*, const AstScope*>& pair) {
+            return ProgramInstance{pair.second, pair.first->programName()};
+        };
+        std::map<ProgramInstance, uint32_t> programCounts;
+        for (const auto& pair : m_programInitials) ++programCounts[instanceOf(pair)];
+        std::map<ProgramInstance, AstVarScope*> programCountps;
         for (const auto& pair : m_programInitials) {
             AstInitial* const initialp = pair.first;
             FileLine* const fl = initialp->fileline();
             initialp->addStmtsp(new AstIf{fl, makeCountDown(initialp, countp), new AstFinish{fl}});
             if (!killThreads) continue;
-            AstVarScope*& programCountpr = programCountps[pair.second];
+            AstVarScope*& programCountpr = programCountps[instanceOf(pair)];
             if (!programCountpr) {
                 programCountpr = newInitialsCounter(
                     topScopep, "__VprogramInitials" + cvtToStr(programCountps.size()),
-                    programCounts[pair.second]);
+                    programCounts[instanceOf(pair)]);
             }
             initialp->addStmtsp(new AstWait{fl, makeCountDown(initialp, programCountpr), nullptr});
             initialp->addStmtsp(new AstDisableFork{fl});
@@ -666,10 +671,7 @@ class ScopeVisitor final : public VNVisitor {
         UINFO(4, "    Move " << nodep);
         AstNodeProcedure* const clonep = cloneOrMove(nodep);
         AstInitial* const initialp = VN_CAST(clonep, Initial);
-        const AstModule* const modp = VN_CAST(m_modp, Module);
-        // Initial blocks created internally, e.g. from a constant continuous assignment, are
-        // not initial procedures for IEEE 1800-2023 24.7
-        if (initialp && initialp->fromSource() && modp && modp->isProgram()) {
+        if (initialp && !initialp->programName().empty()) {
             m_programInitials.emplace_back(initialp, m_scopep);
         }
         // We iterate under the *clone*
