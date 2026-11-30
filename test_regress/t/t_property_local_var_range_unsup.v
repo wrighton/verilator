@@ -13,64 +13,6 @@ module t (
   default clocking @(posedge clk);
   endclocking
 
-  // Range delay (##[1:3]) over a property-local match-item capture is
-  // not yet supported: per-attempt storage is needed to disambiguate
-  // overlapping in-flight attempts.
-  property p_range;
-    int prev;
-    @(posedge clk) (valid,
-    prev = cyc
-    ) |-> ##[1:3] (cyc > prev);
-  endproperty
-  assert property (p_range);
-
-  // Composite sequence operator (sequence `and`) under a captured local
-  // variable reference is also out of scope for the v1 substitution.
-  property p_composite;
-    int snap;
-    @(posedge clk) (valid,
-    snap = cyc
-    ) |-> (cyc == snap) and ##1 (cyc == snap + 1);
-  endproperty
-  assert property (p_composite);
-
-  // A nested range delay in the consequent's prefix is unsupported.
-  // Propagate its diagnostic through the enclosing concatenation
-  // without continuing substitution after the failure.
-  property p_nested_in_pre;
-    int snap;
-    @(posedge clk) (valid,
-    snap = cyc
-    ) |-> (1'b1 ##[1:3] (cyc > snap)) ##2 (cyc > snap);
-  endproperty
-  assert property (p_nested_in_pre);
-
-  // A nested range delay in the consequent's body is unsupported.
-  // Propagate its diagnostic through the enclosing concatenation
-  // without continuing substitution after the failure.
-  property p_nested_in_body;
-    int snap;
-    @(posedge clk) (valid,
-    snap = cyc
-    ) |-> ##2 (1'b1 ##[1:3] (cyc > snap));
-  endproperty
-  assert property (p_nested_in_body);
-
-  // A range delay after a match item within a sequence is unsupported.
-  sequence s_range;
-    int snap;
-    (1, snap = cyc) ##[1:3] (cyc > snap);
-  endsequence
-  assert property (@(posedge clk) valid |-> s_range);
-
-  // A composite sequence operator after a match item within a sequence is
-  // unsupported.
-  property p_seq_composite;
-    int snap;
-    @(posedge clk) valid |-> (1, snap = cyc) ##1 valid [* 2] ##1 (cyc > snap);
-  endproperty
-  assert property (p_seq_composite);
-
   // A match item assigning part of a local variable is unsupported.
   property p_part_select;
     bit [3:1] part;
@@ -143,18 +85,6 @@ module t (
     (1, x = cyc, y = cyc) ##1 (((1, x = cyc) ##1 valid) intersect (valid ##1 valid)) ##1 (x > 0);
   endproperty
   assert property (p_before_and_operand);
-  property p_before_more_operand;
-    int w, x, y, z;
-    @(posedge clk)
-    (1, w = cyc, x = cyc) ##1 (((1, x = cyc, y = cyc, z = cyc) ##1 valid) intersect (valid ##1 valid))
-    ##1 (w > 0);
-  endproperty
-  assert property (p_before_more_operand);
-  property p_before_other_operand;
-    int w, y;
-    @(posedge clk) (1, w = cyc) ##1 (((1, y = cyc) ##1 valid) intersect (valid ##1 valid)) ##1 (w > 0);
-  endproperty
-  assert property (p_before_other_operand);
   property p_or_larger_or;
     int x;
     @(posedge clk)
@@ -185,42 +115,21 @@ module t (
   endproperty
   assert property (p_composite_after);
 
-  // A read after a range delay, in an antecedent, in an assigned value, in a
-  // match item condition, in a subroutine call argument, or in an operand of
-  // a property operator, is unsupported.
-  property p_range_antecedent;
-    int t;
-    @(posedge clk) (valid, t = cyc) ##[1:2] (cyc > t && cyc < t + 9) |-> 1'b1;
-  endproperty
-  assert property (p_range_antecedent);
+  // A read after a range delay in an assigned value or in a subroutine call
+  // argument is unsupported.
   property p_range_value;
     int t, u;
     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, u = t) ##1 (u != 0);
   endproperty
   assert property (p_range_value);
-  property p_range_condition;
-    int t, u;
-    @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (cyc > t, u = 1) ##1 (u != 0);
-  endproperty
-  assert property (p_range_condition);
   property p_range_call;
     int t;
     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, $write("%0d", t));
   endproperty
   assert property (p_range_call);
-  property p_range_nested;
-    int t;
-    @(posedge clk) (valid, t = cyc) ##[1:2] 1'b1 |-> (1'b1 |-> (1'b1 ##1 (cyc == t)));
-  endproperty
-  assert property (p_range_nested);
 
-  // A value assigned before, or in an operand of, an earlier composite operator
-  // and read after a later one is unsupported.
-  property p_untimed_through;
-    int x;
-    @(posedge clk) valid |-> (1, x = cyc) ##1 ((valid ##1 1'b1) and 1'b1) ##1 (cyc > x);
-  endproperty
-  assert property (p_untimed_through);
+  // A value assigned in an operand of an earlier composite operator and read
+  // after a later one is unsupported.
   property p_untracked_through;
     int x;
     @(posedge clk) valid |-> ((1, x = cyc) intersect 1'b1) ##1 ((valid ##1 1'b1) and 1'b1) ##1 (cyc > x);
@@ -707,5 +616,18 @@ module t (
     cyc <= cyc + 1;
     valid <= (cyc == 2);
   end
+
+  // A read per attempt after a wait of no length bound, or in a 'throughout' over a
+  // sequence, is unsupported.
+  property p_goto_wait;
+    int t;
+    @(posedge clk) (valid, t = cyc) |-> valid [-> 1] ##0 (cyc > t);
+  endproperty
+  assert property (p_goto_wait);
+  property p_throughout_sequence;
+    int t;
+    @(posedge clk) valid |=> ##1 (valid, t = cyc) |=> ((cyc > t) throughout (valid ##1 valid));
+  endproperty
+  assert property (p_throughout_sequence);
 
 endmodule
