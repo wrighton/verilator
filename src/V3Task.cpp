@@ -3314,6 +3314,24 @@ void V3Task::taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconn
     // UINFOTREE(9, nodep, "", "taskConnectWrap-call");
 }
 
+// Undo V3Width's padding of the vectors part-selects in lvalue 'exprp' read beyond
+static void unpadSelects(AstNodeExpr* exprp) {
+    if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+        unpadSelects(concatp->lhsp());
+        unpadSelects(concatp->rhsp());
+    } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
+        if (!selp->valueWidth()) return;
+        // The vector, extended or concatenated below X bits
+        AstNodeExpr* const paddedp = selp->fromp();
+        AstNodeExpr* const vectorp = VN_IS(paddedp, Concat) ? VN_AS(paddedp, Concat)->rhsp()
+                                                            : VN_AS(paddedp, NodeUniop)->lhsp();
+        vectorp->unlinkFrBack();
+        VL_DO_DANGLING(paddedp->unlinkFrBack()->deleteTree(), paddedp);
+        selp->fromp(vectorp);
+        selp->valueWidth(0);
+    }
+}
+
 AstNodeFTask* V3Task::taskConnectWrapNew(AstNodeFTask* taskp, const string& newname,
                                          const V3TaskConnects& tconnects,
                                          const VInsertionSet<const AstVar*>& argWrap) {
@@ -3387,6 +3405,34 @@ AstNodeFTask* V3Task::taskConnectWrapNew(AstNodeFTask* taskp, const string& newn
     }
     // Create wrapper call to original, passing arguments, adding setting of return value
     newTaskp->addStmtsp(newCallInsertp);
+    // A defaulted inout argument is copied out to its default, an lvalue, when the call
+    // returns (IEEE 1800-2023 13.5.3). The copy evaluates the default again, so one with side
+    // effects is not copied out, nor one V3Width converted to the formal other than by
+    // extending it, as from real or by selecting from a wider default.
+    for (const auto& tconnect : tconnects) {
+        AstVar* const portp = tconnect.first;
+        if (!argWrap.exists(portp) || !portp->isInout()) continue;
+        AstNodeExpr* const valuep = VN_AS(portp->valuep(), NodeExpr);
+        if (!valuep->isPure()) continue;
+        const AstSel* const selp = VN_CAST(valuep, Sel);
+        if ((selp && !selp->declRange().ranged())
+            || (VN_IS(valuep, NodeUniop) && !VN_IS(valuep, Extend) && !VN_IS(valuep, ExtendS))) {
+            continue;
+        }
+        FileLine* const flp = valuep->fileline();
+        AstNodeExpr* targetp = valuep->cloneTree(true);
+        AstNodeExpr* sourcep = new AstVarRef{flp, oldNewVars.at(portp), VAccess::READ};
+        // A narrower default is extended to the formal, and truncated back
+        if (VN_IS(targetp, Extend) || VN_IS(targetp, ExtendS)) {
+            AstNodeExpr* const lvaluep = VN_AS(targetp, NodeUniop)->lhsp()->unlinkFrBack();
+            VL_DO_DANGLING(targetp->deleteTree(), targetp);
+            targetp = lvaluep;
+            sourcep = new AstSel{flp, sourcep, 0, targetp->width()};
+        }
+        unpadSelects(targetp);
+        V3LinkLValue::linkLValueSet(targetp);
+        newTaskp->addStmtsp(new AstAssign{flp, targetp, sourcep});
+    }
     // Replace any varref's to original to new ports (e.g. in argument equations)
     newTaskp->foreach([=](AstVarRef* refp) {
         const auto it = oldNewVars.find(refp->varp());
