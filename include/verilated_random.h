@@ -438,6 +438,8 @@ class VlRandomizer VL_NOT_FINAL {
     std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
     // Per randc var, hash of its constraints when its history was valid
     std::unordered_map<std::string, size_t> m_randcConstraintHashes;
+    // Names of the static randc variables, whose cycles all objects of their class share
+    std::set<std::string> m_randcStaticNames;
     // A solve-before operand: bits [lsb, lsb + width) of a variable or array element, all if
     // width is 0
     struct SolveBeforeRef final {
@@ -730,6 +732,8 @@ class VlRandomizer VL_NOT_FINAL {
     size_t hashConstraints(const std::vector<std::string>& extras) const;
     // Restart the randc cycles whose constraints changed, or keep them if keep
     void restartChangedRandc(const std::vector<std::string>& extras, bool keep);
+    // The solver terms keying the used values of the elements of a randc variable
+    void randcTerms(const std::string& name, std::vector<std::string>& termsr) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve = false);
     bool nextSolve(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve);
     // "(distinct ...)" expression per unique-constrained array
@@ -1014,6 +1018,10 @@ public:
         m_randcConstraintHashes = other.m_randcConstraintHashes;
         m_sizeSolved = other.m_sizeSolved;
     }
+    /// Continue the cycles of the static randc variables from the randomizer of their class
+    void randc_static_from(const VlRandomizer& other);
+    /// Keep the cycles of the static randc variables in the randomizer of their class
+    void randc_static_to(VlRandomizer& other) const;
 
     // ---  Process the key for associative array  ---
 
@@ -1671,6 +1679,7 @@ public:
     // Whether the function argument variables are solved, so the call can be evaluated
     bool func_args_ready(std::initializer_list<const char*> names) const;
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
+    void markRandcStatic(const std::string& name);  // Mark a static randc variable
     void markSizeVar(const std::string& name) { m_sizeVars.insert(name); }  // Of array size
     // Mark 'name' as the size variable of an array this randomize() resizes
     void markResized(const std::string& name) { m_resized.insert(name); }
