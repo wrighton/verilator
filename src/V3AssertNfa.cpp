@@ -2423,6 +2423,28 @@ private:
     }
 
 public:
+    // The automaton of an until of booleans, or false if nodep is not one. Its state waits for
+    // the right operand, staying while the left one holds: `p until q` matches on q,
+    // `p until_with q` on p and q (IEEE 1800-2023 16.12.12). strongr: the attempts it leaves
+    // pending at the end of simulation fail.
+    bool buildUntilNfa(AstNodeExpr* nodep, Nfa& nfar, bool& strongr) {
+        AstUntil* const untilp = VN_CAST(nodep, Until);
+        if (!untilp) return false;
+        strongr = untilp->isStrong();
+        AstNodeExpr* const stayp = untilp->lhsp();
+        AstNodeExpr* const matchp = untilp->rhsp();
+        if (!isBooleanLeaf(stayp) || !isBooleanLeaf(matchp)) return false;
+        const uint64_t stayGuard = atomBit(stayp, false);
+        const uint64_t matchGuard
+            = atomBit(matchp, false) | (untilp->isOverlapping() ? stayGuard : 0);
+        UASSERT_OBJ(!m_failed, nodep, "Two atoms exceed the limit of a fresh builder");
+        nfar = Nfa{};
+        nfar.m_states = 1;
+        nfar.m_init.push_back(0);
+        nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
+        nfar.m_trans.push_back({0, stayGuard, 0});
+        return true;
+    }
     // The automaton of a sequence, or false if it is not supported or too large
     bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) {
         Nfa nfa = build(nodep);
@@ -2501,6 +2523,7 @@ struct SvaGroupProperty final {
     std::vector<const AstSIntersect*> m_neverMatchps;  // Intersects of no common length
     bool m_overLimit = false;  // Not built as the automata exceed a limit
     bool m_negated = false;  // The consequent is negated, failing where its sequence matches
+    bool m_strong = false;  // The consequent is strong, failing its attempts pending at the end
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -2512,7 +2535,9 @@ struct SvaGroupProperty final {
     // supported, too large, or the consequent has an empty match, which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp) {
         SvaGroupNfaBuilder builder;
-        const bool built = builder.buildNfa(consequentp, m_consequent);
+        const bool built
+            = (!m_negated && builder.buildUntilNfa(consequentp, m_consequent, m_strong))
+              || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
         if (!antecedentp) {
@@ -3379,8 +3404,8 @@ public:
         AstNodeExpr* failCountp;  // Attempts failing
         AstNodeExpr* passCountp;  // Attempts passing
         AstNodeExpr* nonvacuousPassCountp;  // Of those, the attempts passing nonvacuously
-        // Of a negated consequent, the attempts in flight failing at the end of simulation, as
-        // their weak operand holds, or nullptr
+        // Of a negated or strong consequent, the attempts in flight failing at the end of
+        // simulation, as a negated one's weak operand holds, or nullptr
         AstNodeExpr* pendingFailCountp;
         // The groups are stepped and committed by the process evaluating the assertion
         bool inEvalProc;
@@ -3500,9 +3525,9 @@ public:
         }
         // A negated obligation pending at the end of simulation fails: its weak operand holds
         // (IEEE 1800-2023 16.12.3, F.5.3), unless disabled or killed; $assertoff leaves the
-        // attempts in flight (IEEE 1800-2023 20.11)
+        // attempts in flight (IEEE 1800-2023 20.11). So does a strong one (16.12.12)
         AstNodeExpr* const pendingFailCountp
-            = prop.m_negated && VN_IS(assertp, Assert)
+            = (prop.m_negated || prop.m_strong) && VN_IS(assertp, Assert)
                   ? new AstCond{flp, keepp->cloneTreePure(false),
                                 newGroupMethodp(flp, groupsp, VAccess::READ,
                                                 VCMethod::ASSERT_ATTEMPTS_PENDING),
@@ -4730,6 +4755,9 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
         if (parts.hasImplication && !parts.isFollowedBy) {
             if (severalMatches(parts.triggerExprp)) return true;
+            // An until consequent, whose wait the merged automaton shares between the attempts,
+            // which then fail once a tick (IEEE 1800-2023 16.12.12)
+            if (VN_IS(parts.seqExprp, Until)) return true;
             // The pass action or the cover of a consequent of matches of several lengths, as of a
             // repetition range, also of an empty match, which an attempt runs or counts once, at
             // its first match (IEEE 1800-2023 16.14.1, 16.14.3)
