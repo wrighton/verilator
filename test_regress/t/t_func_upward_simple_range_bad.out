@@ -1,0 +1,7 @@
+%Error: t/t_func_upward_simple_range_bad.v:9:10: Expecting expression to be constant, but can't determine constant for FUNCREF 'f'
+                                               : ... note: In instance 't.r.l'
+        t/t_func_upward_simple_range_bad.v:9:10: ... Location of non-constant FUNCREF 'f': Constant function call of a function of a module above (IEEE 1800-2023 13.4.3)
+    9 |   logic [f(3):0] x;
+      |          ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
