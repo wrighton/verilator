@@ -1039,6 +1039,10 @@ class AstClassOrPackageRef final : public AstNodeExpr {
     string m_name;
     // Node not NodeModule to appease some early parser usage
     // @astgen ptr := m_classOrPackageNodep : Optional[AstNode]  // Class/package referenced
+    // Written with a parameter value list, maybe empty, so names a specialization, also in the
+    // class itself (IEEE 1800-2023 8.25.1)
+    bool m_paramList = false;
+
 public:
     AstClassOrPackageRef(FileLine* fl, const string& name, AstNode* classOrPackageNodep,
                          AstPin* paramsp)
@@ -1050,8 +1054,9 @@ public:
     ASTGEN_MEMBERS_AstClassOrPackageRef;
     // METHODS
     bool sameNode(const AstNode* samep) const override {
-        return (m_classOrPackageNodep
-                == VN_DBG_AS(samep, ClassOrPackageRef)->m_classOrPackageNodep);
+        const AstClassOrPackageRef* const asamep = VN_DBG_AS(samep, ClassOrPackageRef);
+        return m_classOrPackageNodep == asamep->m_classOrPackageNodep
+               && m_paramList == asamep->m_paramList;
     }
     void dump(std::ostream& str = std::cout) const override;
     void dumpJson(std::ostream& str = std::cout) const override;
@@ -1061,6 +1066,8 @@ public:
     AstNodeModule* classOrPackageSkipp(const bool doRefs = true) const;
     AstNode* classOrPackageNodep() const { return m_classOrPackageNodep; }
     void classOrPackageNodep(AstNode* nodep) { m_classOrPackageNodep = nodep; }
+    bool paramList() const { return m_paramList; }
+    void paramList(bool flag) { m_paramList = flag; }
     void classOrPackagep(AstNodeModule* nodep) {
         m_classOrPackageNodep = reinterpret_cast<AstNode*>(nodep);
     }
