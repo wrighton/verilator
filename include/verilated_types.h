@@ -2037,7 +2037,12 @@ private:
         IData m_first;  // First obligation, in the threads of the obligations
         IData m_obligations;  // Number of obligations, of ascending threads
         bool m_matched;  // The antecedent matched
-        QData m_failOffCount;  // Of them, started with the fail action off (20.11)
+        // Of the attempts, those started with an action off, as an action control applies to
+        // an attempt from its start (IEEE 1800-2023 20.11)
+        QData m_failOffCount;  // Started with the fail action off
+        QData m_passOffCount;  // Started with the pass action of a nonvacuous success off
+        QData m_vacuousPassOffCount;  // Started with that of a vacuous success off, by its
+                                      // pass or vacuous control
     };
     // The transitions of the automata on one tick
     struct Tick final {
@@ -2064,6 +2069,10 @@ private:
     IData m_fails = 0;  // Attempts failing on the last step
     IData m_passes = 0;  // Attempts passing on the last step
     IData m_nonvacuousPasses = 0;  // Of those, the nonvacuous ones
+    // Of the attempts failing and passing on the last step, those started with the action on
+    IData m_failsOn = 0;
+    IData m_passesOn = 0;
+    IData m_nonvacuousPassesOn = 0;
     bool m_overflow = false;  // The last step merged attempts of different states
     bool m_warned = false;  // Some step committed merged attempts of different states, so the
                             // attempts are stepped as one group from then on
@@ -2075,16 +2084,18 @@ private:
     bool m_stepStart = false;
     bool m_stepKeep = false;
     bool m_stepFailOn = false;
+    bool m_stepPassOn = false;
+    bool m_stepVacuousPassOn = false;
     Tick m_tick{};  // Transitions on the atoms of the last step
     QData m_tickAtoms = 0;  // Atoms of m_tick
     const QData* m_tickTablep = nullptr;  // Table of m_tick, if any
 
     // METHODS
     void stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms, bool start,
-                   bool keep, bool failOn);
+                   bool keep, bool failOn, bool passOn, bool vacuousPassOn);
     void stepGroup(const Tick& tick, const Group& from, const QData* obligationsp);
     void stepMerged(const Tick& tick, const VlAssertAttempts& cur, QData antecedentStart,
-                    bool start, bool keep);
+                    bool start, bool keep, bool failOn, bool passOn, bool vacuousPassOn);
     void addObligation(Group& groupr, QData threads);
     static int stepOperands(const Tick& tick, QData threads, QData& nextr) VL_PURE;
     static bool vacuousStart(const Tick& tick) VL_PURE;
@@ -2099,11 +2110,12 @@ private:
 public:
     // Set this to the attempts of cur after one tick, where the atom bits of the guards hold as
     // in atoms. The table holds the automata, see V3AssertNfa. A new attempt starts if start,
-    // the attempts of cur continue if keep.
+    // with the fail action on if failOn, and the pass action of a nonvacuous and of a vacuous
+    // success on if passOn and vacuousPassOn, the attempts of cur continue if keep.
     template <std::size_t N_Depth>
     void step(const VlAssertAttempts& cur, const VlUnpacked<QData, N_Depth>& table, QData atoms,
-              bool start, bool keep, bool failOn) {
-        stepTable(cur, table.data(), atoms, start, keep, failOn);
+              bool start, bool keep, bool failOn, bool passOn, bool vacuousPassOn) {
+        stepTable(cur, table.data(), atoms, start, keep, failOn, passOn, vacuousPassOn);
     }
     // Take the attempts of next; true the first time they merge different states
     bool commit(const VlAssertAttempts& next) {
@@ -2120,6 +2132,10 @@ public:
     IData fails() const { return m_fails; }
     IData passes() const { return m_passes; }
     IData nonvacuousPasses() const { return m_nonvacuousPasses; }
+    // Of those, the attempts started with the action on, whose actions run
+    IData failsOn() const { return m_failsOn; }
+    IData passesOn() const { return m_passesOn; }
+    IData nonvacuousPassesOn() const { return m_nonvacuousPassesOn; }
     // Attempts in flight with an obligation pending
     IData pendingObligationAttempts() const {
         QData count = 0;
