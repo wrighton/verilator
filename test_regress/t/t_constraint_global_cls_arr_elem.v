@@ -53,8 +53,8 @@ class Item extends ItemBase;
   // variables of its solver
   /* verilator lint_off CONSTRAINTIGN */
   constraint c_arr {foreach (arr[i]) arr[i] < 4'd3;}
-  /* verilator lint_on CONSTRAINTIGN */
   constraint c_sub {s.x < 5'd4;}
+  /* verilator lint_on CONSTRAINTIGN */
   function new();
     s = new;
     for (int i = 1; i < 128; i += 2) odds.push_back(7'(i));
