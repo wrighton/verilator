@@ -350,7 +350,9 @@ class ParamProcessor final {
     // then differ between runs.
     static constexpr std::string::size_type DIGEST_DIGITS = 8;
 
-    const AstNodeModule* m_modp = nullptr;  // Current module being processed
+    AstNodeModule* m_modp = nullptr;  // Current module being processed
+    // Whether each module has a type query of a hierarchical reference, see linkIfaceTypeQueries
+    std::unordered_map<const AstNodeModule*, bool> m_typeQueryXRefMods;
 
     // Database to get lib-create wrapper that matches parameters in hierarchical Verilation
     ParameterizedHierBlocks m_hierBlocks;
@@ -2581,6 +2583,127 @@ public:
     }
     void visitBaseQueued(bool flag) { m_visitBaseQueued = flag; }
 
+    // The modport named 'name' among the statements of 'modp', or nullptr
+    static AstModport* findModport(const AstNodeModule* modp, const string& name) {
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstModport* const modportp = VN_CAST(stmtp, Modport);
+            if (modportp && modportp->name() == name) return modportp;
+        }
+        return nullptr;
+    }
+    // The cell named 'name' among the statements of 'modp', or nullptr
+    static AstCell* findCell(const AstNodeModule* modp, const string& name) {
+        for (AstNode* stmtp = modp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstCell* const cellp = VN_CAST(stmtp, Cell);
+            if (cellp && cellp->name() == name) return cellp;
+        }
+        return nullptr;
+    }
+    // Specialize interface instance 'cellp' of module 'parentModp' now, unless it is already.
+    // Only one whose parameter values are all constants, so is specialized the same in every
+    // copy of 'parentModp'. Return whether it is specialized.
+    bool specializeConstIfaceCell(AstCell* cellp, AstNodeModule* parentModp) {
+        if (!cellp->paramsp()) return true;
+        for (const AstPin* const pinp : cellp->paramspList()) {
+            if (pinp->exprp() && !VN_IS(pinp->exprp(), Const)) return false;
+        }
+        AstNodeModule* const srcModp = cellp->modp();
+        {
+            VL_RESTORER(m_modp);
+            nodeDeparam(cellp, srcModp, parentModp, parentModp->someInstanceName());
+        }
+        if (V3LinkDotIfaceCapture::enabled() && cellp->modp() != srcModp) {
+            retargetIfaceRefs(parentModp, cellp->name());
+        }
+        return !cellp->paramsp();
+    }
+    // Specializes interface instance 'cellp' of module 'parentModp' now, if it can be; returns
+    // whether it is specialized
+    using IfaceSpecializer = std::function<bool(AstCell* cellp, AstNodeModule* parentModp)>;
+    // ParamVisitor's specializer, also of the instances of the module it visits
+    IfaceSpecializer m_ifaceSpecializer;
+    void ifaceSpecializer(const IfaceSpecializer& specializer) {
+        m_ifaceSpecializer = specializer;
+    }
+    // Link each type query in 'valuep', or in a parameter, a variable's type, a typedef or a
+    // function it reads, of a member of an interface instance of module 'parentModp', to the
+    // declaration of the instance's specialization, as V3LinkDot links it once the instance
+    // is specialized; 'specializer' specializes the instances on its path first. Folding the
+    // value reads the declaration now, and widthing it in the interface the instance is
+    // specialized from would size it in every specialization of that interface made after. One
+    // that cannot be linked so leaves that interface unaltered for them, and is reported.
+    void linkIfaceTypeQueries(AstNode* valuep, AstNodeModule* parentModp,
+                              const IfaceSpecializer& specializer) {
+        // Most modules have no such query at all; find out once, by a walk of the module
+        const auto pair = m_typeQueryXRefMods.emplace(parentModp, false);
+        if (pair.second) {
+            pair.first->second = parentModp->exists([](const AstAttrOf* attrp) {
+                return attrp->attrType().isTypeQuery() && attrp->fromp()
+                       && attrp->fromp()->exists([](const AstVarXRef*) { return true; });
+            });
+        }
+        if (!pair.first->second) return;
+        std::vector<AstVarXRef*> xrefps;
+        std::unordered_set<const AstNode*> visited;
+        std::vector<AstNode*> pending{valuep};
+        while (!pending.empty()) {
+            AstNode* const itemp = pending.back();
+            pending.pop_back();
+            if (!itemp || !visited.insert(itemp).second) continue;
+            itemp->foreach([&](AstNode* np) {
+                if (const AstAttrOf* const attrp = VN_CAST(np, AttrOf)) {
+                    if (attrp->attrType().isTypeQuery() && attrp->fromp()) {
+                        attrp->fromp()->foreach(
+                            [&](AstVarXRef* xrefp) { xrefps.push_back(xrefp); });
+                    }
+                } else if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                    if (const AstVar* const varp = refp->varp()) {
+                        if (varp->isParam()) pending.push_back(varp->valuep());
+                        pending.push_back(varp->subDTypep());
+                    }
+                } else if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                    if (refp->typedefp()) pending.push_back(refp->typedefp()->subDTypep());
+                } else if (const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef)) {
+                    pending.push_back(refp->taskp());
+                }
+            });
+        }
+        for (AstVarXRef* const xrefp : xrefps) {
+            if (xrefp->dotted().empty()) continue;
+            const std::deque<string> names = VString::split(xrefp->dotted(), '.');
+            AstCell* cellp = findCell(parentModp, names.front());
+            if (!cellp || !VN_IS(cellp->modp(), Iface)) continue;
+            AstNodeModule* modp = parentModp;
+            bool path = true;  // Each name an interface instance, or a modport of the one before
+            bool specialized = true;
+            for (size_t i = 0; i < names.size() && path && specialized; ++i) {
+                if (i && findModport(modp, names[i])) continue;  // Its instance's declarations
+                if (i) cellp = findCell(modp, names[i]);
+                path = cellp && VN_IS(cellp->modp(), Iface);
+                if (path) {
+                    if (cellp->modp()->name() == cellp->modp()->origName()) {
+                        storeUnalteredCopy(cellp->modp());
+                    }
+                    specialized = specializer(cellp, modp);
+                    modp = cellp->modp();
+                }
+            }
+            // Through another item, as a generate block, it is left as it is
+            AstVar* varp = nullptr;
+            for (AstNode* stmtp = path && specialized ? modp->stmtsp() : nullptr; stmtp;
+                 stmtp = stmtp->nextp()) {
+                AstVar* const candp = VN_CAST(stmtp, Var);
+                if (candp && candp->name() == xrefp->name()) varp = candp;
+            }
+            if (varp) {
+                xrefp->varp(varp);
+            } else if (path && !specialized) {
+                xrefp->v3warn(E_UNSUPPORTED, "Unsupported: Type query of a member of an interface "
+                                             "instance that cannot be specialized yet: "
+                                                 << xrefp->prettyNameQ() << ".");
+            }
+        }
+    }
     // After an interface cell inside parentModp has been deparameterized
     // (rewired from template to clone), retarget REFDTYPEs that still
     // reference the old template's types so that $bits(iface_typedef)
@@ -2604,7 +2727,7 @@ public:
     // addition to AST children, follow typedefs, parameter types, deferred
     // localparam values, and referenced-variable dtypes. This makes the walk
     // independent of the particular dtype wrappers around a RefDType.
-    void resolveDeferredDotsReachableFrom(AstNode* rootp, const AstNodeModule* modp) {
+    void resolveDeferredDotsReachableFrom(AstNode* rootp, AstNodeModule* modp) {
         VL_RESTORER(m_modp);
         m_modp = modp;
         DeferredResolverVisitor{*this, rootp};
@@ -2660,6 +2783,13 @@ public:
         }
         // Create new module name with _'s between the constants
         UINFOTREE(10, nodep, "", "cell");
+        // Type queries in an instance's parameter values of members of interface instances of
+        // its module read their specializations
+        if (const AstCell* const cellp = VN_CAST(nodep, Cell)) {
+            for (AstPin* const pinp : cellp->paramspList()) {
+                if (pinp->exprp()) linkIfaceTypeQueries(pinp->exprp(), modp, m_ifaceSpecializer);
+            }
+        }
         // Resolve `class::member` Dots in pin values, and in any deferred
         // lparam reachable from the pin tree, so constify sees Consts.
         resolveDeferredDotsReachableFrom(nodep, modp);
@@ -3787,6 +3917,15 @@ private:
         }
     }
 
+    // The specializer of interface instances for ParamProcessor::linkIfaceTypeQueries: an
+    // instance of the module visited as deparamIfaceCellEarly specializes it, others only when
+    // their parameter values are all constants
+    ParamProcessor::IfaceSpecializer ifaceSpecializer() {
+        return [this](AstCell* cellp, AstNodeModule* parentModp) {
+            if (parentModp == m_modp) return deparamIfaceCellEarly(cellp, "");
+            return m_processor.specializeConstIfaceCell(cellp, parentModp);
+        };
+    }
     // Deparameterize interface instance 'cellp' now, if it can be; return whether it is
     // specialized
     bool deparamIfaceCellEarly(AstCell* cellp, const string& hierName) {
@@ -4041,7 +4180,9 @@ private:
             VL_RESTORER(m_inCellParams);
             m_inCellParams = true;
             for (AstPin* const pinp : cellp->paramspList()) {
-                if (pinp->exprp()) specializeTypeQueryRefs(pinp->exprp(), false);
+                if (!pinp->exprp()) continue;
+                specializeTypeQueryRefs(pinp->exprp(), false);
+                m_processor.linkIfaceTypeQueries(pinp->exprp(), m_modp, ifaceSpecializer());
             }
         }
         // Deparameterize iface cells early so types are available for lparams.
@@ -4333,6 +4474,8 @@ private:
                     v3Global.rootp()->pushDeferredParamVarp(nodep);
                     return;
                 }
+                // Folded now, also through a function it calls
+                m_processor.linkIfaceTypeQueries(nodep->valuep(), m_modp, ifaceSpecializer());
                 m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
                 V3Const::constifyParamsEdit(nodep);
                 cleanTwoStateParamValue(nodep);
@@ -4556,6 +4699,7 @@ private:
         VL_RESTORER(m_inGenerateCond);
         m_inGenerateCond = true;
         specializeGenCondTypeQueryRefs(nodep);
+        m_processor.linkIfaceTypeQueries(nodep, m_modp, ifaceSpecializer());
         iterateAndNextNull(nodep);
         // The condition may reference deferred lparams whose Dots are still pending.
         m_processor.resolveDeferredDotsReachableFrom(nodep, m_modp);
@@ -4705,6 +4849,7 @@ public:
     explicit ParamVisitor(ParamState& state, AstNetlist* netlistp)
         : m_state{state}
         , m_processor{netlistp} {
+        m_processor.ifaceSpecializer(ifaceSpecializer());
 
         // Relies on modules already being in top-down-order
         iterate(netlistp);
