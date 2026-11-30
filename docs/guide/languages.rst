@@ -362,7 +362,8 @@ of several lengths, and of a property ``or`` or ``and`` of operands of more
 than one tick: sequences, implications of a boolean antecedent, or their
 negations. The pass action of an implication or a sequence property whose
 consequent or sequence has matches of several lengths, as of a repetition
-range, also runs once for each attempt, at its first match. A property with
+range, also runs once for each attempt, at its first match, and its cover
+counts each attempt once there (IEEE 1800-2023 16.14.3). A property with
 ``first_match`` is not evaluated per attempt. An attempt of a negated
 consequent or sequence so evaluated that is still waiting at the end of
 simulation fails then (IEEE 1800-2023 16.12.3), unless it was disabled or
