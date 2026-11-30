@@ -1106,6 +1106,16 @@ Summary:
    In versions before 5.048: Do not apply the DFG optimizer across module
    scopes.
 
+.. option:: -fno-dispatch-skip
+
+   Rarely needed. Disable grouping the tests of the triggers that decide
+   which logic each evaluation runs, by which a group of tests is skipped
+   with a single test when none of its triggers is set. The grouping helps
+   designs with many separately triggered blocks of logic, such as many
+   gated clocks, of which few fire in each evaluation, and does not change
+   what the evaluation computes. Only the regions whose triggers span at
+   least four 64-bit words are grouped.
+
 .. option:: -fno-expand
 
    Rarely needed. Disable expanding operations on wide signals into separate

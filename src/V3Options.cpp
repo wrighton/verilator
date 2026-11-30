@@ -1547,6 +1547,7 @@ void V3Options::parseOptsList(FileLine* fl, const string& optdir, int argc,
     DECL_OPTION("-fdecompose-packed", FOnOff, &m_fDecomposePacked);
     DECL_OPTION("-fdecompose-unpacked", FOnOff, &m_fDecomposeUnpacked);
     DECL_OPTION("-fdedup", FOnOff, &m_fDedupe);
+    DECL_OPTION("-fdispatch-skip", FOnOff, &m_fDispatchSkip);
     DECL_OPTION("-fdfg", CbFOnOff, [this](bool flag) { m_fDfg = flag; });
     DECL_OPTION("-fdfg-break-cycles", CbFOnOff, [fl](bool) {
         fl->v3warn(DEPRECATED, "Option '-fno-dfg-break-cycles' is deprecated and has no effect");
@@ -2493,6 +2494,7 @@ void V3Options::optimize(int level) {
     m_fConstraintScalar = flag;
     m_fDedupe = flag;
     m_fDfg = flag;
+    m_fDispatchSkip = flag;
     m_fDeadAssigns = flag;
     m_fDeadCells = flag;
     m_fDeadMethods = flag;
