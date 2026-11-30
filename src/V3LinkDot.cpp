@@ -773,6 +773,10 @@ public:
     }
 
     // METHODS
+    static bool isNestedProgram(const AstNode* nodep) {
+        const AstGenBlock* const blockp = VN_CAST(nodep, GenBlock);
+        return blockp && blockp->program();
+    }
     static string nodeTextType(AstNode* nodep) {
         if (const AstVar* const varp = VN_CAST(nodep, Var)) {
             if (varp->isIO() || varp->isIfaceRef()) {
@@ -798,8 +802,8 @@ public:
             return "constraint";
         } else if (VN_IS(nodep, Func)) {
             return "function";
-        } else if (VN_IS(nodep, GenBlock)) {
-            return "generate block";
+        } else if (const AstGenBlock* const blockp = VN_CAST(nodep, GenBlock)) {
+            return blockp->program() ? "program" : "generate block";
         } else if (VN_IS(nodep, Iface)) {
             return "interface";
         } else if (VN_IS(nodep, RSProd)) {
@@ -865,8 +869,9 @@ public:
         } else if (foundp->imported()) {  // From package
             // We don't throw VARHIDDEN as if the import is later the symbol
             // table's import wouldn't warn
-        } else if (forPrimary() && VN_IS(nodep, GenBlock)
-                   && (VN_IS(fnodep, Begin) || VN_IS(fnodep, GenBlock))) {
+        } else if (forPrimary() && VN_IS(nodep, GenBlock) && !isNestedProgram(nodep)
+                   && (VN_IS(fnodep, Begin) || VN_IS(fnodep, GenBlock))
+                   && !isNestedProgram(fnodep)) {
             // Begin: ... blocks often replicate under genif/genfor, so
             // suppress duplicate checks.  See t_gen_forif.v for an example.
         } else if (forPrimary() && isPathBound(nodep) && isPathBound(fnodep)) {
@@ -888,6 +893,13 @@ public:
                                << fnodep->warnContextSecondary());
                 nodep->declTokenNumSetMin(0);  // Disable checking forward typedefs
                 fnodep->declTokenNumSetMin(0);  // Disable checking forward typedefs
+            } else if (isNestedProgram(nodep) || isNestedProgram(fnodep)) {
+                nodep->v3error(ucfirst(nodeTextType(nodep))
+                               << " has the same name as " << nodeTextType(fnodep) << ": " << nameQ
+                               << " (IEEE 1800-2023 3.13).\n"
+                               << nodep->warnContextPrimary() << '\n'
+                               << fnodep->warnOther() << "... Location of original declaration\n"
+                               << fnodep->warnContextSecondary());
             } else {
                 nodep->v3error("Unsupported in C: "
                                << ucfirst(nodeTextType(nodep)) << " has the same name as "
