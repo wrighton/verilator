@@ -4388,7 +4388,9 @@ class AssertNfaVisitor final : public VNVisitor {
     // not support or merges: of an element after a ranged delay, a nonconsecutive repetition,
     // a goto repetition, or a consecutive repetition range, or of an intersect of an operand
     // without a length bound; or of the pass action or cover of a ranged delay or of an
-    // antecedent that the merged automaton does not count per attempt
+    // antecedent that the merged automaton does not count per attempt; or of the pass action of
+    // a consequent, or of the sequence of a sequence property, of matches of several lengths,
+    // which the merged automaton runs at each match rather than once for the attempt
     // The flags of the nodes under nodep, for needsAttemptGroups to ask of the prefix of each
     // element, memoized so that a chain of elements is walked once
     enum PrefixFlags : uint8_t {
@@ -4418,12 +4420,27 @@ class AssertNfaVisitor final : public VNVisitor {
         memo.emplace(nodep, flags);
         return flags;
     }
+    // True if a consequent or the sequence of a sequence property has matches of several lengths,
+    // other than of an 'intersect' or 'and' at its root, which the merged automaton lowers as
+    // before
+    static bool severalMatchLengths(const AstNodeExpr* seqp) {
+        return matchLength(seqp) < 0 && !VN_IS(seqp, SIntersect) && !VN_IS(seqp, SAnd);
+    }
     static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
         if (parts.hasImplication && !parts.isFollowedBy) {
             if (severalMatches(parts.triggerExprp)) return true;
+            // The pass action of a consequent of matches of several lengths, as of a repetition
+            // range, also of an empty match, which an attempt runs once, at its first match (IEEE
+            // 1800-2023 16.14.1)
+            if (hasPassAction && severalMatchLengths(parts.seqExprp)) return true;
             // The pass actions of an antecedent of more than one tick, which the merged automaton
             // runs on a tick without a rejection
             if (hasPassAction && matchLength(parts.triggerExprp) > 0) return true;
+        }
+        // The pass action of a sequence property of matches of several lengths, which an attempt
+        // runs once, at its first match (IEEE 1800-2023 16.14.1)
+        if (hasPassAction && !parts.hasImplication && severalMatchLengths(parts.seqExprp)) {
+            return true;
         }
         std::unordered_map<const AstNode*, uint8_t> prefixMemo;
         return parts.seqExprp->exists([&](const AstNode* np) {
