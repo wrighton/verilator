@@ -113,8 +113,7 @@ module t (
   else begin
     if ($sampled(cyc) <= END) ++fails[11];
   end
-  // Known limit: a cover of such a consequent is not counted by attempt: 146 hits, where
-  // 101 attempts succeed
+  // A cover of such a consequent counts each of the 101 attempts succeeding once
   cover property (@(posedge clk) disable iff (cyc > END) c |-> a ##1 b [*0:1])
   begin
     if ($sampled(cyc) <= END) ++covers;
@@ -148,7 +147,7 @@ module t (
       `checkd(fails[10], 30);
       `checkd(passes[11], 135);
       `checkd(fails[11], 65);
-      `checkd(covers, 146);
+      `checkd(covers, 101);
       $write("*-* All Finished *-*\n");
       $finish;
     end
