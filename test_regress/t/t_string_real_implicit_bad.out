@@ -46,14 +46,18 @@
                                            : ... Suggest use string method atoreal() or realtoa()
    29 |     to(r);   
       |        ^
-%Error: t/t_string_real_implicit_bad.v:30:9: Illegal implicit conversion between string and real (IEEE 1800-2023 6.22.3)
+%Error: t/t_string_real_implicit_bad.v:30:9: LHS of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
                                            : ... note: In instance 't'
-                                           : ... Suggest use string method atoreal() or realtoa()
+                                           : ... Source data type: 'string'
+                                           : ... Destination data type: 'real'
+                                           : ... Suggest use an explicit cast to the destination type
    30 |     if (s == r) $stop;   
       |         ^
-%Error: t/t_string_real_implicit_bad.v:31:13: Illegal implicit conversion between string and real (IEEE 1800-2023 6.22.3)
+%Error: t/t_string_real_implicit_bad.v:31:13: Conditional True of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
                                             : ... note: In instance 't'
-                                            : ... Suggest use string method atoreal() or realtoa()
+                                            : ... Source data type: 'string'
+                                            : ... Destination data type: 'real'
+                                            : ... Suggest use an explicit cast to the destination type
    31 |     r = c ? s : r;   
       |             ^
 %Error: Exiting due to
