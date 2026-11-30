@@ -3279,7 +3279,28 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, dbgState() << nodep);
             // Constification always moves const to LHS
             AstConst* const constp = VN_CAST(nodep->lhsp(), Const);
-            if (constp && constp->user1p()) {
+            AstVar* const vifVarp = constp && !(nodep->user2() & U2_NONGRAPH)
+                                            && VN_IS(selectBasep(nodep->rhsp()), MemberRef)
+                                        ? ifaceCaseVarp(nodep->rhsp())
+                                        : nullptr;
+            if (vifVarp) {
+                // An interface net read through a virtual interface: its enable is known once
+                // the contributions are combined (compareIfaceCaseEnables), with or without z
+                if (AstConst* const enp = VN_AS(constp->user1p(), Const)) {
+                    // Put back the z bits the constant's lowering took out
+                    V3Number num{constp, constp->width()};
+                    num.opAssign(constp->num());
+                    for (int i = 0; i < constp->width(); ++i) {
+                        if (!enp->num().bitIs1(i)) num.setBit(i, 'z');
+                    }
+                    constp->replaceWith(new AstConst{constp->fileline(), num});
+                    VL_DO_DANGLING(pushDeletep(constp), constp);
+                    VL_DO_DANGLING(pushDeletep(enp), enp);
+                }
+                m_ifaceCaseVarps.emplace(nodep, vifVarp);
+                nodep->user2Or(U2_IFACE_CASE);
+                checkUnhandled(nodep);
+            } else if (constp && constp->user1p()) {
                 // 3'b1z0 -> ((3'b101 == in__en) && (3'b100 == in))
                 AstNodeExpr* const rhsp = nodep->rhsp();
                 rhsp->unlinkFrBack();
@@ -3988,7 +4009,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
 
     void visit(AstClass* nodep) override {
-        // don't deal with classes
+        // Classes are not otherwise processed
+        if (!m_graphing) recordVifCaseEqs(nodep);
     }
     void visit(AstNodeFTask* nodep) override {
         // Functions are not otherwise processed, but a force of a strength net there still
@@ -3996,6 +4018,27 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) return;
         nodep->foreach([this](AstAssignForce* forcep) { queueForceEnable(forcep); });
         nodep->foreach([this](AstRelease* relp) { queueForceEnable(relp); });
+        recordVifCaseEqs(nodep);
+    }
+    // Record for compareIfaceCaseEnables the case equalities and case statements under 'nodep',
+    // a class or function this pass does not otherwise process, that compare an interface net
+    // read through a virtual interface
+    void recordVifCaseEqs(AstNode* nodep) {
+        const auto record = [this](AstNode* cmpp, AstNodeExpr* exprp) {
+            if (!VN_IS(selectBasep(exprp), MemberRef)) return;
+            if (AstVar* const varp = ifaceCaseVarp(exprp)) {
+                m_ifaceCaseVarps.emplace(cmpp, varp);
+                cmpp->user2Or(U2_IFACE_CASE);
+            }
+        };
+        nodep->foreach([&](AstNodeBiop* cmpp) {
+            if ((VN_IS(cmpp, EqCase) || VN_IS(cmpp, NeqCase)) && VN_IS(cmpp->lhsp(), Const)) {
+                record(cmpp, cmpp->rhsp());
+            }
+        });
+        nodep->foreach([&](AstCase* casep) {
+            if (!casep->caseInside()) record(casep, casep->exprp());
+        });
     }
 
     void visit(AstCaseItem* nodep) override {
@@ -4088,10 +4131,14 @@ class TristateVisitor final : public TristateBaseVisitor {
     // nor a port or a pulled net, whose enable leaves out drivers in other modules or the pull.
     AstVar* ifaceCaseVarp(AstNodeExpr* exprp) {
         if (!exprp->isPure() || exprp->user1p()) return nullptr;
-        const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
-        if (!refp) return nullptr;
-        AstVar* const varp = refp->varp();
-        if (!varp->isNet() || varp->isIO() || m_varAux(varp).pulled) return nullptr;
+        const AstNodeExpr* const basep = selectBasep(exprp);
+        AstVar* varp = nullptr;
+        if (const AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef)) {
+            varp = refp->varp();
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(basep, MemberRef)) {
+            varp = memberRefp->varp();  // Through a virtual interface
+        }
+        if (!varp || !varp->isNet() || varp->isIO() || m_varAux(varp).pulled) return nullptr;
         return VN_IS(varModulep(varp), Iface) ? varp : nullptr;
     }
     // Whether an expression reads, through selects and extensions, a variable whose enable
@@ -4381,6 +4428,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (const AstVarXRef* const xrefp = VN_CAST(exprp, VarXRef)) {
             return newVarXRef(fl, envarp, xrefp->dotted(), VAccess::READ, xrefp->inlinedDots());
         }
+        if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+            return new AstMemberRef{fl, memberRefp->fromp()->cloneTreePure(false), envarp};
+        }
         return new AstVarRef{fl, envarp, VAccess::READ};
     }
     // Make the case equalities and case statements recorded in m_ifaceCaseVarps compare the
@@ -4399,15 +4449,28 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         for (AstNode* const nodep : nodeps) {
             AstVar* const varp = m_ifaceCaseVarps.at(nodep);
-            if (!m_ifaceContribs.count(varp)) continue;
             const auto ownIt = m_ifaceOwn.find(varp);
-            if (ownIt != m_ifaceOwn.end() && !ownIt->second.converted
-                && (!ownIt->second.driverps.empty() || ownIt->second.otherDriver)) {
+            // A class may be recorded before the interface is graphed, so its pulls known
+            if (!m_ifaceContribs.count(varp) || m_varAux(varp).pulled
+                || (ownIt != m_ifaceOwn.end() && !ownIt->second.converted
+                    && (!ownIt->second.driverps.empty() || ownIt->second.otherDriver))) {
+                // A comparison with z read through a virtual interface compares a full enable,
+                // as of a variable that is not tristate
+                AstNodeBiop* const cmpp = VN_CAST(nodep, NodeBiop);
+                if (cmpp && VN_AS(cmpp->lhsp(), Const)->num().hasZ()) {
+                    replaceIfaceCaseEq(cmpp, newAllZerosOrOnes(cmpp->rhsp(), true));
+                }
                 continue;
             }
             AstNodeModule* const ifaceModp = findParentModule(varp);
             AstVar* const envarp = getCreateIfaceEnVarp(ifaceModp, varp);
             addEnModportVarRefs(ifaceModp, varp, envarp);
+            // Read through a virtual interface, so kept and updated like the net it enables
+            if (VN_IS(selectBasep(VN_IS(nodep, Case) ? VN_AS(nodep, Case)->exprp()
+                                                     : VN_AS(nodep, NodeBiop)->rhsp()),
+                      MemberRef)) {
+                envarp->sensIfacep(VN_AS(ifaceModp, Iface));
+            }
             if (AstCase* const casep = VN_CAST(nodep, Case)) {
                 if (!caseItemsMatchWidth(casep)) continue;
                 ++m_statIfaceCaseEnables;
@@ -4416,21 +4479,34 @@ class TristateVisitor final : public TristateBaseVisitor {
                 compareCaseEnablesWith(casep, newIfaceEnp(casep->exprp(), envarp), false);
                 continue;
             }
-            // 3'b100 -> ((3'b111 == in__en) && (3'b100 == in)), as z matches only z
             ++m_statIfaceCaseEnables;
             AstNodeBiop* const cmpp = VN_AS(nodep, NodeBiop);
-            FileLine* const fl = cmpp->fileline();
-            AstConst* const constp = VN_AS(cmpp->lhsp()->unlinkFrBack(), Const);
-            AstNodeExpr* const rhsp = cmpp->rhsp()->unlinkFrBack();
-            AstNodeExpr* const enp = newIfaceEnp(rhsp, envarp);
-            AstNodeExpr* newp
-                = new AstLogAnd{fl, new AstEq{fl, newAllZerosOrOnes(constp, true), enp},
-                                AstEq::newTyped(fl, constp, rhsp)};
-            if (VN_IS(cmpp, NeqCase)) newp = new AstLogNot{fl, newp};
-            UINFO(9, "       interface newceq " << newp);
-            cmpp->replaceWith(newp);
-            VL_DO_DANGLING(pushDeletep(cmpp), cmpp);
+            replaceIfaceCaseEq(cmpp, newIfaceEnp(cmpp->rhsp(), envarp));
         }
+    }
+    // Replace the case equality 'cmpp' of a constant with an expression whose enable is 'enp':
+    // 3'b100 -> ((3'b111 == in__en) && (3'b100 == in)), as z matches only z, and
+    // 3'b1z0 -> ((3'b101 == in__en) && (3'b1z0 === in))
+    void replaceIfaceCaseEq(AstNodeBiop* cmpp, AstNodeExpr* enp) {
+        FileLine* const fl = cmpp->fileline();
+        AstConst* const constp = VN_AS(cmpp->lhsp()->unlinkFrBack(), Const);
+        AstNodeExpr* const rhsp = cmpp->rhsp()->unlinkFrBack();
+        AstNodeExpr* newp;
+        if (constp->num().hasZ()) {
+            AstConst* const enConstp = getNonZConstp(constp);
+            V3Number num{constp, constp->width()};
+            num.opAnd(constp->num(), enConstp->num());  // 01X->01X, Z->0
+            newp = new AstLogAnd{fl, new AstEq{fl, enConstp, enp},
+                                 new AstEqCase{fl, new AstConst{fl, num}, rhsp}};
+            VL_DO_DANGLING(pushDeletep(constp), constp);
+        } else {
+            newp = new AstLogAnd{fl, new AstEq{fl, newAllZerosOrOnes(constp, true), enp},
+                                 AstEq::newTyped(fl, constp, rhsp)};
+        }
+        if (VN_IS(cmpp, NeqCase)) newp = new AstLogNot{fl, newp};
+        UINFO(9, "       interface newceq " << newp);
+        cmpp->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(cmpp), cmpp);
     }
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
