@@ -4200,7 +4200,24 @@ void VlRandomizer::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
         return;
     }
     const std::vector<int> numbers = scanIntRuns(reply);
-    for (const int n : numbers) warnUnsatConstraint(static_cast<size_t>(n));
+    // The copies of one constraint item, as for the elements of a foreach, are reported once,
+    // and an implicit constraint (of column 0, as that an array size is not negative) only
+    // for a source no item of which is reported
+    std::set<std::pair<std::string, uint32_t>> items;  // Reported, by source and column
+    std::set<std::string> sources;  // Reported
+    for (const bool implicit : {false, true}) {
+        for (const int n : numbers) {
+            const size_t index = static_cast<size_t>(n);
+            const bool hasSource = index < m_constraints_line.size();
+            if (!hasSource || (m_constraintsColumn[index] == 0) != implicit) continue;
+            const std::string& source = m_constraints_line[index];
+            const bool first = implicit ? sources.insert(source).second
+                                        : items.emplace(source, m_constraintsColumn[index]).second;
+            if (!first) continue;
+            sources.insert(source);
+            warnUnsatConstraint(index);
+        }
+    }
 }
 
 // The number of values of ranges in key order, overlapping or not, but at most cap
@@ -4613,7 +4630,8 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested,
 }
 
 void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
-                        const char* filename, uint32_t linenum, const char* source) {
+                        const char* filename, uint32_t linenum, const char* source,
+                        uint32_t column) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
@@ -4633,11 +4651,13 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
             line = source;
         }
         m_constraints_line.emplace_back(std::move(line));
+        m_constraintsColumn.push_back(column);
     }
 }
 
 void VlRandomizer::soft(std::string constraint, std::initializer_list<std::string> varNames,
-                        const char* filename, uint32_t linenum, const char* /*source*/) {
+                        const char* filename, uint32_t linenum, const char* /*source*/,
+                        uint32_t /*column*/) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
     m_softConstraints.emplace_back(std::move(constraint));
     m_softVarNames.insert(m_softVarNames.end(), varNames.begin(), varNames.end());
@@ -4729,6 +4749,7 @@ void VlRandomizer::merge_nested(const VlRandomizer& from, const std::string& pat
         m_constraintTablesHash.push_back(from.m_constraintTablesHash[i]);
         if (i < from.m_constraints_line.size()) {
             m_constraints_line.push_back(from.m_constraints_line[i]);
+            m_constraintsColumn.push_back(from.m_constraintsColumn[i]);
         }
     }
     size_t softBegin = 0;
@@ -4954,6 +4975,7 @@ void VlRandomizer::clearConstraints() {
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
+    m_constraintsColumn.clear();
     m_solveBefore.clear();
     m_softConstraints.clear();
     m_softVarNames.clear();
