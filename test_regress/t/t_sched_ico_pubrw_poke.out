@@ -1,0 +1,14 @@
+start 0: y=2 z=6 obs=6
+start 1: y=2 z=6 obs=6
+input changed 0: y=6 z=18 obs=18
+input changed 1: y=6 z=18 obs=18
+input changed 2: y=6 z=18 obs=18
+y written by C++ 0: y=6 z=18 obs=18
+y written by C++ 1: y=6 z=18 obs=18
+y written by C++ 2: y=6 z=18 obs=18
+z written by C++ 0: y=6 z=18 obs=18
+z written by C++ 1: y=6 z=18 obs=18
+z written by C++ 2: y=6 z=18 obs=18
+output written by a flush callback 0: y=6 z=18 obs=18
+output written by a flush callback 1: y=6 z=18 obs=18
+*-* All Finished *-*
