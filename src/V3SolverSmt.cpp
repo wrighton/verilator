@@ -246,9 +246,11 @@ static std::unordered_set<const AstNodeVarRef*> stateSizeRefs(const AstNodeExpr*
 static bool isRandIndex(const AstNodeExpr* indexp) {
     const std::unordered_set<const AstNodeVarRef*> stateSizeRefps = stateSizeRefs(indexp);
     // Not user1, which can be over-marked in sum/with expansion contexts. A std::randomize()
-    // with-clause argument carries no rand qualifier of its own but is still part of the solve.
+    // with-clause argument carries no rand qualifier of its own but is still part of the solve,
+    // as is the size variable of an array whose size the solve gives (q.size()).
     return indexp->exists([&](const AstNodeVarRef* const vrefp) {
-        return (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg())
+        return (vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg()
+                || vrefp->varp()->isRandSizeVar())
                && !stateSizeRefps.count(vrefp);
     });
 }
@@ -293,7 +295,8 @@ static bool isRandIndexOf(const AstNodeExpr* indexp, const AstNodeExpr* arrayp) 
     const std::unordered_set<const AstNodeVarRef*> stateSizeRefps = stateSizeRefs(indexp);
     return offPath || indexp->exists([&](const AstNodeVarRef* refp) {
         return !handlesp.count(refp) && !stateSizeRefps.count(refp)
-               && (refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg());
+               && (refp->varp()->rand().isRandomizable() || refp->varp()->isStdRandomizeArg()
+                   || refp->varp()->isRandSizeVar());
     }) || indexp->exists([&](const AstMemberRef* refp) {
         return !handlesp.count(refp) && refp->varp()->rand().isRandomizable();
     });
@@ -7297,9 +7300,11 @@ private:
         }
         const AstNodeDType* const memberDtp = refp->varp()->dtypep()->skipRefp();
         const AstVarRef* const arrayRefp = VN_CAST(arrayp, VarRef);
+        // Not by an index of a size the solve gives, known only after the constraints are set
+        // up (see visitElementSel)
         if (!VN_IS(selp->dtypep()->skipRefp(), ClassRefDType) || !arrayRefp
             || !arrayRefp->varp()->rand().isRandomizable() || !isRandIndex(selIndexp(selp))
-            || !memberDtp->isIntegralOrPacked()) {
+            || isSizeIndex(selIndexp(selp)) || !memberDtp->isIntegralOrPacked()) {
             return nullptr;
         }
         return selp;
@@ -13743,6 +13748,34 @@ public:
     void startClass(AstClass*) override {
         m_writtenVars.clear();  // Each class has its own set of written variables
     }
+    // Whether nodep, a read of the size of the array at path, is within the index of an element
+    // select of another array in constraint constrp, as arr[q.size()]; not q[q.size() - 1],
+    // which the solve sizes q for
+    bool inOtherSelectIndex(const AstConstraint* constrp, const AstNode* nodep,
+                            const std::string& path) {
+        return constrp->exists([&](const AstNodeSel* selp) {
+            if (!selp->bitp()->exists([&](const AstNode* exprp) { return exprp == nodep; })) {
+                return false;
+            }
+            // An element select of an element is of another array
+            const AstNodeExpr* rootp = selp->fromp();
+            while (const AstMemberRef* const refp = VN_CAST(rootp, MemberRef)) {
+                rootp = refp->fromp();
+            }
+            return !VN_IS(rootp, VarRef) || buildMemberPath(selp->fromp()) != path;
+        });
+    }
+    // Whether a constraint of classp reads the size of the array at path other than in the
+    // index of an element select of another array
+    bool readsSizeOutsideIndex(const AstClass* classp, const std::string& path) {
+        return classp->existsMember([&](const AstClass*, const AstConstraint* constrp) {
+            return constrp->exists([&](const AstCMethodHard* methodp) {
+                return methodp->method() == VCMethod::DYN_SIZE
+                       && buildMemberPath(methodp->fromp()) == path
+                       && !inOtherSelectIndex(constrp, methodp, path);
+            });
+        });
+    }
     void lowerConstraintMethod(AstNodeModule* modp, AstConstraint* constrp,
                                AstCMethodHard* nodep) override {
         // Replace '.size()' of a constrained array with a solver size variable
@@ -13762,6 +13795,15 @@ public:
             if (!VN_IS(rootp, VarRef)) return;
             AstVar* const queueVarp
                 = memberRefp ? memberRefp->varp() : VN_AS(arrayp, VarRef)->varp();
+            // A size read only in the index of an element select of another array does not
+            // constrain the size, which the array keeps, read as state (IEEE 1800-2023 18.4)
+            const std::string path = buildMemberPath(arrayp);
+            const bool sizeVarExists = memberRefp ? m_memberSizeVars.count(queueVarp) > 0
+                                                  : queueVarp->user4p() != nullptr;
+            if (!sizeVarExists && inOtherSelectIndex(constrp, nodep, path)
+                && !readsSizeOutsideIndex(classp, path)) {
+                return;
+            }
             AstVar* const sizeVarp
                 = memberRefp ? createOrGetMemberSizeVar(queueVarp, fl, nodep->findIntDType())
                              : createOrGetSizeVar(queueVarp, fl, nodep->findIntDType());
