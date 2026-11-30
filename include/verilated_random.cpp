@@ -1623,6 +1623,63 @@ void VlRandomizer::restartChangedRandc(const std::vector<std::string>& extras, b
     }
 }
 
+void VlRandomizer::randcTerms(const std::string& name, std::vector<std::string>& termsr) const {
+    termsr.clear();
+    const auto varIt = m_vars.find(name);
+    const VlRandomVar* const varp = varIt == m_vars.end() ? nullptr : varIt->second.get();
+    // The elements of an array as registered, as a solve's declarations set them, since this also
+    // runs before the declarations of a solve
+    if (varp && varp->dimension() > 0) {
+        varp->setArrayInfo(std::make_shared<const ArrayInfoMap>(m_arr_vars));
+    }
+    const int elements = varp ? varp->totalWidth() / varp->width() : 0;
+    for (int j = 0; j < elements; ++j) termsr.push_back(randcElementTerm(*varp, j));
+}
+
+void VlRandomizer::randc_static_from(const VlRandomizer& other) {
+    std::vector<std::string> terms;
+    for (const std::string& name : m_randcStaticNames) {
+        const auto hashIt = other.m_randcConstraintHashes.find(name);
+        if (hashIt != other.m_randcConstraintHashes.end()) {
+            m_randcConstraintHashes[name] = hashIt->second;
+        } else {
+            m_randcConstraintHashes.erase(name);
+        }
+        randcTerms(name, terms);
+        for (const std::string& term : terms) {
+            const auto usedIt = other.m_randcUsedValues.find(term);
+            if (usedIt != other.m_randcUsedValues.end()) {
+                m_randcUsedValues[term] = usedIt->second;
+            } else {
+                m_randcUsedValues.erase(term);
+            }
+        }
+    }
+}
+
+void VlRandomizer::randc_static_to(VlRandomizer& other) const {
+    // After a successful solve. A static randc variable frozen since before its first solve has
+    // no recorded state, neither hash nor used values.
+    std::vector<std::string> terms;
+    for (const std::string& name : m_randcStaticNames) {
+        const auto hashIt = m_randcConstraintHashes.find(name);
+        if (hashIt != m_randcConstraintHashes.end()) {
+            other.m_randcConstraintHashes[name] = hashIt->second;
+        } else {
+            other.m_randcConstraintHashes.erase(name);
+        }
+        randcTerms(name, terms);
+        for (const std::string& term : terms) {
+            const auto usedIt = m_randcUsedValues.find(term);
+            if (usedIt != m_randcUsedValues.end()) {
+                other.m_randcUsedValues[term] = usedIt->second;
+            } else {
+                other.m_randcUsedValues.erase(term);
+            }
+        }
+    }
+}
+
 // With the solver sampler, a variable that no enabled constraint names, as one whose constraints
 // are off (IEEE 1800-2023 18.9), would get the value the solver picks for a free variable, which
 // its seed need not randomize (z3 gives 0). Its values are drawn here instead, as those of a
@@ -5072,6 +5129,7 @@ void VlRandomizer::clearAll() {
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
     m_randcConstraintHashes.clear();
+    m_randcStaticNames.clear();
 }
 
 bool VlRandomizer::clear_elem_vars(const std::string& arrayName) {
@@ -5083,6 +5141,11 @@ bool VlRandomizer::clear_elem_vars(const std::string& arrayName) {
 }
 
 void VlRandomizer::markRandc(const std::string& name) { m_randcVarNames.insert(name); }
+
+void VlRandomizer::markRandcStatic(const std::string& name) {
+    m_randcVarNames.insert(name);
+    m_randcStaticNames.insert(name);
+}
 
 void VlRandomizer::func_round_end(bool ok, const VlRandomizer& solvedr) {
     m_funcArgRounds.clear();
