@@ -159,21 +159,25 @@ class CCtorsVisitor final : public VNVisitor {
             m_varResetp->add(stmtp);
         }
     }
-    // Put the resets of class 'classp' in place of the call of its _ctor_var_reset in its
+    // Put the resets of the current class in place of the calls of its _ctor_var_reset in its
     // constructor, so the C++ compiler can drop a reset its initial value overwrites before it
-    // can be read; else, where too many or not called there, into its _ctor_var_reset
+    // can be read. Where too many, those go in _ctor_var_reset, which the calls call.
     void placeClassResets(const std::vector<AstCStmt*>& callps,
-                          std::vector<AstNodeStmt*>& resetps) {
+                          const std::vector<AstNodeStmt*>& resetps) {
         const int splitLimit = v3Global.opt.outputSplitCFuncs();
-        if (callps.size() == 1
+        if (!callps.empty()
             && (!splitLimit || resetps.size() <= static_cast<size_t>(splitLimit))) {
-            AstCStmt* const callp = callps.front();
-            m_ctorCalls.erase(callp);
-            for (AstNodeStmt* const stmtp : resetps) callp->addHereThisAsNext(stmtp);
-            VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
+            for (AstCStmt* const callp : callps) {
+                m_ctorCalls.erase(callp);
+                const bool first = callp == callps.front();
+                for (AstNodeStmt* const resetp : resetps) {
+                    callp->addHereThisAsNext(first ? resetp : resetp->cloneTree(false));
+                }
+                VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
+            }
             return;
         }
-        for (AstNodeStmt* const stmtp : resetps) m_varResetp->add(stmtp);
+        for (AstNodeStmt* const resetp : resetps) m_varResetp->add(resetp);
     }
     static AstAssign* newResetp(AstVar* varp) {
         FileLine* const flp = varp->fileline();
