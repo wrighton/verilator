@@ -964,10 +964,13 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ARRAY_UNIQUE_INDEX,                 "unique_index",           PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_COMMIT,             "commit",                 false,  CLEAN,  false,      "r") \
     macro(ASSERT_ATTEMPTS_FAILS,              "fails",                  PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_FAILS_ON,           "failsOn",                PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES,  "nonvacuousPasses",       PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES_ON, "nonvacuousPassesOn",   PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
+    macro(ASSERT_ATTEMPTS_PASSES_ON,          "passesOn",               PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PENDING,            "pendingObligationAttempts", PURE, CLEAN,  false,      "") \
-    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrr") \
+    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrrrr") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "") \
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r") \
