@@ -325,6 +325,7 @@ static AstIf* newPassOnIf(FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp,
         = new AstLogAnd{flp, firep, assertPassOnCond(flp, type, directiveType, vacuous)};
     AstIf* const ifp = new AstIf{flp, condp, bodyp};
     ifp->isBoundsCheck(true);
+    ifp->isAssertPassGate(true);
     ifp->user1(true);
     return ifp;
 }
@@ -4766,6 +4767,7 @@ class AssertNfaVisitor final : public VNVisitor {
             assertPassOnCond(flp, assertp->userType(), assertp->directive(), /*vacuous=*/true)};
         AstIf* const ifp = new AstIf{flp, passOnp, passsp};
         ifp->isBoundsCheck(true);
+        ifp->isAssertPassGate(true);
         ifp->user1(true);
         return ifp;
     }
@@ -5322,6 +5324,7 @@ class AssertNfaVisitor final : public VNVisitor {
         AstIf* const ifp = new AstIf{
             flp, new AstNeq{flp, countp, newTypedConstp(flp, countVarp->dtypep(), 0)}, stmtsp};
         ifp->isBoundsCheck(true);
+        ifp->isAssertPassGate(true);
         ifp->user1(true);
         // Another attempt failing on the same tick runs the fail action instead
         prependFailAction(assertp, ifp->cloneTree(false));
