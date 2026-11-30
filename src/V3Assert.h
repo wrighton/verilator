@@ -117,16 +117,6 @@ public:
                       std::unordered_map<const AstNodeFTask*, bool>& taskBlocks) VL_MT_DISABLED;
 };
 
-// While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did
-// before they were impure (see AstRand::isPure)
-class V3AssertDrawsPure final {
-public:
-    V3AssertDrawsPure() VL_MT_DISABLED;
-    ~V3AssertDrawsPure() VL_MT_DISABLED;
-    VL_UNCOPYABLE(V3AssertDrawsPure);
-    VL_UNMOVABLE(V3AssertDrawsPure);
-};
-
 // Makes the actions of concurrent assertions run in the Reactive region, after the NBA updates
 // of the time step of their evaluation (IEEE 1800-2023 16.14.1, 4.4.2.6). The evaluation makes
 // an action pending, and one process per clock of each module or generate block runs the
@@ -167,12 +157,24 @@ private:
 
 public:
     V3AssertReactive() VL_MT_DISABLED : m_killChecks{mayKill()} {}
+    // Whether an $assertkill may run, so may end the attempts of assertions
+    bool hasKillChecks() const { return m_killChecks; }
     // Remove what runs the pending actions of assertions whose evaluation was optimized away
     static void dropUnreached(AstNetlist* nodep) VL_MT_DISABLED;
     ~V3AssertReactive() VL_MT_DISABLED;
     // Return what makes actionsp pending at the evaluation, or actionsp if it stays there
     AstNodeStmt* newPending(const Site& site, AstNodeStmt* actionsp,
                             V3UniqueNames& names) VL_MT_DISABLED;
+};
+
+// While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did
+// before they were impure (see AstRand::isPure)
+class V3AssertDrawsPure final {
+public:
+    V3AssertDrawsPure() VL_MT_DISABLED;
+    ~V3AssertDrawsPure() VL_MT_DISABLED;
+    VL_UNCOPYABLE(V3AssertDrawsPure);
+    VL_UNMOVABLE(V3AssertDrawsPure);
 };
 
 class V3Assert final {
