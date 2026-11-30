@@ -82,22 +82,40 @@ class StateIndex;
   }
 endclass
 
+// One constant position out of range per constraint, each checked on its own
 class ConstIndex;
   rand bit [7:0] x;
   rand bit [5:0] x6;
-  rand bit y, y6;
+  rand bit y, y6, yk;
   rand bit [3:0] yp, yq, yn, ym, y64;
-  constraint c {
+  rand bit [2:0] yk3, ykn;
+  constraint c_val {
     x == 8'hff;
     x6 == 6'h3f;
-    y6 == x6[6];
-    y64 == x6[7:4];
-    y == x[20];
-    yp == x[6+:4];
-    yq == x[10+:4];
-    yn == x[-2+:4];
-    ym == x[-1-:4];
   }
+  constraint c0 {yk == x[33'h1_0000_0001];}
+  constraint c1 {yk3 == x[64'hffff_ffff_ffff_fffe+:3];}
+  constraint c2 {ykn == x[64'sh8000_0000_0000_0000+:3];}
+  constraint c3 {y6 == x6[6];}
+  constraint c4 {y64 == x6[7:4];}
+  constraint c5 {y == x[20];}
+  constraint c6 {yp == x[6+:4];}
+  constraint c7 {yq == x[10+:4];}
+  constraint c8 {yn == x[-2+:4];}
+  constraint c9 {ym == x[-1-:4];}
+  // Turn on only the constraint of shape 'n', or none if out of 0..9
+  function void only(int n);
+    c0.constraint_mode(n == 0);
+    c1.constraint_mode(n == 1);
+    c2.constraint_mode(n == 2);
+    c3.constraint_mode(n == 3);
+    c4.constraint_mode(n == 4);
+    c5.constraint_mode(n == 5);
+    c6.constraint_mode(n == 6);
+    c7.constraint_mode(n == 7);
+    c8.constraint_mode(n == 8);
+    c9.constraint_mode(n == 9);
+  endfunction
 endclass
 
 class CondIndex;
@@ -119,8 +137,7 @@ class NearMax;
   rand bit [63:0] w;
   rand bit signed [39:0] sw;
   bit [31:0] su;
-  rand bit [2:0] yu, yv, yw, yc, ys, yk3, ysw, ykn;
-  rand bit yk;
+  rand bit [2:0] yu, yv, yw, yc, ys, ysw;
   constraint c_near {
     u inside {32'hffff_ffff, 32'hffff_fffe, 32'h8000_0000, 32'h7fff_ffff};
     v inside {33'h0_ffff_ffff, 33'h1_0000_0001, 33'h1_ffff_ffff};
@@ -131,10 +148,7 @@ class NearMax;
     yw == x[w-:3];
     yc == c[u+:3];
     ys == x[su+:3];
-    yk == x[33'h1_0000_0001];
-    yk3 == x[64'hffff_ffff_ffff_fffe+:3];
     ysw == x[sw+:3];
-    ykn == x[64'sh8000_0000_0000_0000+:3];
   }
 endclass
 
@@ -294,18 +308,18 @@ module t;
       end
     end
 
-    // Test: constant positions out of range
+    // Test: constant positions out of range are an evaluation error (IEEE 1800-2023 18.5.12)
     begin
       automatic ConstIndex o = new;
+      for (int n = 0; n < 10; ++n) begin
+        o.only(n);
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 0);
+      end
+      o.only(-1);
       randomize_result = o.randomize();
       `checkd(randomize_result, 1);
-      `checkh(o.y6, 1'b0);
-      `checkh(o.y64, 4'b0011);
-      `checkh(o.y, 1'b0);
-      `checkh(o.yp, 4'b0011);
-      `checkh(o.yq, 4'b0000);
-      `checkh(o.yn, 4'b1100);
-      `checkh(o.ym, 4'b0000);
+      `checkh(o.x, 8'hff);
     end
 
     // Test: a condition reads zero out of range
@@ -336,10 +350,7 @@ module t;
         `checkh(o.yw, 3'b0);
         `checkrd(o.yc, o.c, 8, int'(o.u) - 8, 3);
         `checkrd(o.ys, o.x, 8, -1, 3);
-        `checkh(o.yk, 1'b0);
-        `checkh(o.yk3, 3'b0);
         `checkrd(o.ysw, o.x, 8, o.sw, 3);
-        `checkh(o.ykn, 3'b0);
       end
       randomize_result = force_o.randomize();
       `checkd(randomize_result, 0);

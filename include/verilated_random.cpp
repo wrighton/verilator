@@ -1784,6 +1784,9 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
 void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
                         const char* filename, uint32_t linenum, const char* source) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    if (VL_UNLIKELY(!m_rangeReadPending.empty() || !m_rangeRequiredPending.empty())) {
+        rangeReadsTake(filename, linenum, source);
+    }
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
     // before markRandc() marks its randc variables, so whether the names are needed isn't
@@ -1804,9 +1807,29 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 }
 
 void VlRandomizer::soft(std::string constraint, const char* filename, uint32_t linenum,
-                        const char* /*source*/) {
+                        const char* source) {
     if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    if (VL_UNLIKELY(!m_rangeReadPending.empty() || !m_rangeRequiredPending.empty())) {
+        rangeReadsTake(filename, linenum, source);
+    }
     m_softConstraints.emplace_back(std::move(constraint));
+}
+
+void VlRandomizer::rangeReadsTake(const char* filename, uint32_t linenum, const char* source) {
+    if (!m_rangeReadPending.empty() && m_nullRead.empty()) {
+        m_nullRead = "randomize() constraint reads '" + m_rangeReadPending
+                     + "', at an index out of range, so randomize() returns 0 "
+                       "(IEEE 1800-2023 18.5.12, 18.5.8.1); warned once per constraint.";
+        m_nullReadFilename = filename;
+        m_nullReadLinenum = linenum;
+    }
+    m_rangeReadPending.clear();
+    // Taken before they are added, by calls that would take them again
+    std::vector<std::string> required;
+    required.swap(m_rangeRequiredPending);
+    for (std::string& requiredOne : required) {
+        hard(std::move(requiredOne), {}, filename, linenum, source);
+    }
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
@@ -1843,8 +1866,19 @@ std::string VlRandomizer::null_read(const std::string& name, const std::string& 
     return smtName;
 }
 
+void VlRandomizer::range_read(const std::string& name) {
+    // The first, also where a constraint-foreach reads elements out of range at several indices
+    if (m_rangeReadPending.empty()) m_rangeReadPending = name;
+}
+
+void VlRandomizer::range_required(const std::string& required) {
+    m_rangeRequiredPending.push_back(required);
+}
+
 void VlRandomizer::clearConstraints() {
     m_nullReads.clear();
+    m_rangeReadPending.clear();
+    m_rangeRequiredPending.clear();
     m_nullRead.clear();
     m_nullReadFilename = nullptr;
     m_constraints.clear();

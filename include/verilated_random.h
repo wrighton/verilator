@@ -285,7 +285,12 @@ class VlRandomizer VL_NOT_FINAL {
     bool m_checkOnly = false;  // Set for randomize(null)
     // Members of null handles constraints may read, by solver name, with their source names
     std::vector<std::pair<std::string, std::string>> m_nullReads;
-    std::string m_nullRead;  // Warning for a constraint reading one of them
+    std::string m_nullRead;  // Warning for a constraint reading one of them, or out of range
+    // Source name of the first element at an index out of range the constraint added next reads,
+    // empty if none, see range_read
+    std::string m_rangeReadPending;
+    // What the constraint added next requires, as constraints of their own, see range_required
+    std::vector<std::string> m_rangeRequiredPending;
     const char* m_nullReadFilename = nullptr;  // Where that constraint is
     uint32_t m_nullReadLinenum = 0;  // And line
     bool isFrozenVar(const std::string& name,
@@ -384,6 +389,9 @@ class VlRandomizer VL_NOT_FINAL {
     bool parsePhaseValues(std::istream& is, std::map<std::string, std::string>& solvedValuesr);
     // Record whether a constraint reads a member of a null handle
     void nullReadCheck(const std::string& constraint, const char* filename, uint32_t linenum);
+    // Take the reads and requirements recorded for the constraint at filename, linenum, source,
+    // being added, see range_read and range_required
+    void rangeReadsTake(const char* filename, uint32_t linenum, const char* source);
 
 public:
     // CONSTRUCTORS
@@ -972,6 +980,14 @@ public:
     // constraint added after reads in an evaluation error that fails the next solve (IEEE
     // 1800-2023 18.5.12), unless a guard keeps it out. Return smtName, standing in for it.
     std::string null_read(const std::string& name, const std::string& smtName);
+    // Record that the constraint added next reads the element named 'name' in the source at an
+    // index out of range, an evaluation error that fails the next solve (IEEE 1800-2023
+    // 18.5.12, 18.5.8.1). Called only where the constraint has the read, not kept out by a guard.
+    void range_read(const std::string& name);
+    // Record that the constraint added next requires 'required', as a hard constraint of its
+    // own: where it does not hold, guards with random variables reach a read at an index out of
+    // range (IEEE 1800-2023 18.5.12)
+    void range_required(const std::string& required);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
