@@ -4942,6 +4942,7 @@ private:
     string m_generateHierName;  // Generate portion of hierarchy name
     const AstGenBlock* m_genBlockp = nullptr;  // Generate block being visited
     bool m_inGenerateCond = false;  // Traversing a generate condition; see iterateGenerateCond
+    bool m_inCellParams = false;  // Specializing for the parameter values of an instance
     VDouble0 m_statGenCondRefs;  // Statistic tracking
     bool m_inClassExtends = false;  // Traversing the base of a class
 
@@ -5668,7 +5669,7 @@ private:
                     // In a generate condition, through an interface port of an instance below,
                     // the interface the instance is specialized for, or, read in place, the one
                     // the port declares. A parameter value is left to V3LinkDot, as before.
-                    if (modp == m_modp || !m_inGenerateCond) return false;
+                    if (modp == m_modp || !(m_inGenerateCond || m_inCellParams)) return false;
                     const auto varIt = items.m_vars.find(name);
                     const AstIfaceRefDType* const irefp
                         = varIt == items.m_vars.end()
@@ -5690,8 +5691,9 @@ private:
             // reference left to V3LinkDot, so first keep its module unaltered
             keepUnaltered(cellp->modp());
             if (VN_IS(cellp->modp(), Iface)) {
-                // A parameter value is left to V3LinkDot, which relinks it to the specialization
-                if (!m_inGenerateCond) return false;
+                // A parameter of this module is left to V3LinkDot, which relinks it to the
+                // specialization
+                if (!m_inGenerateCond && !m_inCellParams) return false;
                 // In a generate condition, needed now, an interface instance is read in its
                 // specialization, one of this module made now, as when it is reached, and one
                 // nested in an interface with that (see specializeNestedIfaceCells). One below a
@@ -5699,8 +5701,11 @@ private:
                 if (modp == m_modp ? !deparamIfaceCellEarly(cellp, hierName)
                                    : cellp->paramsp() != nullptr) {
                     xrefp->v3warn(E_UNSUPPORTED,
-                                  "Unsupported: Type query in a generate condition through an "
-                                  "interface instance that cannot be specialized yet: "
+                                  "Unsupported: Type query in a "
+                                      << (m_inGenerateCond ? "generate condition"
+                                                           : "parameter value of an instance")
+                                      << " through an interface instance that "
+                                         "cannot be specialized yet: "
                                       << xrefp->prettyNameQ() << ".");
                     return false;
                 }
@@ -6170,6 +6175,17 @@ private:
         // Must do ifaces first, so push to list and do in proper order
         m_genHierNames.emplace(nodep, m_generateHierName);
 
+        // A type query of a member of another instance in a parameter value of this one reads
+        // the declaration of that instance's specialization, made now, as for a parameter of
+        // this module; read in the module it is specialized from, widthing it would size the
+        // declaration in every specialization still to be made from that module
+        if (AstCell* const cellp = VN_CAST(nodep, Cell)) {
+            VL_RESTORER(m_inCellParams);
+            m_inCellParams = true;
+            for (AstPin* const pinp : cellp->paramspList()) {
+                if (pinp->exprp()) specializeTypeQueryRefs(pinp->exprp(), false);
+            }
+        }
         // Deparameterize iface cells early so types are available for lparams.
         if (isIface && VN_CAST(nodep, Cell)) {
             deparamIfaceCellEarly(VN_AS(nodep, Cell), m_generateHierName);
