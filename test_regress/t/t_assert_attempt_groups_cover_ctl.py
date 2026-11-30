@@ -1,0 +1,26 @@
+#!/usr/bin/env python3
+# DESCRIPTION: Verilator: Verilog Test driver/expect definition
+#
+# This program is free software; you can redistribute it and/or modify it
+# under the terms of either the GNU Lesser General Public License Version 3
+# or the Perl Artistic License Version 2.0.
+# SPDX-FileCopyrightText: 2026 Wilson Snyder
+# SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
+
+import vltest_bootstrap
+
+test.scenarios('simulator')
+
+test.compile(verilator_flags2=['--assert', '--coverage-user', '--timing'])
+
+test.execute()
+
+# The hits of the covers of lines 20 and 21 count every attempt, whatever the pass controls
+with open(test.coverage_filename, 'r', encoding="latin-1") as fh:
+    lines = fh.readlines()
+for line, count in ((20, 3), (21, 13)):
+    hits = [entry for entry in lines if f"\x01l\x02{line}\x01" in entry]
+    if len(hits) != 1 or not hits[0].rstrip().endswith(f"' {count}"):
+        test.error(f"Cover of line {line} not counted {count} times: " + repr(hits))
+
+test.passes()
