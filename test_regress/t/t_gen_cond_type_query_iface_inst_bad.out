@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_inst_bad.v:29:18: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'd'.
+                                                                  : ... note: In instance 't'
+   29 |   if ($bits(s.b9.d) == 9) begin : g_sub
+      |                  ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_gen_cond_type_query_iface_inst_bad.v:31:19: Unsupported: Type query in a generate condition through an interface instance that cannot be specialized yet: 'd'.
+                                                                  : ... note: In instance 't'
+   31 |   if ($bits(ps.bp.d) == 23) begin : g_psub
+      |                   ^
+%Error: Exiting due to
