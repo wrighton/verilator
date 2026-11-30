@@ -1,0 +1,32 @@
+-- cycle 0, posedge
+-- cycle 0, again
+-- cycle 0, negedge
+-- cycle 1, posedge
+-- cycle 1, again
+-- cycle 1, negedge
+-- cycle 2, posedge
+-- cycle 2, again
+-- cycle 2, negedge
+-- cycle 3, posedge
+[6] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+%Error: t/t_sched_ico_pubrw_defer_rep.v:23: Verilog $stop
+-- cycle 3, again
+[6] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+-- cycle 3, negedge
+[7] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+-- cycle 4, posedge
+[8] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+-- cycle 4, again
+[8] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+-- cycle 4, negedge
+[9] %Error: t_sched_ico_pubrw_defer_rep.v:23: Assertion failed in TOP.t: x ^ q is 3
+-- cycle 5, posedge
+-- cycle 5, again
+-- cycle 5, negedge
+-- cycle 6, posedge
+-- cycle 6, again
+-- cycle 6, negedge
+-- cycle 7, posedge
+-- cycle 7, again
+-- cycle 7, negedge
+*-* All Finished *-*
