@@ -3530,6 +3530,7 @@ class AstGenBlock final : public AstNodeGen {
     std::string m_name;  // Name of block
     const bool m_unnamed;  // Originally unnamed (name change does not affect this)
     bool m_implied;  // Not inserted by user, after V3LinkParse not a hierarchy level
+    bool m_program = false;  // A program nested in a module or interface (IEEE 1800-2023 24.3)
     AstDefaultDisable* m_defaultDisablep = nullptr;  // Default disable iff in this scope
 
 public:
@@ -3550,6 +3551,11 @@ public:
     bool unnamed() const { return m_unnamed; }
     bool implied() const { return m_implied; }
     void implied(bool flag) { m_implied = flag; }
+    bool program() const { return m_program; }
+    void program(bool flag) { m_program = flag; }
+    bool sameNode(const AstNode* samep) const override {
+        return program() == VN_DBG_AS(samep, GenBlock)->program();
+    }
     AstDefaultDisable* defaultDisablep() const { return m_defaultDisablep; }
     void defaultDisablep(AstDefaultDisable* nodep) { m_defaultDisablep = nodep; }
     // As AstNodeModule::dtypeNameInnerScope(), e.g. 'top.gen[0].'
@@ -3942,14 +3948,22 @@ public:
 };
 class AstInitial final : public AstNodeProcedure {
     bool m_fromSource = false;  // An initial procedure in the source, not created internally
+    // Name of the program declaring this initial procedure (IEEE 1800-2023 24.7), empty if none
+    std::string m_programName;
+
 public:
     AstInitial(FileLine* fl, AstNodeStmt* stmtsp)
         : ASTGEN_SUPER_Initial(fl, stmtsp) {}
     ASTGEN_MEMBERS_AstInitial;
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    bool sameNode(const AstNode* samep) const override {
+        return programName() == VN_DBG_AS(samep, Initial)->programName();
+    }
     bool fromSource() const { return m_fromSource; }
     void fromSource(bool flag) { m_fromSource = flag; }
+    const std::string& programName() const { return m_programName; }
+    void programName(const std::string& name) { m_programName = name; }
 };
 class AstInitialAutomatic final : public AstNodeProcedure {
     // Automatic variable initialization
