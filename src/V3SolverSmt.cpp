@@ -4419,6 +4419,29 @@ private:
 
     // Add registration regp of a variable reached through member objects, or of a foreign
     // static (memberRefp nullptr)
+    // Whether every index into a fixed-size array on path pathp is within the array, or nullptr
+    // if none can be outside it. An index out of range, as a constraint-foreach reads under a
+    // false guard, gives no element, but the name formatted from it, of the index truncated to
+    // the array's index width, may be that of an element that exists.
+    static AstNodeExpr* newIndicesInRangep(AstNode* pathp) {
+        AstNodeExpr* inRangep = nullptr;
+        pathp->foreach([&](AstArraySel* selp) {
+            const AstUnpackArrayDType* const arrayDtp
+                = VN_CAST(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+            AstNodeExpr* const indexp = selp->bitp();
+            if (!arrayDtp || VN_IS(indexp, Const)) return;
+            const uint64_t elements = arrayDtp->elementsConst();
+            if (indexp->width() < 64 && elements >= (uint64_t{1} << indexp->width())) return;
+            FileLine* const fl = selp->fileline();
+            AstNodeExpr* const ltp
+                = new AstLt{fl, indexp->cloneTreePure(false),
+                            new AstConst{fl, AstConst::WidthedValue{}, indexp->width(),
+                                         static_cast<uint32_t>(elements)}};
+            ltp->dtypeSetBit();
+            inRangep = inRangep ? new AstLogAnd{fl, inRangep, ltp} : ltp;
+        });
+        return inRangep;
+    }
     void addMemberRefRegistration(AstNodeStmt* regp, AstVar* const varp,
                                   AstMemberRef* const memberRefp, const std::string& smtName,
                                   const RandomizeMode& randMode, AstBegin* const initp) {
@@ -4470,6 +4493,9 @@ private:
             = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true)
                          : nullptr) {
             regp = new AstIf{fl, nonNullp, regp, newGenCallp(VCMethod::RANDOMIZER_CLEAR_VAR)};
+        }
+        if (AstNodeExpr* const inRangep = memberRefp ? newIndicesInRangep(memberRefp) : nullptr) {
+            regp = new AstIf{fl, inRangep, regp};
         }
         addRegistrationStmt(regp, initp);
     }
