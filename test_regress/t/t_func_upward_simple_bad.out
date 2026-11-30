@@ -1,0 +1,8 @@
+%Error: t/t_func_upward_simple_bad.v:23:11: Found definition of 'var_hidden' as a VAR but expected a task/function
+   23 |   initial var_hidden();
+      |           ^~~~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_func_upward_simple_bad.v:14:11: Can't find definition of task/function: 'put'
+   14 |   initial put();
+      |           ^~~
+%Error: Exiting due to
