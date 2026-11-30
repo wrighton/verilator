@@ -1,0 +1,17 @@
+%Error-UNSUPPORTED: t/t_program_nested_unsup.v:8:11: Unsupported: program with ports nested in module 't'.
+    8 |   program p_ports (input logic a);
+      |           ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_program_nested_unsup.v:10:11: Unsupported: program with parameter ports nested in module 't'.
+   10 |   program p_params #(parameter int P = 1);
+      |           ^~~~~~~~
+%Error-UNSUPPORTED: t/t_program_nested_unsup.v:12:11: Unsupported: program with its own timeunit nested in module 't'.
+   12 |   program p_timeunit;
+      |           ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_program_nested_unsup.v:17:10: Unsupported: instance of program 'p_inst' nested in module 't', which is instantiated implicitly (IEEE 1800-2023 24.3).
+   17 |   p_inst u_inst ();
+      |          ^~~~~~
+%Error-UNSUPPORTED: t/t_program_nested_unsup.v:21:11: Unsupported: program with ports nested in interface 'ifc'.
+   21 |   program p_ports (input logic a);
+      |           ^~~~~~~
+%Error: Exiting due to
