@@ -1227,9 +1227,11 @@ void AstCCast::dumpJson(std::ostream& str) const {
 void AstCExpr::dump(std::ostream& str) const {
     Super::dump(str);
     if (m_pure) str << " [PURE]";
+    if (m_assertCtl) str << " [ASSERTCTL]";
 }
 void AstCExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolIf(str, "pure", m_pure);
+    dumpJsonBoolIf(str, "assertCtl", m_assertCtl);
     dumpJsonGen(str);
 }
 void AstCExprUser::dump(std::ostream& str) const {
