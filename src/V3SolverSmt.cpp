@@ -618,6 +618,14 @@ static std::vector<DistRun> distConstRuns(int width, bool exprSigned, const AstC
 using FastDistGens = std::unordered_map<const AstDist*, AstVar*>;
 
 // Whether indexp is the index of the foreach iteration, idxVarp
+// The variable exprp references: of a variable reference, or of a member reference through
+// the object a 'with' constraint of randomize() randomizes, which is the member, as a variable
+// reference becomes when the constraint is lowered into a method of the object; else nullptr
+static AstVar* withMemberVarp(const AstNode* exprp) {
+    if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) return refp->varp();
+    const AstMemberRef* const mrefp = VN_CAST(exprp, MemberRef);
+    return mrefp && VN_IS(mrefp->fromp(), LambdaArgRef) ? mrefp->varp() : nullptr;
+}
 static bool isForeachIndex(const AstNodeExpr* indexp, const AstVar* idxVarp) {
     const AstNodeVarRef* const refp = VN_CAST(indexp, NodeVarRef);
     return refp && refp->varp() == idxVarp;
@@ -740,7 +748,7 @@ class FastConstraintBuilder final {
     }
     // In element mode, the element of each iteration as the target, the only one exprp reads
     void findElementTarget(AstNodeExpr* exprp, const AstVar* idxVarp) {
-        const AstVar* const arrayVarp = VN_AS(m_arrayRefp, NodeVarRef)->varp();
+        const AstVar* const arrayVarp = withMemberVarp(m_arrayRefp);
         exprp->foreach([&](AstNodeExpr* const nodep) {
             const AstNodeExpr* fromp = nullptr;
             const AstNodeExpr* indexp = nullptr;
@@ -755,8 +763,7 @@ class FastConstraintBuilder final {
                 fromp = selp->fromp();
                 indexp = selp->bitp();
             }
-            const AstNodeVarRef* const refp = fromp ? VN_CAST(fromp, NodeVarRef) : nullptr;
-            if (!refp || refp->varp() != arrayVarp) return;
+            if (!fromp || withMemberVarp(fromp) != arrayVarp) return;
             // SolverScalarArrayVisitor admits only these selects of a native array
             UASSERT_OBJ(isForeachIndex(indexp, idxVarp), nodep,
                         "Native array select not at its index");
@@ -10630,6 +10637,10 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     const AstVar* m_foreachIdxp = nullptr;  // Its index
     bool m_inCondItem = false;  // Under a conditional constraint item
     bool m_inWith = false;  // Under a 'with' constraint
+    bool m_randWith = false;  // Under the 'with' constraint of a randomize() of an object
+    // Candidates a 'with' constraint of randomize() references, which stay candidates only if
+    // sampled natively, as the lowering of such a constraint declares the others whole
+    std::unordered_set<AstVar*> m_withRefs;
     bool m_collecting = true;  // First walk: candidates and randomize() arguments
     bool m_inConstraint = false;  // Under a constraint, or a 'with' of one
     const ElemRandModes& m_elemModes;  // Arrays with per-element rand_mode()
@@ -10664,6 +10675,12 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
         });
     }
     void exclude(AstVar* varp) { m_candidates.erase(varp); }
+    // The variable a reference in a constraint is of: a member the 'with' constraint of a
+    // randomize() names through the object is one of the object's class
+    AstVar* refVarp(const AstNode* exprp) const {
+        if (!m_randWith && VN_IS(exprp, MemberRef)) return nullptr;
+        return withMemberVarp(exprp);
+    }
     static bool isArray(const AstVar* varp) {
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         return dtypep->isNonPackedArray() || VN_IS(dtypep, WildcardArrayDType);
@@ -10766,8 +10783,11 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_inConstraint);
         VL_RESTORER(m_inWith);
+        VL_RESTORER(m_randWith);
         m_inConstraint = true;
         m_inWith = true;
+        const AstMethodCall* const callp = VN_CAST(nodep->backp(), MethodCall);
+        m_randWith = callp && callp->name() == "randomize";
         iterateChildrenConst(nodep);
     }
     void visit(AstConstraintIf* nodep) override {
@@ -10778,13 +10798,12 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     void visit(AstConstraintForeach* nodep) override {
         VL_RESTORER(m_foreachArrayp);
         VL_RESTORER(m_foreachIdxp);
-        const AstNodeVarRef* const refp = VN_CAST(nodep->headerp()->fromp(), NodeVarRef);
-        AstVar* const arrayVarp = refp ? refp->varp() : nullptr;
+        AstVar* const arrayVarp = refVarp(nodep->headerp()->fromp());
         const AstVar* const idxVarp = VN_CAST(nodep->headerp()->elementsp(), Var);
         if (!m_collecting && arrayVarp && m_candidates.count(arrayVarp)) {
             // Each item a constraint of the element alone, under no condition
-            if (m_inCondItem || m_inWith || m_foreachArrayp || !idxVarp || nodep->isSoft()
-                || nodep->headerp()->elementsp()->nextp()) {
+            if (m_inCondItem || (m_inWith && !m_randWith) || m_foreachArrayp || !idxVarp
+                || nodep->isSoft() || nodep->headerp()->elementsp()->nextp()) {
                 m_notNatives.insert(arrayVarp);
             }
             m_nativeRefps.emplace(arrayVarp, nodep->headerp()->fromp());
@@ -10804,7 +10823,8 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // A select of a candidate at idxp is of a native array only as the element of each
     // iteration of a foreach over it
     void checkNativeSelect(const AstVar* varp, const AstNodeExpr* idxp) {
-        if (varp != m_foreachArrayp || m_inWith || !idxp || !isForeachIndex(idxp, m_foreachIdxp)) {
+        if (varp != m_foreachArrayp || (m_inWith && !m_randWith) || !idxp
+            || !isForeachIndex(idxp, m_foreachIdxp)) {
             m_notNatives.insert(varp);
         }
     }
@@ -10830,13 +10850,13 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     void visit(AstArraySel* nodep) override {
         if (!m_collecting && m_inConstraint) {
-            if (const AstNodeVarRef* const refp = VN_CAST(nodep->fromp(), NodeVarRef)) {
-                if (m_candidates.count(refp->varp())) {
-                    m_selectedRefs.insert(refp);
-                    m_indices.emplace_back(refp->varp(), nodep->bitp());
-                    checkNativeSelect(refp->varp(), nodep->bitp());
+            if (AstVar* const varp = refVarp(nodep->fromp())) {
+                if (m_candidates.count(varp)) {
+                    m_selectedRefs.insert(nodep->fromp());
+                    m_indices.emplace_back(varp, nodep->bitp());
+                    checkNativeSelect(varp, nodep->bitp());
                 }
-                if (!refp->varp()->isRand()) m_stateSelRefs.insert(refp);
+                if (!varp->isRand()) m_stateSelRefs.insert(nodep->fromp());
             }
         }
         iterateChildrenConst(nodep);
@@ -10844,19 +10864,19 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // An element of a dynamic array or queue, also q[$ - k] if 'fromBack'
     void visitDynElement(AstNodeSel* nodep, bool fromBack) {
         if (!m_collecting && m_inConstraint) {
-            if (const AstNodeVarRef* const refp = VN_CAST(nodep->fromp(), NodeVarRef)) {
-                if (m_candidates.count(refp->varp())) {
-                    m_selectedRefs.insert(refp);
+            if (AstVar* const varp = refVarp(nodep->fromp())) {
+                if (m_candidates.count(varp)) {
+                    m_selectedRefs.insert(nodep->fromp());
                     if (fromBack) {
                         // At an index the solver may give, see elemChain
-                        m_offsets.emplace_back(refp->varp(), nodep->bitp());
-                        m_notNatives.insert(refp->varp());
+                        m_offsets.emplace_back(varp, nodep->bitp());
+                        m_notNatives.insert(varp);
                     } else {
-                        m_indices.emplace_back(refp->varp(), nodep->bitp());
-                        checkNativeSelect(refp->varp(), nodep->bitp());
+                        m_indices.emplace_back(varp, nodep->bitp());
+                        checkNativeSelect(varp, nodep->bitp());
                     }
                 }
-                if (!refp->varp()->isRand()) m_stateSelRefs.insert(refp);
+                if (!varp->isRand()) m_stateSelRefs.insert(nodep->fromp());
             }
         }
         iterateChildrenConst(nodep);
@@ -10865,15 +10885,16 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     void visit(AstQueueSel* nodep) override { visitDynElement(nodep, nodep->fromBack()); }
     void visit(AstCMethodHard* nodep) override {
         if (!m_collecting && m_inConstraint) {
-            if (const AstNodeVarRef* const refp = VN_CAST(nodep->fromp(), NodeVarRef)) {
-                if (m_candidates.count(refp->varp())) {
+            if (AstVar* const varp = refVarp(nodep->fromp())) {
+                if (m_candidates.count(varp)) {
                     if (nodep->method() == VCMethod::DYN_SIZE) {
-                        m_selectedRefs.insert(refp);  // The size is a variable of its own
+                        m_selectedRefs.insert(
+                            nodep->fromp());  // The size is a variable of its own
                     }
                 }
                 // A method of a non-random array is a value, but for 'inside' its elements
-                if (!refp->varp()->isRand() && nodep->method() != VCMethod::ARRAY_INSIDE) {
-                    m_stateSelRefs.insert(refp);
+                if (!varp->isRand() && nodep->method() != VCMethod::ARRAY_INSIDE) {
+                    m_stateSelRefs.insert(nodep->fromp());
                 }
             }
         }
@@ -10881,10 +10902,8 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     void visit(AstForeachHeader* nodep) override {
         // A constraint foreach iterates the array's elements, by index
-        if (!m_collecting && m_inConstraint) {
-            if (const AstNodeVarRef* const refp = VN_CAST(nodep->fromp(), NodeVarRef)) {
-                m_selectedRefs.insert(refp);
-            }
+        if (!m_collecting && m_inConstraint && refVarp(nodep->fromp())) {
+            m_selectedRefs.insert(nodep->fromp());
         }
         iterateChildrenConst(nodep);
     }
@@ -10896,8 +10915,16 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
         addArrayRef(nodep->varp(), nodep);
     }
     void visit(AstMemberRef* nodep) override {
-        // A select through another object is merged under a path; see merge_nested
-        if (!m_collecting && m_inConstraint) {
+        if (!m_collecting && m_inConstraint && refVarp(nodep)) {
+            // A member the 'with' constraint of a randomize() names through the object, as a
+            // reference to a variable of the object's class
+            if (m_candidates.count(nodep->varp()) && !m_selectedRefs.count(nodep)) {
+                exclude(nodep->varp());
+            }
+            m_withRefs.insert(nodep->varp());
+            addArrayRef(nodep->varp(), nodep);
+        } else if (!m_collecting && m_inConstraint) {
+            // A select through another object is merged under a path; see merge_nested
             exclude(nodep->varp());
             addArrayRef(nodep->varp(), nodep);
         }
@@ -10914,6 +10941,23 @@ public:
         iterateConst(netlistp);
         m_collecting = false;
         iterateConst(netlistp);
+        // The candidates whose elements can be sampled natively, see FastConstraintBuilder::
+        // nativeSupported
+        std::unordered_set<const AstVar*> nativeps;
+        for (AstVar* const varp : m_candidates) {
+            const auto itemsIt = m_nativeItems.find(varp);
+            if (!v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()
+                || itemsIt == m_nativeItems.end() || m_notNatives.count(varp)
+                || VN_IS(varp->dtypep()->skipRefp()->subDTypep()->skipRefToEnump(), EnumDType)
+                || !FastConstraintBuilder::nativeSupported(m_nativeRefps.at(varp),
+                                                           itemsIt->second)) {
+                continue;
+            }
+            nativeps.insert(varp);
+        }
+        for (AstVar* const varp : m_withRefs) {
+            if (m_candidates.count(varp) && !nativeps.count(varp)) exclude(varp);
+        }
         for (const auto& pair : m_indices) {
             if (!knownIndex(pair.second)) exclude(pair.first);
         }
@@ -10924,14 +10968,7 @@ public:
         size_t natives = 0;
         for (AstVar* const varp : m_candidates) {
             varp->solverScalar(true);
-            const auto itemsIt = m_nativeItems.find(varp);
-            if (!v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()
-                || itemsIt == m_nativeItems.end() || m_notNatives.count(varp)
-                || VN_IS(varp->dtypep()->skipRefp()->subDTypep()->skipRefToEnump(), EnumDType)
-                || !FastConstraintBuilder::nativeSupported(m_nativeRefps.at(varp),
-                                                           itemsIt->second)) {
-                continue;
-            }
+            if (!nativeps.count(varp)) continue;
             varp->solverNative(true);
             ++natives;
         }
@@ -13654,13 +13691,19 @@ public:
         }
     }
 
-    // V3SolverLowering
-    void prepareClass(AstClass* classp) override {
-        findImpureConstraintCalls();
+    // Decide, once, before the first constraint, of a class or of a 'with' of randomize(), is
+    // lowered, which arrays are declared element by element and which are sampled natively
+    void decideScalars() {
         if (!m_scalarsDecided && v3Global.opt.fConstraintScalar()) {
             m_scalarsDecided = true;
             SolverScalarArrayVisitor{v3Global.rootp(), m_elemModes, m_dispatch};
         }
+    }
+
+    // V3SolverLowering
+    void prepareClass(AstClass* classp) override {
+        findImpureConstraintCalls();
+        decideScalars();
         createRandomGenerator(classp);
     }
     void finish() override { m_staticReaches.makeBodies(); }
@@ -14492,13 +14535,13 @@ public:
                 if (randcKeepp) {
                     randomizeFuncp->addStmtsp(newRandcHistoryFromp(fl, localGenp, randcKeepp));
                 }
-                // The copy describes the class constraints for sampling without the solver;
-                // this with-block's are described again
-                if (fastCopyp) randomizeFuncp->addStmtsp(fastCopyp);
-                fastCopyp = nullptr;
             } else if (AstNodeStmt* const pinsp = newClassElemModePinsp(classp, localGenp)) {
                 randomizeFuncp->addStmtsp(pinsp);
             }
+            // The copy describes the class constraints for sampling without the solver; this
+            // with-block's are described again, as of the arrays it samples natively
+            if (fastCopyp) randomizeFuncp->addStmtsp(fastCopyp);
+            fastCopyp = nullptr;
 
             // Refresh array element tables after resize, on localGenp -- AFTER the
             // classGenp copy above, so this overwrites whatever (possibly now-stale,
@@ -14906,6 +14949,7 @@ public:
                       it->second.calls);
         m_stdFuncRounds.erase(it);
     }
+    void prepareWith() override { decideScalars(); }
     void prepareInlineRandomize(AstClass* classp,
                                 const std::function<void(AstClass*)>& lowerClass) override {
         // Lowering the derived classes can lower a nested 'randomize() with' of the same class,
