@@ -6,8 +6,6 @@
 
 class C;
   rand bit [3:0] q[$];
-  rand bit [3:0] arr[4];
-  rand bit [3:0] x;
   rand bit sel;
 
   constraint sz {q.size() == 3;}
@@ -17,13 +15,30 @@ class C;
       unique {q};
     }
   }
-  // A scalar cannot be made distinct from the elements of an array
-  constraint scalar_vs_array {unique {x, arr};}
+endclass
+
+class M;
+  rand bit [3:0] a[3];
+  rand bit [3:0] m2[2][2];
+  rand bit e;
+  // Through a handle, an array of the object under a condition, and one of two dimensions
+  constraint cond_member {
+    if (e) {
+      unique {a};
+    }
+  }
+  constraint multi {unique {m2};}
+endclass
+
+class H;
+  rand M m;
 endclass
 
 module t;
   initial begin
     automatic C c = new;
+    automatic H h = new;
     void'(c.randomize());
+    void'(h.randomize());
   end
 endmodule
