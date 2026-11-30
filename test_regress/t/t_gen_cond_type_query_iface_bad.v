@@ -96,4 +96,9 @@ module t;
   if ($bits(dl.y) == 4) begin : g_port
   end
   pbus dlarr[2] ();
+  // The same, connected to an array declared before, with its default parameters
+  pbus d2[2] ();
+  kport wd (.b(d2));
+  if ($bits(wd.y) == 4) begin : g_port_arr
+  end
 endmodule
