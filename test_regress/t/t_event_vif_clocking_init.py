@@ -19,8 +19,8 @@ if test.vlt_all:
     test.file_grep(test.stats,
                    r'Timing, event controls on interface events through handles\s+(\d+)', 6)
     test.file_grep(test.stats, r'Timing, writes of handles notifying event controls\s+(\d+)', 6)
-    # The initializers, before which the handles have no value, notify without comparing
+    # The initializers too notify if changed, from the handles' reset value
     test.file_grep(test.stats,
-                   r'Timing, writes of handles notifying event controls if changed\s+(\d+)', 0)
+                   r'Timing, writes of handles notifying event controls if changed\s+(\d+)', 6)
 
 test.passes()
