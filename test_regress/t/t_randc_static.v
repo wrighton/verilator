@@ -47,6 +47,31 @@ class Holder;
   endfunction
 endclass
 
+// Objects of the class held by several rand handles: one value in each call of the holder
+class Holders;
+  rand Elem a[2];
+  rand Elem b[1];
+  function new();
+    foreach (a[i]) a[i] = new;
+    foreach (b[i]) b[i] = new;
+  endfunction
+endclass
+
+// Randomizes an object of the class in post_randomize(), a call of its own
+class Nest;
+  rand Elem a[1];
+  Elem e;
+  bit [1:0] held;
+  function new();
+    a[0] = new;
+    e = new;
+  endfunction
+  function void post_randomize();
+    held = Elem::c;
+    void'(e.randomize());
+  endfunction
+endclass
+
 // With constraints
 class Con;
   randc static bit [1:0] c;
@@ -130,6 +155,31 @@ module t;
       if (i % 2 == 0) randomize_result = h.randomize();
       else randomize_result = e.randomize();
       `checkd(randomize_result, 1);
+      cyc.add(Elem::c);
+    end
+  end
+
+  // Test: a holder of several objects of the class
+  initial begin
+    automatic Holders h = new;
+    automatic Cycle cyc = new(4);
+    automatic int randomize_result;
+    for (int i = 0; i < 32; ++i) begin
+      randomize_result = h.randomize();
+      `checkd(randomize_result, 1);
+      cyc.add(Elem::c);
+    end
+  end
+
+  // Test: a call randomizing the class's objects, and one from its post_randomize()
+  initial begin
+    automatic Nest n = new;
+    automatic Cycle cyc = new(4);
+    automatic int randomize_result;
+    for (int i = 0; i < 16; ++i) begin
+      randomize_result = n.randomize();
+      `checkd(randomize_result, 1);
+      cyc.add(n.held);
       cyc.add(Elem::c);
     end
   end
