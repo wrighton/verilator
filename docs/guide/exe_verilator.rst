@@ -829,15 +829,6 @@ Summary:
 
    Rarely needed. Attempt to synthesize all combinational logic in DFG.
 
-.. option:: -fdispatch-skip
-
-   Group the tests of the triggers that decide which logic each evaluation
-   runs, so that a group of tests is skipped with a single test when none of
-   its triggers is set. This helps designs with many separately triggered
-   blocks of logic, such as many gated clocks, of which few fire in each
-   evaluation. It does not change what the evaluation computes. Only the
-   regions whose triggers span at least four 64-bit words are grouped.
-
 .. option:: -FI <file>
 
    Force include of the specified C++ header file. All generated C++ files
@@ -1091,6 +1082,16 @@ Summary:
 
    In versions before 5.048: Do not apply the DFG optimizer across module
    scopes.
+
+.. option:: -fno-dispatch-skip
+
+   Rarely needed. Disable grouping the tests of the triggers that decide
+   which logic each evaluation runs, by which a group of tests is skipped
+   with a single test when none of its triggers is set. The grouping helps
+   designs with many separately triggered blocks of logic, such as many
+   gated clocks, of which few fire in each evaluation, and does not change
+   what the evaluation computes. Only the regions whose triggers span at
+   least four 64-bit words are grouped.
 
 .. option:: -fno-expand
 
