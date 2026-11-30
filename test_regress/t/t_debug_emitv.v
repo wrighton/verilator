@@ -741,6 +741,8 @@ module t (/*AUTOARG*/
     ProcessKiller killer;
     killer = new(process::self());
   end
+
+  assert property (@(posedge clk) first_match(in ##[1:$] sum[0]) ##1 in);
 endmodule
 
 module param_mod #(
