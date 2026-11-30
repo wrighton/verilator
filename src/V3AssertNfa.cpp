@@ -3299,7 +3299,8 @@ private:
         for (const V3GraphEdge& edger : srcp->outEdges()) {
             if (preEdges.count(&edger)) continue;
             const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
-            if (tedger.m_consumesCycle) continue;
+            // An inner abort's rejection does not fire as this abort does, see abortFireExpr
+            if (tedger.m_consumesCycle || tedger.m_abortReject) continue;
             const bool sink = static_cast<const SvaStateVertex*>(tedger.toVtxp())->m_isRejectSink;
             if (tedger.m_rejectOnFail) {
                 if (!sink) return true;
