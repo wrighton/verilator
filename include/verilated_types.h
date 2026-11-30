@@ -879,6 +879,11 @@ class VlRandCArray final {
 public:
     // METHODS
     T_Value randomize(VlRNG& rngr, const T_Key& key) { return m_cycles[key].randomize(rngr); }
+    // Of a static randc array, the value of element 'key' in randomize() call 'call': taken in
+    // the call's first randomization of the element, then kept (see VlRandC::randomizeOnce)
+    T_Value randomizeOnce(VlRNG& rngr, const T_Key& key, uint64_t call) {
+        return m_cycles[key].randomizeOnce(rngr, call);
+    }
 };
 
 // These require the class object to have the thread safety lock
