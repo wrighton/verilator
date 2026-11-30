@@ -128,8 +128,8 @@ module t (
           else if (!hc[s+1]) fail(exp[12], s + 1, 0);
           else fail(exp[12], s + 2, hd[s+2]);
           t = first(hb, s + 1, s + 3);
-          // Attempts of an antecedent of several lengths ending on one tick fail once
-          if (t >= 0 && t < CYCLES - 1 && !hc[t]) exp[9][t] = 1;
+          // Each attempt of an antecedent of several lengths fails
+          if (t >= 0 && t < CYCLES - 1 && !hc[t]) ++exp[9][t];
           if (t >= 0 && t < CYCLES - 1) ++exp[10][t];
         end
       end

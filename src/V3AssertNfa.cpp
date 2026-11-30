@@ -2499,8 +2499,11 @@ public:
         FileLine* const flp = exprp->fileline();
         AstNodeExpr* newp;
         if (AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
-            newp = new AstSConsRep{flp, repp->exprp()->unlinkFrBack(),
-                                   repp->countp()->unlinkFrBack()};
+            // x[*1] is x, which an antecedent or a later element then takes as a boolean
+            newp = getConstUInt(repp->countp()) == 1
+                       ? repp->exprp()->unlinkFrBack()
+                       : new AstSConsRep{flp, repp->exprp()->unlinkFrBack(),
+                                         repp->countp()->unlinkFrBack()};
         } else if (AstSGotoRep* const repp = VN_CAST(exprp, SGotoRep)) {
             newp = new AstSGotoRep{flp, repp->exprp()->unlinkFrBack(),
                                    repp->countp()->unlinkFrBack()};
@@ -5447,8 +5450,6 @@ class AssertNfaVisitor final : public VNVisitor {
     AstSenTree* m_sampledValueClockp = nullptr;  // Inherited clock during scoped attachment
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
-    // Assertions that had first_match, which attempt groups do not take
-    const std::unordered_set<const AstNodeCoverOrAssert*>& m_firstMatchps;
     V3UniqueNames m_passCountNames{"__VnfaRemainingPassCount"};  // Pass replay counter names
     // Process evaluating the current assertion on each tick: of a concurrent assertion item
     AstAlways* m_evalProcp = nullptr;
@@ -6824,7 +6825,9 @@ class AssertNfaVisitor final : public VNVisitor {
         // count the property they lower, not negated
         PropertyParts groupParts = parts;
         groupParts.seqExprp = seqBodyp;
-        if (!propertyControlp && !m_firstMatchps.count(assertp)
+        // An assertion that had first_match may take attempt groups: its first_match is lowered
+        // to a sequence ending only at its first match, or removed where that decides as well
+        if (!propertyControlp
             && (negated
                     ? negatedGroups(groupParts)
                     : needsAttemptGroups(groupParts, VN_IS(assertp, Assert) && assertp->passsp(),
@@ -6834,7 +6837,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         // A property 'or' or 'and' of operands, its obligations ending when their operands decide
-        if (!propertyControlp && !m_firstMatchps.count(assertp)) {
+        if (!propertyControlp) {
             SvaGroupOperands operands;
             if (collectOperands(seqBodyp, negated, operands)
                 && needsOperandGroups(operands, VN_IS(assertp, Assert) && assertp->passsp(),
@@ -7079,11 +7082,7 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
-    AssertNfaVisitor(AstNetlist* nodep,
-                     const std::unordered_set<const AstNodeCoverOrAssert*>& firstMatchps)
-        : m_firstMatchps{firstMatchps} {
-        iterate(nodep);
-    }
+    explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
 };
 
 //######################################################################
@@ -7091,14 +7090,7 @@ public:
 
 void V3AssertNfa::assertNfaAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":" << endl);
-    // Assertions with first_match, which attempt groups do not take
-    std::unordered_set<const AstNodeCoverOrAssert*> firstMatchps;
-    nodep->foreach([&](const AstNodeCoverOrAssert* assertp) {
-        if (assertp->exists([](const AstSFirstMatch*) { return true; })) {
-            firstMatchps.insert(assertp);
-        }
-    });
     { AssertNfaFirstMatchVisitor{nodep}; }
-    { AssertNfaVisitor{nodep, firstMatchps}; }
+    { AssertNfaVisitor{nodep}; }
     V3Global::dumpCheckGlobalTree("assertnfa", 0, dumpTreeEitherLevel() >= 3);
 }
