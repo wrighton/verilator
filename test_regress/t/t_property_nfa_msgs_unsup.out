@@ -40,9 +40,6 @@
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:61:44: Unsupported: Bounded ranged cycle delay in a sequence prefix
    61 |   assert property (@(posedge clk) a |-> (1 ##[1:258] b) ##1 c);
       |                                            ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:63:55: Unsupported: Bounded ranged cycle delay in a sequence prefix
-   63 |   assert property (@(posedge clk) b |-> first_match(a ##[1:2] !b) ##1 d);
-      |                                                       ^~
 %Error: t/t_property_nfa_msgs_unsup.v:49:22: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                            : ... note: In instance 't'
                                            : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
