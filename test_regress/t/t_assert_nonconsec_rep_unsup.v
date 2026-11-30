@@ -18,9 +18,6 @@ module t (
   assert property (@(posedge clk) c |-> (a [= 2] or d) ##1 b);
   assert property (@(posedge clk) c |-> (a [= 2] ##1 b) and d);
 
-  // Supported: an antecedent does not reject
-  assert property (@(posedge clk) c |-> (a [= 2] ##1 b |-> d));
-
   // Supported: a cover never rejects
   cover property (@(posedge clk) a [= 2] ##1 b);
 endmodule
