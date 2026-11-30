@@ -4408,7 +4408,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // without a length bound; or of the pass action or cover of a ranged delay or of an
     // antecedent that the merged automaton does not count per attempt; or of the pass action of
     // a consequent, or of the sequence of a sequence property, of matches of several lengths,
-    // which the merged automaton runs at each match rather than once for the attempt
+    // which the merged automaton runs at each match rather than once for the attempt; or of a
+    // sequence 'and' or 'intersect', whose failures it misses or merges across attempts
     // The flags of the nodes under nodep, for needsAttemptGroups to ask of the prefix of each
     // element, memoized so that a chain of elements is walked once
     enum PrefixFlags : uint8_t {
@@ -4456,6 +4457,15 @@ class AssertNfaVisitor final : public VNVisitor {
         if ((hasPassAction || isCover) && !parts.hasImplication
             && severalMatchLengths(parts.seqExprp)) {
             return true;
+        }
+        // A sequence 'and' or 'intersect' of a consequent or of a sequence property, whose
+        // failures the merged automaton misses or merges across attempts, also where only
+        // failures count
+        if (!parts.hasImplication || !parts.isFollowedBy) {
+            const AstSAnd* const andp = VN_CAST(parts.seqExprp, SAnd);
+            if ((andp && !andp->propertyControl()) || VN_IS(parts.seqExprp, SIntersect)) {
+                return true;
+            }
         }
         std::unordered_map<const AstNode*, uint8_t> prefixMemo;
         return parts.seqExprp->exists([&](const AstNode* np) {
