@@ -333,6 +333,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstConstraint*> m_modedConstrps;
     // The inline constraints of the randomize() calls of each class
     std::unordered_map<const AstClass*, std::vector<const AstWith*>> m_inlineWithps;
+    std::unordered_map<const AstClass*, bool> m_readsRandStatics;  // See readsRandStatic
     // Classes of rand object members of the objects of rand handle arrays, whose members'
     // constraints are cloned into them
     std::unordered_set<const AstClass*> m_elemMemberClassps;
@@ -442,7 +443,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
             const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
             if (!classRefp || !classRefp->classp()) return;
             AstClass* const memberClassp = classRefp->classp();
-            if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL) return;
+            // Also of a class randomized alone too whose constraints read a rand static
+            // member, which the holder's solve must solve with its other objects' constraints
+            if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL && !readsRandStatic(memberClassp))
+                return;
             if (forElems && (derivedConstrains(memberClassp) || readsArraySize(memberClassp)))
                 return;
             memberVarp->globalConstrained(true);
@@ -899,6 +903,40 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
     }
 
+    // Whether the constraints of classp, with its base classes', read a rand static member,
+    // one variable for all the objects of its class, which the randomize() of each object
+    // would solve again. Only if the solve of an object holding objects of classp solves all
+    // the constraints: those also reading a static array, or a rand array or object of the
+    // objects, which it does not solve, are solved by each object.
+    static bool readsRandStaticUncached(const AstClass* classp) {
+        const auto reads = [&](bool arrays) {
+            return classp->existsMember([&](const AstClass*, const AstConstraint* constrp) {
+                return constrp->exists([&](const AstNodeVarRef* refp) {
+                    const AstVar* const varp = refp->varp();
+                    const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+                    return varp->lifetime().isStatic() && varp->rand().isRandomizable()
+                           && (dtypep->isNonPackedArray() || VN_IS(dtypep, ClassRefDType))
+                                  == arrays;
+                });
+            });
+        };
+        const auto unsolvable = [&]() {
+            return classp->existsMember([](const AstClass*, const AstConstraint* constrp) {
+                for (AstNode* itemp = constrp->itemsp(); itemp; itemp = itemp->nextp()) {
+                    if (NonSolverFieldReadVisitor{itemp, false, false}.found()) return true;
+                }
+                return false;
+            });
+        };
+        return reads(false) && !reads(true) && !unsolvable();
+    }
+    // readsRandStaticUncached, once for each class
+    bool readsRandStatic(const AstClass* classp) {
+        if (!m_readsRandStatics.count(classp)) {
+            m_readsRandStatics.emplace(classp, readsRandStaticUncached(classp));
+        }
+        return m_readsRandStatics.at(classp);
+    }
     // Clone the constraints of the objects in rand handle array arrRefp into targetClassp
     void cloneElementConstraints(AstNodeExpr* arrRefp, const std::string& prefix,
                                  AstClass* targetClassp) {
@@ -929,7 +967,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
               })
               || (withIt != m_inlineWithps.end()
                   && std::any_of(withIt->second.begin(), withIt->second.end(), referencesp));
-        if (!referenced) return;
+        // Also those reading a rand static member: one variable for all the objects, so
+        // solving them apart would leave the constraints of the objects solved first violated
+        if (!referenced && !readsRandStatic(elemDtp->classp())) return;
         // A constraint of a derived class overrides the one of the same name of a base class
         // (IEEE 1800-2023 18.5.2), which is visited first
         std::vector<AstConstraint*> constrps;
@@ -1361,7 +1401,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     return;
                 }
                 AstClass* const memberClassp = classRefp->classp();
-                if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL) return;
+                // Also of a class randomized alone too whose constraints read a rand static
+                // member, see cloneGlobalMemberConstraints
+                if (memberClassp->user1() != IS_RANDOMIZED_GLOBAL
+                    && !readsRandStatic(memberClassp))
+                    return;
                 memberVarp->globalConstrained(true);
                 // Clone constraints from this IS_RANDOMIZED_GLOBAL member class
                 AstVarRef* rootVarRefp = new AstVarRef{nodep->fileline(), containingClassp,
