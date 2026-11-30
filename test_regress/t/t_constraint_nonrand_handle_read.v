@@ -282,6 +282,8 @@ module t;
         `checkd(o.z, o.a.table_v[i%4]);
         `checkd(o.far.v, 7'(i));
       end
+      // Break the cycle of handles, which reference counting would not free
+      o.a.peer = null;
     end
     // The item's handle holds one of two objects of the solve, or another object, whose member
     // is a state variable
