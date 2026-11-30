@@ -2865,6 +2865,14 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (indexIsRand && m_structSel && !m_objIndexRejectp) {
             m_objIndexRejectp = "in the index of an element of an array of structs";
         }
+        // An element of an array member of an object, read through handles that may be null,
+        // whose array is then not registered (see createSolverVarHandle). Named by the index
+        // before it is formatted, which a solved index is not.
+        AstArraySel* const namep = !m_structSel && !m_nestedAccessp
+                                           && VN_IS(nodep->fromp(), MemberRef)
+                                           && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                       ? VN_AS((origp ? origp : nodep)->cloneTree(false), ArraySel)
+                                       : nullptr;
         AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), indexp);
         if (newp) {
             renameArrayExpr(newp, objectElem);
@@ -2874,6 +2882,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                            guardWidth, elements}));
             }
             if (m_selGuardsp == &guards) editSelGuards(newp, guards, elemWidth);
+        }
+        // Before the rand_mode hoist, which may replace newp under the check
+        if (namep) {
+            if (AstNodeExpr* const nonNullp
+                = newp ? newHandlesNonNullp(namep->fromp()) : nullptr) {
+                VNRelinker relinker;
+                newp->unlinkFrBack(&relinker);
+                relinker.relink(newNullCheckedReadp(namep, nonNullp, newp));
+            }
+            VL_DO_DANGLING(namep->deleteTree(), namep);
         }
         if (origp && (!newp || !hoistRandModeOverSelectAndMember(newp, origp))) {
             VL_DO_DANGLING(origp->deleteTree(), origp);
@@ -3027,10 +3045,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             fmtr += "[]";
         }
     }
-    // Text of a read of member nodep, whose text is textp otherwise, through handles that are
-    // null unless nonNullp: recorded, as an evaluation error that fails randomize() if a
-    // constraint has the read (IEEE 1800-2023 18.5.12)
-    AstNodeExpr* newNullCheckedReadp(AstMemberRef* nodep, AstNodeExpr* nonNullp,
+    // Text of a read of member nodep, or of an element of an array member, whose text is textp
+    // otherwise, through handles that are null unless nonNullp: recorded, as an evaluation
+    // error that fails randomize() if a constraint has the read (IEEE 1800-2023 18.5.12)
+    AstNodeExpr* newNullCheckedReadp(AstNodeExpr* nodep, AstNodeExpr* nonNullp,
                                      AstNodeExpr* textp) {
         // An object handle is read by the read of its member, which checks it, and an array
         // of a null object reads as empty
