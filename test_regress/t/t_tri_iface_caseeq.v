@@ -60,6 +60,82 @@ interface ifc_pull;
   tri1 [1:0] v;
 endinterface
 
+// Nets read only through virtual interfaces
+interface ifc_vif;
+  wire [1:0] n;
+  // An own driver, and an external one
+  wire [1:0] m;
+  logic [1:0] own = 2'b01;
+  assign m = own;
+  // A pulled net
+  wire [1:0] pl;
+  assign (pull0, pull1) pl = 2'b00;
+  modport mp(input n);
+endinterface
+
+class VifChk;
+  virtual ifc_vif v;
+  virtual ifc_vif.mp vm;
+  function new(virtual ifc_vif vi);
+    v = vi;
+    vm = vi;
+  endfunction
+  function bit nZ();
+    return v.n === 2'bzz;
+  endfunction
+  function bit n00();
+    return v.n === 2'b00;
+  endfunction
+  function bit mpZ();
+    return vm.n === 2'bzz;
+  endfunction
+  function bit m01();
+    return v.m === 2'b01;
+  endfunction
+  function bit plZ();
+    return v.pl === 2'bzz;
+  endfunction
+  function bit pl00();
+    return v.pl === 2'b00;
+  endfunction
+  function int nSel();
+    // verilator lint_off CASEWITHX
+    case (v.n)
+      2'b00: return 0;
+      2'bzz: return 1;
+      default: return 9;
+    endcase
+    // verilator lint_on CASEWITHX
+  endfunction
+endclass
+
+// Comparisons through a virtual interface, in a class
+class ExtChk;
+  virtual ifc_ext v;
+  function new(virtual ifc_ext vi);
+    v = vi;
+  endfunction
+  function bit isZ();
+    return v.v === 2'bzz;
+  endfunction
+  function bit is00();
+    return v.v === 2'b00;
+  endfunction
+  function bit isNot00();
+    return v.v !== 2'b00;
+  endfunction
+  function bit bit1Is0();
+    return v.v[1] === 1'b0;
+  endfunction
+  function int sel();
+    case (v.v)
+      2'b00: return 0;
+      2'b01: return 1;
+      default: return 9;
+    endcase
+  endfunction
+endclass
+
 module t;
   logic en = 0;
   logic [1:0] d = 2'b00;
@@ -75,8 +151,23 @@ module t;
   ifc_plain i_plain (d);
   ifc_pull i_pull ();
   assign i_pull.v[0] = en ? 1'b0 : 1'bz;
+  ifc_vif i_vif[2] ();
+  logic off = 0;
+  assign i_vif[0].n = en ? 2'b00 : 'z;
+  assign i_vif[0].m = off ? 2'b10 : 'z;
+  assign i_vif[0].pl = en ? 2'b10 : 'z;
+  // Through virtual interfaces
+  virtual ifc_ext vi_ext = i_ext;
+  virtual ifc_plain vi_plain = i_plain;
+  virtual ifc_pull vi_pull = i_pull;
 
   initial begin
+    ExtChk chk;
+    VifChk vchk0;
+    VifChk vchk1;
+    chk = new(i_ext);
+    vchk0 = new(i_vif[0]);
+    vchk1 = new(i_vif[1]);
     #1;
     `checkh(i_local.v === 2'bzz, 1'b1);
     `checkh(i_local.v === 2'b00, 1'b0);
@@ -92,6 +183,24 @@ module t;
     `checkh(i_ext.is01, 1'b0);
     `checkh(i_plain.v === 2'b00, 1'b1);
     `checkh(i_pull.v === 2'b11, 1'b1);
+    `checkh(chk.isZ(), 1'b1);
+    `checkh(chk.is00(), 1'b0);
+    `checkh(chk.isNot00(), 1'b1);
+    `checkh(chk.bit1Is0(), 1'b0);
+    `checkh(chk.sel(), 9);
+    `checkh(vi_ext.v === 2'bzz, 1'b1);
+    `checkh(vi_ext.v === 2'b00, 1'b0);
+    `checkh(vi_plain.v === 2'b00, 1'b1);
+    `checkh(vi_pull.v === 2'b11, 1'b1);
+    `checkh(vchk0.nZ(), 1'b1);
+    `checkh(vchk0.n00(), 1'b0);
+    `checkh(vchk0.mpZ(), 1'b1);
+    `checkh(vchk0.nSel(), 1);
+    `checkh(vchk0.m01(), 1'b1);
+    `checkh(vchk0.plZ(), 1'b0);
+    `checkh(vchk0.pl00(), 1'b1);
+    `checkh(vchk1.nZ(), 1'b1);
+    `checkh(vchk1.n00(), 1'b0);
     en = 1;
     d = 2'b11;
     #1;
@@ -109,6 +218,24 @@ module t;
     `checkh(i_ext.v[1:0] === 2'b0z, 1'b0);
     `checkh(i_plain.v === 2'b11, 1'b1);
     `checkh(i_pull.v === 2'b10, 1'b1);
+    `checkh(chk.isZ(), 1'b0);
+    `checkh(chk.is00(), 1'b0);
+    `checkh(chk.isNot00(), 1'b1);
+    `checkh(chk.bit1Is0(), 1'b1);
+    `checkh(chk.sel(), 1);
+    `checkh(vi_ext.v === 2'b01, 1'b1);
+    `checkh(vi_ext.v === 2'bzz, 1'b0);
+    `checkh(vi_plain.v === 2'b11, 1'b1);
+    `checkh(vi_pull.v === 2'b10, 1'b1);
+    `checkh(vchk0.nZ(), 1'b0);
+    `checkh(vchk0.n00(), 1'b1);
+    `checkh(vchk0.mpZ(), 1'b0);
+    `checkh(vchk0.nSel(), 0);
+    `checkh(vchk0.m01(), 1'b1);
+    `checkh(vchk0.plZ(), 1'b0);
+    `checkh(vchk0.pl00(), 1'b0);
+    `checkh(vchk1.nZ(), 1'b1);
+    `checkh(vchk1.n00(), 1'b0);
     $write("*-* All Finished *-*\n");
     $finish;
   end
