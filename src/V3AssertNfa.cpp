@@ -1069,21 +1069,34 @@ public:
         return nodep->exists([](const AstSExpr* sexprp) {
             const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
             const AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
-            return delayp && delayp->isRangeDelay() && throughp && VN_IS(throughp->rhsp(), SExpr);
+            return delayp && delayp->isRangeDelay() && throughp
+                   && (VN_IS(throughp->rhsp(), SExpr) || isRepThroughout(throughp));
         });
+    }
+    // Whether throughp is `g throughout x[*m:n]` of plain booleans, see foldRangeThroughout
+    static bool isRepThroughout(const AstSThroughout* throughp) {
+        const AstSConsRep* const repp = VN_CAST(throughp->rhsp(), SConsRep);
+        return repp && isPlainBoolean(throughp->lhsp()) && isPlainBoolean(repp->exprp());
     }
     // Most ticks of a sequence a throughout over it after a ranged delay is folded into
     static constexpr int MAX_THROUGHOUT_FOLD_TICKS = 32;
     // Fold each `g throughout s` after a ranged delay in nodep, with g a plain boolean and s a
     // fixed-length sequence of plain boolean checks of at most MAX_THROUGHOUT_FOLD_TICKS ticks
     // and no repetition, into s with g conjoined into the checks of each of its ticks, which
-    // matches on the same ticks (IEEE 1800-2023 16.9.9). True if any was folded.
+    // matches on the same ticks (IEEE 1800-2023 16.9.9), and each `g throughout x[*m:n]` there
+    // into `(x && g)[*m:n]`, as the NFA builds it (see foldRangeThroughout). True if any was
+    // folded.
     static bool foldRangeThroughoutSeqs(AstNode* nodep) {
         std::vector<AstSThroughout*> throughps;
+        std::vector<AstSExpr*> repSexprps;
         nodep->foreach([&](AstSExpr* sexprp) {
             const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
             if (!delayp || !delayp->isRangeDelay()) return;
             AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+            if (throughp && isRepThroughout(throughp)) {
+                repSexprps.push_back(sexprp);
+                return;
+            }
             if (throughp && isPlainBoolean(throughp->lhsp()) && VN_IS(throughp->rhsp(), SExpr)
                 && !throughp->rhsp()->exists([](const AstNode* np) {
                        return VN_IS(np, SConsRep) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep);
@@ -1091,7 +1104,8 @@ public:
                 throughps.push_back(throughp);
             }
         });
-        bool folded = false;
+        bool folded = !repSexprps.empty();
+        for (AstSExpr* const sexprp : repSexprps) foldRangeThroughout(sexprp);
         for (AstSThroughout* const throughp : throughps) {
             folded = foldRangeThroughoutSeq(throughp) || folded;
         }  // LCOV_EXCL_LINE -- closing a loop body, instrumented in debug only
