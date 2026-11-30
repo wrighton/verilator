@@ -4492,6 +4492,8 @@ class AssertVisitor final : public VNVisitor {
 
         bool selfDestruct = false;
         bool passspGated = false;
+        // The pass statement of a cover for its vacuous successes, with no coverage credit
+        AstNodeStmt* coverVacuousPasssp = nullptr;
         const AstCover* const coverp = VN_CAST(nodep, Cover);
         // A sequence event control is not an assertion directive; no assertion control
         const bool seqEvent = coverp && coverp->isSeqEvent();
@@ -4515,13 +4517,20 @@ class AssertVisitor final : public VNVisitor {
                     }
                 }
             } else {
-                // V3Coverage assigned us a bucket to increment.
-                AstCoverInc* const covincp = VN_AS(coverp->coverincsp(), CoverInc);
+                // V3Coverage assigned us a bucket to increment, which V3AssertNfa may have put
+                // under a test of the success being nonvacuous, gating the pass statement on
+                // whether the success is vacuous
+                const AstIf* const gatep = VN_CAST(passsp, If);
+                const bool passGated = gatep && gatep->isAssertPassGate();
+                AstNodeStmt* const incsp = coverp->coverincsp();
+                const AstIf* const nonvacuousIfp = VN_CAST(incsp, If);
+                AstCoverInc* const covincp
+                    = VN_AS(nonvacuousIfp ? nonvacuousIfp->thensp() : incsp, CoverInc);
                 UASSERT_OBJ(covincp, coverp, "Missing AstCoverInc under assertion");
-                covincp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
+                incsp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
                 if (message != "") covincp->declp()->comment(AstNode::prettyName(message));
                 // IEEE 1800-2023 16.4.2: Deferred coverage is flushed like a pending report
-                AstNodeStmt* creditsp = covincp;
+                AstNodeStmt* creditsp = incsp;
                 if (deferred) {
                     creditsp = newObservedDeferredCall(flp, covincp, nullptr, nodep->userType(),
                                                        nodep->directive(), nodep->controlVarp());
@@ -4530,10 +4539,17 @@ class AssertVisitor final : public VNVisitor {
                 if (passsp && actionSenTreep && !nodep->nfaLowered() && !passPast) {
                     passsp = newReactiveAction(nodep, actionSenTreep, passsp);
                 }
+                if (passsp && nodep->propp()->exists([](const AstPExprClause* clausep) {
+                        return clausep->pass() && clausep->vacuous();
+                    })) {
+                    coverVacuousPasssp = V3AssertCommon::cloneAction(passsp, m_actionNames);
+                }
                 if (passsp) {
-                    passsp = newIfAssertPassOn(nodep->controlVarp(), passsp, nodep->directive(),
-                                               nodep->userType(),
-                                               /*vacuous=*/false);
+                    if (!passGated) {
+                        passsp = newIfAssertPassOn(nodep->controlVarp(), passsp,
+                                                   nodep->directive(), nodep->userType(),
+                                                   /*vacuous=*/false);
+                    }
                     passspGated = true;
                     passsp = AstNode::addNext(creditsp, passsp);
                 } else {
@@ -4572,6 +4588,11 @@ class AssertVisitor final : public VNVisitor {
             bool usedPass = false;
             bool usedFail = false;
             nodep->propp()->foreach([&](const AstPExprClause* const clausep) {
+                if (coverVacuousPasssp && clausep->pass() && clausep->vacuous()) {
+                    m_clauseActionsp.emplace(
+                        clausep, V3AssertCommon::cloneAction(coverVacuousPasssp, m_actionNames));
+                    return;
+                }
                 AstNodeStmt* const actionp = clausep->pass() ? passsp : failsp;
                 if (!actionp) return;
                 bool& used = clausep->pass() ? usedPass : usedFail;
@@ -4583,6 +4604,9 @@ class AssertVisitor final : public VNVisitor {
             });
             iterate(nodep->propp());
             for (const auto& entry : m_clauseActionsp) pushDeletep(entry.second);
+            if (coverVacuousPasssp) {
+                VL_DO_DANGLING(pushDeletep(coverVacuousPasssp), coverVacuousPasssp);
+            }
         }
 
         AstNode* propExprp;
