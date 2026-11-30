@@ -196,6 +196,7 @@ private:
     std::unordered_set<const AstEventually*> m_liveEventuallyps;
     std::unordered_set<const AstEventually*> m_seenEventuallyps;
     bool m_droppedCover = false;  // True if the enclosing assertion is a cover V3Assert removes
+    bool m_coverPasses = false;  // True if the enclosing cover has a pass statement
     bool m_negated = false;  // Under an odd number of property 'not's
     bool m_hasNonConsRep = false;  // True if the enclosing property has a nonconsecutive rep
     // Other:
@@ -424,6 +425,19 @@ private:
         }
         return newp;
     }
+    // Run the subroutine call match items of a sequence only when it matches
+    static void guardMatchItemCalls(AstExprStmt* nodep) {
+        // The calls run at each match of the sequence (IEEE 1800-2023 16.11). A sequence lowered
+        // here is a single-cycle expression, evaluated once per attempt, so it matches when the
+        // result is true. Any other match item is an assignment, as V3LinkInc lowers increments.
+        for (AstNodeStmt* const stmtp : nodep->stmtspList()) {
+            if (VN_IS(stmtp, Assign)) continue;
+            VNRelinker relinker;
+            stmtp->unlinkFrBack(&relinker);
+            relinker.relink(
+                new AstIf{stmtp->fileline(), nodep->resultp()->cloneTreePure(false), stmtp});
+        }
+    }
     // The current operand of a value change function is sampled, also in a procedure
     // (IEEE 1800-2023 16.9.3). An event expression reads it when its event occurs.
     static AstNodeExpr* newCurrentClone(AstNodeExpr* exprp, bool sampled) {
@@ -493,19 +507,6 @@ private:
         }
     }
 
-    // Run the subroutine call match items of a sequence only when it matches
-    static void guardMatchItemCalls(AstExprStmt* nodep) {
-        // The calls run at each match of the sequence (IEEE 1800-2023 16.11). A sequence lowered
-        // here is a single-cycle expression, evaluated once per attempt, so it matches when the
-        // result is true. Any other match item is an assignment, as V3LinkInc lowers increments.
-        for (AstNodeStmt* const stmtp : nodep->stmtspList()) {
-            if (VN_IS(stmtp, Assign)) continue;
-            VNRelinker relinker;
-            stmtp->unlinkFrBack(&relinker);
-            relinker.relink(
-                new AstIf{stmtp->fileline(), nodep->resultp()->cloneTreePure(false), stmtp});
-        }
-    }
     // VISITORS
     //========== Statements
     void visit(AstClocking* const nodep) override {
@@ -1638,9 +1639,8 @@ private:
                 return new AstAssign{flp, new AstVarRef{flp, doneVarp, VAccess::WRITE},
                                      new AstConst{flp, AstConst::BitTrue{}}};
             };
-            const auto newClockWait = [&]() {
-                return new AstEventControl{flp, sentreep->cloneTree(false), nullptr};
-            };
+            const auto newClockWait
+                = [&]() { return new AstEventControl{flp, sentreep->cloneTree(false), nullptr}; };
             // The window waits on its own, so its outcomes are gated by the disable iff when
             // the procedural expression is visited (IEEE 1800-2023 16.12)
             AstNodeStmt* const failsp = new AstPExprClause{flp, false};
@@ -1896,13 +1896,13 @@ private:
                 condp = pastp;
             }
             // Wrap existing PExpr body: if (antecedent) { <original body> } else { vacuous pass },
-            // a cover counting no vacuous success
+            // which a cover with no pass statement has no use for
             AstBegin* const bodyp = pexprp->bodyp();
             AstIf* const guardp = new AstIf{flp, condp};
             if (AstNodeStmt* const stmtsp = bodyp->stmtsp()) {
                 guardp->addThensp(stmtsp->unlinkFrBackWithNext());
             }
-            if (!coverMatch()) {
+            if (!coverMatch() || m_coverPasses) {
                 AstNodeStmt* vacuousp = new AstPExprClause{flp, true, true};
                 if (!nodep->isOverlapped()) {
                     // The antecedent of the attempt of the tick before is false; there is none
@@ -2214,11 +2214,13 @@ private:
                 rootp = nullptr;
             }
         }
-        // cover counts non-vacuous matches only (IEEE 1800-2023 16.15.2), so an
-        // implication antecedent must hold; assert passes vacuously instead.
+        // A cover counts the nonvacuous successes only, so an implication antecedent must
+        // hold, but runs its pass statement on a vacuous success too (IEEE 1800-2023 16.14.3)
         VL_RESTORER(m_underCover);
+        VL_RESTORER(m_coverPasses);
         VL_RESTORER(m_negated);
         m_underCover = VN_IS(nodep->backp(), Cover);
+        m_coverPasses = m_underCover && VN_AS(nodep->backp(), Cover)->passsp();
         m_negated = false;
         VL_RESTORER(m_hasNonConsRep);
         m_hasNonConsRep = nodep->propp()->exists([](const AstSNonConsRep*) { return true; });
