@@ -4652,6 +4652,7 @@ private:
                     new AstCExpr{pinFlp, AstCExpr::Pure{}, "\"" + pinFlp->filename() + "\""});
                 pinp->addPinsp(new AstConst{pinFlp, static_cast<uint32_t>(pinFlp->lineno())});
                 pinp->addPinsp(new AstCExpr{pinFlp, AstCExpr::Pure{}, "\"\""});
+                pinp->addPinsp(new AstConst{pinFlp, 0U});  // Implicit
                 pinp->dtypeSetVoid();
                 AstNodeStmt* const frozenp = disablep->makeStmt();
                 frozenp->addNext(pinp->makeStmt());
@@ -7978,6 +7979,7 @@ private:
         callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + fl->filename() + "\""});
         callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->lineno())});
         callp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"\""});
+        callp->addPinsp(new AstConst{fl, 0U});  // Implicit
         callp->dtypeSetVoid();
         return callp->makeStmt();
     }
@@ -9119,25 +9121,25 @@ private:
         // methods work under a generage block?
     }
     // Whether a uniqueness constraint of the class or its bases names the whole array 'varp',
-    // lowered or not
+    // lowered or not; of std::randomize() with, one of the constraints it sets up
     bool isUniqueArray(const AstVar* varp) const {
+        const auto namesp = [&](const AstNode* nodep) {
+            if (const AstConstraintUnique* const uniquep = VN_CAST(nodep, ConstraintUnique)) {
+                for (const AstNode* itemp = uniquep->rangesp(); itemp; itemp = itemp->nextp()) {
+                    const AstVarRef* const refp = VN_CAST(itemp, VarRef);
+                    if (refp && refp->varp() == varp) return true;
+                }
+            } else if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+                const AstConst* const namep = VN_CAST(callp->pinsp(), Const);
+                return callp->method() == VCMethod::RANDOMIZER_UNIQUE && namep
+                       && namep->num().toString() == SmtUtil::smtSymbol(varp->name());
+            }
+            return false;
+        };
+        if (!m_classp) return m_inlineInitBlockp && m_inlineInitBlockp->exists(namesp);
         for (const AstClass* classp = m_classp; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
-            const bool found = classp->exists([&](const AstNode* nodep) {
-                if (const AstConstraintUnique* const uniquep = VN_CAST(nodep, ConstraintUnique)) {
-                    for (const AstNode* itemp = uniquep->rangesp(); itemp;
-                         itemp = itemp->nextp()) {
-                        const AstVarRef* const refp = VN_CAST(itemp, VarRef);
-                        if (refp && refp->varp() == varp) return true;
-                    }
-                } else if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
-                    const AstConst* const namep = VN_CAST(callp->pinsp(), Const);
-                    return callp->method() == VCMethod::RANDOMIZER_UNIQUE && namep
-                           && namep->num().toString() == SmtUtil::smtSymbol(varp->name());
-                }
-                return false;
-            });
-            if (found) return true;
+            if (classp->exists(namesp)) return true;
         }
         return false;
     }
@@ -9149,7 +9151,8 @@ private:
         const AstConstraintExpr* const itemp = VN_CAST(nodep->bodyp(), ConstraintExpr);
         if (!arrRefp || !VN_IS(idxp, Var) || idxp->nextp() || !itemp || itemp->nextp()
             || itemp->isSoft() || itemp->isDisableSoft()
-            || !arrRefp->varp()->rand().isRandomizable()) {
+            || !(arrRefp->varp()->rand().isRandomizable()
+                 || arrRefp->varp()->isStdRandomizeArg())) {
             return nullptr;
         }
         const AstNodeDType* const dtypep = arrRefp->varp()->dtypep()->skipRefp();
@@ -9949,6 +9952,10 @@ private:
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
+        // Add the column of the item, shared by its copies, as for the elements of a foreach,
+        // or 0 if implicit
+        callp->addPinsp(new AstConst{nodep->fileline(),
+                                     static_cast<uint32_t>(nodep->fileline()->firstColumn())});
         AstNodeStmt* stmtp = callp->makeStmt();
         if (item.errorVarp) stmtp = wrapGuardItemCall(callp, stmtp, item.errorVarp);
         if (!m_funcArgNames.empty()) {
@@ -11574,7 +11581,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         sizeNodeExprp->user1(true);
         AstGteS* const sizeGtep = new AstGteS{fl, sizeNodeExprp, new AstConst{fl, 0}};
         sizeGtep->user1(true);
-        AstConstraintExpr* const exprp = new AstConstraintExpr{fl, sizeGtep};
+        // Of no column, as no constraint item states it, for reporting it unsatisfied
+        FileLine* const implicitFlp = new FileLine{fl};
+        implicitFlp->column(0, 0);
+        AstConstraintExpr* const exprp = new AstConstraintExpr{implicitFlp, sizeGtep};
         const AstMemberRef* const memberRefp = VN_CAST(derefFromp, MemberRef);
         AstNodeExpr* const nonNullp
             = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true)
@@ -13264,15 +13274,31 @@ class SolverSmtLowering final : public V3SolverLowering {
     // for, recording a failure of randomize() in the generator if not
     static AstCExpr* newArraySizeOkp(FileLine* const fl, const AstVar* const arrVarp,
                                      AstNodeExpr* const sizeRefp, AstVar* const genp) {
+        return newArraySizeOkp(fl, arrVarp->prettyName(), sizeRefp, genp);
+    }
+    // Likewise, of the array named 'name'
+    static AstCExpr* newArraySizeOkp(FileLine* const fl, const std::string& name,
+                                     AstNodeExpr* const sizeRefp, AstVar* const genp) {
         AstCExpr* const callp = new AstCExpr{fl};
         callp->dtypeSetBit();
         callp->add(
             new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE});
         callp->add(".array_size_ok(");
         callp->add(sizeRefp);
-        callp->add(", \"" + arrVarp->prettyName() + "\", \"" + fl->filename() + "\", "
-                   + cvtToStr(fl->lineno()) + ")");
+        callp->add(", \"" + name + "\", \"" + fl->filename() + "\", " + cvtToStr(fl->lineno())
+                   + ")");
         return callp;
+    }
+    // The name of argument 'argVarp' of std::randomize() call 'callp', for messages: the
+    // variable of its n-th argument is __Varg<n> (see V3Randomize)
+    static std::string stdArgName(const AstNodeFTaskRef* const callp,
+                                  const AstVar* const argVarp) {
+        const size_t n = std::stoul(argVarp->name().substr(std::strlen("__Varg")));
+        size_t i = 0;
+        for (const AstArg* const argp : callp->argspList()) {
+            if (++i == n) return argp->exprp()->prettyName();
+        }
+        return argVarp->prettyName();  // LCOV_EXCL_LINE
     }
     // Whether randomize() has not failed for a reason the generator recorded
     static AstNodeExpr* newNotFailedp(FileLine* const fl, AstVar* const genp) {
@@ -14660,8 +14686,54 @@ public:
         if (inlineStaged.registrationsp)
             VL_DO_DANGLING(inlineStaged.registrationsp->deleteTree(), inlineStaged.registrationsp);
     }
-    AstNodeExpr* lowerStdRandomizeWith(AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp,
-                                       AstNode* capturedTreep, AstVar* stdrandp) override {
+    // Size methods of the queues and dynamic arrays std::randomize() arguments that treep
+    // constrains
+    static std::vector<AstCMethodHard*> stdArgSizeMethods(AstNode* const treep) {
+        std::vector<AstCMethodHard*> methodps;
+        treep->foreachAndNext([&](AstCMethodHard* const methodp) {
+            if (methodp->method() != VCMethod::DYN_SIZE || SmtUtil::isSolveBeforeItem(methodp)) {
+                return;
+            }
+            const AstVarRef* const refp = VN_CAST(methodp->fromp(), VarRef);
+            if (refp && refp->varp()->isStdRandomizeArg()
+                && !isDynArrOfClassTypeRecurse(refp->varp()->dtypep())) {
+                methodps.push_back(methodp);
+            }
+        });
+        return methodps;
+    }
+    // Replace the size methods of std::randomize() arguments in treep by size variables of
+    // randomizep; return the arguments so sized
+    VInsertionSet<AstVar*> replaceStdArgSizes(AstNode* const treep, AstFunc* const randomizep) {
+        VInsertionSet<AstVar*> sizedArgs;
+        for (AstCMethodHard* const methodp : stdArgSizeMethods(treep)) {
+            FileLine* const fl = methodp->fileline();
+            AstVar* const argVarp = VN_AS(methodp->fromp(), VarRef)->varp();
+            AstVar* sizeVarp = VN_CAST(argVarp->user4p(), Var);
+            if (!sizeVarp) {
+                // Named as the size of the array, which the bounds of uniqueness use
+                sizeVarp = new AstVar{fl, VVarType::BLOCKTEMP, SmtUtil::sizeVarName(argVarp),
+                                      methodp->findIntDType()};
+                sizeVarp->funcLocal(true);
+                sizeVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                sizeVarp->setRandSizeVar();
+                sizeVarp->user2p(argVarp->user2p());
+                randomizep->addDeclsp(sizeVarp);
+                argVarp->user4p(sizeVarp);
+                treep->addNext(createSizeGteZeroConstraint(fl, sizeVarp));
+            }
+            sizedArgs.insert(argVarp);
+            AstVarRef* const sizeRefp = new AstVarRef{fl, sizeVarp, VAccess::READ};
+            sizeRefp->user1(true);
+            sizeRefp->user3p(argVarp);
+            methodp->replaceWith(sizeRefp);
+            VL_DO_DANGLING(methodp->deleteTree(), methodp);
+        }
+        return sizedArgs;
+    }
+    AstNodeExpr* lowerStdRandomizeWith(
+        AstNodeFTaskRef* nodep, AstFunc* randomizeFuncp, AstNode* capturedTreep, AstVar* stdrandp,
+        const std::function<AstNodeStmt*(AstVar*, AstNodeExpr*)>& newBasicp) override {
         FileLine* const fl = nodep->fileline();
         // Clear old constraints and variables for std::randomize with clause
         AstNodeStmt* const roundsFirstp
@@ -14669,6 +14741,8 @@ public:
         randomizeFuncp->addStmtsp(roundsFirstp);
         AstBegin* const holderp = SmtUtil::newItemsHolderp(fl, capturedTreep);
         AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", holderp, true};
+        // The sizes of arguments are solved before their elements, by the solver alone
+        const bool sized = !stdArgSizeMethods(holderp->declsp()).empty();
         // Selected pieces may be marshalled through distinct temporaries despite
         // aliasing the same SV storage. Only direct scalar arguments use this path.
         bool fastArgs = true;
@@ -14676,26 +14750,154 @@ public:
             const AstNodeExpr* const exprp = argp->exprp();
             fastArgs &= VN_IS(exprp, VarRef) || VN_IS(exprp, MemberRef);
         }
-        randomizeFuncp->addStmtsp(FastConstraintBuilder::apply(
-            holderp->declsp(), stdrandp, fastArgs, &m_fastDistGens, &m_uniqueNames));
+        if (!sized) {
+            randomizeFuncp->addStmtsp(FastConstraintBuilder::apply(
+                holderp->declsp(), stdrandp, fastArgs, &m_fastDistGens, &m_uniqueNames));
+        }
         lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem),
                              nullptr);
         randomizeFuncp->addStmtsp(setupBlockp);
+        const VInsertionSet<AstVar*> sizedArgs
+            = sized ? replaceStdArgSizes(holderp->declsp(), randomizeFuncp)
+                    : VInsertionSet<AstVar*>{};
+        // The constraints again, for the solve of the elements after the resize
+        AstBegin* const finalHolderp
+            = sized ? SmtUtil::newItemsHolderp(fl, cloneWithDistPreambles(holderp->declsp()))
+                    : nullptr;
         const std::set<std::string> memberSizePaths;
+        VInsertionSet<AstVar*> elemArgs;  // Sized arguments whose elements are constrained
         const ConstraintExprVisitor exprVisitor{
             nullptr,           m_memberMap,
             m_staticReaches,   {m_memberSizeVars, memberSizePaths},
             holderp->declsp(), setupBlockp,
             stdrandp,          nullptr,
             m_writtenVars,     &m_uniqueConstraintId,
-            m_uniqueNames,     nullptr};
+            m_uniqueNames,     nullptr,
+            &elemArgs};
         SmtUtil::replaceWithLowered(holderp);
         m_stdFuncRounds[randomizeFuncp] = StdFuncRounds{roundsFirstp, exprVisitor.funcCalls()};
+        if (sized) {
+            return newStdSizedSolvep(nodep, randomizeFuncp, stdrandp, roundsFirstp, finalHolderp,
+                                     sizedArgs, elemArgs, newBasicp,
+                                     exprVisitor.funcCalls().empty());
+        }
         AstCExpr* const solverCallp = new AstCExpr{fl};
         solverCallp->dtypeSetBit();
         solverCallp->add(new AstVarRef{fl, stdrandp, VAccess::READWRITE});
         solverCallp->add(".next()");
         return solverCallp;
+    }
+    // The solves of std::randomize() with constraints sizing the arguments sizedArgs: of their
+    // sizes, after the setup of the constraints, then, after the resize, of the elements with
+    // the constraints in finalHolderp set up again, which registers the resized arguments again
+    // (IEEE 1800-2023 18.12, 18.4). The elements of an argument in sizedArgs but not in
+    // elemArgs, unconstrained, are randomized after the resize without the solver, by
+    // newBasicp, as by randomize(). A size the elements cannot be solved with is excluded and
+    // the sizes solved again, unless the constraints call functions, which solve in rounds.
+    // Returns the result.
+    AstNodeExpr* newStdSizedSolvep(
+        const AstNodeFTaskRef* const callp, AstFunc* const randomizep, AstVar* const stdrandp,
+        AstNodeStmt* const setupFirstp, AstBegin* const finalHolderp,
+        const VInsertionSet<AstVar*>& sizedArgs, const VInsertionSet<AstVar*>& elemArgs,
+        const std::function<AstNodeStmt*(AstVar*, AstNodeExpr*)>& newBasicp, const bool retry) {
+        FileLine* const fl = randomizep->fileline();
+        // The generator of std::randomize() holds its random number generator
+        const auto newSolvep = [&](AstVar* const okVarp, const char* const callp) {
+            AstCExpr* const solvep = new AstCExpr{fl};
+            solvep->dtypeSetBit();
+            solvep->add(new AstVarRef{fl, stdrandp, VAccess::READWRITE});
+            solvep->add(callp);
+            return new AstAssign{fl, new AstVarRef{fl, okVarp, VAccess::WRITE}, solvep};
+        };
+        AstVar* const sizeOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsize_ok",
+                                              randomizep->findBasicDType(VBasicDTypeKwd::BIT)};
+        sizeOkVarp->funcLocal(true);
+        randomizep->addDeclsp(sizeOkVarp);
+        // A size the constraints leave unbounded, solved over the limit, is kept, as by
+        // randomize() (VlRandomizer::boundSizes)
+        const auto addSizeStart = [&](AstVar* const varp) {
+            addFrozenSizePin(fl, varp, randomizep, stdrandp, nullptr);
+        };
+        for (AstVar* const varp : sizedArgs) addSizeStart(varp);
+        AstNodeStmt* const sizeSolvep = newSolvep(sizeOkVarp, ".next_size()");
+        randomizep->addStmtsp(sizeSolvep);
+        AstNodeStmt* checksp = nullptr;
+        AstNodeStmt* resizesp = nullptr;
+        AstNodeStmt* undosp = nullptr;
+        // The statements of each sized argument
+        const auto addArgStmts = [&](AstVar* const argVarp) {
+            AstVar* const sizeVarp = VN_AS(argVarp->user4p(), Var);
+            checksp = AstNode::addNext(
+                checksp,
+                new AstStmtExpr{fl, newArraySizeOkp(fl, stdArgName(callp, argVarp),
+                                                    new AstVarRef{fl, sizeVarp, VAccess::READ},
+                                                    stdrandp)});
+            AstCMethodHard* const resizep = new AstCMethodHard{
+                fl, new AstVarRef{fl, argVarp, VAccess::READWRITE}, VCMethod::DYN_RESIZE,
+                new AstVarRef{fl, sizeVarp, VAccess::READ}};
+            resizep->dtypeSetVoid();
+            resizesp = AstNode::addNext(resizesp, resizep->makeStmt());
+            if (!elemArgs.exists(argVarp)) {
+                resizesp = AstNode::addNext(
+                    resizesp,
+                    newBasicp(sizeOkVarp, new AstVarRef{fl, argVarp, VAccess::READWRITE}));
+            }
+            // The values before the size solve, for its retries
+            AstVar* const prevVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP, "__Vunsized_" + argVarp->name(), argVarp->dtypep()};
+            prevVarp->funcLocal(true);
+            prevVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            randomizep->addDeclsp(prevVarp);
+            setupFirstp->addHereThisAsNext(
+                new AstAssign{fl, new AstVarRef{fl, prevVarp, VAccess::WRITE},
+                              new AstVarRef{fl, argVarp, VAccess::READ}});
+            undosp = AstNode::addNext(undosp,
+                                      new AstAssign{fl, new AstVarRef{fl, argVarp, VAccess::WRITE},
+                                                    new AstVarRef{fl, prevVarp, VAccess::READ}});
+        };
+        for (AstVar* const argVarp : sizedArgs) addArgStmts(argVarp);
+        // Every solved size is checked before any argument is resized
+        randomizep->addStmtsp(
+            new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ}, checksp});
+        randomizep->addStmtsp(newAndNotFailedp(fl, sizeOkVarp, stdrandp));
+        randomizep->addStmtsp(
+            new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ}, resizesp});
+        randomizep->addStmtsp(implementConstraintsClear(fl, stdrandp));
+        AstBegin* const setupBlockp = new AstBegin{fl, "__Vsetup_constraints", finalHolderp, true};
+        randomizep->addStmtsp(setupBlockp);
+        const std::set<std::string> memberSizePaths;
+        ConstraintExprVisitor{nullptr,
+                              m_memberMap,
+                              m_staticReaches,
+                              {m_memberSizeVars, memberSizePaths},
+                              finalHolderp->declsp(),
+                              setupBlockp,
+                              stdrandp,
+                              nullptr,
+                              m_writtenVars,
+                              &m_uniqueConstraintId,
+                              m_uniqueNames,
+                              nullptr};
+        SmtUtil::replaceWithLowered(finalHolderp);
+        // The sizes stay those of the resized arguments
+        const auto addSizePin = [&](AstVar* const argVarp) {
+            randomizep->addStmtsp(newSizeVarAssign(fl, argVarp));
+            randomizep->addStmtsp(newPinSizeVariable(fl, argVarp, stdrandp));
+        };
+        for (AstVar* const argVarp : sizedArgs) addSizePin(argVarp);
+        AstVar* const finalOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok",
+                                               randomizep->findBasicDType(VBasicDTypeKwd::BIT)};
+        finalOkVarp->funcLocal(true);
+        randomizep->addDeclsp(finalOkVarp);
+        randomizep->addStmtsp(new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                                        newSolvep(finalOkVarp, ".next()")});
+        if (retry) {
+            addInlineSizeRetries(randomizep, stdrandp, stdrandp, sizeOkVarp, finalOkVarp, undosp,
+                                 setupFirstp, sizeSolvep);
+        }
+        VL_DO_DANGLING(undosp->deleteTree(), undosp);
+        return new AstLogAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
+                             new AstVarRef{fl, finalOkVarp, VAccess::READ}};
     }
     void finishStdRandomizeWith(AstFunc* randomizep, AstVar* stdrandp) override {
         const auto it = m_stdFuncRounds.find(randomizep);
