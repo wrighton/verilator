@@ -2640,7 +2640,13 @@ class ConstVisitor final : public VNVisitor {
                     "Already constant??");
         AstConst* const newp = new AstConst{oldp->fileline(), num};
         if (!origParamName.empty()) newp->origParamName(origParamName);
-        oldp->replaceWithKeepDType(newp);
+        if (oldp->dtypep()) {
+            oldp->replaceWithKeepDType(newp);
+        } else {
+            // Not yet typed, as in a parameter override pattern V3Width types later, so keeps
+            // the type of the value
+            oldp->replaceWith(newp);
+        }
         UINFOTREE(6, oldp, "", "const_old");
         UINFOTREE(6, newp, "", "_new");
         VL_DO_DANGLING(pushDeletep(oldp), oldp);
