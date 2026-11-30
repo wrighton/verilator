@@ -494,6 +494,15 @@ module t;
     `checkp(data, "'{'h0}");
     data = {>>{q with [n:n-1]}};
     `checkp(data, "'{}");
+    // A width known only at runtime, as a packet's length
+    data = {>>{q with [0+:n]}};
+    `checkp(data, "'{'h11, 'h22}");
+    data = {>>{q with [1+:n]}};
+    `checkp(data, "'{'h22, 'h0}");
+    data = {>>{q with [n-:n+1]}};
+    `checkp(data, "'{'h11, 'h22, 'h0}");
+    q = {>>{data with [n-1+:n]}};
+    `checkp(q, "'{'h22, 'h0}");
     // A dynamic array streamed into a queue
     data = '{8'ha3, 8'hc5};
     q = {>>{data}};
