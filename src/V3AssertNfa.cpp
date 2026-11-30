@@ -458,6 +458,12 @@ class SvaNfaBuilder final {
     // Outer abort conditions, AND-ed as !cond into inner abort edges
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
+    // [i]: with its abort condition m_outerAbortStack[i], $sampled() that no abort of
+    // m_outerAbortStack[0..i] fires, see sampledOuterQuiet
+    std::vector<std::pair<const AstNodeExpr*, AstVar*>> m_abortQuietVarps;
+    bool m_abortChainBody = false;  // Building the body of an abort that is itself an abort
+    size_t m_abortsBuilt = 0;  // Aborts built, to tell if a body has one
+    size_t m_statAbortCondNodes = 0;  // Nodes of abort conditions added to the NFA
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
     bool m_inAndCombiner = false;  // Building an operand of buildAndCombiner
     // Sticky: a miss of one candidate rejects the attempt, after a ranged delay that does not
@@ -719,11 +725,15 @@ class SvaNfaBuilder final {
     AstVar* tryHoistSampled(AstNodeExpr* exprp, FileLine* flp, unsigned cloneCount) {
         constexpr unsigned kHoistThreshold = 2;
         if (cloneCount < kHoistThreshold) return nullptr;
+        return newCombTemp(sampledClone(exprp), flp);
+    }
+    // A temporary assigned exprp
+    AstVar* newCombTemp(AstNodeExpr* exprp, FileLine* flp) {
         AstVar* const tempVarp
             = new AstVar{flp, VVarType::MODULETEMP, m_propTempNames.get(exprp), exprp->dtypep()};
         m_modp->addStmtsp(tempVarp);
-        AstAssign* const assignp = new AstAssign{flp, new AstVarRef{flp, tempVarp, VAccess::WRITE},
-                                                 sampledClone(exprp)};
+        AstAssign* const assignp
+            = new AstAssign{flp, new AstVarRef{flp, tempVarp, VAccess::WRITE}, exprp};
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, assignp));
         return tempVarp;
     }
@@ -3208,6 +3218,47 @@ private:
             resultp = new AstLogAnd{flp, resultp, new AstLogNot{flp, op->cloneTreePure(false)}};
         return resultp;
     }
+    // $sampled() that no abort enclosing the current one fires, or nullptr if none does. A
+    // temporary per enclosing level, each from the one outside it, so that the firing of each
+    // level of a nest adds one term instead of one per outer level.
+    AstNodeExpr* sampledOuterQuiet(FileLine* flp) {
+        size_t valid = 0;
+        while (valid < m_abortQuietVarps.size() && valid < m_outerAbortStack.size()
+               && m_abortQuietVarps[valid].first == m_outerAbortStack[valid]) {
+            ++valid;
+        }
+        m_abortQuietVarps.resize(valid);
+        while (m_abortQuietVarps.size() < m_outerAbortStack.size()) {
+            const size_t idx = m_abortQuietVarps.size();
+            AstNodeExpr* const outerp = m_outerAbortStack[idx];
+            AstNodeExpr* quietp = new AstLogNot{flp, sampled(outerp->cloneTreePure(false))};
+            if (idx) {
+                quietp = new AstLogAnd{
+                    flp, new AstVarRef{flp, m_abortQuietVarps[idx - 1].second, VAccess::READ},
+                    quietp};
+            }
+            m_statAbortCondNodes += quietp->nodeCount();
+            m_abortQuietVarps.emplace_back(outerp, newCombTemp(quietp, flp));
+        }
+        if (m_abortQuietVarps.empty()) return nullptr;
+        return new AstVarRef{flp, m_abortQuietVarps.back().second, VAccess::READ};
+    }
+    // The firing of an abort in its final condition. As the body of an abort whose final
+    // condition the enclosing one folds in turn, from the inside out, the outermost level
+    // holding decides, so its condition alone suffices.
+    AstNodeExpr* finalAbortFire(AstNodeExpr* condp, bool inAbortChain, FileLine* flp) {
+        AstNodeExpr* const firep
+            = inAbortChain ? condp->cloneTreePure(false) : abortFireExpr(condp, flp);
+        m_statAbortCondNodes += firep->nodeCount();
+        return firep;
+    }
+    // $sampled(abortFireExpr(condp)), as its temporary fireVarp if any
+    AstNodeExpr* sampledAbortFire(AstNodeExpr* condp, AstVar* fireVarp, FileLine* flp) {
+        if (fireVarp) return new AstVarRef{flp, fireVarp, VAccess::READ};
+        AstNodeExpr* const firep = sampled(abortFireExpr(condp, flp));
+        m_statAbortCondNodes += firep->nodeCount();
+        return firep;
+    }
 
     // True if every thread of srcp enters it on the tick from vertices of fromps, by links the
     // body built
@@ -3257,8 +3308,8 @@ private:
 
     // Reject edge: fires when the source is live and the abort samples true.
     void addAbortRejectEdge(SvaStateVertex* srcp, SvaStateVertex* sinkp, AstNodeExpr* condp,
-                            FileLine* flp) {
-        AstNodeExpr* const notFirep = new AstLogNot{flp, sampled(abortFireExpr(condp, flp))};
+                            AstVar* fireVarp, FileLine* flp) {
+        AstNodeExpr* const notFirep = new AstLogNot{flp, sampledAbortFire(condp, fireVarp, flp)};
         SvaTransEdge* const edgep = m_graph.addLink(srcp, sinkp, notFirep);
         edgep->m_rejectOnFail = true;
         edgep->m_abortReject = true;
@@ -3266,19 +3317,20 @@ private:
 
     // On the fire tick: kill body threads; accept kinds also forgive step misses.
     void gateBodyEdgesOnAbort(const std::unordered_set<const V3GraphEdge*>& preEdges,
-                              AstNodeExpr* condp, VAbortKind kind, FileLine* flp) {
+                              AstNodeExpr* condp, AstVar* fireVarp, VAbortKind kind,
+                              FileLine* flp) {
         for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
             for (V3GraphEdge& edger : vtxr.outEdges()) {
                 if (preEdges.count(&edger)) continue;
                 SvaTransEdge* const tedgep = static_cast<SvaTransEdge*>(&edger);
                 if (tedgep->m_rejectOnFail) {
                     if (!kind.isAccept()) continue;
-                    AstNodeExpr* const firep = sampled(abortFireExpr(condp, flp));
+                    AstNodeExpr* const firep = sampledAbortFire(condp, fireVarp, flp);
                     tedgep->m_condp
                         = tedgep->m_condp ? new AstLogOr{flp, tedgep->m_condp, firep} : firep;
                 } else if (tedgep->m_consumesCycle) {
                     AstNodeExpr* const notFirep
-                        = new AstLogNot{flp, sampled(abortFireExpr(condp, flp))};
+                        = new AstLogNot{flp, sampledAbortFire(condp, fireVarp, flp)};
                     tedgep->m_condp = tedgep->m_condp
                                           ? new AstLogAnd{flp, tedgep->m_condp, notFirep}
                                           : notFirep;
@@ -3289,6 +3341,17 @@ private:
 
     BuildResult buildAbortOn(AstNodeExpr* condp, AstNodeExpr* bodyp, SvaStateVertex* entryVtxp,
                              VAbortKind kind, FileLine* flp, bool isTopLevelStep) {
+        const bool inAbortChain = m_abortChainBody;
+        VL_RESTORER(m_abortChainBody);
+        // An abort with the condition of one enclosing it never fires, as the outer one fires
+        // first (IEEE 1800-2023 16.12.14), so it is its body; asynchronous aborts are evaluated
+        // at the clock ticks too (see ASYNCABORT). A scan of the levels enclosing it, so
+        // quadratic only in the depth of a nest, of small conditions.
+        for (const AstNodeExpr* const outerp : m_outerAbortStack) {
+            if (!outerp->sameTree(condp)) continue;
+            m_abortChainBody = inAbortChain && VN_IS(bodyp, AbortOn);
+            return buildExpr(bodyp, entryVtxp, isTopLevelStep);
+        }
         // Snapshot pre-body vertices/edges so post-build diff yields the body's sub-NFA.
         std::unordered_set<const V3GraphVertex*> preExisting;
         std::unordered_set<const V3GraphEdge*> preEdges;
@@ -3297,12 +3360,24 @@ private:
             for (V3GraphEdge& edger : vtxr.outEdges()) preEdges.insert(&edger);
         }
 
+        const size_t abortsBefore = m_abortsBuilt++;
+        m_abortChainBody = VN_IS(bodyp, AbortOn);
         m_outerAbortStack.push_back(condp);
         const BuildResult bodyResult = buildExpr(bodyp, entryVtxp, isTopLevelStep);
         m_outerAbortStack.pop_back();
         if (!bodyResult.valid()) return bodyResult;
+        // Nested aborts gate each body edge and source with each level's firing, so share it
+        AstVar* fireVarp = nullptr;
+        if (!m_outerAbortStack.empty() || m_abortsBuilt != abortsBefore + 1) {
+            AstNodeExpr* firep = sampled(condp->cloneTreePure(false));
+            if (AstNodeExpr* const quietp = sampledOuterQuiet(flp)) {
+                firep = new AstLogAnd{flp, firep, quietp};
+            }
+            m_statAbortCondNodes += firep->nodeCount();
+            fireVarp = newCombTemp(firep, flp);
+        }
 
-        gateBodyEdgesOnAbort(preEdges, condp, kind, flp);
+        gateBodyEdgesOnAbort(preEdges, condp, fireVarp, kind, flp);
 
         // Live-thread sources for the abort edge: entry + new body vertices,
         // minus reject sinks (they carry reject fuel, not live-thread fuel).
@@ -3311,19 +3386,34 @@ private:
         for (V3GraphVertex& vtxr : m_graph.m_graph.vertices()) {
             if (preExisting.count(&vtxr)) continue;
             auto* const sp = static_cast<SvaStateVertex*>(&vtxr);
+            // Every abort enclosing this one also adds to the vertex, so the OR of the levels'
+            // firing, each without the levels outside it, is the OR of their conditions
             if (sp->m_delayRingSize || !sp->m_throughoutConds.empty()) {
-                AstNodeExpr* const firep = abortFireExpr(condp, flp);
+                AstNodeExpr* const firep = condp->cloneTreePure(false);
+                m_statAbortCondNodes += firep->nodeCount();
                 sp->m_abortClearp
                     = sp->m_abortClearp ? new AstLogOr{flp, sp->m_abortClearp, firep} : firep;
             }
-            if (!kind.isAccept()
-                && ((sp->m_delayRingSize && sp->m_throughoutConds.empty())
-                    || sp->m_replayAbortReject)) {
-                AstNodeExpr* const firep = abortFireExpr(condp, flp);
-                sp->m_abortRejectp
-                    = sp->m_abortRejectp ? new AstLogOr{flp, sp->m_abortRejectp, firep} : firep;
+            // The outermost level firing rejects if it is a reject_on: each level, outside the
+            // ones it encloses, decides when it fires
+            if ((sp->m_delayRingSize && sp->m_throughoutConds.empty())
+                || sp->m_replayAbortReject) {
+                if (!kind.isAccept()) {
+                    AstNodeExpr* const firep = condp->cloneTreePure(false);
+                    m_statAbortCondNodes += firep->nodeCount();
+                    sp->m_abortRejectp = sp->m_abortRejectp
+                                             ? new AstLogOr{flp, firep, sp->m_abortRejectp}
+                                             : firep;
+                } else if (sp->m_abortRejectp) {
+                    AstNodeExpr* const notFirep = new AstLogNot{flp, condp->cloneTreePure(false)};
+                    m_statAbortCondNodes += notFirep->nodeCount();
+                    sp->m_abortRejectp = new AstLogAnd{flp, notFirep, sp->m_abortRejectp};
+                }
             }
-            if (sp->m_isRejectSink) continue;
+            // An attempt an inner accept_on accepts has ended: the acceptance requires that no
+            // outer abort fires on that tick, so the transitions of the outer ones from it never
+            // fire
+            if (sp->m_isRejectSink || sp->m_isAcceptSink) continue;
             abortSources.push_back(sp);
         }
 
@@ -3341,7 +3431,7 @@ private:
             std::unordered_set<const SvaStateVertex*> acceptedps;
             for (SvaStateVertex* const srcp : abortSources) {
                 if (!alone || srcp == entryVtxp || !enteredOnlyFrom(srcp, acceptedps, preEdges)) {
-                    guardedLink(srcp, acceptSinkp, sampled(abortFireExpr(condp, flp)), flp);
+                    guardedLink(srcp, acceptSinkp, sampledAbortFire(condp, fireVarp, flp), flp);
                 }
                 acceptedps.insert(srcp);
             }
@@ -3350,7 +3440,8 @@ private:
             AstNodeExpr* finalCondp = bodyResult.finalCondp;
             if (finalCondp) {
                 if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
-                finalCondp = new AstLogOr{flp, finalCondp, abortFireExpr(condp, flp)};
+                finalCondp
+                    = new AstLogOr{flp, finalCondp, finalAbortFire(condp, inAbortChain, flp)};
             }
             return {bodyResult.termVertexp, finalCondp, std::move(midSources)};
         }
@@ -3361,12 +3452,12 @@ private:
         rejectSinkp->m_isRejectSink = true;
         for (SvaStateVertex* const srcp : abortSources)
             if (!chainAccountsSource(srcp, preEdges))
-                addAbortRejectEdge(srcp, rejectSinkp, condp, flp);
+                addAbortRejectEdge(srcp, rejectSinkp, condp, fireVarp, flp);
         AstNodeExpr* finalCondp = bodyResult.finalCondp;
         if (finalCondp) {
             if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
-            finalCondp
-                = new AstLogAnd{flp, finalCondp, new AstLogNot{flp, abortFireExpr(condp, flp)}};
+            finalCondp = new AstLogAnd{
+                flp, finalCondp, new AstLogNot{flp, finalAbortFire(condp, inAbortChain, flp)}};
         }
         return {bodyResult.termVertexp, finalCondp, bodyResult.midSources};
     }
@@ -4128,6 +4219,9 @@ public:
         , m_isSeqEvent{isSeqEvent}
         , m_isDeclarative{isDeclarative}
         , m_trackVacuous{trackVacuous} {}
+    ~SvaNfaBuilder() {
+        V3Stats::addStatSum("Assertions, NFA abort condition nodes", m_statAbortCondNodes);
+    }
 
     // Reset scope between antecedent and consequent: liveness must not leak.
     // m_outerAbortStack survives: an abort wrapping the implication covers the
