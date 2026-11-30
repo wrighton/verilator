@@ -4907,6 +4907,7 @@ class RandomizeVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
+        if (nodep->withp()) m_solverp->prepareWith();
 
         if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std") {
             // Handle std::randomize; create wrapper function that calls basicStdRandomization on
