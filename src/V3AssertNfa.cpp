@@ -11498,14 +11498,17 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool groupsNegate(const PropertyParts& parts) {
         return parts.hasImplication && !parts.isFollowedBy;
     }
-    // True if an implication's antecedent has matches after a wait of varying length, whose
-    // threads the merged automaton shares between attempts
+    // True if an implication's antecedent has matches after a wait of varying length, or a
+    // consecutive repetition with an empty match, as a written-out first_match of a ranged
+    // delay has, whose threads the merged automaton shares between attempts
     static bool waitingAntecedent(const PropertyParts& parts) {
         return parts.hasImplication && !parts.isFollowedBy
                && parts.triggerExprp->exists([](const AstNode* np) {
                       const AstDelay* const delayp = VN_CAST(np, Delay);
+                      const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+                      const AstConst* const minp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
                       return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || VN_IS(np, SOr)
-                             || (delayp && delayp->isRangeDelay());
+                             || (delayp && delayp->isRangeDelay()) || (minp && minp->isZero());
                   });
     }
     // True if each attempt of an implication of a waiting antecedent has one thread at a time,
