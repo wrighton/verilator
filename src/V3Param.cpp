@@ -332,6 +332,8 @@ class ParamProcessor final {
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
     std::set<std::string> m_longSuffixes;  // Digest suffixes used by m_longMap
+    // Context of upward references each module specialized for one was copied for, by name
+    std::unordered_map<string, string> m_upwardContexts;
 
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
@@ -2191,12 +2193,18 @@ class ParamProcessor final {
             longname += "__Vdefparam" + V3Hash{srcModp->someInstanceName()}.toString();
             any_overrides = true;
         }
+        string upwardContext;
         if (VN_IS(nodep, Cell) && srcModp->hasUpwardRef()) {
             // Upward references may resolve differently from each enclosing generate block
             const string& instName = srcModp->someInstanceName();
             const string genPath = instName.substr(0, instName.rfind('.'));
-            longname += "__Vup" + V3Hash{m_modp->name() + genPath}.toString();
-            any_overrides = true;
+            upwardContext = V3Hash{m_modp->name() + genPath}.toString();
+            // A cell visited again already has the copy for its context
+            const auto it = m_upwardContexts.find(srcModp->name());
+            if (it == m_upwardContexts.end() || it->second != upwardContext) {
+                longname += "__Vup" + upwardContext;
+                any_overrides = true;
+            }
         }
 
         UINFO(9,
@@ -2237,6 +2245,9 @@ class ParamProcessor final {
             relinkPinsByName(pinsp, modInfop->m_modp);
             UINFO(8, "     Done with " << modInfop->m_modp);
             newModp = modInfop->m_modp;
+            if (!upwardContext.empty()) {
+                m_upwardContexts.emplace(newModp->name(), upwardContext);
+            }
         }
 
         const bool cloned = (newModp != srcModp);
