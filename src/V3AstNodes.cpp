@@ -5066,11 +5066,7 @@ AstConst* AstSel::narrowLsbConst() {
     return constp;
 }
 bool AstSel::narrowPosition(const V3Number& num, bool isSigned, V3Number& narrow) {
-    if (num.isFourState()) {
-        // Selects no bit (IEEE 1800-2023 11.5.1), as a position far above the vector
-        narrow.setAllBits1();
-        return true;
-    }
+    if (num.isFourState()) return false;
     const bool negative = isSigned && num.bitIs1(num.width() - 1);
     const bool farAbove
         = !negative && num.mostSetBitP1() > static_cast<uint32_t>(V3Number::log2b(FAR_POSITION));
