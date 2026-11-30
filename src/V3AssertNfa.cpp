@@ -10886,16 +10886,23 @@ class AssertNfaVisitor final : public VNVisitor {
             = bodyImplp ? (bodyImplp->isFollowedBy() ? nullptr : bodyImplp->rhsp())
                         : (treep->kind == SvaAttemptNode::Kind::SEQUENCE ? bodyp : nullptr);
         const bool innerOr = !cover && seqp && hasInnerMultiCycleOr(seqp);
-        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
-            && (cover || !implications || (!other && implications < 2))
-            && (cover || (!isVarLenSequence(*treep) && !lengthsSplit))) {
-            return nullptr;
-        }
+        // The pass action of an implication into a consequent of several match lengths, which the
+        // merged automaton runs at each match, not once at the first match of an attempt (IEEE
+        // 1800-2023 16.12.6, 16.14.1)
+        const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        const bool passAttempts = assertAssertp && assertAssertp->passsp()
+                                  && treep->kind == SvaAttemptNode::Kind::IMPLICATION
+                                  && treep->lhsp && isVarLenSequence(*treep->lhsp);
+        const bool mergedTakes = !hasVarLenAnd(*treep)
+                                 && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
+                                 && (cover || !implications || (!other && implications < 2))
+                                 && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
+        if (mergedTakes && !passAttempts) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives
             // the attempts in flight one state, so where another property operator needs the
-            // outcome of each attempt, it is unsupported
-            if (limitp != treep.get()) {
+            // outcome of each attempt, it is unsupported; a pass action it takes as before
+            if (limitp != treep.get() && !mergedTakes) {
                 const AstImplication* const implp = limitp->overLimitp;
                 std::string limit = "of more than "
                                     + std::to_string(SvaNfaBuilder::MAX_ANTECEDENT_LENGTHS)
@@ -11318,6 +11325,15 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (failsAtEnd && parts.hasImplication && !parts.isFollowedBy
             && isStrongBooleanLiveness(bodyp)) {
+            return true;
+        }
+        // The passes of a consequent of a repetition range the lowering per attempt does not
+        // take, as with an empty match grouped next to a cycle delay, of matches of several
+        // lengths an attempt, which the merged automaton passes at each (IEEE 1800-2023 16.12.6,
+        // 16.14.1)
+        if (hasPassAction && parts.hasImplication && !parts.isFollowedBy
+            && bodyp->exists(
+                [](const AstSConsRep* repp) { return repp->maxCountp() || repp->unbounded(); })) {
             return true;
         }
         // The passes of a consequent waiting in a goto repetition range, of several threads an
