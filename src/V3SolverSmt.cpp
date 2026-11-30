@@ -3208,33 +3208,98 @@ class ConstraintExprVisitor final : public VNVisitor {
         return (VN_IS(nodep, NodeBiop) && !VN_IS(nodep, NodeSel)) || VN_IS(nodep, NodeUniop)
                || VN_IS(nodep, Cond) || VN_IS(nodep, Inside) || VN_IS(nodep, InsideRange);
     }
-    // Whether nodep reads through a chain of isRandHolderOperator() nodes a rand member that
-    // randHoldersp() returns handles for, which is formatted as a random variable when one holds
-    // its object; marks the chain's operators as depending on one, so they are formatted as
-    // solver terms, not as a value. Under other nodes such a read is a state value, as under a
-    // short-circuit operator of a state expression, whose operands the solver would evaluate
-    // all, where a guard, such as a handle compared with null, keeps a read out.
-    bool markRandHolderReads(AstNode* nodep) {
+    // Whether nodep, a state expression, reads through a chain of isRandHolderOperator() nodes
+    // a rand member that randHoldersp() returns handles for
+    bool readsRandHolder(const AstNode* nodep) {
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             if (refp->user1()) return false;
             const RandHolders* const holdersp = randHoldersp(refp);
             return holdersp && !holdersp->handleps.empty();
         }
         if (!isRandHolderOperator(nodep)) return false;
-        if (!nodep->user1()
-            && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogIf)
-                || VN_IS(nodep, Cond))) {
-            return false;
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (readsRandHolder(itemp)) return true;
+            }
         }
+        return false;
+    }
+    // Whether nodep reads through a chain of isRandHolderOperator() nodes a rand member that
+    // randHoldersp() returns handles for, which is formatted as a random variable when one holds
+    // its object; marks the chain's operators as depending on one, so they are formatted as
+    // solver terms, not as a value. Under other nodes such a read is a state value. In a guard
+    // (IEEE 1800-2023 18.5.12), its logical operators keep evaluation errors out, see
+    // markGuard. Elsewhere, '&&' and '||' with a state left operand are made a conditional
+    // expression, so that operand still decides whether the other is evaluated, as where it
+    // compares a handle with null; so does the condition of a state '?:'.
+    bool markRandHolderReads(AstNode* nodep, bool guard) {
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (refp->user1()) return false;
+            const RandHolders* const holdersp = randHoldersp(refp);
+            return holdersp && !holdersp->handleps.empty();
+        }
+        if (!isRandHolderOperator(nodep)) return false;
+        if (!nodep->user1() && !guard
+            && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, Cond))) {
+            return markShortCircuitHolderReads(VN_AS(nodep, NodeExpr));
+        }
+        const bool logic = VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogNot);
+        AstLogIf* const ifp = VN_CAST(nodep, LogIf);
         bool found = false;
         for (AstNode* const childp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            // An antecedent is a guard, as are the operands of a guard's logical operators
+            const bool childGuard = (guard && logic) || (ifp && childp == ifp->lhsp());
             for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
-                if (markRandHolderReads(itemp)) found = true;
+                if (markRandHolderReads(itemp, childGuard)) found = true;
             }
         }
         if (found) nodep->user1(true);
         return found;
+    }
+    // markRandHolderReads of nodep, a state '&&', '||' or '?:' outside a guard. Every one of
+    // its operands is marked, not only those a short circuit would evaluate.
+    bool markShortCircuitHolderReads(AstNodeExpr* nodep) {
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            if (readsRandHolder(condp->condp())) {
+                // Its condition is random too: a solver term
+                const bool condFound = markRandHolderReads(condp->condp(), false);
+                const bool thenFound = markRandHolderReads(condp->thenp(), false);
+                const bool elseFound = markRandHolderReads(condp->elsep(), false);
+                const bool found = condFound || thenFound || elseFound;
+                if (found) condp->user1(true);
+                return found;
+            }
+            // Its state condition selects the text of a branch (see visit(AstCond))
+            const bool thenFound = markRandHolderReads(condp->thenp(), false);
+            const bool elseFound = markRandHolderReads(condp->elsep(), false);
+            const bool found = thenFound || elseFound;
+            if (found) condp->user1(true);
+            return found;
+        }
+        AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        if (readsRandHolder(biopp->lhsp())) {
+            const bool lhsFound = markRandHolderReads(biopp->lhsp(), false);
+            const bool rhsFound = markRandHolderReads(biopp->rhsp(), false);
+            const bool found = lhsFound || rhsFound;
+            if (found) biopp->user1(true);
+            return found;
+        }
+        if (!markRandHolderReads(biopp->rhsp(), false)) return false;
+        // 'a && b' is 'a ? b : 0', and 'a || b' is 'a ? 1 : b'
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const lhsp = biopp->lhsp()->unlinkFrBack();
+        AstNodeExpr* const rhsp = biopp->rhsp()->unlinkFrBack();
+        AstNodeExpr* const constp = VN_IS(nodep, LogAnd) ? new AstConst{fl, AstConst::BitFalse{}}
+                                                         : new AstConst{fl, AstConst::BitTrue{}};
+        AstCond* const newp = VN_IS(nodep, LogAnd) ? new AstCond{fl, lhsp, rhsp, constp}
+                                                   : new AstCond{fl, lhsp, constp, rhsp};
+        newp->dtypeFrom(nodep);
+        newp->user1(true);
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
     }
     // Format nodep, a state read, as a value, unless reading a rand member through a non-rand
     // class handle holding the object of a rand class handle of the solve (randHoldersp), when
@@ -3394,6 +3459,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                     "Constraint names of an earlier fold were not taken over");
         AstNodeExpr* newp = nullptr;
         FileLine* const fl = nodep->fileline();
+        // Before its guards are taken from it
+        markRandHolderReads(nodep->condp(), true);
         AstNodeExpr* const thenp = editStateGuarded(fl, nodep->thensp(), nodep->condp(), false);
         AstNodeExpr* const elsep = editStateGuarded(fl, nodep->elsesp(), nodep->condp(), true);
         if (thenp && elsep) {
@@ -3716,7 +3783,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->exprp(neqp);
             }
         }
-        markRandHolderReads(nodep->exprp());
+        markRandHolderReads(nodep->exprp(), false);
         iterateChildren(nodep);
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
