@@ -7898,6 +7898,7 @@ public:
         if (pendingp) {
             AstCExpr* const assertOnp
                 = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+            assertOnp->assertCtl(true);
             AstNodeExpr* const condp = new AstLogAnd{flp, assertOnp, pendingp};
             AstNodeStmt* const failp = newFinalFailp(assertp);
             AstNodeStmt* stmtsp = newPendingAttemptsFailp(c, strongVtxps, failp);
