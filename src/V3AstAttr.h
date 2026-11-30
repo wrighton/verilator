@@ -1193,7 +1193,10 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSERT_ATTEMPTS_FAILS,              "fails",                  PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_NONVACUOUS_PASSES,  "nonvacuousPasses",       PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
-    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrr")
+    macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrr") \
+    macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
+    macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r")
 // clang-format on
 
 class VCMethod final {
