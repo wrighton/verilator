@@ -336,6 +336,8 @@ class ParamProcessor final {
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
+    // Module each specialization was cloned from. Clones are deleted only after the pass.
+    std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_cloneSources;
 
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
@@ -1050,6 +1052,7 @@ class ParamProcessor final {
         // marked by an earlier specialization).
         newModp->parameterizedTemplate(false);
 
+        m_cloneSources.emplace(newModp, srcModp);
         newModp->name(newname);
         newModp->user2(false);  // We need to re-recurse this module once changed
         newModp->recursive(false);
@@ -2554,6 +2557,14 @@ public:
         }
         return nullptr;
     }
+    // The parameterized module a specialization was made from, or the module itself
+    const AstNodeModule* templatep(const AstNodeModule* modp) const {
+        while (true) {
+            const auto it = m_cloneSources.find(modp);
+            if (it == m_cloneSources.end()) return modp;
+            modp = it->second;
+        }
+    }
     bool isInheritedTypeRef(const AstRefDType* refp) const {
         return m_inheritedTypeRefs.count(refp);
     }
@@ -2745,6 +2756,7 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
 
     ParamProcessor& m_processor;  // Finds members through bases, knows inherited links
     AstClass* m_classp = nullptr;  // Current class
+    std::vector<AstClass*> m_classps;  // Current class and the classes enclosing it
     std::unordered_map<const AstParamTypeDType*, AstClass*> m_paramTypeClassMap;
 
     // Owner-tracking state for the post-clone REFDTYPE typedef retargeting
@@ -2791,9 +2803,13 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
         }
     }
 
-    // A class's name before specialization (e.g. "holder" for "holder__Tz1").
-    static string classOrigName(const AstClass* classp) {
-        return classp->origName().empty() ? classp->name() : classp->origName();
+    // The innermost class being visited that is a specialization of the same class, or nullptr
+    AstClass* enclosingClassp(const AstClass* classp) const {
+        const AstNodeModule* const templatep = m_processor.templatep(classp);
+        for (auto it = m_classps.rbegin(); it != m_classps.rend(); ++it) {
+            if (m_processor.templatep(*it) == templatep) return *it;
+        }
+        return nullptr;
     }
 
     // Re-resolve REFDTYPE.typedefp/refDTypep using the containing module's
@@ -2808,28 +2824,35 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
         if (!m_ownerModp) return;
         // An inherited member is not named through an owner's typedef
         if (m_processor.isInheritedTypeRef(refp)) return;
+        // Qualified with a parameter list, even '#()', or through a typedef, it names the
+        // specialization its qualifier was resolved to (IEEE 1800-2023 8.25.1)
+        const AstClassOrPackageRef* const classRefp
+            = VN_CAST(refp->classOrPackageOpp(), ClassOrPackageRef);
+        if (classRefp
+            && (classRefp->paramList() || VN_IS(classRefp->classOrPackageNodep(), Typedef))) {
+            return;
+        }
 
         // IEEE 1800-2023 8.25.1: a bare class-qualified reference to the class
         // being compiled means the current specialization, but V3LinkDot binds
         // it to the default instance, so a typedef reached through it widens
         // with the template's defaults (#8348). Rebind it to the
         // specialization's own typedef.
-        if (AstClass* const ownerClassp = VN_CAST(m_ownerModp, Class)) {
-            if (!ownerClassp->hasGParam() && !refp->paramsp()) {
+        if (VN_IS(m_ownerModp, Class)) {
+            if (!refp->paramsp()) {
                 // What the reference resolves to: the class it is qualified
                 // by, as an inherited typedef's owner is a base, else its
                 // typedef's owner if linked.
                 const AstClass* refClassp = nullptr;
-                if (const AstClassOrPackageRef* const classRefp
-                    = VN_CAST(refp->classOrPackageOpp(), ClassOrPackageRef)) {
+                if (classRefp) {
                     refClassp = VN_CAST(classRefp->classOrPackageSkipp(), Class);
                 } else if (AstTypedef* const tdp = refp->typedefp()) {
                     refClassp = VN_CAST(V3LinkDotIfaceCapture::findOwnerModule(tdp), Class);
                 }
-                // Same originating class => bare self reference (another
-                // specialization would carry #(), rejected above).
-                if (refClassp && refClassp != ownerClassp
-                    && classOrigName(refClassp) == classOrigName(ownerClassp)) {
+                // A specialization of the same class as the class or an enclosing one => bare
+                // self reference, also from a nested class
+                AstClass* const ownerClassp = refClassp ? enclosingClassp(refClassp) : nullptr;
+                if (ownerClassp && !ownerClassp->hasGParam() && refClassp != ownerClassp) {
                     AstClass* memberClassp = nullptr;
                     AstTypedef* const selfTdp
                         = VN_CAST(m_processor.findClassMember(ownerClassp, refp->name(),
@@ -2872,6 +2895,8 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
         if (it == m_origNameToClone.end()) return;
         AstClass* const correctClassp = it->second;
         if (correctClassp == oldOwnerp) return;
+        // Another class of the same name
+        if (m_processor.templatep(correctClassp) != m_processor.templatep(oldOwnerp)) return;
         AstTypedef* const newTdp
             = V3LinkDotIfaceCapture::findTypedefInModule(correctClassp, refp->name());
         if (!newTdp) {
@@ -2917,7 +2942,9 @@ public:
                 m_paramTypeClassMap[ptp] = nodep;
             }
         }
+        m_classps.push_back(nodep);
         iterateChildren(nodep);
+        m_classps.pop_back();
     }
     void visit(AstRefDType* nodep) override {
         iterateChildren(nodep);

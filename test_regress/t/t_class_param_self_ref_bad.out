@@ -1,0 +1,7 @@
+%Error-ENUMVALUE: t/t_class_param_self_ref_bad.v:16:10: Implicit conversion to enum 'enum bc.ks_e' from 'enum bc.ks_e' (IEEE 1800-2023 6.19.3)
+                                                      : ... note: In instance 't'
+                                                     : ... Suggest use enum's mnemonic, or static cast
+   16 |     ks = k;   
+      |          ^
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Error: Exiting due to
