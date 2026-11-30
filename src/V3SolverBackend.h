@@ -134,6 +134,12 @@ public:
                                     const std::vector<AstVar*>& idxVarps) VL_MT_DISABLED;
     // Whether varp is an unpacked array of class handles
     static bool isClassHandleArray(const AstVar* varp) VL_MT_DISABLED;
+    // The most rand class handles of a class whose objects a constraint read through a
+    // non-rand class handle is compared with, each comparison adding code to every such read:
+    // a class rarely holds more than a few objects of one class read so
+    static constexpr size_t RAND_HOLDERS_MAX = 8;
+    // The declared class of handlep, if it reads a non-rand class handle variable
+    static const AstClass* nonRandHandleClassp(const AstNodeExpr* handlep) VL_MT_DISABLED;
     // Return the random index select into a non-random array that exprp reads through
     static AstNodeExpr*
     randIndexSelp(AstNodeExpr* exprp,
