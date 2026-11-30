@@ -1849,6 +1849,180 @@ class ParamProcessor final {
         });
     }
 
+    // True if a type parameter's default references another parameter of its module, a value or
+    // a type parameter, so that its value may differ between specializations
+    static bool defaultReadsParams(const AstParamTypeDType* paramTypep,
+                                   const AstNodeModule* modp) {
+        return paramTypep->exists([paramTypep, modp](const AstNode* np) {
+            const AstNode* paramp = nullptr;
+            if (const AstRefDType* const refp = VN_CAST(np, RefDType)) paramp = refp->refDTypep();
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) paramp = refp->varp();
+            if (!paramp || paramp == paramTypep || paramp->aboveLoopp() != modp) return false;
+            if (const AstParamTypeDType* const typep = VN_CAST(paramp, ParamTypeDType)) {
+                return typep->isGParam();
+            }
+            const AstVar* const varp = VN_CAST(paramp, Var);
+            return varp && varp->isGParam();
+        });
+    }
+
+    // The value of each parameter of the class 'refp' names, by name: of the specialization it
+    // names, or given by its pins, else the template's default; false if one is not known here.
+    // Values made here are added to tempsr, for the caller to delete.
+    bool classParamValues(AstClassRefDType* refp,
+                          std::unordered_map<std::string, AstNode*>& valuesr,
+                          std::vector<AstNode*>& tempsr) {
+        AstClass* const classp = refp->classp();
+        if (!classp) return false;
+        if (!classp->hasGParam()) {  // A specialization, or a class without parameters
+            for (AstNode* const stmtp : classp->memberspList()) {
+                if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    if (varp->isGParam()) valuesr[varp->name()] = varp->valuep();
+                } else if (AstParamTypeDType* const typep = VN_CAST(stmtp, ParamTypeDType)) {
+                    if (typep->isGParam()) valuesr[typep->name()] = typep->subDTypep();
+                }
+            }
+            return true;
+        }
+        for (AstPin* pinp = refp->paramsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            if (!pinp->exprp()) continue;
+            if (pinp->modPTypep()) {
+                valuesr[pinp->modPTypep()->name()] = pinp->exprp();
+            } else if (pinp->modVarp()) {
+                // A copy, folded as the pin will be
+                AstPin* const clonep = pinp->cloneTree(false);
+                tempsr.push_back(clonep);
+                V3Const::constifyParamsEdit(clonep->exprp());
+                valuesr[pinp->modVarp()->name()] = clonep->exprp();
+            }
+        }
+        for (AstNode* const stmtp : classp->memberspList()) {
+            if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                if (!varp->isGParam() || valuesr.count(varp->name())) continue;
+                if (!VN_IS(varp->valuep(), Const)) return false;
+                valuesr[varp->name()] = varp->valuep();
+            } else if (AstParamTypeDType* const typep = VN_CAST(stmtp, ParamTypeDType)) {
+                if (!typep->isGParam() || valuesr.count(typep->name())) continue;
+                // A default reading other parameters has the values the pins give them
+                if (defaultReadsParams(typep, classp)) return false;
+                valuesr[typep->name()] = typep->subDTypep();
+            }
+        }
+        return true;
+    }
+
+    // Whether the types 'ap' and 'bp', class references or not, are the same: 1 if so, 0 if
+    // not, -1 if not known here. The classes are compared by the values of their parameters,
+    // so that the comparison makes no specialization (whose statics would be initialized).
+    int sameParamType(AstNode* ap, AstNode* bp) {
+        AstNodeDType* const aTypep = VN_CAST(ap, NodeDType);
+        AstNodeDType* const bTypep = VN_CAST(bp, NodeDType);
+        if (!aTypep || !bTypep) return -1;
+        AstNodeDType* const aSkipp = aTypep->skipRefOrNullp();
+        AstNodeDType* const bSkipp = bTypep->skipRefOrNullp();
+        if (!aSkipp || !bSkipp) return -1;
+        AstClassRefDType* const aRefp = VN_CAST(aSkipp, ClassRefDType);
+        AstClassRefDType* const bRefp = VN_CAST(bSkipp, ClassRefDType);
+        if (!aRefp || !bRefp) {
+            if (aRefp || bRefp) return 0;
+            return aSkipp->similarDType(bSkipp) ? 1 : -1;
+        }
+        if (!aRefp->classp() || !bRefp->classp()) return -1;
+        // Of the same template: a specialization is made next to its template, so has its
+        // name and scope, as classes of one name in different scopes do not
+        if (aRefp->classp()->origName() != bRefp->classp()->origName()
+            || aRefp->classp()->aboveLoopp() != bRefp->classp()->aboveLoopp()) {
+            return 0;
+        }
+        if (aRefp->classp() == bRefp->classp() && !aRefp->paramsp() && !bRefp->paramsp()) {
+            return 1;
+        }
+        std::unordered_map<std::string, AstNode*> aValues;
+        std::unordered_map<std::string, AstNode*> bValues;
+        std::vector<AstNode*> temps;
+        int result = -1;
+        if (classParamValues(aRefp, aValues, temps) && classParamValues(bRefp, bValues, temps)
+            && aValues.size() == bValues.size()) {
+            result = 1;
+            for (const auto& aValue : aValues) {
+                const auto it = bValues.find(aValue.first);
+                AstNode* const aValuep = aValue.second;
+                AstNode* const bValuep = it == bValues.end() ? nullptr : it->second;
+                int same = -1;
+                const AstConst* const aConstp = VN_CAST(aValuep, Const);
+                const AstConst* const bConstp = VN_CAST(bValuep, Const);
+                if (aConstp && bConstp) {
+                    const V3Number& aNum = aConstp->num();
+                    const V3Number& bNum = bConstp->num();
+                    const bool sameWidth = aConstp->width() == bConstp->width();
+                    if (aNum.isOpaque() || bNum.isOpaque() || aNum.isFourState()
+                        || bNum.isFourState()) {
+                        // x and z name other specializations than 0 and 1
+                        same = !sameWidth ? -1 : aNum.isCaseEq(bNum) ? 1 : 0;
+                    } else if (aConstp->width() <= VL_QUADSIZE
+                               && bConstp->width() <= VL_QUADSIZE) {
+                        // Equal values name a specialization however wide written; unequal
+                        // ones may be the same value once widthed to the parameter
+                        same = aConstp->toUQuad() == bConstp->toUQuad() ? 1 : sameWidth ? 0 : -1;
+                    }
+                } else if (bValuep && VN_IS(aValuep, NodeDType)) {
+                    same = sameParamType(aValuep, bValuep);
+                }
+                // A value known to differ decides, whatever the order of the others
+                if (same == 0) {
+                    result = 0;
+                    break;
+                }
+                if (same < 0) result = -1;
+            }
+        }
+        for (AstNode* const tempp : temps) VL_DO_DANGLING(tempp->deleteTree(), tempp);
+        return result;
+    }
+
+    // Whether a type pin's type 'exprp' is the default of its parameter 'paramTypep' of
+    // 'srcModp', as the default reads the values the cell's pins 'paramsp' give the other
+    // parameters (IEEE 1800-2023 6.20.1): 1 if so, 0 if not, -1 if not known here, as when a
+    // parameter it reads has no pin
+    int pinIsDependentDefault(AstNodeDType* exprp, AstParamTypeDType* paramTypep, AstPin* paramsp,
+                              const AstNodeModule* srcModp) {
+        const AstRequireDType* const reqDtp = VN_CAST(paramTypep->getChildDTypep(), RequireDType);
+        if (!reqDtp || !reqDtp->subDTypep()) return -1;
+        // Each parameter of the module, with the pin giving its value (nullptr if none)
+        std::unordered_map<const AstNode*, AstPin*> paramPins;
+        for (AstNode* stmtp = srcModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            const AstParamTypeDType* const typep = VN_CAST(stmtp, ParamTypeDType);
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if ((typep && typep->isGParam()) || (varp && varp->isGParam())) {
+                paramPins.emplace(stmtp, nullptr);
+            }
+        }
+        for (AstPin* pinp = paramsp; pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
+            const AstNode* const paramp = pinp->modPTypep()
+                                              ? static_cast<const AstNode*>(pinp->modPTypep())
+                                              : pinp->modVarp();
+            const auto it = paramPins.find(paramp);
+            if (it != paramPins.end() && pinp->exprp()) it->second = pinp;
+        }
+        AstPin* const defaultPinp = newDefaultTypePinp(reqDtp->subDTypep(), 0, paramPins);
+        if (!defaultPinp) return -1;
+        AstNodeDType* const defaultp = VN_AS(defaultPinp->exprp(), NodeDType);
+        int result = -1;
+        if (VN_IS(defaultp->skipRefOrNullp(), ClassRefDType)
+            || VN_IS(exprp->skipRefOrNullp(), ClassRefDType)) {
+            result = sameParamType(defaultp, exprp);
+        } else {
+            V3Width::widthParamsEdit(VN_AS(defaultPinp->exprp(), NodeDType));
+            V3Const::constifyParamsEdit(defaultPinp->exprp());
+            if (const AstNodeDType* const typep
+                = VN_AS(defaultPinp->exprp(), NodeDType)->skipRefToNonRefp()) {
+                result = exprp->similarDType(typep);
+            }
+        }
+        VL_DO_DANGLING(defaultPinp->deleteTree(), defaultPinp);
+        return result;
+    }
+
     // Check if exprp's class matches origp's class after deparameterization.
     // Handles both the simple case (user4p link to the default specialization) and the
     // nested case where the default's inner class has non-default sub-parameters
@@ -2381,11 +2555,19 @@ class ParamProcessor final {
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                // A default referencing another type parameter depends on that parameter's
-                // value, which a comparison here would take as its default (#7711)
-                if (!defaultReferencesParamType(modvarp, srcModp)
-                    && (exprp->similarDType(origp)
-                        || classTypeMatchesDefaultClone(exprp, origp))) {
+                // A default reading other parameters is the type it reads from this cell's
+                // values of them, so a pin of that type is the default however written, and
+                // all the ways to name a specialization name the same one. Else, a default
+                // referencing another type parameter depends on that parameter's value, which
+                // a comparison with the default would take as its default (#7711).
+                const int dependentDefault
+                    = !skipWidthForTemplateStruct && defaultReadsParams(modvarp, srcModp)
+                          ? pinIsDependentDefault(exprp, modvarp, paramsp, srcModp)
+                          : -1;
+                if (dependentDefault >= 0 ? dependentDefault
+                                          : (!defaultReferencesParamType(modvarp, srcModp)
+                                             && (exprp->similarDType(origp)
+                                                 || classTypeMatchesDefaultClone(exprp, origp)))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -2669,15 +2851,17 @@ private:
     newDefaultTypePinp(AstNodeDType* defaultp, int pinNum,
                        const std::unordered_map<const AstNode*, AstPin*>& paramPins) {
         // References to parameters of the class are replaced by their values, as a default can
-        // depend on earlier parameters (IEEE 1800-2023 6.20.1). The result is nullptr if a
-        // referenced parameter has no value here.
+        // depend on earlier parameters (IEEE 1800-2023 6.20.1). A value parameter without a pin
+        // has its default, if a constant, so that a reference giving it no value names the
+        // specialization one giving its default does. The result is nullptr if a referenced
+        // parameter has no value here.
         // Each reference in defaultp, with the node it references
         std::vector<std::pair<const AstNode*, const AstNode*>> refs;
         defaultp->foreach(
             [&](const AstRefDType* refp) { refs.emplace_back(refp, refp->refDTypep()); });
         defaultp->foreach([&](const AstVarRef* refp) { refs.emplace_back(refp, refp->varp()); });
         std::vector<const AstNode*> refps;  // References to parameters of the class
-        std::vector<const AstPin*> valuePinps;  // Pin giving the value of each of refps
+        std::vector<AstNode*> valueps;  // Value of each of refps
         for (size_t i = 0; i < refs.size(); ++i) {
             const AstNode* const paramp = refs[i].second;
             if (!paramPins.count(paramp)) {
@@ -2690,14 +2874,20 @@ private:
                 continue;
             }
             const AstPin* const valuePinp = paramPins.at(paramp);
-            if (!valuePinp) return nullptr;
+            if (!valuePinp) {
+                const AstVar* const varp = VN_CAST(paramp, Var);
+                if (!varp || !VN_IS(varp->valuep(), Const)) return nullptr;
+                refps.push_back(refs[i].first);
+                valueps.push_back(varp->valuep());
+                continue;
+            }
             // A type given for a value parameter, or the reverse, is reported when the pin is
             // applied, so leave the default to the specialization
             if (VN_IS(valuePinp->exprp(), NodeDType) != VN_IS(paramp, ParamTypeDType)) {
                 return nullptr;
             }
             refps.push_back(refs[i].first);
-            valuePinps.push_back(valuePinp);
+            valueps.push_back(valuePinp->exprp());
         }
         AstPin* const pinp
             = new AstPin{defaultp->fileline(), pinNum, "__paramNumber" + cvtToStr(pinNum),
@@ -2705,7 +2895,7 @@ private:
         std::vector<AstNode*> clonedRefps;
         for (const AstNode* const refp : refps) clonedRefps.push_back(refp->clonep());
         for (size_t i = 0; i < clonedRefps.size(); ++i) {
-            clonedRefps[i]->replaceWith(valuePinps[i]->exprp()->cloneTree(false));
+            clonedRefps[i]->replaceWith(valueps[i]->cloneTree(false));
             VL_DO_DANGLING(clonedRefps[i]->deleteTree(), clonedRefps[i]);
         }
         return pinp;
