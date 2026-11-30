@@ -2448,9 +2448,8 @@ public:
     bool isMultiCycleSva() const override { return true; }
 };
 class AstSFirstMatch final : public AstNodeExpr {
-    // first_match(sequence_expr) (IEEE 1800-2023 16.9.8), kept until V3AssertNfa so attempt
-    // groups can refuse it; V3AssertNfa then drops it, so the merged lowering ignores it
-    // @astgen op1 := exprp : AstNodeExpr // The sequence of the first match
+    // first_match(sequence_expr) (IEEE 1800-2023 16.9.8), lowered by V3AssertNfa
+    // @astgen op1 := exprp : AstNodeExpr
 public:
     AstSFirstMatch(FileLine* fl, AstNodeExpr* exprp)
         : ASTGEN_SUPER_SFirstMatch(fl) {
@@ -2461,6 +2460,7 @@ public:
     string emitVerilog() override { return "%kfirst_match(%l)"; }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
+    // The first match of a boolean is the boolean (IEEE 1800-2023 16.9.8)
     bool isMultiCycleSva() const override { return exprp()->isMultiCycleSva(); }
 };
 class AstSFormatArg final : public AstNodeExpr {

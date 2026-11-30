@@ -316,8 +316,7 @@ module t_first_match (
   always @(posedge clk) cyc <= cyc + 1;
 
   int f_first_match = 0, f_first_match_range = 0;
-  // The parser drops first_match here (known limit), so attempt groups, which would lose the
-  // failures it decides, do not take it: the merged lowering fails the second only
+  // first_match decides the failures of each attempt
   assert property (@(posedge clk) c |-> first_match(##[0:$] d) ##1 e)
   else f_first_match++;
   assert property (@(posedge clk) c |-> first_match(##[0:$] d) ##[1:2] e)
@@ -325,7 +324,7 @@ module t_first_match (
 
   always @(posedge clk) begin
     if (cyc == 12) begin
-      `checkd(f_first_match, 0);
+      `checkd(f_first_match, 1);
       `checkd(f_first_match_range, 1);
     end
   end
