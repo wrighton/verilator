@@ -771,7 +771,9 @@ class LinkParseVisitor final : public VNVisitor {
             } else if (m_blockp || m_ftaskp) {
                 // 3. Under blocks, it's an initial value to be under an assign
                 UINFO(9, "VarInit case3 " << nodep);
-                nodep->noCReset(true);
+                // An automatic one is set on each entry; a static one is reset by the
+                // constructor, as it may be read before its initial value is set (see case 4)
+                if (nodep->lifetime().isAutomatic()) nodep->noCReset(true);
                 FileLine* const newfl = new FileLine{fl};
                 newfl->warnOff(V3ErrorCode::E_CONSTWRITTEN, true);
                 AstAssign* const assp
@@ -789,7 +791,9 @@ class LinkParseVisitor final : public VNVisitor {
                 // V3Assert relies on this initialization directly following the variable
                 UINFO(9, "VarInit case4 " << nodep);
                 if (nodep->valuep()) {
-                    nodep->noCReset(true);
+                    // Still reset by the constructor, so that it holds a value of its type
+                    // where read before its initial value is set, as by another static's
+                    // initial value (IEEE 1800-2023 6.8)
                     FileLine* const newfl = new FileLine{fl};
                     newfl->warnOff(V3ErrorCode::PROCASSWIRE, true);
                     newfl->warnOff(V3ErrorCode::E_CONSTWRITTEN, true);
