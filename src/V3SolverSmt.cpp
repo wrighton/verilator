@@ -160,6 +160,39 @@ public:
 //######################################################################
 // Visitor that turns constraints into template strings for solvers
 
+// Whether nodep is an array member of an object reached through member objects only, as a
+// clone of the object's constraints reads it (see V3Randomize cloneObjectConstraint)
+static bool isMemberArrayPath(const AstNodeExpr* nodep) {
+    const AstMemberRef* const refp = VN_CAST(nodep, MemberRef);
+    if (!refp) return false;
+    const AstNodeDType* const dtypep = refp->varp()->dtypep()->skipRefp();
+    if (!VN_IS(dtypep, NodeArrayDType) && !VN_IS(dtypep, QueueDType)
+        && !VN_IS(dtypep, DynArrayDType) && !VN_IS(dtypep, AssocArrayDType)) {
+        return false;
+    }
+    const AstNodeExpr* pathp = refp;
+    while (const AstMemberRef* const memberp = VN_CAST(pathp, MemberRef)) {
+        pathp = memberp->fromp();
+    }
+    return VN_IS(pathp, VarRef);
+}
+// Whether nodep is an integral variable, or such a member of an object reached through member
+// objects only, which the solver registers by name
+static bool isNamedUniqueScalar(const AstNodeExpr* nodep) {
+    if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
+    while (const AstMemberRef* const memberp = VN_CAST(nodep, MemberRef)) {
+        nodep = memberp->fromp();
+    }
+    return VN_IS(nodep, VarRef);
+}
+// The name the solver registers nodep, isMemberArrayPath or isNamedUniqueScalar, with
+static std::string memberPathName(const AstNodeExpr* nodep) {
+    if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+        return memberPathName(refp->fromp()) + "." + refp->varp()->name();
+    }
+    return VN_AS(nodep, VarRef)->varp()->name();
+}
+
 class ConstraintExprVisitor final : public VNVisitor {
     // NODE STATE
     // AstVar::user3() -> bool. Handled in constraints
@@ -246,6 +279,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
+    std::set<std::string> m_registerNames;  // Names registering a unique member records, unused
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -4179,6 +4213,43 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
     }
+    // Register nodep, isMemberArrayPath or isNamedUniqueScalar, as a read of it in a constraint
+    // does, where the handles on its path are not null (see createSolverVarHandle)
+    void registerUniqueMember(AstNodeExpr* nodep) {
+        AstSFormatF* const holderp
+            = new AstSFormatF{nodep->fileline(), "%s", false, nodep->cloneTree(false)};
+        VL_RESTORER(m_constraintVarsp);
+        m_constraintVarsp = &m_registerNames;
+        iterate(holderp->exprsp());
+        m_registerNames.clear();
+        VL_DO_DANGLING(holderp->deleteTree(), holderp);
+    }
+    // Statement making itemp, isMemberArrayPath or isNamedUniqueScalar, of unique item nodep
+    // distinct with the others. A constraint of the object's own class reads it through a null
+    // handle as any read is, so as an evaluation error (IEEE 1800-2023 18.5.12).
+    template <typename T_GenVarRef>
+    AstNodeStmt* newUniqueMemberStmtp(AstConstraintUnique* nodep, AstNodeExpr* itemp,
+                                      const T_GenVarRef& genVarRefp) {
+        FileLine* const fl = nodep->fileline();
+        registerUniqueMember(itemp);
+        AstNodeStmt* const stmtp = newRandUniqueStmtp(fl, genVarRefp, memberPathName(itemp));
+        if (nodep->cloned()) return stmtp;
+        AstNodeExpr* const nonNullp = newHandlesNonNullp(itemp);
+        if (!nonNullp) return stmtp;
+        return new AstIf{fl, nonNullp, stmtp, newNullReadFailp(fl, itemp)};
+    }
+    // Statement making the variable named name distinct with the others of this unique item,
+    // which the runtime skips where it is not registered
+    template <typename T_GenVarRef>
+    AstNodeStmt* newRandUniqueStmtp(FileLine* fl, const T_GenVarRef& genVarRefp,
+                                    const std::string& name) {
+        AstCMethodHard* const callp
+            = new AstCMethodHard{fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE,
+                                 new AstConst{fl, AstConst::String{}, name}};
+        callp->dtypeSetVoid();
+        callp->addPinsp(new AstConst{fl, *m_uniqueConstraintIdp});
+        return new AstStmtExpr{fl, callp};
+    }
     void visit(AstConstraintUnique* nodep) override {
         FileLine* const fl = nodep->fileline();
 
@@ -4220,6 +4291,39 @@ class ConstraintExprVisitor final : public VNVisitor {
         // constraint expression, which needs an element count known at verilation time
         std::vector<std::string> smtExprs;
         for (AstNodeExpr* const itemp : nodep->rangespList()) {
+            if (isNamedUniqueScalar(itemp) && !m_wantSingle) {
+                // Made distinct from the elements of the arrays with it (see
+                // expandUniqueElementList), so registered as by a read of it in a constraint
+                setupStmtsp = AstNode::addNext(setupStmtsp,
+                                               newUniqueMemberStmtp(nodep, itemp, genVarRefp));
+                continue;
+            }
+            if (isMemberArrayPath(itemp)) {
+                // An array of a member object, cloned with the object's constraints: registered
+                // where the handles on its path are not null (see createSolverVarHandle), and
+                // made distinct by its name, which the runtime skips where it is not registered
+                if (m_wantSingle) {
+                    nodep->v3warn(CONSTRAINTIGN, "Unsupported: Unique constraint on an array of a "
+                                                 "member object inside conditional constraint.");
+                    continue;
+                }
+                const AstNodeDType* const subp = VN_AS(itemp, MemberRef)
+                                                     ->varp()
+                                                     ->dtypep()
+                                                     ->skipRefp()
+                                                     ->subDTypep()
+                                                     ->skipRefp();
+                if (VN_IS(subp, NodeArrayDType) || VN_IS(subp, QueueDType)
+                    || VN_IS(subp, DynArrayDType) || VN_IS(subp, AssocArrayDType)
+                    || VN_IS(subp, WildcardArrayDType)) {
+                    nodep->v3warn(CONSTRAINTIGN,
+                                  "Unsupported: Unique constraint on multidimensional arrays");
+                    continue;
+                }
+                setupStmtsp = AstNode::addNext(setupStmtsp,
+                                               newUniqueMemberStmtp(nodep, itemp, genVarRefp));
+                continue;
+            }
             if (AstVarRef* const varRefp = VN_CAST(itemp, VarRef)) {
                 AstVar* const varp = varRefp->varp();
                 AstNodeModule* const varModp = VN_AS(varp->user2p(), NodeModule);
@@ -5005,15 +5109,16 @@ class SolverSmtLowering final : public V3SolverLowering {
     // Whole-array unique{arr} is left for ConstraintExprVisitor's rand_unique handling.
     // Recurses into conditional and foreach bodies, so that the pairwise
     // constraints stay under the guard they were written under.
-    static void expandUniqueElementList(AstNode* itemsp) {
+    // Lower the unique items of itemsp, under a condition if inCond
+    static void expandUniqueElementList(AstNode* itemsp, bool inCond = false) {
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             if (const AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
-                expandUniqueElementList(ifp->thensp());
-                expandUniqueElementList(ifp->elsesp());
+                expandUniqueElementList(ifp->thensp(), true);
+                expandUniqueElementList(ifp->elsesp(), true);
                 continue;
             }
             if (const AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
-                expandUniqueElementList(foreachp->bodyp());
+                expandUniqueElementList(foreachp->bodyp(), true);
                 continue;
             }
             AstConstraintUnique* const uniquep = VN_CAST(itemp, ConstraintUnique);
@@ -5021,10 +5126,16 @@ class SolverSmtLowering final : public V3SolverLowering {
 
             std::vector<AstNodeExpr*> exprItems;
             bool hasArrayVarRef = false;
+            bool allNamed = true;  // Each of exprItems isNamedUniqueScalar
             for (AstNodeExpr* const rp : uniquep->rangespList()) {
-                if (const AstVarRef* const vrp = VN_CAST(rp, VarRef)) {
+                // An array of a member object too, cloned with the object's constraints
+                const AstVar* const arrVarp = VN_IS(rp, VarRef) ? VN_AS(rp, VarRef)->varp()
+                                              : isMemberArrayPath(rp)
+                                                  ? VN_AS(rp, MemberRef)->varp()
+                                                  : nullptr;
+                if (arrVarp) {
                     // A container's elements are made distinct by rand_unique, not pairwise
-                    const AstNodeDType* const dtypep = vrp->varp()->dtypep()->skipRefp();
+                    const AstNodeDType* const dtypep = arrVarp->dtypep()->skipRefp();
                     if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, QueueDType)
                         || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
                         || VN_IS(dtypep, WildcardArrayDType)) {
@@ -5033,7 +5144,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                     }
                 }
                 exprItems.push_back(rp);
+                if (!isNamedUniqueScalar(rp)) allNamed = false;
             }
+            // With arrays, the variables are made distinct from their elements too, all by name
+            // by rand_unique (see visit(AstConstraintUnique*)), which is not under a condition
+            if (hasArrayVarRef && allNamed && !inCond) continue;
 
             if (exprItems.size() >= 2) {
                 FileLine* const fl = uniquep->fileline();

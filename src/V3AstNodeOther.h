@@ -3127,12 +3127,23 @@ public:
 class AstConstraintUnique final : public AstNodeConstraintItem {
     // Constraint unique item
     // @astgen op1 := rangesp : List[AstNodeExpr]
+    // Of a constraint cloned from the class of a rand handle, whose object is not randomized
+    // where the handles on the path are null (V3Randomize)
+    // dist-ast-dump-suppress  // V3Randomize temporary use only
+    bool m_cloned = false;
+
 public:
     AstConstraintUnique(FileLine* fl, AstNodeExpr* rangesp)
         : ASTGEN_SUPER_ConstraintUnique(fl) {
         addRangesp(rangesp);
     }
     ASTGEN_MEMBERS_AstConstraintUnique;
+    // A unique item is lowered in the pass marking it cloned, not compared there
+    bool sameNode(const AstNode* samep) const override {  // LCOV_EXCL_START
+        return m_cloned == VN_DBG_AS(samep, ConstraintUnique)->m_cloned;
+    }  // LCOV_EXCL_STOP
+    bool cloned() const { return m_cloned; }
+    void cloned(bool flag) { m_cloned = flag; }
 };
 
 // === AstNodeCoverDecl ===
