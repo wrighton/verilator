@@ -19,6 +19,7 @@ module t (
 
   int n_imp_no = 0;  // cover property (a |=> b)  -- non-overlapped implication
   int n_imp_ov = 0;  // cover property (a |-> b)  -- overlapped implication
+  int n_imp_ov_assert = 0;  // assert property (a |-> b) pass actions
   int n_seq = 0;  // cover property (a ##1 b)  -- identity with |=>
   int n_seq0 = 0;  // cover property (a ##0 b)  -- identity with |->
   int n_strong = 0;  // cover property (strong(a ##1 b))
@@ -40,6 +41,8 @@ module t (
   cover property (a |=> b) n_imp_no++;
   cp_imp_ov :
   cover property (a |-> b) n_imp_ov++;
+  assert property (a |-> b) n_imp_ov_assert++;
+  else;
   cp_seq :
   cover property (a ##1 b) n_seq++;
   cp_seq0 :
@@ -63,18 +66,18 @@ module t (
   end
 
   final begin
-    // A cover of an implication counts only non-vacuous matches (IEEE
-    // 1800-2023 16.15.2): the antecedent must match. So it is identical to the
-    // corresponding sequence cover, not the vacuous implication value.
+    // The pass statement of a cover runs on each success, a vacuous one too, as the pass
+    // action of an assertion of the same property does (IEEE 1800-2023 16.14.3), here for the
+    // overlapped implication; the coverage counts the nonvacuous ones.
     `checkd(n_imp_no, n_seq);  // Other sims: pass, 73
-    `checkd(n_imp_ov, n_seq0);  // Other sims: pass, 45
+    `checkd(n_imp_ov, n_imp_ov_assert);
     `checkd(n_strong, n_seq);
     `checkd(n_weak, n_seq);
     // A named-property cover lowers the same implication, so it also counts
     // non-vacuously (regression guard for the property-inlining path).
     `checkd(n_named, n_imp_no);
     `checkd(n_imp_no, 28);
-    `checkd(n_imp_ov, 27);  // Other sims: pass, 73
+    `checkd(n_imp_ov, 72);
     `checkd(n_seq, 28);  // Other sims: 45, 27
     `checkd(n_seq0, 27);
     `checkd(n_strong, 28);
