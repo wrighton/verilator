@@ -339,14 +339,17 @@ static AstNodeStmt* newIfAssertFailOn(AstNodeStmt* bodyp, VAssertDirectiveType d
     return ifp;
 }
 
+// True if nodep is a global clocking future sampled value function (IEEE 1800-2023 16.9.4)
+static bool isFutureValueFn(const AstNode* nodep) {
+    return VN_IS(nodep, Future) || VN_IS(nodep, Rising) || VN_IS(nodep, Falling)
+           || VN_IS(nodep, Steady);
+}
+
 // True if the statements have a global clocking future sampled value function, as of an atom,
 // which outside the assertion has no clock (IEEE 1800-2023 16.9.4)
 static bool hasFutureValueFn(const AstNodeStmt* stmtsp) {
     for (const AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
-        if (stmtp->exists([](const AstNode* nodep) {
-                return VN_IS(nodep, Future) || VN_IS(nodep, Rising) || VN_IS(nodep, Falling)
-                       || VN_IS(nodep, Steady);
-            })) {
+        if (stmtp->exists([](const AstNode* nodep) { return isFutureValueFn(nodep); })) {
             return true;
         }
     }
@@ -4750,6 +4753,23 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* matchCountp;
     };
 
+    // The pass action of assertp, taken from it, enabled by the pass control of a nonvacuous
+    // success if nonvacuousp holds, else of a vacuous success. One action and a single test, so
+    // a pass action that suspends does not see nonvacuousp change.
+    static AstIf* newExclusiveSplitPassActions(AstNodeCoverOrAssert* assertp,
+                                               AstNodeExpr* nonvacuousp) {
+        FileLine* const flp = assertp->fileline();
+        AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
+        AstNodeExpr* const passOnp = new AstCond{
+            flp, nonvacuousp,
+            assertPassOnCond(flp, assertp->userType(), assertp->directive(), /*vacuous=*/false),
+            assertPassOnCond(flp, assertp->userType(), assertp->directive(), /*vacuous=*/true)};
+        AstIf* const ifp = new AstIf{flp, passOnp, passsp};
+        ifp->isBoundsCheck(true);
+        ifp->user1(true);
+        return ifp;
+    }
+
     // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, as
     // many as vacuousCountp if non-null, and those of its matches, when nonvacuousMatchp holds,
     // see newMatchPassesp
@@ -5091,6 +5111,29 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // Reject unsupported shapes.
     // Returns the PropSpec to lower, or nullptr when fully handled here.
+    // V3AssertPre lowers a single-cycle property to a boolean, so split the pass action of
+    // an implication here, where its antecedent tells a vacuous success apart
+    // (IEEE 1800-2023 16.14.8)
+    void splitSingleCyclePasssp(AstNodeCoverOrAssert* assertp) {
+        const PropertyParts parts = decomposeProperty(assertp->propp());
+        const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        if (!assertAssertp || !assertAssertp->passsp() || !parts.hasImplication
+            || !canSplitImplicationPassActions(parts)) {
+            return;
+        }
+        // A future value function delays the evaluation of the property, not of the antecedent
+        if (assertp->propp()->exists([](const AstNode* np) { return isFutureValueFn(np); })) {
+            return;
+        }
+        // Match item assignments belong to the antecedent, not to the vacuity check
+        AstNodeExpr* antp = parts.triggerExprp;
+        if (const AstExprStmt* const exprStmtp = VN_CAST(antp, ExprStmt)) {
+            antp = exprStmtp->resultp();
+        }
+        // A single-cycle property has one attempt per tick, so no fail action prefix
+        assertp->addPasssp(
+            newExclusiveSplitPassActions(assertp, sampled(antp->cloneTreePure(false))));
+    }
     AstPropSpec* prepareAssertionProp(AstNodeCoverOrAssert* assertp) {
         if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
             // Blackbox only the ranged eventually, leaving surrounding sequences to the NFA.
@@ -5117,7 +5160,10 @@ class AssertNfaVisitor final : public VNVisitor {
             return nullptr;
         }
 
-        if (!hasMultiCycleExpr(propp)) return nullptr;
+        if (!hasMultiCycleExpr(propp)) {
+            splitSingleCyclePasssp(assertp);
+            return nullptr;
+        }
         if (isBareTopLevelUntil(propp)) return nullptr;
         return propp;
     }
