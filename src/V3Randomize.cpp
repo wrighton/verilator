@@ -3354,9 +3354,12 @@ class RandomizeVisitor final : public VNVisitor {
             cexprp->add(new AstVarRef{fl, VN_CAST(randcVarp->user2p(), NodeModule), randcVarp,
                                       VAccess::READWRITE});
             if (randcKeyp) {
-                cexprp->add(".randomize(__Vm_rng, ");
+                // An element of a static randc array takes one value in a call, as a static
+                // randc variable does, below
+                const bool isStatic = randcVarp->lifetime().isStatic();
+                cexprp->add(isStatic ? ".randomizeOnce(__Vm_rng, " : ".randomize(__Vm_rng, ");
                 cexprp->add(randcKeyp);
-                cexprp->add(")");
+                cexprp->add(isStatic ? ", vlRandcCalls())" : ")");
             } else {
                 // A static randc variable takes one value in a call, however many objects of its
                 // class the call randomizes
