@@ -1,0 +1,22 @@
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_member_obj_unsup.v:25:21: Unsupported: Constraint item on a member object of an element of a rand class handle array, which the containing class solves; ignored.
+                                                                    : ... note: In instance 't'
+   25 |   constraint c_x {x == h.v + 4'd1;}
+      |                     ^~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_member_obj_unsup.v:52:21: Unsupported: Constraint item on a member object of an element of a rand class handle array, which the containing class solves; ignored.
+                                                                    : ... note: In instance 't'
+   52 |   constraint c_x {x == h.v + 4'd2;}
+      |                     ^~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_member_obj_unsup.v:53:20: Unsupported: Constraint item on a member object of an element of a rand class handle array, which the containing class solves; ignored.
+                                                                    : ... note: In instance 't'
+   53 |   constraint c_if {if (h.u) x != 4'd5;}
+      |                    ^~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_member_obj_unsup.v:54:22: Unsupported: Constraint item on a member object of an element of a rand class handle array, which the containing class solves; ignored.
+                                                                    : ... note: In instance 't'
+   54 |   constraint c_each {foreach (h.arr[k]) x != h.arr[k];}
+      |                      ^~~~~~~
+%Warning-CONSTRAINTIGN: t/t_constraint_elem_member_obj_unsup.v:75:21: Unsupported: Constraint item on a member object of an element of a rand class handle array, which the containing class solves; ignored.
+                                                                    : ... note: In instance 't'
+   75 |   constraint c_x {x == h.v + 4'd3;}
+      |                     ^~
