@@ -2424,6 +2424,13 @@ private:
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
     AstClass* const m_classp;  // Class being processed
+    // The rand class handles a state read is compared with, see randHoldersp()
+    struct RandHolders final {
+        std::vector<AstVar*> handleps;  // The handles
+        size_t candidates = 0;  // The handles of the class there are
+    };
+    // Of each class read through, the RandHolders of m_classp
+    std::unordered_map<const AstClass*, RandHolders> m_randHolderps;
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Setup of the constraint, for memberref
@@ -2468,6 +2475,7 @@ private:
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     VDouble0 m_statUniqueTerms;  // Statistic tracking
+    VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     // First expression found under an inside index
     AstNode* m_firstExpressionInsideIndexp = nullptr;
@@ -8639,8 +8647,200 @@ private:
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         } else {
-            editFormat(nodep);
+            editStateMemberRead(nodep);
         }
+    }
+    // The rand class handles of the class being processed whose objects the solve randomizes,
+    // as globally constrained, and whose declared class is that of the non-rand class handle
+    // through which nodep reads a rand integral member, or one derived from it, so they may
+    // hold the same object (see coupleStateReads in V3Randomize), the first
+    // RandomizeUtil::RAND_HOLDERS_MAX of them; or nullptr if not such a read, or if no class is
+    // processed, as for std::randomize()
+    const RandHolders* randHoldersp(const AstMemberRef* nodep) {
+        if (!m_classp || !nodep->varp()->rand().isRandomizable()
+            || !nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return nullptr;
+        }
+        const AstClass* const readClassp = RandomizeUtil::nonRandHandleClassp(nodep->fromp());
+        if (!readClassp) return nullptr;
+        const auto pair = m_randHolderps.emplace(readClassp, RandHolders{});
+        RandHolders& holders = pair.first->second;
+        if (!pair.second) return &holders;
+        m_classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (!varp->rand().isRandomizable()) return;
+            const AstClassRefDType* const classRefp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            if (!classRefp || !AstClass::isClassExtendedFrom(classRefp->classp(), readClassp)) {
+                return;
+            }
+            // Coupled, unless past the limit
+            ++holders.candidates;
+            if (varp->globalConstrained()
+                && holders.handleps.size() < RandomizeUtil::RAND_HOLDERS_MAX) {
+                holders.handleps.push_back(varp);
+            }
+        });
+        return &holders;
+    }
+    // Whether nodep, an operator above a read that randHoldersp() returns handles for,
+    // formats its operands as solver terms when depending on a random variable. Not an array
+    // element select, whose index selects a state array element.
+    static bool isRandHolderOperator(const AstNode* nodep) {
+        return (VN_IS(nodep, NodeBiop) && !VN_IS(nodep, NodeSel)) || VN_IS(nodep, NodeUniop)
+               || VN_IS(nodep, Cond) || VN_IS(nodep, Inside) || VN_IS(nodep, InsideRange);
+    }
+    // Whether nodep, a state expression, reads through a chain of isRandHolderOperator() nodes
+    // a rand member that randHoldersp() returns handles for
+    bool readsRandHolder(const AstNode* nodep) {
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (refp->user1()) return false;
+            const RandHolders* const holdersp = randHoldersp(refp);
+            return holdersp && !holdersp->handleps.empty();
+        }
+        if (!isRandHolderOperator(nodep)) return false;
+        for (const AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (const AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (readsRandHolder(itemp)) return true;
+            }
+        }
+        return false;
+    }
+    // Whether nodep reads through a chain of isRandHolderOperator() nodes a rand member that
+    // randHoldersp() returns handles for, which is formatted as a random variable when one holds
+    // its object; marks the chain's operators as depending on one, so they are formatted as
+    // solver terms, not as a value. Under other nodes such a read is a state value. In a guard
+    // (IEEE 1800-2023 18.5.12), its logical operators keep evaluation errors out. Elsewhere,
+    // '&&' and '||' with a state left operand are made a conditional expression, so that
+    // operand still decides whether the other is evaluated, as where it compares a handle with
+    // null; so does the condition of a state '?:'.
+    bool markRandHolderReads(AstNode* nodep, bool guard) {
+        if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (refp->user1()) return false;
+            const RandHolders* const holdersp = randHoldersp(refp);
+            return holdersp && !holdersp->handleps.empty();
+        }
+        if (!isRandHolderOperator(nodep)) return false;
+        if (!nodep->user1() && !guard
+            && (VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, Cond))) {
+            return markShortCircuitHolderReads(VN_AS(nodep, NodeExpr));
+        }
+        const bool logic = VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogNot);
+        AstLogIf* const ifp = VN_CAST(nodep, LogIf);
+        bool found = false;
+        for (AstNode* const childp :
+             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            // An antecedent is a guard, as are the operands of a guard's logical operators
+            const bool childGuard = (guard && logic) || (ifp && childp == ifp->lhsp());
+            for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
+                if (markRandHolderReads(itemp, childGuard)) found = true;
+            }
+        }
+        if (found) nodep->user1(true);
+        return found;
+    }
+    // markRandHolderReads of nodep, a state '&&', '||' or '?:' outside a guard. Every one of
+    // its operands is marked, not only those a short circuit would evaluate.
+    bool markShortCircuitHolderReads(AstNodeExpr* nodep) {
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            if (readsRandHolder(condp->condp())) {
+                // Its condition is random too: a solver term
+                const bool condFound = markRandHolderReads(condp->condp(), false);
+                const bool thenFound = markRandHolderReads(condp->thenp(), false);
+                const bool elseFound = markRandHolderReads(condp->elsep(), false);
+                const bool found = condFound || thenFound || elseFound;
+                if (found) condp->user1(true);
+                return found;
+            }
+            // Its state condition selects the text of a branch (see visit(AstCond))
+            const bool thenFound = markRandHolderReads(condp->thenp(), false);
+            const bool elseFound = markRandHolderReads(condp->elsep(), false);
+            const bool found = thenFound || elseFound;
+            if (found) condp->user1(true);
+            return found;
+        }
+        AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        if (readsRandHolder(biopp->lhsp())) {
+            const bool lhsFound = markRandHolderReads(biopp->lhsp(), false);
+            const bool rhsFound = markRandHolderReads(biopp->rhsp(), false);
+            const bool found = lhsFound || rhsFound;
+            if (found) biopp->user1(true);
+            return found;
+        }
+        if (!markRandHolderReads(biopp->rhsp(), false)) return false;
+        // 'a && b' is 'a ? b : 0', and 'a || b' is 'a ? 1 : b'
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const lhsp = biopp->lhsp()->unlinkFrBack();
+        AstNodeExpr* const rhsp = biopp->rhsp()->unlinkFrBack();
+        AstNodeExpr* const constp = VN_IS(nodep, LogAnd) ? new AstConst{fl, AstConst::BitFalse{}}
+                                                         : new AstConst{fl, AstConst::BitTrue{}};
+        AstCond* const newp = VN_IS(nodep, LogAnd) ? new AstCond{fl, lhsp, rhsp, constp}
+                                                   : new AstCond{fl, lhsp, constp, rhsp};
+        newp->dtypeFrom(nodep);
+        newp->user1(true);
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
+    }
+    // Format nodep, a state read, as a value, unless reading a rand member through a non-rand
+    // class handle holding the object of a rand class handle of the solve (randHoldersp), when
+    // it reads the random variable of that object (IEEE 1800-2023 18.4), so its value satisfies
+    // the constraint (18.6.1). The read is compared with each such holder: the code is
+    // O(reads * holders), RandomizeUtil::RAND_HOLDERS_MAX bounding holders.
+    void editStateMemberRead(AstMemberRef* nodep) {
+        const RandHolders* const holdersp = randHoldersp(nodep);
+        if (!holdersp || holdersp->handleps.empty()) {
+            editFormat(nodep);
+            return;
+        }
+        if (holdersp->candidates > RandomizeUtil::RAND_HOLDERS_MAX) {
+            ++m_statHolderLimitReads;
+            nodep->v3warn(CONSTRAINTIGN, "Constraint read of "
+                                             << nodep->prettyNameQ()
+                                             << " through a non-rand class handle compared with "
+                                                "the objects of the first "
+                                             << RandomizeUtil::RAND_HOLDERS_MAX << " of "
+                                             << holdersp->candidates
+                                             << " rand class handles that may hold its object,"
+                                                " treating it as state for the others.");
+        }
+        FileLine* const fl = nodep->fileline();
+        AstVar* const memberVarp = nodep->varp();
+        AstNodeExpr* const handlep = nodep->fromp()->cloneTreePure(false);
+        AstNodeExpr* pathp = nullptr;
+        AstNodeExpr* const nonNullp = newReadHandlesNonNullp(nodep, pathp);
+        UASSERT_OBJ(nonNullp, nodep, "Member read through no class handle");
+        // Holds each text while formatted
+        AstSFormatF* const textp = new AstSFormatF{fl, "%s", false, nullptr};
+        textp->dtypeSetString();
+        nodep->replaceWith(textp);
+        textp->addExprsp(nodep);
+        editFormat(nodep);
+        AstNodeExpr* exprp = textp->exprsp()->unlinkFrBack();
+        for (auto it = holdersp->handleps.rbegin(); it != holdersp->handleps.rend(); ++it) {
+            AstVar* const holderVarp = *it;
+            AstNodeModule* const holderClassp = VN_AS(holderVarp->user2p(), NodeModule);
+            AstVarRef* const holderRefp
+                = new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ};
+            holderRefp->user1(true);
+            AstMemberRef* const readp = new AstMemberRef{fl, holderRefp, memberVarp};
+            readp->dtypep(memberVarp->dtypep());
+            readp->user1(true);
+            textp->addExprsp(readp);
+            iterateAndNextNull(readp);
+            AstNodeExpr* const randTextp = textp->exprsp()->unlinkFrBack();
+            // The handle is not null, so neither is a holder equal to it
+            AstNodeExpr* const condp = new AstLogAnd{
+                fl, nonNullp->cloneTreePure(false),
+                new AstEq{fl, handlep->cloneTreePure(false),
+                          new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ}}};
+            exprp = new AstCond{fl, condp, randTextp, exprp};
+            exprp->dtypeSetString();
+            exprp->user1(true);  // Formatted
+        }
+        textp->addExprsp(exprp);
+        VL_DO_DANGLING(handlep->deleteTree(), handlep);
+        VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
     }
     void visit(AstSFormatF* nodep) override {}
     // The member nodep of the last element of an array of objects
@@ -9603,6 +9803,7 @@ private:
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
+        markRandHolderReads(nodep->exprp(), false);
         // A conjunction holding an element a foreach selects of an array solved for its size is
         // split, so only the conjuncts holding the element are gated (see gateOnCurrentSize)
         if (!m_wantSingle && nodep != m_foldTakerp && !nodep->isSoft()) {
@@ -10323,6 +10524,8 @@ public:
     }
     ~ConstraintExprVisitor() override {
         V3Stats::addStatSum("Randomize, Unique constraint term appends", m_statUniqueTerms);
+        V3Stats::addStatSum("Randomize, State reads of more rand class handles than compared",
+                            m_statHolderLimitReads);
         V3Stats::addStatSum("Optimizations, Constraint inside over a fresh index",
                             m_statFreshInsides);
     }
