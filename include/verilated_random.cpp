@@ -1101,9 +1101,17 @@ std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
             // Select the elements the array actually holds now, by their own index
             // or key, rather than by ordinal position
             var.setArrayInfo(arrVarsp);
-            // 'distinct' needs at least two operands; fewer elements are trivially unique
-            matchingElementsCount += var.countMatchingElements(*arrVarsp, baseName);
-            var.emitGetValue(varsString);
+            // 'distinct' needs at least two operands; fewer elements are trivially unique. A
+            // variable not an array is one operand.
+            matchingElementsCount
+                += var.dimension() ? var.countMatchingElements(*arrVarsp, baseName) : 1;
+            if (!var.dimension() && isFrozenVar(baseName, var)) {
+                // A variable whose rand_mode is off is state (IEEE 1800-2023 18.8), so its value
+                varsString << ' ';
+                var.emitConcreteValue(varsString);
+            } else {
+                var.emitGetValue(varsString);
+            }
         }
 
         if (matchingElementsCount < 2) continue;
