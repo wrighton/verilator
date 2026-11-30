@@ -99,6 +99,7 @@ private:
     AstIf* m_disableSeqIfp = nullptr;  // Used for handling disable iff in sequences
     AstPExpr* m_pexprp = nullptr;  // Last AstPExpr
     bool m_underCover = false;  // True if the enclosing assertion is a cover
+    bool m_coverPasses = false;  // True if the enclosing cover has a pass statement
     // Other:
     V3UniqueNames m_cycleDlyNames{"__VcycleDly"};  // Cycle delay counter name generator
     V3UniqueNames m_consRepNames{"__VconsRep"};  // Consecutive repetition counter name generator
@@ -1388,13 +1389,13 @@ private:
                 condp = pastp;
             }
             // Wrap existing PExpr body: if (antecedent) { <original body> } else { vacuous pass },
-            // a cover counting no vacuous success
+            // which a cover with no pass statement has no use for
             AstBegin* const bodyp = pexprp->bodyp();
             AstIf* const guardp = new AstIf{flp, condp};
             if (AstNodeStmt* const stmtsp = bodyp->stmtsp()) {
                 guardp->addThensp(stmtsp->unlinkFrBackWithNext());
             }
-            if (!m_underCover) {
+            if (!m_underCover || m_coverPasses) {
                 AstNodeStmt* vacuousp = new AstPExprClause{flp, true, true};
                 if (!nodep->isOverlapped()) {
                     // The antecedent of the attempt of the tick before is false; there is none
@@ -1612,10 +1613,12 @@ private:
             nodep->propp(new AstSampled{nodep->fileline(), nodep->propp()->unlinkFrBack(),
                                         propDtp->dtypep(), true});
         }
-        // cover counts non-vacuous matches only (IEEE 1800-2023 16.15.2), so an
-        // implication antecedent must hold; assert passes vacuously instead.
+        // A cover counts the nonvacuous successes only, so an implication antecedent must
+        // hold, but runs its pass statement on a vacuous success too (IEEE 1800-2023 16.14.3)
         VL_RESTORER(m_underCover);
+        VL_RESTORER(m_coverPasses);
         m_underCover = VN_IS(nodep->backp(), Cover);
+        m_coverPasses = m_underCover && VN_AS(nodep->backp(), Cover)->passsp();
         iterate(nodep->propp());
         iterateNull(nodep->matchCountp());
     }

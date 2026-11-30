@@ -379,6 +379,8 @@ class AssertVisitor final : public VNVisitor {
     bool m_inSampled = false;  // True inside a sampled expression
     bool m_inRestrict = false;  // True inside restrict assertion
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
+    // The pass statement of a cover for its vacuous successes, with no coverage credit
+    AstNodeStmt* m_coverVacuousPasssp = nullptr;
     AstNodeStmt* m_failsp = nullptr;  // Current fail statement
     AstNodeCoverOrAssert* m_assertp = nullptr;  // Current assertion
     AstFinal* m_finalp = nullptr;  // Current final block
@@ -990,6 +992,8 @@ class AssertVisitor final : public VNVisitor {
 
         bool selfDestruct = false;
         bool passspGated = false;
+        // The pass statement of a cover for its vacuous successes, with no coverage credit
+        AstNodeStmt* coverVacuousPasssp = nullptr;
         const AstCover* const coverp = VN_CAST(nodep, Cover);
         // A sequence event control is not an assertion directive; no assertion control
         const bool seqEvent = coverp && coverp->isSeqEvent();
@@ -1003,20 +1007,34 @@ class AssertVisitor final : public VNVisitor {
                 if (!passsp) selfDestruct = true;
                 if (obsDeferred && passsp) passsp = newObservedDeferredAction(flp, passsp);
             } else {
-                // V3Coverage assigned us a bucket to increment.
-                AstCoverInc* const covincp = VN_AS(coverp->coverincsp(), CoverInc);
+                // V3Coverage assigned us a bucket to increment, which V3AssertNfa may have put
+                // under a test of the success being nonvacuous, gating the pass statement on
+                // whether the success is vacuous
+                const AstIf* const gatep = VN_CAST(passsp, If);
+                const bool passGated = gatep && gatep->isAssertPassGate();
+                AstNodeStmt* const incsp = coverp->coverincsp();
+                const AstIf* const nonvacuousIfp = VN_CAST(incsp, If);
+                AstCoverInc* const covincp
+                    = VN_AS(nonvacuousIfp ? nonvacuousIfp->thensp() : incsp, CoverInc);
                 UASSERT_OBJ(covincp, coverp, "Missing AstCoverInc under assertion");
-                covincp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
+                incsp->unlinkFrBackWithNext();  // next() might have  AstAssign for trace
                 if (message != "") covincp->declp()->comment(AstNode::prettyName(message));
                 // IEEE 1800-2023 16.4.2: Deferred coverage is flushed like a pending report
-                AstNodeStmt* creditsp = covincp;
+                AstNodeStmt* creditsp = incsp;
                 if (obsDeferred) {
                     creditsp = newObservedDeferredCall(flp, covincp, nullptr);
                     if (passsp) passsp = newObservedDeferredAction(flp, passsp);
                 }
+                if (passsp && nodep->propp()->exists([](const AstPExprClause* clausep) {
+                        return clausep->pass() && clausep->vacuous();
+                    })) {
+                    coverVacuousPasssp = passsp->cloneTree(true);
+                }
                 if (passsp) {
-                    passsp = newIfAssertPassOn(passsp, nodep->directive(), nodep->userType(),
-                                               /*vacuous=*/false);
+                    if (!passGated) {
+                        passsp = newIfAssertPassOn(passsp, nodep->directive(), nodep->userType(),
+                                                   /*vacuous=*/false);
+                    }
                     passspGated = true;
                     passsp = AstNode::addNext(creditsp, passsp);
                 } else {
@@ -1041,12 +1059,17 @@ class AssertVisitor final : public VNVisitor {
         }
 
         VL_RESTORER(m_passsp);
+        VL_RESTORER(m_coverVacuousPasssp);
         VL_RESTORER(m_failsp);
         VL_RESTORER(m_assertp);
         m_passsp = passsp;
+        m_coverVacuousPasssp = coverVacuousPasssp;
         m_failsp = failsp;
         m_assertp = nodep;
         iterate(nodep->propp());
+        if (coverVacuousPasssp) {
+            VL_DO_DANGLING(pushDeletep(coverVacuousPasssp), coverVacuousPasssp);
+        }
 
         AstNode* propExprp;
         AstNodeExpr* disablep = nullptr;
@@ -1487,7 +1510,12 @@ class AssertVisitor final : public VNVisitor {
     }
     void visit(AstPExprClause* nodep) override {
         AstNodeStmt* stmtsp = nullptr;
-        if (nodep->pass() && m_passsp) {
+        if (nodep->pass() && nodep->vacuous() && m_coverVacuousPasssp) {
+            // A cover runs its pass statement on a vacuous success, with no coverage credit
+            stmtsp = m_coverVacuousPasssp->cloneTree(true);
+            stmtsp = newIfAssertPassOn(stmtsp, m_assertp->directive(), m_assertp->userType(),
+                                       /*vacuous=*/true);
+        } else if (nodep->pass() && m_passsp) {
             // Cover adds COVERINC by AstNode::addNext, thus need to clone next too.
             stmtsp = m_passsp->cloneTree(true);
             stmtsp = newIfAssertPassOn(stmtsp, m_assertp->directive(), m_assertp->userType(),
