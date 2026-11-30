@@ -1,0 +1,14 @@
+-- failing 0
+[0] %Error: t_sched_ico_pubrw_defer_ctl.v:23: Assertion failed in TOP.t: x is 3
+%Error: t/t_sched_ico_pubrw_defer_ctl.v:23: Verilog $stop
+-- failing 1
+[0] %Error: t_sched_ico_pubrw_defer_ctl.v:23: Assertion failed in TOP.t: x is 3
+-- assertions turned off by C++ code called by input combinational logic 0
+-- assertions turned off by C++ code called by input combinational logic 1
+-- assertions turned on by C++ code called by input combinational logic 0
+[0] %Error: t_sched_ico_pubrw_defer_ctl.v:23: Assertion failed in TOP.t: x is 3
+-- assertions turned on by C++ code called by input combinational logic 1
+[0] %Error: t_sched_ico_pubrw_defer_ctl.v:23: Assertion failed in TOP.t: x is 3
+-- passing 0
+-- passing 1
+*-* All Finished *-*

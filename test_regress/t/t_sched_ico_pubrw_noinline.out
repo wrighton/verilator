@@ -1,0 +1,10 @@
+[0] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 5
+[1] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 9
+[1] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_a.g[0].i_enc: x is 3
+[2] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_a.g[0].i_enc: x is 3
+[2] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_b.g[1].i_enc: x is 3
+[3] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_s.i_enc: x is 3
+[3] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_b.g[1].i_enc: x is 3
+[4] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_b.g[1].i_enc: x is 6
+[4] %Warning: t_sched_ico_pubrw_noinline.v:14: t.u_b.g[0].i_enc: x is 5
+*-* All Finished *-*
