@@ -1514,22 +1514,30 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 continue;
             }
             // The cloned items are in the order of the original ones. The scalar fields of
-            // member objects that targetClassp's constraints read are solver variables of the
-            // elements of a one-dimensional array. A constraint the class of the objects has
-            // cloned from one of its rand objects is otherwise solved by that object's own
-            // randomize(), so its dropped items are not reported.
+            // member objects that targetClassp's constraints or the clone read are solver
+            // variables of the elements of a one-dimensional array.
             const bool scalarsSolved
                 = !arrSelp && !assocDtp && idxVarps.size() == 1
                   && !VN_IS(arrVarp->dtypep()->skipRefp(), WildcardArrayDType);
+            // And those the clone reads, which it registers (see registerPathArray)
+            addPathsp(cloneConstrp);
+            // A constraint the class of the objects has cloned from one of its rand objects is
+            // otherwise solved by that object's own randomize(), so its dropped items are not
+            // reported
             const auto cloneIt = m_cloneObjps.find(constrp);
             const bool fromMember
                 = cloneIt != m_cloneObjps.end()
                   && VN_IS(cloneIt->second.objp->dtypep()->skipRefp(), ClassRefDType);
             dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp(),
                                        scalarsSolved ? &solvedPaths : nullptr, !fromMember);
-            for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp; itemp = nextp) {
-                nextp = itemp->nextp();
-                guardMemberObjects(VN_AS(itemp, NodeConstraintItem));
+            // A member object's own constraints, which the element class cloned, apply while
+            // it is not null; the element class's own read of a null member object's field
+            // fails the solve, as any constraint's (IEEE 1800-2023 18.5.12)
+            if (fromMember) {
+                for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp; itemp = nextp) {
+                    nextp = itemp->nextp();
+                    guardMemberObjects(VN_AS(itemp, NodeConstraintItem));
+                }
             }
             if (!cloneConstrp->itemsp()) {
                 VL_DO_DANGLING(cloneConstrp->deleteTree(), cloneConstrp);
@@ -1559,7 +1567,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             return varp->isClassMember() && !varp->lifetime().isStatic()
                    && varp->rand().isRandomizable()
                    && (VN_IS(dtypep, ClassRefDType)
-                           ? !(solvedPathsp && isScalarMemberChain(refp, *solvedPathsp))
+                           ? !(solvedPathsp
+                               && (isScalarMemberChain(refp, *solvedPathsp) || isNullCheck(refp)))
                            : dtypep->isNonPackedArray());
         });
     }
@@ -1609,6 +1618,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
     static AstNodeExpr* newNonNullp(AstNodeExpr* exprp) {
         return new AstNeq{exprp->fileline(), exprp->cloneTreePure(false),
                           new AstConst{exprp->fileline(), AstConst::Null{}}};
+    }
+    // Whether refp, of a member object, is only compared with null, a state of the solve
+    static bool isNullCheck(const AstVarRef* const refp) {
+        const AstNodeBiop* const cmpp = VN_CAST(refp->backp(), NodeBiop);
+        if (!VN_IS(cmpp, Eq) && !VN_IS(cmpp, Neq)) return false;
+        const AstConst* const constp
+            = VN_CAST(cmpp->lhsp() == refp ? cmpp->rhsp() : cmpp->lhsp(), Const);
+        return constp && constp->num().isNull();
     }
     // Whether refp, of a member object, is read as the start of a select chain of members of
     // objects only, ending at a scalar field whose path is one of solvedPaths
