@@ -170,6 +170,18 @@ bool RandomizeUtil::isClassHandleArray(const AstVar* varp) {
            && VN_IS(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
 }
 
+const AstClass* RandomizeUtil::nonRandHandleClassp(const AstNodeExpr* handlep) {
+    const AstVar* varp = nullptr;
+    if (const AstMemberRef* const refp = VN_CAST(handlep, MemberRef)) {
+        varp = refp->varp();
+    } else if (const AstVarRef* const refp = VN_CAST(handlep, VarRef)) {
+        varp = refp->varp();
+    }
+    if (!varp || varp->rand().isRandomizable()) return nullptr;
+    const AstClassRefDType* const classRefp = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+    return classRefp ? classRefp->classp() : nullptr;
+}
+
 // The random index select into an array, random or not as randArray, that exprp reads through
 static AstNodeExpr*
 randIndexSelImpp(AstNodeExpr* exprp, bool randArray,
