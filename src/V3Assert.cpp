@@ -1009,12 +1009,15 @@ class AssertVisitor final : public VNVisitor {
             } else {
                 ++m_statAsNotImm;
             }
-            if (!passsp && !failsp)
+            // Without 'else', a failure calls $error (IEEE 1800-2023 16.3, 16.14.1)
+            if (!failsp)
                 failsp = newFireAssertUnchecked(
                     nodep, VN_IS(nodep, AssertIntrinsic) ? "'$cast' failed." : "'assert' failed.");
             if (obsDeferred) {
                 if (passsp) passsp = newObservedDeferredAction(flp, passsp);
-                if (failsp) failsp = newObservedDeferredAction(flp, failsp);
+                // An empty block, as for an 'else' null statement, has nothing to defer
+                const AstBegin* const emptyp = VN_CAST(failsp, Begin);
+                if (!emptyp || emptyp->stmtsp()) failsp = newObservedDeferredAction(flp, failsp);
             }
         } else {
             nodep->v3fatalSrc("Unknown node type");
