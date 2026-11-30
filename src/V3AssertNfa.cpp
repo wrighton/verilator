@@ -8637,9 +8637,10 @@ struct AssertNfaFTaskInfo final {
 // value, is instead evaluated at its read, which must be its only one, made unconditionally in
 // the cycle of its assignment, of which it must be the only match item assignment or
 // subroutine call to keep their order, after no condition that may be false, as the read may be
-// evaluated by an attempt not reaching it, and is otherwise reported as unsupported. As for an
-// impure boolean of a consequent, the read may still be evaluated at a clock tick no attempt
-// reaches it in, as the SIDEEFFECT warning reports. A random
+// evaluated by an attempt not reaching it, and is otherwise reported as unsupported. The read
+// evaluates it once on a clock tick, also where the outcomes are counted again (see
+// evaluateImpureOnce). As for an impure boolean of a consequent, the read may still be evaluated
+// at a clock tick no attempt reaches it in, as the SIDEEFFECT warning reports. A random
 // function call in a value is drawn by $past of its own call, with a history of its own, so the
 // temp has an input changing every cycle, and each assignment draws its own value.
 // A value is only tracked along a single thread of fixed cycle delays, so its read is a
@@ -8743,6 +8744,8 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
 
     // STATE
     AstNodeModule* const m_modp;  // Module to receive the value temps
+    std::vector<AstNodeExpr*> m_impureReadps;  // Reads of impure values, see evaluateImpureOnce
+    AstVar* m_epochp = nullptr;  // Count of the clock events, see evaluateImpureOnce
     V3UniqueNames& m_tempNames;  // Value temp names
     std::unordered_map<const AstVar*, Value> m_values;  // Live value of each assigned variable
     // Summary holding each variable's effect at this point, if any: its state not in m_values.
@@ -8799,6 +8802,7 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
     size_t m_statValues = 0;  // Values lowered
     size_t m_statReads = 0;  // Reads of values lowered
     size_t m_statTemps = 0;  // Value temps made
+    size_t m_statImpureTemps = 0;  // Impure value reads evaluated once on a tick
     size_t m_statTimedTemps = 0;  // Value temps following the time
     size_t m_statWork = 0;  // Nodes visited and references inspected
     size_t m_statFlow = 0;  // Nodes numbered, and effects looked up, set, merged and undone
@@ -9627,6 +9631,43 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
             relinkHandle.relink(pastp);
         }
     }
+    // A read of an impure value, readp, made a read of a temp evaluating it once on a clock
+    // event of the property, so a copy of the conditions made to count the outcomes of the
+    // property reads that one evaluation instead of evaluating it again. The read is the only
+    // one, unconditional in the cycle of the assignment, so one attempt reads it on a clock
+    // event (see the class comment). The clock event counts itself into m_epochp, before the
+    // logic reading it (see processAssertion), and the temp is valid for one count.
+    void evaluateImpureOnce(AstNodeExpr* readp) {
+        FileLine* const flp = readp->fileline();
+        const auto newVarp = [&](AstNodeDType* dtypep) {
+            const std::string name = m_tempNames.get("impure");
+            AstVar* const varp = new AstVar{flp, VVarType::MODULETEMP, name, dtypep};
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(varp);
+            return varp;
+        };
+        if (!m_epochp) m_epochp = newVarp(m_modp->findUInt32DType());
+        AstVar* const tempp = newVarp(readp->dtypep());
+        AstVar* const epochp = newVarp(m_modp->findUInt32DType());
+        AstVar* const validp = newVarp(m_modp->findBitDType());
+        AstNodeExpr* const freshp
+            = new AstLogOr{flp, new AstLogNot{flp, new AstVarRef{flp, validp, VAccess::READ}},
+                           new AstNeq{flp, new AstVarRef{flp, epochp, VAccess::READ},
+                                      new AstVarRef{flp, m_epochp, VAccess::READ}}};
+        freshp->dtypeSetBit();
+        AstExprStmt* const newp
+            = new AstExprStmt{flp, nullptr, new AstVarRef{flp, tempp, VAccess::READ}};
+        newp->evaluatesOnce(true);
+        readp->replaceWith(newp);
+        AstNodeStmt* const evalsp
+            = new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, readp};
+        evalsp->addNext(new AstAssign{flp, new AstVarRef{flp, epochp, VAccess::WRITE},
+                                      new AstVarRef{flp, m_epochp, VAccess::READ}});
+        evalsp->addNext(new AstAssign{flp, new AstVarRef{flp, validp, VAccess::WRITE},
+                                      new AstConst{flp, AstConst::BitTrue{}}});
+        newp->addStmtsp(new AstIf{flp, freshp, evalsp});
+        ++m_statImpureTemps;
+    }
     // The temp computing a value every cycle
     AstVar* valueTempp(Value& valuer) {
         if (valuer.tempp) return valuer.tempp;
@@ -9732,6 +9773,7 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
                 return;
             }
             newp = sampled(valuer.exprp->cloneTree(false));
+            m_impureReadps.push_back(newp);
             m_readsImpure = true;
         } else {
             newp = new AstVarRef{flp, valueTempp(valuer), VAccess::READ};
@@ -9874,6 +9916,10 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
             }
         }
         if (m_unsupportedp && !m_probe) m_unsupportedp->v3warn(E_UNSUPPORTED, m_unsupportedMsg);
+        if (!m_failed && !m_probe) {
+            for (AstNodeExpr* const readp : m_impureReadps) evaluateImpureOnce(readp);
+        }
+        m_impureReadps.clear();
         for (const auto& itr : m_temps) {
             const Temp& tempr = itr.second;
             if (m_probe) {
@@ -10032,7 +10078,8 @@ public:
     static bool lowerFailed(AstNodeModule* const modp, V3UniqueNames& tempNames,
                             AssertNfaFTaskInfo& ftaskInfo, AstNodeExpr* const antecedentp,
                             const bool isOverlapped, AstNodeExpr* const bodyp,
-                            AstNode* const propp, std::vector<AstAlways*>& alwaysps) {
+                            AstNode* const propp, std::vector<AstAlways*>& alwaysps,
+                            AstVar*& epochpr) {
         AssertNfaMatchItemVisitor visitor{modp,         tempNames, ftaskInfo, antecedentp,
                                           isOverlapped, bodyp,     propp};
         if (visitor.m_failed) {
@@ -10044,11 +10091,14 @@ public:
         V3Stats::addStatSum("Assertions, local variable values", visitor.m_statValues);
         V3Stats::addStatSum("Assertions, local variable reads", visitor.m_statReads);
         V3Stats::addStatSum("Assertions, local variable value temps", visitor.m_statTemps);
+        V3Stats::addStatSum("Assertions, local variable impure value reads",
+                            visitor.m_statImpureTemps);
         V3Stats::addStatSum("Assertions, local variable value temps following the time",
                             visitor.m_statTimedTemps);
         V3Stats::addStatSum("Assertions, local variable lowering work", visitor.m_statWork);
         V3Stats::addStatSum("Assertions, local variable flow entries", visitor.m_statFlow);
         alwaysps = visitor.m_alwaysps;
+        epochpr = visitor.m_epochp;
         return false;
     }
 };
@@ -12628,10 +12678,11 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         std::vector<AstAlways*> localValueps;  // Blocks computing local variable values
+        AstVar* impureEpochp = nullptr;  // Count of the clock events for impure values
         if (AssertNfaMatchItemVisitor::lowerFailed(
                 m_modp, m_localValueNames, m_ftaskInfo,
                 parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped, seqBodyp,
-                propp->propp(), localValueps)) {
+                propp->propp(), localValueps, impureEpochp)) {
             AstPropSpec* const psp = VN_CAST(assertp->propp(), PropSpec);
             UASSERT_OBJ(psp, assertp, "Concurrent assertion must have PropSpec");
             replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
@@ -12693,6 +12744,16 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         AstSenTree* senTreep = new AstSenTree{propp->fileline(), sensesp->cloneTree(true)};
         AstNodeExpr* const disableExprp = propp->disablep();
+        if (impureEpochp) {
+            // Each clock event counts itself, with a blocking assignment, so before the logic
+            // reading the count, see AssertNfaMatchItemVisitor::evaluateImpureOnce
+            FileLine* const flp = impureEpochp->fileline();
+            m_modp->addStmtsp(newAssertAlways(
+                flp, VAlwaysKwd::ALWAYS, senTreep->cloneTree(false),
+                new AstAssign{flp, new AstVarRef{flp, impureEpochp, VAccess::WRITE},
+                              new AstAdd{flp, new AstVarRef{flp, impureEpochp, VAccess::READ},
+                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}}));
+        }
 
         // NFA lowering clones repeated operands and may hoist them into an
         // always_comb block. Resolve implicit sampled-value clocks first, while

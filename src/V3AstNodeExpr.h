@@ -1822,6 +1822,9 @@ class AstExprStmt final : public AstNodeExpr {
     // @astgen op2 := resultp : AstNodeExpr
 private:
     bool m_matchItems = false;  // Statements are sequence match items
+    // The statements evaluate the result once, which a copy of it evaluated again reads, so
+    // copying it has no effect, as if it were pure
+    bool m_evaluatesOnce = false;
 
 public:
     AstExprStmt(FileLine* fl, AstNodeStmt* stmtsp, AstNodeExpr* resultp)
@@ -1841,6 +1844,8 @@ public:
     void dumpJson(std::ostream& str) const override;
     bool matchItems() const { return m_matchItems; }
     void matchItems(bool flag) { m_matchItems = flag; }
+    bool evaluatesOnce() const { return m_evaluatesOnce; }
+    void evaluatesOnce(bool flag) { m_evaluatesOnce = flag; }
 };
 class AstFError final : public AstNodeExpr {
     // @astgen op1 := filep : AstNodeExpr
