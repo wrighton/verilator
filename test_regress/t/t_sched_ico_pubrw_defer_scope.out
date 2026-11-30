@@ -1,0 +1,56 @@
+-- cycle 0, posedge
+[0] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+%Error: t/t_sched_ico_pubrw_defer_scope.v:14: Verilog $stop
+-- cycle 0, again
+[0] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 0, negedge
+[1] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 1, posedge
+[2] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 1, again
+[2] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 1, negedge
+[3] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 2, posedge
+[4] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 2, again
+[4] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 2, negedge
+[5] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 3, posedge
+[6] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 3, again
+[6] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[6] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 3, negedge
+[7] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[7] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 4, posedge
+[8] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[8] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 4, again
+[8] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[8] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 4, negedge
+[9] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[9] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 5, posedge
+[10] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+[10] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_a: x is 3
+-- cycle 5, again
+[10] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 5, negedge
+[11] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 6, posedge
+[12] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 6, again
+[12] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 6, negedge
+[13] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 7, posedge
+[14] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 7, again
+[14] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+-- cycle 7, negedge
+[15] %Error: t_sched_ico_pubrw_defer_scope.v:14: Assertion failed in TOP.t.u_b: x is 3
+*-* All Finished *-*
