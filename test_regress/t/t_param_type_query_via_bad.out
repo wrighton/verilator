@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_param_type_query_via_bad.v:25:31: Unsupported: Type query of a member of an interface instance that cannot be specialized yet: 'd'.
+                                                        : ... note: In instance 't'
+   25 |   localparam int LP = $bits(b.d);
+      |                               ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
