@@ -2492,6 +2492,7 @@ void V3Options::optimize(int level) {
     m_fConstraintScalar = flag;
     m_fDedupe = flag;
     m_fDfg = flag;
+    m_fDispatchSkip = flag;
     m_fDeadAssigns = flag;
     m_fDeadCells = flag;
     m_fDeadMethods = flag;
