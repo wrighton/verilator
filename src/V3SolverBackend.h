@@ -63,6 +63,10 @@ union RandomizeMode final {
 struct ClonedConstraint final {
     AstNodeExpr* objp;  // The object, or object array, it was cloned for
     AstConstraint* origp;  // The constraint it was cloned from
+    // Whether its reads through non-rand class handles are compared with every object that
+    // may hold what they read, as the object was coupled for them (see coupleStateReads in
+    // V3Randomize), not only with those of the class's own rand class handles
+    bool allHolders;
 };
 using ClonedConstraints = std::map<const AstConstraint*, ClonedConstraint>;
 
@@ -141,6 +145,25 @@ public:
     static constexpr size_t RAND_HOLDERS_MAX = 8;
     // The declared class of handlep, if it reads a non-rand class handle variable
     static const AstClass* nonRandHandleClassp(const AstNodeExpr* handlep) VL_MT_DISABLED;
+    // The rand class handles, outermost first, through which an object holds another, which
+    // its randomize() then solves with it (IEEE 1800-2023 18.5.8); none for the object itself
+    using HolderPath = std::vector<AstVar*>;
+    // The most handles on a HolderPath, and the most handles holderPaths() visits beyond the
+    // class's own
+    static constexpr size_t RAND_HOLDER_DEPTH = 4;
+    static constexpr size_t RAND_HOLDER_VISITS = 256;
+    // The objects an object of classp holds that may be those a non-rand class handle of
+    // class readClassp holds: the paths through rand class handles (not arrays of them) of at
+    // most RAND_HOLDER_DEPTH handles, not through an object of a class twice, to an object of
+    // readClassp or of a class extending it, the shorter first, then in declaration order,
+    // the object itself, if classp is or extends readClassp, after those of one handle. The
+    // first RAND_HOLDERS_MAX of them, with every handle globally constrained if
+    // requireGlobal; candidatesr counts the paths of one handle found. With readClassp
+    // nullptr, all the paths to objects of any class, not the object itself. With ownHandles,
+    // only the paths of one handle.
+    static std::vector<HolderPath> holderPaths(AstClass* classp, const AstClass* readClassp,
+                                               bool requireGlobal, size_t& candidatesr,
+                                               bool ownHandles = false) VL_MT_DISABLED;
     // Return the random index select into a non-random array that exprp reads through
     static AstNodeExpr*
     randIndexSelp(AstNodeExpr* exprp,

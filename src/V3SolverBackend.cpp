@@ -182,6 +182,62 @@ const AstClass* RandomizeUtil::nonRandHandleClassp(const AstNodeExpr* handlep) {
     return classRefp ? classRefp->classp() : nullptr;
 }
 
+std::vector<RandomizeUtil::HolderPath>
+RandomizeUtil::holderPaths(AstClass* classp, const AstClass* readClassp, bool requireGlobal,
+                           size_t& candidatesr, bool ownHandles) {
+    std::vector<HolderPath> pathps;
+    candidatesr = 0;
+    const auto found = [&](const HolderPath& path) {
+        if (path.size() == 1) ++candidatesr;
+        if (readClassp && pathps.size() == RAND_HOLDERS_MAX) return;
+        if (requireGlobal) {
+            for (const AstVar* const varp : path) {
+                if (!varp->globalConstrained()) return;
+            }
+        }
+        pathps.push_back(path);
+    };
+    // Of any class if readClassp is nullptr
+    const auto holds = [&](const AstClass* toClassp) {
+        return !readClassp || AstClass::isClassExtendedFrom(toClassp, readClassp);
+    };
+    // Breadth first, so a shorter path is compared first; each path with the classes on it
+    std::vector<std::pair<HolderPath, std::vector<AstClass*>>> level;
+    level.emplace_back(HolderPath{}, std::vector<AstClass*>{classp});
+    size_t visits = 0;
+    const size_t depthMax = ownHandles ? 1 : RAND_HOLDER_DEPTH;
+    for (size_t depth = 0; depth < depthMax && !level.empty(); ++depth) {
+        std::vector<std::pair<HolderPath, std::vector<AstClass*>>> next;
+        for (const auto& item : level) {
+            item.second.back()->foreachMember([&](AstClass* const, AstVar* const varp) {
+                // All of classp's own, as many as it has, then up to RAND_HOLDER_VISITS more
+                if (!varp->rand().isRandomizable()) return;
+                if (depth > 0 && visits >= RAND_HOLDER_VISITS) return;
+                const AstClassRefDType* const classRefp
+                    = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+                if (!classRefp) return;
+                AstClass* const toClassp = classRefp->classp();
+                if (depth > 0) ++visits;
+                HolderPath path = item.first;
+                path.push_back(varp);
+                if (holds(toClassp)) found(path);
+                // Not through a class twice
+                if (std::find(item.second.begin(), item.second.end(), toClassp)
+                    != item.second.end()) {
+                    return;
+                }
+                std::vector<AstClass*> classps = item.second;
+                classps.push_back(toClassp);
+                next.emplace_back(std::move(path), std::move(classps));
+            });
+        }
+        level = std::move(next);
+        // The object itself after its own handles, which RAND_HOLDERS_MAX applies to first
+        if (depth == 0 && readClassp && !ownHandles && holds(classp)) found(HolderPath{});
+    }
+    return pathps;
+}
+
 // The random index select into an array, random or not as randArray, that exprp reads through
 static AstNodeExpr*
 randIndexSelImpp(AstNodeExpr* exprp, bool randArray,
