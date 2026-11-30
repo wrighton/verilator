@@ -755,4 +755,31 @@ module t (
     valid <= (cyc == 2);
   end
 
+  // A read per attempt in an s_eventually, which holds an unknown number of cycles later
+  property p_eventually;
+    int t;
+    @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
+  endproperty
+  assert property (p_eventually);
+  property p_eventually_next;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
+  endproperty
+  assert property (p_eventually_next);
+  // As are reads in the other property operators holding over later cycles
+  property p_until;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
+  endproperty
+  assert property (p_until);
+  property p_s_until;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
+  endproperty
+  assert property (p_s_until);
+  property p_always;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
+  endproperty
+  assert property (p_always);
 endmodule
