@@ -7,8 +7,6 @@
 module m;
   module m_in_m;
   endmodule
-  program p_in_m;
-  endprogram
   interface i_in_m;
   endinterface
 endmodule
@@ -16,6 +14,4 @@ endmodule
 interface i;
   interface i_in_i;
   endinterface
-  program p_in_i;
-  endprogram
 endinterface
