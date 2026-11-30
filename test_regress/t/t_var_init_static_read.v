@@ -62,6 +62,98 @@ class Obj;
   endfunction
 endclass
 
+// A derived object's members read by a virtual method its base's constructor calls, before
+// their initial values are set
+class Base;
+  int sk;
+  int sj;
+  bit [6:0] sb;
+  logic [5:0] sl;
+  virtual function void peek();
+  endfunction
+  function new();
+    peek();
+  endfunction
+endclass
+
+class Derived extends Base;
+  int k;
+  int j = 5;
+  bit [6:0] b = 7'd3;
+  logic [5:0] l;
+  virtual function void peek();
+    sk = k;
+    sj = j;
+    sb = b;
+    sl = l;
+  endfunction
+endclass
+
+// A derived object's members written by a virtual method its base's constructor calls, which
+// then take their initial values, or their default values where they have none
+class SetBase;
+  virtual function void set();
+  endfunction
+  function new();
+    set();
+  endfunction
+endclass
+
+class SetDerived extends SetBase;
+  int k;
+  logic [3:0] q;
+  int j = 5;
+  virtual function void set();
+    k = 7;
+    q = 4'h9;
+    j = 8;
+  endfunction
+endclass
+
+// An initial value reading a member set later, which holds what the base's constructor wrote,
+// or else its default value
+class OrderDerived extends SetBase;
+  int a = getb() + 1;
+  int b = 5;
+  int c = getd() + 1;
+  int d = 6;
+  function int getb();
+    return b;
+  endfunction
+  function int getd();
+    return d;
+  endfunction
+  virtual function void set();
+    b = 7;
+  endfunction
+endclass
+
+// Likewise through a middle class passing a member of its own to its base's constructor
+class Root;
+  int seen;
+  virtual function int get();
+    return 0;
+  endfunction
+  function new(int arg);
+    seen = get() + arg;
+  endfunction
+endclass
+
+class Mid extends Root;
+  int m = 7;
+  function new();
+    super.new(m);
+  endfunction
+endclass
+
+class Leaf extends Mid;
+  int n;
+  int o = 9;
+  virtual function int get();
+    return n + o;
+  endfunction
+endclass
+
 // A function's static variable, set by the function another module's variables call to set
 // their initial values
 module sub;
@@ -98,6 +190,38 @@ module t;
     `checkd(obj.later, 7'd6);
     `checkd(count, 7);
     `checkd(first + second, 3);
+    begin
+      Derived d;
+      d = new;
+      `checkd(d.sk, 0);
+      `checkd(d.sj, 0);
+      `checkd(d.sb, 7'd0);
+      if (!($isunknown(d.sl) || d.sl == 6'd0)) `stop;
+      `checkd(d.j, 5);
+      `checkd(d.b, 7'd3);
+    end
+    begin
+      SetDerived sd;
+      sd = new;
+      `checkd(sd.k, 0);
+      if (!($isunknown(sd.q) || sd.q == 4'h0)) `stop;
+      `checkd(sd.j, 5);
+    end
+    begin
+      OrderDerived od;
+      od = new;
+      `checkd(od.a, 8);
+      `checkd(od.b, 5);
+      `checkd(od.c, 1);
+      `checkd(od.d, 6);
+    end
+    begin
+      Leaf lf;
+      lf = new;
+      `checkd(lf.seen, 0);
+      `checkd(lf.m, 7);
+      `checkd(lf.o, 9);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
