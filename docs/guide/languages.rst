@@ -367,17 +367,20 @@ unless it was disabled or killed first; ``$assertoff`` and
 ``$assertfailoff`` do not stop attempts already in flight, and an attempt
 started under ``$assertfailoff`` does not fail then (IEEE 1800-2023 20.11).
 Its fail action runs in a final block, so a timing control in it does not
-complete. A fail action before the end of simulation runs as
-``$assertfailoff`` and ``$assertfailon`` are when the attempt fails, not
-when it started. Other negated properties do not fail at the end of
-simulation. Where the attempts in flight of one assertion are in more than
-256 different states, or an attempt waits on more than 64 different matches
-of its consequent, a run-time warning is given once, and from then on the
-attempts of that assertion are no longer told apart: its actions may run
-once per tick, its results may be incorrect, and its attempts started under
-``$assertfailoff`` also fail at the end of simulation. A property too large
-for its attempts to be told apart is noted when it is verilated, and its
-actions may run once per tick.
+complete. The fail and pass actions of an attempt so evaluated, and the
+pass statement of such a cover, run as the action controls were when the
+attempt started, which a later action control does not affect (IEEE
+1800-2023 20.11); the hits of a cover count every attempt. Other negated
+properties do not fail at the end of simulation. Where the attempts in
+flight of one assertion are in more than 256 different states, or an
+attempt waits on more than 64 different matches of its consequent, a
+run-time warning is given once, and from then on the attempts of that
+assertion are no longer told apart: its actions may run once per tick, as
+the action controls are on the tick, its results may be incorrect, and its
+attempts started under ``$assertfailoff`` also fail at the end of
+simulation. A property too large for its attempts to be told apart is noted
+when it is verilated, and its actions may run once per tick, as the action
+controls are on the tick.
 
 Coverage
 --------

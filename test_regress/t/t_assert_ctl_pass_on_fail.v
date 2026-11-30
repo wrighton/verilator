@@ -79,9 +79,14 @@ module t (
       `checkd(imp_fail, EPOCHS);
       `checkd(end_pass, 3 * EPOCHS);
       `checkd(end_fail, EPOCHS);
+      // Lowered by the merged automaton, whose actions run by the pass control on the tick of
+      // the outcome (a stated limit), so the attempts of the two ticks before the PassOn run it
       `checkd(clean_pass, 4 * EPOCHS);
       `checkd(clean_fail, 0);
-      `checkd(multi_pass, 4 * EPOCHS);
+      // The attempts of the two ticks before the PassOn started with the pass action off, so
+      // they do not run it when they pass after it: "An assertion that is already executing,
+      // including execution of the pass or fail action, is not affected" (IEEE 1800-2023 20.11)
+      `checkd(multi_pass, 4 * EPOCHS - 2);
       $write("*-* All Finished *-*\n");
       $finish;
     end
