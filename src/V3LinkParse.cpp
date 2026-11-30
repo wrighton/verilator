@@ -83,6 +83,9 @@ class LinkParseVisitor final : public VNVisitor {
     int m_beginDepth = 0;  // How many begin blocks above current node within current AstNodeModule
     int m_randSequenceNum = 0;  // RandSequence uniqify number
     VLifetime m_lifetime = VLifetime::STATIC_IMPLICIT;  // Propagating lifetime
+    std::string m_programName;  // Name of the program around the current node, empty if none
+    std::vector<AstModule*> m_nestedProgramps;  // Programs nested in the current module
+    std::vector<AstCell*> m_missingCellps;  // Instances of no module in the current module
     bool m_lifetimeAllowed = false;  // True to allow lifetime settings
     bool m_outlivesCall = false;  // If values of the current task can be used after it returns
     bool m_readsResult = false;  // If the current function may read its result variable
@@ -220,7 +223,7 @@ class LinkParseVisitor final : public VNVisitor {
                 nodep->foreach(
                     [&](const AstEnumItem* itemp) { m_genblkDeclNames.emplace(itemp->name()); });
             } else if (VN_IS(nodep, Cell) || VN_IS(nodep, NodeBlock) || VN_IS(nodep, NodeFTask)
-                       || VN_IS(nodep, TypedefFwd) || VN_IS(nodep, Class)
+                       || VN_IS(nodep, TypedefFwd) || VN_IS(nodep, Class) || VN_IS(nodep, Module)
                        || VN_IS(nodep, Covergroup) || VN_IS(nodep, Clocking)
                        || VN_IS(nodep, Modport)) {
                 m_genblkDeclNames.emplace(nodep->name());
@@ -1075,7 +1078,43 @@ class LinkParseVisitor final : public VNVisitor {
         nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    // Return what of a nested program is unsupported, or nullptr if supported
+    static const char* nestedProgramUnsupported(const AstModule* progp) {
+        UASSERT_OBJ(progp->isProgram(), progp, "Only a program nests in a module or interface");
+        const char* unsupportedp = progp->hasParameterList() ? "parameter ports" : nullptr;
+        for (const AstNode* const itemp : progp->stmtspList()) {
+            const AstPragma* const pragp = VN_CAST(itemp, Pragma);
+            if (VN_IS(itemp, Port)) {
+                unsupportedp = "ports";
+            } else if (pragp && pragp->isTimescale()) {
+                unsupportedp = "its own timeunit or timeprecision";
+            }
+        }
+        return unsupportedp;
+    }
+    void replaceNestedProgram(AstModule* progp) {
+        // A program nested in a module or interface without ports is implicitly instantiated
+        // once with its declaration name (IEEE 1800-2023 24.3), so is a named generate block
+        AstGenBlock* const blockp
+            = new AstGenBlock{progp->fileline(), progp->name(), nullptr, false};
+        blockp->program(true);
+        if (progp->stmtsp()) blockp->addItemsp(progp->stmtsp()->unlinkFrBackWithNext());
+        progp->replaceWith(blockp);
+        VL_DO_DANGLING(pushDeletep(progp), progp);
+    }
     void visit(AstNodeModule* nodep) override {
+        AstModule* const modp = VN_CAST(nodep, Module);
+        if (m_modp && modp) {
+            if (const char* const unsupportedp = nestedProgramUnsupported(modp)) {
+                modp->v3warn(E_UNSUPPORTED, "Unsupported: program with "
+                                                << unsupportedp << " nested in "
+                                                << m_modp->verilogKwd() << " "
+                                                << m_modp->prettyNameQ() << ".");
+                VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+                return;
+            }
+            m_nestedProgramps.push_back(modp);
+        }
         ++m_statModules;
         if (VN_IS(nodep, Class) && VN_CAST(nodep, Class)->isInterfaceClass()
             && VN_IS(m_modp, Class) && VN_CAST(m_modp, Class)->isInterfaceClass()) {
@@ -1090,6 +1129,9 @@ class LinkParseVisitor final : public VNVisitor {
         VL_RESTORER(m_genblkNum);
         VL_RESTORER(m_beginDepth);
         VL_RESTORER(m_lifetime);
+        VL_RESTORER_COPY(m_programName);
+        VL_RESTORER_CLEAR(m_nestedProgramps);
+        VL_RESTORER_CLEAR(m_missingCellps);
         VL_RESTORER(m_lifetimeAllowed);
         VL_RESTORER(m_moduleWithGenericIface);
         VL_RESTORER(m_randSequenceNum);
@@ -1108,6 +1150,7 @@ class LinkParseVisitor final : public VNVisitor {
         m_beginDepth = 0;
         m_valueModp = nodep;
         m_lifetime = nodep->lifetime().makeImplicit();
+        m_programName = modp && modp->isProgram() ? modp->name() : "";
         m_lifetimeAllowed = VN_IS(nodep, Class);
         m_moduleWithGenericIface = false;
         m_randSequenceNum = 0;
@@ -1128,8 +1171,26 @@ class LinkParseVisitor final : public VNVisitor {
         collectGenblkDeclNames(nodep->stmtsp());
 
         iterateChildren(nodep);
-        if (AstModule* const modp = VN_CAST(nodep, Module)) {
-            modp->hasGenericIface(m_moduleWithGenericIface);
+        if (modp) modp->hasGenericIface(m_moduleWithGenericIface);
+        checkNestedProgramInstances();
+        for (AstModule* const progp : m_nestedProgramps) replaceNestedProgram(progp);
+    }
+    void checkNestedProgramInstances() {
+        if (m_missingCellps.empty() || m_nestedProgramps.empty()) return;
+        std::unordered_map<std::string, const AstModule*> progps;
+        for (const AstModule* const progp : m_nestedProgramps) {
+            progps.emplace(progp->name(), progp);
+        }
+        for (AstCell* const cellp : m_missingCellps) {
+            const auto it = progps.find(cellp->modName());
+            if (it == progps.end()) continue;
+            cellp->v3warn(E_UNSUPPORTED, "Unsupported: instance of program "
+                                             << it->second->prettyNameQ() << " nested in "
+                                             << m_modp->verilogKwd() << " "
+                                             << m_modp->prettyNameQ()
+                                             << ", which is instantiated implicitly"
+                                                " (IEEE 1800-2023 24.3).");
+            VL_DO_DANGLING(pushDeletep(cellp->unlinkFrBack()), cellp);
         }
     }
     void visitIterateNoValueMod(AstNode* nodep) {
@@ -1140,6 +1201,8 @@ class LinkParseVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
     void visit(AstNodeProcedure* nodep) override {
+        AstInitial* const initialp = VN_CAST(nodep, Initial);
+        if (initialp && initialp->fromSource()) initialp->programName(m_programName);
         VL_RESTORER(m_lifetimeAllowed);
         m_lifetimeAllowed = true;
         VL_RESTORER(m_procedurep);
@@ -1212,6 +1275,7 @@ class LinkParseVisitor final : public VNVisitor {
         }
     }
     void visit(AstCell* nodep) override {
+        if (VN_IS(nodep->modp(), NotFoundModule)) m_missingCellps.push_back(nodep);
         if (nodep->origName().empty()) {
             if (!VN_IS(nodep->modp(), Primitive)) {  // Module/Program/Iface
                 nodep->modNameFileline()->v3error("Instance of " << nodep->modp()->verilogKwd()
