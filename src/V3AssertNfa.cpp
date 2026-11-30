@@ -4768,6 +4768,16 @@ private:
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
             return alternative(build(orp->lhsp()), build(orp->rhsp()));
         }
+        if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
+            if (!isBooleanLeaf(throughp->lhsp())) {
+                m_failed = true;
+                return {};
+            }
+            // b throughout s is b[*0:$] intersect s (IEEE 1800-2023 16.9.9), so also matches
+            // where s matches empty
+            return product(repeat(boolean(throughp->lhsp(), false), 0, 0, true),
+                           build(throughp->rhsp()), false);
+        }
         if (const AstSIntersect* const isectp = VN_CAST(nodep, SIntersect)) {
             return product(build(isectp->lhsp()), build(isectp->rhsp()), false);
         }
@@ -10973,6 +10983,13 @@ class AssertNfaVisitor final : public VNVisitor {
         };
         return parts.seqExprp->exists([&](const AstNode* np) {
             const AstSExpr* const sexprp = VN_CAST(np, SExpr);
+            // A bounded ranged delay before an element without a length bound, whose
+            // candidates the merged automaton rejects on their own misses, see applyRangeDelay
+            const AstDelay* const rangep = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+            if (rangep && rangep->isRangeDelay() && !rangep->isUnbounded()
+                && sexprp->exprp()->exists(unboundedp)) {
+                return true;
+            }
             if (sexprp && sexprp->preExprp()) {
                 bool gotoRep = false;
                 const bool severalMatches = sexprp->preExprp()->exists([&](const AstNode* prep) {
