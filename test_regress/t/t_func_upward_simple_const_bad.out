@@ -1,0 +1,6 @@
+%Error: t/t_func_upward_simple_const_bad.v:9:22: Constant expression calls 'f', a function of a module above, but a constant function call is of the calling module, a package or $unit (IEEE 1800-2023 13.4.3).
+                                               : ... note: In instance 't.k.l'
+    9 |   localparam int P = f(3);
+      |                      ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
