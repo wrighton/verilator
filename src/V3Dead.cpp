@@ -272,7 +272,8 @@ class DeadVisitor final : public VNVisitor {
     std::vector<AstCell*> m_cellsp;  // All cells
     std::vector<AstClass*> m_classesp;  // All classes
     std::vector<AstTypedef*> m_typedefsp;  // All typedefs
-    std::unordered_set<std::string> m_dottedFTaskNames;  // Names called by dotted references
+    std::unordered_set<std::string>
+        m_dottedFTaskNames;  // Names called by dotted or upward references
     AssignMap m_assignMap;  // List of all simple assignments for each variable
     bool m_sideEffect = false;  // Side effects discovered in assign RHS
 
@@ -422,7 +423,7 @@ class DeadVisitor final : public VNVisitor {
         if (!m_sideEffect && !nodep->isPure()) m_sideEffect = true;
         checkAll(nodep);
         needsTask(nodep->taskp(), m_containingFTaskRefp);
-        if (!nodep->dotted().empty()) m_dottedFTaskNames.emplace(nodep->name());
+        if (!nodep->dotted().empty() || nodep->upward()) m_dottedFTaskNames.emplace(nodep->name());
         if (nodep->classOrPackagep()) {
             if (m_elimCells) {
                 nodep->classOrPackagep(nullptr);
@@ -644,6 +645,11 @@ class DeadVisitor final : public VNVisitor {
         return m_elimCells && !typedefp->attrPublic();
     }
 
+    // The name of a task without the prefix of the blocks V3Begin moved it out of
+    static string unprefixedName(const string& name) {
+        const size_t pos = name.rfind("__DOT__");
+        return pos == string::npos ? name : name.substr(pos + std::strlen("__DOT__"));
+    }
     void deadCheckTasks() {
         while (!m_graph.funcsEmpty()) {
             AstNode* const nodep = m_graph.funcsGetPopFront();
@@ -651,8 +657,13 @@ class DeadVisitor final : public VNVisitor {
             UINFO(9, "Dead " << nodep);
             if (AstNodeFTask* const taskp = VN_CAST(nodep, NodeFTask)) {
                 // Before V3Scope an upwards call (IEEE 1800-2023 23.8) is linked to the task of
-                // one instance, but V3LinkDot relinks it to the same named task of each instance
-                if (!v3Global.assertScoped() && m_dottedFTaskNames.count(taskp->name())) continue;
+                // one instance, but V3LinkDot relinks it to the same named task of each instance,
+                // maybe in a block V3Begin prefixed its name with
+                if (!v3Global.assertScoped()
+                    && (m_dottedFTaskNames.count(taskp->name())
+                        || m_dottedFTaskNames.count(unprefixedName(taskp->name())))) {
+                    continue;
+                }
                 if (taskp->isVirtual()) {
                     ++m_statFTasksVirtDeadified;
                 } else if (taskp->classMethod()) {
