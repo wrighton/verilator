@@ -1063,7 +1063,8 @@ public:
             puts("<" + cxdtypep->cppTemplateArgs() + ">");
         }
         if (nodep->method() == VCMethod::RANDOMIZER_HARD
-            || nodep->method() == VCMethod::RANDOMIZER_SOFT) {
+            || nodep->method() == VCMethod::RANDOMIZER_SOFT
+            || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST) {
             // Pins are (constraint, variables) or (constraint, variables, filename, line,
             // source, column); the filename is located by position below
             const size_t npins = nodep->pinspList().size();
@@ -1076,7 +1077,8 @@ public:
         for (AstNode* const subnodep : nodep->pinspList()) {
             if (comma) puts(", ");
             if ((nodep->method() == VCMethod::RANDOMIZER_HARD
-                 || nodep->method() == VCMethod::RANDOMIZER_SOFT)
+                 || nodep->method() == VCMethod::RANDOMIZER_SOFT
+                 || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST)
                 && argNum == 2) {
                 // For the filename argument of RANDOMIZER_HARD/SOFT (after the constraint and
                 // the variables it names), apply protect() similar to VL_STOP for --protected
