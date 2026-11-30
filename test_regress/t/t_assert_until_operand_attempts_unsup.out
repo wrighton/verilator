@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_assert_until_operand_attempts_unsup.v:14:51: Unsupported: 's_until' as an operand of a property 'and', 'or' or 'if', whose attempts would fail once per tick (IEEE 1800-2023 16.12.12).
+                                                                   : ... note: In instance 't'
+   14 |   assert property (@(posedge clk) c |-> (a and (b s_until !d)));
+      |                                                   ^~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_until_operand_attempts_unsup.v:15:38: Unsupported: 's_until_with' as an operand of a property 'and', 'or' or 'if', whose attempts would fail once per tick (IEEE 1800-2023 16.12.12).
+                                                                   : ... note: In instance 't'
+   15 |   assert property (@(posedge clk) (b s_until_with !d) or a);
+      |                                      ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_assert_until_operand_attempts_unsup.v:16:51: Unsupported: 's_until' as an operand of a property 'and', 'or' or 'if', whose attempts would fail once per tick (IEEE 1800-2023 16.12.12).
+                                                                   : ... note: In instance 't'
+   16 |   assert property (@(posedge clk) c |-> if (a) (b s_until !d) else d);
+      |                                                   ^~~~~~~
+%Error: Exiting due to
