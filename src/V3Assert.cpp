@@ -1130,6 +1130,25 @@ class AssertVisitor final : public VNVisitor {
                                 new AstAdd{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
                                            new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}};
             bodysp = startp->addNext(bodysp);
+            // An $assertkill ends the attempts in flight (IEEE 1800-2023 20.11), so clears them,
+            // the count of the kills having changed
+            AstVar* const seenp = newModuleTemp(flp, attemptsp->name() + "__kill",
+                                                m_modp->findUInt32DType(), m_modp);
+            const auto killCountp = [&]() {
+                return new AstCExpr{flp, AstCExpr::Pure{},
+                                    V3AssertCommon::assertCtlGetCall(
+                                        "ASSERT_CTL_KILL", nodep->userType(), nodep->directive()),
+                                    32};
+            };
+            AstNodeStmt* const clearp
+                = new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                new AstConst{flp, AstConst::WidthedValue{}, 32, 0}};
+            clearp->addNext(
+                new AstAssign{flp, new AstVarRef{flp, seenp, VAccess::WRITE}, killCountp()});
+            AstNodeStmt* const ifp = new AstIf{
+                flp, new AstNeq{flp, new AstVarRef{flp, seenp, VAccess::READ}, killCountp()},
+                clearp};
+            bodysp = ifp->addNext(bodysp);
         }
         if (disablep) {
             // The disable condition also clears the attempts when it holds between ticks
