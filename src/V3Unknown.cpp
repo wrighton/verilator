@@ -1916,9 +1916,9 @@ class UnknownInoutVisitor final : public VNVisitor {
         const int64_t lsb = num.isSigned() ? int64_t{num.toSInt()} : int64_t{num.toUInt()};
         return lsb >= 0 && lsb + selp->widthConst() <= selp->fromp()->width();
     }
-    // Set the access of the variable 'selp' selects from, read and written as an argument
-    static void setAccess(AstSel* selp, VAccess access) {
-        selp->foreach([access](AstVarRef* refp) {
+    // Set the access of the variables 'exprp' reads and writes as an argument
+    static void setAccess(AstNodeExpr* exprp, VAccess access) {
+        exprp->foreach([access](AstVarRef* refp) {
             if (refp->access().isRW()) refp->access(access);
         });
     }
@@ -1949,20 +1949,97 @@ class UnknownInoutVisitor final : public VNVisitor {
         readp->fromp(paddedp);
         return readp;
     }
-    // Copy the part-select actuals of the inout arguments of call 'refp' of statement 'stmtp'.
-    // An assignment 'assignp' of the call's result takes it after the copy-out, made when the
-    // call returns (IEEE 1800-2023 13.5.2). Both copies read the position, which V3LiftExpr
-    // made repeatable.
+    // Return whether 'exprp', an actual or a part of a concatenation actual, holds a
+    // part-select not at a constant position within its vector
+    static bool hasPartialSel(const AstNodeExpr* exprp) {
+        if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            return hasPartialSel(concatp->lhsp()) || hasPartialSel(concatp->rhsp());
+        }
+        const AstSel* const selp = VN_CAST(exprp, Sel);
+        return selp && !constWithin(selp);
+    }
+    // Return a read of actual 'exprp', its part-selects read as newSelRead does
+    static AstNodeExpr* newActualRead(AstNodeExpr* exprp) {
+        if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            AstNodeExpr* const newp
+                = new AstConcat{concatp->fileline(), newActualRead(concatp->lhsp()),
+                                newActualRead(concatp->rhsp())};
+            newp->dtypeFrom(concatp);
+            return newp;
+        }
+        if (AstSel* const selp = VN_CAST(exprp, Sel)) return newSelRead(selp);
+        AstNodeExpr* const readp = exprp->cloneTreePure(false);
+        setAccess(readp, VAccess::READ);
+        return readp;
+    }
+    // Add after 'afterp' the copy-out of temporary 'varp' to actual 'exprp' at bit 'lsb' of
+    // it, one assignment per part of a concatenation, as V3Const splits assignments to one
+    void addCopyOut(AstNode*& lastp, AstNodeExpr* exprp, AstVar* varp, int lsb) {
+        if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            const int rhsWidth = concatp->rhsp()->width();
+            addCopyOut(lastp, concatp->lhsp()->unlinkFrBack(), varp, lsb + rhsWidth);
+            addCopyOut(lastp, concatp->rhsp()->unlinkFrBack(), varp, lsb);
+            VL_DO_DANGLING(pushDeletep(concatp), concatp);
+            return;
+        }
+        FileLine* const flp = exprp->fileline();
+        setAccess(exprp, VAccess::WRITE);
+        AstNodeExpr* const valuep = new AstVarRef{flp, varp, VAccess::READ};
+        AstNodeExpr* const partp = exprp->width() == varp->width()
+                                       ? valuep
+                                       : new AstSel{flp, valuep, lsb, exprp->width()};
+        AstAssign* const assignp = new AstAssign{flp, exprp, partp};
+        lastp->addNextHere(assignp);
+        lastp = assignp;
+    }
+    // Copy the inout arguments of call 'refp' of statement 'stmtp' whose actual is or
+    // concatenates such a part-select, and the output arguments whose actual concatenates
+    // one, which V3Task's copy-out would assign whole. An assignment 'assignp' of the call's
+    // result takes it after the copy-out, made when the call returns (IEEE 1800-2023 13.5).
+    // Both copies read the position, which V3LiftExpr made repeatable.
     void copyInoutSels(AstNodeFTaskRef* refp, AstNode* stmtp, AstAssign* assignp) {
-        std::vector<AstSel*> selps;
+        struct Copy final {
+            AstNodeExpr* pinp;  // Argument expression
+            AstNodeExpr* actualp;  // Actual, under the conversion to the formal if any
+            AstNodeExpr* convp;  // Conversion of a read of the actual to the formal, or null
+            bool inout;  // Copied in too
+        };
+        // Every written argument is copied, so the copy-outs stay in argument order
+        std::vector<Copy> copies;
+        bool partial = false;  // Whether an argument needs the copy
         for (const auto& itr :
              V3Task::taskConnects(refp, refp->taskp()->declsp(), nullptr, false)) {
             // An argument not given takes its default
-            if (!itr.second) continue;
-            AstSel* const selp = VN_CAST(itr.second->exprp(), Sel);
-            if (itr.first->isInout() && selp && !constWithin(selp)) selps.push_back(selp);
+            if (!itr.second || !itr.first->isWritable() || itr.first->isRef()) continue;
+            AstNodeExpr* const pinp = itr.second->exprp();
+            // V3Task converts real, string and unpacked arguments
+            if (!itr.first->dtypep()->skipRefp()->isIntegralOrPacked()
+                || !pinp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                continue;
+            }
+            // V3Width converts an actual of another width than its formal by an extension or a
+            // select, under a ResizeLValue
+            AstNodeExpr* actualp = pinp;
+            AstNodeExpr* convp = nullptr;
+            if (AstResizeLValue* const resizep = VN_CAST(pinp, ResizeLValue)) {
+                convp = resizep->lhsp();
+                if (AstSel* const selp = VN_CAST(convp, Sel)) {
+                    actualp = selp->fromp();
+                } else {
+                    actualp = VN_AS(convp, NodeUniop)->lhsp();
+                }
+                // A concatenation converted is under a replication of one
+                if (AstReplicate* const replicatep = VN_CAST(actualp, Replicate)) {
+                    actualp = replicatep->srcp();
+                }
+            }
+            if (hasPartialSel(actualp)
+                && (itr.first->isInout() || convp || VN_IS(actualp, Concat))) {
+                partial = true;
+            }
+            copies.push_back({pinp, actualp, convp, itr.first->isInout()});
         }
-        if (selps.empty()) return;
+        if (!partial) return;
         FileLine* const fl = refp->fileline();
         AstNode* callStmtp = stmtp;  // Statement making the call
         if (assignp) {
@@ -1973,14 +2050,56 @@ class UnknownInoutVisitor final : public VNVisitor {
             callStmtp = new AstAssign{fl, new AstVarRef{fl, resultVarp, VAccess::WRITE}, callp};
             stmtp->addHereThisAsNext(callStmtp);
         }
-        for (AstSel* const selp : selps) {
-            AstVar* const varp = newTemp(fl, selp->dtypep());
-            callStmtp->addHereThisAsNext(
-                new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, newSelRead(selp)});
-            selp->replaceWith(new AstVarRef{fl, varp, VAccess::READWRITE});
-            setAccess(selp, VAccess::WRITE);
-            callStmtp->addNextHere(
-                new AstAssign{fl, selp, new AstVarRef{fl, varp, VAccess::READ}});
+        AstNode* lastp = callStmtp;  // Last copy-out
+        for (const Copy& copy : copies) {
+            // The formal's value, and the actual's of another width
+            AstVar* const varp = newTemp(fl, (copy.convp ? copy.convp : copy.pinp)->dtypep());
+            AstVar* const actualVarp = copy.convp ? newTemp(fl, copy.actualp->dtypep()) : varp;
+            if (copy.inout) {
+                callStmtp->addHereThisAsNext(
+                    new AstAssign{fl, new AstVarRef{fl, actualVarp, VAccess::WRITE},
+                                  newActualRead(copy.actualp)});
+                if (copy.convp) {
+                    // Converted as V3Width converts the actual
+                    AstNodeExpr* const readp = new AstVarRef{fl, actualVarp, VAccess::READ};
+                    AstNodeExpr* convertedp;
+                    if (VN_IS(copy.convp, Sel)) {
+                        convertedp = new AstSel{fl, readp, 0, varp->width()};
+                    } else if (VN_IS(copy.convp, ExtendS)) {
+                        convertedp = new AstExtendS{fl, readp, varp->width()};
+                    } else {
+                        UASSERT_OBJ(VN_IS(copy.convp, Extend), copy.convp, "Unexpected resize");
+                        convertedp = new AstExtend{fl, readp, varp->width()};
+                    }
+                    convertedp->dtypeFrom(varp);
+                    callStmtp->addHereThisAsNext(
+                        new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, convertedp});
+                }
+            }
+            copy.pinp->replaceWith(
+                new AstVarRef{fl, varp, copy.inout ? VAccess::READWRITE : VAccess::WRITE});
+            if (copy.convp) {
+                // Assigned to the actual as an assignment of the formal converts it
+                AstNodeExpr* const valuep = new AstVarRef{fl, varp, VAccess::READ};
+                AstNodeExpr* convertedp;
+                if (actualVarp->width() < varp->width()) {
+                    convertedp = new AstSel{fl, valuep, 0, actualVarp->width()};
+                } else if (varp->isSigned()) {
+                    // Extended as its value, the formal, is signed (IEEE 1800-2023 11.8.3)
+                    convertedp = new AstExtendS{fl, valuep, actualVarp->width()};
+                } else {
+                    convertedp = new AstExtend{fl, valuep, actualVarp->width()};
+                }
+                convertedp->dtypeFrom(actualVarp);
+                AstAssign* const convAssignp
+                    = new AstAssign{fl, new AstVarRef{fl, actualVarp, VAccess::WRITE}, convertedp};
+                lastp->addNextHere(convAssignp);
+                lastp = convAssignp;
+                addCopyOut(lastp, copy.actualp->unlinkFrBack(), actualVarp, 0);
+                VL_DO_DANGLING(pushDeletep(copy.pinp), copy.pinp);
+            } else {
+                addCopyOut(lastp, copy.actualp, varp, 0);
+            }
         }
     }
 
