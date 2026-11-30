@@ -11,16 +11,17 @@
 
 // The pass action and the cover of a sequence 'and' or 'intersect' of matches of several
 // lengths, of a consequent or of a sequence property, run and count once for each attempt, at
-// its first match (IEEE 1800-2023 16.9.5, 16.9.6, 16.14.1, 16.14.3). The counts are those of a
-// per-attempt reference. An intersect of operands that never match fails each attempt, without a
-// warning; one of operands with no common length warns that it never matches.
+// its first match (IEEE 1800-2023 16.9.5, 16.9.6, 16.14.1, 16.14.3), and an attempt of one fails
+// once, also without a pass action. The counts are those of a per-attempt reference. An
+// intersect of operands that never match fails each attempt, without a warning; one of operands
+// with no common length warns that it never matches.
 
 module t (
     input clk
 );
   localparam int END = 150;
-  localparam int N = 8;
-  localparam int M = 5;
+  localparam int N = 12;
+  localparam int M = 13;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8d_d70a4497;
   wire a = crc[0] | crc[1];
@@ -119,22 +120,65 @@ module t (
   begin
     if ($sampled(cyc) <= END) ++covers[7];
   end
-  // No common length of its operands
-  // verilator lint_off NEVERMATCH
-  assert property (@(posedge clk) disable iff (cyc > END) (a ##1 b) intersect (a ##2 b))
+  assert property (@(posedge clk) disable iff (cyc > END) (b [*0:1] ##1 a) and (d ##1 b))
   begin
     if ($sampled(cyc) <= END) ++passes[8];
   end
   else begin
     if ($sampled(cyc) <= END) ++fails[8];
   end
-  cover property (@(posedge clk) disable iff (cyc > END) (a ##1 b) intersect (a ##2 b))
+  cover property (@(posedge clk) disable iff (cyc > END) (b [*0:1] ##1 a) and (d ##1 b))
   begin
     if ($sampled(cyc) <= END) ++covers[8];
   end
+  assert property (@(posedge clk) disable iff (cyc > END) (a ##1 b [*0:1]) and (d ##1 b) and (c ##[0:1] a))
+  begin
+    if ($sampled(cyc) <= END) ++passes[9];
+  end
+  else begin
+    if ($sampled(cyc) <= END) ++fails[9];
+  end
+  cover property (@(posedge clk) disable iff (cyc > END) (a ##1 b [*0:1]) and (d ##1 b) and (c ##[0:1] a))
+  begin
+    if ($sampled(cyc) <= END) ++covers[9];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (1 ##[1:2] b) and c)
+  begin
+    if ($sampled(cyc) <= END) ++passes[10];
+  end
+  else begin
+    if ($sampled(cyc) <= END) ++fails[10];
+  end
+  cover property (@(posedge clk) disable iff (cyc > END) (1 ##[1:2] b) and c)
+  begin
+    if ($sampled(cyc) <= END) ++covers[10];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (a ##2 (b ##[1:3] c)) intersect (d ##[3:5] a))
+  begin
+    if ($sampled(cyc) <= END) ++passes[11];
+  end
+  else begin
+    if ($sampled(cyc) <= END) ++fails[11];
+  end
+  cover property (@(posedge clk) disable iff (cyc > END) (a ##2 (b ##[1:3] c)) intersect (d ##[3:5] a))
+  begin
+    if ($sampled(cyc) <= END) ++covers[11];
+  end
+  // No common length of its operands
+  // verilator lint_off NEVERMATCH
+  assert property (@(posedge clk) disable iff (cyc > END) (a ##1 b) intersect (a ##2 b))
+  begin
+    if ($sampled(cyc) <= END) ++passes[12];
+  end
+  else begin
+    if ($sampled(cyc) <= END) ++fails[12];
+  end
+  cover property (@(posedge clk) disable iff (cyc > END) (a ##1 b) intersect (a ##2 b))
+  begin
+    if ($sampled(cyc) <= END) ++covers[12];
+  end
   // verilator lint_on NEVERMATCH
-  // Known limit: without a pass action these are lowered as before, whose failures of an
-  // attempt may be missed
+  // Without a pass action, also counted by attempt
   assert property (@(posedge clk) disable iff (cyc > END) c |-> ((a ##1 b) and (d ##1 b [*1:2])))
   else begin
     if ($sampled(cyc) <= END) ++foFails[0];
@@ -154,6 +198,38 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) ((1 ##1 0) or (1 ##1 0)) intersect (1 ##1 1))
   else begin
     if ($sampled(cyc) <= END) ++foFails[4];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (b [*0:1] ##1 a) and (d ##1 b))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[5];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (a ##1 b [*0:1]) and (d ##1 b) and (c ##[0:1] a))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[6];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (a ##1 b) and (d ##1 b))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[7];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) c |-> ((a ##1 b) and (d ##2 b)))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[8];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) ((a ##1 b) or (b ##1 a)) intersect (c ##1 c))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[9];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) (1 ##[1:2] b) and c)
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[10];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) c and (1 ##[1:2] b))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[11];
+  end
+  assert property (@(posedge clk) disable iff (cyc > END) d |-> ((1 ##[1:2] b) and c))
+  else begin
+    if ($sampled(cyc) <= END) ++foFails[12];
   end
 
   always @(posedge clk) begin
@@ -184,14 +260,34 @@ module t (
       `checkd(passes[7], 0);
       `checkd(fails[7], 150);
       `checkd(covers[7], 0);
-      `checkd(passes[8], 0);
-      `checkd(fails[8], 151);
-      `checkd(covers[8], 0);
-      `checkd(foFails[0], 11);  // 42 attempts fail
-      `checkd(foFails[1], 47);  // 47 attempts fail
-      `checkd(foFails[2], 89);  // 89 attempts fail
-      `checkd(foFails[3], 27);  // 89 attempts fail
-      `checkd(foFails[4], 0);  // 150 attempts fail
+      `checkd(passes[8], 68);
+      `checkd(fails[8], 82);
+      `checkd(covers[8], 68);
+      `checkd(passes[9], 37);
+      `checkd(fails[9], 114);
+      `checkd(covers[9], 37);
+      `checkd(passes[10], 71);
+      `checkd(fails[10], 79);
+      `checkd(covers[10], 71);
+      `checkd(passes[11], 41);
+      `checkd(fails[11], 109);
+      `checkd(covers[11], 41);
+      `checkd(passes[12], 0);
+      `checkd(fails[12], 151);
+      `checkd(covers[12], 0);
+      `checkd(foFails[0], 42);
+      `checkd(foFails[1], 47);
+      `checkd(foFails[2], 89);
+      `checkd(foFails[3], 89);
+      `checkd(foFails[4], 150);
+      `checkd(foFails[5], 82);
+      `checkd(foFails[6], 114);
+      `checkd(foFails[7], 89);
+      `checkd(foFails[8], 47);
+      `checkd(foFails[9], 122);
+      `checkd(foFails[10], 79);
+      `checkd(foFails[11], 79);
+      `checkd(foFails[12], 60);
       $write("*-* All Finished *-*\n");
       $finish;
     end
