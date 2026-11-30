@@ -514,6 +514,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
     ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
     // Member paths that constraints and 'with' clauses select through
     std::set<std::vector<const AstVar*>> m_selectedPaths;
+    // Of each class, the declared classes of the non-rand class handles its constraints read
+    // rand members through, see stateReadClasses()
+    std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_stateReadClasses;
+    size_t m_statCoupledHandles = 0;  // Rand class handles coupled, see coupleStateReads()
     std::unordered_set<AstVar*>& m_elemModeArrays;  // Arrays with per-element rand_mode()
     AstClass* m_withClassp = nullptr;  // Class of obj in the current obj.randomize() with
     AstClass* m_thisWithClassp = nullptr;  // Class of the current this.randomize() with
@@ -1050,6 +1054,78 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         return nullptr;
     }
+    // The declared classes of the non-rand class handles through which the constraints of
+    // classp, also inherited ones, read rand members, each once, in the order first read
+    const std::vector<const AstClass*>& stateReadClasses(AstClass* classp) {
+        const auto pair = m_stateReadClasses.emplace(classp, std::vector<const AstClass*>{});
+        std::vector<const AstClass*>& classps = pair.first->second;
+        if (!pair.second) return classps;
+        std::unordered_set<const AstClass*> seen;
+        classp->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
+            constrp->foreach([&](const AstMemberRef* refp) {
+                if (!refp->varp()->rand().isRandomizable()) return;
+                const AstClass* const handleClassp
+                    = RandomizeUtil::nonRandHandleClassp(refp->fromp());
+                if (handleClassp && seen.emplace(handleClassp).second) {
+                    classps.push_back(handleClassp);
+                }
+            });
+        });
+        return classps;
+    }
+    // A constraint reads a rand member through a non-rand class handle as a state variable,
+    // unless the solve also randomizes the object through a rand class handle, when it reads
+    // that random variable (IEEE 1800-2023 18.4), see V3SolverSmt. So that both are solved
+    // together, a rand class handle of classp of that handle's declared class, or of one derived
+    // from it, holding objects the handle may hold, is globally constrained: one read by
+    // classp's constraints, or by the constraints of the class of another rand class handle of
+    // classp, which is then also. The objects of a handle whose objects classp's randomizer
+    // merges are merged into its solve.
+    void coupleStateReads(AstClass* classp) {
+        // The class of handle varp, not of an array of handles
+        const auto scalarClassp = [](const AstVar* varp) -> AstClass* {
+            const AstClassRefDType* const classRefp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            return classRefp ? classRefp->classp() : nullptr;
+        };
+        std::vector<AstVar*> handleps;  // Rand class handles of classp
+        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (varp->rand().isRandomizable() && scalarClassp(varp)) handleps.push_back(varp);
+        });
+        // Of each class read through, the handles of handleps holding its objects that reads
+        // are compared with (RandomizeUtil::RAND_HOLDERS_MAX)
+        std::unordered_map<const AstClass*, std::vector<AstVar*>> holderps;
+        const auto holdersOf = [&](const AstClass* readClassp) -> const std::vector<AstVar*>& {
+            const auto pair = holderps.emplace(readClassp, std::vector<AstVar*>{});
+            std::vector<AstVar*>& varps = pair.first->second;
+            if (pair.second) {
+                for (AstVar* const varp : handleps) {
+                    if (varps.size() == RandomizeUtil::RAND_HOLDERS_MAX) break;
+                    if (AstClass::isClassExtendedFrom(scalarClassp(varp), readClassp)) {
+                        varps.push_back(varp);
+                    }
+                }
+            }
+            return varps;
+        };
+        const auto couple = [&](AstVar* varp) {
+            if (varp->globalConstrained()) return;
+            varp->globalConstrained(true);
+            ++m_statCoupledHandles;
+        };
+        for (const AstClass* const readClassp : stateReadClasses(classp)) {
+            for (AstVar* const varp : holdersOf(readClassp)) couple(varp);
+        }
+        for (AstVar* const readerp : handleps) {
+            for (const AstClass* const readClassp : stateReadClasses(scalarClassp(readerp))) {
+                for (AstVar* const varp : holdersOf(readClassp)) {
+                    if (varp == readerp) continue;
+                    couple(readerp);
+                    couple(varp);
+                }
+            }
+        }
+    }
     // Mark the globally constrained members, and clone the constraints of their objects
     void cloneMemberConstraints() {
         // __VBasicRand does not randomize the solver variables of such an object, so every
@@ -1071,6 +1147,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     varp->globalConstrained(true);
                 }
             }
+        }
+        for (AstClass* const classp : m_classps) {
+            if (classp->user1()) coupleStateReads(classp);
         }
         std::vector<std::pair<AstClass*, AstVar*>> handles;  // Owner class and handle
         // Handles through which a constraint selects members, or array sizes
@@ -2085,6 +2164,8 @@ public:
     }
     ~RandomizeMarkVisitor() override {
         V3Stats::addStat("Randomize, Member object constraints cloned", m_cloneObjps.size());
+        V3Stats::addStat("Randomize, Rand class handles coupled by state reads",
+                         m_statCoupledHandles);
         V3Stats::addStat("Randomize, static rand member reachability steps", m_staticReachSteps);
         V3Stats::addStatSum("Randomize, Element index nodes visited", m_statElementIndexNodes);
         V3Stats::addStat("Randomize, Constraint name search steps", m_statConstraintNameSteps);
