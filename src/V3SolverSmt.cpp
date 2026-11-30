@@ -9269,6 +9269,7 @@ private:
         const bool isSoft = softp && softp->isSoft() && !softp->nextp() && !nodep->elsesp();
         // As the gate of a dist's picks makes (see gateFrozenDist)
         const bool isDistPick = isSoft && softp->isDistPick();
+        const bool isSoftDistPick = isSoft && softp->isSoftDistPick();
         if (foldOwner && !isSoft) {
             AstNode* lastp = nodep;
             hoistGuardedSofts(lastp, nodep, nullptr);
@@ -9300,6 +9301,7 @@ private:
             AstConstraintExpr* const exprp = new AstConstraintExpr{fl, newp};
             exprp->isSoft(isSoft);
             exprp->isDistPick(isDistPick);
+            exprp->isSoftDistPick(isSoftDistPick);
             nodep->replaceWith(exprp);
             // Iterated next (AstNode::iterateAndNext), and takes over the folded names
             if (foldOwner) {
@@ -10168,8 +10170,9 @@ private:
         // The variable list is always pin 2 (EmitCFunc locates the filename after it): a hard
         // constraint's solver dependencies, or the solver variables a soft payload names, which
         // disable soft removes it by (IEEE 1800-2023 18.5.13.2)
-        // A dist's picks name nothing a disable soft removes them by
-        if (nodep->isDistPick()) {
+        // A dist's picks name nothing a disable soft removes them by, but those of a soft dist,
+        // which is a soft constraint (IEEE 1800-2023 18.5.13.2)
+        if (nodep->isDistPick() && !nodep->isSoftDistPick()) {
             softVars.clear();
             softElemNames.clear();
         }
@@ -12873,11 +12876,12 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Soft weighted bucket chain: select a bucket by bucketVar against cumulative weights.
     // A range bucket gives a value picked in the range, or with 'pick' false the whole range.
+    // Of a soft dist, 'softDist', the chain is removed by a disable soft of its variables.
     AstConstraintExpr* buildWeightedBucketChain(AstDist* distp,
                                                 const std::vector<DistBucket>& buckets,
                                                 AstVar* bucketVarp,
                                                 const std::vector<AstNodeExpr*>& cumSums,
-                                                bool pick) {
+                                                bool pick, bool softDist) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* chainp = nullptr;
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
@@ -12907,6 +12911,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstConstraintExpr* const chainExprp = new AstConstraintExpr{fl, chainp};
         chainExprp->isSoft(true);
         chainExprp->isDistPick(true);
+        chainExprp->isSoftDistPick(softDist);
         return chainExprp;
     }
 
@@ -12987,6 +12992,9 @@ class SolverSmtLowering final : public V3SolverLowering {
             }
 
             AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            // A soft dist's membership is a soft constraint, as the dist (IEEE 1800-2023 18.5.13)
+            const bool softDist = constrExprp->isSoft();
+            membershipp->isSoft(softDist);
 
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
             AstNodeExpr* totalWeightExprp = nullptr;
@@ -13059,13 +13067,13 @@ class SolverSmtLowering final : public V3SolverLowering {
                 std::vector<AstNodeExpr*> rangeCumSums(cumSums.size());
                 std::transform(cumSums.begin(), cumSums.end(), rangeCumSums.begin(),
                                [](AstNodeExpr* sump) { return sump->cloneTreePure(false); });
-                rangeChainp
-                    = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums, false);
+                rangeChainp = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums,
+                                                       false, softDist);
                 pushDeletep(rangeCumSums.back());  // Unused, as the last of cumSums
                 rangeChainp = gateFrozenDist(rangeChainp, distp, randModeVarp);
             }
             AstNodeConstraintItem* chainp
-                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true);
+                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true, softDist);
 
             chainp = gateFrozenDist(chainp, distp, randModeVarp);
 
