@@ -86,4 +86,12 @@ module t (
     recurse(2);
     assert property (a);
   end
+  // The action of an immediate assertion runs in the procedure
+  always @(posedge clk) begin
+    assert (a)
+    else begin
+      #1;
+    end
+    assert property (b);
+  end
 endmodule
