@@ -11,8 +11,9 @@
 
 // A sequence 'or' with a multi-cycle operand, of no length bound or of a bound one, inside another
 // operator: an attempt passes on its first match, and fails once every operand has failed (IEEE
-// 1800-2023 16.9.7, 16.12.7, 16.14.3). Each tick's failures of the assertions and covers of the
-// covers are checked against a model of each attempt.
+// 1800-2023 16.9.7, 16.12.7, 16.14.3). Each tick's failures of the assertions and pass
+// statements of the covers, of their vacuous successes too, are checked against a model of each
+// attempt.
 module t (
     input clk
 );
@@ -136,7 +137,11 @@ module t (
       for (int s = 0; s <= END; ++s) begin
         int r;
         bit passed;
-        if (!ha[s]) continue;
+        if (!ha[s]) begin
+          // The pass statement of the cover of row 5 runs on its vacuous success too
+          ++exp[5][s];
+          continue;
+        end
         // Row 0, and the covers of rows 4 and 5, of the same sequence after a
         if (!hb[s+1]) begin
           if (s + 1 <= END) ++exp[0][s+1];

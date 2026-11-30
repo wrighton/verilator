@@ -7,8 +7,9 @@
 // A bounded ranged cycle delay before an element without a length bound, a goto or
 // nonconsecutive repetition, also under 'throughout', a repetition or a delay without a
 // maximum, fails each attempt once, when no candidate of its window can still match (IEEE
-// 1800-2023 16.9.2, 16.9.9). The counts of the failures, of the cover's hits and of the passes
-// up to cycle 280 are those of a per-attempt reference model over the same stimulus.
+// 1800-2023 16.9.2, 16.9.9). The counts of the failures and of the passes up to cycle 280 are
+// those of a per-attempt reference model over the same stimulus. The pass statement of a cover
+// also runs on a vacuous success (16.14.3), as the pass action of an assertion of its property.
 
 module t;
   bit clk = 0;
@@ -67,10 +68,21 @@ module t;
   else if (cyc <= 280) ++count[18];
   cover property (@(posedge clk) c |-> ##[1:2] (a ##[1:$] b))
     if (cyc <= 280) ++count[19];
+  int pass13 = 0, pass19 = 0;
+  assert property (@(posedge clk) c |-> ##[1:3] (a ##1 b [-> 1]))
+    begin
+      if (cyc <= 280) ++pass13;
+    end
+  else;
+  assert property (@(posedge clk) c |-> ##[1:2] (a ##[1:$] b))
+    begin
+      if (cyc <= 280) ++pass19;
+    end
+  else;
   // verilog_format: on
 
   localparam int EXP[20] = '{
-      20, 12, 12, 12, 12, 51, 120, 13, 12, 101, 0, 0, 4, 128, 228, 107, 97, 17, 40, 123
+      20, 12, 12, 12, 12, 51, 120, 13, 12, 101, 0, 0, 4, 267, 228, 107, 97, 17, 40, 262
   };
   always @(negedge clk) begin
     if (cyc == 300) begin
@@ -80,6 +92,7 @@ module t;
           $stop;
         end
       end
+      if (count[13] != pass13 || count[19] != pass19) $stop;
       $write("*-* All Finished *-*\n");
       $finish;
     end
