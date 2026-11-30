@@ -13,9 +13,9 @@ test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/t_property_seq_prefix_range_scale.v"
 
 # Consequents of nested cycle delays, ((b ##1 c0) ##1 c1) ..., one step per line, of an
-# implication, a property 'and', and after a goto repetition range, each looked at for a
-# repetition range in the prefix of each element. Only V3AssertNfa is checked, as V3Const is
-# quadratic on such consequents on its own.
+# implication, a property 'and', after a goto repetition range, and before a repetition range,
+# each looked at for a repetition range in the prefix of each element. Only V3AssertNfa is
+# checked, as V3Const is quadratic on such consequents on its own.
 SIZE_RATIO = 4
 SIZE_SMALL = 256
 SIZE_LARGE = SIZE_SMALL * SIZE_RATIO
@@ -39,6 +39,7 @@ def gen(filename, n):
         fh.write(f"  assert property (@(posedge clk) a |-> {seq});\n")
         fh.write(f"  assert property (@(posedge clk) (a |-> d) and {seq});\n")
         fh.write(f"  assert property (@(posedge clk) a |-> {nested(n, 'b [->1:2]')});\n")
+        fh.write(f"  assert property (@(posedge clk) a |-> ({seq} ##1 d [*1:2]));\n")
         fh.write("endmodule\n")
 
 
