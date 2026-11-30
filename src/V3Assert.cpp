@@ -1618,6 +1618,7 @@ void V3AssertCommon::reducePlainAlways(AstPropSpec* specp) {
     if (!alwaysp || !alwaysp->isPlainAlways()) return;
     alwaysp->replaceWith(alwaysp->propp()->unlinkFrBack());
     VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+    specp->wholeAlways(true);
     // But an attempt of it holds only if p holds at every later tick, which is not known before
     // the end of simulation, so the pass statements of an assertion of it never run (IEEE
     // 1800-2023 16.14.1)
@@ -2709,6 +2710,7 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statNonblockingFTasks;  // Subroutines looked at for nonblocking writes
     V3UniqueNames m_caseTempNames{"__VCase"};  // Unique names for case temporaries
     V3UniqueNames m_matchCountNames{"__VnfaRemainingMatchCount"};  // Match replay counter names
+    V3UniqueNames m_alwaysAttemptNames{"__ValwaysAttempts"};  // Whole always attempt counters
     V3UniqueNames m_obsNames{"__VassertObs"};  // Observed deferred assertion temp names
     V3UniqueNames m_actionNames{"__VassertAction"};  // Queued and cloned action temporaries
     // Maps from (expression, senTree) to the AstAlways that computes its delayed values.
@@ -4586,10 +4588,12 @@ class AssertVisitor final : public VNVisitor {
         AstNode* propExprp;
         AstNodeExpr* disablep = nullptr;
         AstNodeExpr* matchCountp = nullptr;
+        bool wholeAlways = false;
         if (AstPropSpec* const specp = VN_CAST(nodep->propp(), PropSpec)) {
             propExprp = specp->propp()->unlinkFrBack();
             if (specp->disablep()) disablep = specp->disablep()->unlinkFrBack();
             matchCountp = specp->matchCountp();
+            wholeAlways = specp->wholeAlways();
         } else {
             propExprp = nodep->propp()->unlinkFrBack();
         }
@@ -4663,6 +4667,46 @@ class AssertVisitor final : public VNVisitor {
             replaysp->addNext(loopp);
             passsp = replaysp;
         }
+        // An attempt of a whole property 'always p' starts on every tick and fails on the first
+        // tick from its start where p fails (IEEE 1800-2023 16.12.11). With p of one tick, all
+        // the attempts started since the previous failure fail there, each running the fail
+        // statements (16.14.1). A disable condition disables them all.
+        // A procedural assertion starts its attempts as its procedure reaches it, and those in
+        // flight are also checked, from a process of their own, on the ticks it does not (IEEE
+        // 1800-2023 16.14.6), unless that process cannot read what they read
+        const auto readsAutomatic = [](const AstNode* np) {
+            return np->exists(
+                [](const AstNodeVarRef* refp) { return refp->varp()->lifetime().isAutomatic(); });
+        };
+        const bool procChecks = procClockp && m_procedurep && !readsAutomatic(propExprp)
+                                && (!failsp || !readsAutomatic(failsp));
+        AstVar* attemptsp = nullptr;
+        AstNodeStmt* procCheckp = nullptr;  // That check of a procedural assertion
+        if (wholeAlways && failsp && VN_IS(nodep, Assert) && !VN_IS(propExprp, PExpr) && !mature
+            && (!procClockp || procChecks)) {
+            attemptsp = newModuleTemp(flp, m_alwaysAttemptNames.get(""), m_modp->findUInt32DType(),
+                                      m_modp);
+            const auto newRefp
+                = [&](VAccess access) { return new AstVarRef{flp, attemptsp, access}; };
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(new AstLoopTest{flp, loopp, newRefp(VAccess::READ)});
+            loopp->addStmtsp(failsp);
+            loopp->addStmtsp(
+                new AstAssign{flp, newRefp(VAccess::WRITE),
+                              new AstSub{flp, newRefp(VAccess::READ),
+                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}});
+            failsp = loopp;
+            // A second check on a tick finds no attempt in flight the first failed
+            if (procClockp) {
+                procCheckp = assertCond(nodep, VN_AS(propExprp, NodeExpr)->cloneTreePure(false),
+                                        nullptr, failsp->cloneTree(false));
+                procCheckp
+                    = new AstIf{flp,
+                                new AstNeq{flp, newRefp(VAccess::READ),
+                                           new AstConst{flp, AstConst::WidthedValue{}, 32, 0}},
+                                procCheckp};
+            }
+        }
         // A discarded cover runs no action, so also not at the end of simulation.
         if (selfDestruct) {
             if (AstPExpr* const pexprp = VN_CAST(propExprp, PExpr)) {
@@ -4670,17 +4714,92 @@ class AssertVisitor final : public VNVisitor {
             }
         }
         AstNodeStmt* bodysp = assertBody(nodep, propExprp, passsp, failsp);
+        if (attemptsp) {
+            // Off stops only the start of attempts; those in flight are not affected (IEEE
+            // 1800-2023 20.11), so they are checked while it is, and p only with one in flight
+            bodysp = new AstIf{flp,
+                               new AstNeq{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
+                                          new AstConst{flp, AstConst::WidthedValue{}, 32, 0}},
+                               bodysp};
+            AstNodeStmt* const startp = newIfAssertOn(
+                nodep->controlVarp(),
+                new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                              new AstAdd{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
+                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}},
+                nodep->directive(), nodep->userType());
+            bodysp = startp->addNext(bodysp);
+            // An $assertkill ends the attempts in flight (IEEE 1800-2023 20.11), so clears them
+            // on the next tick, the count of the kills having changed
+            if (m_reactive.hasKillChecks()) {
+                AstVar* const seenp = newModuleTemp(flp, attemptsp->name() + "__kill",
+                                                    m_modp->findUInt32DType(), m_modp);
+                const auto killCountp = [&]() {
+                    return V3AssertCommon::newAssertCtlGetp(flp, VAssertCtlQuery::KILL,
+                                                            nodep->userType(), nodep->directive(),
+                                                            nodep->controlVarp());
+                };
+                AstNodeStmt* const clearp
+                    = new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                    new AstConst{flp, AstConst::WidthedValue{}, 32, 0}};
+                clearp->addNext(
+                    new AstAssign{flp, new AstVarRef{flp, seenp, VAccess::WRITE}, killCountp()});
+                AstNodeStmt* const ifp = new AstIf{
+                    flp, new AstNeq{flp, new AstVarRef{flp, seenp, VAccess::READ}, killCountp()},
+                    clearp};
+                if (procCheckp) procCheckp = ifp->cloneTree(false)->addNext(procCheckp);
+                bodysp = ifp->addNext(bodysp);
+            }
+        }
         // A matured attempt begins at once, in the Observed region
         if (mature) {
             if (AstFork* const forkp = VN_CAST(bodysp, Fork)) forkp->immediateStart(true);
         }
-        if (disablep) bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
+        if (procCheckp && disablep) {
+            procCheckp
+                = new AstIf{flp, new AstLogNot{flp, disablep->cloneTreePure(false)}, procCheckp};
+        }
+        if (procCheckp) {
+            AstAlways* const checkAlwaysp
+                = new AstAlways{flp, VAlwaysKwd::ALWAYS, procClockp->cloneTree(false), procCheckp};
+            checkAlwaysp->foreach([](const AstNodeVarRef* nodep) {
+                nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+            });
+            // Beside the procedure, in the scope of its generate blocks
+            m_procedurep->addNextHere(checkAlwaysp);
+        }
+        if (disablep) {
+            // The disable condition also clears the attempts when it holds between ticks
+            // (IEEE 1800-2023 16.12), so a rise of it as a signal does
+            if (attemptsp && !VN_IS(disablep, Const)) {
+                AstVar* const disableVarp
+                    = newModuleTemp(flp, m_alwaysAttemptNames.get("") + "__disable",
+                                    m_modp->findBitDType(), m_modp);
+                // V3Width made it a single bit
+                AstNodeExpr* const disableCondp = disablep->cloneTreePure(false);
+                m_modp->addStmtsp(new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS_COMB, nullptr,
+                    new AstAssign{flp, new AstVarRef{flp, disableVarp, VAccess::WRITE},
+                                  disableCondp}});
+                AstAlways* const clearp = new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS,
+                    new AstSenTree{flp,
+                                   new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                                  new AstVarRef{flp, disableVarp, VAccess::READ}}},
+                    new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                  new AstConst{flp, AstConst::WidthedValue{}, 32, 0}}};
+                clearp->foreach([](AstNodeVarRef* nodep) {
+                    nodep->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+                });
+                m_modp->addStmtsp(clearp);
+            }
+            bodysp = new AstIf{flp, new AstLogNot{flp, disablep}, bodysp};
+        }
         if (mature) {
             bodysp = newMatureInstance(nodep, bodysp, procClockp);
             procClockp = nullptr;
-        } else if (!seqEvent && !nodep->nfaLowered()) {
+        } else if (!seqEvent && !nodep->nfaLowered() && !attemptsp) {
             // V3AssertNfa gates the start of each attempt, as Off leaves the attempts already
-            // executing (IEEE 1800-2023 20.11)
+            // executing (IEEE 1800-2023 20.11), as does a count of attempts, see above
             bodysp = newIfAssertOn(nodep->controlVarp(), bodysp, nodep->directive(),
                                    nodep->userType());
         }
