@@ -24,7 +24,8 @@ class OneValue;
   constraint c {x dist {[33'd0 : -128] := 1};}
 endclass
 
-class Weights;  // The range holds 6 values, as many as the weight of 50
+// The range weighs its 51 values (IEEE 1800-2023 18.5.3), though x takes 6
+class Weights;
   rand bit signed [7:0] x;
   constraint c {
     x dist {
@@ -49,6 +50,8 @@ class TwoPieces;  // 3, 4, 5 and -128 to -1
   }
 endclass
 
+// [ulo : uhi] weighs its 751 values and [slo : shi] its 81 (IEEE 1800-2023 18.5.3), though u
+// takes 6 and s 9
 class StateBounds;
   rand bit [7:0] u;
   rand bit signed [7:0] s;
@@ -85,7 +88,8 @@ class StateMixed;  // -3 to 127, and 3 to 5 with -128 to -1, both of 131 values
   }
 endclass
 
-class WideBounds;  // 250 to 255 by 70-bit bounds, as many as the weight of 7
+// [250 : 2^70 - 1] weighs its 2^70 - 250 values (IEEE 1800-2023 18.5.3), though u takes 6
+class WideBounds;
   rand bit [7:0] u;
   rand bit signed [7:0] s;
   constraint c {
@@ -182,7 +186,7 @@ module t;
         `checkd(c.x inside {[9'd250 : 9'd300], 8'sd50}, 1'b1);
         if (c.x != 50) ++in_range;
       end
-      `checkd(in_range > 120 && in_range < 280, 1'b1);
+      `checkd(in_range > 320 && in_range < 395, 1'b1);
     end
     begin
       SameWidth c;
@@ -229,8 +233,8 @@ module t;
         if (c.u != 7) ++u_range;
         if (c.s != 50) ++s_range;
       end
-      `checkd(u_range > 120 && u_range < 280, 1'b1);
-      `checkd(s_range > 120 && s_range < 280, 1'b1);
+      `checkd(u_range > 380, 1'b1);
+      `checkd(s_range > 320 && s_range < 399, 1'b1);
     end
     begin
       StateMixed c;
@@ -267,7 +271,7 @@ module t;
         `checkd(c.s inside {-128, -127}, 1'b1);
         if (c.u != 7) ++u_range;
       end
-      `checkd(u_range > 120 && u_range < 280, 1'b1);
+      `checkd(u_range, 400);
     end
 
     begin
