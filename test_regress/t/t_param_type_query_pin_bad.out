@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_param_type_query_pin_bad.v:28:25: Unsupported: Type query in a parameter value of an instance through an interface instance that cannot be specialized yet: 'd'.
+                                                        : ... note: In instance 't'
+   28 |   sizer #(.W($bits(s.b9.d))) sz ();
+      |                         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
