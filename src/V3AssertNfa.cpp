@@ -4758,6 +4758,9 @@ public:
         AstNodeExpr* pendingFailCountp;
         // The groups are stepped and committed by the process evaluating the assertion
         bool inEvalProc;
+        // Of those passing nonvacuously, of a cover, the attempts started with the pass action
+        // on, whose pass statement runs, see finishGroupsDirective, or nullptr
+        AstNodeExpr* nonvacuousPassOnCountp;
     };
     // evalProcp: the process evaluating the assertion on each tick, if any
     GroupCounts lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
@@ -4825,8 +4828,12 @@ public:
             argsp->addNext(new AstVarRef{flp, atomsVarp, VAccess::READ});
             argsp->addNext(startp->cloneTreePure(false));
             argsp->addNext(keepp->cloneTreePure(false));
-            // Whether the attempts starting fail at the end of simulation (IEEE 1800-2023 20.11)
+            // Whether a new attempt starts with the fail action on, and with the pass action
+            // of a nonvacuous and of a vacuous success on, which an action control applies to
+            // from the start of an attempt (IEEE 1800-2023 20.11)
             argsp->addNext(assertFailOnCond(flp, c.assertType, c.directiveType));
+            argsp->addNext(assertPassOnCond(flp, c.assertType, c.directiveType, false));
+            argsp->addNext(assertPassOnCond(flp, c.assertType, c.directiveType, true));
             AstCMethodHard* const stepp = newGroupMethodp(flp, nextp, VAccess::WRITE,
                                                           VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
             stepp->dtypeSetVoid();
@@ -4893,10 +4900,19 @@ public:
         // ordered before them only with the controls ordered before the evaluations
         const auto newCountp
             = [&](VCMethod method) { return newGroupMethodp(flp, nextp, VAccess::READ, method); };
-        return {newCountp(VCMethod::ASSERT_ATTEMPTS_FAILS),
-                newCountp(VCMethod::ASSERT_ATTEMPTS_PASSES),
-                newCountp(VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES), pendingFailCountp,
-                inEvalProc};
+        // The actions of an assertion run for the attempts started with them on, by the counts
+        // of those; the hits of a cover are not action controlled
+        const bool actionsAtStart = VN_IS(assertp, Assert);
+        return {newCountp(actionsAtStart ? VCMethod::ASSERT_ATTEMPTS_FAILS_ON
+                                         : VCMethod::ASSERT_ATTEMPTS_FAILS),
+                newCountp(actionsAtStart ? VCMethod::ASSERT_ATTEMPTS_PASSES_ON
+                                         : VCMethod::ASSERT_ATTEMPTS_PASSES),
+                newCountp(actionsAtStart ? VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES_ON
+                                         : VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES),
+                pendingFailCountp,
+                inEvalProc,
+                actionsAtStart ? nullptr
+                               : newCountp(VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES_ON)};
     }
 
     // Combine terminal/reject signals into final output expression.
@@ -5549,11 +5565,17 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // Prefix stmtsp, the pass actions of attempts passing on a tick when another attempt fails,
     // to the fail action, once per assertion. The fail control applies to the fail action only
-    // (IEEE 1800-2023 20.11), so it is gated here instead of by V3Assert.
-    static void prependPassToFail(AstAssert* const assertp, AstNodeStmt* const stmtsp) {
-        // finishDirective gave an assertion with a pass action a fail action
-        AstNodeStmt* const failsp = assertp->failsp()->unlinkFrBackWithNext();
-        assertp->addFailsp(newIfAssertFailOn(failsp, assertp->directive(), assertp->userType()));
+    // (IEEE 1800-2023 20.11), so it is gated here instead of by V3Assert, unless actionsAtStart,
+    // where the counts replayed are of the attempts started with the action on, so it is not
+    // gated again.
+    static void prependPassToFail(AstAssert* const assertp, AstNodeStmt* const stmtsp,
+                                  bool actionsAtStart = false) {
+        if (!actionsAtStart) {
+            // finishDirective gave an assertion with a pass action a fail action
+            AstNodeStmt* const failsp = assertp->failsp()->unlinkFrBackWithNext();
+            assertp->addFailsp(
+                newIfAssertFailOn(failsp, assertp->directive(), assertp->userType()));
+        }
         assertp->failsGated(true);
         assertp->prependFailsp(stmtsp);
     }
@@ -5623,7 +5645,8 @@ class AssertNfaVisitor final : public VNVisitor {
         return stmtsp;
     }
 
-    void addCountedPassActions(AstAssert* const assertp, AstNodeExpr* countp) {
+    void addCountedPassActions(AstAssert* const assertp, AstNodeExpr* countp,
+                               bool actionsAtStart = false) {
         FileLine* const flp = assertp->fileline();
         countp = withoutMatchItemsp(countp);
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
@@ -5634,7 +5657,8 @@ class AssertNfaVisitor final : public VNVisitor {
         ifp->isAssertPassGate(true);
         ifp->user1(true);
         // Another attempt failing on the same tick runs the fail action instead
-        prependPassToFail(assertp, V3AssertCommon::cloneAction(ifp, m_actionNames));
+        prependPassToFail(assertp, V3AssertCommon::cloneAction(ifp, m_actionNames),
+                          actionsAtStart);
         assertp->addPasssp(ifp);
     }
 
@@ -5771,10 +5795,12 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // Install pass-action gating and replay simultaneous per-thread failures.
     // evalProcp: the process evaluating the assertion, to replay the fail action in, if any
+    // actionsAtStart: threadFailCountp counts the attempts started with the fail action on
+    // (IEEE 1800-2023 20.11), so the replays are not gated again
     void attachActionHandlers(AstAssert* const assertp, AstNodeExpr* matchExprp,
                               AstSenTree* const threadFailReplaySenTreep,
-                              AstNodeExpr* threadFailCountp,
-                              AstAlways* const evalProcp = nullptr) {
+                              AstNodeExpr* threadFailCountp, AstAlways* const evalProcp = nullptr,
+                              bool actionsAtStart = false) {
         if (threadFailCountp) {
             threadFailCountp = withoutMatchItemsp(threadFailCountp);
             UASSERT_OBJ(threadFailReplaySenTreep, assertp,
@@ -5797,10 +5823,12 @@ class AssertNfaVisitor final : public VNVisitor {
                 new AstAssign{flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::WRITE},
                               newTypedConstp(flp, remainingFailCountVarp->dtypep(), 0)}};
             replayStmtsp->addNext(newCountAddsp(flp, remainingFailCountVarp, threadFailCountp));
+            AstNodeStmt* const replayFailsp = V3AssertCommon::cloneAction(failsp, m_actionNames);
             replayStmtsp->addNext(newCountedLoopp(
                 flp, remainingFailCountVarp,
-                newIfAssertFailOn(V3AssertCommon::cloneAction(failsp, m_actionNames),
-                                  assertp->directive(), assertp->userType()),
+                actionsAtStart
+                    ? replayFailsp
+                    : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType()),
                 1));
             if (evalProcp) {
                 // With the evaluation, as it reads what the evaluation steps
@@ -6286,6 +6314,29 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // Run stmtsp once for each count of countp on a tick, in evalProcp, the process evaluating
+    // the assertion, if any, else on senTreep
+    void addGroupReplay(FileLine* flp, AstNodeExpr* countp, AstNodeStmt* stmtsp,
+                        AstSenTree* senTreep, AstAlways* evalProcp) {
+        AstVar* const countVarp = new AstVar{flp, VVarType::MODULETEMP, m_passCountNames.get(""),
+                                             m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        countVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(countVarp);
+        AstNodeStmt* const replayStmtsp
+            = new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, countp};
+        replayStmtsp->addNext(newCountedLoopp(flp, countVarp, stmtsp, 0));
+        if (evalProcp) {
+            // With the evaluation, as it reads what the evaluation steps
+            replayStmtsp->foreachAndNext([](AstNodeVarRef* refp) {
+                refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
+            });
+            evalProcp->addStmtsp(replayStmtsp);
+            VL_DO_DANGLING(senTreep->deleteTree(), senTreep);
+        } else {
+            m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS, senTreep, replayStmtsp));
+        }
+    }
+
     // Run the fail action of an assertion at the end of simulation once for each attempt
     // failing there; the fail control acts at the start of an attempt (IEEE 1800-2023 20.11)
     void addPendingFailActions(AstAssert* const assertp, AstNodeExpr* const countp,
@@ -6338,27 +6389,33 @@ class AssertNfaVisitor final : public VNVisitor {
         // Its actions run in the Reactive region, see finishDirective
         makeActionsReactive(assertp, senTreep);
         if (assertAssertp) {
+            // The counts are of the attempts started with the actions on (IEEE 1800-2023
+            // 20.11), so the actions are not gated again by the controls on the tick
+            assertAssertp->failsGated(true);
             attachActionHandlers(assertAssertp, nullptr, senTreep->cloneTree(false), failCountp,
-                                 counts.inEvalProc ? m_evalProcp : nullptr);
-            // Each attempt passing runs the pass action, under the pass control of its kind
+                                 counts.inEvalProc ? m_evalProcp : nullptr, true);
+            // Each attempt passing runs the pass action, of those started with the pass control
+            // of its kind on
+            VL_DO_DANGLING(nonvacuousPassCountp->deleteTree(), nonvacuousPassCountp);
             if (assertAssertp->passsp()) {
-                const auto gatedCountp = [&](bool vacuous, AstNodeExpr* countp) {
-                    return new AstCond{
-                        flp,
-                        assertPassOnCond(flp, assertp->userType(), assertp->directive(), vacuous),
-                        countp, newTypedConstp(flp, u32DTypep(), 0)};
-                };
-                addCountedPassActions(
-                    assertAssertp,
-                    new AstAdd{
-                        flp, gatedCountp(false, nonvacuousPassCountp->cloneTreePure(false)),
-                        gatedCountp(true, new AstSub{flp, passCountp, nonvacuousPassCountp})});
+                addCountedPassActions(assertAssertp, passCountp, true);
             } else {
                 VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
-                VL_DO_DANGLING(nonvacuousPassCountp->deleteTree(), nonvacuousPassCountp);
             }
         } else {
             VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
+            // Its pass statement runs for the attempts started with the pass action on (IEEE
+            // 1800-2023 20.11), not gated again, while its hits count all
+            AstNodeExpr* const onCountp = counts.nonvacuousPassOnCountp;
+            if (assertp->passsp()) {
+                AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
+                // What V3Assert gates in its place, its hits counted, as of a pass statement
+                assertp->addPasssp(new AstComment{flp, "Pass statement replayed by attempt"});
+                addGroupReplay(flp, onCountp, passsp, senTreep->cloneTree(false),
+                               counts.inEvalProc ? m_evalProcp : nullptr);
+            } else {
+                VL_DO_DANGLING(onCountp->deleteTree(), onCountp);
+            }
         }
         AstNode* const innerPropp = propp->propp();
         innerPropp->replaceWith(outputp);
