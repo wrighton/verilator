@@ -13,7 +13,8 @@
 // An attempt of a repetition after a ranged delay, a goto repetition or a repetition without a
 // maximum fails when every candidate misses (IEEE 1800-2023 16.7, 16.9.2). A miss of one
 // candidate rejects, so an attempt with several missing candidates is counted more than once
-// (known limit), but no failure is missed.
+// (known limit), and, as candidates of several attempts share a state, the failure of an attempt
+// can also be missed (known limit).
 module t;
   localparam int NCYC = 60;
   logic clk = 0;
