@@ -18,9 +18,9 @@ test.compile(verilator_flags2=['--stats'])
 
 test.execute()
 
-# One read each in ItemFirst, CfgFirst, Selected, TwoCfgs, DerivedHolder and HolderRead, and
-# the four of Node's constraints in Chain; the guarded read in Guarded, and the read in Chain's
-# index, are state values
-test.file_grep(test.stats, r'Randomize, State reads of objects of rand class handles\s+(\d+)', 10)
+# One read each in ItemFirst, CfgFirst, Selected, TwoCfgs, DerivedHolder, HolderRead and
+# Guarded, the four of Node's constraints in Chain, the ten of Guards, the three of ExprReads
+# and the three of SelfGuard; the read in Chain's index is a state value
+test.file_grep(test.stats, r'Randomize, State reads of objects of rand class handles\s+(\d+)', 27)
 
 test.passes()
