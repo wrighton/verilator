@@ -993,8 +993,30 @@ AstNode* AstNode::cloneTree(bool cloneNextLink, bool needPure) {
     return newp;
 }
 
+// Whether nodep is impure only by the values its reads evaluate once, which a copy of a read
+// reads too (see AstExprStmt::evaluatesOnce), so that copying it adds no side effect
+static bool impureByEvaluatedOnce(AstNode* nodep) {
+    if (const AstExprStmt* const stmtp = VN_CAST(nodep, ExprStmt)) {
+        if (stmtp->evaluatesOnce()) return stmtp->resultp()->isPure();
+    }
+    std::vector<AstExprStmt*> oncesp;
+    AstNode* const copyp = nodep->cloneTree(false);
+    copyp->foreach([&](AstExprStmt* stmtp) {
+        if (stmtp->evaluatesOnce()) oncesp.push_back(stmtp);
+    });
+    // Inner ones first, as an outer one's statements are deleted with it
+    for (auto it = oncesp.rbegin(); it != oncesp.rend(); ++it) {
+        AstExprStmt* const stmtp = *it;
+        stmtp->replaceWith(stmtp->resultp()->unlinkFrBack());
+        VL_DO_DANGLING(stmtp->deleteTree(), stmtp);
+    }
+    const bool pure = !oncesp.empty() && copyp->isPure();
+    VL_DO_DANGLING(copyp->deleteTree(), copyp);
+    return pure;
+}
+
 void AstNode::purityCheck() {
-    if (VL_UNLIKELY(!isPure())) {
+    if (VL_UNLIKELY(!isPure()) && !impureByEvaluatedOnce(this)) {
         this->v3warn(SIDEEFFECT,
                      "Expression side effect may be mishandled\n"
                          << this->warnMore()
