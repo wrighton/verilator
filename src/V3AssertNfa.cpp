@@ -3478,6 +3478,22 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         AstVar* const pendingp = newVarp("__pending", vecDTypep);
         AstVar* const olderp = newVarp("__older", u32DTypep);
+        // An $assertkill ends the attempts in flight (IEEE 1800-2023 20.11), so the state reads
+        // as empty on the tick its count is not acknowledged by the clock yet, read where the
+        // clock evaluates the assertion, after a procedure on the clock event controlling it.
+        // The evaluation and the attempt starting on that tick are as on any other.
+        AstVar* const killVarp = newVarp("__kill", u32DTypep);
+        const auto killedNowp = [&]() -> AstNodeExpr* {
+            AstNodeExpr* const newp
+                = new AstNeq{flp, readp(killVarp),
+                             assertKillGet(flp, assertp->userType(), assertp->directive())};
+            newp->dtypeSetBit();
+            return newp;
+        };
+        const auto stateReadp = [&](AstVar* varp) -> AstNodeExpr* {
+            AstNodeExpr* const zerop = varp == olderp ? u32Constp(0) : vecp(0);
+            return condp(killedNowp(), zerop, readp(varp));
+        };
 
         // This tick: the operands holding, and the offsets where an evaluation matches or fails,
         // the evaluation started on this tick having all operands
@@ -3488,7 +3504,8 @@ class AssertNfaVisitor final : public VNVisitor {
         for (size_t i = 0; i < operands.size(); ++i) {
             const int length = operands[i].length;
             const uint32_t validBits = length == 31 ? 0xffffffffU : ((1U << (length + 1)) - 1);
-            AstNodeExpr* const livep = vandp(vorp(readp(liveps[i]), vecp(1)), vecp(validBits));
+            AstNodeExpr* const livep
+                = vandp(vorp(stateReadp(liveps[i]), vecp(1)), vecp(validBits));
             AstNodeExpr* const checkp = newAlwaysChecksp(flp, operands[i], width);
             checkp->dtypeFrom(vecDTypep);
             holdps.push_back(newVarp("__hold" + cvtToStr(i), vecDTypep));
@@ -3508,18 +3525,25 @@ class AssertNfaVisitor final : public VNVisitor {
             addComb(failedp, vorp(readp(failedp), shiftLp(readp(failedp), amount)));
         }
         // The failed attempts: the pending attempts started no later than the latest evaluation
-        // failing, so those started d ticks ago if an evaluation fails at offset d or lower
-        AstNodeExpr* const startedp = vorp(readp(pendingp), vecp(1));
-        AstNodeExpr* const killedp = new AstCountOnes{flp, vandp(startedp, readp(failedp))};
+        // failing, so those started d ticks ago if an evaluation fails at offset d or lower. The
+        // attempt starting on this tick, see below, fails with any evaluation failing.
+        AstNodeExpr* const killedp
+            = new AstCountOnes{flp, vandp(stateReadp(pendingp), readp(failedp))};
         AstNodeExpr* countp
-            = addp(condp(anyp(readp(failp)), readp(olderp), u32Constp(0)), killedp);
+            = addp(condp(anyp(readp(failp)), stateReadp(olderp), u32Constp(0)), killedp);
         // None on a tick the disable condition disables the attempts
         if (disableExprp) { countp = condp(disablep(), u32Constp(0), countp); }
         AstVar* const countVarp = newVarp("__fails", u32DTypep);
         addComb(countVarp, countp);
         // The attempts not failing
         AstVar* const survivep = newVarp("__survive", vecDTypep);
-        addComb(survivep, vandp(vorp(readp(pendingp), vecp(1)), vnotp(readp(failedp))));
+        addComb(survivep, vandp(stateReadp(pendingp), vnotp(readp(failedp))));
+        // An attempt starts on this tick while the assertion is on
+        const auto startNowp = [&]() -> AstNodeExpr* {
+            return assertOnCond(flp, assertp->userType(), assertp->directive());
+        };
+        const auto anyFailp
+            = [&]() -> AstNodeExpr* { return new AstSel{flp, readp(failedp), 0, 1}; };
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, combsp));
 
         // Next tick: the evaluation started d ticks ago moves to offset d + 1, with the operands
@@ -3535,11 +3559,17 @@ class AssertNfaVisitor final : public VNVisitor {
                 liveps[i],
                 shiftLp(vandp(readp(holdps[i]), vnotp(vorp(readp(matchVarp), vecp(endBit)))), 1));
         }
-        addUpdate(pendingp, shiftLp(readp(survivep), 1));
+        addUpdate(
+            pendingp,
+            shiftLp(vorp(readp(survivep),
+                         condp(new AstLogAnd{flp, startNowp(), new AstLogNot{flp, anyFailp()}},
+                               vecp(1), vecp(0))),
+                    1));
         AstNodeExpr* const lastp = new AstSel{flp, readp(survivep), width - 1, 1};
         AstNodeExpr* const lastU32p = new AstExtend{flp, lastp, 32};
         lastU32p->dtypeFrom(u32DTypep);
-        addUpdate(olderp, addp(condp(anyp(readp(failp)), u32Constp(0), readp(olderp)), lastU32p));
+        addUpdate(olderp,
+                  addp(condp(anyp(readp(failp)), u32Constp(0), stateReadp(olderp)), lastU32p));
         // A disable condition clears the attempts, also when it holds between ticks
         // (IEEE 1800-2023 16.12)
         const auto clearsp = [&]() {
@@ -3554,6 +3584,10 @@ class AssertNfaVisitor final : public VNVisitor {
             return stmtsp;
         };
         if (disableExprp) { updatesp = new AstIf{flp, disablep(), clearsp(), updatesp}; }
+        // The clock acknowledges the count of the kills, as emitKillAckNba
+        updatesp->addNext(
+            new AstAssignDly{flp, new AstVarRef{flp, killVarp, VAccess::WRITE},
+                             assertKillGet(flp, assertp->userType(), assertp->directive())});
         m_modp->addStmtsp(
             newAssertAlways(flp, VAlwaysKwd::ALWAYS, senTreep->cloneTree(false), updatesp));
         if (disableVarp) {
@@ -3564,9 +3598,16 @@ class AssertNfaVisitor final : public VNVisitor {
                                 clearsp()));
         }
 
-        AstNodeExpr* const outputp = new AstEq{flp, readp(countVarp), u32Constp(0)};
+        // The failures of the attempts in flight, and of the one starting on this tick
+        const auto failCountp = [&]() -> AstNodeExpr* {
+            AstNodeExpr* newFailp
+                = condp(new AstLogAnd{flp, startNowp(), anyFailp()}, u32Constp(1), u32Constp(0));
+            if (disableExprp) newFailp = condp(disablep(), u32Constp(0), newFailp);
+            return addp(readp(countVarp), newFailp);
+        };
+        AstNodeExpr* const outputp = new AstEq{flp, failCountp(), u32Constp(0)};
         outputp->dtypeSetBit();
-        finishDirective(assertp, parts, senTreep, outputp, nullptr, nullptr, readp(countVarp));
+        finishDirective(assertp, parts, senTreep, outputp, nullptr, nullptr, failCountp());
         return true;
     }
 
