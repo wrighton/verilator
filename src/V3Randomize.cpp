@@ -4985,7 +4985,10 @@ class RandomizeVisitor final : public VNVisitor {
                 withCapturep = std::make_unique<CaptureVisitor>(withp->exprp(), m_modp, nullptr);
                 withCapturep->addFunctionArguments(randomizeFuncp);
                 AstNodeExpr* const solverCallp = m_solverp->lowerStdRandomizeWith(
-                    nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp);
+                    nodep, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(), stdrandp,
+                    [&](AstVar* const okVarp, AstNodeExpr* const exprp) {
+                        return newBasicStdRandStmtsp(fl, stdrandp, okVarp, exprp);
+                    });
                 AstVar* const fvarp = randomizeFuncp->fvarp();
                 AstNodeExpr* const andExprp
                     = new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, solverCallp};

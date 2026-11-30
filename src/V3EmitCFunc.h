@@ -1065,9 +1065,9 @@ public:
         if (nodep->method() == VCMethod::RANDOMIZER_HARD
             || nodep->method() == VCMethod::RANDOMIZER_SOFT) {
             // Pins are (constraint, variables) or (constraint, variables, filename, line,
-            // source); the filename is located by position below
+            // source, column); the filename is located by position below
             const size_t npins = nodep->pinspList().size();
-            UASSERT_OBJ(npins == 2 || npins == 5, nodep, "Unexpected hard()/soft() pin layout");
+            UASSERT_OBJ(npins == 2 || npins == 6, nodep, "Unexpected hard()/soft() pin layout");
         }
         puts("(");
         if (nodep->method() == VCMethod::EVENT_IS_TRIGGERED) puts("vlSymsp->__Vm_evalStamp");
