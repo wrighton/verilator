@@ -18,16 +18,17 @@ test.compile(make_top_shell=False,
              make_main=False,
              verilator_flags2=[
                  "--exe", "--vpi", "--assert", "--timing", "--stats", "-fico-public-change-detect",
-                 test.pli_filename, "-CFLAGS -DTEST_IN_EVERY=0", "-CFLAGS -DTEST_PUB_DETECT=0"
+                 test.pli_filename, "-CFLAGS -DTEST_IN_EVERY=0",
+                 "-CFLAGS -DTEST_IN_EFFECTS_EVERY=1", "-CFLAGS -DTEST_PUB_DETECT=0"
              ],
              threads=(2 if test.vltmt else 1))
 
 test.execute()
 
 # Every result is as without the option: the expectations are those of the logic evaluated as
-# without it. The top level inputs keep their change detection, also those feeding logic reading
-# hidden state.
-test.file_grep(test.stats, r"Scheduling, 'ico' change detect triggers\s+(\d+)", 7)
+# without it. The top level inputs feeding logic that does more than compute values have no
+# change detection, as with --vpi it is only there for the option.
+test.file_grep(test.stats, r"Scheduling, 'ico' change detect triggers\s+(\d+)", 3)
 test.file_grep(test.stats, r"Scheduling, 'ico' inputs feeding hidden state reads\s+(\d+)", 4)
 test.file_grep(test.stats, r"Scheduling, 'ico' public variable change detects\s+(\d+)", 23)
 test.file_grep(test.stats, r"Scheduling, 'ico' time reads change detected\s+(\d+)", 3)
