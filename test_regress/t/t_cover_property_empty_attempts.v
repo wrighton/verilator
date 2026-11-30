@@ -91,9 +91,8 @@ module t (
           int m;
           m = firstMatch(i, s);
           if (m >= 0 && m <= END) ++exp[i][m];
-          // An implication of a consequent of fixed checks succeeds vacuously on the start tick
-          // of an attempt without c
-          if (i == 6 && !hc[s]) ++exp[i][s];
+          // An implication succeeds vacuously on the start tick of an attempt without c
+          if (i != 4 && !hc[s]) ++exp[i][s];
         end
       end
       for (int i = 0; i < ROWS; ++i) begin
