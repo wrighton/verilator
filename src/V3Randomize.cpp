@@ -1234,6 +1234,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
     // The class-static cycle state of each static randc variable
     std::unordered_map<const AstVar*, AstVar*> m_staticRandcVars;
+    bool m_hasStaticRandc = false;  // The design has a static randc variable
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Per-handle-type pre/post virtual wrapper presence
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
@@ -1635,6 +1636,11 @@ class RandomizeVisitor final : public VNVisitor {
         return pair.first->second;
     }
 
+    // Statement flagging the next randomize() call as by an object holding the object, so it
+    // continues the holder's call for the static randc variables (VlRandcCall); nullptr if none
+    AstNodeStmt* newMemberRandcCallp(FileLine* const fl) const {
+        return m_hasStaticRandc ? new AstCStmt{fl, "VlRandcCall::member();"} : nullptr;
+    }
     AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp, AstClass* const varClassp) {
         // Might be called multiple times on same var, if var is referenced in class extends,
         // If so, each is randomized separately, so the select lands in the extending class
@@ -1783,7 +1789,7 @@ class RandomizeVisitor final : public VNVisitor {
                 new AstAnd{fl, new AstVarRef{fl, outputVarp, VAccess::READ}, callp}};
             return new AstIf{
                 fl, new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
-                assignp};
+                AstNode::addNextNull(newMemberRandcCallp(fl), assignp)};
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
             return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
         } else if (AstQueueDType* const queueDtp = VN_CAST(memberDtp, QueueDType)) {
@@ -1829,7 +1835,11 @@ class RandomizeVisitor final : public VNVisitor {
             AstCExpr* const cexprp = new AstCExpr{fl};
             cexprp->add(new AstVarRef{fl, VN_CAST(randcVarp->user2p(), NodeModule), randcVarp,
                                       VAccess::READWRITE});
-            cexprp->add(".randomize(__Vm_rng)");
+            // A static randc variable takes one value in a call, however many objects of its
+            // class the call randomizes
+            cexprp->add(randcVarp->lifetime().isStatic()
+                            ? ".randomizeOnce(__Vm_rng, VlRandcCall::call())"
+                            : ".randomize(__Vm_rng)");
             cexprp->dtypep(dtypep);
             return cexprp;
         }
@@ -2179,12 +2189,15 @@ class RandomizeVisitor final : public VNVisitor {
                 callp->dtypeFrom(memberFuncp);
                 AstVarRef* const basicFvarRefReadp = basicFvarRefp->cloneTree(false);
                 basicFvarRefReadp->access(VAccess::READ);
+                AstNodeStmt* const assignp = new AstAssign{
+                    fl, basicFvarRefp->cloneTree(false), new AstAnd{fl, basicFvarRefReadp, callp}};
                 AstIf* const assignIfNotNullp = new AstIf{
                     fl,
                     new AstNeq{fl, new AstVarRef{fl, classp, memberVarp, VAccess::READ},
                                new AstConst{fl, AstConst::Null{}}},
-                    new AstAssign{fl, basicFvarRefp->cloneTree(false),
-                                  new AstAnd{fl, basicFvarRefReadp, callp}}};
+                    memberVarp->globalConstrained()
+                        ? assignp
+                        : AstNode::addNextNull(newMemberRandcCallp(fl), assignp)};
                 basicRandomizep->addStmtsp(wrapIfRandMode(nodep, memberVarp, assignIfNotNullp));
             } else {
                 AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep, classp);
@@ -2460,6 +2473,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const randomizep = V3Randomize::newRandomizeFunc(m_memberMap, nodep);
         AstVar* const fvarp = randomizep->fvarp();
         AstVar* const randModeVarp = RandModeVars::randModeVarp(nodep);
+        if (m_hasStaticRandc) randomizep->addStmtsp(new AstCStmt{fl, "VlRandcCall::enter();"});
         addPrePostCall(nodep, randomizep, "pre_randomize");
 
         // Call nested pre_randomize on rand class-type members (IEEE 18.4.1)
@@ -2793,6 +2807,9 @@ class RandomizeVisitor final : public VNVisitor {
 
         AstFunc* const randomizeFuncp = V3Randomize::newRandomizeFunc(
             m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
+        if (m_hasStaticRandc) {
+            randomizeFuncp->addStmtsp(new AstCStmt{nodep->fileline(), "VlRandcCall::enter();"});
+        }
 
         // A base-handle `randomize() with` must still reach a derived
         // pre/post_randomize. Route them through per-class virtual wrappers
@@ -2878,6 +2895,10 @@ public:
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
                                                            deleter())} {
         createRandomizeClassVars(nodep);
+        // randomize() then counts its calls, see newRandValue()
+        m_hasStaticRandc = nodep->exists([](const AstVar* const varp) {
+            return varp->isRandC() && varp->lifetime().isStatic();
+        });
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
         // only a leaf owned by the constraint's own class: a leaf reached through
