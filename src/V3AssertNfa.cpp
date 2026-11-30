@@ -11266,6 +11266,26 @@ class AssertNfaVisitor final : public VNVisitor {
         return waitingAntecedent(parts) && oneThreadPerAttempt(parts.triggerExprp, false)
                && oneThreadPerConsequent(bodyp);
     }
+    // Whether nodep has a wait with no length bound: a goto or nonconsecutive repetition, or a
+    // consecutive repetition or cycle delay with no upper bound
+    static bool hasUnboundedWait(const AstNode* nodep) {
+        return nodep->exists([](const AstNode* np) {
+            const AstDelay* const delayp = VN_CAST(np, Delay);
+            const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+            return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
+                   || (delayp && delayp->isUnbounded());
+        });
+    }
+    // Whether a sequence has, below the 'or's at its top, an 'or' of an operand of no length
+    // bound, which the lowering per attempt does not take
+    static bool hasInnerUnboundedOr(const AstNodeExpr* nodep) {
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return hasInnerUnboundedOr(orp->lhsp()) || hasInnerUnboundedOr(orp->rhsp());
+        }
+        return nodep->exists([](const AstSOr* orp) {
+            return hasUnboundedWait(orp->lhsp()) || hasUnboundedWait(orp->rhsp());
+        });
+    }
     // True if the merged automaton does not tell the attempts of a property apart, which
     // attempt groups do: of a waiting antecedent, unless it counts the failures of a
     // property without a pass action; or of a consequent, or the sequence of a sequence
@@ -11309,19 +11329,20 @@ class AssertNfaVisitor final : public VNVisitor {
             && bodyp->exists([&](const AstSOr* orp) { return multiCycleOrp(orp); })) {
             return true;
         }
-        const auto unboundedp = [](const AstNode* np) {
-            const AstDelay* const delayp = VN_CAST(np, Delay);
-            const AstSConsRep* const repp = VN_CAST(np, SConsRep);
-            return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
-                   || (delayp && delayp->isUnbounded());
-        };
+        // A sequence 'or' of an operand of no length bound inside another operator, which the
+        // merged automaton does not lower, as it would not see an attempt in which every operand
+        // fails (IEEE 1800-2023 16.9.7)
+        if (!parts.isFollowedBy
+            && hasInnerUnboundedOr(parts.hasImplication ? bodyp : parts.seqExprp)) {
+            return true;
+        }
         return parts.seqExprp->exists([&](const AstNode* np) {
             const AstSExpr* const sexprp = VN_CAST(np, SExpr);
             // A bounded ranged delay before an element without a length bound, whose
             // candidates the merged automaton rejects on their own misses, see applyRangeDelay
             const AstDelay* const rangep = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
             if (rangep && rangep->isRangeDelay() && !rangep->isUnbounded()
-                && sexprp->exprp()->exists(unboundedp)) {
+                && hasUnboundedWait(sexprp->exprp())) {
                 return true;
             }
             if (sexprp && sexprp->preExprp()) {
@@ -11339,7 +11360,7 @@ class AssertNfaVisitor final : public VNVisitor {
                            && (hasPassAction || isCover || !delayp || !delayp->isUnbounded()));
             }
             if (const AstSIntersect* const isectp = VN_CAST(np, SIntersect)) {
-                return isectp->lhsp()->exists(unboundedp) || isectp->rhsp()->exists(unboundedp);
+                return hasUnboundedWait(isectp->lhsp()) || hasUnboundedWait(isectp->rhsp());
             }
             return false;
         });
