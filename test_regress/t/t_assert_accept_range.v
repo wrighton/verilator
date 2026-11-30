@@ -9,8 +9,8 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// An accept_on accepting attempts waiting in a range runs the pass action for each
-// (IEEE 1800-2023 16.12.14, 16.14.1).
+// An accept_on accepting attempts waiting in a range runs the pass action for each, as do the
+// attempts completing together in the range (IEEE 1800-2023 16.12.14, 16.14.1).
 
 module t;
   bit clk = 0;
@@ -31,12 +31,25 @@ module t;
   assert property (@(posedge clk) sync_accept_on (r) (b ##[1:2] a)) ++seqPasses;
   else;
 
+  // The attempts of ticks 0 and 1 both complete on tick 2, where r2 does not hold; those of
+  // ticks 2 and 3 pass vacuously
+  wire a2 = cyc == 2;
+  bit r2 = 0;
+  int completedPasses = 0;
+  int seqCompletedPasses = 0;
+  assert property (@(posedge clk) accept_on (r2) (e |-> (b ##[1:2] a2))) ++completedPasses;
+  else;
+  assert property (@(posedge clk) sync_accept_on (r2) (b ##[1:2] a2)) ++seqCompletedPasses;
+  else;
+
   initial begin
     repeat (4) @(posedge clk);
     @(negedge clk);
     `checkd(passes, 4);
     // The attempts of ticks 0 to 2, accepted on tick 2
     `checkd(seqPasses, 3);
+    `checkd(completedPasses, 4);
+    `checkd(seqCompletedPasses, 2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
