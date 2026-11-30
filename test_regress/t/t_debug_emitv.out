@@ -1769,6 +1769,11 @@ module t;
                                                                  + 
                                                                  32'h1);
     end
+    /* generate */ begin : p_nested
+        initial begin
+            $display("nested");
+        end
+    end : p_nested
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
     QData __VstreamWarned_273__0;
