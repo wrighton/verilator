@@ -365,6 +365,13 @@ static AstAlways* newAssertAlways(FileLine* flp, VAlwaysKwd kwd, AstSenTree* sen
 //######################################################################
 // NFA Builder
 
+// Lengths of subexpressions, kept by a pass asking for those of nested operands
+struct SvaLengthCache final {
+    std::unordered_map<const AstNode*, int> lengths;  // fixedLength of each node asked for
+    std::unordered_map<const AstNode*, bool> oneLengths;  // hasOneLength of an 'and', 'intersect'
+    size_t calls = 0;  // Calls of fixedLength and hasOneLength, bounding their work
+};
+
 class SvaNfaBuilder final {
     SvaGraph& m_graph;  // NFA graph being built
     AstNodeModule* const m_modp;  // Module to receive hoisted sampled-prop temps
@@ -431,7 +438,7 @@ class SvaNfaBuilder final {
     //  - Unbounded waits ##[M:$]             -> infinite/variable
     //  - ConsRep / SGotoRep / SAnd / SOr     -> defer (rare in intersect)
     //  - SIntersect nested in SIntersect     -> defer
-    static int fixedLength(AstNodeExpr* nodep) {
+    static int fixedLengthOf(AstNodeExpr* nodep, SvaLengthCache* cachep) {
         if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
             AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
             if (!delayp || !delayp->isCycleDelay()) return -1;
@@ -447,28 +454,28 @@ class SvaNfaBuilder final {
             }
             int preLen = 0;
             if (AstNodeExpr* const prep = sexprp->preExprp()) {
-                preLen = fixedLength(prep);
+                preLen = fixedLength(prep, cachep);
                 if (preLen < 0) return -1;  // LCOV_EXCL_LINE
             }
-            const int bodyLen = fixedLength(sexprp->exprp());
+            const int bodyLen = fixedLength(sexprp->exprp(), cachep);
             if (bodyLen < 0) return -1;  // LCOV_EXCL_LINE
             return preLen + delayCycles + bodyLen;
         }
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
-            return fixedLength(throughp->rhsp());
+            return fixedLength(throughp->rhsp(), cachep);
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
             // Alternatives must share one end cycle; buildSWithin relies on
             // this to pair the OR with an SIntersect.
-            const int lhsLen = fixedLength(orp->lhsp());
-            const int rhsLen = fixedLength(orp->rhsp());
+            const int lhsLen = fixedLength(orp->lhsp(), cachep);
+            const int rhsLen = fixedLength(orp->rhsp(), cachep);
             if (lhsLen < 0 || rhsLen < 0 || lhsLen != rhsLen) return -1;
             return lhsLen;
         }
         if (AstSWithin* const withinp = VN_CAST(nodep, SWithin)) {
             // `seq1 within seq2` ends at seq2's end cycle (IEEE 16.9.10).
-            const int lhsLen = fixedLength(withinp->lhsp());
-            const int rhsLen = fixedLength(withinp->rhsp());
+            const int lhsLen = fixedLength(withinp->lhsp(), cachep);
+            const int rhsLen = fixedLength(withinp->rhsp(), cachep);
             if (lhsLen < 0 || rhsLen < 0 || lhsLen > rhsLen) return -1;
             return rhsLen;
         }
@@ -480,6 +487,17 @@ class SvaNfaBuilder final {
         // LCOV_EXCL_STOP
         // Plain boolean expression (no SVA constructs) -- 0 cycles.
         return 0;
+    }
+    // The length of every match of nodep, as fixedLengthOf, kept in *cachep if given
+    static int fixedLength(AstNodeExpr* nodep, SvaLengthCache* cachep = nullptr) {
+        if (!cachep) return fixedLengthOf(nodep, nullptr);
+        ++cachep->calls;
+        // Not one emplace: the operands' lengths are inserted first, which may rehash
+        const auto it = cachep->lengths.find(nodep);
+        if (it != cachep->lengths.end()) return it->second;
+        const int length = fixedLengthOf(nodep, cachep);
+        cachep->lengths.emplace(nodep, length);
+        return length;
     }
 
     // Contiguous match-length range [lo,hi] for an operand whose length varies
@@ -1670,6 +1688,106 @@ class SvaNfaBuilder final {
     }
 
 public:
+    // True if the matches of nodep have one length
+    static bool hasOneLength(AstNodeExpr* nodep, SvaLengthCache* cachep) {
+        // An 'and' or 'intersect' of such operands also matches at most once
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
+            ++cachep->calls;
+            const auto it = cachep->oneLengths.find(nodep);
+            if (it != cachep->oneLengths.end()) return it->second;
+            AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            const bool oneLength
+                = hasOneLength(biopp->lhsp(), cachep) && hasOneLength(biopp->rhsp(), cachep);
+            cachep->oneLengths.emplace(nodep, oneLength);
+            return oneLength;
+        }
+        return fixedLength(nodep, cachep) >= 0;
+    }
+    // True if nodep is a cycle delay without a maximum, whose first match is a goto repetition
+    static bool isUnboundedDelay(const AstNodeExpr* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        return delayp && delayp->isCycleDelay() && delayp->isUnbounded();
+    }
+    // True if nodep holds a statement, as a sequence match item
+    static bool hasExprStmt(const AstNode* nodep) {
+        return nodep->exists([](const AstExprStmt*) { return true; });
+    }
+    // A boolean without a side effect or a match item, which a lowering may clone
+    static bool isPureBoolean(AstNodeExpr* nodep) {
+        return isPlainBoolean(nodep) && nodep->isPure() && !hasExprStmt(nodep);
+    }
+    // True if first_match(exprp) lowers to a sequence of only its first end. A wait of a
+    // bounded number of ticks is a range of repetitions, which no later element may follow.
+    static bool canFirstMatch(AstNodeExpr* exprp, bool followed, SvaLengthCache* cachep) {
+        if (const AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+            // x[*m:n] first matches as x[*m]
+            return isPureBoolean(repp->exprp()) && getConstUInt(repp->countp());
+        }
+        // x[->m:n] first matches as x[->m]
+        if (const AstSGotoRep* const repp = VN_CAST(exprp, SGotoRep)) {
+            return isPureBoolean(repp->exprp());
+        }
+        // x[=m:n] first matches on the m-th x, as x[->m]
+        if (const AstSNonConsRep* const repp = VN_CAST(exprp, SNonConsRep)) {
+            return isPureBoolean(repp->exprp()) && getConstUInt(repp->countp());
+        }
+        // `y ##[m:n] x`, y of one length, first matches on the first x from m ticks after y
+        const AstSExpr* const sexprp = VN_CAST(exprp, SExpr);
+        if (!sexprp) return false;
+        const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        AstNodeExpr* const prep = sexprp->preExprp();
+        return delayp && delayp->isCycleDelay() && delayp->isRangeDelay()
+               && (delayp->isUnbounded() || !followed) && isPureBoolean(sexprp->exprp())
+               && (!prep
+                   || (fixedLength(prep, cachep) >= 0 && prep->isPure() && !hasExprStmt(prep)));
+    }
+    // The sequence of only the first end of exprp, which canFirstMatch accepts, built of the
+    // operands of exprp
+    static AstNodeExpr* newFirstMatch(AstNodeExpr* exprp) {
+        FileLine* const flp = exprp->fileline();
+        AstNodeExpr* newp;
+        if (AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+            // x[*1] is x, which an antecedent or a later element then takes as a boolean
+            newp = getConstUInt(repp->countp()) == 1
+                       ? repp->exprp()->unlinkFrBack()
+                       : new AstSConsRep{flp, repp->exprp()->unlinkFrBack(),
+                                         repp->countp()->unlinkFrBack()};
+        } else if (AstSGotoRep* const repp = VN_CAST(exprp, SGotoRep)) {
+            newp = new AstSGotoRep{flp, repp->exprp()->unlinkFrBack(),
+                                   repp->countp()->unlinkFrBack()};
+        } else if (AstSNonConsRep* const repp = VN_CAST(exprp, SNonConsRep)) {
+            newp = new AstSGotoRep{flp, repp->exprp()->unlinkFrBack(),
+                                   repp->countp()->unlinkFrBack()};
+        } else {
+            // `y ##[m:n] x` as `y ##m ((!x)[*0:n-m] ##1 x)`, or without a maximum `y ##m x[->1]`
+            AstSExpr* const sexprp = VN_AS(exprp, SExpr);
+            const AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
+            const unsigned minDelay = getConstUInt(delayp->lhsp());
+            AstNodeExpr* const xp = sexprp->exprp()->unlinkFrBack();
+            if (delayp->isUnbounded()) {
+                newp = new AstSGotoRep{flp, xp, new AstConst{flp, 1U}};
+            } else {
+                AstLogNot* const notp = new AstLogNot{flp, xp->cloneTreePure(false)};
+                notp->dtypeSetBit();
+                AstSConsRep* const waitp = new AstSConsRep{
+                    flp, notp, new AstConst{flp, 0U},
+                    new AstConst{flp, getConstUInt(delayp->rhsp()) - minDelay}, false};
+                waitp->dtypeSetBit();
+                newp
+                    = new AstSExpr{flp, waitp, new AstDelay{flp, new AstConst{flp, 1U}, true}, xp};
+            }
+            AstNodeExpr* const prep = sexprp->preExprp();
+            if (prep || minDelay) {
+                newp->dtypeSetBit();
+                newp = new AstSExpr{flp, prep ? prep->unlinkFrBack() : nullptr,
+                                    new AstDelay{flp, new AstConst{flp, minDelay}, true}, newp};
+            }
+        }
+        newp->dtypeSetBit();
+        return newp;
+    }
+
     // True if the operands of an intersect have no common length by their lengths alone:
     // unequal fixed lengths, or disjoint ranges of lengths (IEEE 1800-2023 16.9.6), where the
     // lowering reports that it never matches
@@ -3730,6 +3848,174 @@ public:
     }
 };
 
+//######################################################################
+// Lower first_match where it changes the matches of a property
+
+class AssertNfaFirstMatchVisitor final : public VNVisitor {
+    // first_match(seq) matches on the first tick a match of seq from its start ends (IEEE
+    // 1800-2023 16.9.8). It is replaced with seq where seq has one length, or ends a sequence
+    // that is a property or an operand of a property operator, as such a property is decided
+    // by its first match; elsewhere with a sequence of only that end, or reported unsupported.
+
+    // NODE STATE
+    //  AstNode::user1()  -> bool.  Visited; an operand put in place of a first_match is not
+    //                       visited again
+    const VNUser1InUse m_inuser1;
+
+    // STATE
+    bool m_inAssertion = false;  // Under an assertion; a declaration is lowered where used
+    bool m_coverSeq = false;  // Under a cover sequence, which counts each match
+    bool m_propSpec = false;  // Visiting the children of an assertion, so its property spec
+    bool m_endsProperty = false;  // The node visited ends a property
+    bool m_followed = false;  // A later element of a sequence follows the node visited
+    // Lengths of the operands asked for; nodes are deleted with the visitor, so a key stays one
+    // node
+    SvaLengthCache m_lengths;
+    size_t m_statLowered = 0;  // first_match replaced with a sequence of only its first end
+    size_t m_statRemoved = 0;  // first_match replaced with its operand, deciding the same
+    size_t m_statVisits = 0;  // Nodes visited, again or not, bounding the work of the pass
+
+    // METHODS
+    // True if nodep is a property operator, whose operands are properties
+    static bool isPropertyOperator(const AstNode* nodep) {
+        return VN_IS(nodep, LogNot) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
+               || VN_IS(nodep, Until) || VN_IS(nodep, Eventually) || VN_IS(nodep, PropAlways)
+               || VN_IS(nodep, AbortOn);
+    }
+    // Iterate nodep and its next siblings, with the given context
+    void iterateWith(AstNode* nodep, bool endsProperty, bool followed) {
+        VL_RESTORER(m_propSpec);
+        VL_RESTORER(m_endsProperty);
+        VL_RESTORER(m_followed);
+        m_propSpec = false;
+        m_endsProperty = endsProperty;
+        m_followed = followed;
+        iterateAndNextNull(nodep);
+    }
+    // The lowering of nodep, or nullptr to replace it with its operand
+    AstNodeExpr* lowerFirstMatch(AstSFirstMatch* nodep, bool endsProperty, bool followed) {
+        AstNodeExpr* const exprp = nodep->exprp();
+        if (!m_inAssertion || endsProperty || SvaNfaBuilder::hasOneLength(exprp, &m_lengths)) {
+            return nullptr;
+        }
+        // A cover sequence ignores a goto repetition, as of a delay without a maximum, so
+        // there all the matches of that, or of an operand that is not lowered, are counted, as
+        // before, rather than not build (known limit)
+        if (m_coverSeq && SvaNfaBuilder::isUnboundedDelay(exprp)) return nullptr;
+        if (SvaNfaBuilder::canFirstMatch(exprp, followed, &m_lengths)) {
+            ++m_statLowered;
+            return SvaNfaBuilder::newFirstMatch(exprp);
+        }
+        if (m_coverSeq) return nullptr;
+        const AstSConsRep* const repp = VN_CAST(exprp, SConsRep);
+        if (repp && VN_AS(repp->countp(), Const)->isZero()) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: first_match of a repetition with an empty"
+                                         " match (IEEE 1800-2023 16.9.8).");
+        } else if (SvaNfaBuilder::canFirstMatch(exprp, false, &m_lengths)) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: first_match of a bounded ranged cycle"
+                                         " delay followed by another sequence element"
+                                         " (IEEE 1800-2023 16.9.8).");
+        } else {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: first_match before the end of a property, other than"
+                          " of a repetition or a ranged cycle delay of a boolean without side"
+                          " effects (IEEE 1800-2023 16.9.8).");
+        }
+        // The match items of the operand are checked on; else nothing more is reported of it
+        if (!exprp->isPure() || SvaNfaBuilder::hasExprStmt(exprp)) return nullptr;
+        AstNodeExpr* const errp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
+        errp->dtypeSetBit();
+        return errp;
+    }
+
+    // VISITORS
+    void visit(AstNodeCoverOrAssert* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        VL_RESTORER(m_inAssertion);
+        VL_RESTORER(m_coverSeq);
+        VL_RESTORER(m_propSpec);
+        m_inAssertion = true;
+        const AstCover* const coverp = VN_CAST(nodep, Cover);
+        m_coverSeq = coverp && coverp->isCoverSeq();
+        m_propSpec = true;
+        iterateChildren(nodep);
+    }
+    void visit(AstPropSpec* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        // A sequence that is the property of an assertion is decided by its first match, unlike
+        // that of a cover sequence
+        const bool endsProperty = m_propSpec && !m_coverSeq;
+        iterateWith(nodep->sensesp(), false, false);
+        iterateWith(nodep->disablep(), false, false);
+        iterateWith(nodep->propp(), endsProperty, false);
+        iterateWith(nodep->matchCountp(), false, false);
+    }
+    void visit(AstSExpr* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        // A sequence ends where its last element does
+        iterateWith(nodep->preExprp(), false, true);
+        iterateWith(nodep->delayp(), false, false);
+        iterateWith(nodep->exprp(), m_endsProperty, m_followed);
+    }
+    void visit(AstImplication* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        iterateWith(nodep->lhsp(), false, false);
+        iterateWith(nodep->rhsp(), true, false);
+        iterateWith(nodep->sentreep(), false, false);
+    }
+    void visit(AstSFirstMatch* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        // first_match(first_match(s)) is first_match(s) (IEEE 1800-2023 16.9.8)
+        while (AstSFirstMatch* const innerp = VN_CAST(nodep->exprp(), SFirstMatch)) {
+            innerp->replaceWith(innerp->exprp()->unlinkFrBack());
+            VL_DO_DANGLING(pushDeletep(innerp), innerp);
+        }
+        // Inner ones first, where the operand is: its end is that of nodep
+        const bool endsProperty = m_endsProperty;
+        const bool followed = m_followed;
+        iterateWith(nodep->exprp(), endsProperty, followed);
+        AstNodeExpr* newp = lowerFirstMatch(nodep, endsProperty, followed);
+        if (!newp) {
+            ++m_statRemoved;
+            newp = nodep->exprp()->unlinkFrBack();
+        }
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstNode* nodep) override {
+        ++m_statVisits;
+        if (nodep->user1SetOnce()) return;
+        // An 'or' of sequences, or a clocked sequence, ends where its operands end
+        const bool endsProperty
+            = isPropertyOperator(nodep)
+              || (m_endsProperty && (VN_IS(nodep, SOr) || VN_IS(nodep, SClocked)));
+        VL_RESTORER(m_propSpec);
+        VL_RESTORER(m_endsProperty);
+        VL_RESTORER(m_followed);
+        m_propSpec = false;
+        m_endsProperty = endsProperty;
+        m_followed = false;
+        iterateChildren(nodep);
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit AssertNfaFirstMatchVisitor(AstNetlist* nodep) { iterate(nodep); }
+    ~AssertNfaFirstMatchVisitor() override {
+        V3Stats::addStatSum("Assertions, NFA first_match lowered", m_statLowered);
+        V3Stats::addStatSum("Assertions, NFA first_match removed", m_statRemoved);
+        V3Stats::addStatSum("Assertions, NFA first_match visits", m_statVisits);
+        V3Stats::addStatSum("Assertions, NFA first_match lengths found",
+                            m_lengths.lengths.size() + m_lengths.oneLengths.size());
+        V3Stats::addStatSum("Assertions, NFA first_match length calls", m_lengths.calls);
+    }
+};
+
 }  // namespace
 
 //######################################################################
@@ -4497,23 +4783,8 @@ class AssertNfaVisitor final : public VNVisitor {
         });
     }
 
-    // Drop the first_match of nodep, which the lowering does not support, returning whether it
-    // had one
-    bool dropFirstMatch(AstNode* nodep) {
-        std::vector<AstSFirstMatch*> firstMatchps;
-        nodep->foreach([&](AstSFirstMatch* fmp) { firstMatchps.push_back(fmp); });
-        for (AstSFirstMatch* fmp : firstMatchps) {
-            fmp->replaceWith(fmp->exprp()->unlinkFrBack());
-            VL_DO_DANGLING(pushDeletep(fmp), fmp);
-        }
-        return !firstMatchps.empty();
-    }
-
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         bool groupsOverLimit = false;  // Attempt groups refused it, over their limits
-        // The merged lowering takes first_match(s) as s (known limit), and attempt groups, which
-        // would lose the failures first_match decides, are not used for it
-        const bool hasFirstMatch = dropFirstMatch(assertp);
         if (assertp->immediate()) return;
 
         AstPropSpec* const propp = prepareAssertionProp(assertp);
@@ -4594,7 +4865,9 @@ class AssertNfaVisitor final : public VNVisitor {
         // count the property they lower, not negated
         PropertyParts groupParts = parts;
         groupParts.seqExprp = seqBodyp;
-        if (!propertyControlp && !hasFirstMatch
+        // An assertion that had first_match may take attempt groups: its first_match is lowered
+        // to a sequence ending only at its first match, or removed where that decides as well
+        if (!propertyControlp
             && (negated
                     ? negatedGroups(groupParts)
                     : needsAttemptGroups(groupParts, VN_IS(assertp, Assert) && assertp->passsp(),
@@ -4709,11 +4982,7 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
-    explicit AssertNfaVisitor(AstNetlist* nodep) {
-        iterate(nodep);
-        // Also outside an assertion
-        dropFirstMatch(nodep);
-    }
+    explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
 };
 
 //######################################################################
@@ -4721,6 +4990,7 @@ public:
 
 void V3AssertNfa::assertNfaAll(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":" << endl);
+    { AssertNfaFirstMatchVisitor{nodep}; }
     { AssertNfaVisitor{nodep}; }
     V3Global::dumpCheckGlobalTree("assertnfa", 0, dumpTreeEitherLevel() >= 3);
 }
