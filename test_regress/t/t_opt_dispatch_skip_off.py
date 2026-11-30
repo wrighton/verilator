@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.top_filename = "t/t_opt_dispatch_skip.v"
 
-test.compile(verilator_flags2=['--binary', '--stats'])
+test.compile(verilator_flags2=['--binary', '--stats', '-fno-dispatch-skip'])
 
 test.execute()
 
