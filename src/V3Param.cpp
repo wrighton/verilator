@@ -370,6 +370,8 @@ class ParamProcessor final {
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
     VStringSet m_virtIfaceNames;  // Interfaces with a virtual interface reference
+    // Context of upward references each module specialized for one was copied for, by name
+    std::unordered_map<string, string> m_upwardContexts;
 
     // Scopes declaring the classes named in type values. Valid, as V3Param deletes classes only
     // at its end, adds class specializations next to their classes, and moves or deletes
@@ -3449,13 +3451,19 @@ private:
             }
         }
         // A virtual interface may refer to any instance, so its interface keeps one module
+        string upwardContext;
         if (VN_IS(nodep, Cell) && srcModp->hasUpwardRef()
             && !m_virtIfaceNames.count(srcModp->origName())) {
             // Upward references may resolve differently from each enclosing generate block
             const string& instName = srcModp->someInstanceName();
             const string genPath = instName.substr(0, instName.rfind('.'));
-            longname += "__Vup" + V3Hash{m_modp->name() + genPath}.toString();
-            any_overrides = true;
+            upwardContext = V3Hash{m_modp->name() + genPath}.toString();
+            // A cell visited again already has the copy for its context
+            const auto it = m_upwardContexts.find(srcModp->name());
+            if (it == m_upwardContexts.end() || it->second != upwardContext) {
+                longname += "__Vup" + upwardContext;
+                any_overrides = true;
+            }
         }
 
         UINFO(9,
@@ -3496,6 +3504,9 @@ private:
             relinkPinsByName(pinsp, modInfop->m_modp);
             UINFO(8, "     Done with " << modInfop->m_modp);
             newModp = modInfop->m_modp;
+            if (!upwardContext.empty()) {
+                m_upwardContexts.emplace(newModp->name(), upwardContext);
+            }
         }
 
         const bool cloned = (newModp != srcModp);
