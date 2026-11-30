@@ -1,0 +1,12 @@
+%Error-ENUMVALUE: t/t_class_param_self_other_bad.v:18:9: Implicit conversion to enum 'enum C.T' from 'enum C.T' (IEEE 1800-2023 6.19.3)
+                                                       : ... Suggest use enum's mnemonic, or static cast
+   18 |     x = z;   
+      |         ^
+                  t/t_class_param_self_other_bad.v:16:6: ... Source data type: 'enum C.T'
+   16 |   O::T z;
+      |      ^
+                  t/t_class_param_self_other_bad.v:10:11: ... Target enum data type: 'enum C.T'
+   10 |   typedef enum {
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Error: Exiting due to
