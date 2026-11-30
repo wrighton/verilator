@@ -13,8 +13,6 @@
 // consequent or of a sequence property, or of an antecedent, run and count once for each
 // attempt, at its first match (IEEE 1800-2023 16.9.8, 16.14.1, 16.14.3), as without the
 // first_match. The counts are those of a per-attempt reference; the last rows are without it.
-// Known limit: the merged path counts the passes of attempts ending on one tick once, so
-// first_match(c[*1:3]) |=> d counts as c |=> d does: 115 passes, where 122 attempts pass
 
 module t (
     input clk
@@ -163,7 +161,7 @@ module t (
       `checkd(passes[5], 109);
       `checkd(fails[5], 41);
       `checkd(covers[5], 63);
-      `checkd(passes[6], 115);
+      `checkd(passes[6], 122);
       `checkd(fails[6], 28);
       `checkd(covers[6], 79);
       `checkd(passes[7], 68);
@@ -172,7 +170,7 @@ module t (
       `checkd(passes[8], 116);
       `checkd(fails[8], 35);
       `checkd(covers[8], 73);
-      `checkd(passes[9], 115);
+      `checkd(passes[9], 122);
       `checkd(fails[9], 28);
       `checkd(covers[9], 79);
       $write("*-* All Finished *-*\n");
