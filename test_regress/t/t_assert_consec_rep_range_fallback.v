@@ -10,10 +10,11 @@
 // verilog_format: on
 
 // A consecutive repetition range followed in a property by an element other than '##0' or '##1'
-// and a boolean, or after a ranged cycle delay, keeps the earlier lowering, whose merged end
-// points reject when one count fails a later element while another count may still match
-// (IEEE 1800-2023 16.9.2). The checks pin the current failure counts, and each comment gives
-// the attempts that fail.
+// and a boolean keeps the earlier lowering, whose merged end points reject when one count fails a
+// later element while another count may still match (IEEE 1800-2023 16.9.2). After a ranged
+// cycle delay it is lowered as an 'or' of its counts, whose attempts fail as they should. The
+// checks pin the current failure counts, and each comment gives the attempts that fail, as a
+// per-attempt reference model counts them.
 
 module t (
     input clk
@@ -48,10 +49,10 @@ module t (
   // Known limit: 26 failures, where 22 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> ((!e)[*1:3] ##0 c ##1 d))
   else ++fails[4];
-  // Known limit: 29 failures, where 23 attempts fail
+  // 23 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[1:2] a[*1:2] ##1 c))
   else ++fails[5];
-  // Known limit: 32 failures, where 28 attempts fail
+  // 28 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |-> (d ##[1:2] a[*2:3] ##0 c))
   else ++fails[6];
   // Known limit: 21 failures, where 20 attempts fail
@@ -69,10 +70,10 @@ module t (
   // Known limit: 30 failures, where 24 attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ((!e)[*1:3] ##0 c ##1 d))
   else ++fails[11];
-  // Known limit: 29 failures, where 23 attempts fail
+  // 23 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[1:2] a[*1:2] ##1 c))
   else ++fails[12];
-  // Known limit: 32 failures, where 27 attempts fail
+  // 27 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> (d ##[1:2] a[*2:3] ##0 c))
   else ++fails[13];
 
@@ -84,15 +85,15 @@ module t (
       `checkd(fails[2], 25);
       `checkd(fails[3], 26);
       `checkd(fails[4], 26);
-      `checkd(fails[5], 29);
-      `checkd(fails[6], 32);
+      `checkd(fails[5], 23);
+      `checkd(fails[6], 28);
       `checkd(fails[7], 21);
       `checkd(fails[8], 20);
       `checkd(fails[9], 23);
       `checkd(fails[10], 24);
       `checkd(fails[11], 30);
-      `checkd(fails[12], 29);
-      `checkd(fails[13], 32);
+      `checkd(fails[12], 23);
+      `checkd(fails[13], 27);
       $write("*-* All Finished *-*\n");
       $finish;
     end

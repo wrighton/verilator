@@ -2146,8 +2146,9 @@ class SvaNfaBuilder final {
         const bool mergesSeqs = canFail && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp));
         if (mergesSeqs && orOperandCanFail(lhsp) && orOperandCanFail(rhsp)) {
             flp->v3warn(E_UNSUPPORTED,
-                        "Unsupported: sequence 'or' whose operands can each fail, other than of"
-                        " few sequences of bounded length ending the property"
+                        "Unsupported: sequence 'or', also of the counts of a consecutive"
+                        " repetition range after a ranged cycle delay, whose operands can each"
+                        " fail, other than of few sequences of bounded length ending the property"
                         " (IEEE 1800-2023 16.9.7).");
             return BuildResult::failWithError();
         }
@@ -5657,10 +5658,12 @@ class AssertNfaVisitor final : public VNVisitor {
         const AstConst* const maxp = VN_CAST(delayp->rhsp(), Const);
         return !minp || !maxp || minp->toUInt() != maxp->toUInt();
     }
-    // Expand b[*N] of a boolean b as b ##1 ... ##1 b (IEEE 1800-2023 16.9.2) in the operands of
-    // bounded ranged cycle delays, which the automaton rejects by the candidates of the range for
-    // an operand of fixed length, but not for a consecutive repetition of a fixed count
-    void expandRangeRepetitions(AstNodeExpr* bodyp) {
+    // Expand b[*N] of a boolean b as b ##1 ... ##1 b, and b[*M:N] as the 'or' of b[*M] to b[*N]
+    // (IEEE 1800-2023 16.9.2, 16.9.7), in the operands of bounded ranged cycle delays, which the
+    // automaton rejects by the candidates of the range for an operand of fixed length or an 'or'
+    // of those, but not for a consecutive repetition. In a property counting its passes, which
+    // that 'or' would miscount, a repetition range is returned instead, else nullptr.
+    const AstSConsRep* expandRangeRepetitions(AstNodeExpr* bodyp, bool countsPasses) {
         // Not after a wait, whose candidates the automaton rejects on their own misses
         if (bodyp->exists([](const AstNode* np) {
                 const AstSConsRep* const repp = VN_CAST(np, SConsRep);
@@ -5668,36 +5671,69 @@ class AssertNfaVisitor final : public VNVisitor {
                 return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
                        || (delayp && delayp->isUnbounded());
             })) {
-            return;
+            return nullptr;
         }
         std::vector<AstSConsRep*> repps;
+        const AstSConsRep* orRangep = nullptr;  // A repetition range under an 'or', not expanded
         bodyp->foreach([&](AstSConsRep* repp) {
             const AstConst* const countp = VN_CAST(repp->countp(), Const);
-            if (repp->maxCountp() || !countp || countp->isZero() || countp->toUInt() > 64
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            if ((repp->maxCountp() && !maxp) || !countp || countp->isZero()
+                || countp->toUInt() > 64 || (maxp && maxp->toUInt() > 64)
                 || repp->exprp()->isMultiCycleSva()) {
                 return;
             }
-            // Of a concatenation in the operand, not under another operator of it
+            // Of a concatenation or an 'or' in the operand, not under another operator of it,
+            // nor under an 'or' in a property counting its passes
+            bool underOr = false;
             for (const AstNode* childp = repp; childp != bodyp; childp = childp->backp()) {
+                if (VN_IS(childp->backp(), SOr)) {
+                    underOr = true;
+                    continue;
+                }
                 const AstSExpr* const parentp = VN_CAST(childp->backp(), SExpr);
                 if (!parentp) return;
                 if (parentp->exprp() == childp && isBoundedRange(parentp)) {
-                    repps.push_back(repp);
+                    if (!underOr || !countsPasses) {
+                        repps.push_back(repp);
+                    } else if (repp->maxCountp() && !orRangep) {
+                        orRangep = repp;
+                    }
                     return;
                 }
             }
         });
+        if (countsPasses) {
+            for (const AstSConsRep* const repp : repps) {
+                if (repp->maxCountp()) return repp;
+            }
+            if (orRangep) return orRangep;
+        }
         for (AstSConsRep* const repp : repps) {
             FileLine* const flp = repp->fileline();
-            AstNodeExpr* seqp = repp->exprp()->cloneTreePure(false);
-            for (uint32_t i = 1; i < VN_AS(repp->countp(), Const)->toUInt(); ++i) {
-                seqp = new AstSExpr{flp, seqp, new AstDelay{flp, new AstConst{flp, 1U}, true},
-                                    repp->exprp()->cloneTreePure(false)};
-                seqp->dtypeSetBit();
+            const uint32_t minCount = VN_AS(repp->countp(), Const)->toUInt();
+            const uint32_t maxCount
+                = repp->maxCountp() ? VN_AS(repp->maxCountp(), Const)->toUInt() : minCount;
+            // b[*m:n] is the 'or' of b[*m] to b[*n] (IEEE 1800-2023 16.9.2, 16.9.7)
+            AstNodeExpr* resultp = nullptr;
+            for (uint32_t count = minCount; count <= maxCount; ++count) {
+                AstNodeExpr* seqp = repp->exprp()->cloneTreePure(false);
+                for (uint32_t i = 1; i < count; ++i) {
+                    seqp = new AstSExpr{flp, seqp, new AstDelay{flp, new AstConst{flp, 1U}, true},
+                                        repp->exprp()->cloneTreePure(false)};
+                    seqp->dtypeSetBit();
+                }
+                if (resultp) {
+                    resultp = new AstSOr{flp, resultp, seqp};
+                    resultp->dtypeSetBit();
+                } else {
+                    resultp = seqp;
+                }
             }
-            repp->replaceWith(seqp);
+            repp->replaceWith(resultp);
             VL_DO_DANGLING(pushDeletep(repp), repp);
         }
+        return nullptr;
     }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
@@ -5762,7 +5798,20 @@ class AssertNfaVisitor final : public VNVisitor {
         FileLine* const flp = assertp->fileline();
 
         // Not of a cover sequence, which counts every match, as the automaton does
-        if (!isCoverSeq) expandRangeRepetitions(seqBodyp);
+        if (!isCoverSeq) {
+            const AstAssert* const passAssertp = VN_CAST(assertp, Assert);
+            // Also negated, as the matches of its operand are then its failures
+            const bool countsPasses = negated || coverp || (passAssertp && passAssertp->passsp());
+            if (const AstSConsRep* const repp = expandRangeRepetitions(seqBodyp, countsPasses)) {
+                repp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: Consecutive repetition range after a bounded ranged"
+                             " cycle delay, in a property counting its passes or negated"
+                             " (IEEE 1800-2023 16.9.2).");
+                replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+                VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+                return;
+            }
+        }
         SvaGraph graph;
         // A vacuous success fails a negated assertion (IEEE 1800-2023 16.12.3); a cover has no
         // failures, and a property if/case is reported below instead
