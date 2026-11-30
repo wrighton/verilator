@@ -360,7 +360,8 @@ runs once for the attempt (IEEE 1800-2023 16.14.1), as does each attempt of
 an implication or sequence whose negated consequent or sequence has matches
 of several lengths. The pass action of an implication or a sequence
 property whose consequent or sequence has matches of several lengths, as of
-a repetition range, also runs once for each attempt, at its first match. A
+a repetition range, also runs once for each attempt, at its first match,
+and its cover counts each attempt once there (IEEE 1800-2023 16.14.3). A
 property with ``first_match`` is not evaluated per attempt. An attempt of a
 negated consequent or sequence so evaluated that is still waiting at the
 end of simulation fails then (IEEE 1800-2023 16.12.3), unless it was
