@@ -1,0 +1,47 @@
+%Error-ENUMVALUE: t/t_class_param_self_spec_other_bad.v:36:9: Implicit conversion to enum 'enum E.T' from 'enum E.T' (IEEE 1800-2023 6.19.3)
+                                                            : ... Suggest use enum's mnemonic, or static cast
+   36 |     x = k;   
+      |         ^
+                  t/t_class_param_self_spec_other_bad.v:35:27: ... Source data type: 'enum E.T'
+   35 |   function void set(E#()::T k);
+      |                           ^
+                  t/t_class_param_self_spec_other_bad.v:29:11: ... Target enum data type: 'enum E.T'
+   29 |   typedef enum {
+      |           ^~~~
+                  ... For error description see https://verilator.org/warn/ENUMVALUE?v=latest
+%Error-ENUMVALUE: t/t_class_param_self_spec_other_bad.v:51:9: Implicit conversion to enum 'enum F.T' from 'enum F.T' (IEEE 1800-2023 6.19.3)
+                                                            : ... Suggest use enum's mnemonic, or static cast
+   51 |     x = y;   
+      |         ^
+                  t/t_class_param_self_spec_other_bad.v:49:10: ... Source data type: 'enum F.T'
+   49 |   F#(5)::T y;
+      |          ^
+                  t/t_class_param_self_spec_other_bad.v:44:11: ... Target enum data type: 'enum F.T'
+   44 |   typedef enum logic [W-1:0] {
+      |           ^~~~
+%Warning-WIDTHEXPAND: t/t_class_param_self_spec_other_bad.v:51:7: Operator ASSIGN expects 9 bits on the Assign RHS, but Assign RHS's VARREF 'y' generates 5 bits.
+   51 |     x = y;   
+      |       ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error-ENUMVALUE: t/t_class_param_self_spec_other_bad.v:20:9: Implicit conversion to enum 'enum C.T' from 'enum C.T' (IEEE 1800-2023 6.19.3)
+                                                            : ... Suggest use enum's mnemonic, or static cast
+   20 |     x = y;   
+      |         ^
+                  t/t_class_param_self_spec_other_bad.v:17:10: ... Source data type: 'enum C.T'
+   17 |   C#(5)::T y;
+      |          ^
+                  t/t_class_param_self_spec_other_bad.v:11:11: ... Target enum data type: 'enum C.T'
+   11 |   typedef enum {
+      |           ^~~~
+%Error-ENUMVALUE: t/t_class_param_self_spec_other_bad.v:21:9: Implicit conversion to enum 'enum C.T' from 'enum C.T' (IEEE 1800-2023 6.19.3)
+                                                            : ... Suggest use enum's mnemonic, or static cast
+   21 |     x = z;   
+      |         ^
+                  t/t_class_param_self_spec_other_bad.v:18:9: ... Source data type: 'enum C.T'
+   18 |   C#()::T z;
+      |         ^
+                  t/t_class_param_self_spec_other_bad.v:11:11: ... Target enum data type: 'enum C.T'
+   11 |   typedef enum {
+      |           ^~~~
+%Error: Exiting due to
