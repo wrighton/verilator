@@ -83,7 +83,8 @@ module t (
   initial packed_leaf[1][0] = 0;
 
   // A constant invalid index selects no element, so its write performs no
-  // operation and is no driver (IEEE 1800-2023 7.4.5). WIDTH/SELRANGE still warn.
+  // operation and is no driver (IEEE 1800-2023 7.4.5). WIDTH/SELRANGE still warn
+  // for an index out of range, not for one with X or Z bits (IEEE 1800-2023 11.5.1).
   logic unknown_index[2];
   assign unknown_index[0] = out;
   initial unknown_index[1'bx] = 0;
