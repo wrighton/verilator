@@ -2759,6 +2759,7 @@ class SvaNfaLowering final {
         AstNodeExpr* requiredStepRejectp = nullptr;  // Per-source reject from rejectOnFail Links
         AstNodeExpr* throughoutRejectp = nullptr;  // Reject when a throughout guard drops
         AstNodeExpr* threadFailCountp = nullptr;  // Number of threads rejected on this tick
+        AstNodeExpr* liveCountp = nullptr;  // Threads in flight or starting on this tick
     };
 
     // Disable condition also aborts attempts between clock events. A constant disable
@@ -3156,7 +3157,8 @@ class SvaNfaLowering final {
     }
 
     SignalSet computeSignals(LowerCtx& c, const bool needThreadFailCount,
-                             const bool needThroughoutThreadFailCount, const bool needMatchCount) {
+                             const bool needThroughoutThreadFailCount, const bool needMatchCount,
+                             const bool needLiveCount) {
         SignalSet sigs;
 
         computeTerminalMatchAndReject(c, sigs, needMatchCount);
@@ -3210,6 +3212,21 @@ class SvaNfaLowering final {
         sigs.terminalActivep = gateNotKill(c, sigs.terminalActivep);
         sigs.rejectBasep = gateNotKill(c, sigs.rejectBasep);
         sigs.throughoutRejectp = gateNotKill(c, sigs.throughoutRejectp);
+
+        if (needLiveCount) {
+            // A thread is in the start vertex, a register or a delay ring; the other vertices
+            // hold those of the same tick
+            for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
+                const SvaVertexData* const datap = static_cast<SvaStateVertex*>(&vtxr)->datap();
+                AstNodeExpr* countp = nullptr;
+                if (&vtxr == c.graph.m_startVertexp || datap->stateVarp) {
+                    countp = datap->stateCountSigp->cloneTreePure(false);
+                } else if (datap->delayRingLiveCountVarp) {
+                    countp = new AstVarRef{c.flp, datap->delayRingLiveCountVarp, VAccess::READ};
+                }
+                if (countp) sigs.liveCountp = addCountp(c.flp, sigs.liveCountp, countp);
+            }
+        }
 
         // Clean up intermediate state signals. These are orphan subtrees
         // (never linked into the enclosing AST); deleteTree() is immediate
@@ -3694,7 +3711,7 @@ public:
     SignalSet lower(AstNodeCoverOrAssert* const assertp, SvaGraph& graph,
                     AstSenTree* const senTreep, AstNodeExpr* const matchCondp,
                     AstNodeExpr* const disableExprp, const bool needThreadFailCount,
-                    const bool needThroughoutThreadFailCount) {
+                    const bool needThroughoutThreadFailCount, const bool needLiveCount) {
         FileLine* const flp = assertp->fileline();
         AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool isSeqEvent = coverp && coverp->isSeqEvent();
@@ -3861,8 +3878,8 @@ public:
         emitKillAckNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs
-            = computeSignals(c, needThreadFailCount, needThroughoutThreadFailCount, countMatches);
+        const SignalSet sigs = computeSignals(
+            c, needThreadFailCount, needThroughoutThreadFailCount, countMatches, needLiveCount);
 
         // Strong s_always[m:n] end-of-simulation liveness: if any in-window state
         // is still set at $finish, the universal-quantifier window never completed
@@ -4209,6 +4226,54 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp->failsGated(true);
         }
         assertp->prependFailsp(stmtsp);
+    }
+
+    // True if nodep is a boolean, or booleans joined by cycle delays of one count each
+    static bool fixedDelayChain(AstNodeExpr* nodep) {
+        AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        if (!sexprp) return SvaNfaBuilder::isPureBoolean(nodep);
+        const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        return delayp && !variableDelay(delayp) && !delayp->isUnbounded()
+               && (!sexprp->preExprp() || fixedDelayChain(sexprp->preExprp()))
+               && fixedDelayChain(sexprp->exprp());
+    }
+
+    // The accept_on or sync_accept_on of an assertion with a pass action, of no other abort,
+    // over a fixed delay chain or an implication of two, or nullptr. Each attempt in flight is
+    // then one thread of the automaton, so the attempts it accepts on a tick are counted.
+    static const AstAbortOn* acceptCountingAttempts(const AstNodeCoverOrAssert* assertp,
+                                                    const PropertyParts& parts) {
+        const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
+        if (!assertAssertp || !assertAssertp->passsp() || !abortp || !abortp->kind().isAccept()) {
+            return nullptr;
+        }
+        AstNodeExpr* bodyp = abortp->propp();
+        if (AstImplication* const implp = VN_CAST(bodyp, Implication)) {
+            if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return nullptr;
+            bodyp = implp->rhsp();
+        }
+        return fixedDelayChain(bodyp) ? abortp : nullptr;
+    }
+
+    // Run the pass action of an assertion under acceptp once for each attempt it accepts on a
+    // tick, as it accepts every attempt in flight, liveCountp of them (IEEE 1800-2023 16.12.14,
+    // 16.14.1); the attempts completing otherwise pass on their own ticks
+    void addAcceptedPassActions(AstAssert* assertp, const AstAbortOn* acceptp,
+                                AstNodeExpr* liveCountp) {
+        FileLine* const flp = assertp->fileline();
+        AstVar* const countVarp = new AstVar{flp, VVarType::MODULETEMP, m_passCountNames.get(""),
+                                             m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        countVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(countVarp);
+        AstNodeExpr* const countp = new AstCond{flp, sampledClone(acceptp->condp()), liveCountp,
+                                                newTypedConstp(flp, countVarp->dtypep(), 1)};
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, countp};
+        stmtsp->addNext(
+            newCountedLoopp(flp, countVarp, assertp->passsp()->unlinkFrBackWithNext(), 0));
+        // One statement, as the split pass actions clone it
+        assertp->addPasssp(new AstBegin{flp, "", stmtsp, true});
     }
 
     // An implication of a boolean antecedent under one or more aborts, as
@@ -5116,9 +5181,13 @@ class AssertNfaVisitor final : public VNVisitor {
 
         const bool needsThreadFailReplay
             = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
-        const auto signals
-            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
-                                 needsThreadFailReplay, needsThreadFailReplay && !negated);
+        const AstAbortOn* const countedAcceptp = acceptCountingAttempts(assertp, parts);
+        const auto signals = m_loweringp->lower(
+            assertp, graph, senTreep, result.finalCondp, disableExprp, needsThreadFailReplay,
+            needsThreadFailReplay && !negated, countedAcceptp != nullptr);
+        if (countedAcceptp) {
+            addAcceptedPassActions(assertAssertp, countedAcceptp, signals.liveCountp);
+        }
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
