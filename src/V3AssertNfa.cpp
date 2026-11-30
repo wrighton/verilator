@@ -10477,7 +10477,14 @@ class AssertNfaVisitor final : public VNVisitor {
             return ep->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); });
         };
         if (hasSeq(untilp->lhsp()) || hasSeq(untilp->rhsp())) return false;
-        return true;
+        // Nor of a sampled value function, whose attempts on one tick the lowering of
+        // V3AssertPre merges, while the NFA lowering tells them apart
+        const auto hasSampled = [](const AstNodeExpr* ep) {
+            return ep->exists([](const AstNodeExpr* np) {
+                return VN_IS(np, Past) || VN_IS(np, Rose) || VN_IS(np, Fell) || VN_IS(np, Stable);
+            });
+        };
+        return !hasSampled(untilp->lhsp()) && !hasSampled(untilp->rhsp());
     }
 
     struct PropertyParts final {
@@ -11992,6 +11999,114 @@ class AssertNfaVisitor final : public VNVisitor {
                              || (delayp && delayp->isRangeDelay()) || (minp && minp->isZero());
                   });
     }
+    // True if the sequence nodep may have an empty match (IEEE 1800-2023 16.9.2.1), where
+    // `empty ##0 s` and `s ##0 empty` never match, and `empty ##1 empty` is empty; true for an
+    // operator it does not know
+    static bool mayMatchEmpty(const AstNodeExpr* nodep) {
+        if (isBoolean(nodep)) return false;
+        const auto zeroCount = [](const AstNodeExpr* countp) {
+            const AstConst* const constp = VN_CAST(countp, Const);
+            return !constp || constp->isZero();
+        };
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return zeroCount(repp->countp()) || mayMatchEmpty(repp->exprp());
+        }
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return zeroCount(repp->countp());
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return zeroCount(repp->countp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            const AstConst* const minp = delayp ? VN_CAST(delayp->lhsp(), Const) : nullptr;
+            if (!minp) return true;
+            const uint32_t minCycles = minp->toUInt();
+            if (!sexprp->preExprp()) return minCycles == 0 && mayMatchEmpty(sexprp->exprp());
+            const AstConst* const maxp
+                = delayp->isRangeDelay() ? VN_CAST(delayp->rhsp(), Const) : minp;
+            const bool oneCycle
+                = minCycles <= 1 && (delayp->isUnbounded() || !maxp || maxp->toUInt() >= 1);
+            return oneCycle && mayMatchEmpty(sexprp->preExprp()) && mayMatchEmpty(sexprp->exprp());
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return mayMatchEmpty(orp->lhsp()) || mayMatchEmpty(orp->rhsp());
+        }
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return mayMatchEmpty(biopp->lhsp()) && mayMatchEmpty(biopp->rhsp());
+        }
+        return true;
+    }
+    // A sequence of the nonempty matches of the sequence nodep (IEEE 1800-2023 16.9.2.1):
+    // nodep itself if it matches no empty sequence, `r[*1:n]` for `r[*0:n]`, an 'or' of those
+    // of its operands, else `nodep intersect 1[*1:$]`, of its matches of a tick or more
+    // (16.9.6)
+    static AstNodeExpr* newNonEmptyp(AstNodeExpr* nodep) {
+        if (!mayMatchEmpty(nodep)) return nodep->cloneTreePure(false);
+        FileLine* const flp = nodep->fileline();
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            AstSOr* const newp
+                = new AstSOr{flp, newNonEmptyp(orp->lhsp()), newNonEmptyp(orp->rhsp())};
+            newp->dtypeSetBit();
+            return newp;
+        }
+        AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        const AstConst* const minp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        const AstConst* const maxp
+            = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
+        if (!minp || !minp->isZero() || mayMatchEmpty(repp->exprp())
+            || !(repp->unbounded() || (maxp && !maxp->isZero()))) {
+            AstSConsRep* const anyp = new AstSConsRep{flp, new AstConst{flp, AstConst::BitTrue{}},
+                                                      new AstConst{flp, 1}, nullptr, true};
+            anyp->dtypeSetBit();
+            return new AstSIntersect{flp, nodep->cloneTreePure(false), anyp};
+        }
+        AstSConsRep* const newp = repp->cloneTreePure(false);
+        AstNodeExpr* const countp = newp->countp();
+        countp->replaceWith(new AstConst{countp->fileline(), 1});
+        VL_DO_DANGLING(countp->deleteTree(), countp);
+        return newp;
+    }
+    // The antecedent prevp, of an implication overlapped or not, flattened with the antecedent
+    // s of the implication implp in its consequent, as `prevp ##0 s` into |-> and `prevp ##1 s`
+    // into |=> (IEEE 1800-2023 16.12.7); overlapped becomes the form the result is of. An empty
+    // match of s starts no consequent of |->, and one on its start tick of |=>, while
+    // `prevp ##0 empty` never matches and `prevp ##1 empty` is `prevp ##0 1` (16.9.2.1). So
+    // where the two forms differ, s is its nonempty matches t after a |=>, and the result is
+    // `(prevp ##0 t ##1 1) or prevp` into |-> after a |->.
+    static AstNodeExpr* newFlatAntecedent(AstNodeExpr* prevp, bool& overlapped,
+                                          const AstImplication* implp) {
+        FileLine* const flp = implp->fileline();
+        const auto newCatp = [&](AstNodeExpr* lhsp, uint32_t cycles, AstNodeExpr* rhsp) {
+            AstSExpr* const catp = new AstSExpr{
+                flp, lhsp, new AstDelay{flp, new AstConst{flp, cycles}, true}, rhsp};
+            catp->dtypeSetBit();
+            return catp;
+        };
+        AstNodeExpr* const nonEmptyp
+            = overlapped != implp->isOverlapped() && mayMatchEmpty(implp->lhsp())
+                  ? newNonEmptyp(implp->lhsp())
+                  : nullptr;
+        if (!nonEmptyp) {
+            AstNodeExpr* const catp
+                = newCatp(prevp, overlapped ? 0 : 1, implp->lhsp()->cloneTreePure(false));
+            overlapped = implp->isOverlapped();
+            return catp;
+        }
+        if (!overlapped) {
+            // After a |=>, the empty match of s, into |->, starts no consequent
+            overlapped = true;
+            return newCatp(prevp, 1, nonEmptyp);
+        }
+        // After a |->, the empty match of s, into |=>, starts its consequent where prevp ends
+        AstNodeExpr* const delayedp = newCatp(newCatp(prevp->cloneTreePure(false), 0, nonEmptyp),
+                                              1, new AstConst{flp, AstConst::BitTrue{}});
+        AstSOr* const orp = new AstSOr{flp, delayedp, prevp};
+        orp->dtypeSetBit();
+        overlapped = true;
+        return orp;
+    }
     // True if each attempt of an implication of a waiting antecedent has one thread at a time,
     // so the merged automaton counts its failures, but not its passes
     // bodyp is the body of the property after the 'not's processAssertion took it to negate
@@ -12043,6 +12158,12 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (failsAtEnd && parts.hasImplication && !parts.isFollowedBy
             && isStrongBooleanLiveness(bodyp)) {
+            return true;
+        }
+        // An until consequent after an antecedent that is not a boolean, whose wait the merged
+        // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
+        if (parts.hasImplication && !parts.isFollowedBy && VN_IS(bodyp, Until)
+            && !isBoolean(parts.triggerExprp)) {
             return true;
         }
         // The passes of a consequent waiting in a goto repetition range, of several threads an
@@ -12722,16 +12843,45 @@ class AssertNfaVisitor final : public VNVisitor {
             = negated && (!isBoolean(seqBodyp) || countsPasses)
               && (countsPasses || !(VN_IS(seqBodyp, Until) || VN_IS(seqBodyp, Eventually))
                   || !oneThreadPerAttempt(parts.triggerExprp, false));
+        // An implication into an implication of an antecedent that is not a boolean, into an
+        // until, as nexttime [N] is, is `(a ##0 s) |-> p` for `a |-> (s |-> p)`, and
+        // `(a ##1 s) |-> p` for `a |=> (s |-> p)`, vacuous as the antecedent of either does not
+        // match (IEEE 1800-2023 16.12.7), which attempt groups tell apart
+        PropertyParts groupParts = parts;
+        AstNodeExpr* groupBodyp = seqBodyp;
+        AstNodeExpr* flatTriggerp = nullptr;
+        if (!negated && parts.hasImplication && !parts.isFollowedBy) {
+            bool multiCycle = false;
+            const AstNodeExpr* bodyp = seqBodyp;
+            while (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
+                if (implp->isFollowedBy()) break;
+                multiCycle = multiCycle || !isBoolean(implp->lhsp());
+                bodyp = implp->rhsp();
+            }
+            if (multiCycle && VN_IS(bodyp, Until)) {
+                flatTriggerp = parts.triggerExprp->cloneTreePure(false);
+                bool overlapped = parts.isOverlapped;
+                while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
+                    flatTriggerp = newFlatAntecedent(flatTriggerp, overlapped, implp);
+                    groupBodyp = implp->rhsp();
+                }
+                groupParts.triggerExprp = flatTriggerp;
+                groupParts.isOverlapped = overlapped;
+                groupParts.seqExprp = groupBodyp;
+            }
+        }
         m_groupsRefused = false;
         const bool groupsPicked
             = (!negated || groupsNegate(parts)) && !propertyControlp
               && (negatedGroups
-                  || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
+                  || needsAttemptGroups(groupParts, groupBodyp,
+                                        assertAssertp && assertAssertp->passsp(),
                                         coverp != nullptr, assertAssertp != nullptr));
-        if (groupsPicked
-            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
-            return;
-        }
+        const bool grouped = groupsPicked
+                             && lowerAttemptGroups(assertp, groupParts, groupBodyp, senTreep,
+                                                   disableExprp, negated);
+        if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
+        if (grouped) return;
         // The merged automaton does not count apart the attempts of what attempt groups refuse:
         // the obligations of an implication in the consequent, after an antecedent of several
         // matches or with pass actions or a cover counted by attempt (IEEE 1800-2023 16.12.7),
