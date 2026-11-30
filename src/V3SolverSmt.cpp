@@ -4716,9 +4716,44 @@ private:
         if (fieldModesp) ifNonNullp->addThensp(fieldModesp);
     }
 
+    // A path through member objects of an object of a one-dimensional handle array of this
+    // class, e.g. 'arr[i].obj.x', registers the array too, once in each constraint setup and
+    // before the path. The first registration of the array in a randomize() clears the
+    // registrations through its objects made before it (see clear_elem_vars), so one made by
+    // an earlier setup naming the array only through such a path would be lost. An inline
+    // constraint's registrations are all in its own randomize(), after the class's setups.
+    void registerPathArray(const AstMemberRef* memberRefp) {
+        if (m_inlineInitBlockp) return;
+        const AstNodeExpr* exprp = memberRefp;
+        while (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) exprp = selp->fromp();
+        const AstNodeExpr* arrExprp = nullptr;
+        if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            arrExprp = selp->fromp();
+        } else if (const AstDynArraySel* const selp = VN_CAST(exprp, DynArraySel)) {
+            arrExprp = selp->fromp();
+        } else if (const AstQueueSel* const selp = VN_CAST(exprp, QueueSel)) {
+            arrExprp = selp->fromp();
+        }
+        const AstVarRef* const arrRefp = VN_CAST(arrExprp, VarRef);
+        if (!arrRefp || exprp == memberRefp->fromp()) return;
+        AstVar* const arrVarp = arrRefp->varp();
+        AstNodeDType* const arrDtp = arrVarp->dtypep()->skipRefp();
+        AstClassRefDType* const elemDtp = VN_CAST(arrDtp->subDTypep()->skipRefp(), ClassRefDType);
+        if (!elemDtp || !arrVarp->rand().isRandomizable()) return;
+        const std::string smtName = SmtUtil::smtSymbol(solverVarName(arrRefp));
+        if (!m_setupWrittenVars.insert(smtName).second) return;
+        m_writtenVars.insert(smtName);
+        AstVarRef* const refp = new AstVarRef{
+            arrRefp->fileline(), VN_AS(arrVarp->user2p(), NodeModule), arrVarp, VAccess::READ};
+        refp->classOrPackagep(arrRefp->classOrPackagep());
+        // Its objects are still basic-randomized unless a constraint selects their own fields,
+        // as their member objects' fields this path does not select may not be registered
+        createSolverArrayHandle(arrVarp, elemDtp, refp, VN_IS(arrDtp, UnpackArrayDType), smtName,
+                                false);
+    }
     void createSolverArrayHandle(AstVar* const varp, AstClassRefDType* elemClassRefDtp,
                                  AstNodeExpr* const arrayRefp, const bool isUnpackedClassRefArray,
-                                 const std::string& smtName) {
+                                 const std::string& smtName, const bool solved = true) {
         // arrayRefp is the array of this or of a member object, consumed
         FileLine* const fl = varp->fileline();
         AstClass* const elemClassp = elemClassRefDtp->classp();
@@ -4780,7 +4815,7 @@ private:
 
         // Not basic-randomized, unless the array is of a member object, which may also be
         // randomized on its own
-        if (VN_IS(arrayRefp, VarRef)) varp->user3(true);
+        if (solved && VN_IS(arrayRefp, VarRef)) varp->user3(true);
         // Not through a null member object
         AstNodeExpr* const nonNullp = newHandlesActivep(m_memberMap, arrayRefp, false, true);
         VL_DO_DANGLING(arrayRefp->deleteTree(), arrayRefp);
@@ -5409,6 +5444,8 @@ private:
                                         smtName);
                 return;
             }
+            // Before the path's registration, see registerPathArray
+            if (m_nestedAccessp && memberRefp) registerPathArray(memberRefp);
             // A foreign static is registered in this class's randomize(), where its rand_mode,
             // held by its own class, is applied on each call
             AstNodeModule* const classp
