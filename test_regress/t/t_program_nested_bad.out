@@ -1,0 +1,26 @@
+%Error: t/t_program_nested_bad.v:9:11: Program has the same name as variable: 'p_var' (IEEE 1800-2023 3.13).
+    9 |   program p_var;
+      |           ^~~~~
+        t/t_program_nested_bad.v:8:7: ... Location of original declaration
+    8 |   int p_var;
+      |       ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_program_nested_bad.v:13:8: Task has the same name as program: 'p_task' (IEEE 1800-2023 3.13).
+   13 |   task p_task;
+      |        ^~~~~~
+        t/t_program_nested_bad.v:11:11: ... Location of original declaration
+   11 |   program p_task;
+      |           ^~~~~~
+%Error: t/t_program_nested_bad.v:17:11: Duplicate declaration of program: 'p_dup'
+   17 |   program p_dup;
+      |           ^~~~~
+        t/t_program_nested_bad.v:15:11: ... Location of original declaration
+   15 |   program p_dup;
+      |           ^~~~~
+%Error: t/t_program_nested_bad.v:24:11: Program has the same name as variable: 'p_sig' (IEEE 1800-2023 3.13).
+   24 |   program p_sig;
+      |           ^~~~~
+        t/t_program_nested_bad.v:23:9: ... Location of original declaration
+   23 |   logic p_sig;
+      |         ^~~~~
+%Error: Exiting due to
