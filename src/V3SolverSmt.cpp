@@ -13221,6 +13221,120 @@ class SolverSmtLowering final : public V3SolverLowering {
                                             new AstConst{fl, AstConst::BitFalse{}})
                                   ->makeStmt());
     }
+    // Merge into the randomizer genp, in classp's setup setupTaskp, each object of the array
+    // arrVarp (see addElementMerges)
+    void addElementMerge(AstClass* classp, AstTask* setupTaskp, AstVar* genp, AstVar* arrVarp) {
+        FileLine* const fl = classp->fileline();
+        ++m_statNestedMerges;
+        AstNodeModule* const ownerp = VN_AS(arrVarp->user2p(), NodeModule);
+        AstNodeDType* const arrDtp = arrVarp->dtypep()->skipRefp();
+        AstNodeDType* const elemDtp = arrDtp->subDTypep();
+        AstClass* const elemClassp = VN_AS(elemDtp->skipRefp(), ClassRefDType)->classp();
+        AstVar* const idxVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vmerge"),
+                                           classp->findIntDType()};
+        idxVarp->funcLocal(true);
+        AstForeachHeader* const headerp
+            = new AstForeachHeader{fl, new AstVarRef{fl, ownerp, arrVarp, VAccess::READ}, idxVarp};
+        const auto elemAtp = [&]() {
+            AstNodeExpr* const elemp = RandomizeUtil::newIdxSelp(
+                fl, new AstVarRef{fl, ownerp, arrVarp, VAccess::READ}, idxVarp);
+            elemp->dtypep(elemDtp);
+            return elemp;
+        };
+        const bool fixed = VN_IS(arrDtp, UnpackArrayDType);
+        const auto newNamep = [&](const std::string& suffix) {
+            AstNodeExpr* const idxNamep
+                = fixed ? RandomizeUtil::newElemOffsetp(fl, arrDtp,
+                                                        new AstVarRef{fl, idxVarp, VAccess::READ})
+                        : new AstVarRef{fl, idxVarp, VAccess::READ};
+            AstSFormatF* const namep = new AstSFormatF{
+                fl, arrVarp->name() + (fixed ? ".%0x" : ".%x") + suffix, false, idxNamep};
+            namep->dtypeSetString();
+            return namep;
+        };
+        const auto newNonNullp = [&]() {
+            AstNodeExpr* const nonNullp
+                = new AstNeq{fl, elemAtp(), new AstConst{fl, AstConst::Null{}}};
+            nonNullp->dtypeSetBit();
+            return nonNullp;
+        };
+        AstNodeStmt* stmtsp = nullptr;
+        if (m_dispatch.dispatches(elemClassp)) {
+            AstTask* const taskp = getCreateNestedMergeTask(elemClassp).taskp;
+            stmtsp = newNamedMergep(fl, genp, elemAtp(), taskp, newNamep(""),
+                                    new AstConst{fl, AstConst::BitTrue{}});
+        } else {
+            // The objects of the elements' rand class handles that dispatch, which the
+            // clones of the elements' constraints leave out, each through its path
+            for (const std::vector<AstVar*>& handles : m_dispatch.mergedPaths(elemClassp)) {
+                NestedPath path;
+                path.objp = elemAtp();
+                for (AstVar* const varp : handles) addPathHandle(fl, path, varp);
+                AstClass* const handleClassp = RandDispatch::randHandleClassp(handles.back());
+                AstTask* const taskp = getCreateNestedMergeTask(handleClassp).taskp;
+                stmtsp = AstNode::addNext(stmtsp,
+                                          newNamedMergep(fl, genp, path.objp, taskp,
+                                                         newNamep("." + path.name), path.condp));
+            }
+        }
+        UASSERT_OBJ(stmtsp, arrVarp, "Array merged by its objects without a merge");
+        AstNodeStmt* loopp = new AstForeach{fl, headerp, new AstIf{fl, newNonNullp(), stmtsp}};
+        // Not of an array whose rand_mode is off, whose objects are state
+        const RandomizeMode randMode = {.asUQuad = arrVarp->user1()};
+        if (AstVar* const modeVarp
+            = randMode.usesMode ? RandModeVars::randModeVarp(VN_AS(ownerp, Class)) : nullptr) {
+            AstDynArraySel* const atp = new AstDynArraySel{
+                fl,
+                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
+                new AstConst{fl, randMode.index}};
+            atp->dtypeSetUInt32();
+            AstNodeExpr* const onp = new AstNeq{fl, atp, new AstConst{fl, 0}};
+            onp->dtypeSetBit();
+            loopp = new AstIf{fl, onp, loopp};
+        }
+        setupTaskp->addStmtsp(loopp);
+    }
+    // Merge into the randomizer genp each object of the arrays of class handles that classp's
+    // solve merges (see RandDispatch::mergesElements), by the object's own class (IEEE
+    // 1800-2023 18.5.2), under the name the solve gives the element: of a fixed-size array's
+    // element by its offset, of a queue's or dynamic array's by its index
+    // Statements clearing what an earlier merge into genp under the name namep merged, perhaps
+    // of an object no longer held, and merging objp by its class's taskp, if condp holds
+    AstNodeStmt* newNamedMergep(FileLine* fl, AstVar* genp, AstNodeExpr* objp, AstTask* taskp,
+                                AstNodeExpr* namep, AstNodeExpr* condp) {
+        AstNodeStmt* const stmtsp
+            = newGenMethodp(fl, genp, VCMethod::RANDOMIZER_CLEAR_NESTED, namep->cloneTree(false))
+                  ->makeStmt();
+        AstArg* const argsp = new AstArg{
+            fl, "",
+            new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE}};
+        argsp->addNext(new AstArg{fl, "", namep});
+        AstMethodCall* const callp = new AstMethodCall{fl, objp, taskp->name(), argsp};
+        callp->taskp(taskp);
+        callp->dtypeSetVoid();
+        stmtsp->addNext(new AstIf{fl, condp, callp->makeStmt()});
+        return stmtsp;
+    }
+    // Merge into the randomizer genp each object of the arrays of class handles that classp's
+    // solve merges (see RandDispatch::mergesElements), by the object's own class (IEEE
+    // 1800-2023 18.5.2), or else the objects of its rand class handles that dispatch, under the
+    // name the solve gives the element: of a fixed-size array's element by its offset, of a
+    // queue's or dynamic array's by its index
+    void addElementMerges(AstClass* classp, AstTask* setupTaskp, AstVar* genp) {
+        std::vector<AstVar*> arrVarps;
+        classp->foreachMember([&](AstClass*, AstVar* const varp) {
+            if (m_dispatch.mergesElements(classp, varp)) arrVarps.push_back(varp);
+        });
+        if (arrVarps.empty()) return;
+        FileLine* const fl = classp->fileline();
+        setupTaskp->addStmtsp(newGenMethodp(fl, genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                                            new AstConst{fl, AstConst::BitTrue{}})
+                                  ->makeStmt());
+        for (AstVar* const arrVarp : arrVarps) addElementMerge(classp, setupTaskp, genp, arrVarp);
+        setupTaskp->addStmtsp(newGenMethodp(fl, genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                                            new AstConst{fl, AstConst::BitFalse{}})
+                                  ->makeStmt());
+    }
     // The object held through a path of rand class handles, and the condition that the handles
     // are not null and have rand_mode on, so it is randomized (IEEE 1800-2023 18.8)
     struct NestedPath final {
@@ -13962,6 +14076,9 @@ public:
                             setupAllTaskp->addStmtsp(setupTaskRefp->makeStmt());
                         });
                 }
+                // After the constraints' registrations of the objects of the arrays, which
+                // clear the names under the arrays' before registering theirs
+                addElementMerges(nodep, setupAllTaskp, genp);
                 if (AstNodeStmt* const pinsp = newClassElemModePinsp(nodep, genp)) {
                     setupAllTaskp->addStmtsp(pinsp);
                 }
