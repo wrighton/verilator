@@ -366,7 +366,8 @@ class SvaNfaBuilder final {
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
     // Sticky: a miss of one candidate rejects the attempt, after a ranged delay that does not
     // reject once all its candidates miss, a goto repetition, or a repetition without a maximum.
-    // This may count an attempt more than once, but never misses its failure.
+    // This may count an attempt more than once, and, as candidates of several attempts share a
+    // state, may also miss the failure of an attempt (known limit).
     bool m_candidateMissRejects = false;
     // Sticky: after an unbounded cycle delay, whose later candidates can still match
     bool m_afterUnboundedDelay = false;
@@ -5548,6 +5549,60 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // Whether sexprp has a bounded ranged cycle delay of more than one cycle count
+    static bool isBoundedRange(const AstNode* nodep) {
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+            || delayp->isUnbounded()) {
+            return false;
+        }
+        const AstConst* const minp = VN_CAST(delayp->lhsp(), Const);
+        const AstConst* const maxp = VN_CAST(delayp->rhsp(), Const);
+        return !minp || !maxp || minp->toUInt() != maxp->toUInt();
+    }
+    // Expand b[*N] of a boolean b as b ##1 ... ##1 b (IEEE 1800-2023 16.9.2) in the operands of
+    // bounded ranged cycle delays, which the automaton rejects by the candidates of the range for
+    // an operand of fixed length, but not for a consecutive repetition of a fixed count
+    void expandRangeRepetitions(AstNodeExpr* bodyp) {
+        // Not after a wait, whose candidates the automaton rejects on their own misses
+        if (bodyp->exists([](const AstNode* np) {
+                const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+                const AstDelay* const delayp = VN_CAST(np, Delay);
+                return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
+                       || (delayp && delayp->isUnbounded());
+            })) {
+            return;
+        }
+        std::vector<AstSConsRep*> repps;
+        bodyp->foreach([&](AstSConsRep* repp) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (repp->maxCountp() || !countp || countp->isZero() || countp->toUInt() > 64
+                || repp->exprp()->isMultiCycleSva()) {
+                return;
+            }
+            // Of a concatenation in the operand, not under another operator of it
+            for (const AstNode* childp = repp; childp != bodyp; childp = childp->backp()) {
+                const AstSExpr* const parentp = VN_CAST(childp->backp(), SExpr);
+                if (!parentp) return;
+                if (parentp->exprp() == childp && isBoundedRange(parentp)) {
+                    repps.push_back(repp);
+                    return;
+                }
+            }
+        });
+        for (AstSConsRep* const repp : repps) {
+            FileLine* const flp = repp->fileline();
+            AstNodeExpr* seqp = repp->exprp()->cloneTreePure(false);
+            for (uint32_t i = 1; i < VN_AS(repp->countp(), Const)->toUInt(); ++i) {
+                seqp = new AstSExpr{flp, seqp, new AstDelay{flp, new AstConst{flp, 1U}, true},
+                                    repp->exprp()->cloneTreePure(false)};
+                seqp->dtypeSetBit();
+            }
+            repp->replaceWith(seqp);
+            VL_DO_DANGLING(pushDeletep(repp), repp);
+        }
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         if (assertp->immediate()) return;
 
@@ -5610,6 +5665,8 @@ class AssertNfaVisitor final : public VNVisitor {
 
         FileLine* const flp = assertp->fileline();
 
+        // Not of a cover sequence, which counts every match, as the automaton does
+        if (!isCoverSeq) expandRangeRepetitions(seqBodyp);
         SvaGraph graph;
         // A vacuous success fails a negated assertion (IEEE 1800-2023 16.12.3); a cover has no
         // failures, and a property if/case is reported below instead
