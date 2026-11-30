@@ -236,6 +236,32 @@ module tq_chk #(
   end
 endmodule
 
+module tq_localparam;
+  tq_if #(.W(31)) loc ();
+  localparam int K = $bits(loc.a);
+  tq_ph #(.K(K)) p (.src(loc));
+endmodule
+
+module tq_dtype;
+  tq_if #(.W(31)) loc ();
+  logic [$bits(loc.a)-1:0] tmp;
+  tq_ph #(.K($bits(tmp))) p (.src(loc));
+endmodule
+
+module tq_typedef;
+  tq_if #(.W(31)) loc ();
+  typedef logic [$bits(loc.a)-1:0] tmp_t;
+  tq_ph #(.K($bits(tmp_t))) p (.src(loc));
+endmodule
+
+module tq_function;
+  tq_if #(.W(31)) loc ();
+  function automatic int k();
+    return $bits(loc.a);
+  endfunction
+  tq_ph #(.K(k())) p (.src(loc));
+endmodule
+
 module tq_twice;
   tq_if #(.W(31)) loc ();
   localparam int L = 3;
@@ -1170,6 +1196,14 @@ module t;
   te_sink tes (.bus(tem.l.out));
   te_other teo ();
   te_mid tem (.p(te9));
+  tq_sink tqs0 (.bus(tq0.p.out));
+  tq_localparam tq0 ();
+  tq_sink tqs1 (.bus(tq1.p.out));
+  tq_dtype tq1 ();
+  tq_sink tqs2 (.bus(tq2.p.out));
+  tq_typedef tq2 ();
+  tq_sink tqs3 (.bus(tq3.p.out));
+  tq_function tq3 ();
   tq_sink tqs4 (.bus(tq4.p.out));
   tq_twice tq4 ();
   tq_sink tqs5 (.bus(tq5.p.out));
@@ -1348,6 +1382,14 @@ module t;
     `checkh($bits(tm9.b.a), 12);
     `checkh($bits(tm11.b.a), 13);
     `checkh($bits(tm13.b.a), 15);
+    `checkh($bits(tq0.loc.a), 31);
+    `checkh($bits(tq1.loc.a), 31);
+    `checkh($bits(tq2.loc.a), 31);
+    `checkh($bits(tq3.loc.a), 31);
+    `checkh($bits(tq0.p.out.a), 31);
+    `checkh($bits(tq1.p.out.a), 31);
+    `checkh($bits(tq2.p.out.a), 31);
+    `checkh($bits(tq3.p.out.a), 31);
     `checkh($bits(tq4.loc.a), 31);
     `checkh($bits(tq4.p.out.a), 6);
     `checkh($bits(tp.loc.a), 40);
