@@ -10878,7 +10878,15 @@ class AssertNfaVisitor final : public VNVisitor {
         findAttemptKinds(*treep, implications, other);
         // An implication split by the lengths of its antecedent has a pass of each attempt
         const bool lengthsSplit = treep->lengthsJoin || treep->antSeqp;
-        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp)
+        // The merged automaton does not lower a sequence 'or' of a multi-cycle operand inside
+        // another operator of the sequence of an asserted property or of its consequent (IEEE
+        // 1800-2023 16.9.7)
+        const AstImplication* const bodyImplp = VN_CAST(bodyp, Implication);
+        const AstNodeExpr* const seqp
+            = bodyImplp ? (bodyImplp->isFollowedBy() ? nullptr : bodyImplp->rhsp())
+                        : (treep->kind == SvaAttemptNode::Kind::SEQUENCE ? bodyp : nullptr);
+        const bool innerOr = !cover && seqp && hasInnerMultiCycleOr(seqp);
+        if (!hasVarLenAnd(*treep) && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
             && (cover || !implications || (!other && implications < 2))
             && (cover || (!isVarLenSequence(*treep) && !lengthsSplit))) {
             return nullptr;
@@ -11265,6 +11273,15 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool countsWaitingFailures(const PropertyParts& parts, const AstNodeExpr* bodyp) {
         return waitingAntecedent(parts) && oneThreadPerAttempt(parts.triggerExprp, false)
                && oneThreadPerConsequent(bodyp);
+    }
+    // Whether a sequence has, below the 'or's at its top, an 'or' of a multi-cycle operand
+    static bool hasInnerMultiCycleOr(const AstNodeExpr* nodep) {
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return hasInnerMultiCycleOr(orp->lhsp()) || hasInnerMultiCycleOr(orp->rhsp());
+        }
+        return nodep->exists([](const AstSOr* orp) {
+            return hasMultiCycleExpr(orp->lhsp()) || hasMultiCycleExpr(orp->rhsp());
+        });
     }
     // Whether nodep has a wait with no length bound: a goto or nonconsecutive repetition, or a
     // consecutive repetition or cycle delay with no upper bound
