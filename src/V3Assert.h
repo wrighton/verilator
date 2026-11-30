@@ -157,6 +157,8 @@ private:
 
 public:
     V3AssertReactive() VL_MT_DISABLED : m_killChecks{mayKill()} {}
+    // Whether an $assertkill may run, so may end the attempts of assertions
+    bool killChecks() const { return m_killChecks; }
     // Remove what runs the pending actions of assertions whose evaluation was optimized away
     static void dropUnreached(AstNetlist* nodep) VL_MT_DISABLED;
     ~V3AssertReactive() VL_MT_DISABLED;
