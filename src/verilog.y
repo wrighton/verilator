@@ -1611,8 +1611,7 @@ interface_item<nodep>:          // IEEE: interface_item + non_port_interface_ite
         //                      // IEEE: generate_region
         |       i_generate_region                       { $$ = $1; }
         |       interface_or_generate_item              { $$ = $1; }
-        |       program_declaration
-                        { $$ = nullptr; BBUNSUP(CRELINE(), "Unsupported: program decls within interface decls"); }
+        |       program_declaration                     { $$ = $1 ? $1->unlinkFrBack() : nullptr; }
         //                      // IEEE 1800-2017: modport_item
         //                      // See instead old 2012 position in interface_or_generate_item
         |       interface_declaration
@@ -1662,11 +1661,12 @@ anonymous_program_item<nodep>:  // ==IEEE: anonymous_program_item
         |       ';'                                     { $$ = nullptr; }
         ;
 
-program_declaration:            // IEEE: program_declaration + program_nonansi_header + program_ansi_header:
+program_declaration<nodeModulep>:  // IEEE: program_declaration + program_nonansi_header + program_ansi_header:
         //                      // timeunits_declarationE is instead in program_item
                 pgmFront parameter_port_listE portsStarE ';'
         /*cont*/    program_itemListE yENDPROGRAM endLabelE
-                        { $1->modTrace(GRAMMARP->allTracingOn($1->fileline()));  // Stash for implicit wires, etc
+                        { $$ = $1;
+                          $1->modTrace(GRAMMARP->allTracingOn($1->fileline()));  // Stash for implicit wires, etc
                           $1->hasParameterList($<flag>2);
                           if ($2) $1->addStmtsp($2);
                           if ($3) $1->addStmtsp($3);
@@ -1674,7 +1674,7 @@ program_declaration:            // IEEE: program_declaration + program_nonansi_h
                           if ($5) $1->addStmtsp($5);
                           GRAMMARP->endLabel($<fl>7, $1, $7); }
         |       yEXTERN pgmFront parameter_port_listE portsStarE ';'
-                        { DEL($2->unlinkFrBack()); }
+                        { $$ = nullptr; DEL($2->unlinkFrBack()); }
                         // We allow programs to be declared after instantiations, so harmless
         ;
 
@@ -2716,8 +2716,7 @@ non_port_module_item<nodep>:    // ==IEEE: non_port_module_item
         |       module_or_generate_item                 { $$ = $1; }
         |       specify_block                           { $$ = $1; }
         |       specparam_declaration                   { $$ = $1; }
-        |       program_declaration
-                        { $$ = nullptr; BBUNSUP(CRELINE(), "Unsupported: program decls within module decls"); }
+        |       program_declaration                     { $$ = $1 ? $1->unlinkFrBack() : nullptr; }
         |       module_declaration
                         { $$ = nullptr; BBUNSUP(CRELINE(), "Unsupported: module decls within module decls"); }
         |       interface_declaration
