@@ -389,10 +389,15 @@ class RandomSaves final {
     }
     // The variable of the object holding the copy of varp, declared by declClassp
     AstVar* getCreateCopyVarp(AstClass* declClassp, AstVar* varp) {
-        const std::string name = "__Vsaved_" + varp->name();
+        return getCreateCopyVarp(declClassp, "__Vsaved_" + varp->name(), varp->dtypep(),
+                                 varp->fileline());
+    }
+    // The variable of the object, declared by declClassp, holding a copy of type dtypep
+    AstVar* getCreateCopyVarp(AstClass* declClassp, const std::string& name, AstNodeDType* dtypep,
+                              FileLine* fl) {
         AstVar* copyp = VN_CAST(m_memberMap.findMember(declClassp, name), Var);
         if (copyp) return copyp;
-        copyp = new AstVar{varp->fileline(), VVarType::MEMBER, name, varp->dtypep()};
+        copyp = new AstVar{fl, VVarType::MEMBER, name, dtypep};
         declClassp->addMembersp(copyp);
         m_memberMap.insert(declClassp, copyp);
         return copyp;
@@ -510,8 +515,52 @@ class RandomSaves final {
             // Of a fixed-size array of fixed-size arrays of handles, each element's
             addNestedElements(new AstVarRef{fl, declClassp, varp, VAccess::READ}, arrDTypep, savep,
                               restorep, discardp);
+        } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            // Of an unpacked struct, its rand members, so as not to hold copies of the handles
+            std::vector<AstMemberDType*> path;
+            addStructMembers(declClassp, varp, structp, path, savep, restorep, discardp);
         }
-        // Other values holding class handles, as structs, are not copied, nor restored
+        // Other values holding class handles, as arrays of structs, are not copied, nor restored
+    }
+    // The member of varp of declClassp at path, through unpacked struct members
+    static AstNodeExpr* newMemberPathp(AstClass* declClassp, AstVar* varp,
+                                       const std::vector<AstMemberDType*>& path, VAccess access) {
+        FileLine* const fl = varp->fileline();
+        AstNodeExpr* exprp = new AstVarRef{fl, declClassp, varp, access};
+        for (AstMemberDType* const memberp : path) exprp = new AstStructSel{fl, exprp, memberp};
+        return exprp;
+    }
+    // Add the copies of the rand members of structp, the unpacked struct of varp at path, holding
+    // class handles: of a member not holding any, the value; of a member handle, its object's
+    // variables; of a member struct, its members'
+    void addStructMembers(AstClass* declClassp, AstVar* varp, const AstStructDType* structp,
+                          std::vector<AstMemberDType*>& path, AstTask* savep, AstTask* restorep,
+                          AstTask* discardp) {
+        FileLine* const fl = varp->fileline();
+        for (AstMemberDType* memberp = structp->membersp(); memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            if (!memberp->rand().isRandomizable()) continue;
+            const AstNodeDType* const subp = memberp->subDTypep()->skipRefp();
+            path.push_back(memberp);
+            if (!holdsClassHandles(subp)) {
+                std::string name = "__Vsaved_" + varp->name();
+                for (const AstMemberDType* const pathp : path) name += "__" + pathp->name();
+                AstVar* const copyp
+                    = getCreateCopyVarp(declClassp, name, memberp->subDTypep(), fl);
+                savep->addStmtsp(
+                    new AstAssign{fl, new AstVarRef{fl, declClassp, copyp, VAccess::WRITE},
+                                  newMemberPathp(declClassp, varp, path, VAccess::READ)});
+                restorep->addStmtsp(
+                    new AstAssign{fl, newMemberPathp(declClassp, varp, path, VAccess::WRITE),
+                                  new AstVarRef{fl, declClassp, copyp, VAccess::READ}});
+            } else if (const AstClassRefDType* const objDTypep = VN_CAST(subp, ClassRefDType)) {
+                addObject(newMemberPathp(declClassp, varp, path, VAccess::READ),
+                          objDTypep->classp(), savep, restorep, discardp);
+            } else if (const AstStructDType* const subStructp = VN_CAST(subp, StructDType)) {
+                addStructMembers(declClassp, varp, subStructp, path, savep, restorep, discardp);
+            }
+            path.pop_back();
+        }
     }
     // Whether a value of dtypep holds class handles
     static bool holdsClassHandles(const AstNodeDType* dtypep) {
