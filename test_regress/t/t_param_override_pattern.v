@@ -197,6 +197,59 @@ class C #(
   endfunction
 endclass
 
+// A structure pattern key names a member, not a parameter of that name in the instantiating
+// scope (IEEE 1800-2023 10.9.2)
+package kp;
+  typedef struct packed {
+    int A;
+    int B;
+  } ab_t;
+  typedef struct packed {
+    ab_t I;
+    int B;
+  } nest_t;
+endpackage
+module m_key #(
+    parameter kp::ab_t P = '{default: 0},
+    parameter kp::nest_t N = '{default: 0},
+    parameter int ARR[2] = '{default: 0}
+);
+  localparam int SUM = P.A + P.B;
+endmodule
+module m_key_target;
+  localparam int A = 1;
+  localparam int B = 2;
+endmodule
+module m_keys;
+  localparam int A = 5;
+  localparam int B = 6;
+  localparam int I = 0;
+  m_key #(.P('{A: A, B: B})) u_names ();
+  m_key #(.P('{A: 7, B: 8})) u_consts ();
+  m_key #(.P('{B: 2, default: 9})) u_default ();
+  m_key #(.N('{I: '{A: 1, B: A}, B: B})) u_nested ();
+  // Of an array, the key is an index
+  m_key #(.ARR('{I: 3, default: 4})) u_array ();
+  m_key #(.P(kp::ab_t'{A: A, B: B})) u_typed ();
+  m_key #(.P('{A, B})) u_positional ();
+  m_key_target u_target ();
+  initial begin
+    `checkd(u_names.SUM, 11);
+    `checkd(u_consts.SUM, 15);
+    `checkd(u_default.P.A, 9);
+    `checkd(u_default.P.B, 2);
+    `checkd(u_nested.N.I.A, 1);
+    `checkd(u_nested.N.I.B, 5);
+    `checkd(u_nested.N.B, 6);
+    `checkd(u_array.ARR[0], 3);
+    `checkd(u_array.ARR[1], 4);
+    `checkd(u_typed.SUM, 11);
+    `checkd(u_positional.SUM, 11);
+    `checkd(u_target.u_bound.SUM, 3);
+  end
+endmodule
+bind m_key_target m_key #(.P('{A: A, B: B})) u_bound ();
+
 module t;
   m_hdr #(
       .W(8),
@@ -253,6 +306,7 @@ module t;
       .W(8),
       .S('{a: 8'd3, b: 8'd200})
   ) u_struct8 ();
+  m_keys u_keys ();
   localparam int P = 5;
   m_sym #(
       .CFG('{en: 1'b0, fmt: hp::FmtC, mask: '1}),
