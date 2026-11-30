@@ -79,6 +79,59 @@ class Forms;
   }
 endclass
 
+// Chains of implications, which group to the right, so a constraint_set on the right of the
+// last one may be any of the shapes above (IEEE 1800-2023 18.5.6). `mode` selects the chain.
+class Chains;
+  rand bit [3:0] mode;
+  rand bit [3:0] a;
+  rand bit [3:0] b;
+  rand bit [3:0] c;
+  rand bit [7:0] arr[4];
+  rand bit [3:0] uarr[3];
+
+  constraint c_if_else {
+    (mode == 4'd0) -> (a == 4'h1) -> if (c == 4'h2) { b == 4'h3; } else { b == 4'h4; }
+  }
+  constraint c_if {
+    (mode == 4'd1) -> (a == 4'h1) -> if (c == 4'h2) b == 4'h5;
+  }
+  constraint c_three {
+    (mode == 4'd2) -> (a == 4'h1) -> (c == 4'h2) -> if (a == 4'h1) b == 4'h6;
+  }
+  constraint c_nested_if {
+    (mode == 4'd3) -> (a == 4'h1) -> if (c == 4'h2) { if (arr[0][0]) b == 4'h7; else b == 4'h8; }
+                                     else b == 4'h9;
+  }
+  constraint c_expr {
+    (mode == 4'd4) -> (a == 4'h1) -> b == 4'ha;
+  }
+  constraint c_brace {
+    (mode == 4'd5) -> (a == 4'h1) -> { if (c == 4'h2) b == 4'hb; }
+  }
+  constraint c_empty {
+    (mode == 4'd6) -> (a == 4'h1) -> { }
+  }
+  constraint c_foreach {
+    (mode == 4'd7) -> (a == 4'h1) -> foreach (arr[i]) arr[i] < 8'h40;
+  }
+  constraint c_unique {
+    (mode == 4'd8) -> (a == 4'h1) -> unique { uarr };
+  }
+  constraint c_soft {
+    (mode == 4'd9) -> (a == 4'h1) -> soft b == 4'hc;
+  }
+endclass
+
+class DisSoftChain;
+  bit override_flag;
+  rand bit [3:0] x;
+  constraint c_soft_x { soft x == 4'h5; }
+  constraint c_override {
+    (override_flag == 1'b1) -> (x != 4'h0) -> disable soft x ;
+    (override_flag == 1'b1) -> x == 4'hc ;
+  }
+endclass
+
 // Conditional `disable soft` is meta-level: the directive only fires
 // when its outer condition is true.  When override_flag==0, the soft
 // `x == 4'h5` wins; when override_flag==1, the implication fires the
@@ -849,6 +902,76 @@ module t;
         ok = dsm.randomize();
         `checkd(ok, 1);
         `checkd(dsm.p, 5);
+      end
+    end
+
+    begin
+      automatic Chains ch = new();
+      automatic bit bFree = 1'b0;
+      repeat (10) begin
+        ok = ch.randomize() with { mode == 4'd0; a == 4'h1; c == 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h3);
+        ok = ch.randomize() with { mode == 4'd0; a == 4'h1; c != 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h4);
+        ok = ch.randomize() with { mode == 4'd1; a == 4'h1; c == 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h5);
+        ok = ch.randomize() with { mode == 4'd2; a == 4'h1; c == 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h6);
+        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c == 4'h2; arr[0][0] == 1'b1; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h7);
+        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c == 4'h2; arr[0][0] == 1'b0; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h8);
+        ok = ch.randomize() with { mode == 4'd3; a == 4'h1; c != 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'h9);
+        ok = ch.randomize() with { mode == 4'd4; a == 4'h1; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'ha);
+        ok = ch.randomize() with { mode == 4'd5; a == 4'h1; c == 4'h2; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'hb);
+        ok = ch.randomize() with { mode == 4'd6; a == 4'h1; };
+        `checkd(ok, 1);
+        ok = ch.randomize() with { mode == 4'd7; a == 4'h1; };
+        `checkd(ok, 1);
+        foreach (ch.arr[i]) `checkh(ch.arr[i] < 8'h40, 1'b1);
+        ok = ch.randomize() with { mode == 4'd8; a == 4'h1; };
+        `checkd(ok, 1);
+        `checkh(ch.uarr[0] == ch.uarr[1], 1'b0);
+        `checkh(ch.uarr[0] == ch.uarr[2], 1'b0);
+        `checkh(ch.uarr[1] == ch.uarr[2], 1'b0);
+        ok = ch.randomize() with { mode == 4'd9; a == 4'h1; };
+        `checkd(ok, 1);
+        `checkh(ch.b, 4'hc);
+      end
+      // Grouped to the left, '(mode == 0) -> (a == 1)' would hold, forcing b in each
+      repeat (16) begin
+        ok = ch.randomize() with { mode == 4'd15; a == 4'h1; c == 4'h2; };
+        `checkd(ok, 1);
+        if (ch.b != 4'h3) bFree = 1'b1;
+      end
+      `checkh(bFree, 1'b1);
+    end
+
+    begin
+      automatic DisSoftChain dsc = new();
+      dsc.override_flag = 1'b0;
+      repeat (10) begin
+        ok = dsc.randomize();
+        `checkd(ok, 1);
+        `checkh(dsc.x, 4'h5);
+      end
+      dsc.override_flag = 1'b1;
+      repeat (10) begin
+        ok = dsc.randomize();
+        `checkd(ok, 1);
+        `checkh(dsc.x, 4'hc);
       end
     end
 
