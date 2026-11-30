@@ -6644,14 +6644,14 @@ public:
     // CONSTRUCTORS
     explicit ParamTop(AstNetlist* netlistp) {
         // Generate if/case folding deletes the losing alternatives, so unlink every reference
-        // that may point into one before any is deleted. V3LinkDot relinks them after; a
-        // reference an instance index reads is relinked once the module's generate blocks are
-        // built, see ParamVisitor::visit(AstUnlinkedRef).
+        // that may point into one before any is deleted, as may an upwards name of a task.
+        // V3LinkDot relinks them after; a reference an instance index reads is relinked once
+        // the module's generate blocks are built, see ParamVisitor::visit(AstUnlinkedRef).
         netlistp->foreach([](AstNodeExpr* nodep) {
             if (AstVarXRef* const refp = VN_CAST(nodep, VarXRef)) {
                 if (refp->containsGenBlock()) refp->varp(nullptr);
             } else if (AstNodeFTaskRef* const refp = VN_CAST(nodep, NodeFTaskRef)) {
-                if (refp->containsGenBlock()) refp->taskp(nullptr);
+                if (refp->containsGenBlock() || refp->upward()) refp->taskp(nullptr);
             } else if (AstEnumItemRef* const refp = VN_CAST(nodep, EnumItemRef)) {
                 if (refp->containsGenBlock()) refp->itemp(nullptr);
             }
