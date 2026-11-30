@@ -4228,19 +4228,25 @@ class AssertNfaVisitor final : public VNVisitor {
         assertp->prependFailsp(stmtsp);
     }
 
-    // True if nodep is a boolean, or booleans joined by cycle delays of one count each
-    static bool fixedDelayChain(AstNodeExpr* nodep) {
+    // True if nodep is a boolean, or booleans joined by cycle delays of one count each, but
+    // for a bounded range before its last boolean if lastRange
+    static bool fixedDelayChain(AstNodeExpr* nodep, bool lastRange = false) {
         AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
         if (!sexprp) return SvaNfaBuilder::isPureBoolean(nodep);
         const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
-        return delayp && !variableDelay(delayp) && !delayp->isUnbounded()
-               && (!sexprp->preExprp() || fixedDelayChain(sexprp->preExprp()))
-               && fixedDelayChain(sexprp->exprp());
+        if (!delayp || delayp->isUnbounded()) return false;
+        if (variableDelay(delayp)
+            && !(lastRange && SvaNfaBuilder::isPureBoolean(sexprp->exprp()))) {
+            return false;
+        }
+        return (!sexprp->preExprp() || fixedDelayChain(sexprp->preExprp()))
+               && fixedDelayChain(sexprp->exprp(), lastRange);
     }
 
     // The accept_on or sync_accept_on of an assertion with a pass action, of no other abort,
-    // over a fixed delay chain or an implication of two, or nullptr. Each attempt in flight is
-    // then one thread of the automaton, so the attempts it accepts on a tick are counted.
+    // over a fixed delay chain or an implication of two, the last of which may end in a range,
+    // or nullptr. Each attempt in flight is then one thread of the automaton, so the attempts
+    // it accepts on a tick are counted.
     static const AstAbortOn* acceptCountingAttempts(const AstNodeCoverOrAssert* assertp,
                                                     const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
@@ -4253,7 +4259,8 @@ class AssertNfaVisitor final : public VNVisitor {
             if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return nullptr;
             bodyp = implp->rhsp();
         }
-        return fixedDelayChain(bodyp) ? abortp : nullptr;
+        // A ring of a last range holds one thread of each attempt, of its start
+        return fixedDelayChain(bodyp, true) ? abortp : nullptr;
     }
 
     // Run the pass action of an assertion under acceptp once for each attempt it accepts on a
