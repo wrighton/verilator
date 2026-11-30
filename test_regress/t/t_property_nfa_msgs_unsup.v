@@ -18,9 +18,6 @@ module t (
     return a;
   endfunction
 
-  // A cover of a property if/else, which the lowering per attempt does not count
-  cover property (@(posedge clk) if (a) 1'b1 ##1 b else 1'b1 ##2 c);
-
   // An unsupported body under an abort reports itself, not an internal error
   assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:2]));
 

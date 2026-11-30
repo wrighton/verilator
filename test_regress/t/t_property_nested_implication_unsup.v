@@ -28,7 +28,8 @@ module t (
   // Formerly in t_assert_nonconsec_rep_unsup as supported, but miscounted
   assert property (@(posedge clk) c |-> (a [= 2] ##1 b |-> d));
   // Merged results that matched a per-attempt model on random stimulus, with few attempts, are
-  // unsupported too; the counts matched were 15, 6, 1, 1, 1 (assertions) and 1, 1, 2, 2 (covers)
+  // unsupported too; the counts matched were 15, 6, 1, 1, 1 (assertions) and 1 (cover). The
+  // covers of t_cover_property_nested_attempts are lowered per attempt.
   assert property (@(posedge clk) disable iff (dis) a ##1 c |-> (a [= 1] ##1 a |-> (c) [* 2]));
   assert property (@(posedge clk) disable iff (dis) c [= 1] ##1 e |-> (c |-> c ##1 a));
   assert property (@(posedge clk) disable iff (dis) !a ##1 f |=> (f [= 2] ##1 b |=> (a) [* 2]));
@@ -36,9 +37,6 @@ module t (
                    f [-> 1] |-> ((b) [* 1:2] ##1 a |-> (!d) [* 2]));
   assert property (@(posedge clk) disable iff (dis) c [-> 2] |=> (c ##1 !c |-> (!c) [* 2]));
   cover property (@(posedge clk) disable iff (dis) !a ##[1:2] b |=> (b ##[1:3] b |-> e [-> 1]));
-  cover property (@(posedge clk) d ##[1:2] b |=> (!d ##[1:2] a |=> (!d) [* 2]));
-  cover property (@(posedge clk) disable iff (dis) b ##[1:2] b |-> (b ##1 f |-> ##[0:2] c));
-  cover property (@(posedge clk) e ##[1:2] c |-> (!b |=> (b) [* 2]));
 
   // The pass action of a consequent of several match lengths, which the merged automaton would
   // run at each match, where neither attempts nor attempt groups tell its attempts apart
