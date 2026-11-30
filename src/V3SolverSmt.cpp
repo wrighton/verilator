@@ -628,6 +628,31 @@ static std::vector<DistRun> distConstRuns(int width, bool exprSigned, const AstC
     return runs;
 }
 
+// The number of values of '[lo : hi]' of constant bounds, each read signed as it compares with
+// the dist expression, counting those the expression cannot take (IEEE 1800-2023 18.5.3); 0 if
+// hi is below lo
+static V3Number distRangeSize(const AstConst* lop, const AstConst* hip, bool loSigned,
+                              bool hiSigned) {
+    const int width = std::max(lop->width(), hip->width()) + 2;
+    V3Number lo{lop->fileline(), width, 0};
+    V3Number hi{hip->fileline(), width, 0};
+    if (loSigned) {
+        lo.opExtendS(lop->num(), lop->width());
+    } else {
+        lo.opAssign(lop->num());
+    }
+    if (hiSigned) {
+        hi.opExtendS(hip->num(), hip->width());
+    } else {
+        hi.opAssign(hip->num());
+    }
+    V3Number diff{lop->fileline(), width, 0};
+    diff.opSub(hi, lo);
+    V3Number size{lop->fileline(), width, 0};
+    if (!diff.isNegative()) size.opAdd(diff, V3Number{lop->fileline(), width, 1});
+    return size;
+}
+
 //######################################################################
 // Structured fast-domain lowering, before dist is rewritten to a procedural
 // bucket draw plus SMT membership/soft choices. Unsupported original items
@@ -965,19 +990,48 @@ class FastConstraintBuilder final {
                     pieces.push_back({0, hi, weight, hi + 1});
                 }
             }
+            // A := item weighs every value of its range, also those the expression cannot take
+            // (IEEE 1800-2023 18.5.3), size of them. Bounds compared in mixed orders, which may
+            // select two runs, or more values than they span, keep the weight of each value they
+            // select.
+            uint64_t size = 0;
+            if (!itemp->isWhole() && runs.size() == 1 && count) {
+                const bool exprSigned = distp->exprp()->isSigned();
+                const V3Number sizeNum = distRangeSize(lop, hip, exprSigned && lop->isSigned(),
+                                                       exprSigned && hip->isSigned());
+                const bool wide = static_cast<int>(sizeNum.mostSetBitP1()) > VL_QUADSIZE;
+                if (wide || sizeNum.toUQuad() > count) {
+                    // Left to the solver: a weight of more bits, or of a run past the largest
+                    // key, which this weighs by piece
+                    if (wide || pieces.size() > 1
+                        || (!rangeMass(distp)
+                            && weight
+                                   > std::numeric_limits<uint64_t>::max() / sizeNum.toUQuad())) {
+                        m_supported = false;
+                        return {};
+                    }
+                    size = sizeNum.toUQuad();
+                }
+            }
             if (rangeMass(distp)) {
-                // A := piece weighs its values; a :/ item weighs once, so it must be one piece
+                // A :/ item weighs once, so it must be one piece
                 if (itemp->isWhole() && pieces.size() > 1) {
                     m_supported = false;
                     return {};
                 }
                 if (itemp->isWhole()) pieces.front().scale = 1;
+                if (size) pieces.front().scale = size;
             } else {
                 if (itemp->isWhole() && !count) {
                     m_supported = false;  // The original :/ cardinality is 2^64
                     return {};
                 }
                 for (Range& piece : pieces) piece.scale = itemp->isWhole() ? count : 1;
+                if (size) {
+                    // Each value it can take weighs its share of the whole range's
+                    pieces.front().weight = weight * size;
+                    pieces.front().scale = count;
+                }
             }
             ranges.insert(ranges.end(), pieces.begin(), pieces.end());
         }
@@ -9213,6 +9267,8 @@ private:
         // A single soft item under 'if' without 'else' stays soft, as made by hoistGuardedSofts
         const AstConstraintExpr* const softp = VN_CAST(nodep->thensp(), ConstraintExpr);
         const bool isSoft = softp && softp->isSoft() && !softp->nextp() && !nodep->elsesp();
+        // As the gate of a dist's picks makes (see gateFrozenDist)
+        const bool isDistPick = isSoft && softp->isDistPick();
         if (foldOwner && !isSoft) {
             AstNode* lastp = nodep;
             hoistGuardedSofts(lastp, nodep, nullptr);
@@ -9243,6 +9299,7 @@ private:
             newp->user1(true);  // Assume result-dependent
             AstConstraintExpr* const exprp = new AstConstraintExpr{fl, newp};
             exprp->isSoft(isSoft);
+            exprp->isDistPick(isDistPick);
             nodep->replaceWith(exprp);
             // Iterated next (AstNode::iterateAndNext), and takes over the folded names
             if (foldOwner) {
@@ -9963,7 +10020,8 @@ private:
         // ERROR is always a hard failure, including a soft item or an expression that negates
         // the guard's boolean payload. Evaluate all needed formatting before testing status.
         AstCMethodHard* const failp = callp->cloneTree(false);
-        const bool wasSoft = failp->method() == VCMethod::RANDOMIZER_SOFT;
+        const bool wasSoft = failp->method() == VCMethod::RANDOMIZER_SOFT
+                             || failp->method() == VCMethod::RANDOMIZER_SOFT_DIST;
         failp->method(VCMethod::RANDOMIZER_HARD);
         AstNodeExpr* const oldTextp = failp->pinsp();
         oldTextp->replaceWith(new AstSFormatF{fl, "#b0", false, nullptr});
@@ -10095,9 +10153,12 @@ private:
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
-        // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13
-        const VCMethod method
-            = nodep->isSoft() ? VCMethod::RANDOMIZER_SOFT : VCMethod::RANDOMIZER_HARD;
+        // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13. The picks of a dist, whose
+        // weights constrain nothing, yield to every other soft constraint, and are not removed
+        // by a disable soft, as a dist is not a soft constraint (IEEE 1800-2023 18.5.13.2).
+        const VCMethod method = !nodep->isSoft()      ? VCMethod::RANDOMIZER_HARD
+                                : nodep->isDistPick() ? VCMethod::RANDOMIZER_SOFT_DIST
+                                                      : VCMethod::RANDOMIZER_SOFT;
         AstCMethodHard* const callp = new AstCMethodHard{
             nodep->fileline(),
             new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
@@ -10107,6 +10168,11 @@ private:
         // The variable list is always pin 2 (EmitCFunc locates the filename after it): a hard
         // constraint's solver dependencies, or the solver variables a soft payload names, which
         // disable soft removes it by (IEEE 1800-2023 18.5.13.2)
+        // A dist's picks name nothing a disable soft removes them by
+        if (nodep->isDistPick()) {
+            softVars.clear();
+            softElemNames.clear();
+        }
         callp->addPinsp(
             nodep->isSoft()
                 ? newSoftVarsListp(nodep->fileline(), softVars, softElemNames)
@@ -12351,13 +12417,66 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstConst{fl, num};
     }
 
+    // The size of the := range of item ditemp, of values pieces, by which it weighs: all its
+    // values, also those the dist expression cannot take (IEEE 1800-2023 18.5.3), as nullptr if
+    // they are those of pieces, or with constant bounds as a constant. A range whose bounds
+    // compare in mixed orders keeps the weight of each value it selects, as it may select two
+    // runs, or more values than it spans.
+    static AstNodeExpr* newDistWholeSizep(const AstDist* distp, const AstDistItem* ditemp,
+                                          const std::vector<DistPiece>& pieces, int& bitsr) {
+        const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange);
+        if (ditemp->isWhole() || !irp || pieces.empty() || distp->exprp()->width() > VL_QUADSIZE) {
+            return nullptr;
+        }
+        FileLine* const fl = distp->fileline();
+        const bool exprSigned = distp->exprp()->isSigned();
+        const bool loSigned = exprSigned && irp->lhsp()->isSigned();
+        const bool hiSigned = exprSigned && irp->rhsp()->isSigned();
+        const AstConst* const lop = VN_CAST(irp->lhsp(), Const);
+        const AstConst* const hip = VN_CAST(irp->rhsp(), Const);
+        if (lop && hip && !lop->num().isFourState() && !hip->num().isFourState()) {
+            // As newDistPieces: one run of 2^64 values or fewer
+            const AstConst* const countp = VN_CAST(pieces.front().countp, Const);
+            if (pieces.size() != 1 || !countp) return nullptr;
+            const V3Number size = distRangeSize(lop, hip, loSigned, hiSigned);
+            const int width = std::max(size.width(), VL_QUADSIZE + 1);
+            V3Number count{fl, width, 0};
+            count.setQuad(countp->toUQuad());
+            if (countp->isZero()) count.setBit(VL_QUADSIZE, 1);
+            V3Number wideSize{fl, width, 0};
+            wideSize.opAssign(size);
+            V3Number more{fl, 1, 0};
+            more.opGt(wideSize, count);
+            if (!more.isNeqZero()) return nullptr;
+            bitsr = size.mostSetBitP1();
+            return new AstConst{fl, size};
+        }
+        // Runtime bounds of up to 64 bits, as newDistPieces, of one order: lo to hi, or no
+        // value as the pieces then have none
+        if (loSigned != hiSigned || irp->lhsp()->width() > VL_QUADSIZE
+            || irp->rhsp()->width() > VL_QUADSIZE) {
+            return nullptr;
+        }
+        bitsr = std::max(irp->lhsp()->width(), irp->rhsp()->width()) + 1;
+        return new AstAdd{
+            fl, new AstConst{fl, AstConst::WidthedValue{}, bitsr, 1},
+            new AstSub{fl, newResized(fl, irp->rhsp()->cloneTreePure(false), bitsr, hiSigned),
+                       newResized(fl, irp->lhsp()->cloneTreePure(false), bitsr, loSigned)}};
+    }
+
     // Non-zero-weight buckets, and in widthr the width of their weights, each the item weight
     // times its range size, and of their sum. A sum of up to 64 bits keeps 64-bit weights; a
     // wider one is computed with 64 bits more, so a draw of that many random bits picks a
     // bucket biased by at most 2^-64.
     std::vector<DistBucket> collectDistBuckets(AstDist* const distp, int& widthr) {
         FileLine* const fl = distp->fileline();
-        std::vector<std::pair<AstDistItem*, std::vector<DistPiece>>> items;
+        struct Item final {
+            AstDistItem* itemp;
+            std::vector<DistPiece> pieces;
+            // See newDistWholeSizep; owned until the weight is built from it
+            AstNodeExpr* wholeSizep;
+        };
+        std::vector<Item> items;
         int itemBits = 0;
         for (AstDistItem* const ditemp : distp->itemspList()) {
             // A weight is evaluated, not solved, so is checked here
@@ -12367,7 +12486,12 @@ class SolverSmtLowering final : public V3SolverLowering {
             std::vector<DistPiece> pieces = newDistPieces(distp, ditemp->rangep());
             int bits = weightp ? weightp->num().mostSetBitP1()
                                : std::min(ditemp->weightp()->width(), VL_QUADSIZE);
-            if (pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE) {
+            // A count wider than 64 bits already counts the values written (newDistPieces)
+            const bool wideCount = pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE;
+            int wholeBits = 0;
+            AstNodeExpr* const wholeSizep
+                = wideCount ? nullptr : newDistWholeSizep(distp, ditemp, pieces, wholeBits);
+            if (wideCount) {
                 // A count wider than 64 bits, of a constant range of more than 2^64 values, of
                 // the bits it needs, or of bounds wider than 64 bits that are not constant: the
                 // weights and their sum hold it, also for a weight of the whole range, to which
@@ -12376,6 +12500,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                 const int sizeBits
                     = countConstp ? countConstp->num().mostSetBitP1() : pieces[0].countp->width();
                 bits = ditemp->isWhole() ? std::max(bits, sizeBits) : bits + sizeBits;
+            } else if (wholeSizep) {
+                bits += wholeBits;
             } else if (!ditemp->isWhole() && VN_IS(ditemp->rangep(), InsideRange)
                        && !pieces.empty()) {
                 // The bits of the range size, of up to 2^64 values per piece: a constant count
@@ -12396,16 +12522,16 @@ class SolverSmtLowering final : public V3SolverLowering {
                                  : bitsOf(sizeLo);
             }
             itemBits = std::max(itemBits, bits);
-            items.emplace_back(ditemp, std::move(pieces));
+            items.push_back({ditemp, std::move(pieces), wholeSizep});
         }
         int sumBits = itemBits;
         while ((1LL << (sumBits - itemBits)) < static_cast<long long>(items.size())) ++sumBits;
         const int width = sumBits <= VL_QUADSIZE ? VL_QUADSIZE : sumBits + VL_QUADSIZE;
         widthr = width;
         std::vector<DistBucket> buckets;
-        for (auto& item : items) {
-            AstDistItem* const ditemp = item.first;
-            std::vector<DistPiece>& pieces = item.second;
+        for (Item& item : items) {
+            AstDistItem* const ditemp = item.itemp;
+            std::vector<DistPiece>& pieces = item.pieces;
             const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange);
             AstNodeExpr* weightExprp
                 = new AstExtend{fl, ditemp->weightp()->cloneTreePure(false), width};
@@ -12433,6 +12559,18 @@ class SolverSmtLowering final : public V3SolverLowering {
                 // No value of the expression is in the range, so it has no weight
                 VL_DO_DANGLING(pushDeletep(weightExprp), weightExprp);
                 weightExprp = sizep->cloneTreePure(false);
+            } else if (item.wholeSizep) {
+                // := on a range weights all its values, also those not of the expression
+                AstNodeExpr* const wholep = newResized(fl, item.wholeSizep, width, false);
+                item.wholeSizep = nullptr;
+                weightExprp = new AstMul{fl, weightExprp, wholep};
+                if (!VN_IS(sizep, Const)) {
+                    // But none if the expression has no value in the range
+                    weightExprp = new AstCond{fl,
+                                              new AstEq{fl, sizep->cloneTreePure(false),
+                                                        newDistWeightConstp(distp, width, 0)},
+                                              newDistWeightConstp(distp, width, 0), weightExprp};
+                }
             } else if (!ditemp->isWhole() && irp) {
                 // := on a range weights every element, so scale by the range size.
                 weightExprp = new AstMul{fl, weightExprp, sizep->cloneTreePure(false)};
@@ -12734,17 +12872,19 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Soft weighted bucket chain: select a bucket by bucketVar against cumulative weights.
+    // A range bucket gives a value picked in the range, or with 'pick' false the whole range.
     AstConstraintExpr* buildWeightedBucketChain(AstDist* distp,
                                                 const std::vector<DistBucket>& buckets,
                                                 AstVar* bucketVarp,
-                                                const std::vector<AstNodeExpr*>& cumSums) {
+                                                const std::vector<AstNodeExpr*>& cumSums,
+                                                bool pick) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* chainp = nullptr;
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
             AstNodeExpr* constraintExprp;
             const AstInsideRange* const irp = VN_CAST(buckets[i].rangep, InsideRange);
             if (irp
-                && (distBoundRefsRandVar(irp->lhsp()) || distBoundRefsRandVar(irp->rhsp())
+                && (!pick || distBoundRefsRandVar(irp->lhsp()) || distBoundRefsRandVar(irp->rhsp())
                     || buckets[i].pieces.empty())) {
                 constraintExprp = newDistRangeMembership(distp, irp);
             } else if (irp) {
@@ -12766,6 +12906,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         AstConstraintExpr* const chainExprp = new AstConstraintExpr{fl, chainp};
         chainExprp->isSoft(true);
+        chainExprp->isDistPick(true);
         return chainExprp;
     }
 
@@ -12906,16 +13047,35 @@ class SolverSmtLowering final : public V3SolverLowering {
                 cumSums.push_back(runningSump->cloneTreePure(true));
             }
 
+            // IEEE 1800-2023 18.5.3 weighs a range by all its values, also those other
+            // constraints exclude, so a picked value they exclude must not lose its range's
+            // weight: the whole range drawn is a pick of lower priority. Only needed among
+            // several items, one of them a range.
+            AstNodeConstraintItem* rangeChainp = nullptr;
+            if (buckets.size() > 1
+                && std::any_of(buckets.begin(), buckets.end(), [](const DistBucket& bucket) {
+                       return VN_IS(bucket.rangep, InsideRange);
+                   })) {
+                std::vector<AstNodeExpr*> rangeCumSums(cumSums.size());
+                std::transform(cumSums.begin(), cumSums.end(), rangeCumSums.begin(),
+                               [](AstNodeExpr* sump) { return sump->cloneTreePure(false); });
+                rangeChainp
+                    = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums, false);
+                pushDeletep(rangeCumSums.back());  // Unused, as the last of cumSums
+                rangeChainp = gateFrozenDist(rangeChainp, distp, randModeVarp);
+            }
             AstNodeConstraintItem* chainp
-                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums);
+                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true);
 
             chainp = gateFrozenDist(chainp, distp, randModeVarp);
 
-            // Hard membership precedes the soft bucket chain in the constraint list.
+            // Hard membership precedes the soft bucket chains in the constraint list, the range
+            // chain before the picked one, which has the higher priority of the two
             m_fastDistGens.erase(distp);  // The original dist is deleted with its expression
             constrExprp->replaceWith(membershipp);
             VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
             if (chainp) membershipp->addNextHere(chainp);
+            if (rangeChainp) membershipp->addNextHere(rangeChainp);
 
             // Clean up nodes used only as clone templates (never inserted into tree)
             for (auto& bucket : buckets) {
