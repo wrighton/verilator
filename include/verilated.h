@@ -1324,6 +1324,12 @@ public:
     [[noreturn]] static void nullPointerError(const char* filename, int linenum) VL_MT_SAFE;
     [[noreturn]] static void overWidthError(const char* signame) VL_MT_SAFE;
     static void queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE;
+    static void streamWholeWarning(const char* filename, int linenum, int bits,
+                                   int wholeBits) VL_MT_SAFE;
+    static void streamShortWarning(const char* filename, int linenum, int bits,
+                                   int neededBits) VL_MT_SAFE;
+    static void streamWideWarning(const char* filename, int linenum, int bits,
+                                  int fixedBits) VL_MT_SAFE;
     [[noreturn]] static void scTimePrecisionError(int sc_prec, int vl_prec) VL_MT_SAFE;
     [[noreturn]] static void scTraceBeforeElaborationError() VL_MT_SAFE;
     [[noreturn]] static void sizeMismatchError() VL_MT_SAFE;

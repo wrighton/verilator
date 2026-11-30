@@ -269,14 +269,6 @@ public:
         // Other abbrevs: "C"har, "S"hort, "F"loat, "D"ouble, stri"N"g, "R"=queue, "U"npacked
         puts(nodep->dtypep()->skipRefp()->charIQWN());
     }
-    void emitRU(const AstNode* nodep) {
-        const AstNodeDType* dtp = nodep->dtypep()->skipRefp();
-        // See "Type letters" in verilated.h
-        if (VN_IS(dtp, UnpackArrayDType))
-            puts("U");
-        else if (VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType))
-            puts("R");
-    }
     void emitScIQW(AstVar* nodep) {
         UASSERT_OBJ(nodep->isSc(), nodep, "emitting SystemC operator on non-SC variable");
         puts(nodep->isScBigUint()                           ? "SB"
@@ -538,48 +530,54 @@ public:
         emitVarDecl(nodep);
     }
 
-    void visit(AstCvtArrayToArray* nodep) override {
-        if (nodep->reverse()) {
-            puts("VL_REVCLONE_Q(");
-        } else {
-            puts("VL_CLONE_Q(");
-        }
+    // Arguments giving the source location of the run-time warnings of a stream
+    void emitStreamLocation(const AstNode* nodep) {
+        puts(", ");
+        putsQuoted(protect(nodep->fileline()->filename()));
+        puts(", " + cvtToStr(nodep->fileline()->lineno()));
+    }
+    // Arguments of VL_STREAM_COPY after its template arguments and destination
+    void emitStreamCopyArgs(const AstCvtArrayToArray* nodep) {
+        // The bits of a fixed-size result, which a stream target needs from its source (IEEE
+        // 1800-2023 11.4.14.3), and a stream source must not exceed (11.4.14)
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        const int fixedBits = dtypep->isStreamableFixedAggregate() ? dtypep->widthStream() : 0;
         iterateAndNextConstNull(nodep->fromp());
-        puts(", ");
-        puts(cvtToStr(nodep->blockSize()));
-        puts(", ");
-        puts(cvtToStr(nodep->srcElementBits()));
-        puts(", ");
-        puts(cvtToStr(nodep->dstElementBits()));
+        puts(", " + EmitCUtil::streamLayout(nodep->dtypep()).second + ", "
+             + EmitCUtil::streamLayout(nodep->fromp()->dtypep()).second + ", "
+             + cvtToStr(nodep->reverse() ? nodep->blockSize() : 0) + ", "
+             + (nodep->unpack() ? "true" : "false") + ", " + cvtToStr(fixedBits));
+        emitStreamLocation(nodep);
         puts(")");
+    }
+    void visit(AstCvtArrayToArray* nodep) override {
+        putns(nodep, "VL_STREAM_CLONE<" + nodep->dtypep()->cType("", false, false) + ", "
+                         + EmitCUtil::streamLayout(nodep->dtypep()).first + ", "
+                         + EmitCUtil::streamLayout(nodep->fromp()->dtypep()).first + ">(");
+        emitStreamCopyArgs(nodep);
     }
 
     void visit(AstCvtArrayToPacked* nodep) override {
-        AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
-        AstNodeDType* const elemDtp = fromDtp->subDTypep()->skipRefp();
-        const bool descending = [&]() {
-            if (const AstUnpackArrayDType* const unpackDtp = VN_CAST(fromDtp, UnpackArrayDType))
-                return !unpackDtp->declRange().ascending();
-            return false;
-        }();
-        puts("VL_PACK_");
-        emitIQW(nodep);
-        puts("_");
-        emitRU(fromDtp);
-        emitIQW(elemDtp);
         // A wide result is written to a temporary of the dtype's width
         UASSERT_OBJ(nodep->isWide() ? nodep->packedWidth() == nodep->widthMin()
                                     : nodep->packedWidth() <= VL_QUADSIZE,
                     nodep, "Packed width does not fit the result");
-        const string packedWidth = cvtToStr(nodep->packedWidth());
-        if (descending) {
-            // Wrap source in VL_PACK_REVERSED so VL_PACK sees ascending order
-            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, VL_PACK_REVERSED(%li))",
-                       nodep->fromp(), elemDtp, nullptr);
-        } else {
-            emitOpName(nodep, "(" + packedWidth + ", %rw, %P, %li)", nodep->fromp(), elemDtp,
-                       nullptr);
+        const std::pair<string, string> layout = EmitCUtil::streamLayout(nodep->fromp()->dtypep());
+        putns(nodep, "VL_STREAM_PACK_");
+        emitIQW(nodep);
+        emitOpName(nodep,
+                   "<" + layout.first + ">(" + cvtToStr(nodep->packedWidth()) + ", "
+                       + layout.second + ", %P, %li",
+                   nodep->fromp(), nullptr, nullptr);
+        // The width of a dynamically sized value is checked at run time: a stream target needs
+        // all of its bits (IEEE 1800-2023 11.4.14.3), and a stream source must not exceed the
+        // result (11.4.14)
+        const AstNodeDType* const fromDTypep = nodep->fromp()->dtypep()->skipRefp();
+        if (nodep->unpack() || VN_IS(fromDTypep, QueueDType) || VN_IS(fromDTypep, DynArrayDType)) {
+            puts(", "s + (nodep->unpack() ? "true" : "false"));
+            emitStreamLocation(nodep);
         }
+        puts(")");
     }
 
     void visit(AstCvtArrayToString* nodep) override {
@@ -683,7 +681,6 @@ public:
         bool paren = true;
         bool decind = false;
         bool rhs = true;
-        bool reverseUnpack = false;  // Set for descending CvtPackedToArray
         const AstUnpackArrayDType* const unpackDtp
             = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
@@ -739,40 +736,24 @@ public:
             puts(", ");
         } else if (const AstCvtPackedToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtPackedToArray)) {
-            putns(castp, "VL_UNPACK_");
-            emitRU(nodep);
-            emitIQW(nodep->dtypep()->subDTypep());
-            puts("_");
-            emitRU(castp->fromp());
+            const std::pair<string, string> layout = EmitCUtil::streamLayout(castp->dtypep());
+            putns(castp, "VL_STREAM_UNPACK_");
             emitIQW(castp->fromp());
-            puts("(");
-            putns(castp->dtypep(), cvtToStr(castp->dtypep()->subDTypep()->widthMin()));
-            puts(", ");
-            puts(cvtToStr(castp->fromp()->widthMin()));
-            puts(", ");
+            puts("<" + layout.first + ">(" + layout.second + ", "
+                 + cvtToStr(castp->fromp()->widthMin()) + ", ");
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
             iterateAndNextConstNull(castp->fromp());
-            // Descending unpacked dest: reverse after unpack
-            if (unpackDtp && !unpackDtp->declRange().ascending()) reverseUnpack = true;
         } else if (const AstCvtArrayToArray* const castp
                    = VN_CAST(nodep->rhsp(), CvtArrayToArray)) {
-            if (castp->reverse()) {
-                putns(castp, "VL_REVCOPY_Q(");
-            } else {
-                putns(castp, "VL_COPY_Q(");
-            }
+            putns(castp, "VL_STREAM_COPY<" + EmitCUtil::streamLayout(castp->dtypep()).first + ", "
+                             + EmitCUtil::streamLayout(castp->fromp()->dtypep()).first + ">(");
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
-            iterateAndNextConstNull(castp->fromp());
-            puts(", ");
-            puts(cvtToStr(castp->blockSize()));
-            puts(", ");
-            puts(cvtToStr(castp->srcElementBits()));
-            puts(", ");
-            puts(cvtToStr(castp->dstElementBits()));
+            emitStreamCopyArgs(castp);
+            paren = false;
         } else if (nodep->isWide() && !unpackDtp && VN_IS(nodep->lhsp(), VarRef)  //
                    && !VN_IS(nodep->rhsp(), CExpr)  //
                    && !VN_IS(nodep->rhsp(), CMethodHard)  //
@@ -793,15 +774,6 @@ public:
             puts(cvtToStr(nodep->widthMin()) + ", ");
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
-        } else if (VN_IS(nodep->lhsp()->dtypep()->skipRefp(), QueueDType)
-                   && (VN_IS(nodep->rhsp(), StreamL) || VN_IS(nodep->lhsp(), StreamL)
-                       || VN_IS(nodep->rhsp(), StreamR) || VN_IS(nodep->lhsp(), StreamR)
-                       || VN_IS(nodep->rhsp(), StreamR))) {
-            //if either side is streamL or streamR don't emit lhsp everything will be passed by
-            //reference
-
-            paren = false;
-
         } else {
             paren = false;
             iterateAndNextConstNull(nodep->lhsp());
@@ -815,11 +787,6 @@ public:
         if (paren) puts(")");
         if (decind) ofp()->blockDec();
         puts(";\n");
-        if (reverseUnpack) {
-            puts("VL_UNPACK_REVERSED(");
-            iterateAndNextConstNull(nodep->lhsp());
-            puts(");\n");
-        }
     }
     void visit(AstAssocSel* nodep) override {
         iterateAndNextConstNull(nodep->fromp());
@@ -1814,64 +1781,43 @@ public:
         //TODO: This might need to handle more cases like the visit(AstStreamR) function
         emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
     }
+    // A stream of a dynamically sized value is converted before emitting, so names no run-time
+    // stream helper; only a '>>' stream of strings into a string remains
+    static bool streamsDynamic(const AstNodeStream* nodep) {
+        const AstNodeDType* const dtypep = nodep->lhsp()->dtypep()->skipRefp();
+        return dtypep->isNonPackedArray() && dtypep->isDynamicallySized()
+               && !(VN_IS(nodep, StreamR) && dtypep->subDTypep()->skipRefp()->isString());
+    }
     void visit(AstStreamR* nodep) override {
         //The parrent node of our AstStreamR will give just enough info for what streamR should
         //output if nodep->backp() is not the parent then emitStreamR should have been used. throw
         //an error
         bool backpIsParent = (nodep->backp()->op1p() == nodep || nodep->backp()->op2p() == nodep);
         UASSERT(backpIsParent, "can not find return type for streamR");
-        if (const AstQueueDType* const qdtp
-            = VN_CAST(nodep->backp()->dtypep()->skipRefp(), QueueDType)) {
-            if (nodep->lhsp()->isWide()) {
-                emitOpName(nodep,
-                           "VL_STREAMR_%nq%lq%rq(%lw," + std::to_string(qdtp->subDTypep()->width())
-                               + ", %P, %li, %ri)",
-                           nodep->lhsp(), nodep->rhsp(), nullptr);
-            } else {
-                emitOpName(nodep, "VL_STREAMR_%nq%lq%rq(%lw, %P, %li, %ri)", nodep->lhsp(),
-                           nodep->rhsp(), nullptr);
-            }
-        } else if (VN_IS(nodep->lhsp()->dtypep()->skipRefp(), QueueDType)) {
-            if (!((nodep->backp()->op1p() && nodep->backp()->op1p()->isWide())
-                  || (nodep->backp()->op2p() && nodep->backp()->op2p()->isWide()))) {
-                //If our lhsp is a queue make sure we streamR and return the correct type.
-                //If either side is wide or the previous node is string type dont use this case
-                emitOpName(nodep->backp(), "VL_STREAMR_%nq%lq%rq(%lw, %P, %li, %ri)",
-                           nodep->lhsp(), nodep->rhsp(), nullptr);
-            } else {
-                emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
-            }
-        } else {
-            emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
+        const AstNodeDType* const lhsDtypep = nodep->lhsp()->dtypep()->skipRefp();
+        if (VN_IS(lhsDtypep, QueueDType) && lhsDtypep->subDTypep()->skipRefp()->isString()) {
+            emitOpName(nodep->backp(), "VL_STREAMR_%nq%lq%rq(%lw, %P, %li, %ri)", nodep->lhsp(),
+                       nodep->rhsp(), nullptr);
+            return;
         }
+        UASSERT_OBJ(!streamsDynamic(nodep), nodep,
+                    "Stream of a dynamically sized value should have been converted");
+        emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
     }
     void visit(AstStreamL* nodep) override {
+        UASSERT_OBJ(!streamsDynamic(nodep), nodep,
+                    "Stream of a dynamically sized value should have been converted");
         // Attempt to use a "fast" stream function for slice size = power of 2
         if (!nodep->isWide()) {
             const uint32_t isPow2 = VN_AS(nodep->rhsp(), Const)->num().countOnes() == 1;
             const uint32_t sliceSize = VN_AS(nodep->rhsp(), Const)->toUInt();
             if (isPow2 && sliceSize <= (nodep->isQuad() ? sizeof(uint64_t) : sizeof(uint32_t))) {
                 putns(nodep, "VL_STREAML_FAST_");
-                bool usesQueue = false;
-                AstQueueDType* qtypep
-                    = nodep->backp()->op2p()
-                          ? VN_CAST(nodep->backp()->op2p()->dtypep()->skipRefp(), QueueDType)
-                          : nullptr;
-                if (VN_IS(nodep->backp(), Assign)
-                    && qtypep) {  // If we are assigning to a queue then emit the correct symbol
-                    puts("R");  // R for queue
-                    usesQueue = true;
-                } else {
-                    emitIQW(nodep);
-                }
+                emitIQW(nodep);
                 emitIQW(nodep->lhsp());
                 puts("I(");
                 puts(cvtToStr(nodep->lhsp()->widthMin()));
                 puts(", ");
-                if (usesQueue) {
-                    iterateAndNextConstNull(nodep->backp()->op2p());
-                    puts(", ");
-                }
                 iterateAndNextConstNull(nodep->lhsp());
                 puts(", ");
                 const uint32_t rd_log2 = V3Number::log2b(VN_AS(nodep->rhsp(), Const)->toUInt());
@@ -1879,18 +1825,7 @@ public:
                 return;
             }
         }
-        if (VN_IS(nodep->backp(), Assign)
-            && VN_IS(nodep->backp()->op2p()->dtypep()->skipRefp(), QueueDType)) {
-            int queueWidth
-                = nodep->backp()->op2p()->dtypep()->subDTypep()->width();  //We need to know the
-                                                                           //width of both sides
-            emitOpName(nodep,
-                       "VL_STREAML_%nq%lq%rq(%lw," + std::to_string(queueWidth)
-                           + ", %P, %li, %ri)",
-                       nodep->lhsp(), nodep->rhsp(), nullptr);
-        } else {
-            emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
-        }
+        emitOpName(nodep, nodep->emitC(), nodep->lhsp(), nodep->rhsp(), nullptr);
     }
     void visit(AstCastDynamic* nodep) override {
         putnbs(nodep, "VL_CAST_DYNAMIC(");

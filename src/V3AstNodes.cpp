@@ -1766,22 +1766,22 @@ void AstCvtArrayToArray::dump(std::ostream& str) const {
     Super::dump(str);
     str << " reverse=" << reverse();
     str << " blockSize=" << blockSize();
-    str << " dstElementBits=" << dstElementBits();
-    str << " srcElementBits=" << srcElementBits();
+    if (unpack()) str << " [UNPACK]";
 }
 void AstCvtArrayToArray::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, reverse);
     dumpJsonNumFunc(str, blockSize);
-    dumpJsonNumFunc(str, dstElementBits);
-    dumpJsonNumFunc(str, srcElementBits);
+    dumpJsonBoolFuncIf(str, unpack);
     dumpJsonGen(str);
 }
 void AstCvtArrayToPacked::dump(std::ostream& str) const {
     Super::dump(str);
     str << " packedWidth=" << packedWidth();
+    if (unpack()) str << " [UNPACK]";
 }
 void AstCvtArrayToPacked::dumpJson(std::ostream& str) const {
     dumpJsonNumFunc(str, packedWidth);
+    dumpJsonBoolFuncIf(str, unpack);
     dumpJsonGen(str);
 }
 void AstDelay::dump(std::ostream& str) const {

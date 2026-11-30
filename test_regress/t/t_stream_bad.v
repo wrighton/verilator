@@ -19,6 +19,16 @@ module t;
     packed_data_32 = {<<4'bx{byte_in}};
   end
 
+  // A stream target needs as many bits as it has from its source (IEEE 1800-2023 11.4.14.3),
+  // also when it is a slice of an unpacked array
+  initial begin
+    logic [7:0] nar[2];
+    logic [7:0] nar3[3];
+    logic [7:0] w8;
+    {>>{nar}} = w8;
+    {>>{nar3[1:2]}} = w8;
+  end
+
   // An inout port connection is not an assignment, so a stream is not valid
   wire [31:0] io_bus;
   sub_inout i_sub_inout (.io({>>{io_bus}}));
@@ -27,6 +37,8 @@ module t;
   // so a stream is not valid
   logic [31:0] ref_var;
   sub_ref i_sub_ref (.r({>>{ref_var}}));
+  sub_assoc i_sub_assoc (.p({>>{ref_var}}));
+  sub_wild i_sub_wild (.p({>>{ref_var}}));
 
   // An associative array or class is illegal in a streaming destination type
   class Cls;
@@ -113,5 +125,15 @@ endmodule
 
 module sub_ref (
     ref logic [31:0] r
+);
+endmodule
+
+module sub_assoc (
+    input byte p[int]
+);
+endmodule
+
+module sub_wild (
+    input byte p[*]
 );
 endmodule

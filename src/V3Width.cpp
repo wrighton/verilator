@@ -439,11 +439,71 @@ class WidthVisitor final : public VNVisitor {
 
     StreamUse currentStreamUse() const { return m_vup ? m_vup->streamUse() : STREAM_USE_NONE; }
 
+    // Report the operands of a stream that it cannot take (IEEE 1800-2023 6.24.3, 11.4.14.1),
+    // 'several' if it has more than one, replacing those that are not bit-stream values
+    void streamOperandsCheck(const AstNodeStream* const streamp, AstNodeExpr* const nodep,
+                             const bool several) {
+        if (AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            streamOperandsCheck(streamp, concatp->lhsp(), several);
+            streamOperandsCheck(streamp, concatp->rhsp(), several);
+            return;
+        }
+        if (const AstNodeStream* const innerp = VN_CAST(nodep, NodeStream)) {
+            // Checked as a stream, but a stream of one dynamically sized value is not lowered
+            // inside another
+            const AstNodeDType* otherDtp = nullptr;
+            if (!VN_IS(innerp->lhsp(), Concat) && currentStreamUse() != STREAM_USE_CAST
+                && streamBits(innerp->lhsp(), &otherDtp) == StreamBits::OTHER) {
+                nodep->v3warn(E_UNSUPPORTED,
+                              "Unsupported: Streaming concatenation of a streaming concatenation "
+                              "of a dynamically sized value: "
+                                  << otherDtp->prettyDTypeNameQ() << ".");
+            }
+            return;
+        }
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        const AstNodeDType* const elemDTypep = dtypep->elemDTypep();
+        // Bits of a real structure member stream as in a cast, an extension of the standard
+        if (!VN_IS(elemDTypep, NodeUOrStructDType) && !isBitstreamDType(elemDTypep, false)) {
+            streamp->v3error("Stream operand of type "
+                             << nodep->dtypep()->prettyDTypeNameQ()
+                             << " is not a bit-stream type (IEEE 1800-2023 6.24.3, 11.4.14).");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        } else if (several && unpackedElemDTypep(dtypep)->isNonPackedArray()
+                   && currentStreamUse() != STREAM_USE_CAST) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: Streaming concatenation with multiple "
+                                         "operands, of which one is dynamically sized: "
+                                             << nodep->dtypep()->prettyDTypeNameQ() << ".");
+        }
+    }
+    // The elements of an unpacked array through all its dimensions, or else the type itself
+    static const AstNodeDType* unpackedElemDTypep(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = adtypep->subDTypep()->skipRefp();
+        }
+        return dtypep;
+    }
+    // Report an array target of elements a stream cannot fill yet, returning whether reported
+    static bool streamArrayTargetUnsupported(AstNode* const nodep,
+                                             const AstNodeDType* const dtypep) {
+        const AstNodeDType* const elemDTypep = dtypep->elemDTypep();
+        if (!dtypep->isNonPackedArray()
+            || (!elemDTypep->isString() && !VN_IS(elemDTypep, ClassRefDType))) {
+            return false;
+        }
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: Stream assignment to an array of "
+                                         << elemDTypep->prettyDTypeNameQ() << ".");
+        return true;
+    }
     static void packIfUnpacked(AstNodeExpr* const nodep) {
-        AstUnpackArrayDType* const unpackDTypep = VN_CAST(nodep->dtypep(), UnpackArrayDType);
-        // Not an array of unpacked structs, which only packStreamOperand packs, e.g. in a cast,
-        // nor an assigned value, which must stay a variable
-        if (unpackDTypep && !unpackDTypep->containsUnpackedStruct() && !nodep->isLValue()) {
+        AstUnpackArrayDType* const unpackDTypep
+            = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
+        // Only an array of packed elements, as packStreamOperand packs others, e.g. in a cast,
+        // and not an assigned value, which must stay a variable
+        if (unpackDTypep && unpackedElemDTypep(unpackDTypep)->isIntegralOrPacked()
+            && !nodep->isLValue()) {
             const int elementsNum = unpackDTypep->arrayUnpackedElements();
             const int unpackMinBits = elementsNum * unpackDTypep->subDTypep()->widthMin();
             const int unpackBits = elementsNum * unpackDTypep->subDTypep()->width();
@@ -1305,7 +1365,9 @@ class WidthVisitor final : public VNVisitor {
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             m_streamConcat = true;
-            iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, BOTH);
+            userIterateAndNext(nodep->lhsp(), WidthVP{SELF, PRELIM}.p());
+            streamOperandsCheck(nodep, nodep->lhsp(), VN_IS(nodep->lhsp(), Concat));
+            iterateCheckSelf(nodep, "LHS", nodep->lhsp(), SELF, FINAL);
             m_streamConcat = false;
             iterateCheckSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
             V3Const::constifyParamsEdit(nodep->rhsp());  // rhsp may change
@@ -1343,9 +1405,10 @@ class WidthVisitor final : public VNVisitor {
                     nodep->lhsp()->width(), nodep->lhsp()->widthMin(), VSigning::UNSIGNED,
                     AstNodeExpr::isFourstateOrNoDtype(nodep->lhsp(), nodep->rhsp()));
             }
-            // So it has the width of its bits when it concatenates values, or in another stream
-            // or a cast
-            if (nested || VN_IS(nodep->lhsp(), Concat) || currentStreamUse() == STREAM_USE_CAST) {
+            // A value, unlike a target, streams as the generic stream of its bits (IEEE
+            // 1800-2023 11.4.14.1), and so does a target in another stream
+            if (!m_writerp || nested || VN_IS(nodep->lhsp(), Concat)
+                || currentStreamUse() == STREAM_USE_CAST) {
                 packStreamOperand(nodep);
             }
         }
@@ -3294,6 +3357,10 @@ class WidthVisitor final : public VNVisitor {
         nodep->dtypep(nodep);
         UINFO(4, "dtWidthed " << nodep);
     }
+    void visit(AstStreamDType* nodep) override {
+        // The type of a stream of a value without a fixed size, e.g. the source of a target
+        nodep->didWidthAndSet();
+    }
     void visit(AstUnsizedArrayDType* nodep) override {
         if (nodep->didWidthAndSet()) return;  // This node is a dtype & not both PRELIMed+FINALed
         if (nodep->packed() && !(m_ftaskp && m_ftaskp->dpiImport())) {
@@ -3691,22 +3758,8 @@ class WidthVisitor final : public VNVisitor {
                     }
                     newp = new AstCvtPackedToArray{nodep->fileline(), fromp, toDtp};
                 } else if (VN_IS(fromDtp, QueueDType) || VN_IS(fromDtp, StreamDType)) {
-                    int srcElementBits = 1;
-                    int dstElementBits = 1;
-                    if (AstNodeDType* const elemDtp = fromDtp->subDTypep()) {
-                        srcElementBits = elemDtp->width();
-                    }
-                    const AstQueueDType* const dstQueueDtp = VN_AS(toDtp, QueueDType);
-                    if (AstNodeDType* const elemDtp = dstQueueDtp->subDTypep()) {
-                        dstElementBits = elemDtp->width();
-                    }
                     newp = new AstCvtArrayToArray{nodep->fileline(),
-                                                  nodep->fromp()->unlinkFrBack(),
-                                                  toDtp,
-                                                  false,
-                                                  1,
-                                                  dstElementBits,
-                                                  srcElementBits};
+                                                  nodep->fromp()->unlinkFrBack(), toDtp, false, 1};
                 }
             } else if (VN_IS(toDtp, ClassRefDType)) {
                 // Can just remove cast
@@ -3925,6 +3978,9 @@ class WidthVisitor final : public VNVisitor {
         size_t m_termIdx = 0;  // Index of the term the next bits are taken from
         int m_termUsed = 0;  // Bits already taken from that term, from its left
         AstNodeStmt* m_stmtsp = nullptr;  // Assigning impure values to temporaries, done first
+        // Whether the terms are taken whole, so an unpacked array of packed elements may be one
+        // term packed at run time, without code per element
+        bool m_wholeTerms = false;
     };
     // Replace a bit-stream cast (IEEE 1800-2023 6.24.3) with the value of its type unpacked from
     // the bits its operand packs into
@@ -3962,14 +4018,19 @@ class WidthVisitor final : public VNVisitor {
     // of their bits, so the stream has their packed width, e.g. in a cast or another stream
     void packStreamOperand(AstNodeStream* const streamp) {
         if (streamBits(streamp->lhsp()) != StreamBits::FIXED) return;
+        AstNodeExpr* const bitsp = packFixedBits(streamp->lhsp()->unlinkFrBack());
+        streamp->lhsp(bitsp);
+        streamp->dtypeSetBitOrLogicUnsized(bitsp->width(), bitsp->widthMin(), VSigning::UNSIGNED,
+                                           bitsp->isFourstateOrNoDtype());
+    }
+    // Return the bits of a fixed-size value, its generic stream (IEEE 1800-2023 11.4.14.1)
+    AstNodeExpr* packFixedBits(AstNodeExpr* const valuep) {
         Bitstream bits;
-        packBitstream(streamp->lhsp()->unlinkFrBack(), bits);
+        bits.m_wholeTerms = true;
+        packBitstream(valuep, bits);
         int width = 0;
         for (const AstNodeExpr* const termp : bits.m_termps) width += termp->width();
-        AstNodeExpr* const bitsp = afterTemps(bits, takeBitstream(bits, width));
-        streamp->lhsp(bitsp);
-        streamp->dtypeSetBitOrLogicUnsized(width, bitsp->widthMin(), VSigning::UNSIGNED,
-                                           bitsp->isFourstateOrNoDtype());
+        return afterTemps(bits, takeBitstream(bits, width));
     }
     // Append the bits of a bit-stream value to 'bits', as terms leftmost first
     void packBitstream(AstNodeExpr* valuep, Bitstream& bits) {
@@ -4004,6 +4065,15 @@ class WidthVisitor final : public VNVisitor {
             for (AstConsStructItem* const itemp : consp->itemspList()) {
                 packBitstream(itemp->valuep()->unlinkFrBack(), bits);
             }
+        } else if (bits.m_wholeTerms && !valuep->isLValue()
+                   && VN_IS(valuep->dtypep()->skipRefp(), UnpackArrayDType)
+                   && valuep->dtypep()->elemDTypep()->isIntegralOrPacked()) {
+            const int width = valuep->dtypep()->widthStream();
+            bits.m_termps.push_back(new AstCvtArrayToPacked{
+                valuep->fileline(), valuep,
+                valuep->findBitOrLogicDType(width, width, VSigning::UNSIGNED,
+                                            valuep->dtypep()->isFourstate())});
+            return;
         } else {
             // A real, which reaches here only in a stream, streams as its 64 bits as in an
             // assigned stream, an extension of the standard; these bits are not a variable, so
@@ -8498,7 +8568,8 @@ class WidthVisitor final : public VNVisitor {
             // An override pattern is left for the specialized module to type
             VL_RESTORER(m_inParamOverride);
             m_inParamOverride = isOverridePattern(nodep->exprp());
-            userIterateChildren(nodep, WidthVP{SELF, BOTH}.p());
+            // A parameter value is assigned (IEEE 1800-2023 10.8), so may be a stream (11.4.14)
+            userIterateChildren(nodep, WidthVP{SELF, BOTH, STREAM_USE_ASSIGN}.p());
         } else if (!m_paramsOnly) {
             // Very much like like an assignment, but which side is LH/RHS
             // depends on pin being a in/output/inout.
@@ -8521,6 +8592,12 @@ class WidthVisitor final : public VNVisitor {
                                         << "' port (IEEE 1800-2023 11.4.14)");
             }
             userIterateAndNext(nodep->exprp(), WidthVP{nodep->modVarp()->dtypep(), PRELIM}.p());
+            // An input connection is assigned to the port (IEEE 1800-2023 23.3.2)
+            AstNodeStream* const streamp = VN_CAST(nodep->exprp(), NodeStream);
+            if (streamp && pinDirection == VDirection::INPUT
+                && streamTargetError(streamp, nodep->modVarp()->dtypep()->skipRefp())) {
+                streamReplaceError(streamp, nodep->modVarp()->dtypep());
+            }
             // Outputs are continuous assignments; inouts are transistor connections (23.3.3).
             if (pinDirection.isOutput() || pinDirection.isInout()) {
                 if (PortLValueVisitor::apply(nodep)) {
@@ -11079,9 +11156,10 @@ class WidthVisitor final : public VNVisitor {
         } else if (rhsAccess.isReadOnly() && VN_IS(underp, NodeStream)
                    && !VN_IS(underp->dtypep(), StreamDType)
                    && (VN_IS(expDTypep->skipRefp(), QueueDType)
-                       || VN_IS(expDTypep->skipRefp(), DynArrayDType))
-                   && expDTypep->skipRefp()->subDTypep()->skipRefp()->isIntegralOrPacked()) {
-            // Unpack the bits of the stream into the elements, as for a string above
+                       || VN_IS(expDTypep->skipRefp(), DynArrayDType))) {
+            // Unpack the bits of the stream into the elements, as for a string above, before
+            // constant folding loses the stream. streamTargetError reports a target of other than
+            // a bit-stream type.
             underp
                 = userIterateSubtreeReturnEdits(underp, WidthVP{SELF, FINAL, childStreamUse}.p());
             AstNodeStream* const streamp = VN_AS(underp, NodeStream);
@@ -11093,9 +11171,8 @@ class WidthVisitor final : public VNVisitor {
                 srcp = streamp->lhsp()->unlinkFrBack();
                 VL_DO_DANGLING(pushDeletep(streamp), streamp);
             }
-            AstNodeDType* const arrayDTypep = expDTypep->skipRefp();
-            srcp = padStream(srcp, arrayDTypep->subDTypep()->skipRefp()->width());
-            AstNodeExpr* const newp = new AstCvtPackedToArray{srcp->fileline(), srcp, arrayDTypep};
+            AstNodeExpr* const newp
+                = new AstCvtPackedToArray{srcp->fileline(), srcp, expDTypep->skipRefp()};
             newp->didWidth(true);
             linker.relink(newp);
             underp = newp;
@@ -11169,7 +11246,7 @@ class WidthVisitor final : public VNVisitor {
                 // Note the check uses the expected size, not the child's subDTypep as we want the
                 // child node's width to end up correct for the assignment (etc)
                 widthCheckSized(parentp, side, VN_AS(underp, NodeExpr), expDTypep, extendRule,
-                                warnOn);
+                                warnOn, rhsAccess);
             } else if (!VN_IS(parentp, Eq) && !VN_IS(parentp, Neq)
                        && !VN_IS(expDTypep->skipRefp(), IfaceRefDType)
                        && VN_IS(underp->dtypep()->skipRefp(), IfaceRefDType)) {
@@ -11220,7 +11297,8 @@ class WidthVisitor final : public VNVisitor {
     void
     widthCheckSized(AstNode* parentp, const char* side,
                     AstNodeExpr* underp,  // Node to be checked or have typecast added in front of
-                    AstNodeDType* expDTypep, ExtendRule extendRule, bool warnOn = true) {
+                    AstNodeDType* expDTypep, ExtendRule extendRule, bool warnOn = true,
+                    VAccess access = VAccess::READ) {
         // Issue warnings on sized number width mismatches, then do appropriate size extension
         // Generally iterateCheck is what is wanted instead of this
         // UINFO(9,"wchk "<<side<<endl<<"  "<<parentp<<endl<<"  "<<underp<<endl<<"
@@ -11268,6 +11346,12 @@ class WidthVisitor final : public VNVisitor {
                 // they extend correctly
                 warnOn = false;
             }
+            // A stream assigned or assigned to has its own width rules (IEEE 1800-2023 11.4.14)
+            if (const AstNodeAssign* const assignp = VN_CAST(parentp, NodeAssign)) {
+                if (VN_IS(assignp->lhsp(), NodeStream) || VN_IS(underp, NodeStream)) {
+                    warnOn = false;
+                }
+            }
             if (bad && warnOn) {
                 UINFOTREE(5, parentp->backp(), "", "back");
 
@@ -11293,11 +11377,14 @@ class WidthVisitor final : public VNVisitor {
                 } else if (pinp && pinp->modVarp()->direction() != VDirection::INPUT) {
                     // V3Inst::pinReconnectSimple must deal
                     UINFO(5, "pinInSizeMismatch: " << pinp);
-                } else if ((assignp || VN_IS(parentp, Cast) || VN_IS(parentp, CastSize))
+                } else if ((assignp || pinp || VN_IS(parentp, Var) || VN_IS(parentp, Cast)
+                            || VN_IS(parentp, CastSize)
+                            || (VN_IS(parentp, NodeFTaskRef) && access.isReadOnly()))
                            && VN_IS(underp, NodeStream) && expWidth > underp->width()) {
                     // IEEE 1800-2023 11.4.14: When assigning a stream to a wider fixed-size
                     // target, also as cast (IEEE 1800-2023 6.24.1), widen by filling zero bits on
                     // the right. That is, left-justify the stream bits within the target width.
+                    // Initializers, input ports and input arguments are assigned likewise (10.8).
                     // Build: ShiftL(Extend(stream, expWidth), expWidth - streamWidth)
                     UINFO(5, "Widen NodeStream RHS with left-justify per 11.4.14");
                     VNRelinker linker;
@@ -11992,7 +12079,7 @@ class WidthVisitor final : public VNVisitor {
     static void checkOpenArrayActual(const AstVar* portp, const AstNode* pinp) {
         const AstNodeDType* const pinDTypep = pinp->dtypep()->skipRefp();
         if (VN_IS(pinDTypep, EmptyQueueDType)) return;  // '{}', reported as an argument
-        if (VN_IS(pinDTypep, StreamDType)) {
+        if (VN_IS(pinp, NodeStream)) {
             pinp->v3warn(E_UNSUPPORTED, "Unsupported: DPI open array argument "
                                             << portp->prettyNameQ()
                                             << " passed a streaming concatenation");
@@ -12419,30 +12506,47 @@ public:
     static bool lowerAsFixedAggregate(const AstNodeDType* const dtypep) {
         return dtypep->isStreamableFixedAggregate() && dtypep->containsUnpackedStruct();
     }
+    // Report a target a stream cannot be assigned to (IEEE 1800-2023 6.24.3, 11.4.14), returning
+    // whether reported
+    bool streamTargetError(AstNode* const nodep, const AstNodeDType* const dtypep) {
+        if (!isBitstreamDType(dtypep, false)) {
+            nodep->v3error("Streaming concatenation assigned to "
+                           << dtypep->prettyDTypeNameQ() << ", but " << dtypep->prettyDTypeNameQ()
+                           << " is not a bit-stream type (IEEE 1800-2023 11.4.14).");
+            return true;
+        }
+        if (!isBitstreamDType(dtypep, true)) {
+            nodep->v3error("Streaming concatenation assigned to "
+                           << dtypep->prettyDTypeNameQ()
+                           << ", but an associative array or class is illegal in the"
+                              " destination type (IEEE 1800-2023 6.24.3).");
+            return true;
+        }
+        return streamArrayTargetUnsupported(nodep, dtypep);
+    }
+    // Replace a stream assigned to a target with an error value of the target's type
+    void streamReplaceError(AstNodeStream* const streamp, AstNodeDType* const dtypep) {
+        AstConst* const newp = new AstConst{streamp->fileline(), AstConst::BitFalseErroring{}};
+        newp->dtypeFrom(dtypep);
+        newp->didWidth(true);
+        streamp->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(streamp), streamp);
+    }
     void streamAssignLower(AstNodeAssign* nodep) {
         AstNodeDType* lhsDTypep = nodep->lhsp()->dtypep();
         // Check width of stream and wrap if needed
         if (AstNodeStream* const streamp = VN_CAST(nodep->rhsp(), NodeStream)) {
             AstNodeDType* const lhsDTypeSkippedRefp = lhsDTypep->skipRefp();
-            const bool bitstream = isBitstreamDType(lhsDTypeSkippedRefp, false);
-            if (!bitstream || !isBitstreamDType(lhsDTypeSkippedRefp, true)) {
-                if (!bitstream) {
-                    nodep->v3error("Streaming concatenation assigned to "
-                                   << lhsDTypeSkippedRefp->prettyDTypeNameQ() << ", but "
-                                   << lhsDTypeSkippedRefp->prettyDTypeNameQ()
-                                   << " is not a bit-stream type (IEEE 1800-2023 11.4.14).");
-                } else {
-                    nodep->v3error("Streaming concatenation assigned to "
-                                   << lhsDTypeSkippedRefp->prettyDTypeNameQ()
-                                   << ", but an associative array or class is illegal in the"
-                                      " destination type (IEEE 1800-2023 6.24.3).");
-                }
-                AstConst* const newp
-                    = new AstConst{streamp->fileline(), AstConst::BitFalseErroring{}};
-                newp->dtypeFrom(lhsDTypep);
-                newp->didWidth(true);
-                streamp->replaceWith(newp);
-                VL_DO_DANGLING(pushDeletep(streamp), streamp);
+            // An unpacked structure is forced or assigned member by member, an array is not yet
+            if ((VN_IS(nodep, AssignForce) || VN_IS(nodep, AssignCont))
+                && lhsDTypeSkippedRefp->isNonPackedArray()) {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: force or procedural continuous"
+                                             " assignment of a stream to an unpacked array.");
+                streamReplaceError(streamp, lhsDTypep);
+                return;
+            }
+            if (streamTargetError(nodep, lhsDTypeSkippedRefp)) {
+                streamReplaceError(streamp, lhsDTypep);
                 return;
             }
             // A dynamically sized target, such as a string, takes the whole stream
@@ -12450,27 +12554,51 @@ public:
                                    ? 0
                                    : lhsDTypeSkippedRefp->widthStream();
             const int rwidth = streamp->lhsp()->dtypep()->skipRefp()->widthStream();
-            if (lwidth != 0 && lwidth < rwidth) {
+            // A stream source wider than its fixed-size target is an error (IEEE 1800-2023
+            // 11.4.14), after which the target takes the leftmost bits of the stream, as it is
+            // left-aligned in the target
+            const bool wider = lwidth != 0 && lwidth < rwidth;
+            if (wider) {
                 nodep->v3widthWarn(lwidth, rwidth,
                                    "Target fixed size variable ("
                                        << lwidth << " bits) is narrower than the stream ("
                                        << rwidth << " bits) (IEEE 1800-2023 11.4.14)");
             }
-            if (VN_IS(streamp->lhsp()->dtypep()->skipRefp(), QueueDType)
-                && !lhsDTypeSkippedRefp->isDynamicallySized()) {
-                const int queueElementSize = streamp->lhsp()->dtypep()->subDTypep()->width();
-                UASSERT_OBJ(queueElementSize <= lwidth, nodep, "LHS < RHS");
-            }
-            if (VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
-                || lowerAsFixedAggregate(lhsDTypeSkippedRefp)) {
-                streamp->unlinkFrBack();
-                nodep->rhsp(
-                    new AstCvtPackedToArray{streamp->fileline(), streamp, lhsDTypeSkippedRefp});
+            if (streamp->lhsp()->dtypep()->skipRefp()->isNonPackedArray()) {
+                // The stream of a dynamically sized value, converted at run time by V3Const,
+                // which warns if it is wider
+                if (lowerAsFixedAggregate(lhsDTypeSkippedRefp)) {
+                    nodep->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Stream of a dynamically sized array into "
+                                      << lhsDTypeSkippedRefp->prettyDTypeNameQ() << ".");
+                    streamReplaceError(streamp, lhsDTypep);
+                }
+            } else {
+                AstNodeExpr* srcp = streamp;
+                if (wider) {
+                    VNRelinker relinker;
+                    streamp->unlinkFrBack(&relinker);
+                    srcp = new AstSel{streamp->fileline(), streamp, rwidth - lwidth, lwidth};
+                    srcp->didWidth(true);
+                    relinker.relink(srcp);
+                }
+                if (VN_IS(lhsDTypeSkippedRefp, UnpackArrayDType)
+                    || lowerAsFixedAggregate(lhsDTypeSkippedRefp)) {
+                    srcp->unlinkFrBack();
+                    nodep->rhsp(
+                        new AstCvtPackedToArray{srcp->fileline(), srcp, lhsDTypeSkippedRefp});
+                }
             }
         }
         if (AstNodeStream* const streamp = VN_CAST(nodep->lhsp(), NodeStream)) {
-            const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
             AstNodeDType* const lhsStreamDTypep = streamp->lhsp()->dtypep()->skipRefp();
+            if (streamArrayTargetUnsupported(nodep, lhsStreamDTypep)) return;
+            // The source of a stream target is the generic stream of its bits (IEEE 1800-2023
+            // 11.4.14.3)
+            if (streamBits(nodep->rhsp()) == StreamBits::FIXED) {
+                nodep->rhsp(packFixedBits(nodep->rhsp()->unlinkFrBack()));
+            }
+            const AstNodeDType* const rhsDTypep = nodep->rhsp()->dtypep()->skipRefp();
             const int lwidth = lhsStreamDTypep->widthStream();
             const int rwidth = rhsDTypep->widthStream();
             if (rwidth != 0 && rwidth < lwidth) {
@@ -12479,29 +12607,46 @@ public:
                                        << lwidth << " bits, but source expression only provides "
                                        << rwidth << " bits (IEEE 1800-2023 11.4.14.3)");
             }
+            // A dynamically sized target of fixed-size elements takes all of the source, as in a
+            // cast, else V3Const zero-fills it to whole elements
+            const bool dynamicTarget
+                = VN_IS(lhsStreamDTypep, QueueDType) || VN_IS(lhsStreamDTypep, DynArrayDType);
+            if (rwidth != 0 && dynamicTarget) {
+                const int elementWidth = V3Const::streamWholeWidth(lhsStreamDTypep);
+                if (elementWidth && rwidth % elementWidth) {
+                    nodep->v3warn(STREAMWHOLE, "Stream target of type "
+                                                   << lhsStreamDTypep->prettyDTypeNameQ()
+                                                   << " takes whole elements of " << elementWidth
+                                                   << " bits, but the source provides " << rwidth
+                                                   << " bits (IEEE 1800-2023 11.4.14.4, 6.24.3).");
+                }
+            }
             if (lowerAsFixedAggregate(lhsStreamDTypep)) {
                 AstNodeExpr* const streamExprp = nodep->lhsp()->unlinkFrBack();
                 AstNodeExpr* const dstp = streamp->lhsp()->unlinkFrBack();
                 AstNodeExpr* srcp = nodep->rhsp()->unlinkFrBack();
-                if (VN_IS(streamp, StreamL)) {
-                    streamp->lhsp(srcp);
-                    streamp->dtypeSetBitOrLogicUnsized(
+                // The leftmost bits of the source are unpacked (IEEE 1800-2023 11.4.14.3), and a
+                // narrower source, as warned, is zero-filled on the right first
+                FileLine* const flp = streamp->fileline();
+                if (srcp->width() > lwidth) {
+                    srcp = new AstSel{flp, srcp, srcp->width() - lwidth, lwidth};
+                } else if (srcp->width() < lwidth) {
+                    const uint32_t fill = lwidth - srcp->width();
+                    srcp = new AstShiftL{flp, new AstExtend{flp, srcp, lwidth},
+                                         new AstConst{flp, fill}, lwidth};
+                }
+                if (AstStreamL* const streamLp = VN_CAST(streamExprp, StreamL)) {
+                    streamLp->lhsp(srcp);
+                    streamLp->dtypeSetBitOrLogicUnsized(
                         srcp->width(), srcp->widthMin(), VSigning::UNSIGNED,
-                        AstNodeExpr::isFourstateOrNoDtype(streamExprp, srcp));
-                    srcp = streamExprp;
+                        AstNodeExpr::isFourstateOrNoDtype(streamLp, srcp));
+                    srcp = V3Const::makeStreamUnpack(streamLp);
                 } else {
-                    if (srcp->width() > lwidth) {
-                        srcp = new AstSel{streamp->fileline(), srcp, srcp->width() - lwidth,
-                                          lwidth};
-                    }
                     VL_DO_DANGLING(pushDeletep(streamExprp), streamExprp);
                 }
                 nodep->lhsp(dstp);
                 nodep->rhsp(new AstCvtPackedToArray{srcp->fileline(), srcp, lhsStreamDTypep});
                 nodep->dtypeFrom(dstp);
-            } else if (VN_IS(rhsDTypep, UnpackArrayDType)) {
-                AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
-                nodep->rhsp(new AstCvtArrayToPacked{rhsp->fileline(), rhsp, streamp->dtypep()});
             }
         }
     }

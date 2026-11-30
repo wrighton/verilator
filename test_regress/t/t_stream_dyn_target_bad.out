@@ -1,0 +1,22 @@
+%Error-STREAMWHOLE: t/t_stream_dyn_target_bad.v:19:15: Stream target of type 'byte$[$]' takes whole elements of 8 bits, but the source provides 12 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+                                                     : ... note: In instance 't'
+   19 |     {<<8{q8}} = s12;
+      |               ^
+                    ... For error description see https://verilator.org/warn/STREAMWHOLE?v=latest
+%Error-STREAMWHOLE: t/t_stream_dyn_target_bad.v:20:14: Stream target of type 'bit[2:0]$[]' takes whole elements of 3 bits, but the source provides 8 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+                                                     : ... note: In instance 't'
+   20 |     {>>{d3}} = s8;
+      |              ^
+%Error-STREAMWHOLE: t/t_stream_dyn_target_bad.v:21:14: Stream target of type 'bit[3:0]$[$:3]' takes whole elements of 4 bits, but the source provides 6 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+                                                     : ... note: In instance 't'
+   21 |     {>>{qb}} = 6'b101010;
+      |              ^
+%Error-STREAMWHOLE: t/t_stream_dyn_target_bad.v:22:15: Stream target of type 'bit[1:0]$[0:1]$[$]' takes whole elements of 4 bits, but the source provides 11 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+                                                     : ... note: In instance 't'
+   22 |     {<<3{qa}} = s12[10:0];
+      |               ^
+%Error-STREAMWHOLE: t/t_stream_dyn_target_bad.v:23:14: Stream target of type 'bit[4:0]$[$]$[$]' takes whole elements of 5 bits, but the source provides 12 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+                                                     : ... note: In instance 't'
+   23 |     {>>{qq}} = s12;
+      |              ^
+%Error: Exiting due to

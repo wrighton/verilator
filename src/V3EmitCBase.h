@@ -69,6 +69,19 @@ public:
 
 class EmitCUtil final {
 public:
+    // The descending unpacked dimensions of a value as a mask, the outermost bit 0, and the
+    // stream width of its leaves, packed values or unpacked structures, as the bit-stream walker
+    // in verilated_funcs.h takes them
+    static std::pair<string, string> streamLayout(const AstNodeDType* dtypep) {
+        uint64_t descending = 0;
+        int dim = 0;
+        for (dtypep = dtypep->skipRefp(); dtypep->isNonPackedArray();
+             dtypep = dtypep->subDTypep()->skipRefp(), ++dim) {
+            const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType);
+            if (adtypep && !adtypep->declRange().ascending()) descending |= 1ULL << dim;
+        }
+        return {cvtToStr(descending) + "ULL", cvtToStr(dtypep->widthStream())};
+    }
     static string voidSelfAssign(const AstNodeModule* modp) {
         const string className = prefixNameProtect(modp);
         return className + "* const __restrict vlSelf VL_ATTR_UNUSED = static_cast<" + className

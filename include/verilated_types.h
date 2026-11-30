@@ -1980,6 +1980,7 @@ public:
     void operator=(const VlUnpacked<T_Value, N_Depth>& src) const {
         for (std::size_t i = 0; i < N_Depth; ++i) m_datap[i] = src.m_storage[i];
     }
+    T_Value& operator[](size_t index) const { return m_datap[index]; }
 };
 
 // Trait to detect VlUnpacked types

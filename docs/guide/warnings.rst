@@ -2321,6 +2321,50 @@ List Of Warnings
    * Run Verilator with :vlopt:`--timing`.
 
 
+.. option:: STREAMWHOLE
+
+   An error that a streaming concatenation target that is a dynamically
+   sized array, such as a queue or dynamic array, is assigned a fixed-size
+   source whose width is not a whole number of the target's elements, those
+   of its first dimension that is not a queue or dynamic array.
+
+   The target takes all of its source, resized greedily as in a bit-stream
+   cast (IEEE 1800-2023 11.4.14.4), and the cast rule makes a size that is
+   not whole elements an error (IEEE 1800-2023 6.24.3, 11.4.14.3).
+
+   This applies only to a streaming concatenation that is the target of an
+   assignment. One that is the source of an assignment to a dynamically
+   sized array resizes it to the fewest elements that hold the stream, and
+   zero-fills the last on the right, without a warning (IEEE 1800-2023
+   11.4.14).
+
+   Faulty example:
+
+   .. code-block:: sv
+      :linenos:
+      :emphasize-lines: 3
+
+      module t;
+        byte q[$];
+        initial {<<8{q}} = 12'habc;  //<--- Warning
+      endmodule
+
+   Results in the following error:
+
+   .. code-block::
+
+      %Error-STREAMWHOLE: test.v:3:20: Stream target of type 'byte$[$]' takes whole elements of 8 bits, but the source provides 12 bits (IEEE 1800-2023 11.4.14.4, 6.24.3).
+
+   Accepting such a source is common, so this is a warning that is an error
+   by default. Disabling it, with ``-Wno-STREAMWHOLE`` or a
+   ``// verilator lint_off STREAMWHOLE`` metacomment, makes the target take
+   the fewest whole elements: the source is zero-filled on the right to that
+   width, then unpacked. In the example, the stream 16'habc0 unpacks to
+   q = '{8'hc0, 8'hab}. A dynamically sized source, whose width is known only
+   at run time, is zero-filled the same way after a run-time warning, given
+   once for each source location, where the standard requires an error.
+
+
 .. option:: SUPERNFIRST
 
    An error that a `super.new` is not the first statement in a `function
@@ -2953,10 +2997,25 @@ List Of Warnings
    A more granular :option:`WIDTH` warning, for when a value is zero
    expanded. See :option:`WIDTH`.
 
+   IEEE 1800-2023 11.4.14.3 requires an error when a streaming
+   concatenation target is assigned a source of fewer bits than it needs.
+   This warning is reported instead, and disabling it zero-fills the source
+   on the right. A dynamically sized source, whose width is known only at
+   run time, is zero-filled the same way after a run-time warning, given
+   once for each source location, where the standard requires an error.
+
 .. option:: WIDTHTRUNC
 
    A more granular :option:`WIDTH` warning, for when a value is
    truncated. See :option:`WIDTH`.
+
+   IEEE 1800-2023 11.4.14 requires an error when a streaming concatenation
+   source is wider than its fixed-size target. This warning is reported
+   instead, or for a dynamically sized stream, whose width is known only at
+   run time, a run-time warning given once for each source location, where
+   the standard requires an error. If compilation or simulation continues,
+   the target takes the leftmost bits of the stream, as the stream is
+   left-aligned in it (IEEE 1800-2023 11.4.14).
 
 .. option:: WIDTHXZEXPAND
 
