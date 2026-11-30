@@ -67,8 +67,7 @@ module t (
     isect_unexp_zero_fail <= isect_unexp_zero_fail + 1;
   else isect_fail_zero <= isect_fail_zero + 1;
 
-  // Known limit: an 'or' inside an intersect keeps a merge vertex, which does not report an
-  // attempt in which every operand fails: no failure, where 17 attempts fail
+  // An 'or' inside an intersect of operands that never match: 17 failures, as attempts fail
   assert property (@(posedge clk) ((1'b1 ##1 1'b0) or(1'b1 ##1 1'b0)) intersect (1'b1 ##1 1'b1))
     isect_unexp_left <= isect_unexp_left + 1;
   else isect_fail_left <= isect_fail_left + 1;
@@ -134,7 +133,7 @@ module t (
     `checkd(isect_pass_one, 17);
     `checkd(isect_pass_both, 17);
     `checkd(isect_pass_zero, 18);
-    `checkd(isect_fail_left, 0);
+    `checkd(isect_fail_left, 17);
     `checkd(isect_fail_right, 17);
     `checkd(isect_fail_zero, 18);
     `checkd(isect_unexp_one, 0);
