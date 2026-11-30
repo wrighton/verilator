@@ -525,6 +525,16 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
                 return new AstConst{fl, AstConst::String{}, vp->name() + "." + selName};
             }
+            // A member of a member object (obj.sub.field), named as registered
+            if (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+                const AstNodeExpr* rootp = memberRefp;
+                while (const AstMemberRef* const ownerp = VN_CAST(rootp, MemberRef)) {
+                    rootp = ownerp->fromp();
+                }
+                if (VN_IS(rootp, VarRef)) {
+                    return new AstConst{fl, AstConst::String{}, buildMemberPath(memberRefp)};
+                }
+            }
             if (VN_IS(selFromp, MemberRef) || VN_IS(selFromp, StructSel)
                 || VN_IS(selFromp, DynArraySel) || VN_IS(selFromp, QueueSel)) {
                 return buildPathExpr(fl, selFromp, selName);
