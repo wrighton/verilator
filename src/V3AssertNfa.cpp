@@ -2983,6 +2983,7 @@ public:
     }
     // Free a dropped sub-result condition that is not linked into the AST
     // (abort folds synthesize unparented finalCondp trees).
+    static bool hasFixedLength(AstNodeExpr* nodep) { return fixedLength(nodep) >= 0; }
     static void freeUnlinkedCondp(AstNodeExpr* condp) {
         if (condp && !condp->backp()) VL_DO_DANGLING(condp->deleteTree(), condp);
     }
@@ -5646,6 +5647,98 @@ class AssertNfaVisitor final : public VNVisitor {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
 
+    // Whether the attempts of nodep, a sequence of a property counting failures only, can fail:
+    // a wait for a boolean, as b[->N], b[=N] or a delay without a maximum, cannot, nor can
+    // constant true steps before it
+    static bool canFail(const AstNodeExpr* nodep) {
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->isZero();
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return repp->exprp()->isMultiCycleSva();
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return repp->exprp()->isMultiCycleSva();
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay()) return true;
+            const bool preFails = sexprp->preExprp() && canFail(sexprp->preExprp());
+            // A wait without a maximum for a boolean
+            if (delayp->isUnbounded() && !sexprp->exprp()->isMultiCycleSva()) return preFails;
+            return preFails || canFail(sexprp->exprp());
+        }
+        if (const AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
+            return canFail(throughp->lhsp()) || canFail(throughp->rhsp());
+        }
+        return true;
+    }
+    // A bounded ranged cycle delay before a goto, nonconsecutive or unbounded repetition, or an
+    // unbounded cycle delay, if its outcome can be wrong: the automaton has no reject of the
+    // range for such an element, so its candidates reject on their own misses, and its passes
+    // are not counted per attempt. Fails of an element that cannot fail are right.
+    static const AstSExpr* wrongRangeBeforeWaitp(const AstNodeExpr* bodyp, bool countsPasses) {
+        const AstSExpr* foundp = nullptr;
+        bodyp->exists([&](const AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isCycleDelay() || !delayp->isRangeDelay()
+                || delayp->isUnbounded()) {
+                return false;
+            }
+            const bool waits = sexprp->exprp()->exists([](const AstNode* np) {
+                const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+                const AstDelay* const innerDelayp = VN_CAST(np, Delay);
+                return VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep) || (repp && repp->unbounded())
+                       || (innerDelayp && innerDelayp->isUnbounded());
+            });
+            if (waits && (countsPasses || canFail(sexprp->exprp()))) foundp = sexprp;
+            return foundp != nullptr;
+        });
+        return foundp;
+    }
+
+    // Drop an element that cannot fail from the end of the operand of a bounded ranged cycle
+    // delay, sexprp or a sequence at the end of its operand, of a property counting only its
+    // failures: a wait for a boolean, as b[->N], b[=N] or ##[k:$] b, cannot fail, and b[*N:$]
+    // fails as b[*N], so an attempt fails exactly when it would without it, once no candidate
+    // of the range can still reach it (IEEE 1800-2023 16.9.2)
+    void dropUnfailingEnd(AstSExpr* sexprp) {
+        AstNodeExpr* const exprp = sexprp->exprp();
+        FileLine* const flp = exprp->fileline();
+        const AstSGotoRep* const gotop = VN_CAST(exprp, SGotoRep);
+        const AstSNonConsRep* const nonConsp = VN_CAST(exprp, SNonConsRep);
+        if ((gotop && !gotop->exprp()->isMultiCycleSva())
+            || (nonConsp && !nonConsp->exprp()->isMultiCycleSva())) {
+            exprp->replaceWith(new AstConst{flp, AstConst::BitTrue{}});
+            VL_DO_DANGLING(pushDeletep(exprp), exprp);
+            return;
+        }
+        if (AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (repp->unbounded() && countp && !countp->isZero()
+                && !repp->exprp()->isMultiCycleSva()) {
+                AstSConsRep* const newp
+                    = new AstSConsRep{repp->fileline(), repp->exprp()->cloneTreePure(false),
+                                      repp->countp()->cloneTreePure(false)};
+                newp->dtypeFrom(repp);
+                repp->replaceWith(newp);
+                VL_DO_DANGLING(pushDeletep(repp), repp);
+            }
+            return;
+        }
+        AstSExpr* const nextp = VN_CAST(exprp, SExpr);
+        if (!nextp) return;
+        AstDelay* const delayp = VN_CAST(nextp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay()) return;
+        AstNodeExpr* const lastp = nextp->exprp();
+        if (delayp->isUnbounded()) {
+            if (lastp->isMultiCycleSva()) return;
+            // ##[k:$] b, for a boolean b, as ##k 1
+            pushDeletep(delayp->rhsp()->unlinkFrBack());
+            lastp->replaceWith(new AstConst{lastp->fileline(), AstConst::BitTrue{}});
+            VL_DO_DANGLING(pushDeletep(lastp), lastp);
+            return;
+        }
+        dropUnfailingEnd(nextp);
+    }
     // Whether sexprp has a bounded ranged cycle delay of more than one cycle count
     static bool isBoundedRange(const AstNode* nodep) {
         const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
@@ -5797,6 +5890,54 @@ class AssertNfaVisitor final : public VNVisitor {
 
         FileLine* const flp = assertp->fileline();
 
+        // Only the failures of an assertion without a pass action or match items are seen
+        if (const AstAssert* const passAssertp = VN_CAST(assertp, Assert)) {
+            if (!negated && !passAssertp->passsp()
+                && !seqBodyp->exists([](const AstExprStmt*) { return true; })) {
+                // Of the first range, if its operand then has a fixed length, which the NFA
+                // rejects once no candidate of the range can match (IEEE 1800-2023 16.9.2)
+                AstSExpr* rangep = VN_CAST(seqBodyp, SExpr);
+                while (rangep) {
+                    const AstDelay* const delayp = VN_CAST(rangep->delayp(), Delay);
+                    if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) break;
+                    if (delayp->isRangeDelay()) {
+                        AstSExpr* const clonep = rangep->cloneTree(false);
+                        dropUnfailingEnd(clonep);
+                        if (SvaNfaBuilder::hasFixedLength(clonep->exprp())
+                            && !clonep->sameTree(rangep)) {
+                            if (rangep == seqBodyp) seqBodyp = clonep;
+                            if (rangep == parts.seqExprp) parts.seqExprp = clonep;
+                            rangep->replaceWith(clonep);
+                            VL_DO_DANGLING(pushDeletep(rangep), rangep);
+                        } else {
+                            VL_DO_DANGLING(pushDeletep(clonep), clonep);
+                        }
+                        break;
+                    }
+                    rangep = VN_CAST(rangep->exprp(), SExpr);
+                }
+            }
+        }
+        {
+            const AstAssert* const passAssertp = VN_CAST(assertp, Assert);
+            // Also negated, as the matches of its operand are then its failures
+            const bool countsPasses
+                = negated || (coverp && !isCoverSeq) || (passAssertp && passAssertp->passsp());
+            // Of an antecedent, whose matches start the consequent, whatever the property counts
+            const AstSExpr* rangep = parts.hasImplication && parts.triggerExprp
+                                         ? wrongRangeBeforeWaitp(parts.triggerExprp, true)
+                                         : nullptr;
+            if (!rangep) rangep = wrongRangeBeforeWaitp(seqBodyp, countsPasses);
+            if (rangep) {
+                rangep->v3warn(E_UNSUPPORTED,
+                               "Unsupported: Bounded ranged cycle delay before a goto,"
+                               " nonconsecutive or unbounded repetition, or an unbounded cycle"
+                               " delay, in a property counting its passes or that can fail.");
+                replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+                VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+                return;
+            }
+        }
         // Not of a cover sequence, which counts every match, as the automaton does
         if (!isCoverSeq) {
             const AstAssert* const passAssertp = VN_CAST(assertp, Assert);
