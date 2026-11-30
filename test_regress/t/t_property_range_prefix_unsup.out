@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_property_range_prefix_unsup.v:16:66: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+                                                           : ... note: In instance 't'
+   16 |   assert property (@(posedge clk) c |-> (1'b1 ##[1:2] b [* 0:1]) ##0 d);
+      |                                                                  ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_range_prefix_unsup.v:17:66: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+                                                           : ... note: In instance 't'
+   17 |   assert property (@(posedge clk) c |-> (1'b1 ##[0:2] b [* 0:1]) ##1 d);
+      |                                                                  ^~
+%Error: Exiting due to
