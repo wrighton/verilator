@@ -8517,37 +8517,14 @@ constraint_expression<nodeConstraintItemp>:  // ==IEEE: constraint_expression
         //                      // IEEE: expr yP_MINUSGT constraint_set
         //                      // The bare-expression case "expr -> expr ;"
         //                      // arrives via the general expr rule above
-        //                      // (AstLogIf) and matches "expr ';'".  Each
-        //                      // production below covers one constraint_set
-        //                      // shape that is not a plain expression and
-        //                      // builds an outer AstConstraintIf wrapping the
-        //                      // item V3Randomize already knows how to
-        //                      // lower (with disable-soft hoisted by
+        //                      // (AstLogIf) and matches "expr ';'".
+        //                      // constraintImplSet covers each constraint_set
+        //                      // shape that is not a plain expression, and
+        //                      // builds the item V3Randomize already knows how
+        //                      // to lower (with disable-soft hoisted by
         //                      // ConstraintExprVisitor::hoistGuardedSofts).
-        |       expr yP_MINUSGT yP_CURLY__EMPTY '}'
-                        { $$ = new AstConstraintIf{$2, $1, nullptr, nullptr}; }
-        |       expr yP_MINUSGT '{' constraint_expressionList '}'
-                        { $$ = new AstConstraintIf{$2, $1, $4, nullptr}; }
-        |       expr yP_MINUSGT yIF '(' expr ')' constraint_set %prec prLOWER_THAN_ELSE
-                        { $$ = new AstConstraintIf{$2, $1,
-                                   new AstConstraintIf{$3, $5, $7, nullptr}, nullptr}; }
-        |       expr yP_MINUSGT yIF '(' expr ')' constraint_set yELSE constraint_set
-                        { $$ = new AstConstraintIf{$2, $1,
-                                   new AstConstraintIf{$3, $5, $7, $9}, nullptr}; }
-        |       expr yP_MINUSGT yFOREACH '(' idClassSelForeach ')' constraint_set
-                        { $$ = new AstConstraintIf{$2, $1,
-                                   new AstConstraintForeach{$3, $5, $7}, nullptr}; }
-        |       expr yP_MINUSGT yUNIQUE '{' range_list '}' ';'
-                        { $$ = new AstConstraintIf{$2, $1,
-                                   new AstConstraintUnique{$3, $5}, nullptr}; }
-        |       expr yP_MINUSGT ySOFT expr ';'
-                        { AstConstraintExpr* const innerp = new AstConstraintExpr{$3, $4};
-                          innerp->isSoft(true);
-                          $$ = new AstConstraintIf{$2, $1, innerp, nullptr}; }
-        |       expr yP_MINUSGT yDISABLE ySOFT constraint_primary ';'
-                        { AstConstraintExpr* const innerp = new AstConstraintExpr{$3, $5};
-                          innerp->isDisableSoft(true);
-                          $$ = new AstConstraintIf{$2, $1, innerp, nullptr}; }
+        |       expr yP_MINUSGT constraintImplSet
+                        { $$ = new AstConstraintIf{$2, $1, $3, nullptr}; }
         |       yIF '(' expr ')' constraint_set %prec prLOWER_THAN_ELSE
                         { $$ = new AstConstraintIf{$1, $3, $5, nullptr}; }
         |       yIF '(' expr ')' constraint_set yELSE constraint_set
@@ -8566,6 +8543,31 @@ constraint_expression<nodeConstraintItemp>:  // ==IEEE: constraint_expression
         //
         |       error ';'
                         { $$ = nullptr; }  // LCOV_EXCL_LINE
+        ;
+
+constraintImplSet<nodeConstraintItemp>:  // IEEE: constraint_set after 'expr ->', not a plain expr
+                yP_CURLY__EMPTY '}'                     { $$ = nullptr; }
+        |       '{' constraint_expressionList '}'       { $$ = $2; }
+        |       yIF '(' expr ')' constraint_set %prec prLOWER_THAN_ELSE
+                        { $$ = new AstConstraintIf{$1, $3, $5, nullptr}; }
+        |       yIF '(' expr ')' constraint_set yELSE constraint_set
+                        { $$ = new AstConstraintIf{$1, $3, $5, $7}; }
+        |       yFOREACH '(' idClassSelForeach ')' constraint_set
+                        { $$ = new AstConstraintForeach{$1, $3, $5}; }
+        |       yUNIQUE '{' range_list '}' ';'
+                        { $$ = new AstConstraintUnique{$1, $3}; }
+        |       ySOFT expr ';'
+                        { AstConstraintExpr* const newp = new AstConstraintExpr{$1, $2};
+                          newp->isSoft(true);
+                          $$ = newp; }
+        |       yDISABLE ySOFT constraint_primary ';'
+                        { AstConstraintExpr* const newp = new AstConstraintExpr{$1, $3};
+                          newp->isDisableSoft(true);
+                          $$ = newp; }
+        //                      // IEEE: expr yP_MINUSGT constraint_set, as '->' is right
+        //                      // associative (IEEE 1800-2023 18.5.6)
+        |       expr yP_MINUSGT constraintImplSet
+                        { $$ = new AstConstraintIf{$2, $1, $3, nullptr}; }
         ;
 
 constraint_set<nodeConstraintItemp>:  // ==IEEE: constraint_set
