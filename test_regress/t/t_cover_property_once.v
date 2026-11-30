@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // A cover property counts an attempt at most once, on the tick it succeeds
-// (IEEE 1800-2023 16.14.3), also where the sequence ending it matches again later
+// (IEEE 1800-2023 16.14.3), also where the sequence ending it matches again later. Its pass
+// statement runs on a vacuous success too, on the tick the antecedent does not match.
 module t (
     input clk
 );
@@ -60,6 +61,11 @@ module t (
           if (s + 2 == t && ha[s] && hb[s + 1] && hc[s + 2]) ++exp[2];
           if (s + 3 == t && hb[s] && hc[s + 2] && hc[s + 3]) ++exp[3];
           if (s + 1 == t && ha[s] && hb[s] && hc[s + 1]) ++exp[4];
+          if (s == t && !ha[s]) begin
+            ++exp[1];
+            ++exp[2];
+          end
+          if (s == t && !(ha[s] && hb[s])) ++exp[4];
           if (s + 2 == t && ha[s] && hd[s + 1] && hd[s + 2]) ++exp[5];
         end
         for (int r = 0; r < ROWS; ++r) begin

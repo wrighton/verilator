@@ -47,6 +47,7 @@ module t;
   `ROW(7, a [-> 1:2] |-> not (s_eventually c))
   // A cover counts the attempts passing nonvacuously
   int covers = 0;
+  int rowPasses;
   cover property (@(posedge clk) disable iff (cyc > END) a ##1 b |=> !c) covers++;
 
   // The tick an attempt from s of 'b until c' (withp: until_with) is decided, and whether it
@@ -155,7 +156,12 @@ module t;
           end
         end
       end
-      `checkd(covers, expCovers);
+      // The pass statement of the cover runs on each success of row 4, a vacuous one too
+      // (IEEE 1800-2023 16.14.3), and its nonvacuous ones are those covered
+      rowPasses = 0;
+      for (int t = 0; t <= END; ++t) rowPasses += expPasses[4][t];
+      `checkd(covers, rowPasses);
+      `checkd(expCovers, 40);
       $write("*-* All Finished *-*\n");
       $finish;
     end
