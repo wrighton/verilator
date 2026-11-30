@@ -1499,6 +1499,52 @@ module t;
     end
 
     begin
+      // The member objects are randomized together (IEEE 1800-2023 18.5.8)
+      SibOwner o;
+      SibOwnerFirst f;
+      SibSizedOwner z;
+      bit [1:0] cycles[$];
+      bit [6:0] values[$];
+      bit [6:0] elems[$];
+      int result;
+      o = new;
+      f = new;
+      z = new;
+      for (int i = 0; i < 8; ++i) begin
+        result = o.randomize();
+        `checkd(result, 1);
+        `checkd(o.holder.leaf.y, 1);
+        `checkd(o.reader.v, o.holder.leaf.x);
+        result = o.reader.randomize(null);
+        `checkd(result, 1);
+        values.push_back(o.holder.leaf.x);
+        result = f.randomize();
+        `checkd(result, 1);
+        `checkd(f.holder.leaf.y, 1);
+        `checkd(f.reader.v, f.holder.leaf.x);
+        result = f.reader.randomize(null);
+        `checkd(result, 1);
+        z.holder.leaf.entries.delete();
+        result = z.randomize();
+        `checkd(result, 1);
+        `checkd(z.holder.leaf.entries.size(), 3);
+        `checkd(z.reader.v, z.holder.leaf.x);
+        `checkd(z.reader.w, z.holder.leaf.entries[0]);
+        result = z.reader.randomize(null);
+        `checkd(result, 1);
+        elems.push_back(z.holder.leaf.entries[2]);
+        // Its member objects are solved once per call
+        cycles.push_back(z.cycle.c);
+        if (i % 4 == 3) begin
+          `checkd(cycles.unique().size(), 4);
+          cycles.delete();
+        end
+      end
+      `checkd(values.unique().size() > 1, 1);
+      `checkd(elems.unique().size() > 1, 1);
+    end
+
+    begin
       // The sizes read, as state, a member object solved before
       SizeReader r;
       int result;
