@@ -2145,8 +2145,9 @@ inline void VL_STREAMR_RRI(int lbits, VlQueue<T_Value>& to_q,
 // Regular "slow" streaming operators
 inline IData VL_STREAML_III(int lbits, IData ld, IData rd) VL_PURE {
     IData ret = 0;
-    // A slice wider than the lhs takes all of it
-    const IData mask = VL_MASK_I(rd < static_cast<IData>(lbits) ? rd : lbits);
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const IData mask = VL_MASK_I(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2164,7 +2165,9 @@ inline VlQueue<T> VL_STREAML_RRI(int lbitsIn, const VlQueue<T> q, IData rd) VL_M
     const int lbits = q.size() * 8 * sizeof(T);
     out_queue.renew(q.size());
     VL_CONSTEXPR_CXX17 unsigned int moduloMask = 8 * sizeof(T) - 1;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const int ssize = rd;
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2193,7 +2196,9 @@ inline VlQueue<VlWide<N_Words>> VL_STREAML_RRI(int lbitsIn, const VlQueue<VlWide
     VlQueue<VlWide<N_Words>> out_queue;
     out_queue.renew(q.size());
     VL_CONSTEXPR_CXX17 unsigned int moduloMask = sizeOfElement - 1;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const int ssize = rd;
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2221,8 +2226,9 @@ inline void VL_STREAML_RII(int lbits, int queueBits, VlQueue<T>& q, IData ld,
 
     IData ret = 0;
     if (lbits < queueBits) lbits = queueBits;
-    // A slice wider than the lhs takes all of it
-    const IData mask = VL_MASK_I(rd < static_cast<IData>(lbits) ? rd : lbits);
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const IData mask = VL_MASK_I(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2250,8 +2256,9 @@ inline void VL_STREAML_RII(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q
     // VL_UNPACK_* instead
     if (lbits < queueBits) lbits = queueBits;
     IData ret = 0;
-    // A slice wider than the lhs takes all of it
-    const IData mask = VL_MASK_I(rd < static_cast<IData>(lbits) ? rd : lbits);
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const IData mask = VL_MASK_I(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2266,8 +2273,9 @@ inline void VL_STREAML_RII(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q
 
 inline QData VL_STREAML_QQI(int lbits, QData ld, IData rd) VL_PURE {
     QData ret = 0;
-    // A slice wider than the lhs takes all of it
-    const QData mask = VL_MASK_Q(rd < static_cast<IData>(lbits) ? rd : lbits);
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const QData mask = VL_MASK_Q(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2279,8 +2287,9 @@ inline QData VL_STREAML_QQI(int lbits, QData ld, IData rd) VL_PURE {
 inline WDataOutP VL_STREAML_WWI(int lbits, WDataOutP owp, WDataInP const lwp,
                                 IData rd) VL_MT_SAFE {
     VL_ZERO_W(lbits, owp);
-    // Slice size should never exceed the lhs width
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const int ssize = rd;
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2304,7 +2313,9 @@ inline void VL_STREAML_RWI(int lbits, int queueBits, VlQueue<T>& q, WDataInP con
     q.renew(lbits / numBitsInT);
     // Bits are OR-ed in below, but renew() fills with the possibly randomized default
     for (int i = 0; i < lbits / numBitsInT; ++i) q.atWrite(i) = 0;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const int ssize = rd;
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
@@ -2339,7 +2350,9 @@ inline void VL_STREAML_RWI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q
     for (int i = 0; i < lbits / numBitsInT + leftOver; ++i) {
         for (int w = 0; w < N_Words; ++w) q.atWrite(i).at(w) = 0;
     }
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
+    // A slice wider than the lhs takes all of it, in one step
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
+    const int ssize = rd;
     for (int istart = 0; istart < ibits; istart += rd) {
         int ostart = lbits - rd - istart;
         ostart = ostart > 0 ? ostart : 0;
