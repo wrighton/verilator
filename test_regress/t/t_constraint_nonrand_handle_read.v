@@ -120,6 +120,88 @@ class GuardSeq;
   endfunction
 endclass
 
+// Guards and short-circuit operators comparing the handles with null
+class Guards;
+  Cfg cfg, cfg2;
+  rand bit g1, g2, g4, g5, e1, e2;
+  rand bit [6:0] g3;
+  constraint c1 {
+    if (cfg != null && cfg.mode > 7'd63) g1 == 1'b1;
+    else g1 == 1'b0;
+  }
+  constraint c2 {
+    (cfg != null && cfg.mode > 7'd63) -> g2 == 1'b1;
+    !(cfg != null && cfg.mode > 7'd63) -> g2 == 1'b0;
+  }
+  constraint c3 {g3 == (cfg != null ? cfg.mode : 7'd101);}
+  constraint c4 {
+    if (cfg == null || cfg2 == null || cfg.mode != cfg2.mode) g4 == 1'b0;
+    else g4 == 1'b1;
+  }
+  constraint c5 {
+    if (cfg != null && (cfg2 != null && cfg.mode > cfg2.mode)) g5 == 1'b1;
+    else g5 == 1'b0;
+  }
+  constraint c6 {e1 == (cfg != null && cfg.mode > 7'd40);}
+  constraint c7 {e2 == (cfg == null || cfg.mode < 7'd40);}
+endclass
+
+class GuardsSeq;
+  rand Guards g;
+  rand Cfg a, b;
+  function new;
+    a = new;
+    b = new;
+    g = new;
+  endfunction
+endclass
+
+// Short-circuit operators whose own left operand or condition reads the object's member
+class ExprReads;
+  Cfg cfg;
+  rand bit e3;
+  rand bit [6:0] e4;
+  constraint c {
+    e3 == (cfg.mode > 7'd40 && cfg.mode < 7'd60);
+    e4 == (cfg.mode > 7'd50 ? 7'd1 : 7'd2);
+  }
+endclass
+
+class ExprSeq;
+  rand ExprReads r;
+  rand Cfg cfg;
+  function new;
+    cfg = new;
+    r = new;
+    r.cfg = cfg;
+  endfunction
+endclass
+
+// A guard reading the object's member itself, and one with a random operand
+class SelfGuard;
+  Cfg cfg;
+  rand bit m1, m2;
+  rand bit [6:0] x;
+  constraint c1 {
+    if (cfg.mode > 7'd50 || cfg.mode < 7'd10) m1 == 1'b1;
+    else m1 == 1'b0;
+  }
+  constraint c2 {
+    if (x > 7'd20 && cfg.mode > 7'd30) m2 == 1'b1;
+    else m2 == 1'b0;
+  }
+endclass
+
+class SelfGuardSeq;
+  rand SelfGuard s;
+  rand Cfg cfg;
+  function new;
+    cfg = new;
+    s = new;
+    s.cfg = cfg;
+  endfunction
+endclass
+
 // Objects reading each other, and a read in a set and in an index of a state array
 class Node;
   rand bit [6:0] v;
@@ -268,6 +350,67 @@ module t;
         randomize_result = o.randomize();
         `checkd(randomize_result, 1);
         `checkd(o.g.m, 1'b0);
+      end
+    end
+    // Guards with both handles holding the holder's objects, one, or none
+    begin
+      GuardsSeq o;
+      o = new;
+      o.g.cfg = o.a;
+      o.g.cfg2 = o.b;
+      repeat (20) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.g.g1, o.a.mode > 7'd63);
+        `checkd(o.g.g2, o.a.mode > 7'd63);
+        `checkd(o.g.g3, o.a.mode);
+        `checkd(o.g.g4, o.a.mode == o.b.mode);
+        `checkd(o.g.g5, o.a.mode > o.b.mode);
+        `checkd(o.g.e1, o.a.mode > 7'd40);
+        `checkd(o.g.e2, o.a.mode < 7'd40);
+      end
+      o.g.cfg2 = null;
+      repeat (10) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.g.g1, o.a.mode > 7'd63);
+        `checkd(o.g.g3, o.a.mode);
+        `checkd(o.g.g4, 1'b0);
+        `checkd(o.g.g5, 1'b0);
+      end
+      o.g.cfg = null;
+      repeat (10) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.g.g1, 1'b0);
+        `checkd(o.g.g2, 1'b0);
+        `checkd(o.g.g3, 7'd101);
+        `checkd(o.g.g4, 1'b0);
+        `checkd(o.g.g5, 1'b0);
+        `checkd(o.g.e1, 1'b0);
+        `checkd(o.g.e2, 1'b1);
+      end
+    end
+    // Short-circuit operators reading the object's member on their left
+    begin
+      ExprSeq o;
+      o = new;
+      repeat (30) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.r.e3, o.cfg.mode > 7'd40 && o.cfg.mode < 7'd60);
+        `checkd(o.r.e4, o.cfg.mode > 7'd50 ? 7'd1 : 7'd2);
+      end
+    end
+    // Guards reading the object's member, alone and with a random operand
+    begin
+      SelfGuardSeq o;
+      o = new;
+      repeat (30) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.s.m1, o.cfg.mode > 7'd50 || o.cfg.mode < 7'd10);
+        `checkd(o.s.m2, o.s.x > 7'd20 && o.cfg.mode > 7'd30);
       end
     end
     // std::randomize() in a module reads the member as a state variable
