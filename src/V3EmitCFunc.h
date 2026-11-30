@@ -262,7 +262,7 @@ public:
     // METHODS
     bool displayEmitHeader(AstNode* nodep);
     void displayNode(AstNode* nodep, AstSFormatF* fmtp, const string& vformat, AstNode* exprsp,
-                     bool isScan, AstNode* scanFormatp = nullptr);
+                     bool isScan);
 
     bool emitSimpleOk(AstNodeExpr* nodep);
     void emitIQW(const AstNode* nodep) {
@@ -1270,10 +1270,10 @@ public:
         displayNode(nodep, nodep, nodep->text(), nodep->exprsp(), false);
     }
     void visit(AstFScanF* nodep) override {
-        displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true, nodep->formatp());
+        displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true);
     }
     void visit(AstSScanF* nodep) override {
-        displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true, nodep->formatp());
+        displayNode(nodep, nullptr, nodep->text(), nodep->exprsp(), true);
     }
     void visit(AstValuePlusArgs* nodep) override {
         putns(nodep, "VL_VALUEPLUSARGS_IN");
