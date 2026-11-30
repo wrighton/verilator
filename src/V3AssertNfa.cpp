@@ -10532,6 +10532,18 @@ class AssertNfaVisitor final : public VNVisitor {
         return parts;
     }
 
+    // Whether an implication of antecedent trigp, evaluated from its start tick, succeeds
+    // vacuously on that tick: trigp does not hold, or an implication of a Boolean antecedent
+    // in the consequent that starts on the tick does (IEEE 1800-2023 16.14.8 h)
+    static AstNodeExpr* newStartVacuousp(FileLine* flp, AstNodeExpr* trigp, bool overlapped,
+                                         AstNodeExpr* consp) {
+        AstNodeExpr* const vacuousp = new AstLogNot{flp, sampled(trigp->cloneTreePure(false))};
+        AstImplication* const implp = overlapped ? VN_CAST(consp, Implication) : nullptr;
+        if (!implp || implp->isFollowedBy() || hasMultiCycleExpr(implp->lhsp())) return vacuousp;
+        return new AstLogOr{
+            flp, vacuousp,
+            newStartVacuousp(flp, implp->lhsp(), implp->isOverlapped(), implp->rhsp())};
+    }
     static bool canSplitImplicationPassActions(const PropertyParts& parts) {
         UASSERT(parts.hasImplication,
                 "Implication pass action split requested without implication");
@@ -10895,9 +10907,11 @@ class AssertNfaVisitor final : public VNVisitor {
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* failCountp,
-                         AstNodeExpr* passCountp, AstNodeExpr* antecedentEndp) {
+                         AstNodeExpr* passCountp, AstNodeExpr* antecedentEndp,
+                         AstNodeExpr* coverVacuousCountp = nullptr) {
         matchp = withoutMatchItemsp(matchp);
         failCountp = withoutMatchItemsp(failCountp);
+        coverVacuousCountp = withoutMatchItemsp(coverVacuousCountp);
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -10937,6 +10951,21 @@ class AssertNfaVisitor final : public VNVisitor {
         // Its actions run in the Reactive region, from the decisions at the evaluation, which
         // the gating and replays below make
         makeActionsReactive(assertp, senTreep);
+        // The pass statement of a cover runs on each vacuous success, of a count of them, with
+        // no coverage credit, under the pass control of a vacuous success
+        // A cover counts its vacuous successes only with a pass statement, which it keeps
+        UASSERT_OBJ(!coverVacuousCountp || assertp->passsp(), assertp,
+                    "Vacuous successes counted of a cover of no pass statement");
+        if (coverVacuousCountp) {
+            // A replay runs once per count above one
+            AstNodeExpr* const countp = new AstAdd{
+                flp, coverVacuousCountp, newTypedConstp(flp, coverVacuousCountp->dtypep(), 1)};
+            addActionReplay(
+                senTreep, countp,
+                newPassOnIf(assertp->controlVarp(), flp, new AstConst{flp, AstConst::BitTrue{}},
+                            V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
+                            assertp->userType(), assertp->directive(), /*vacuous=*/true));
+        }
 
         const bool splitImplicationPasssp
             = splitsImplicationPasssp(assertp, parts) || antecedentEndp;
@@ -13106,6 +13135,15 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool countAttemptPasses
             = needMatch && !negated && !parts.isFollowedBy
               && (!parts.hasImplication || vacuousTriggerp || trackAntecedentEnd);
+        // A cover of an implication runs its pass statement also on its vacuous successes,
+        // which its coverage does not count (IEEE 1800-2023 16.14.3): of the antecedent false
+        // when an attempt starts, or of its thread ending without a match
+        const bool coverVacuous = coverp && !coverp->isCoverSeq() && !coverp->isSeqEvent()
+                                  && coverp->passsp() && !negated && parts.hasImplication
+                                  && !parts.isFollowedBy;
+        const bool coverVacuousStart = coverVacuous && canSplitImplicationPassActions(parts);
+        const bool coverAntecedentEnd
+            = coverVacuous && !coverVacuousStart && oneThreadPerAttempt(parts.triggerExprp, false);
 
         // The rejected threads of a negated property's operand are passes of the property. An
         // assertion without 'else' gets the default fail action, see finishDirective, replayed
@@ -13165,12 +13203,12 @@ class AssertNfaVisitor final : public VNVisitor {
                 static_cast<SvaStateVertex&>(vtxr).m_pendingAttemptThreads = false;
             }
         }
-        auto signals
-            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
-                                 replayThreads, replayThreads, replaySuccesses, exactCounts,
-                                 exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr, countCovered,
-                                 trackAntecedentEnd, countAttemptPasses || countAttemptFails,
-                                 countAttemptFails ? nullptr : vacuousTriggerp);
+        auto signals = m_loweringp->lower(
+            assertp, graph, senTreep, result.finalCondp, disableExprp, replayThreads,
+            replayThreads, replaySuccesses, exactCounts,
+            exactCounts ? VN_CAST(seqBodyp, AbortOn) : nullptr, countCovered,
+            trackAntecedentEnd || coverAntecedentEnd, countAttemptPasses || countAttemptFails,
+            countAttemptFails ? nullptr : vacuousTriggerp);
         AstNodeExpr* attemptFailCountp = nullptr;
         if (countAttemptFails && signals.attemptPassCountp) {
             attemptFailCountp = signals.attemptNonvacuousPassCountp;
@@ -13195,6 +13233,24 @@ class AssertNfaVisitor final : public VNVisitor {
         if (signals.threadFailCountp && !replayThreads) {
             AstNodeExpr* unusedp = signals.threadFailCountp;
             VL_DO_DANGLING(unusedp->deleteTree(), unusedp);
+        }
+        AstNodeExpr* coverVacuousCountp = nullptr;
+        if (coverVacuousStart) {
+            AstNodeExpr* condp = new AstLogAnd{
+                flp,
+                assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
+                             assertp->directive()),
+                newStartVacuousp(flp, parts.triggerExprp, parts.isOverlapped, parts.seqExprp)};
+            if (disableExprp) {
+                condp = new AstLogAnd{flp, new AstLogNot{flp, disableExprp->cloneTreePure(false)},
+                                      condp};
+            }
+            AstNodeDType* const u32p = m_modp->findBasicDType(VBasicDTypeKwd::UINT32);
+            coverVacuousCountp = new AstCond{flp, condp, newTypedConstp(flp, u32p, 1),
+                                             newTypedConstp(flp, u32p, 0)};
+        } else if (coverAntecedentEnd) {
+            coverVacuousCountp = signals.antecedentEndCountp;
+            signals.antecedentEndCountp = nullptr;
         }
         // Without the counts, a vacuous success of some attempts
         AstNodeExpr* antecedentEndp = signals.antecedentEndCountp;
@@ -13221,7 +13277,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                      signals.attemptNonvacuousPassCountp);
         } else {
             finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
-                            failCountp, passCountp, antecedentEndp);
+                            failCountp, passCountp, antecedentEndp, coverVacuousCountp);
         }
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
