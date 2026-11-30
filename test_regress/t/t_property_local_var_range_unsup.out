@@ -1,350 +1,270 @@
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:264:30: Unsupported: first_match before the end of a property, other than of a repetition or a ranged cycle delay of a boolean without side effects (IEEE 1800-2023 16.9.8).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:173:30: Unsupported: first_match before the end of a property, other than of a repetition or a ranged cycle delay of a boolean without side effects (IEEE 1800-2023 16.9.8).
                                                                : ... note: In instance 't'
-  264 |     @(posedge clk) valid |-> first_match((1, t = cyc) ##[1:2] 1'b1) ##1 (cyc > t);
+  173 |     @(posedge clk) valid |-> first_match((1, t = cyc) ##[1:2] 1'b1) ##1 (cyc > t);
       |                              ^~~~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:23:11: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:19:28: Unsupported: match item assigning part of a local variable (IEEE 1800-2023 16.10).
                                                               : ... note: In instance 't'
-   23 |     ) |-> ##[1:3] (cyc > prev);
-      |           ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:33:25: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
-                                                              : ... note: In instance 't'
-   33 |     ) |-> (cyc == snap) and ##1 (cyc == snap + 1);
-      |                         ^~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:44:17: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
-                                                              : ... note: In instance 't'
-   44 |     ) |-> (1'b1 ##[1:3] (cyc > snap)) ##2 (cyc > snap);
-      |                 ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:55:21: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
-                                                              : ... note: In instance 't'
-   55 |     ) |-> ##2 (1'b1 ##[1:3] (cyc > snap));
-      |                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:62:21: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                              : ... note: In instance 't'
-   62 |     (1, snap = cyc) ##[1:3] (cyc > snap);
-      |                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:70:56: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
-                                                              : ... note: In instance 't'
-   70 |     @(posedge clk) valid |-> (1, snap = cyc) ##1 valid [* 2] ##1 (cyc > snap);
-      |                                                        ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:77:28: Unsupported: match item assigning part of a local variable (IEEE 1800-2023 16.10).
-                                                              : ... note: In instance 't'
-   77 |     @(posedge clk) (valid, part[2] = cyc[0]) |=> (cyc[0] != part[2]);
+   19 |     @(posedge clk) (valid, part[2] = cyc[0]) |=> (cyc[0] != part[2]);
       |                            ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:85:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:27:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                               : ... note: In instance 't'
-   85 |     @(posedge clk) ((valid, snap = cyc) or (1'b0 ##1 (valid, snap = cyc))) |=> (cyc > snap);
+   27 |     @(posedge clk) ((valid, snap = cyc) or (1'b0 ##1 (valid, snap = cyc))) |=> (cyc > snap);
       |                                                                                       ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:94:77: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:36:77: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                               : ... note: In instance 't'
-   94 |     @(posedge clk) (1, x = cyc) ##1 (((1, x = cyc) ##1 valid) or 1'b1) ##1 (x > 0);
+   36 |     @(posedge clk) (1, x = cyc) ##1 (((1, x = cyc) ##1 valid) or 1'b1) ##1 (x > 0);
       |                                                                             ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:101:10: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  101 |     ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:43:10: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   43 |     ##1 (x > 0);
       |          ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:106:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  106 |     @(posedge clk) (1, x = cyc) ##1 ((((1, x = cyc) ##1 valid) or 1'b1) or 1'b1) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:48:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   48 |     @(posedge clk) (1, x = cyc) ##1 ((((1, x = cyc) ##1 valid) or 1'b1) or 1'b1) ##1 (x > 0);
       |                                                                                       ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:111:88: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  111 |     @(posedge clk) (1, x = cyc) ##1 ((((1, x = cyc) ##1 valid) and 1'b1) or 1'b1) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:53:88: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   53 |     @(posedge clk) (1, x = cyc) ##1 ((((1, x = cyc) ##1 valid) and 1'b1) or 1'b1) ##1 (x > 0);
       |                                                                                        ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:120:19: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  120 |     ((1, b = cyc) ##[1:3] (cyc > b) ##1 (cyc > b + 1) ##1 (cyc > b + 2) ##1 (cyc > b + 3))
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:62:19: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+                                                              : ... note: In instance 't'
+   62 |     ((1, b = cyc) ##[1:3] (cyc > b) ##1 (cyc > b + 1) ##1 (cyc > b + 2) ##1 (cyc > b + 3))
       |                   ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:130:64: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  130 |     @(posedge clk) (((1, x = cyc) ##[1:2] 1'b1) and 1'b1) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:72:64: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   72 |     @(posedge clk) (((1, x = cyc) ##[1:2] 1'b1) and 1'b1) ##1 (x > 0);
       |                                                                ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:137:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  137 |                       or ((1, x = cyc) ##1 valid ##1 valid ##1 valid ##1 valid)) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:79:87: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   79 |                       or ((1, x = cyc) ##1 valid ##1 valid ##1 valid ##1 valid)) ##1 (x > 0);
       |                                                                                       ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:143:91: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  143 |     (1, x = cyc, y = cyc) ##1 (((1, x = cyc) ##1 valid) intersect (valid ##1 valid)) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:85:91: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   85 |     (1, x = cyc, y = cyc) ##1 (((1, x = cyc) ##1 valid) intersect (valid ##1 valid)) ##1 (x > 0);
       |                                                                                           ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:149:75: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  149 |     (1, w = cyc, x = cyc) ##1 (((1, x = cyc, y = cyc, z = cyc) ##1 valid) intersect (valid ##1 valid))
-      |                                                                           ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:155:63: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  155 |     @(posedge clk) (1, w = cyc) ##1 (((1, y = cyc) ##1 valid) intersect (valid ##1 valid)) ##1 (w > 0);
-      |                                                               ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:162:89: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  162 |                       or ((((1, x = cyc) ##1 valid) or 1'b1) ##1 valid ##1 valid)) ##1 (x > 0);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:92:89: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+                                                              : ... note: In instance 't'
+   92 |                       or ((((1, x = cyc) ##1 valid) or 1'b1) ##1 valid ##1 valid)) ##1 (x > 0);
       |                                                                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:169:34: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  169 |     @(posedge clk) ((1, x = cyc) ##[1:2] (cyc == x)) within ((valid ##1 valid) and valid);
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:99:34: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+                                                              : ... note: In instance 't'
+   99 |     @(posedge clk) ((1, x = cyc) ##[1:2] (cyc == x)) within ((valid ##1 valid) and valid);
       |                                  ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:177:23: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:107:23: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  177 |     and ((1, a = cyc) ##[1:2] (cyc == a));
+  107 |     and ((1, a = cyc) ##[1:2] (cyc == a));
       |                       ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:184:72: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:114:72: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  184 |     @(posedge clk) valid |-> ((1, t = cyc) intersect 1'b1) ##1 ((cyc > t) and 1'b1);
+  114 |     @(posedge clk) valid |-> ((1, t = cyc) intersect 1'b1) ##1 ((cyc > t) and 1'b1);
       |                                                                        ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:193:37: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:122:43: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  193 |     @(posedge clk) (valid, t = cyc) ##[1:2] (cyc > t && cyc < t + 9) |-> 1'b1;
-      |                                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:198:43: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  198 |     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, u = t) ##1 (u != 0);
+  122 |     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, u = t) ##1 (u != 0);
       |                                           ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:203:43: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:127:43: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  203 |     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (cyc > t, u = 1) ##1 (u != 0);
+  127 |     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, $write("%0d", t));
       |                                           ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:208:43: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  208 |     @(posedge clk) valid |-> (1, t = cyc) ##[1:2] (1, $write("%0d", t));
-      |                                           ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:213:37: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  213 |     @(posedge clk) (valid, t = cyc) ##[1:2] 1'b1 |-> (1'b1 |-> (1'b1 ##1 (cyc == t)));
-      |                                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:221:65: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  221 |     @(posedge clk) valid |-> (1, x = cyc) ##1 ((valid ##1 1'b1) and 1'b1) ##1 (cyc > x);
-      |                                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:226:103: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:135:103: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                 : ... note: In instance 't'
-  226 |     @(posedge clk) valid |-> ((1, x = cyc) intersect 1'b1) ##1 ((valid ##1 1'b1) and 1'b1) ##1 (cyc > x);
+  135 |     @(posedge clk) valid |-> ((1, x = cyc) intersect 1'b1) ##1 ((valid ##1 1'b1) and 1'b1) ##1 (cyc > x);
       |                                                                                                       ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:234:66: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:143:66: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  234 |     @(posedge clk) valid |-> ((1, x = cyc) and 1'b1) |-> (cyc == x);
+  143 |     @(posedge clk) valid |-> ((1, x = cyc) and 1'b1) |-> (cyc == x);
       |                                                                  ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:239:72: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:148:72: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  239 |     @(posedge clk) valid |-> ((1, x = cyc) intersect 1'b1) |-> (cyc == x);
+  148 |     @(posedge clk) valid |-> ((1, x = cyc) intersect 1'b1) |-> (cyc == x);
       |                                                                        ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:248:69: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:157:69: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  248 |     (1'b1, a = cyc) ##[1:2] (1'b1, b = cyc) ##[1:2] (1'b1, c = cyc) ##[1:2]
+  157 |     (1'b1, a = cyc) ##[1:2] (1'b1, b = cyc) ##[1:2] (1'b1, c = cyc) ##[1:2]
       |                                                                     ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:256:64: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:165:64: Unsupported: local variable referenced after an operand of a composite sequence operator assigned it (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  256 |     @(posedge clk) valid |-> ((1, t = cyc) [* 1:$]) ##1 (cyc > t);
+  165 |     @(posedge clk) valid |-> ((1, t = cyc) [* 1:$]) ##1 (cyc > t);
       |                                                                ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:264:55: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:186:46: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  264 |     @(posedge clk) valid |-> first_match((1, t = cyc) ##[1:2] 1'b1) ##1 (cyc > t);
-      |                                                       ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:277:46: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  277 |     @(posedge clk) (1, snap = bump(), snap = cyc) |=> (cyc > snap);
+  186 |     @(posedge clk) (1, snap = bump(), snap = cyc) |=> (cyc > snap);
       |                                              ^~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:282:22: Unsupported: match item assigning an impure value to a local variable not read.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:191:22: Unsupported: match item assigning an impure value to a local variable not read.
                                                                : ... note: In instance 't'
-  282 |     @(posedge clk) (1, snap = bump()) |=> 1;
+  191 |     @(posedge clk) (1, snap = bump()) |=> 1;
       |                      ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:287:41: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:196:41: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  287 |     @(posedge clk) (1, t = bump()) |=> (t != 0);
+  196 |     @(posedge clk) (1, t = bump()) |=> (t != 0);
       |                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:292:55: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:201:55: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  292 |     @(posedge clk) (1, t = $urandom_range(9, 1)) |=> (t != 0);
+  201 |     @(posedge clk) (1, t = $urandom_range(9, 1)) |=> (t != 0);
       |                                                       ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:299:40: Unsupported: property local variable used across non-constant cycle delay in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:208:45: Unsupported: match item assigning an impure value to a local variable read more than once.
                                                                : ... note: In instance 't'
-  299 |     @(posedge clk) (valid, snap = cyc) ##[1:2] valid |-> (cyc > snap);
-      |                                        ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:307:50: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  307 |     @(posedge clk) (valid, snap = cyc) ##1 valid [* 2] |-> (cyc > snap);
-      |                                                  ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:314:28: Unsupported: match item assigning part of a local variable (IEEE 1800-2023 16.10).
-                                                               : ... note: In instance 't'
-  314 |     @(posedge clk) (valid, bits[0] = cyc[0]) ##1 valid |-> bits[0];
-      |                            ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:322:58: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  322 |     @(posedge clk) (valid, snap = cyc) ##1 ((cyc > snap) [* 2], snap2 = cyc) |-> (cyc > snap2);
-      |                                                          ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:329:40: Unsupported: local variable used across non-constant cycle delay in sequence (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  329 |     @(posedge clk) (valid, snap = cyc) ##[1:2] (valid, snap2 = snap) |-> (cyc > snap2);
-      |                                        ^~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:336:56: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
-                                                               : ... note: In instance 't'
-  336 |     @(posedge clk) (valid, snap = cyc) ##1 1 |-> (valid, snap = snap + 1) |-> (cyc > snap);
-      |                                                        ^
-%Warning-SIDEEFFECT: t/t_property_local_var_range_unsup.v:341:41: Expression side effect may be mishandled
-                                                                : ... note: In instance 't'
-                                                                : ... Suggest use a temporary variable in place of this expression
-  341 |   assert property (@(posedge clk) (valid, $display("valid")) ##1 valid |-> (cyc > 0));
-      |                                         ^
-                     ... For warning description see https://verilator.org/warn/SIDEEFFECT?v=latest
-                     ... Use "/* verilator lint_off SIDEEFFECT */" and lint_on around source to disable this message.
-%Warning-SIDEEFFECT: t/t_property_local_var_range_unsup.v:341:43: Expression side effect may be mishandled
-                                                                : ... note: In instance 't'
-                                                                : ... Suggest use a temporary variable in place of this expression
-  341 |   assert property (@(posedge clk) (valid, $display("valid")) ##1 valid |-> (cyc > 0));
-      |                                           ^~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:346:45: Unsupported: match item assigning an impure value to a local variable read more than once.
-                                                               : ... note: In instance 't'
-  346 |     @(posedge clk) (1, t = bump()) ##0 (t + t != 0);
+  208 |     @(posedge clk) (1, t = bump()) ##0 (t + t != 0);
       |                                             ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:351:49: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:213:49: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
                                                                : ... note: In instance 't'
-  351 |     @(posedge clk) (1, t = bump()) ##0 (valid ? t != 0 : 1'b1);
+  213 |     @(posedge clk) (1, t = bump()) ##0 (valid ? t != 0 : 1'b1);
       |                                                 ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:356:50: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:218:50: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
                                                                : ... note: In instance 't'
-  356 |     @(posedge clk) (1, t = bump()) ##0 (valid -> t != 0);
+  218 |     @(posedge clk) (1, t = bump()) ##0 (valid -> t != 0);
       |                                                  ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:361:41: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:223:41: Unsupported: match item assigning an impure value to a local variable read conditionally, e.g. by '?:', '&&', '||', '->' or 'inside'.
                                                                : ... note: In instance 't'
-  361 |     @(posedge clk) (1, t = bump()) ##0 (t inside {[1 : 3], 6});
+  223 |     @(posedge clk) (1, t = bump()) ##0 (t inside {[1 : 3], 6});
       |                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:371:56: Unsupported: match item assigning an impure value to a local variable read more than once.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:233:56: Unsupported: match item assigning an impure value to a local variable read more than once.
                                                                : ... note: In instance 't'
-  371 |     @(posedge clk) 1 |=> (1, t = draw()) ##0 (t + 1 == t * 2 - t + 1);
+  233 |     @(posedge clk) 1 |=> (1, t = draw()) ##0 (t + 1 == t * 2 - t + 1);
       |                                                        ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:376:40: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:238:40: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  376 |     @(posedge clk) (1, t = draw(), u = draw()) |=> (t != u);
+  238 |     @(posedge clk) (1, t = draw(), u = draw()) |=> (t != u);
       |                                        ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:383:28: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:245:28: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  383 |     @(posedge clk) (1, t = bump(), u = t) ##0 1;
+  245 |     @(posedge clk) (1, t = bump(), u = t) ##0 1;
       |                            ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:393:57: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read more than once.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:255:57: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read more than once.
                                                                : ... note: In instance 't'
-  393 |     @(posedge clk) (1, t = draw_arg(cyc)) ##0 (t + 1 == t * 2 - t + 1);
+  255 |     @(posedge clk) (1, t = draw_arg(cyc)) ##0 (t + 1 == t * 2 - t + 1);
       |                                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:415:47: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:277:47: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  415 |     @(posedge clk) 1 |=> (1, a = first(), b = second()) ##0 (b & a);
+  277 |     @(posedge clk) 1 |=> (1, a = first(), b = second()) ##0 (b & a);
       |                                               ^~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:420:47: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:282:47: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  420 |     @(posedge clk) 1 |=> (1, a = first(), b = second(), c = identity(b)) ##0 (c & a);
+  282 |     @(posedge clk) 1 |=> (1, a = first(), b = second(), c = identity(b)) ##0 (c & a);
       |                                               ^~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:434:50: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:296:50: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  434 |     @(posedge clk) 1 |=> (1, x = set_flag(), y = read_flag()) ##0 (x & y);
+  296 |     @(posedge clk) 1 |=> (1, x = set_flag(), y = read_flag()) ##0 (x & y);
       |                                                  ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:439:42: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:301:42: Unsupported: match item assigning an impure value to a local variable in a cycle with another match item assignment or subroutine call (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  439 |     @(posedge clk) (1, v = bump(), w = v + 1) ##0 (w != 0);
+  301 |     @(posedge clk) (1, v = bump(), w = v + 1) ##0 (w != 0);
       |                                          ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:455:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:317:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
                                                                : ... note: In instance 't'
-  455 |     @(posedge clk) (1, x = setter()) ##0 x
+  317 |     @(posedge clk) (1, x = setter()) ##0 x
       |                            ^~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:462:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:324:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
                                                                : ... note: In instance 't'
-  462 |     @(posedge clk) (1, x = setter()) ##0 x
+  324 |     @(posedge clk) (1, x = setter()) ##0 x
       |                            ^~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:469:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:331:28: Unsupported: match item assigning an impure value to a local variable in a property with a composite sequence operator, a range delay or a repetition.
                                                                : ... note: In instance 't'
-  469 |     @(posedge clk) (1, x = setter()) ##0 x
+  331 |     @(posedge clk) (1, x = setter()) ##0 x
       |                            ^~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:482:38: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:344:38: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  482 |     @(posedge clk) valid |=> (1, x = set_wrote()) ##0 x;
+  344 |     @(posedge clk) valid |=> (1, x = set_wrote()) ##0 x;
       |                                      ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:494:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:356:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  494 |     @(posedge clk) (cyc[0], v = increment(cyc)) |-> (v == cyc + 1);
+  356 |     @(posedge clk) (cyc[0], v = increment(cyc)) |-> (v == cyc + 1);
       |                                 ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:511:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:373:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  511 |     @(posedge clk) (cyc[0], v = through_tally(cyc)) |-> (v == cyc);
+  373 |     @(posedge clk) (cyc[0], v = through_tally(cyc)) |-> (v == cyc);
       |                                 ^~~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:522:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:384:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  522 |     @(posedge clk) (cyc[0], v = next_id()) |-> (v > 0);
+  384 |     @(posedge clk) (cyc[0], v = next_id()) |-> (v > 0);
       |                                 ^~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:532:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:394:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  532 |     @(posedge clk) (cyc[0], v = next_auto_id()) |-> (v > 0);
+  394 |     @(posedge clk) (cyc[0], v = next_auto_id()) |-> (v > 0);
       |                                 ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:546:47: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:408:47: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  546 |     @(posedge clk) (cyc[0], v = set_kept(cyc) + get_kept()) |-> (v >= 0);
+  408 |     @(posedge clk) (cyc[0], v = set_kept(cyc) + get_kept()) |-> (v >= 0);
       |                                               ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:562:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:424:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  562 |     @(posedge clk) (cyc[0], v = skip_reset(cyc)) |-> (v >= 0);
+  424 |     @(posedge clk) (cyc[0], v = skip_reset(cyc)) |-> (v >= 0);
       |                                 ^~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:576:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:438:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  576 |     @(posedge clk) (cyc[0], v = hidden_read(cyc)) |-> (v >= 0);
+  438 |     @(posedge clk) (cyc[0], v = hidden_read(cyc)) |-> (v >= 0);
       |                                 ^~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:591:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:453:33: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  591 |     @(posedge clk) (cyc[0], v = set_ping(cyc), w = set_pong(cyc)) |-> (v == w);
+  453 |     @(posedge clk) (cyc[0], v = set_ping(cyc), w = set_pong(cyc)) |-> (v == w);
       |                                 ^~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:596:37: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:458:37: Unsupported: match item assigning an impure value to a local variable, after a condition that may be false.
                                                                : ... note: In instance 't'
-  596 |     @(posedge clk) 1'bx ##0 (1, x = set_wrote()) ##0 x;
+  458 |     @(posedge clk) 1'bx ##0 (1, x = set_wrote()) ##0 x;
       |                                     ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:622:51: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:484:51: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  622 |     @(posedge clk) (1, x = through_handle()) |=> (x == 0);
+  484 |     @(posedge clk) (1, x = through_handle()) |=> (x == 0);
       |                                                   ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:645:54: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:507:54: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  645 |     @(posedge clk) (1, x = through_interface()) |=> (x == 0);
+  507 |     @(posedge clk) (1, x = through_interface()) |=> (x == 0);
       |                                                      ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:667:56: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:529:56: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  667 |     @(posedge clk) (1, x = through_override(cyc)) |=> (x == cyc - 1);
+  529 |     @(posedge clk) (1, x = through_override(cyc)) |=> (x == cyc - 1);
       |                                                        ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:685:57: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:547:57: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  685 |     @(posedge clk) (1, x = through_recursion(cyc)) |=> (x == 0);
+  547 |     @(posedge clk) (1, x = through_recursion(cyc)) |=> (x == 0);
       |                                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:706:53: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:568:53: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  706 |     @(posedge clk) (1, x = through_depth(cyc)) |=> (x == 0);
+  568 |     @(posedge clk) (1, x = through_depth(cyc)) |=> (x == 0);
       |                                                     ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:727:57: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:589:57: Unsupported: match item assigning a value calling a function drawing a random value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  727 |     @(posedge clk) (1, x = through_delegator(cyc)) |=> (x == 0);
+  589 |     @(posedge clk) (1, x = through_delegator(cyc)) |=> (x == 0);
       |                                                         ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:737:48: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:599:48: Unsupported: match item assigning an impure value to a local variable read in a later cycle than its assignment.
                                                                : ... note: In instance 't'
-  737 |     @(posedge clk) (1, x = through_dpi()) |=> (x == 0);
+  599 |     @(posedge clk) (1, x = through_dpi()) |=> (x == 0);
       |                                                ^
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:742:51: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:604:51: Unsupported: match item assignment or subroutine call in a cycle with a match item assigning an impure value to a local variable (IEEE 1800-2023 16.10).
                                                                : ... note: In instance 't'
-  742 |     @(posedge clk) 1 |=> (1, a = first()) ##0 (1, third()) ##0 a;
+  604 |     @(posedge clk) 1 |=> (1, a = first()) ##0 (1, third()) ##0 a;
       |                                                   ^~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:749:48: Unsupported: match item assigning an impure value to a local variable in an operand of a composite sequence operator.
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:611:48: Unsupported: match item assigning an impure value to a local variable in an operand of a composite sequence operator.
                                                                : ... note: In instance 't'
-  749 |     @(posedge clk) valid |=> (1'b1 or ((1, t = bump()) ##0 (t != 0)));
+  611 |     @(posedge clk) valid |=> (1'b1 or ((1, t = bump()) ##0 (t != 0)));
       |                                                ^~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:761:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:624:47: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  761 |     @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
+  624 |     @(posedge clk) (valid, t = cyc) |-> valid [-> 1] ##0 (cyc > t);
+      |                                               ^~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:629:66: Unsupported: local variable used across composite sequence operator in sequence (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  629 |     @(posedge clk) valid |=> ##1 (valid, t = cyc) |=> ((cyc > t) throughout (valid ##1 valid));
+      |                                                                  ^~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:635:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+                                                               : ... note: In instance 't'
+  635 |     @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
       |                                         ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:766:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:640:41: Unsupported: property local variable used across s_eventually in consequent (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  766 |     @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
+  640 |     @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
       |                                         ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:772:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:646:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  772 |     @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
+  646 |     @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
       |                                                 ^~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:777:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:651:49: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  777 |     @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
+  651 |     @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
       |                                                 ^~~~~~~
-%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:782:41: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
+%Error-UNSUPPORTED: t/t_property_local_var_range_unsup.v:656:41: Unsupported: property local variable used across composite sequence operator in consequent (IEEE 1800-2023 16.10)
                                                                : ... note: In instance 't'
-  782 |     @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
+  656 |     @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
       |                                         ^~~~~~
 %Error: Exiting due to
