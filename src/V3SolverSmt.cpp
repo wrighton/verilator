@@ -1422,7 +1422,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (m_nestedAccessp) {
                 AstStmtExpr* const writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
                 addRegistrationStmt(writeVarStmtp, initp);
-                if (isGlobalConstrained && memberRefp && randMode.usesMode) {
+                // The rand_mode of a member of an object is held by that object
+                if (memberRefp && randMode.usesMode) {
                     setRandMode(varp, memberRefp, smtName, randMode, initp);
                 }
                 // If randc, also emit markRandc() for cyclic tracking
