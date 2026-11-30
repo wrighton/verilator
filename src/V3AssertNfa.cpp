@@ -3829,6 +3829,7 @@ public:
         std::reverse(sexprps.begin(), sexprps.end());
         return sexprps;
     }
+    static bool hasFixedLength(AstNodeExpr* nodep) { return fixedLength(nodep) >= 0; }
     // True if a zero-minimum repetition is next to a bounded cycle delay outside an antecedent
     static bool hasEmptyMatchNextToDelay(AstNodeExpr* nodep) {
         return !emptyMatchDelays(nodep).empty();
@@ -11093,6 +11094,45 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         });
     }
+    // Drop an element that cannot fail from the end of the operand of a bounded ranged cycle
+    // delay, sexprp or a sequence at the end of its operand, of a property counting only its
+    // failures: a wait for a boolean, as b[->N], b[=N] or ##[k:$] b, cannot fail, and b[*N:$]
+    // fails as b[*N], so an attempt fails exactly when it would without it, once no candidate
+    // of the range can still reach it (IEEE 1800-2023 16.9.2)
+    void dropUnfailingEnd(AstSExpr* sexprp) {
+        AstNodeExpr* const exprp = sexprp->exprp();
+        FileLine* const flp = exprp->fileline();
+        const AstSGotoRep* const gotop = VN_CAST(exprp, SGotoRep);
+        const AstSNonConsRep* const nonConsp = VN_CAST(exprp, SNonConsRep);
+        if ((gotop && !gotop->exprp()->isMultiCycleSva())
+            || (nonConsp && !nonConsp->exprp()->isMultiCycleSva())) {
+            exprp->replaceWith(new AstConst{flp, AstConst::BitTrue{}});
+            VL_DO_DANGLING(pushDeletep(exprp), exprp);
+            return;
+        }
+        if (AstSConsRep* const repp = VN_CAST(exprp, SConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (repp->unbounded() && countp && !countp->isZero()
+                && !repp->exprp()->isMultiCycleSva()) {
+                repp->unbounded(false);
+            }
+            return;
+        }
+        AstSExpr* const nextp = VN_CAST(exprp, SExpr);
+        if (!nextp) return;
+        AstDelay* const delayp = VN_CAST(nextp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay()) return;
+        AstNodeExpr* const lastp = nextp->exprp();
+        if (delayp->isUnbounded()) {
+            if (lastp->isMultiCycleSva()) return;
+            // ##[k:$] b, for a boolean b, as ##k 1
+            pushDeletep(delayp->rhsp()->unlinkFrBack());
+            lastp->replaceWith(new AstConst{lastp->fileline(), AstConst::BitTrue{}});
+            VL_DO_DANGLING(pushDeletep(lastp), lastp);
+            return;
+        }
+        dropUnfailingEnd(nextp);
+    }
     // nodep if a property 'not' (IEEE 1800-2023 16.12.3), also written '!' over a sequence; not a
     // Boolean '!' of an expression (11.4.7), which is part of a Boolean property
     static AstLogNot* propertyNotp(AstNodeExpr* nodep) {
@@ -11138,6 +11178,38 @@ class AssertNfaVisitor final : public VNVisitor {
             gotoPropertyEndNonCons(propp->propp());
         }
         reassociateRangePrefixes(propp->propp());
+        // Only the failures of an assertion without a pass action are seen
+        if (const AstAssert* const passAssertp = VN_CAST(assertp, Assert)) {
+            AstNodeExpr* bodyp = propp->propp();
+            if (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
+                bodyp = implp->isFollowedBy() ? nullptr : implp->rhsp();
+            }
+            // Not of match items, whose subroutine calls and assignments the end may hold
+            // (IEEE 1800-2023 16.10, 16.11)
+            if (bodyp && !passAssertp->passsp() && !countsMatches(assertp)
+                && !bodyp->exists([](const AstExprStmt*) { return true; })) {
+                // Of the first range, if its operand then has a fixed length, which the NFA
+                // rejects once no candidate of the range can match, rather than per attempt
+                AstSExpr* rangep = VN_CAST(bodyp, SExpr);
+                while (rangep) {
+                    const AstDelay* const delayp = VN_CAST(rangep->delayp(), Delay);
+                    if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()) break;
+                    if (delayp->isRangeDelay()) {
+                        AstSExpr* const clonep = rangep->cloneTree(false);
+                        dropUnfailingEnd(clonep);
+                        if (SvaNfaBuilder::hasFixedLength(clonep->exprp())
+                            && !clonep->sameTree(rangep)) {
+                            rangep->replaceWith(clonep);
+                            VL_DO_DANGLING(pushDeletep(rangep), rangep);
+                        } else {
+                            VL_DO_DANGLING(pushDeletep(clonep), clonep);
+                        }
+                        break;
+                    }
+                    rangep = VN_CAST(rangep->exprp(), SExpr);
+                }
+            }
+        }
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
