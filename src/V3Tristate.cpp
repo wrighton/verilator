@@ -2326,13 +2326,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Whether reads of varp in this module take its enable from the instance's connection: an
     // input or inout port of a module instantiated by another module. Its __en is otherwise
     // only the enable of drivers in this module, such as a pull, not of what drives the port.
-    bool readsConnectionEn(const AstNodeVarRef* refp) const {
+    // A forced port with a resolved enable already reads the enable of its connection.
+    bool readsConnectionEn(const AstNodeVarRef* refp) {
         return VN_IS(refp, VarRef) && readsConnectionEn(refp->varp());
     }
-    bool readsConnectionEn(const AstVar* varp) const {
+    bool readsConnectionEn(AstVar* varp) {
         return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
                && (!varp->declDirection().isWritable()
-                   || varp->declDirection() == VDirection::INOUT);
+                   || varp->declDirection() == VDirection::INOUT)
+               && !m_varAux(varp).resolvedEnVarp;
     }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
