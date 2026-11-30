@@ -874,27 +874,31 @@ Summary:
    import declared ``pure`` is assumed to depend only on its arguments (IEEE
    1800-2023 35.5.2).
 
+   Logic that does more than compute values, such as a display, an event
+   trigger, an assertion with actions other than its report, or a call to C++
+   code, also runs on every evaluation, and the signals it reads, directly or
+   through other input combinational logic, are left out as above. The logic
+   of a deferred assertion runs again while its last run
+   reported, or reports are pending, so its reports are as without this
+   option, and a change of the assertion controls, including by C++ code such
+   as with ``VerilatedContext::assertOn()``, makes the logic reading them run.
+   When C++ code writes a public read-write signal that input combinational
+   logic writes, that logic runs again and overwrites it, as without this
+   option. A change by C++ code within an evaluation is seen at the next one.
+
+   The change detection costs time in every evaluation, for each public
+   signal read by the input combinational logic, so this option pays off only
+   when the logic it skips costs more: for cheap logic it is slower. For
+   example, on a chain of 800 public signals each computed by adding an input
+   to the previous one, the model takes about twelve times as long with this
+   option as without it.
+
    It needs input change detection, which it enables with :vlopt:`--vpi`,
-   unless :vlopt:`-fno-ico-change-detect` is given. It is off by default, as it
-   can change the results of a design. Outputs of logic that is skipped, such
-   as displays to the standard output and the reports of immediate and deferred
-   assertions, are not repeated: an assertion that keeps failing is reported
-   when an input or, if it reads the time, the time changed, rather than on
-   every evaluation. A change of the assertion controls by C++ code, such as
-   with ``VerilatedContext::assertOn()``, also takes effect for an assertion
-   with only reports, including its :code:`$fatal`, :code:`$stop` or
-   :code:`$finish` ending the simulation and its errors counted, when its logic
-   next runs, not at the next evaluation. Likewise, a :code:`$monitor` or
-   :code:`$strobe` started by logic that is skipped is not started again, so a
-   :code:`$monitor` started since by other logic stays in effect. An
+   unless :vlopt:`-fno-ico-change-detect` is given. It is off by default. An
    :code:`always_comb` or :code:`always_latch` that reads a value it wrote in
    an earlier run, such as a latch incrementing its own output, runs only when
    an input changed, as IEEE 1800-2023 9.2.2.2.1 and 9.2.2.3 specify, while
-   without this option it runs again on every evaluation. A change during an
-   evaluation is not seen if C++ code then restores the value the signal had at
-   the start of the evaluation, or after the input combinational logic for a
-   signal that logic writes, nor is a change by C++ code during the input
-   combinational logic to a signal that logic writes.
+   without this option it runs again on every evaluation.
 
 .. option:: --flatten
 

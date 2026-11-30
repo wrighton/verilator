@@ -196,6 +196,7 @@ AstNodeExpr* V3AssertCommon::newAssertCtlGetp(FileLine* flp, VAssertCtlQuery que
     const int width = query == VAssertCtlQuery::KILL ? 32 : 1;
     AstCExpr* const globalp
         = new AstCExpr{flp, AstCExpr::Pure{}, assertCtlGetCall(query, type, directiveType), width};
+    globalp->assertCtl(true);
     if (!statep) return globalp;
     v3Global.setHasAssertCtlReads();
     return new AstAssertCtlRead{flp, globalp, new AstVarRef{flp, statep, VAccess::READ}, query};
@@ -640,6 +641,7 @@ void V3AssertCommon::bindControlQueries(AstNetlist* rootp) {
         } else {
             rebind(statep);
             AstCExpr* const exprp = new AstCExpr{readp->fileline(), AstCExpr::Pure{}};
+            exprp->assertCtl(true);
             exprp->dtypeFrom(readp);
             exprp->add(statep->unlinkFrBack());
             exprp->add(".get(VerilatedAssertCtlQuery::"s + assertCtlQueryName(readp->query())
@@ -2686,7 +2688,10 @@ class AssertVisitor final : public VNVisitor {
                 return V3AssertCommon::newAssertCtlGetp(fl, VAssertCtlQuery::ON, type,
                                                         VAssertDirectiveType::ASSERT, statep);
             }
-            return new AstCExpr{fl, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+            AstCExpr* const onp
+                = new AstCExpr{fl, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+            onp->assertCtl(true);
+            return onp;
         }
         case VAssertDirectiveType::ASSERT:
         case VAssertDirectiveType::COVER:
@@ -2700,8 +2705,10 @@ class AssertVisitor final : public VNVisitor {
         case VAssertDirectiveType::INTERNAL:
         case VAssertDirectiveType::RESTRICT: {
             if (v3Global.opt.assertOn()) {
-                return new AstCExpr{fl, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()",
-                                    1};
+                AstCExpr* const onp
+                    = new AstCExpr{fl, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+                onp->assertCtl(true);
+                return onp;
             }
             return new AstConst{fl, AstConst::BitFalse{}};
         }
