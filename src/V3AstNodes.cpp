@@ -2569,10 +2569,12 @@ void AstGenBlock::dump(std::ostream& str) const {
     Super::dump(str);
     if (implied()) str << " [IMPLIED]";
     if (unnamed()) str << " [UNNAMED]";
+    if (program()) str << " [PROGRAM]";
 }
 void AstGenBlock::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, implied);
     dumpJsonBoolFuncIf(str, unnamed);
+    dumpJsonBoolFuncIf(str, program);
     dumpJsonGen(str);
 }
 bool AstGenBlock::unnamedScope() const {
@@ -2694,9 +2696,11 @@ void AstImplication::dumpJson(std::ostream& str) const {
 void AstInitial::dump(std::ostream& str) const {
     Super::dump(str);
     if (fromSource()) str << " [SRC]";
+    if (!programName().empty()) str << " [PROGRAM " << programName() << "]";
 }
 void AstInitial::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, fromSource);
+    if (!programName().empty()) dumpJsonStrFunc(str, programName);
     dumpJsonGen(str);
 }
 AstNodeExpr* AstInsideRange::newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp,
