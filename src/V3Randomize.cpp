@@ -3593,9 +3593,10 @@ class RandomizeElemArrayWholeFilter final : public VNVisitorConst {
         reportr = false;
         if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
             if (readsElemArrayWhole(ifp->condp(), inlined)) return reportr = true;
-            const bool dropped = dropElemArrayWholeItems(ifp->thensp(), inlined, deleter)
-                                 | dropElemArrayWholeItems(ifp->elsesp(), inlined, deleter);
-            return dropped && !ifp->thensp() && !ifp->elsesp();
+            // Both branches are filtered
+            const bool thenDropped = dropElemArrayWholeItems(ifp->thensp(), inlined, deleter);
+            const bool elseDropped = dropElemArrayWholeItems(ifp->elsesp(), inlined, deleter);
+            return (thenDropped || elseDropped) && !ifp->thensp() && !ifp->elsesp();
         }
         if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
             // Its header reads the size of such an array only, which is fixed
