@@ -111,7 +111,8 @@ static void runLocalModel(bool leaveVpiWork) {
 int main(int argc, char** argv) {
     // The callbacks and puts left on a deleted model are not called or applied by another model
     runLocalModel(true);
-    TEST_CHECK_EQ(s_valueCbCalls, 10);
+    // 'cnt = 0' is not a value change: 0 is the default of an int (IEEE 1800-2023 6.8)
+    TEST_CHECK_EQ(s_valueCbCalls, 9);
     s_valueCbCalls = 0;
     runLocalModel(false);
     TEST_CHECK_EQ(s_valueCbCalls, 0);
