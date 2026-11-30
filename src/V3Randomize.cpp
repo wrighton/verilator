@@ -512,6 +512,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // References to the 'item' of an enclosing 'with' over a rand array, found in their scope
     std::unordered_set<const AstLambdaArgRef*> m_randItemRefps;
     ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
+    // Member paths that constraints and 'with' clauses select through
+    std::set<std::vector<const AstVar*>> m_selectedPaths;
     std::unordered_set<AstVar*>& m_elemModeArrays;  // Arrays with per-element rand_mode()
     AstClass* m_withClassp = nullptr;  // Class of obj in the current obj.randomize() with
     AstClass* m_thisWithClassp = nullptr;  // Class of the current this.randomize() with
@@ -659,6 +661,32 @@ class RandomizeMarkVisitor final : public VNVisitor {
             ActiveSet visited;
             markHierarchyHandlesReaching(classp, declClassp, visited);
         });
+    }
+    // Add the member paths selected in nodep, each from a member of the class of the constraint,
+    // or of the object objp a 'with' clause randomizes, then the handle members after it, with
+    // every prefix
+    void addSelectedPaths(const AstNode* nodep, const AstNodeExpr* objp) {
+        nodep->foreach([&](const AstMemberRef* refp) {
+            std::vector<const AstVar*> path;
+            const AstNodeExpr* fromp = refp->fromp();
+            while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+                if (objp && fromp->sameTree(objp)) break;
+                path.push_back(fromRefp->varp());
+                fromp = fromRefp->fromp();
+            }
+            const AstVarRef* const rootp = VN_CAST(fromp, VarRef);
+            if (rootp && !(objp && rootp->sameTree(objp))) path.push_back(rootp->varp());
+            std::reverse(path.begin(), path.end());
+            for (auto it = path.begin(); it != path.end(); ++it) {
+                m_selectedPaths.emplace(path.begin(), it + 1);
+            }
+        });
+    }
+    // Whether a constraint selects through the member path from rootVarRefp
+    bool isSelectedPath(const AstVarRef* rootVarRefp, const std::vector<AstVar*>& path) const {
+        std::vector<const AstVar*> key{rootVarRefp->varp()};
+        key.insert(key.end(), path.begin(), path.end());
+        return m_selectedPaths.count(key);
     }
     // Check if an expression in a 'with' clause is a std::randomize() argument
     bool isStdRandomizeArg(const AstNodeExpr* exprp) const {
@@ -1030,7 +1058,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         // they do not depend on the order of the classes or randomize() calls.
         for (AstClass* const classp : m_classps) {
             for (AstNode* const memberp : classp->memberspList()) {
-                if (VN_IS(memberp, Constraint)) markSelectedHandles(memberp, classp);
+                if (VN_IS(memberp, Constraint)) {
+                    markSelectedHandles(memberp, classp);
+                    addSelectedPaths(memberp, nullptr);
+                }
                 // And the handles to objects whose constraints read a rand static member
                 AstVar* const varp = VN_CAST(memberp, Var);
                 const AstClassRefDType* const classRefp
@@ -1480,7 +1511,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
             AstClass* nestedClassp = memberClassRefp->classp();
             // Its object's own class solves it (see V3SolverSmt), not the handle's class
             if (m_dispatch.mergesHandle(classp, nestedClassp)) return;
-            if (!activeClasses.insert(nestedClassp).second) return;
+            // A class already on the path is cloned again only for an object a constraint
+            // selects through it, as its own constraints apply to it; that bounds the clones
+            const bool firstOnPath = activeClasses.insert(nestedClassp).second;
+            if (!firstOnPath && !isSelectedPath(rootVarRefp, newPath)) return;
 
             // Replace all variable references inside the cloned constraint with proper
             // member selections
@@ -1489,7 +1523,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             cloneNestedConstraintsRecurse(rootVarRefp, nestedClassp, newPath, targetClassp,
                                           activeClasses);
-            activeClasses.erase(nestedClassp);
+            if (firstOnPath) activeClasses.erase(nestedClassp);
         });
     }
 
@@ -1779,7 +1813,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             return;
         }
-        if (nodep->withp()) markSelectedHandles(nodep->withp(), classp);
+        if (nodep->withp()) {
+            markSelectedHandles(nodep->withp(), classp);
+            const AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
+            addSelectedPaths(nodep->withp(), methodCallp ? methodCallp->fromp() : nullptr);
+        }
         for (AstArg* const argp : nodep->argspList()) {
             // randomize(null): handle before IS_RANDOMIZED_INLINE so the
             // check-only path does not allocate unused __Vrandmode slots.
@@ -2046,6 +2084,7 @@ public:
         setPackageRefs();
     }
     ~RandomizeMarkVisitor() override {
+        V3Stats::addStat("Randomize, Member object constraints cloned", m_cloneObjps.size());
         V3Stats::addStat("Randomize, static rand member reachability steps", m_staticReachSteps);
         V3Stats::addStatSum("Randomize, Element index nodes visited", m_statElementIndexNodes);
         V3Stats::addStat("Randomize, Constraint name search steps", m_statConstraintNameSteps);
