@@ -791,26 +791,18 @@ class SvaNfaBuilder final {
         // Handle LHS (preExpr)
         SvaStateVertex* currentp = entryVtxp;
         if (AstNodeExpr* const preExprp = sexprp->preExprp()) {
-            // A goto repetition range ends at several occurrences, which the merged threads
-            // cannot tell apart, so a later step keeps the earlier lowering
-            // Each prefix is walked for a repetition range only if the
-            // property has a repetition range and the property does not yet keep the earlier
-            // lowering, as a walk of each is quadratic in nested elements
-            const bool rangeTailCheck = isTopLevelStep && !m_noEosFailure && m_mayHaveRepRange;
-            if (rangeTailCheck && !m_rangeFallback && isGotoRangeTail(sexprp)) {
-                m_rangeFallback = true;
-            }
-            // The form buildConsRepRangeTail lowers has its range in the prefix
-            AstSConsRep* const tailRepp = rangeTailCheck ? rangeTailRep(sexprp) : nullptr;
-            if (tailRepp
-                || (rangeTailCheck && !m_rangeFallback
-                    && preExprp->exists(
-                        [](const AstSConsRep* repp) { return repp->maxCountp() != nullptr; }))) {
+            // A repetition range in the prefix of a later element keeps the earlier lowering,
+            // which needsRangeFallback has decided from the same body before anything is built,
+            // so that only the form buildConsRepRangeTail lowers, with its range in the prefix,
+            // is left. A rewrite here that makes a range in a prefix must also extend
+            // needsRangeFallback.
+            AstSConsRep* const tailRepp = isTopLevelStep && !m_noEosFailure && m_mayHaveRepRange
+                                              ? rangeTailRep(sexprp)
+                                              : nullptr;
+            if (tailRepp) {
                 // Inside the candidates of a ranged delay the alternatives of each would fail
                 // the attempt on their own, while the earlier lowering merges the candidates
-                if (tailRepp && !m_inRangeCandidate) {
-                    return buildConsRepRangeTail(sexprp, entryVtxp);
-                }
+                if (!m_inRangeCandidate) return buildConsRepRangeTail(sexprp, entryVtxp);
                 m_rangeFallback = true;
             }
             VL_RESTORER(m_inSequencePrefix);
@@ -2558,16 +2550,8 @@ public:
             return (gotop && gotop->maxCountp()) || (consp && consp->maxCountp());
         });
     }
-    // True if sexprp follows a goto repetition range with a later element
-    static bool isGotoRangeTail(const AstSExpr* sexprp) {
-        const AstNodeExpr* const prep = sexprp->preExprp();
-        return prep && prep->exists([](const AstSGotoRep* repp) {
-            return repp->maxCountp()
-                   && getConstUInt(repp->maxCountp()) != getConstUInt(repp->countp());
-        });
-    }
-    // The repetition ranges under nodep: a goto repetition range, as isGotoRangeTail asks of a
-    // prefix, or a consecutive repetition range
+    // The repetition ranges under nodep: a goto repetition range whose counts differ, or a
+    // consecutive repetition range
     enum RangeFlags : uint8_t { RANGE_GOTO = 1, RANGE_CONS = 2 };
     static uint8_t rangeFlags(const AstNode* nodep,
                               std::unordered_map<const AstNode*, uint8_t>& memo) {
