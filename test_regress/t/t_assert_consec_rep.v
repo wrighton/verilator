@@ -165,9 +165,8 @@ module t (
       `checkd(count_fail6, 51);
       `checkd(count_fail7, 51);
       `checkd(count_fail8, 20);
-      // IEEE 1800-2023 16.9.2 permits empty match of [*0]; NFA reports
-      // rejects on each tick while others suppress
-      `checkd(count_fail9, 49);  // Most others: 20, one other 49
+      // An empty match of a[*] triggers no consequent (IEEE 1800-2023 F.5.3), as of a[+]
+      `checkd(count_fail9, 20);
       `checkd(count_fail10, 59);
       // TODO: count_fail11 is 29, the ticks that fail, but the NFA treats the unbounded [*] of
       // a[*] ##1 b as liveness, with no reject
