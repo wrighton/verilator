@@ -3456,6 +3456,35 @@ VL_REVCOPY_Q(VlQueue<T_Dst, N_DstMaxSize>& q, const VlQueue<T_Src, N_SrcMaxSize>
     q = dst;
 }
 
+// Leaf element type of a queue or dynamic array of queues or dynamic arrays
+template <typename T>
+struct VlQueueLeaf final {
+    using type = T;
+};
+template <typename T, std::size_t N_MaxSize>
+struct VlQueueLeaf<VlQueue<T, N_MaxSize>> final {
+    using type = typename VlQueueLeaf<T>::type;
+};
+// Append the leaf elements of a queue of queues, in element order, to 'q'
+template <typename T_Leaf>
+inline void _vl_queue_append_leaves(VlQueue<T_Leaf>& q, const T_Leaf& from) {
+    q.push_back(from);
+}
+template <typename T_Leaf, typename T_Value, std::size_t N_MaxSize>
+inline void _vl_queue_append_leaves(VlQueue<T_Leaf>& q, const VlQueue<T_Value, N_MaxSize>& from) {
+    for (const T_Value& value : from.privateDeque()) _vl_queue_append_leaves(q, value);
+}
+// Convert a queue of queues into a queue of its leaf elements, as streamed (IEEE 1800-2023
+// 11.4.14)
+template <typename T_Dst, typename T_Inner, std::size_t N_InnerMaxSize>
+inline typename std::enable_if<std::is_same<typename VlQueueLeaf<T_Dst>::type, T_Dst>::value>::type
+VL_COPY_Q(VlQueue<T_Dst>& q, const VlQueue<VlQueue<T_Inner, N_InnerMaxSize>>& from, uint32_t lbits,
+          int srcElementBits, int dstElementBits) {
+    VlQueue<typename VlQueueLeaf<T_Inner>::type> srcQ;
+    _vl_queue_append_leaves(srcQ, from);
+    VL_COPY_Q(q, srcQ, lbits, srcElementBits, dstElementBits);
+}
+
 // Element type of a possibly multidimensional unpacked array
 template <typename T>
 struct VlUnpackedLeaf final {
