@@ -479,6 +479,7 @@ private:
     VOptionBool m_fIcoChangeDetect{VOptionBool::OPT_DEFAULT_TRUE};
     // main switch: -fico-public-change-detect: change detection of public variables
     bool m_fIcoPublicChangeDetect = false;
+    bool m_fDispatchSkip = false;  // main switch: -fdispatch-skip
     bool m_fInline;      // main switch: -fno-inline: module inlining
     bool m_fInlineCFuncs;  // main switch: -fno-inline-cfuncs: inline small C functions
     bool m_fInlineFuncs = true;  // main switch: -fno-inline-funcs: function inlining
@@ -844,6 +845,7 @@ public:
     bool fHierParamStub() const { return m_fHierParamStub; }
     VOptionBool fIcoChangeDetect() const { return m_fIcoChangeDetect; }
     bool fIcoPublicChangeDetect() const { return m_fIcoPublicChangeDetect; }
+    bool fDispatchSkip() const { return m_fDispatchSkip; }
     bool fInline() const { return m_fInline; }
     bool fInlineCFuncs() const { return m_fInlineCFuncs; }
     bool fInlineFuncs() const { return m_fInlineFuncs; }

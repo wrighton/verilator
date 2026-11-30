@@ -1216,6 +1216,252 @@ struct EvalKit final {
 };
 
 //============================================================================
+// With -fdispatch-skip, skip runs of trigger tests that all test words without set triggers
+
+namespace {
+
+// Tests grouped under one test of the summary, at each of the two levels
+static constexpr size_t DISPATCH_GROUP = 16;
+// Fewest words of a trigger vector for its tests to be grouped: testing a few words directly is
+// as cheap as testing their summary
+static constexpr size_t DISPATCH_MIN_WORDS = 4;
+
+class DispatchSkip final {
+    // TYPES
+    // Indices of trigger words, ordered so the code testing them is stable
+    using Words = std::set<uint32_t>;
+    // The groups made, with the vector their tests test and the words they test
+    using Groups = std::unordered_map<const AstIf*, std::pair<AstVarScope*, Words>>;
+
+    // STATE
+    AstNetlist* const m_netlistp;  // The netlist, for its top scope
+    FileLine* const m_flp;  // Location of the nodes created
+    // The summary of each trigger vector tested, in order of first use: bit 'j' of its word 'k'
+    // is set if word '64 * k + j' of the vector has a set trigger
+    std::vector<std::pair<AstVarScope*, AstVarScope*>> m_sums;
+    std::unordered_map<const AstVarScope*, AstVarScope*> m_sumVscps;  // Summaries, by vector
+    size_t m_nGroups = 0;  // Groups of tests
+    size_t m_nOuter = 0;  // Groups of groups
+    size_t m_nTests = 0;  // Tests in groups
+    size_t m_nMaskWords = 0;  // Summary words tested by the groups
+
+    // METHODS
+    static size_t nWords(const AstVarScope* vscp) {
+        return VN_AS(vscp->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
+    }
+
+    AstVarScope* sumVscp(AstVarScope* trigVscp) {
+        AstVarScope*& sumVscpr = m_sumVscps[trigVscp];
+        if (!sumVscpr) {
+            const int nSum = static_cast<int>((nWords(trigVscp) + VL_QUADSIZE - 1) / VL_QUADSIZE);
+            AstUnpackArrayDType* const dtypep = new AstUnpackArrayDType{
+                m_flp, m_netlistp->findBitDType(VL_QUADSIZE, VL_QUADSIZE, VSigning::UNSIGNED),
+                new AstRange{m_flp, nSum - 1, 0}};
+            m_netlistp->typeTablep()->addTypesp(dtypep);
+            sumVscpr = m_netlistp->topScopep()->createTemp(
+                "__VdispatchSum_" + trigVscp->varp()->name(), dtypep);
+            m_sums.emplace_back(trigVscp, sumVscpr);
+        }
+        return sumVscpr;
+    }
+
+    AstConst* newQuad(uint64_t value) const {
+        AstConst* const constp = new AstConst{m_flp, AstConst::Unsized64{}, 0};
+        constp->num().setQuad(value);
+        return constp;
+    }
+
+    // Whether any of 'words' of the vector has a set trigger, from its summary
+    AstNodeExpr* newAnySet(AstVarScope* trigVscp, const Words& words) {
+        AstVarScope* const sump = sumVscp(trigVscp);
+        // Ordered by summary word, so the code is stable
+        std::map<uint32_t, uint64_t> masks;
+        for (const uint32_t word : words) {
+            masks[word / VL_QUADSIZE] |= 1ULL << (word % VL_QUADSIZE);
+        }
+        AstNodeExpr* resultp = nullptr;
+        for (const auto& pair : masks) {
+            AstAnd* const andp
+                = new AstAnd{m_flp,
+                             new AstArraySel{m_flp, new AstVarRef{m_flp, sump, VAccess::READ},
+                                             static_cast<int>(pair.first)},
+                             newQuad(pair.second)};
+            AstNeq* const neqp = new AstNeq{m_flp, andp, newQuad(0)};
+            if (resultp) {
+                resultp = new AstLogOr{m_flp, resultp, neqp};
+                resultp->dtypeSetBit();
+            } else {
+                resultp = neqp;
+            }
+            ++m_nMaskWords;
+        }
+        return resultp;
+    }
+
+    // The vector a trigger test emitted by the ordering tests, and the words it tests, or
+    // nullptr if the statement is not such a test, or its vector is too small to group
+    AstVarScope* testWords(AstNode* nodep, Words& words) {
+        AstIf* const ifp = VN_CAST(nodep, If);
+        if (!ifp || ifp->elsesp()) return nullptr;
+        AstTriggered* const trigp = VN_CAST(ifp->condp(), Triggered);
+        if (!trigp) return nullptr;
+        AstVarScope* const trigVscp = trigp->trigRefp()->varScopep();
+        if (nWords(trigVscp) < DISPATCH_MIN_WORDS) return nullptr;
+        for (const uint32_t index : trigp->indices()) words.emplace(index / VL_QUADSIZE);
+        UASSERT_OBJ(!words.empty(), trigp, "Trigger test without triggers");
+        return trigVscp;
+    }
+
+    // Group runs of consecutive statements with known trigger words, 'DISPATCH_GROUP' at a time,
+    // under a test of the summary. 'wordsOf' gives the words a statement tests and its vector,
+    // or nullptr if it is not to be grouped.
+    Groups group(AstCFunc* funcp, const std::function<AstVarScope*(AstNode*, Words&)>& wordsOf,
+                 size_t& nGrouped) {
+        Groups groups;
+        std::vector<AstNodeStmt*> run;
+        AstVarScope* runVscp = nullptr;
+        Words runWords;
+        const auto flush = [&]() {
+            if (run.size() >= 2) {
+                AstIf* const ifp = new AstIf{m_flp, newAnySet(runVscp, runWords)};
+                run.front()->addHereThisAsNext(ifp);
+                for (AstNodeStmt* const stmtp : run) { ifp->addThensp(stmtp->unlinkFrBack()); }
+                groups.emplace(ifp, std::make_pair(runVscp, runWords));
+                nGrouped += run.size();
+            }
+            run.clear();
+            runVscp = nullptr;
+            runWords.clear();
+        };
+        for (AstNode *nodep = funcp->stmtsp(), *nextp; nodep; nodep = nextp) {
+            nextp = nodep->nextp();
+            Words words;
+            AstVarScope* const vscp = wordsOf(nodep, words);
+            if (!vscp || (runVscp && vscp != runVscp)) flush();
+            if (!vscp) continue;
+            run.push_back(VN_AS(nodep, NodeStmt));
+            runVscp = vscp;
+            runWords.insert(words.begin(), words.end());
+            if (run.size() == DISPATCH_GROUP) flush();
+        }
+        flush();
+        return groups;
+    }
+
+    void process(AstCFunc* funcp) {
+        // First level: the trigger tests the ordering emitted
+        const Groups groups = group(
+            funcp, [this](AstNode* nodep, Words& words) { return testWords(nodep, words); },
+            m_nTests);
+        m_nGroups += groups.size();
+        // Second level: the groups
+        size_t nGroupsGrouped = 0;
+        const Groups outers = group(
+            funcp,
+            [&](AstNode* nodep, Words& words) -> AstVarScope* {
+                const AstIf* const ifp = VN_CAST(nodep, If);
+                const auto it = ifp ? groups.find(ifp) : groups.end();
+                if (it == groups.end()) return nullptr;
+                words = it->second.second;
+                return it->second.first;
+            },
+            nGroupsGrouped);
+        m_nOuter += outers.size();
+        // A group testing the same words as the group of groups it is in needs no test of its own
+        for (const auto& outer : outers) {
+            std::vector<AstIf*> samps;
+            for (AstNode* nodep = outer.first->thensp(); nodep; nodep = nodep->nextp()) {
+                AstIf* const ifp = VN_AS(nodep, If);
+                if (groups.at(ifp).second == outer.second.second) samps.push_back(ifp);
+            }
+            for (AstIf* const ifp : samps) {
+                ifp->replaceWith(ifp->thensp()->unlinkFrBackWithNext());
+                VL_DO_DANGLING(ifp->deleteTree(), ifp);
+            }
+        }
+    }
+
+    // Statements computing the summary of each vector tested
+    AstNodeStmt* newSummaries() {
+        AstNodeStmt* stmtsp = nullptr;
+        for (const auto& pair : m_sums) {
+            AstVarScope* const trigVscp = pair.first;
+            const size_t n = nWords(trigVscp);
+            for (size_t k = 0; k * VL_QUADSIZE < n; ++k) {
+                AstNodeExpr* valuep = nullptr;
+                for (size_t j = 0; j < VL_QUADSIZE && k * VL_QUADSIZE + j < n; ++j) {
+                    AstNeq* const setp = new AstNeq{
+                        m_flp,
+                        new AstArraySel{m_flp, new AstVarRef{m_flp, trigVscp, VAccess::READ},
+                                        static_cast<int>(k * VL_QUADSIZE + j)},
+                        newQuad(0)};
+                    AstConst* const bitp = newQuad(1ULL << j);
+                    AstCond* const condp = new AstCond{m_flp, setp, bitp, newQuad(0)};
+                    condp->dtypeFrom(bitp);
+                    if (valuep) {
+                        valuep = new AstOr{m_flp, valuep, condp};
+                        valuep->dtypeFrom(bitp);
+                    } else {
+                        valuep = condp;
+                    }
+                }
+                stmtsp = AstNode::addNext(
+                    stmtsp,
+                    new AstAssign{
+                        m_flp,
+                        new AstArraySel{m_flp, new AstVarRef{m_flp, pair.second, VAccess::WRITE},
+                                        static_cast<int>(k)},
+                        valuep});
+            }
+        }
+        return stmtsp;
+    }
+
+public:
+    DispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name)
+        : m_netlistp{netlistp}
+        , m_flp{bodyp->fileline()} {
+        // The body and the functions it calls, directly or not: the parts it is split into, the
+        // MTasks of an execution graph, and the logic, in which nothing is grouped
+        std::vector<AstCFunc*> funcps{bodyp};
+        std::unordered_set<const AstCFunc*> seen{bodyp};
+        for (size_t i = 0; i < funcps.size(); ++i) {
+            funcps[i]->foreach([&](AstNodeCCall* callp) {
+                if (seen.emplace(callp->funcp()).second) funcps.push_back(callp->funcp());
+            });
+        }
+        for (AstCFunc* const funcp : funcps) process(funcp);
+        // The summaries are taken at each entry of the body, after the last write of the
+        // vectors, which nothing called by the body writes
+        for (AstCFunc* const funcp : funcps) {
+            funcp->foreach([&](const AstVarRef* refp) {
+                UASSERT_OBJ(!(refp->access().isWriteOrRW() && m_sumVscps.count(refp->varScopep())),
+                            refp, "Trigger vector written while dispatching on it");
+            });
+        }
+        if (AstNodeStmt* const sumsp = newSummaries()) {
+            if (bodyp->stmtsp()) {
+                bodyp->stmtsp()->addHereThisAsNext(sumsp);
+            } else {
+                bodyp->addStmtsp(sumsp);
+            }
+        }
+        V3Stats::addStat("Scheduling, dispatch skip, '" + name + "' tests grouped", m_nTests);
+        V3Stats::addStat("Scheduling, dispatch skip, '" + name + "' groups", m_nGroups);
+        V3Stats::addStat("Scheduling, dispatch skip, '" + name + "' groups of groups", m_nOuter);
+        V3Stats::addStat("Scheduling, dispatch skip, '" + name + "' summary words tested",
+                         m_nMaskWords);
+    }
+};
+
+void dispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name) {
+    if (!v3Global.opt.fDispatchSkip() || !bodyp) return;
+    DispatchSkip{netlistp, bodyp, name};
+}
+
+}  // namespace
+
+//============================================================================
 // Create the evaluation function of each region of a time step
 
 // The triggers of the reactive region
@@ -2286,6 +2532,7 @@ void schedule(AstNetlist* netlistp) {
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),
         cgRefBindings, virtIfaceTriggers.m_clockedReads, "act", false, false, externalTriggers);
     util::splitCheck(actFuncp);
+    dispatchSkip(netlistp, actFuncp, "act");
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-act");
 
     const EvalKit actKit{trigKit.vscp(), actFuncp};
@@ -2308,6 +2555,7 @@ void schedule(AstNetlist* netlistp) {
     // Step 12: Create the 'nba' region evaluation function
     const EvalKit nbaKit = order("nba", {&logicRegions.m_nba, &logicReplicas.m_nba});
     util::splitCheck(nbaKit.m_funcp);
+    dispatchSkip(netlistp, nbaKit.m_funcp, "nba");
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-nba");
 
     // Orders a region's logic and creates the region eval function (only if there is any logic in
