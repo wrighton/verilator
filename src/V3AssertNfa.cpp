@@ -1670,6 +1670,22 @@ class SvaNfaBuilder final {
     }
 
 public:
+    // True if the operands of an intersect have no common length by their lengths alone:
+    // unequal fixed lengths, or disjoint ranges of lengths (IEEE 1800-2023 16.9.6), where the
+    // lowering reports that it never matches
+    static bool noCommonLength(const AstSIntersect* isectp) {
+        // The length helpers only read the operands
+        AstNodeExpr* const lhsp = const_cast<AstNodeExpr*>(isectp->lhsp());
+        AstNodeExpr* const rhsp = const_cast<AstNodeExpr*>(isectp->rhsp());
+        const int lhsLen = fixedLength(lhsp);
+        const int rhsLen = fixedLength(rhsp);
+        if (lhsLen >= 0 && rhsLen >= 0) return lhsLen != rhsLen;
+        const std::pair<int, int> lhsRange = lengthRange(lhsp);
+        const std::pair<int, int> rhsRange = lengthRange(rhsp);
+        if (lhsRange.first < 0 || rhsRange.first < 0) return false;
+        return std::max(lhsRange.first, rhsRange.first)
+               > std::min(lhsRange.second, rhsRange.second);
+    }
     // Free a dropped sub-result condition that is not linked into the AST
     // (abort folds synthesize unparented finalCondp trees).
     static void freeUnlinkedCondp(AstNodeExpr* condp) {
@@ -4298,8 +4314,10 @@ class AssertNfaVisitor final : public VNVisitor {
             overLimitr = prop.m_overLimit;
             return false;
         }
-        // As the merged automaton reports it
+        // As the merged automaton reports it, of operands with no common length by their lengths;
+        // one never matching otherwise, as of operands that never match, is lowered without it
         for (const AstSIntersect* const isectp : prop.m_neverMatchps) {
+            if (!SvaNfaBuilder::noCommonLength(isectp)) continue;
             isectp->v3warn(NEVERMATCH, "Sequence can never match because intersect operands"
                                        " have no common length.");
         }
@@ -4420,12 +4438,8 @@ class AssertNfaVisitor final : public VNVisitor {
         memo.emplace(nodep, flags);
         return flags;
     }
-    // True if a consequent or the sequence of a sequence property has matches of several lengths,
-    // other than of an 'intersect' or 'and' at its root, which the merged automaton lowers as
-    // before
-    static bool severalMatchLengths(const AstNodeExpr* seqp) {
-        return matchLength(seqp) < 0 && !VN_IS(seqp, SIntersect) && !VN_IS(seqp, SAnd);
-    }
+    // True if a consequent or the sequence of a sequence property has matches of several lengths
+    static bool severalMatchLengths(const AstNodeExpr* seqp) { return matchLength(seqp) < 0; }
     static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
         if (parts.hasImplication && !parts.isFollowedBy) {
             if (severalMatches(parts.triggerExprp)) return true;
