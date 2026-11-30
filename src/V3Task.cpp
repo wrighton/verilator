@@ -154,6 +154,11 @@ class TaskStateVisitor final : public VNVisitor {
     // Copies of the tasks of interfaces, by instance and name
     std::map<std::pair<const AstScope*, std::string>, AstNodeFTask*> m_ifaceFTasks;
     std::set<AstNodeFTask*> m_vifTaskps;  // Tasks called through virtual interfaces
+    VDouble0 m_statCopiesNotInlined;  // Tasks not inlined as too large to copy
+    // Size in AST nodes, once the calls in it are inlined, over which a task called more than
+    // once is not inlined
+    static constexpr uint64_t INLINED_SIZE_LIMIT = 10000;
+    static constexpr uint64_t INLINED_SIZE_SATURATE = 1ULL << 40;  // Saturate to avoid overflow
 
 public:
     // METHODS
@@ -232,6 +237,90 @@ private:
                     callerp->impure(calleep->impureNode());
                     workList.emplace_back(callerp);
                 }
+            }
+        }
+    }
+
+    // True if calling the task as a function rather than inlining it keeps its semantics: an
+    // automatic user task or function with no reference to variables outside it, whose
+    // writes the scheduling would not see, no reference argument and no static variable
+    static bool callableAsFunction(const TaskFTaskVertex* ftVtxp) {
+        const AstNodeFTask* const ftaskp = ftVtxp->nodep();
+        if (!ftVtxp->pure() || ftaskp->classMethod() || ftaskp->dpiImport() || ftaskp->dpiExport()
+            || ftaskp->taskPublic() || ftaskp->isConstructor() || !ftaskp->lifetime().isAutomatic()
+            || VString::startsWith(ftaskp->name(), "__V")) {
+            return false;
+        }
+        return !ftaskp->exists([](const AstVar* varp) {
+            return varp->isRef() || varp->isConstRef() || !varp->lifetime().isAutomatic();
+        });
+    }
+
+    // Do not inline a task called more than once that is larger than the limit once the calls
+    // in it are inlined. V3Width marks one task of each cycle of calls recursive, so not
+    // inlined, and the tasks inlined into each other form no cycle; but a task calling the next
+    // one twice, along a chain of such tasks or a cycle up to its recursive one, is copied once
+    // per call at each step, so exponentially in the length of the chain. As the size of a task
+    // not inlined counts as that of a call, a task adds at most its calls times the limit.
+    void decideCopies() {
+        // Size of each task visited once the calls in it are inlined, or 1, the size of a call,
+        // if it is not inlined; a task in progress has size 1 only as a guard
+        std::unordered_map<const TaskFTaskVertex*, uint64_t> sizes;
+        struct Frame final {
+            TaskFTaskVertex* vtxp;
+            V3GraphEdge::OList::iterator edgeIt;  // Next call to add
+            uint64_t size;  // Size so far
+        };
+        // Depth first with an explicit stack, as calls may be nested deeply
+        std::vector<Frame> stack;
+        const auto enter = [&](TaskFTaskVertex* vtxp) {
+            sizes.emplace(vtxp, 1);
+            if (vtxp->noInline()) return;
+            V3GraphEdge::OList& edges = vtxp->outEdges();
+            stack.push_back(
+                {vtxp, edges.begin(), static_cast<uint64_t>(vtxp->nodep()->nodeCount())});
+        };
+        for (V3GraphVertex& vtx : m_callGraph.vertices()) {
+            TaskFTaskVertex* const startp = vtx.cast<TaskFTaskVertex>();
+            if (!startp || sizes.count(startp)) continue;
+            enter(startp);
+            while (!stack.empty()) {
+                Frame& frame = stack.back();
+                V3GraphEdge::OList& edges = frame.vtxp->outEdges();
+                if (frame.edgeIt != edges.end()) {
+                    V3GraphEdge& edge = *frame.edgeIt;
+                    if (TaskFTaskVertex* const calleep = edge.top()->cast<TaskFTaskVertex>()) {
+                        const auto it = sizes.find(calleep);
+                        if (it == sizes.end()) {  // Add this call once the callee is done
+                            enter(calleep);
+                            continue;
+                        }
+                        // The weight of an edge is the number of calls; saturate before
+                        // multiplying, so no product overflows
+                        const uint64_t weight = static_cast<uint64_t>(edge.weight());
+                        const uint64_t added
+                            = weight && it->second > INLINED_SIZE_SATURATE / weight
+                                  ? INLINED_SIZE_SATURATE
+                                  : weight * it->second;
+                        frame.size = std::min(frame.size + added, INLINED_SIZE_SATURATE);
+                    }
+                    ++frame.edgeIt;
+                    continue;
+                }
+                TaskFTaskVertex* const vtxp = frame.vtxp;
+                uint64_t size = frame.size;
+                stack.pop_back();
+                // Inlining the task at each of its calls copies it for each call
+                uint64_t calls = 0;
+                for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                    calls += static_cast<uint64_t>(edge.weight());
+                }
+                if (calls > 1 && size > INLINED_SIZE_LIMIT && callableAsFunction(vtxp)) {
+                    vtxp->noInline(true);
+                    ++m_statCopiesNotInlined;
+                    size = 1;
+                }
+                sizes[vtxp] = size;
             }
         }
     }
@@ -429,9 +518,13 @@ public:
         m_callGraph.removeRedundantEdgesSum(&TaskEdge::followAlwaysTrue);
         propagateImpureReason();
         decideInlining();
+        decideCopies();
         if (dumpGraphLevel()) m_callGraph.dumpDotFilePrefixed("task_call");
     }
-    ~TaskStateVisitor() override = default;
+    ~TaskStateVisitor() override {
+        V3Stats::addStat("Optimizations, Functions not inlined as too large to copy",
+                         m_statCopiesNotInlined);
+    }
     VL_UNCOPYABLE(TaskStateVisitor);
 };
 
