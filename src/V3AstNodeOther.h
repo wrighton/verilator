@@ -3303,6 +3303,7 @@ class AstConstraintExpr final : public AstNodeConstraintItem {
     bool m_isDisableSoft = false;  // Disable soft constraint expression
     bool m_isSoft = false;  // Soft constraint expression
     bool m_isDistPick = false;  // Soft pick of a dist's value, below every other soft
+    bool m_isSoftDistPick = false;  // Pick of a soft dist, which a disable soft removes
 public:
     AstConstraintExpr(FileLine* fl, AstNodeExpr* exprp)
         : ASTGEN_SUPER_ConstraintExpr(fl) {
@@ -3317,6 +3318,8 @@ public:
     void isSoft(bool flag) { m_isSoft = flag; }
     bool isDistPick() const { return m_isDistPick; }
     void isDistPick(bool flag) { m_isDistPick = flag; }
+    bool isSoftDistPick() const { return m_isSoftDistPick; }
+    void isSoftDistPick(bool flag) { m_isSoftDistPick = flag; }
 };
 class AstConstraintForeach final : public AstNodeConstraintItem {
     // Constraint foreach item
