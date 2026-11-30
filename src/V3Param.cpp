@@ -3522,13 +3522,51 @@ private:
             if (!cellp) {
                 const ModuleItems& items = moduleItems(modp);
                 const auto it = items.m_cells.find(name);
-                if (it == items.m_cells.end()) return false;
+                if (it == items.m_cells.end()) {
+                    // In a generate condition, through an interface port of an instance below,
+                    // the interface the instance is specialized for, or, read in place, the one
+                    // the port declares. A parameter value is left to V3LinkDot, as before.
+                    if (modp == m_modp || !m_inGenerateCond) return false;
+                    const auto varIt = items.m_vars.find(name);
+                    const AstIfaceRefDType* const irefp
+                        = varIt == items.m_vars.end()
+                              ? nullptr
+                              : VN_CAST(varIt->second->subDTypep(), IfaceRefDType);
+                    AstIface* const ifacep = !irefp    ? nullptr
+                                             : inPlace ? irefp->ifacep()
+                                                       : irefp->ifaceViaCellp();
+                    if (!ifacep || (modp->name() == modp->origName() && !inPlace)) return false;
+                    if (ifacep->name() == ifacep->origName())
+                        m_processor.storeUnalteredCopy(ifacep);
+                    modp = ifacep;
+                    inPlace = false;
+                    continue;
+                }
                 cellp = it->second;
             }
             if (cellp->modp()->hierBlock()) return false;
             // Its declarations are read in place unless it is specialized here, also by the
             // reference left to V3LinkDot, so first keep its module unaltered
             keepUnaltered(cellp->modp());
+            if (VN_IS(cellp->modp(), Iface)) {
+                // A parameter value is left to V3LinkDot, which relinks it to the specialization
+                if (!m_inGenerateCond) return false;
+                // In a generate condition, needed now, an interface instance is read in its
+                // specialization, one of this module made now, as when it is reached, and one
+                // nested in an interface with that (see specializeNestedIfaceCells). One below a
+                // module is specialized with it, still to come
+                if (modp == m_modp ? !deparamIfaceCellEarly(cellp, hierName)
+                                   : cellp->paramsp() != nullptr) {
+                    xrefp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Type query in a generate condition through an "
+                                  "interface instance that cannot be specialized yet: "
+                                      << xrefp->prettyNameQ() << ".");
+                    return false;
+                }
+                modp = cellp->modp();
+                inPlace = false;
+                continue;
+            }
             // An instance connected to an interface is specialized for it, after it, so specialize
             // the interfaces of this module it connects to first
             const bool ifacePorts = moduleItems(cellp->modp()).m_ifacePorts;
