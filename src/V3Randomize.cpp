@@ -1475,8 +1475,14 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
                 continue;
             }
-            // The cloned items are in the order of the original ones
-            dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp());
+            // The cloned items are in the order of the original ones. A constraint the class of
+            // the objects has cloned from one of its rand objects is solved by that object's own
+            // randomize(), so its dropped items are not reported.
+            const auto cloneIt = m_cloneObjps.find(constrp);
+            const bool fromMember
+                = cloneIt != m_cloneObjps.end()
+                  && VN_IS(cloneIt->second.objp->dtypep()->skipRefp(), ClassRefDType);
+            dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp(), !fromMember);
             if (!cloneConstrp->itemsp()) {
                 VL_DO_DANGLING(cloneConstrp->deleteTree(), cloneConstrp);
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
@@ -1492,7 +1498,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Rand fields that are arrays or objects are not solver variables of the elements of a rand
     // handle array (see createWriteVarForClassFields), so the items of the elements' constraints
     // on them are ignored. This includes the constraints the element class has cloned from its
-    // own rand objects.
+    // own rand objects, which those objects' randomize() solves.
     static bool readsIgnoredField(const AstNode* const nodep) {
         return nodep->exists([](const AstVarRef* const refp) {
             const AstVar* const varp = refp->varp();
@@ -1541,9 +1547,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         }
     }
-    // Drop such items of the clones clonesp of the constraint items origsp, reporting each item
-    // of the constraint with one dropped, as a waiver of the item applies
-    static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep) {
+    // Drop such items of the clones clonesp of the constraint items origsp, reporting, if
+    // report, each item of the constraint with one dropped, as a waiver of the item applies
+    static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep, bool report) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
             bool dropped = false;
@@ -1551,7 +1557,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
             // Reported once for each location, also when cloned for several arrays
-            if (dropped) {
+            if (dropped && report) {
                 origp->v3warn(CONSTRAINTIGN,
                               "Unsupported: Constraint item on an array or object member of an"
                               " element of a rand class handle array, which the containing"
