@@ -4364,44 +4364,127 @@ class AssertNfaVisitor final : public VNVisitor {
         assertp->addPasssp(new AstBegin{flp, "", stmtsp, true});
     }
 
-    // An implication of a boolean antecedent under one or more aborts, as
-    // `accept_on (r) (a |=> b)`, or nullptr
-    static const AstImplication* abortedImplication(const AstNodeExpr* propp) {
+    // Most ticks after its first of an antecedent of several ticks under an abort whose vacuous
+    // passes are run, as their condition grows with the square of the ticks
+    static constexpr int MAX_VACUOUS_ANTECEDENT_TICKS = 16;
+
+    // An implication of a boolean antecedent, or of a fixed delay chain, under one or more
+    // aborts, as `accept_on (r) (a |=> b)`, or nullptr
+    static AstImplication* abortedImplication(AstNodeExpr* propp) {
         while (const AstAbortOn* const abortp = VN_CAST(propp, AbortOn)) propp = abortp->propp();
-        const AstImplication* const implp = VN_CAST(propp, Implication);
-        if (!implp || implp->isFollowedBy() || hasMultiCycleExpr(implp->lhsp())) return nullptr;
+        AstImplication* const implp = VN_CAST(propp, Implication);
+        if (!implp || implp->isFollowedBy()) return nullptr;
+        if (hasMultiCycleExpr(implp->lhsp()) && !fixedDelayChain(implp->lhsp())) return nullptr;
         return implp;
     }
 
-    // When an attempt succeeds vacuously, which the automaton does not match: on its start
-    // tick, the antecedent of the implication does not hold (IEEE 1800-2023 16.12.7) and, of
-    // one under aborts, none of them fires (16.12.14). nullptr if it cannot, as a followed-by.
-    static AstNodeExpr* newVacuousCondp(FileLine* flp, const PropertyParts& parts) {
+    // Append the booleans of fixed delay chain nodep, each with its tick from tick
+    static void chainElements(AstNodeExpr* nodep, int tick,
+                              std::vector<std::pair<AstNodeExpr*, int>>& elemsr) {
+        AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        if (!sexprp) {
+            elemsr.emplace_back(nodep, tick);
+            return;
+        }
+        if (sexprp->preExprp()) {
+            chainElements(sexprp->preExprp(), tick, elemsr);
+            tick = elemsr.back().second;
+        }
+        const AstDelay* const delayp = VN_AS(sexprp->delayp(), Delay);
+        chainElements(sexprp->exprp(), tick + VN_AS(delayp->lhsp(), Const)->toSInt(), elemsr);
+    }
+
+    // The sampled value of exprp ticks before, of the clock of senTreep
+    static AstNodeExpr* newPastp(FileLine* flp, AstNodeExpr* exprp, int ticks,
+                                 AstSenTree* senTreep) {
+        if (!ticks) return sampledClone(exprp);
+        AstPast* const pastp = new AstPast{
+            flp, exprp->cloneTreePure(false),
+            new AstConst{flp, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(ticks)}, nullptr,
+            /* propertyTiming */ true};
+        pastp->dtypeFrom(exprp);
+        pastp->sentreep(senTreep->cloneTree(false));
+        return pastp;
+    }
+
+    // When an attempt succeeds vacuously, which the automaton does not match: the antecedent
+    // of the implication does not match (IEEE 1800-2023 16.12.7) and, of one under aborts, none
+    // of them fired since the attempt started (16.12.14). nullptr if it cannot, as a
+    // followed-by. Several attempts of an antecedent of more than one tick may on one tick, as
+    // many as countpr, set to their number then.
+    static AstNodeExpr* newVacuousCondp(FileLine* flp, const PropertyParts& parts,
+                                        AstSenTree* senTreep, AstNodeExpr*& countpr) {
+        countpr = nullptr;
         if (parts.hasImplication) {
             if (parts.isFollowedBy) return nullptr;
             return new AstLogNot{flp, sampledClone(parts.triggerExprp)};
         }
-        const AstImplication* const implp = abortedImplication(parts.seqExprp);
+        AstImplication* const implp = abortedImplication(parts.seqExprp);
         UASSERT_OBJ(implp, parts.seqExprp, "Vacuous success of a property without implication");
-        AstNodeExpr* condp = new AstLogNot{flp, sampledClone(implp->lhsp())};
-        for (const AstAbortOn* abortp = VN_AS(parts.seqExprp, AbortOn); abortp;
-             abortp = VN_CAST(abortp->propp(), AbortOn)) {
-            condp = new AstLogAnd{flp, condp, new AstLogNot{flp, sampledClone(abortp->condp())}};
+        std::vector<std::pair<AstNodeExpr*, int>> elems;
+        chainElements(implp->lhsp(), 0, elems);
+        // The attempt whose antecedent element i does not hold, the elements before it holding.
+        // Its expression has the elements and the aborts of each tick of the attempt, which is
+        // quadratic in the ticks of the antecedent, as the attempts of these ticks overlap.
+        AstNodeExpr* countp = nullptr;
+        AstNodeExpr* condp = nullptr;
+        for (size_t i = 0; i < elems.size(); ++i) {
+            const int tick = elems[i].second;
+            AstNodeExpr* termp = new AstLogNot{flp, sampledClone(elems[i].first)};
+            for (size_t j = 0; j < i; ++j) {
+                termp = new AstLogAnd{
+                    flp, newPastp(flp, elems[j].first, tick - elems[j].second, senTreep), termp};
+            }
+            for (const AstAbortOn* abortp = VN_AS(parts.seqExprp, AbortOn); abortp;
+                 abortp = VN_CAST(abortp->propp(), AbortOn)) {
+                for (int ago = 0; ago <= tick; ++ago) {
+                    termp = new AstLogAnd{
+                        flp, termp,
+                        new AstLogNot{flp, newPastp(flp, abortp->condp(), ago, senTreep)}};
+                }
+            }
+            if (tick) {
+                // There is no attempt before the first tick
+                AstPast* const startedp = new AstPast{
+                    flp, new AstConst{flp, AstConst::BitTrue{}},
+                    new AstConst{flp, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(tick)},
+                    nullptr, /* propertyTiming */ true};
+                startedp->dtypeSetBit();
+                startedp->sentreep(senTreep->cloneTree(false));
+                termp = new AstLogAnd{flp, startedp, termp};
+            }
+            if (elems.size() == 1) return termp;
+            condp = condp ? new AstLogOr{flp, condp, termp->cloneTreePure(false)}
+                          : termp->cloneTreePure(false);
+            AstNodeExpr* const termCountp = new AstExtend{flp, termp, 32};
+            countp = countp ? new AstAdd{flp, countp, termCountp} : termCountp;
         }
+        countpr = countp;
         return condp;
     }
 
-    // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, and
-    // its nonvacuous ones, when nonvacuousMatchp holds
-    static void splitImplicationPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
-                                            AstNodeExpr* nonvacuousMatchp) {
+    // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, as
+    // many as vacuousCountp if non-null, and its nonvacuous ones, when nonvacuousMatchp holds
+    void splitImplicationPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
+                                     AstNodeExpr* vacuousCountp, AstNodeExpr* nonvacuousMatchp) {
         FileLine* const flp = assertp->fileline();
 
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeStmt* splitsp = nullptr;
 
         if (vacuousp) {
-            AstNodeStmt* const vacuousBodyp = passsp->cloneTree(false);
+            AstNodeStmt* vacuousBodyp = passsp->cloneTree(false);
+            if (vacuousCountp) {
+                AstVar* const countVarp
+                    = new AstVar{flp, VVarType::MODULETEMP, m_passCountNames.get(""),
+                                 m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+                countVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->addStmtsp(countVarp);
+                AstNodeStmt* const stmtsp = new AstAssign{
+                    flp, new AstVarRef{flp, countVarp, VAccess::WRITE}, vacuousCountp};
+                stmtsp->addNext(newCountedLoopp(flp, countVarp, vacuousBodyp, 0));
+                vacuousBodyp = new AstBegin{flp, "", stmtsp, true};
+            }
             splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
                                   assertp->directive(), /*vacuous=*/true);
         }
@@ -4525,7 +4608,15 @@ class AssertNfaVisitor final : public VNVisitor {
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         if (!assertAssertp || !assertAssertp->passsp()) return false;
-        if (!parts.hasImplication) return abortedImplication(parts.seqExprp);
+        if (!parts.hasImplication) {
+            const AstImplication* const implp = abortedImplication(parts.seqExprp);
+            if (!implp || !hasMultiCycleExpr(implp->lhsp())) return implp;
+            // A disable iff would end the attempts of an antecedent of several ticks too. The
+            // vacuous passes of a longer antecedent than this would grow too large, see
+            // newVacuousCondp.
+            return !VN_AS(assertp->propp(), PropSpec)->disablep()
+                   && matchLength(implp->lhsp()) <= MAX_VACUOUS_ANTECEDENT_TICKS;
+        }
         return canSplitImplicationPassActions(parts);
     }
 
@@ -4551,7 +4642,9 @@ class AssertNfaVisitor final : public VNVisitor {
                              false, replayPasses);
         // After the replays, which clone the fail action without the pass actions
         if (splitPasssp) {
-            splitImplicationPassActions(assertAssertp, newVacuousCondp(flp, parts), matchp);
+            AstNodeExpr* vacuousCountp;
+            AstNodeExpr* const vacuousp = newVacuousCondp(flp, parts, senTreep, vacuousCountp);
+            splitImplicationPassActions(assertAssertp, vacuousp, vacuousCountp, matchp);
         }
 
         AstNode* const innerPropp = propp->propp();
