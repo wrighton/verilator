@@ -1718,6 +1718,12 @@ private:
             badNodeType(nodep);
             return;
         }
+        // Not of the calling module, and so of each instance (IEEE 1800-2023 13.4.3)
+        if (nodep->upward()) {
+            clearOptimizable(nodep, "Constant function call of a function of a module above"
+                                    " (IEEE 1800-2023 13.4.3)");
+            return;
+        }
         AstNodeFTask* funcp = nodep->taskp();
         UASSERT_OBJ(funcp, nodep, "Not linked");
         if (m_params) V3Width::widthParamsEdit(funcp);

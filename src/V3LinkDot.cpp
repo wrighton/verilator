@@ -1056,6 +1056,43 @@ public:
         }
     }
 
+    // Find a simple name not found in the module of symp in the scopes above, the instantiating
+    // one first, but not in other instances; the caller reports it if not a task or function
+    // (IEEE 1800-2023 23.8). If passedModpsp is given, add the modules of the instances left.
+    VSymEnt* findUpwardFTask(VSymEnt* symp, const string& name,
+                             std::vector<AstNodeModule*>* passedModpsp = nullptr) {
+        bool leftCell = false;
+        string baddot;
+        for (; symp; symp = symp->parentp()) {
+            if (leftCell) {
+                // A block flattened by V3Begin holds its names in its module, with its prefix
+                const bool inlined = VN_IS(symp->nodep(), CellInline);
+                if (VSymEnt* const foundp = findSymPrefixed(symp, name, baddot, inlined, false)) {
+                    return foundp;
+                }
+            }
+            if (const AstCell* const cellp = VN_CAST(symp->nodep(), Cell)) {
+                leftCell = true;
+                if (passedModpsp) passedModpsp->push_back(cellp->modp());
+            } else if (VN_IS(symp->nodep(), CellInline)) {
+                leftCell = true;
+            }
+        }
+        return nullptr;
+    }
+    // When a simple name of modp found upwards resolves to different tasks from different
+    // instances, mark the modules it resolves outside of, see markUpwardEscapes
+    void markUpwardFTaskEscapes(AstNodeModule* modp, const string& name) {
+        std::vector<AstNodeModule*> escapedModps;
+        std::set<const AstNode*> targetps;
+        for (VSymEnt* const instSymp : m_modInstSyms[modp]) {
+            if (const VSymEnt* const foundp = findUpwardFTask(instSymp, name, &escapedModps)) {
+                targetps.insert(foundp->nodep());
+            }
+        }
+        if (targetps.size() < 2) return;
+        for (AstNodeModule* const escModp : escapedModps) escModp->hasUpwardRef(true);
+    }
     VSymEnt* findSymPrefixed(VSymEnt* lookupSymp, const string& dotname, string& baddot,
                              bool fallback, bool dotted) {
         // Find symbol in given point in hierarchy, allowing prefix (post-Inline)
@@ -6191,8 +6228,19 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // which may find std::randomize and overwrite classOrPackagep
                 return;
             }
-            VSymEnt* const foundp
+            VSymEnt* foundp
                 = m_statep->findSymPrefixed(dotSymp, nodep->name(), baddot, first, !first);
+            // A simple name not found in the module, a package or $unit is a task or function
+            // of a module above, which may differ in each instance (IEEE 1800-2023 23.8)
+            if (!foundp && first && !m_ds.m_super && dotSymp && nodep->dotted().empty()
+                && !nodep->classOrPackagep() && !VN_IS(m_modp, Class)) {
+                foundp = m_statep->findUpwardFTask(dotSymp, nodep->name());
+                upward = foundp;
+                nodep->upward(upward);
+                if (upward && !m_statep->forScopeCreation()) {
+                    m_statep->markUpwardFTaskEscapes(m_modp, nodep->name());
+                }
+            }
             AstNodeFTask* const taskp = foundp ? VN_CAST(foundp->nodep(), NodeFTask) : nullptr;
             AstNodeModule* const taskModulep = foundp ? foundp->classOrPackagep() : nullptr;
             // Ignore deferring linking of functions inside params of classes extending

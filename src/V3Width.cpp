@@ -9224,6 +9224,17 @@ class WidthVisitor final : public VNVisitor {
         // Function hasn't been widthed, so make it so.
         if (nodep->didWidth()) return;
         UINFO(5, "  FTASKREF " << nodep);
+        if (nodep->upward() && !nodep->taskp()) {
+            // Only reached from V3Param, before V3LinkDot relinks it, so in a constant expression
+            nodep->v3error("Constant expression calls "
+                           << nodep->prettyNameQ()
+                           << ", a function of a module above, but a constant function call is"
+                              " of the calling module, a package or $unit"
+                              " (IEEE 1800-2023 13.4.3).");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         AstWith* withp = nullptr;
         if (nodep->name() == "rand_mode" || nodep->name() == "constraint_mode") {
             v3Global.useRandomizeMethods(true);
