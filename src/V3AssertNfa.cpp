@@ -10886,6 +10886,89 @@ class AssertNfaVisitor final : public VNVisitor {
         }
     }
 
+    // A bounded ranged cycle delay, which a sequence prefix does not take, see applyRangeDelay
+    static bool hasBoundedRangeDelay(const AstNode* nodep) {
+        return nodep->exists([](const AstDelay* delayp) {
+            return delayp->isCycleDelay() && delayp->isRangeDelay() && !delayp->isUnbounded();
+        });
+    }
+    // Move a bounded ranged cycle delay out of the prefix of sexprp, as sequence concatenation
+    // is associative and distributes over 'or' (IEEE 1800-2023 16.9.2, 16.9.7):
+    // `(r ##[m:n] x) ##k y` is `r ##[m:n] (x ##k y)`, and `(s1 or s2) ##k y` is
+    // `(s1 ##k y) or (s2 ##k y)`. Other prefixes keep the delay.
+    void reassociateRangePrefix(AstSExpr* sexprp) {
+        while (sexprp->preExprp() && VN_IS(sexprp->delayp(), Delay)
+               && hasBoundedRangeDelay(sexprp->preExprp())) {
+            FileLine* const flp = sexprp->fileline();
+            if (AstSExpr* const innerp = VN_CAST(sexprp->preExprp(), SExpr)) {
+                if (!VN_IS(innerp->delayp(), Delay)) return;
+                // With an empty x, `(r ##j x) ##k y` is `r ##(j-1) 1 ##k y`, without a match
+                // for j 0, and `r ##j (x ##k y)` is `r ##j ##(k-1) y`, without one for k 0
+                // (IEEE 1800-2023 16.9.2.1), so an x that can match empty moves only where both
+                // minimums are positive
+                const auto minZero = [](const AstNodeStmt* stmtp) {
+                    const AstConst* const minp = VN_CAST(VN_AS(stmtp, Delay)->lhsp(), Const);
+                    return !minp || minp->isZero();
+                };
+                if ((minZero(sexprp->delayp()) || minZero(innerp->delayp()))
+                    && innerp->exprp()->exists([](const AstNodeExpr* np) {
+                           const AstNodeExpr* countp = nullptr;
+                           if (const AstSConsRep* const repp = VN_CAST(np, SConsRep)) {
+                               countp = repp->countp();
+                           } else if (const AstSNonConsRep* const repp
+                                      = VN_CAST(np, SNonConsRep)) {
+                               countp = repp->countp();
+                           }
+                           const AstConst* const constp = VN_CAST(countp, Const);
+                           return countp && (!constp || constp->isZero());
+                       })) {
+                    return;
+                }
+                innerp->unlinkFrBack();
+                // Each sequence keeps the location of its delay
+                AstSExpr* const tailp = new AstSExpr{
+                    sexprp->fileline(), innerp->exprp()->unlinkFrBack(),
+                    sexprp->delayp()->unlinkFrBack(), sexprp->exprp()->unlinkFrBack()};
+                tailp->dtypeFrom(sexprp);
+                if (innerp->preExprp()) sexprp->preExprp(innerp->preExprp()->unlinkFrBack());
+                sexprp->delayp(innerp->delayp()->unlinkFrBack());
+                sexprp->fileline(innerp->fileline());
+                sexprp->exprp(tailp);
+                VL_DO_DANGLING(pushDeletep(innerp), innerp);
+                reassociateRangePrefix(tailp);
+            } else if (AstSOr* const orp = VN_CAST(sexprp->preExprp(), SOr)) {
+                AstNodeStmt* const delayp = sexprp->delayp()->unlinkFrBack();
+                AstNodeExpr* const tailExprp = sexprp->exprp()->unlinkFrBack();
+                AstSExpr* const lhsp
+                    = new AstSExpr{flp, orp->lhsp()->unlinkFrBack(), delayp->cloneTree(false),
+                                   tailExprp->cloneTree(false)};
+                AstSExpr* const rhsp
+                    = new AstSExpr{flp, orp->rhsp()->unlinkFrBack(), delayp, tailExprp};
+                lhsp->dtypeFrom(sexprp);
+                rhsp->dtypeFrom(sexprp);
+                AstSOr* const newp = new AstSOr{orp->fileline(), lhsp, rhsp};
+                newp->dtypeFrom(orp);
+                sexprp->replaceWith(newp);
+                VL_DO_DANGLING(pushDeletep(sexprp), sexprp);
+                reassociateRangePrefix(lhsp);
+                reassociateRangePrefix(rhsp);
+                return;
+            } else {
+                return;
+            }
+        }
+    }
+    void reassociateRangePrefixes(AstNodeExpr* nodep) {
+        // Not with match items, whose local variable flow is checked on the sequence as written
+        // (IEEE 1800-2023 16.10)
+        if (!hasBoundedRangeDelay(nodep) || nodep->exists([](const AstExprStmt*) { return true; }))
+            return;
+        std::vector<AstSExpr*> sexprps;
+        nodep->foreach([&](AstSExpr* sexprp) { sexprps.push_back(sexprp); });
+        // Each before the sequences that contain it, which stay in the tree
+        for (auto it = sexprps.rbegin(); it != sexprps.rend(); ++it) reassociateRangePrefix(*it);
+    }
+
     // Finish a directive of the outcome counts of each tick of its attempts
     void finishAttemptDirective(AstNodeCoverOrAssert* assertp,
                                 const SvaNfaLowering::SignalSet& signals, AstSenTree* senTreep) {
@@ -11054,6 +11137,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!countsMatches(assertp) && propp->exists([](const AstSExpr*) { return true; })) {
             gotoPropertyEndNonCons(propp->propp());
         }
+        reassociateRangePrefixes(propp->propp());
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
