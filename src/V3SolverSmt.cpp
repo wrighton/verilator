@@ -2757,6 +2757,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
+        if (method == VCMethod::RANDOMIZER_HARD) {
+            // Add the column of the item, shared by its copies, as for the elements of a
+            // foreach, or 0 if implicit
+            callp->addPinsp(new AstConst{nodep->fileline(),
+                                         static_cast<uint32_t>(nodep->fileline()->firstColumn())});
+        }
         nodep->replaceWith(callp->makeStmt());
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
@@ -3507,7 +3513,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         sizeNodeExprp->user1(true);
         AstGteS* const sizeGtep = new AstGteS{fl, sizeNodeExprp, new AstConst{fl, 0}};
         sizeGtep->user1(true);
-        return new AstConstraintExpr{fl, sizeGtep};
+        // Of no column, as no constraint item states it, for reporting it unsatisfied
+        FileLine* const implicitFlp = new FileLine{fl};
+        implicitFlp->column(0, 0);
+        return new AstConstraintExpr{implicitFlp, sizeGtep};
     }
     // Returns MemberRef chain, with deepest VarRef being reference to deepestVarp
     AstNodeExpr* buildMemberRefExprp(AstNodeExpr* exprp, AstVar* deepestVarp) {

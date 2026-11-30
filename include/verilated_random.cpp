@@ -1824,30 +1824,47 @@ void VlRandomizer::reportUnsatCore(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
     }
     const std::vector<int> numbers = scanIntRuns(reply);
     if (Verilated::threadContextp()->warnUnsatConstr()) {
-        for (const int n : numbers) {
-            if (static_cast<size_t>(n) < m_constraints_line.size()) {
-                const std::string& constraint_info = m_constraints_line[n];
-                // Parse "filename:linenum   source" format, parts optional
-                std::string filename;
-                int linenum = 0;
-                std::string source = constraint_info;
-                const size_t colon_pos = constraint_info.find(':');
-                if (colon_pos != std::string::npos) {
-                    filename = constraint_info.substr(0, colon_pos);
-                    const size_t space_pos = constraint_info.find("   ", colon_pos);
-                    const size_t num_end
-                        = space_pos == std::string::npos ? constraint_info.size() : space_pos;
-                    linenum = std::atoi(
-                        constraint_info.substr(colon_pos + 1, num_end - colon_pos - 1).c_str());
-                    source = space_pos == std::string::npos
-                                 ? ""
-                                 : constraint_info.substr(space_pos + 3);
-                }
-                std::string msg = "UNSATCONSTR: Unsatisfied constraint";
-                const size_t start = source.find_first_not_of(" \t");
-                if (start != std::string::npos) msg += ": '" + source.substr(start) + "'";
-                VL_WARN_MT(filename.c_str(), linenum, "", msg.c_str());
+        // The copies of one constraint item, as for the elements of a foreach, are reported
+        // once, and an implicit constraint (of column 0, as that an array size is not negative)
+        // only for a source no item of which is reported
+        std::set<std::pair<std::string, uint32_t>> items;  // Reported, by source and column
+        std::set<std::string> sources;  // Reported
+        std::vector<size_t> reported;  // Indices to report, in order
+        for (const bool implicit : {false, true}) {
+            for (const int n : numbers) {
+                const size_t index = static_cast<size_t>(n);
+                if (index >= m_constraints_line.size()) continue;
+                if ((m_constraintsColumn[index] == 0) != implicit) continue;
+                const std::string& source = m_constraints_line[index];
+                const bool first = implicit
+                                       ? sources.insert(source).second
+                                       : items.emplace(source, m_constraintsColumn[index]).second;
+                if (!first) continue;
+                sources.insert(source);
+                reported.push_back(index);
             }
+        }
+        for (const size_t n : reported) {
+            const std::string& constraint_info = m_constraints_line[n];
+            // Parse "filename:linenum   source" format, parts optional
+            std::string filename;
+            int linenum = 0;
+            std::string source = constraint_info;
+            const size_t colon_pos = constraint_info.find(':');
+            if (colon_pos != std::string::npos) {
+                filename = constraint_info.substr(0, colon_pos);
+                const size_t space_pos = constraint_info.find("   ", colon_pos);
+                const size_t num_end
+                    = space_pos == std::string::npos ? constraint_info.size() : space_pos;
+                linenum = std::atoi(
+                    constraint_info.substr(colon_pos + 1, num_end - colon_pos - 1).c_str());
+                source
+                    = space_pos == std::string::npos ? "" : constraint_info.substr(space_pos + 3);
+            }
+            std::string msg = "UNSATCONSTR: Unsatisfied constraint";
+            const size_t start = source.find_first_not_of(" \t");
+            if (start != std::string::npos) msg += ": '" + source.substr(start) + "'";
+            VL_WARN_MT(filename.c_str(), linenum, "", msg.c_str());
         }
     }
 }
@@ -1993,7 +2010,8 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
 }
 
 void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
-                        const char* filename, uint32_t linenum, const char* source) {
+                        const char* filename, uint32_t linenum, const char* source,
+                        uint32_t column) {
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
     // before markRandc() marks its randc variables, so whether the names are needed isn't
@@ -2010,6 +2028,7 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
             line = source;
         }
         m_constraints_line.emplace_back(std::move(line));
+        m_constraintsColumn.push_back(column);
     }
 }
 
@@ -2031,6 +2050,7 @@ void VlRandomizer::clearConstraints() {
     m_constraintVarNames.clear();
     m_constraintVarEnds.clear();
     m_constraints_line.clear();
+    m_constraintsColumn.clear();
     m_solveBefore.clear();
     m_softConstraints.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
