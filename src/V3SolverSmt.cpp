@@ -2640,14 +2640,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             return vrefp->varp()->rand().isRandomizable() || vrefp->varp()->isStdRandomizeArg();
         });
     }
-    // Condition that no class handle on the path to 'exprp' is null, from the variable outwards,
-    // so no member of a null handle is read; nullptr if the path has no handle
-    AstNodeExpr* newHandlesNonNullp(const AstNodeExpr* exprp) {
-        // The member reads on the path, from the outermost
-        std::vector<const AstMemberRef*> refps;
+    // Number of class handles on the path to 'exprp', the variable counting as one
+    static int handleDepth(const AstNodeExpr* exprp) {
+        int depth = 1;
         for (const AstNodeExpr* pathp = exprp; pathp;) {
             if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
-                refps.push_back(refp);
+                ++depth;
                 pathp = refp->fromp();
             } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
                 pathp = selp->fromp();
@@ -2655,7 +2653,32 @@ class ConstraintExprVisitor final : public VNVisitor {
                 pathp = nullptr;
             }
         }
-        if (refps.size() >= V3Randomize::HANDLE_FUNC_MIN) {
+        return depth;
+    }
+    // Condition that no class handle on the path to 'exprp' is null, from the variable outwards,
+    // so no member of a null handle is read; nullptr if the path has no handle. Only the
+    // handles from the minDepth-th to the maxDepth-th, as handleDepth counts them.
+    AstNodeExpr* newHandlesNonNullp(const AstNodeExpr* exprp, int minDepth = 1,
+                                    int maxDepth = std::numeric_limits<int>::max()) {
+        // The member reads on the path whose handles are checked, from the outermost
+        std::vector<const AstMemberRef*> refps;
+        bool all = true;  // Whether the handles checked are all those on the path
+        for (const AstNodeExpr* pathp = exprp; pathp;) {
+            if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+                const int depth = handleDepth(refp->fromp());
+                if (depth >= minDepth && depth <= maxDepth) {
+                    refps.push_back(refp);
+                } else {
+                    all = false;
+                }
+                pathp = refp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                pathp = selp->fromp();
+            } else {
+                pathp = nullptr;
+            }
+        }
+        if (all && refps.size() >= V3Randomize::HANDLE_FUNC_MIN) {
             if (AstNodeExpr* const funcCondp = newHandlesNonNullFuncp(refps)) return funcCondp;
         }
         AstNodeExpr* condp = nullptr;
@@ -4225,18 +4248,23 @@ class ConstraintExprVisitor final : public VNVisitor {
         VL_DO_DANGLING(holderp->deleteTree(), holderp);
     }
     // Statement making itemp, isMemberArrayPath or isNamedUniqueScalar, of unique item nodep
-    // distinct with the others. A constraint of the object's own class reads it through a null
-    // handle as any read is, so as an evaluation error (IEEE 1800-2023 18.5.12).
+    // distinct with the others. A constraint reads it through a null handle as any read is, so
+    // as an evaluation error (IEEE 1800-2023 18.5.12), other than one cloned from the class of
+    // a rand handle through a null handle to its object, which is not randomized (18.4), where
+    // the runtime skips the item, not registered.
     template <typename T_GenVarRef>
     AstNodeStmt* newUniqueMemberStmtp(AstConstraintUnique* nodep, AstNodeExpr* itemp,
                                       const T_GenVarRef& genVarRefp) {
         FileLine* const fl = nodep->fileline();
         registerUniqueMember(itemp);
         AstNodeStmt* const stmtp = newRandUniqueStmtp(fl, genVarRefp, memberPathName(itemp));
-        if (nodep->cloned()) return stmtp;
-        AstNodeExpr* const nonNullp = newHandlesNonNullp(itemp);
-        if (!nonNullp) return stmtp;
-        return new AstIf{fl, nonNullp, stmtp, newNullReadFailp(fl, itemp)};
+        const int objDepth = nodep->clonedDepth();
+        AstNodeExpr* condp = newHandlesNonNullp(itemp, objDepth + 1);
+        if (!condp) return stmtp;
+        if (AstNodeExpr* const objNonNullp = newHandlesNonNullp(itemp, 1, objDepth)) {
+            condp = new AstLogOr{fl, new AstLogNot{fl, objNonNullp}, condp};
+        }
+        return new AstIf{fl, condp, stmtp, newNullReadFailp(fl, itemp)};
     }
     // Statement making the variable named name distinct with the others of this unique item,
     // which the runtime skips where it is not registered
