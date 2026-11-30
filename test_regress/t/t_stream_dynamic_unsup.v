@@ -18,7 +18,6 @@ module t;
   pair_t pq[$];
   bit [7:0] a2[2];
   s_t sq[$];
-  byte unsigned qq[$][$];
   bit [7:0] d8[];
   bit [7:0] q8[$];
   bit [31:0] p32;
@@ -32,7 +31,6 @@ module t;
     // Queues or dynamic arrays of unpacked or dynamically sized elements, read or written
     d8 = {>>{pq}};
     q8 = {<<8{sq}};
-    p32 = {>>{qq}};
     pq = {>>{p32}};
     {>>{sq}} = p32;
   end
