@@ -11429,6 +11429,21 @@ class AssertNfaVisitor final : public VNVisitor {
         return oneThreadPerAttempt(nodep, false);
     }
 
+    // Whether the merged automaton may miscount the attempts of a cover, counting two
+    // succeeding on one tick once, or an accepted one as covered: of an 'or', of a repetition of
+    // a range of counts, of an antecedent of several lengths, of a property operator over an
+    // implication, of an acceptance, or of a property if/case, which it does not support
+    static bool coverMiscounted(const SvaAttemptNode& tree, const AstNodeExpr* bodyp,
+                                int implications, bool other, bool lengthsSplit) {
+        return lengthsSplit || (other && implications)
+               || hasAttemptKind(tree, SvaAttemptNode::Kind::ACCEPT)
+               || bodyp->exists([](const AstNode* np) {
+                      const AstSConsRep* const repp = VN_CAST(np, SConsRep);
+                      const AstSAnd* const andp = VN_CAST(np, SAnd);
+                      return VN_IS(np, SOr) || (repp && (repp->maxCountp() || repp->unbounded()))
+                             || (andp && andp->propertyControl());
+                  });
+    }
     // Count the implications of the tree, and find whether it has another property operator
     static void findAttemptKinds(const SvaAttemptNode& node, int& implications, bool& other) {
         using Kind = SvaAttemptNode::Kind;
@@ -11537,12 +11552,16 @@ class AssertNfaVisitor final : public VNVisitor {
         findAttemptKinds(*treep, implications, other);
         // An implication split by the lengths of its antecedent has a pass of each attempt.
         // The merged automaton counts the nonvacuous successes of a cover, but not the vacuous
-        // ones of each attempt on which a pass statement also runs; it keeps a cover reading a
-        // sequence's triggered state.
+        // ones of each attempt on which a pass statement also runs, so a cover with one is
+        // lowered as an assertion is; one with none where its attempts may be miscounted. It
+        // keeps a cover reading a sequence's triggered state.
         const bool lengthsSplit = treep->lengthsJoin || treep->antSeqp;
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         const bool countsOnly
             = coverp && (!coverp->passsp() || coverp->isSeqEvent() || readsTriggered(bodyp));
+        const bool coverAttempts
+            = coverp && !coverp->isSeqEvent() && !readsTriggered(bodyp)
+              && coverMiscounted(*treep, bodyp, implications, other, lengthsSplit);
         // The merged automaton does not lower a sequence 'or' of a multi-cycle operand inside
         // another operator of the sequence of an asserted property or of its consequent (IEEE
         // 1800-2023 16.9.7)
@@ -11571,7 +11590,8 @@ class AssertNfaVisitor final : public VNVisitor {
                                   && !bodyp->exists([](const AstCMethodHard* methodp) {
                                          return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
                                      });
-        const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
+        const bool mergedTakes = !coverAttempts && !readsAttemptLocal(bodyp)
+                                 && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (countsOnly || !implications || (!other && implications < 2))
                                  && (countsOnly || (!isVarLenSequence(*treep) && !lengthsSplit));
