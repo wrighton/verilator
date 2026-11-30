@@ -1352,7 +1352,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // solver skips write-back when rand_mode is off. A member of a null handle is not.
         if (AstNodeExpr* const handlesp = memberRefp ? newHandlesNonNullp(memberRefp) : nullptr) {
             AstBegin* const guardedp = new AstBegin{varp->fileline(), "", nullptr, true};
-            initp->addStmtsp(new AstIf{varp->fileline(), handlesp, guardedp});
+            initp->addStmtsp(
+                new AstIf{varp->fileline(), handlesp, guardedp, newClearVarp(varp, smtName)});
             initp = guardedp;
         }
         initp->addStmtsp(methodp->makeStmt());
@@ -1782,7 +1783,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 // as for a member of a null handle (see createSolverVarHandle)
                 AstNodeExpr* const nonNullp = newNonNullp(m_nestedAccessp->accessTree()->fromp());
                 AstNodeStmt* writeVarStmtp = m_nestedAccessp->makeWriteVarStmt(varp, m_genp);
-                if (nonNullp) writeVarStmtp = new AstIf{varp->fileline(), nonNullp, writeVarStmtp};
+                if (nonNullp) {
+                    writeVarStmtp = new AstIf{varp->fileline(), nonNullp, writeVarStmtp,
+                                              newClearVarp(varp, smtName)};
+                }
                 addRegistrationStmt(writeVarStmtp, initp);
                 if (isGlobalConstrained && memberRefp && randMode.usesMode) {
                     setRandMode(varp, memberRefp, smtName, randMode, initp);
@@ -2886,6 +2890,21 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     // Whether the handles on the path objp, a chain of member and element selects, are not
     // null, nullptr if it has none
+    // Statement unregistering variable varp, registered before through member objects, as
+    // smtName or by the current nested access, where a handle on the path is null: the object
+    // it was registered in may be gone (IEEE 1800-2023 18.4)
+    AstNodeStmt* newClearVarp(const AstVar* varp, const std::string& smtName) {
+        FileLine* const fl = varp->fileline();
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_CLEAR_VAR};
+        callp->dtypeSetVoid();
+        AstNodeExpr* const namep = m_nestedAccessp ? m_nestedAccessp->cloneName()
+                                                   : new AstSFormatF{fl, smtName, false, nullptr};
+        namep->dtypep(varp->dtypep());
+        callp->addPinsp(namep);
+        return callp->makeStmt();
+    }
     static AstNodeExpr* newNonNullp(AstNodeExpr* objp) {
         AstNodeExpr* condp = nullptr;
         for (; objp; objp = getFromp(objp)) {
