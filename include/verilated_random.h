@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -285,7 +286,13 @@ class VlRandomizer VL_NOT_FINAL {
     bool m_checkOnly = false;  // Set for randomize(null)
     // Members of null handles constraints may read, by solver name, with their source names
     std::vector<std::pair<std::string, std::string>> m_nullReads;
-    std::string m_nullRead;  // Warning for a constraint reading one of them
+    // Elements at indices out of range constraints may read, by the names standing in for them,
+    // with their source names
+    std::vector<std::pair<std::string, std::string>> m_rangeReads;
+    std::unordered_set<std::string> m_rangeReadNames;  // Names standing in for m_rangeReads
+    // What each name range_required returned requires, looked up by name only
+    std::unordered_map<std::string, std::string> m_rangeRequired;
+    std::string m_nullRead;  // Warning for a constraint reading one of them or of m_rangeReads
     const char* m_nullReadFilename = nullptr;  // Where that constraint is
     uint32_t m_nullReadLinenum = 0;  // And line
     bool isFrozenVar(const std::string& name,
@@ -382,8 +389,13 @@ class VlRandomizer VL_NOT_FINAL {
                           std::map<std::string, std::string>& solvedValuesr);
     bool readPhaseValues(VlSolverSession& sess, std::map<std::string, std::string>& solvedValuesr);
     bool parsePhaseValues(std::istream& is, std::map<std::string, std::string>& solvedValuesr);
-    // Record whether a constraint reads a member of a null handle
+    // Record whether a constraint reads a member of a null handle, or an element at an index out
+    // of range
     void nullReadCheck(const std::string& constraint, const char* filename, uint32_t linenum);
+    // Add what m_rangeRequired requires where 'constraint' has its name, as hard constraints of
+    // the constraint at filename, linenum, source
+    void addRangeRequired(const std::string& constraint, const char* filename, uint32_t linenum,
+                          const char* source);
 
 public:
     // CONSTRUCTORS
@@ -972,6 +984,14 @@ public:
     // constraint added after reads in an evaluation error that fails the next solve (IEEE
     // 1800-2023 18.5.12), unless a guard keeps it out. Return smtName, standing in for it.
     std::string null_read(const std::string& name, const std::string& smtName);
+    // Record that smtName stands in for the element named name in the source at an index out of
+    // range, which a constraint added after reads in an evaluation error that fails the next
+    // solve, unless a guard keeps it out (IEEE 1800-2023 18.5.12, 18.5.8.1). Return smtName.
+    std::string range_read(const std::string& name, const std::string& smtName);
+    // Return a new solver name, which where a constraint added after has it requires of it that
+    // 'required' holds, as a hard constraint: where it does not, a read out of range is reached
+    // that guards with random variables can keep out (IEEE 1800-2023 18.5.12)
+    std::string range_required(const std::string& required);
     void clearConstraints();
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking

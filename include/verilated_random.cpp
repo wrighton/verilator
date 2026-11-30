@@ -1783,7 +1783,12 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
 
 void VlRandomizer::hard(std::string constraint, std::initializer_list<const char*> varNames,
                         const char* filename, uint32_t linenum, const char* source) {
-    if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+    if (VL_UNLIKELY(!m_nullReads.empty() || !m_rangeReads.empty())) {
+        nullReadCheck(constraint, filename, linenum);
+    }
+    if (VL_UNLIKELY(!m_rangeRequired.empty())) {
+        addRangeRequired(constraint, filename, linenum, source);
+    }
     m_constraints.emplace_back(std::move(constraint));
     // Stored for every constraint: a randomize() with clause registers its constraints
     // before markRandc() marks its randc variables, so whether the names are needed isn't
@@ -1804,9 +1809,41 @@ void VlRandomizer::hard(std::string constraint, std::initializer_list<const char
 }
 
 void VlRandomizer::soft(std::string constraint, const char* filename, uint32_t linenum,
-                        const char* /*source*/) {
-    if (VL_UNLIKELY(!m_nullReads.empty())) nullReadCheck(constraint, filename, linenum);
+                        const char* source) {
+    if (VL_UNLIKELY(!m_nullReads.empty() || !m_rangeReads.empty())) {
+        nullReadCheck(constraint, filename, linenum);
+    }
+    if (VL_UNLIKELY(!m_rangeRequired.empty())) {
+        addRangeRequired(constraint, filename, linenum, source);
+    }
     m_softConstraints.emplace_back(std::move(constraint));
+}
+
+// Prefix of the names range_required returns
+constexpr const char* s_rangeRequiredPrefix = "__VrangeRequired";
+
+void VlRandomizer::addRangeRequired(const std::string& constraint, const char* filename,
+                                    uint32_t linenum, const char* source) {
+    // Only names in the text: a call may be made where its text is not taken. Each once, in
+    // the order of the text.
+    const std::string prefix{s_rangeRequiredPrefix};
+    std::unordered_set<std::string> names;
+    std::vector<std::string> required;
+    for (size_t pos = constraint.find(prefix); pos != std::string::npos;
+         pos = constraint.find(prefix, pos + prefix.size())) {
+        size_t end = pos + prefix.size();
+        while (end < constraint.size() && constraint[end] >= '0' && constraint[end] <= '9') {
+            ++end;
+        }
+        std::string name = constraint.substr(pos, end - pos);
+        const auto it = m_rangeRequired.find(name);
+        if (it != m_rangeRequired.end() && names.emplace(std::move(name)).second) {
+            required.push_back(it->second);
+        }
+    }
+    for (std::string& requiredOne : required) {
+        hard(std::move(requiredOne), {}, filename, linenum, source);
+    }
 }
 
 void VlRandomizer::disable_soft(const std::string& varName) {
@@ -1817,20 +1854,37 @@ void VlRandomizer::disable_soft(const std::string& varName) {
         m_softConstraints.end());
 }
 
+// Whether the text of a constraint has the solver name, as a whole term, not a prefix of a longer
+// one
+static bool hasTerm(const std::string& constraint, const std::string& name) {
+    for (size_t pos = constraint.find(name); pos != std::string::npos;
+         pos = constraint.find(name, pos + 1)) {
+        const size_t end = pos + name.size();
+        if (end == constraint.size() || constraint[end] == ' ' || constraint[end] == ')') {
+            return true;
+        }
+    }
+    return false;
+}
+
 void VlRandomizer::nullReadCheck(const std::string& constraint, const char* filename,
                                  uint32_t linenum) {
     if (!m_nullRead.empty()) return;
     for (const auto& nameRead : m_nullReads) {
-        // The solver name as a whole term, not a prefix of a longer one
-        for (size_t pos = constraint.find(nameRead.first); pos != std::string::npos;
-             pos = constraint.find(nameRead.first, pos + 1)) {
-            const size_t end = pos + nameRead.first.size();
-            if (end != constraint.size() && constraint[end] != ' ' && constraint[end] != ')') {
-                continue;
-            }
+        if (hasTerm(constraint, nameRead.first)) {
             m_nullRead = "randomize() constraint reads '" + nameRead.second
                          + "', a member of a null handle, so randomize() returns 0 (IEEE "
                            "1800-2023 18.5.12); warned once per constraint";
+            m_nullReadFilename = filename;
+            m_nullReadLinenum = linenum;
+            return;
+        }
+    }
+    for (const auto& nameRead : m_rangeReads) {
+        if (hasTerm(constraint, nameRead.first)) {
+            m_nullRead = "randomize() constraint reads '" + nameRead.second
+                         + "', at an index out of range, so randomize() returns 0 "
+                           "(IEEE 1800-2023 18.5.12, 18.5.8.1); warned once per constraint.";
             m_nullReadFilename = filename;
             m_nullReadLinenum = linenum;
             return;
@@ -1843,8 +1897,24 @@ std::string VlRandomizer::null_read(const std::string& name, const std::string& 
     return smtName;
 }
 
+std::string VlRandomizer::range_required(const std::string& required) {
+    // A new name each call, as each may require of different values
+    std::string name = s_rangeRequiredPrefix + std::to_string(m_rangeRequired.size());
+    m_rangeRequired.emplace(name, required);
+    return name;
+}
+
+std::string VlRandomizer::range_read(const std::string& name, const std::string& smtName) {
+    // Once, also where a constraint-foreach reads elements out of range at several indices
+    if (m_rangeReadNames.emplace(smtName).second) m_rangeReads.emplace_back(smtName, name);
+    return smtName;
+}
+
 void VlRandomizer::clearConstraints() {
     m_nullReads.clear();
+    m_rangeReads.clear();
+    m_rangeReadNames.clear();
+    m_rangeRequired.clear();
     m_nullRead.clear();
     m_nullReadFilename = nullptr;
     m_constraints.clear();
