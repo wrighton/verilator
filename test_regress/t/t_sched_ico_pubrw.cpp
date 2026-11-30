@@ -150,6 +150,10 @@ int main(int argc, char** argv) {
         TEST_CHECK_EQ(rootp->t__DOT__pubMix, 23);
         // Documented limitation of change detection: the reader is not evaluated again
         TEST_CHECK_EQ(topp->obsMix, TEST_PUB_DETECT ? (topp->in + 5) * 3 + 1 : 23 * 3 + 1);
+    } else {
+        // The writer runs at every evaluation, after the C++ code, and so does the reader
+        TEST_CHECK_EQ(rootp->t__DOT__pubMix, topp->in + 5);
+        TEST_CHECK_EQ(topp->obsMix, (topp->in + 5) * 3 + 1);
     }
 
     // Written by C++ during the input combinational logic, then by the design, then restored by
