@@ -1,0 +1,6 @@
+%Warning-CONSTRAINTIGN: t/t_constraint_nonrand_handle_many.v:17:26: Constraint read of 'mode' through a non-rand class handle compared with the objects of the first 8 of 9 rand class handles that may hold its object, treating it as state for the others.
+   17 |   constraint c {m == cfg.mode;}
+      |                          ^~~~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Error: Exiting due to
