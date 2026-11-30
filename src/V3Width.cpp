@@ -558,6 +558,8 @@ class WidthVisitor final : public VNVisitor {
     std::map<std::tuple<const AstNodeDType*, VAttrType, size_t>, AstVarRef*> m_tableMap;
     // Queues with given index type
     std::map<const AstNodeDType*, AstQueueDType*> m_queueDTypeIndexed;
+    // Queue of each leaf type of streamed nested dynamic arrays, see flattenDynamicOfDynamic
+    std::unordered_map<const AstNodeDType*, AstQueueDType*> m_leafQueueDTypeps;
     // Unpacked conversion types, keyed by element type and outer range
     std::map<std::pair<const AstNodeDType*, VNumRange>, AstUnpackArrayDType*>
         m_unpackedConversionDTypes;
@@ -17831,7 +17833,41 @@ public:
         nodep->rhsp(srcp);
         VL_DO_DANGLING(srcStreamp->deleteTree(), srcStreamp);
     }
+    // The leaf element type of a queue or dynamic array of queues or dynamic arrays of integral
+    // elements, or nullptr
+    static AstNodeDType* dynamicOfDynamicLeafp(AstNodeDType* dtypep) {
+        const auto isDynamic = [](const AstNodeDType* dtp) {
+            return VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType);
+        };
+        if (!isDynamic(dtypep->skipRefp())) return nullptr;
+        AstNodeDType* leafp = dtypep->skipRefp()->subDTypep();
+        if (!isDynamic(leafp->skipRefp())) return nullptr;
+        while (isDynamic(leafp->skipRefp())) leafp = leafp->skipRefp()->subDTypep();
+        return leafp->skipRefp()->isIntegralOrPacked() ? leafp : nullptr;
+    }
+    // Stream a queue or dynamic array of queues or dynamic arrays as a queue of its leaf
+    // elements, in element order (IEEE 1800-2023 11.4.14)
+    void flattenDynamicOfDynamic(AstNodeStream* streamp) {
+        AstNodeExpr* const srcp = streamp->lhsp();
+        AstNodeDType* const leafDTypep = dynamicOfDynamicLeafp(srcp->dtypep());
+        if (!leafDTypep) return;
+        FileLine* const flp = srcp->fileline();
+        AstQueueDType*& queueDTypep = m_leafQueueDTypeps[leafDTypep];
+        if (!queueDTypep) {
+            queueDTypep = new AstQueueDType{flp, leafDTypep, nullptr};
+            queueDTypep->dtypep(queueDTypep);  // The queue itself, not its elements
+            v3Global.rootp()->typeTablep()->addTypesp(queueDTypep);
+        }
+        const int leafBits = leafDTypep->width();
+        AstNodeExpr* const newp = new AstCvtArrayToArray{
+            flp, srcp->unlinkFrBack(), queueDTypep, false, 1, leafBits, leafBits};
+        newp->didWidth(true);
+        streamp->lhsp(newp);
+    }
     void streamAssignLower(AstNodeAssign* nodep) {
+        if (AstNodeStream* const streamp = VN_CAST(nodep->rhsp(), NodeStream)) {
+            flattenDynamicOfDynamic(streamp);
+        }
         unpackFromDynamicStream(nodep);
         AstNodeDType* lhsDTypep = nodep->lhsp()->dtypep();
         // Check width of stream and wrap if needed
