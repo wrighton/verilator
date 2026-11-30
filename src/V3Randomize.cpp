@@ -1997,6 +1997,8 @@ class RandomizeVisitor final : public VNVisitor {
             uint32_t staticRandModeCount = 0;
             uint32_t constraintModeCount = 0;
             uint32_t staticConstraintModeCount = 0;
+            // Mode index of each name of a constraint that is not static in classp's hierarchy
+            std::unordered_map<std::string, uint32_t> constraintModeIndexes;
             classp->foreachMember([&](AstClass* const ownerClassp, AstNode* memberp) {
                 // SystemVerilog only allows single inheritance, so we don't need to worry about
                 // index overlap. If the index > 0, it's already been set.
@@ -2004,6 +2006,19 @@ class RandomizeVisitor final : public VNVisitor {
                     m_constraintClasses.emplace(constrp, ownerClassp);
                     hasConstraints = true;
                     RandomizeMode constraintMode = {.asUQuad = memberp->user1()};
+                    // A constraint replaces one of the same name in a base class (IEEE 1800-2023
+                    // 18.5.2), so it has its mode: constraint_mode() through a handle of the base
+                    // class addresses the constraint of the object (18.9). A static constraint
+                    // has the mode of its class (18.5.10).
+                    const auto it = constrp->isStatic()
+                                        ? constraintModeIndexes.end()
+                                        : constraintModeIndexes.find(constrp->name());
+                    if (it != constraintModeIndexes.end()) {
+                        constraintMode.usesMode = true;
+                        constraintMode.index = it->second;
+                        memberp->user1(constraintMode.asUQuad);
+                        return;
+                    }
                     if (!constraintMode.usesMode) return;
                     if (constraintMode.index == 0) {
                         // Use separate index counters for static vs non-static constraints
@@ -2020,6 +2035,8 @@ class RandomizeVisitor final : public VNVisitor {
                             constraintModeCount = constraintMode.index + 1;
                         }
                     }
+                    constraintModeIndexes.emplace(constrp->name(),
+                                                  static_cast<uint32_t>(constraintMode.index));
                 } else if (AstVar* const varp = VN_CAST(memberp, Var)) {
                     RandomizeMode randMode = {.asUQuad = memberp->user1()};
                     if (!randMode.usesMode) return;
