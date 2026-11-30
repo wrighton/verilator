@@ -360,27 +360,29 @@ runs once for the attempt (IEEE 1800-2023 16.14.1), as does each attempt of
 an implication or sequence whose negated consequent or sequence has matches
 of several lengths, and of a property ``or`` or ``and`` of operands of more
 than one tick: sequences, implications of a boolean antecedent, or their
-negations. A property with ``first_match`` is not evaluated per attempt. An
-attempt of a negated consequent or sequence so evaluated that is still
-waiting at the end of simulation fails then (IEEE 1800-2023 16.12.3),
-unless it was disabled or killed first; ``$assertoff`` and
-``$assertfailoff`` do not stop attempts already in flight, and an attempt
-started under ``$assertfailoff`` does not fail then (IEEE 1800-2023 20.11).
-Its fail action runs in a final block, so a timing control in it does not
-complete. The fail and pass actions of an attempt so evaluated, and the
-pass statement of such a cover, run as the action controls were when the
-attempt started, which a later action control does not affect (IEEE
-1800-2023 20.11); the hits of a cover count every attempt. Other negated
-properties do not fail at the end of simulation. Where the attempts in
-flight of one assertion are in more than 256 different states, or an
-attempt waits on more than 64 different matches of its consequent, a
-run-time warning is given once, and from then on the attempts of that
-assertion are no longer told apart: its actions may run once per tick, as
-the action controls are on the tick, its results may be incorrect, and its
-attempts started under ``$assertfailoff`` also fail at the end of
-simulation. A property too large for its attempts to be told apart is noted
-when it is verilated, and its actions may run once per tick, as the action
-controls are on the tick.
+negations. The pass action of an implication or a sequence property whose
+consequent or sequence has matches of several lengths, as of a repetition
+range, also runs once for each attempt, at its first match. A property with
+``first_match`` is not evaluated per attempt. An attempt of a negated
+consequent or sequence so evaluated that is still waiting at the end of
+simulation fails then (IEEE 1800-2023 16.12.3), unless it was disabled or
+killed first; ``$assertoff`` and ``$assertfailoff`` do not stop attempts
+already in flight, and an attempt started under ``$assertfailoff`` does not
+fail then (IEEE 1800-2023 20.11). Its fail action runs in a final block, so
+a timing control in it does not complete. The fail and pass actions of an
+attempt so evaluated, and the pass statement of such a cover, run as the
+action controls were when the attempt started, which a later action control
+does not affect (IEEE 1800-2023 20.11); the hits of a cover count every
+attempt. Other negated properties do not fail at the end of simulation.
+Where the attempts in flight of one assertion are in more than 256
+different states, or an attempt waits on more than 64 different matches of
+its consequent, a run-time warning is given once, and from then on the
+attempts of that assertion are no longer told apart: its actions may run
+once per tick, as the action controls are on the tick, its results may be
+incorrect, and its attempts started under ``$assertfailoff`` also fail at
+the end of simulation. A property too large for its attempts to be told
+apart is noted when it is verilated, and its actions may run once per tick,
+as the action controls are on the tick.
 
 Coverage
 --------

@@ -34,16 +34,16 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) a |-> (##[1:2] b) or (##3 c))
     ++passes[0];
   else ++fails[0];
-  // Known limit: 204 passes and no failure, where attempts pass 187 times and fail 14 times
+  // 187 passes and 14 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END) a |-> (b [*1:2]) or (c ##1 a))
     ++passes[1];
   else ++fails[1];
-  // Known limit: 233 passes and no failure, where attempts pass 200 times and fail once
+  // 200 passes and 1 failure, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END)
       a |-> (##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c))
     ++passes[2];
   else ++fails[2];
-  // Known limit: 173 passes and 27 failures, where attempts pass 175 times and fail 26 times
+  // 175 passes and 26 failures, as attempts pass and fail
   assert property (@(posedge clk) disable iff (cyc > END) a |-> ((##1 b) or (##2 c)) ##1 a)
     ++passes[3];
   else ++fails[3];
@@ -172,12 +172,12 @@ module t (
     if (cyc == END + 2) begin
       `checkd(passes[0], 195);
       `checkd(fails[0], 6);
-      `checkd(passes[1], 204);
-      `checkd(fails[1], 0);
-      `checkd(passes[2], 233);
-      `checkd(fails[2], 0);
-      `checkd(passes[3], 173);
-      `checkd(fails[3], 27);
+      `checkd(passes[1], 187);
+      `checkd(fails[1], 14);
+      `checkd(passes[2], 200);
+      `checkd(fails[2], 1);
+      `checkd(passes[3], 175);
+      `checkd(fails[3], 26);
       `checkd(passes[4], 61);
       `checkd(fails[4], 34);
       `checkd(passes[5], 129);
