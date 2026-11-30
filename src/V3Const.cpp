@@ -1417,11 +1417,13 @@ class ConstVisitor final : public VNVisitor {
     bool m_hasJumpDelay = false;  // JumpGo or Delay under this loop
     bool m_hasLoopTest = false;  // Contains AstLoopTest
     bool m_underRecFunc = false;  // Under a recursive function
-    const AstNodeBiop* m_bitwiseFromLogicp = nullptr;  // And/Or just converted from LogAnd/LogOr
+    // And/Or/Not just converted from LogAnd/LogOr/LogNot
+    const AstNodeExpr* m_bitwiseFromLogicp = nullptr;
     // Cond made by the last ifSameAssign transform. Its operands are simplified and its values
     // gate trees, which later edits keep. Deletes are deferred, so no other node gets its address.
     const AstCond* m_ifSameAssignCondp = nullptr;
-    // Last And/Or converted from a pure LogAnd/LogOr, still pure while there was no edit since
+    // Last And/Or converted from a LogAnd/LogOr, which is converted only if pure, or Not of an
+    // operand known pure, still pure while there was no edit since
     const AstNode* m_pureBitwisep = nullptr;
     uint64_t m_pureBitwiseEditCnt = 0;  // AstNode::editCountGbl() when m_pureBitwisep was made
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -2809,17 +2811,30 @@ class ConstVisitor final : public VNVisitor {
     }
     void replaceWLhsBool(AstNodeBiop* nodep) { replaceWChildBool(nodep, nodep->lhsp()); }
     void replaceWRhsBool(AstNodeBiop* nodep) { replaceWChildBool(nodep, nodep->rhsp()); }
-    // Replace a LogAnd/LogOr with the equivalent And/Or
-    AstNodeBiop* replaceOneLogicWithBitwise(AstNodeBiop* nodep) {
-        AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
-        AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+    // Replace a LogAnd/LogOr/LogNot with the equivalent And/Or/Not
+    AstNodeExpr* replaceOneLogicWithBitwise(AstNodeExpr* nodep) {
         FileLine* const flp = nodep->fileline();
-        AstNodeBiop* const newp = VN_IS(nodep, LogAnd)
-                                      ? static_cast<AstNodeBiop*>(new AstAnd{flp, lhsp, rhsp})
-                                      : new AstOr{flp, lhsp, rhsp};
+        AstNodeExpr* newp;
+        // A LogNot is converted whether pure or not, so its Not is known pure only of an
+        // operand known pure: the last pure And/Or/Not, with no edit since
+        bool pure = true;
+        if (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            pure = AstNode::editCountGbl() == m_pureBitwiseEditCnt
+                   && notp->lhsp() == m_pureBitwisep;
+            newp = new AstNot{flp, notp->lhsp()->unlinkFrBack()};
+        } else {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            AstNodeExpr* const lhsp = biopp->lhsp()->unlinkFrBack();
+            AstNodeExpr* const rhsp = biopp->rhsp()->unlinkFrBack();
+            if (VN_IS(nodep, LogAnd)) {
+                newp = new AstAnd{flp, lhsp, rhsp};
+            } else {
+                newp = new AstOr{flp, lhsp, rhsp};
+            }
+        }
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        m_pureBitwisep = newp;
+        m_pureBitwisep = pure ? newp : nullptr;
         m_pureBitwiseEditCnt = AstNode::editCountGbl();
         // newp is iterated next to apply its rules. Its operands are already simplified, so
         // tell iterateBitwiseOperands not to walk them again, which on a long chain of
@@ -2827,10 +2842,10 @@ class ConstVisitor final : public VNVisitor {
         m_bitwiseFromLogicp = newp;
         return newp;
     }
-    // Replace the LogAnds/LogOrs of the chain rooted at nodep that can be bitwise with the
-    // equivalent And/Or
-    void replaceLogicWithBitwise(AstNodeBiop* nodep) {
-        const std::vector<std::pair<AstNodeBiop*, int>> chain = logicChain(nodep);
+    // Replace the LogAnds/LogOrs/LogNots of the tree rooted at nodep that can be bitwise with
+    // the equivalent And/Or/Not
+    void replaceLogicWithBitwise(AstNodeExpr* nodep) {
+        const std::vector<std::pair<AstNodeExpr*, int>> chain = logicChain(nodep);
         // Decide all before any edit, which clears the cached purities, so the purity of the
         // chain is computed once. Each is decided as on its node on its own, as converting an
         // operand keeps its width and purity.
@@ -3869,38 +3884,46 @@ class ConstVisitor final : public VNVisitor {
         return nodep->isPure();
     }
     // matchBiopToBitwise, counting the purities it computes
-    bool matchLogicToBitwise(AstNodeBiop* const nodep) {
+    bool matchLogicToBitwise(AstNodeExpr* const nodep) {
         const uint64_t purityCnt = VIsCached::setCntGbl();
         const bool match = matchBiopToBitwise(nodep);
         m_statLogicPurities += VIsCached::setCntGbl() - purityCnt;
         return match;
     }
-    // Whether a LogAnd/LogOr can be the equivalent And/Or
-    bool logicToBitwiseOk(AstNodeBiop* const nodep) {
+    // Whether a LogAnd/LogOr/LogNot can be the equivalent And/Or/Not
+    bool logicToBitwiseOk(AstNodeExpr* const exprp) {
+        if (const AstLogNot* const notp = VN_CAST(exprp, LogNot)) return notp->lhsp()->width1();
+        if (!m_convertLogicToBit) return false;
+        AstNodeBiop* const nodep = VN_AS(exprp, NodeBiop);
         if (!nodep->lhsp()->width1()) return false;
         if (!nodep->rhsp()->width1()) return false;
         if (!isPureLogic(nodep)) return false;
         if (containsMemberAccessRecurse(nodep)) return false;
         return true;
     }
-    // The LogAnds/LogOrs of the type of nodep connected to it through their operands, nodep
-    // first, each after its parent, with the index of its parent (-1 for nodep)
-    static std::vector<std::pair<AstNodeBiop*, int>> logicChain(AstNodeBiop* const nodep) {
-        std::vector<std::pair<AstNodeBiop*, int>> chain{{nodep, -1}};
+    // Logical operators converted to bitwise by replaceLogicWithBitwise
+    static bool isLogicOp(const AstNode* nodep) {
+        return VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr) || VN_IS(nodep, LogNot);
+    }
+    // The LogAnds/LogOrs/LogNots connected to nodep through their operands, nodep first, each
+    // after its parent, with the index of its parent (-1 for nodep)
+    static std::vector<std::pair<AstNodeExpr*, int>> logicChain(AstNodeExpr* const nodep) {
+        std::vector<std::pair<AstNodeExpr*, int>> chain{{nodep, -1}};
         for (size_t i = 0; i < chain.size(); ++i) {
-            for (AstNodeExpr* const opp : {chain[i].first->lhsp(), chain[i].first->rhsp()}) {
-                if (opp->type() == nodep->type()) {
-                    chain.emplace_back(VN_AS(opp, NodeBiop), static_cast<int>(i));
-                }
+            AstNodeExpr* const parentp = chain[i].first;
+            const AstNodeBiop* const biopp = VN_CAST(parentp, NodeBiop);
+            for (AstNodeExpr* const opp : {biopp ? biopp->lhsp() : VN_AS(parentp, LogNot)->lhsp(),
+                                           biopp ? biopp->rhsp() : nullptr}) {
+                if (opp && isLogicOp(opp)) chain.emplace_back(opp, static_cast<int>(i));
             }
         }
         return chain;
     }
-    // Its root converts each node of a chain of LogAnds or LogOrs, see replaceLogicWithBitwise
-    bool matchBiopToBitwise(AstNodeBiop* const nodep) {
-        if (!m_convertLogicToBit) return false;
+    // Its root converts each node of a tree of LogAnds, LogOrs and LogNots, see
+    // replaceLogicWithBitwise
+    bool matchBiopToBitwise(AstNodeExpr* const nodep) {
         const AstNode* const abovep = nodep->firstAbovep();
-        if (abovep && abovep->type() == nodep->type()) return false;
+        if (abovep && isLogicOp(abovep)) return false;
         for (const auto& itr : logicChain(nodep)) {
             if (logicToBitwiseOk(itr.first)) return true;
         }
@@ -4821,8 +4844,9 @@ class ConstVisitor final : public VNVisitor {
         }
     }
 
-    // Iterate the operands of an And/Or, unless it was just converted from a LogAnd/LogOr
-    void iterateBitwiseOperands(AstNodeBiop* nodep) {
+    // Iterate the operands of an And/Or/Not, unless it was just converted from a
+    // LogAnd/LogOr/LogNot
+    void iterateBitwiseOperands(AstNodeExpr* nodep) {
         if (!m_bitwiseFromLogicp) {
             iterateChildren(nodep);
             return;
@@ -4837,6 +4861,10 @@ class ConstVisitor final : public VNVisitor {
     }
     void visit(AstOr* nodep) override {
         ++m_statAndOrVisits;
+        iterateBitwiseOperands(nodep);
+        visitGen(nodep);
+    }
+    void visit(AstNot* nodep) override {
         iterateBitwiseOperands(nodep);
         visitGen(nodep);
     }
@@ -5851,6 +5879,7 @@ class ConstVisitor final : public VNVisitor {
     TREE_SKIP_VISIT("DynArraySel");
     TREE_SKIP_VISIT("Extend");
     TREE_SKIP_VISIT("ExtendS");
+    TREE_SKIP_VISIT("Not");
     TREE_SKIP_VISIT("Or");
     TREE_SKIP_VISIT("QueueSel");
     TREE_SKIP_VISIT("ResizeLValue");
@@ -6125,7 +6154,7 @@ class ConstVisitor final : public VNVisitor {
     // Binary AND/OR is faster than logical and/or (usually)
     TREEOPV("AstLogAnd{matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
     TREEOPV("AstLogOr {matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
-    TREEOPV("AstLogNot{$lhsp.width1}",  "AstNot{$lhsp}");
+    TREEOPV("AstLogNot{matchLogicToBitwise(nodep)}", "replaceLogicWithBitwise(nodep)");
     // CONCAT(CONCAT({a},{b}),{c}) -> CONCAT({a},CONCAT({b},{c}))
     // CONCAT({const},CONCAT({const},{c})) -> CONCAT((constifiedCONC{const|const},{c}))
     TREEOPV("AstConcat{matchConcatRand(nodep)}",      "DONE");
