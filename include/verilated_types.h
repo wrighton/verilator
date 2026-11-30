@@ -800,10 +800,19 @@ public:
     size_t operator()() { return VL_MASK_I(31) & vl_rand64(); }
 };
 
+// The randomize() calls user code began on this thread, so a static randc variable, one for all
+// the objects of its class, takes one value of its cycle in a call randomizing several of them
+inline uint64_t& vlRandcCalls() VL_MT_SAFE {
+    static thread_local uint64_t s_calls = 0;
+    return s_calls;
+}
+
 template <typename T_Value, uint64_t N_NumValues>
 class VlRandC final {
     T_Value m_remaining = 0;  // Number of values to pull before re-randomize
     T_Value m_lfsr = 1;  // LFSR state
+    uint64_t m_call = 0;  // vlRandcCalls() of the call randomizeOnce() took m_value in
+    T_Value m_value = 0;  // Value randomizeOnce() took
 
 public:
     // CONSTRUCTORS
@@ -841,6 +850,15 @@ public:
         T_Value result = (m_lfsr == N_NumValues) ? 0 : m_lfsr;
         // printf("    result=%x  (numv=%ld, rem=%d)\n", result, N_NumValues, m_remaining);
         return result;
+    }
+    // The value of a static randc variable in randomize() call 'call', the next of its cycle
+    // only in the first randomization of the call
+    T_Value randomizeOnce(VlRNG& rngr, uint64_t call) {
+        if (call != m_call) {
+            m_call = call;
+            m_value = randomize(rngr);
+        }
+        return m_value;
     }
     void reseed(VlRNG& rngr) {
         constexpr uint32_t lfsrWidth = VL_CLOG2_CE_Q(N_NumValues) + 1;
