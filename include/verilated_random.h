@@ -436,7 +436,8 @@ class VlRandomizer VL_NOT_FINAL {
     // (exclusion-based cycling)
     std::map<std::string, std::set<uint64_t>> m_randcUsedValues;
     std::set<std::string> m_randcSuppressed;  // Terms of exhausted randc cycles to restart
-    size_t m_randcConstraintHash = 0;  // Hash of constraints when history was valid
+    // Per randc var, hash of its constraints when its history was valid
+    std::unordered_map<std::string, size_t> m_randcConstraintHashes;
     // A solve-before operand: bits [lsb, lsb + width) of a variable or array element, all if
     // width is 0
     struct SolveBeforeRef final {
@@ -726,7 +727,9 @@ class VlRandomizer VL_NOT_FINAL {
     // Restart the probed randc elements if none of their exclusions can hold
     bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
                             std::vector<bool>& restartr);
-    size_t hashConstraints(const std::vector<std::string>& extras, bool randcOnly = false) const;
+    size_t hashConstraints(const std::vector<std::string>& extras) const;
+    // Restart the randc cycles whose constraints changed, or keep them if keep
+    void restartChangedRandc(const std::vector<std::string>& extras, bool keep);
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve = false);
     bool nextSolve(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve);
     // "(distinct ...)" expression per unique-constrained array
@@ -1008,7 +1011,7 @@ public:
     /// Continue the randc cycles of another randomizer, which solved for the same object
     void randc_history_from(const VlRandomizer& other) {
         m_randcUsedValues = other.m_randcUsedValues;
-        m_randcConstraintHash = other.m_randcConstraintHash;
+        m_randcConstraintHashes = other.m_randcConstraintHashes;
         m_sizeSolved = other.m_sizeSolved;
     }
 
