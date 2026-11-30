@@ -4429,17 +4429,18 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
         if (parts.hasImplication && !parts.isFollowedBy) {
             if (severalMatches(parts.triggerExprp)) return true;
-            // The pass action of a consequent of matches of several lengths, as of a repetition
-            // range, also of an empty match, which an attempt runs once, at its first match (IEEE
-            // 1800-2023 16.14.1)
-            if (hasPassAction && severalMatchLengths(parts.seqExprp)) return true;
+            // The pass action or the cover of a consequent of matches of several lengths, as of a
+            // repetition range, also of an empty match, which an attempt runs or counts once, at
+            // its first match (IEEE 1800-2023 16.14.1, 16.14.3)
+            if ((hasPassAction || isCover) && severalMatchLengths(parts.seqExprp)) return true;
             // The pass actions of an antecedent of more than one tick, which the merged automaton
             // runs on a tick without a rejection
             if (hasPassAction && matchLength(parts.triggerExprp) > 0) return true;
         }
-        // The pass action of a sequence property of matches of several lengths, which an attempt
-        // runs once, at its first match (IEEE 1800-2023 16.14.1)
-        if (hasPassAction && !parts.hasImplication && severalMatchLengths(parts.seqExprp)) {
+        // The pass action or the cover of a sequence property of matches of several lengths, which
+        // an attempt runs or counts once, at its first match (IEEE 1800-2023 16.14.1, 16.14.3)
+        if ((hasPassAction || isCover) && !parts.hasImplication
+            && severalMatchLengths(parts.seqExprp)) {
             return true;
         }
         std::unordered_map<const AstNode*, uint8_t> prefixMemo;
