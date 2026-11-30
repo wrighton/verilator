@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // 'not p' succeeds where p fails (IEEE 1800-2023 16.12.3): a cover of a negated implication
-// counts its failures, not the attempts where it would succeed vacuously
+// counts its failures, not the attempts where it would succeed vacuously. The pass statement
+// of a cover also runs on a vacuous success of the cover's property (16.14.3).
 module t (
     input clk
 );
@@ -32,7 +33,7 @@ module t (
   // Under an implication, and negated twice
   cover property (@(posedge clk) a |-> not (b |-> c)) covers[2][$sampled(cyc)]++;
   cover property (@(posedge clk) not (not (b |-> c))) covers[3][$sampled(cyc)]++;
-  // Not negated, as before: only where the antecedent holds
+  // Not negated, as before: also where the antecedent does not hold
   cover property (@(posedge clk) b |-> c) covers[4][$sampled(cyc)]++;
 
   always @(posedge clk) begin
@@ -48,9 +49,9 @@ module t (
         int exp[ROWS];
         exp[0] = (hb[t] && !hc[t]) ? 1 : 0;
         exp[1] = (hb[t - 1] && !hc[t]) ? 1 : 0;
-        exp[2] = (ha[t] && hb[t] && !hc[t]) ? 1 : 0;
-        exp[3] = (hb[t] && hc[t]) ? 1 : 0;
-        exp[4] = (hb[t] && hc[t]) ? 1 : 0;
+        exp[2] = (!ha[t] || (hb[t] && !hc[t])) ? 1 : 0;
+        exp[3] = (!hb[t] || hc[t]) ? 1 : 0;
+        exp[4] = (!hb[t] || hc[t]) ? 1 : 0;
         for (int r = 0; r < ROWS; ++r) begin
           if (covers[r][t] != exp[r]) begin
             $write("row %0d tick %0d\n", r, t);
