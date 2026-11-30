@@ -18,7 +18,7 @@ module t (
   // Single common length, but an operand is not a plain boolean sequence
   assert property ((a throughout (b ##1 c)) intersect (d ##[0:2] e));
 
-  // Operand top-level delay fixed but length varies via a nested range
-  assert property ((a ##2 (b ##[1:3] c)) intersect (d ##[3:5] e));
+  // Operand top-level delay fixed but length varies via a nested range, of a cover sequence
+  cover sequence ((a ##2 (b ##[1:3] c)) intersect (d ##[3:5] e));
 
 endmodule
