@@ -11506,6 +11506,14 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         return node.rhsp ? findOverLimit(*node.rhsp) : nullptr;
     }
+    // Whether a property reads a sequence's triggered state, which the merged automaton reads on
+    // the tick of an attempt as set there (IEEE 1800-2023 16.13.6); the lowering per attempt and
+    // attempt groups keep the values sampled before it is set
+    static bool readsTriggered(const AstNode* nodep) {
+        return nodep->exists([](const AstCMethodHard* methodp) {
+            return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
+        });
+    }
     // Sets errored if reporting an error
     // passOverLimitr: set if over its limits it leaves a pass action to the merged automaton
     static std::unique_ptr<SvaAttemptNode> attemptTree(const AstNodeCoverOrAssert* assertp,
@@ -11527,8 +11535,14 @@ class AssertNfaVisitor final : public VNVisitor {
         int implications = 0;
         bool other = false;
         findAttemptKinds(*treep, implications, other);
-        // An implication split by the lengths of its antecedent has a pass of each attempt
+        // An implication split by the lengths of its antecedent has a pass of each attempt.
+        // The merged automaton counts the nonvacuous successes of a cover, but not the vacuous
+        // ones of each attempt on which a pass statement also runs; it keeps a cover reading a
+        // sequence's triggered state.
         const bool lengthsSplit = treep->lengthsJoin || treep->antSeqp;
+        const AstCover* const coverp = VN_CAST(assertp, Cover);
+        const bool countsOnly
+            = coverp && (!coverp->passsp() || coverp->isSeqEvent() || readsTriggered(bodyp));
         // The merged automaton does not lower a sequence 'or' of a multi-cycle operand inside
         // another operator of the sequence of an asserted property or of its consequent (IEEE
         // 1800-2023 16.9.7)
@@ -11540,11 +11554,10 @@ class AssertNfaVisitor final : public VNVisitor {
         // The pass action of an implication into a consequent of several match lengths, which the
         // merged automaton runs at each match, not once at the first match of an attempt (IEEE
         // 1800-2023 16.12.6, 16.14.1)
-        const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         // The merged automaton keeps a property reading a sequence's triggered state, which
         // it reads on the tick of the attempt as set there (IEEE 1800-2023 16.13.6); the
         // values this lowering keeps are sampled before it is set
-        const bool passAttempts = assertAssertp && assertAssertp->passsp()
+        const bool passAttempts = !countsOnly && assertp->passsp()
                                   && treep->kind == SvaAttemptNode::Kind::IMPLICATION
                                   && treep->lhsp && isVarLenSequence(*treep->lhsp)
                                   && !bodyp->exists([](const AstCMethodHard* methodp) {
@@ -11553,15 +11566,15 @@ class AssertNfaVisitor final : public VNVisitor {
         // The pass action of an accept_on, which the merged automaton runs once on a tick where
         // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1); as
         // above, not of a property reading a sequence's triggered state
-        const bool acceptPasses = assertAssertp && assertAssertp->passsp()
+        const bool acceptPasses = !countsOnly && assertp->passsp()
                                   && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT)
                                   && !bodyp->exists([](const AstCMethodHard* methodp) {
                                          return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
                                      });
         const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
-                                 && (cover || !implications || (!other && implications < 2))
-                                 && (cover || (!isVarLenSequence(*treep) && !lengthsSplit));
+                                 && (countsOnly || !implications || (!other && implications < 2))
+                                 && (countsOnly || (!isVarLenSequence(*treep) && !lengthsSplit));
         if (mergedTakes && !passAttempts && !acceptPasses) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives
@@ -11871,17 +11884,24 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* failCountp = signals.threadFailCountp;
         // An assertion without 'else' gets the default fail action, see finishDirective
         if (!assertAssertp) VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
-        if (VN_IS(assertp, Cover)) {
-            // A cover counts the attempts succeeding nonvacuously
+        if (const AstCover* const coverp = VN_CAST(assertp, Cover)) {
+            // A cover counts the attempts succeeding nonvacuously, and runs its pass statement
+            // also on the others succeeding (IEEE 1800-2023 16.14.3)
             AstNodeExpr* rejectp = signals.requiredStepRejectp;
             AstNodeExpr* passCountp = signals.attemptPassCountp;
             VL_DO_DANGLING(rejectp->deleteTree(), rejectp);
-            VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
             AstNodeExpr* const countp = signals.attemptNonvacuousPassCountp;
+            AstNodeExpr* vacuousCountp = nullptr;
+            if (coverp->passsp() && !coverp->isSeqEvent()) {
+                // The nonvacuous passes are of the passes, so the difference does not wrap
+                vacuousCountp = new AstSub{flp, passCountp, countp->cloneTreePure(false)};
+            } else {
+                VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
+            }
             finishDirective(assertp, PropertyParts{}, senTreep,
                             new AstNeq{flp, countp->cloneTreePure(false),
                                        newTypedConstp(flp, countp->dtypep(), 0)},
-                            nullptr, countp, nullptr, nullptr, nullptr);
+                            nullptr, countp, nullptr, nullptr, nullptr, vacuousCountp);
             return;
         }
         finishDirective(assertp, PropertyParts{}, senTreep,

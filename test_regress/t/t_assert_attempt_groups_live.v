@@ -178,10 +178,11 @@ module t;
           if (res == PASS) ++expPasses[r][endt];
           // Rows 2 to 5 are strong
           if (res == PENDING && r >= 2 && r <= 5) ++eos[r];
-          // A cover counts the attempts passing nonvacuously
-          if (r == 0 && res == PASS && matched) ++expCovers;
-          if (r == 6 && res == PASS && matched) ++expGotoCovers;
-          if (r == 3 && res == PASS && matched) ++expStrongCovers;
+          // A cover counts the attempts passing nonvacuously, and runs its pass statement on
+          // each passing, vacuously too (IEEE 1800-2023 16.14.3), on the ticks before this one
+          if (r == 0 && res == PASS && endt < CYCLES - 1) ++expCovers;
+          if (r == 6 && res == PASS && endt < CYCLES - 1) ++expGotoCovers;
+          if (r == 3 && res == PASS && endt < CYCLES - 1) ++expStrongCovers;
         end
       end
       // Ticks before this one; its own attempts report after this check

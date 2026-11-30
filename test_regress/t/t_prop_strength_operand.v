@@ -55,9 +55,13 @@ module t (
   else fails_strong_named++;
 
   // Strength does not change what a cover counts
-  int covers = 0, ref_covers = 0;
+  int covers = 0, ref_covers = 0, ref_passes = 0;
   cover property (@(posedge clk) strong (a ##1 b) or c) covers++;
   cover property (@(posedge clk) (a ##1 b) or c) ref_covers++;
+  // Its pass statement runs once for each attempt succeeding, as the pass action of an
+  // assertion, also for two attempts succeeding on a tick
+  assert property (@(posedge clk) (a ##1 b) or c) ref_passes++;
+  else;
 
   // Counts read in final (Postponed) to avoid same-timestep races.
   final begin
@@ -69,6 +73,7 @@ module t (
     `checkd(ref_fails_weak, 22);
     `checkd(ref_fails_not, 10);
     `checkd(ref_fails_strong, 14);
+    `checkd(ref_covers, ref_passes);
     `checkd(ref_covers, 26);
     $write("*-* All Finished *-*\n");
   end
