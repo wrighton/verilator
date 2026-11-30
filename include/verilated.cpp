@@ -2769,6 +2769,8 @@ void VlAssertAttempts::mergeGroups() {
         if (lastp && sameState(*lastp, from)) {
             m_groups.back().m_count += from.m_count;
             m_groups.back().m_failOffCount += from.m_failOffCount;
+            m_groups.back().m_passOffCount += from.m_passOffCount;
+            m_groups.back().m_vacuousPassOffCount += from.m_vacuousPassOffCount;
             continue;
         }
         lastp = &from;
@@ -2787,7 +2789,8 @@ bool VlAssertAttempts::sameGroups(const VlAssertAttempts& other) const {
         const Group& b = other.m_groups[i];
         if (a.m_count != b.m_count || a.m_antecedent != b.m_antecedent || a.m_first != b.m_first
             || a.m_obligations != b.m_obligations || a.m_matched != b.m_matched
-            || a.m_failOffCount != b.m_failOffCount) {
+            || a.m_failOffCount != b.m_failOffCount || a.m_passOffCount != b.m_passOffCount
+            || a.m_vacuousPassOffCount != b.m_vacuousPassOffCount) {
             return false;
         }
     }
@@ -2812,6 +2815,8 @@ void VlAssertAttempts::mergeOverLimit() {
             unionr.m_antecedent |= from.m_antecedent;
             unionr.m_matched = unionr.m_matched || from.m_matched;
             unionr.m_failOffCount += from.m_failOffCount;
+            unionr.m_passOffCount += from.m_passOffCount;
+            unionr.m_vacuousPassOffCount += from.m_vacuousPassOffCount;
         }
         Group& tor = m_newGroups.back();
         for (uint32_t j = 0; j < from.m_obligations; ++j) {
@@ -2829,6 +2834,8 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     to.m_obligations = 0;
     to.m_matched = from.m_matched;
     to.m_failOffCount = from.m_failOffCount;
+    to.m_passOffCount = from.m_passOffCount;
+    to.m_vacuousPassOffCount = from.m_vacuousPassOffCount;
     bool failed = false;
     // An obligation succeeds on its first match, and fails when no thread of it is left; of a
     // negated consequent it fails on its first match, and succeeds when no thread is left
@@ -2861,18 +2868,26 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     };
     if (failed) {
         saturatedAdd(m_fails, to.m_count);
+        saturatedAdd(m_failsOn, to.m_count - to.m_failOffCount);
+    } else if (to.m_matched) {
+        saturatedAdd(m_passes, to.m_count);
+        saturatedAdd(m_nonvacuousPasses, to.m_count);
+        saturatedAdd(m_passesOn, to.m_count - to.m_passOffCount);
+        saturatedAdd(m_nonvacuousPassesOn, to.m_count - to.m_passOffCount);
     } else {
         saturatedAdd(m_passes, to.m_count);
-        if (to.m_matched) saturatedAdd(m_nonvacuousPasses, to.m_count);
+        saturatedAdd(m_passesOn, to.m_count - to.m_vacuousPassOffCount);
     }
 }
 
 // Once attempts of different states were merged, step all attempts as one group of one
 // obligation, as the merged automaton of V3AssertNfa does, at the cost of a tick of it: on a
 // tick the group fails once if an obligation of it ends without a match, and passes once if
-// one matches
+// one matches. Its actions run by the action controls on the tick, as the starts of its
+// attempts are not told apart.
 void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
-                                  QData antecedentStart, bool start, bool keep) {
+                                  QData antecedentStart, bool start, bool keep, bool failOn,
+                                  bool passOn, bool vacuousPassOn) {
     QData antecedent = start ? antecedentStart : 0;
     QData obligation = 0;
     bool matched = false;
@@ -2916,19 +2931,26 @@ void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
     m_fails = failed ? 1 : 0;
     m_passes = passed ? 1 : 0;
     m_nonvacuousPasses = m_passes;
+    m_failsOn = failOn ? m_fails : 0;
+    m_nonvacuousPassesOn = passOn ? m_nonvacuousPasses : 0;
+    m_passesOn = m_nonvacuousPassesOn + (vacuousPassOn ? m_passes - m_nonvacuousPasses : 0);
     if (!antecedent && !next) return;
-    m_groups.push_back(Group{1, antecedent, 0, next ? 1U : 0U, matched, 0});
+    m_groups.push_back(Group{1, antecedent, 0, next ? 1U : 0U, matched, 0, 0, 0});
     if (next) m_threads.push_back(next);
 }
 
 void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms,
-                                 bool start, bool keep, bool failOn) {
+                                 bool start, bool keep, bool failOn, bool passOn,
+                                 bool vacuousPassOn) {
     // A combinational step may run again on the same inputs
     if (m_stepCurp == &cur && m_stepCommits == cur.m_commits && m_stepAtoms == atoms
-        && m_stepStart == start && m_stepKeep == keep && m_stepFailOn == failOn) {
+        && m_stepStart == start && m_stepKeep == keep && m_stepFailOn == failOn
+        && m_stepPassOn == passOn && m_stepVacuousPassOn == vacuousPassOn) {
         return;
     }
     m_stepFailOn = failOn;
+    m_stepPassOn = passOn;
+    m_stepVacuousPassOn = vacuousPassOn;
     m_stepCurp = &cur;
     m_stepCommits = cur.m_commits;
     m_stepAtoms = atoms;
@@ -2939,6 +2961,9 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
     m_fails = 0;
     m_passes = 0;
     m_nonvacuousPasses = 0;
+    m_failsOn = 0;
+    m_passesOn = 0;
+    m_nonvacuousPassesOn = 0;
     m_overflow = false;
     if (!start && (!keep || cur.m_groups.empty())) return;
     // The threads each state reaches, and the states ending a match, on this tick, the same
@@ -2968,7 +2993,7 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
         tick.m_negated = tablep[0] & VL_ATTEMPTS_NEGATED;
     }
     if (VL_UNLIKELY(cur.m_warned)) {
-        stepMerged(tick, cur, tablep[1], start, keep);
+        stepMerged(tick, cur, tablep[1], start, keep, failOn, passOn, vacuousPassOn);
         return;
     }
     m_newGroups.clear();
@@ -2986,6 +3011,8 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
         from.m_obligations = 0;
         from.m_matched = false;
         from.m_failOffCount = failOn ? 0 : 1;
+        from.m_passOffCount = passOn ? 0 : 1;
+        from.m_vacuousPassOffCount = vacuousPassOn ? 0 : 1;
         stepGroup(tick, from, nullptr);
     }
     mergeGroups();
