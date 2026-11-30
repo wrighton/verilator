@@ -1653,8 +1653,9 @@ AstSenItem* V3AssertCommon::inferredClock(const AstAlways* alwaysp) {
 // Find a statement of a procedure body that prevents inferring a clock for the procedure: a
 // blocking timing control, including a call of a task that blocks, or an event control
 // (IEEE 1800-2023 16.14.6 a), b)). A timing control of a process forked without waiting for
-// it, or of a nonblocking assignment, does not block. Neither does an assertion statement,
-// whose actions run in a process of their own. In a task, only the blocking statements count.
+// it, or of a nonblocking assignment, does not block. Neither does a concurrent assertion
+// statement, whose actions run in a process of their own. In a task, only the blocking
+// statements count.
 
 class AssertInferBlockVisitor final : public VNVisitorConst {
     // STATE
@@ -1665,6 +1666,7 @@ class AssertInferBlockVisitor final : public VNVisitorConst {
     const AstNode* m_blockerp = nullptr;  // The first statement found
 
     // METHODS
+    // A virtual task is taken as declared, not as an override that a call may run
     bool taskBlocks(const AstNodeFTask* taskp) {
         // Insert false first, so recursive calls terminate
         if (!m_taskBlocks.emplace(taskp, false).second) return m_taskBlocks[taskp];
@@ -1680,7 +1682,10 @@ class AssertInferBlockVisitor final : public VNVisitorConst {
     }
 
     // VISITORS
-    void visit(AstNodeCoverOrAssert*) override {}
+    // The actions of an immediate assertion run in the procedure
+    void visit(AstNodeCoverOrAssert* nodep) override {
+        if (nodep->immediate()) iterateChildrenConst(nodep);
+    }
     void visit(AstEventControl* nodep) override {
         if (!m_blockerp) foundEventControl(nodep);
     }
