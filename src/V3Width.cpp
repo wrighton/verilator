@@ -2262,6 +2262,7 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     void visit(AstSFirstMatch* nodep) override {
+        m_hasSExpr = true;
         assertAtExpr(nodep);
         if (m_vup->prelim()) {
             VL_RESTORER(m_underSExpr);
