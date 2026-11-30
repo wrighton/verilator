@@ -8315,7 +8315,10 @@ packageClassScopeItem<nodeExprp>:   // IEEE: package_scope or [package_scope]::[
         |       idCC parameter_value_assignmentClass
         /*mid*/         { }
         /*cont*/    yP_COLONCOLON
-                        { $$ = new AstClassOrPackageRef{$<fl>1, *$1, nullptr, $2}; }
+                        { AstClassOrPackageRef* const refp
+                              = new AstClassOrPackageRef{$<fl>1, *$1, nullptr, $2};
+                          refp->paramList(true);
+                          $$ = refp; }
         ;
 
 dollarUnitNextId<nodeExprp>:    // $unit
