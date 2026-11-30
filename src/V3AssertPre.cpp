@@ -206,7 +206,8 @@ private:
     bool m_inSampled = false;  // True if under a sampled value (IEEE 1800-2023 16.5.1)
     std::vector<SynchDrive> m_drives;  // Clockvars written by the synchronous drive
     bool m_hasCycleDelay = false;  // True if node has cycle delay beneath
-    std::unordered_map<const AstNodeFTask*, bool> m_taskBlocks;  // Whether calling a task blocks
+    // Whether calling a task blocks; this pass deletes no task
+    std::unordered_map<const AstNodeFTask*, bool> m_taskBlocks;
     std::vector<AstSequence*> m_seqsToCleanup;  // Sequences to clean up after traversal
 
     // METHODS
