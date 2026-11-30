@@ -2531,6 +2531,9 @@ class RandomizeVisitor final : public VNVisitor {
     AstDynArrayDType* m_dynarrayDtp = nullptr;  // Dynamic array type (for rand mode)
     int m_randCaseNum = 0;  // Randcase number within a module for var naming
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
+    // The class-static cycle state of each static randc variable
+    std::unordered_map<const AstVar*, AstVar*> m_staticRandcVars;
+    bool m_hasStaticRandc = false;  // The design has a static randc variable
     AstConstraint* m_constraintp = nullptr;  // Current constraint
     // Class declaring each constraint, recorded once before traversal
     std::unordered_map<const AstConstraint*, AstClass*> m_constraintClasses;
@@ -2941,12 +2944,16 @@ class RandomizeVisitor final : public VNVisitor {
         return pair.first->second;
     }
 
-    AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp) {
+    AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp, AstClass* const varClassp) {
         // Might be called multiple times on same var, if var is referenced in class extends,
         // If so, each is randomized separately, so the select lands in the extending class
 
         // If a randc, make a VlRandC object, or a VlRandCArray for an array, to hold the state
         if (!varp->isRandC()) return nullptr;
+        // The cycle of a static randc variable is static too, one in the class declaring it,
+        // whichever object randomizes it (IEEE 1800-2023 18.4.2)
+        const bool isStatic = varp->lifetime().isStatic();
+        if (isStatic && m_staticRandcVars.count(varp)) return m_staticRandcVars.at(varp);
 
         // Each element of a randc array is randc (IEEE 1800-2023 18.4)
         AstNodeDType* const arrayDtp = varp->dtypep()->skipRefp();
@@ -2994,9 +3001,16 @@ class RandomizeVisitor final : public VNVisitor {
         AstCDType* const newdtp
             = findVlRandCDType(varp->fileline(), items, arrayDtp->isNonPackedArray(), keyType);
         AstVar* const newp
-            = new AstVar{varp->fileline(), VVarType::MEMBER, varp->name() + "__Vrandc", newdtp};
+            = new AstVar{varp->fileline(), isStatic ? VVarType::MODULETEMP : VVarType::MEMBER,
+                         varp->name() + "__Vrandc", newdtp};
         newp->isInternal(true);
-        classp->addMembersp(newp);
+        if (isStatic) {
+            // V3Class moves it to the class package
+            newp->lifetime(VLifetime::STATIC_EXPLICIT);
+            newp->user2p(varClassp);
+            m_staticRandcVars.emplace(varp, newp);
+        }
+        (isStatic ? varClassp : classp)->addMembersp(newp);
         UINFO(9, "created " << varp);
         return newp;
     }
@@ -3337,13 +3351,18 @@ class RandomizeVisitor final : public VNVisitor {
                               AstNodeDType* const dtypep, AstNodeExpr* const randcKeyp = nullptr) {
         if (randcVarp) {
             AstCExpr* const cexprp = new AstCExpr{fl};
-            cexprp->add(new AstVarRef{fl, randcVarp, VAccess::READWRITE});
+            cexprp->add(new AstVarRef{fl, VN_CAST(randcVarp->user2p(), NodeModule), randcVarp,
+                                      VAccess::READWRITE});
             if (randcKeyp) {
                 cexprp->add(".randomize(__Vm_rng, ");
                 cexprp->add(randcKeyp);
                 cexprp->add(")");
             } else {
-                cexprp->add(".randomize(__Vm_rng)");
+                // A static randc variable takes one value in a call, however many objects of its
+                // class the call randomizes
+                cexprp->add(randcVarp->lifetime().isStatic()
+                                ? ".randomizeOnce(__Vm_rng, vlRandcCalls())"
+                                : ".randomize(__Vm_rng)");
             }
             cexprp->dtypep(dtypep);
             return cexprp;
@@ -4165,7 +4184,7 @@ class RandomizeVisitor final : public VNVisitor {
                                        prep->name());
                 }
             } else {
-                AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep);
+                AstVar* const randcVarp = newRandcVarsp(memberVarp, nodep, classp);
                 const bool handles = RandomizeUtil::isClassHandleArray(memberVarp);
                 // The objects of an array of handles have their pre-randomize phase in this
                 // object's, unless of a cycle, whose pre_randomize is called if it fails
@@ -4745,6 +4764,7 @@ class RandomizeVisitor final : public VNVisitor {
             return new AstIf{fl, new AstVarRef{fl, takenVarp, VAccess::READ}, newMemberCallp(fl)};
         };
         addOnceGuard(userRandp, nodep, "rand", true, false, false, true, takenVarp);
+        if (m_hasStaticRandc) userRandp->addStmtsp(new AstCStmt{fl, "++vlRandcCalls();"});
         addOnceGuard(randomizep, nodep, "rand", true, true, true, false);
         if (takenVarp) userRandp->addStmtsp(newForwardp());
         userRandp->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
@@ -5141,6 +5161,9 @@ class RandomizeVisitor final : public VNVisitor {
             m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
         // As for randomize(), always called by user code
         addOnceGuard(randomizeFuncp, classp, "rand", false, true, true, true);
+        if (m_hasStaticRandc) {
+            randomizeFuncp->addStmtsp(new AstCStmt{nodep->fileline(), "++vlRandcCalls();"});
+        }
         AstVar* const randomizingVarp = getRandomizingVarIfCycle(classp);
         if (randomizingVarp) {
             randomizeFuncp->addStmtsp(new AstAssign{
@@ -5249,6 +5272,10 @@ public:
             }
         });
         createRandomizeClassVars(nodep);
+        // randomize() then counts its calls, see newRandValue()
+        m_hasStaticRandc = nodep->exists([](const AstVar* const varp) {
+            return varp->isRandC() && varp->lifetime().isStatic();
+        });
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
         // only a leaf owned by the constraint's own class: a leaf reached through
