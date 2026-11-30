@@ -4920,8 +4920,43 @@ private:
         if (andp && !andp->propertyControl()) {
             return product(build(andp->lhsp()), build(andp->rhsp()), true);
         }
+        // An operand of a property operator: an until, which passes as it matches, and a
+        // property if/else, of a branch taken as its condition holds on the first tick
+        if (VN_IS(nodep, Until)) {
+            Nfa untilNfa;
+            bool strong = false;
+            if (buildLivenessNfa(nodep, untilNfa, strong) && !strong) return untilNfa;
+            m_failed = true;
+            return {};
+        }
+        if (AstNodeExpr* const condp = propertyIfCondp(andp)) {
+            const AstImplication* const thenp = VN_AS(andp->lhsp(), Implication);
+            const AstImplication* const elsep = VN_AS(andp->rhsp(), Implication);
+            return alternative(fuse(boolean(condp, false), build(thenp->rhsp())),
+                               fuse(boolean(condp, true), build(elsep->rhsp())));
+        }
         m_failed = true;
         return {};
+    }
+    // The condition of a property if/else, `(b |-> p) and (!b |-> q)` as the parser makes it,
+    // whose branches are not themselves implications, so the branch taken decides whether the
+    // property is vacuous (IEEE 1800-2023 16.12.8, 16.14.8), or nullptr
+    static AstNodeExpr* propertyIfCondp(const AstSAnd* andp) {
+        if (!andp || !andp->propertyControl()) return nullptr;
+        const AstImplication* const thenp = VN_CAST(andp->lhsp(), Implication);
+        const AstImplication* const elsep = VN_CAST(andp->rhsp(), Implication);
+        if (!thenp || !elsep || thenp->isFollowedBy() || elsep->isFollowedBy()
+            || !thenp->isOverlapped() || !elsep->isOverlapped() || !isBooleanLeaf(thenp->lhsp())) {
+            return nullptr;
+        }
+        const AstLogNot* const notp = VN_CAST(elsep->lhsp(), LogNot);
+        if (!notp || !notp->lhsp()->sameTree(thenp->lhsp())) return nullptr;
+        const auto branchOk = [](const AstNodeExpr* np) {
+            const AstSAnd* const controlp = VN_CAST(np, SAnd);
+            return !VN_IS(np, Implication) && !(controlp && controlp->propertyControl());
+        };
+        if (!branchOk(thenp->rhsp()) || !branchOk(elsep->rhsp())) return nullptr;
+        return thenp->lhsp();
     }
     Nfa buildSExpr(AstSExpr* sexprp) {
         const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
@@ -4980,7 +5015,7 @@ public:
         if (!isBooleanLeaf(matchp) || (stayp && !isBooleanLeaf(stayp))) return false;
         const uint64_t stayGuard = stayp ? atomBit(stayp, false) : 0;
         const uint64_t matchGuard = atomBit(matchp, false) | (overlapping ? stayGuard : 0);
-        UASSERT_OBJ(!m_failed, nodep, "Two atoms exceed the limit of a fresh builder");
+        if (m_failed) return false;  // Over the limit of atoms, as an operand
         nfar = Nfa{};
         nfar.m_states = 1;
         nfar.m_init.push_back(0);
@@ -11509,6 +11544,17 @@ class AssertNfaVisitor final : public VNVisitor {
             return hasUnboundedWait(orp->lhsp()) || hasUnboundedWait(orp->rhsp());
         });
     }
+    // The first until under a property 'and', 'or' or if/else at the root of nodep, a
+    // consequent or a property, or nullptr
+    static const AstUntil* untilOperandp(const AstNodeExpr* nodep) {
+        if (!VN_IS(nodep, SAnd) && !VN_IS(nodep, SOr)) return nullptr;
+        const AstUntil* foundp = nullptr;
+        nodep->exists([&](const AstUntil* untilp) {
+            foundp = untilp;
+            return true;
+        });
+        return foundp;
+    }
     // True if the merged automaton does not tell the attempts of a property apart, which
     // attempt groups do: of a waiting antecedent, unless it counts the failures of a
     // property without a pass action; or of a consequent, or the sequence of a sequence
@@ -11526,6 +11572,9 @@ class AssertNfaVisitor final : public VNVisitor {
             && isStrongBooleanLiveness(bodyp)) {
             return true;
         }
+        // A property 'and', 'or' or if/else of an until operand, whose wait the merged
+        // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
+        if (!parts.isFollowedBy && untilOperandp(bodyp)) return true;
         // An until consequent after an antecedent that is not a boolean, whose wait the merged
         // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
         if (parts.hasImplication && !parts.isFollowedBy && VN_IS(bodyp, Until)
@@ -11946,13 +11995,18 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* flatTriggerp = nullptr;
         if (!negated && parts.hasImplication && !parts.isFollowedBy) {
             bool multiCycle = false;
+            bool overlappedChain = VN_IS(seqBodyp, Implication);
             const AstNodeExpr* bodyp = seqBodyp;
             while (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
                 if (implp->isFollowedBy()) break;
                 multiCycle = multiCycle || !isBoolean(implp->lhsp());
+                overlappedChain = overlappedChain && implp->isOverlapped();
                 bodyp = implp->rhsp();
             }
-            if (multiCycle && VN_IS(bodyp, Until)) {
+            // Also an implication of booleans into an until, as of a property if, whose passes
+            // the merged automaton counts once a tick
+            const bool passChain = overlappedChain && assertAssertp && assertAssertp->passsp();
+            if ((multiCycle || passChain) && VN_IS(bodyp, Until)) {
                 flatTriggerp = parts.triggerExprp->cloneTreePure(false);
                 bool overlapped = parts.isOverlapped;
                 while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
@@ -11968,6 +12022,30 @@ class AssertNfaVisitor final : public VNVisitor {
                 groupParts.triggerExprp = flatTriggerp;
                 groupParts.isOverlapped = overlapped;
                 groupParts.seqExprp = groupBodyp;
+            }
+        }
+        // A strong until as an operand of a property 'and', 'or' or if/else, whose attempts
+        // pending at the end of simulation attempt groups do not fail
+        if (!negated && !propertyControlp && !parts.isFollowedBy) {
+            const AstUntil* strongOperandp = nullptr;
+            if (untilOperandp(groupBodyp)) {
+                groupBodyp->exists([&](const AstUntil* untilp) {
+                    if (untilp->isStrong()) strongOperandp = untilp;
+                    return strongOperandp != nullptr;
+                });
+            }
+            if (strongOperandp) {
+                strongOperandp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: '"
+                        << (strongOperandp->isOverlapping() ? "s_until_with" : "s_until")
+                        << "' as an operand of a property 'and', 'or' or"
+                           " 'if', whose attempts would fail once per tick"
+                           " (IEEE 1800-2023 16.12.12).");
+                if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
+                VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+                replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+                return;
             }
         }
         m_groupsRefused = false;
