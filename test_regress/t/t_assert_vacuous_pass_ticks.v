@@ -18,7 +18,7 @@ module t (
     input clk
 );
   localparam int TICKS = 150;
-  localparam int N = 11;
+  localparam int N = 15;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8dd70a4497;
   // The windows of ticks with the fail action, and the pass action, of the assumptions off
@@ -37,11 +37,18 @@ module t (
   bit dPrev = 0;
   wire r = crc[41] & crc[47];
   wire rAcc = r & !dPrev;
+  // Abort conditions holding only where no attempt of e ##1 d |=> a is pending
+  bit ePrev = 0, ePrev2 = 0;
+  wire q = crc[51] & crc[57];
+  wire rNest = r & !ePrev & !ePrev2;
+  wire cNest = q & !ePrev & !ePrev2;
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     dPrev <= d;
+    ePrev <= e;
+    ePrev2 <= ePrev;
   end
 
   int passes[N];
@@ -76,10 +83,27 @@ module t (
   else;
   assume property (@(posedge clk) ##1 a) ++passes[10];
   else ++fails[10];
+  // Of an antecedent of several ticks under an abort, attempts on one tick (16.12.14). Under
+  // nested aborts, as here, only one attempt is in flight when an abort accepts, as attempts
+  // accepted together there pass once (known limit).
+  assert property (@(posedge clk) accept_on (rNest) (accept_on (cNest) (e ##1 d |=> a)))
+    ++passes[13];
+  else ++fails[13];
+  // An antecedent of more than 16 ticks, none of whose attempts passes vacuously
+  assert property (@(posedge clk) accept_on (r) (cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0
+      ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0
+      ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0 ##1 cyc >= 0
+      |-> a))
+    ++passes[14];
+  else ++fails[14];
+  assert property (@(posedge clk) accept_on (r) (e ##1 d |-> a)) ++passes[11];
+  else ++fails[11];
+  assert property (@(posedge clk) sync_reject_on (r) (e ##2 d |=> a)) ++passes[12];
+  else ++fails[12];
 
   // Sampled values of each tick
   bit ah[TICKS + 1], ch[TICKS + 1], dh[TICKS + 1], eh[TICKS + 1], rh[TICKS + 1];
-  bit rAcch[TICKS + 1];
+  bit rAcch[TICKS + 1], rNesth[TICKS + 1], cNesth[TICKS + 1];
   int ticks = 0;
   always @(posedge clk) begin
     if (ticks <= TICKS) begin
@@ -89,6 +113,8 @@ module t (
       eh[ticks] = e;
       rh[ticks] = r;
       rAcch[ticks] = rAcc;
+      rNesth[ticks] = rNest;
+      cNesth[ticks] = cNest;
     end
     ++ticks;
   end
@@ -137,6 +163,42 @@ module t (
         if (t >= n) return -1;
         return int'(ah[t]);
       end
+      11: begin
+        if (rh[s]) return 1;
+        if (!eh[s]) return 1;
+        t = s + 1;
+        if (t >= n) return -1;
+        return int'(rh[t] || !dh[t] || ah[t]);
+      end
+      12: begin
+        if (rh[s]) return 0;
+        if (!eh[s]) return 1;
+        for (t = s + 1; t <= s + 3; ++t) begin
+          if (t >= n) return -1;
+          if (rh[t]) return 0;
+          if (t == s + 2 && !dh[t]) return 1;
+        end
+        t = s + 3;
+        return int'(ah[t]);
+      end
+      13: begin
+        for (t = s; t <= s + 2; ++t) begin
+          if (t >= n) return -1;
+          if (rNesth[t] || cNesth[t]) return 1;
+          if (t == s && !eh[t]) return 1;
+          if (t == s + 1 && !dh[t]) return 1;
+        end
+        t = s + 2;
+        return int'(ah[t]);
+      end
+      14: begin
+        for (t = s; t <= s + 17; ++t) begin
+          if (t >= n) return -1;
+          if (rh[t]) return 1;
+        end
+        t = s + 17;
+        return int'(ah[t]);
+      end
       10: begin
         t = s + 1;
         if (t >= n) return -1;
@@ -151,7 +213,7 @@ module t (
 
   // True if the action of property p of the outcome is on at tick t
   function automatic bit actionOn(int p, int t, int outc);
-    if (p < 8) return 1;
+    if (p < 8 || p > 10) return 1;
     if (outc == 1) return t < PASS_OFF || t >= PASS_ON;
     return t < FAIL_OFF || t >= FAIL_ON;
   endfunction
@@ -170,7 +232,7 @@ module t (
     if (ticks == TICKS) begin
       for (int p = 0; p < N; ++p) begin
         `checkd(passes[p], expCount(p, TICKS, 1));
-        if (p == 0 || p == 4 || p == 5 || p == 8 || p == 10) begin
+        if (p == 0 || p == 4 || p == 5 || p == 8 || p >= 10) begin
           `checkd(fails[p], expCount(p, TICKS, 0));
         end
         else begin
