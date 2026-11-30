@@ -10562,7 +10562,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // The pass action of assertp, taken from it, enabled by the pass control of a nonvacuous
     // success if nonvacuousp holds, else of a vacuous success. One action and a single test, so
     // a pass action that suspends does not see nonvacuousp change.
-    static AstIf* newExclusiveSplitPassActions(AstAssert* assertp, AstNodeExpr* nonvacuousp) {
+    static AstIf* newExclusiveSplitPassActions(AstNodeCoverOrAssert* assertp,
+                                               AstNodeExpr* nonvacuousp) {
         FileLine* const flp = assertp->fileline();
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeExpr* const passOnp
@@ -11069,17 +11070,23 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         const AstNodeBiop* const biopp = VN_CAST(nodep, NodeBiop);
         const AstSAnd* const andp = VN_CAST(nodep, SAnd);
-        if ((andp && !andp->propertyControl()) || VN_IS(nodep, SOr) || VN_IS(nodep, LogOr)) {
+        const bool iff = VN_IS(nodep, LogEq);
+        if ((andp && !andp->propertyControl()) || VN_IS(nodep, SOr) || VN_IS(nodep, LogOr)
+            || iff) {
             if (!buildSingleTickProp(biopp->lhsp(), lhs)
                 || !buildSingleTickProp(biopp->rhsp(), rhs)) {
                 deleteSingleTickProp(lhs);
                 deleteSingleTickProp(rhs);
                 return false;
             }
-            // 16.12.4, 16.12.5, 16.14.8 e and f
-            prop.successp
-                = andp ? static_cast<AstNodeExpr*>(new AstLogAnd{flp, lhs.successp, rhs.successp})
-                       : new AstLogOr{flp, lhs.successp, rhs.successp};
+            // 16.12.4, 16.12.5, 16.12.8, 16.14.8 e, f and aa
+            if (andp) {
+                prop.successp = new AstLogAnd{flp, lhs.successp, rhs.successp};
+            } else if (iff) {
+                prop.successp = new AstLogEq{flp, lhs.successp, rhs.successp};
+            } else {
+                prop.successp = new AstLogOr{flp, lhs.successp, rhs.successp};
+            }
             prop.nonvacuousp = newOrNonvacuous(flp, lhs.nonvacuousp, rhs.nonvacuousp);
             return true;
         }
@@ -11099,7 +11106,12 @@ class AssertNfaVisitor final : public VNVisitor {
     // action on its nonvacuity (IEEE 1800-2023 16.14.8)
     void lowerSingleTickProp(AstNodeCoverOrAssert* assertp) {
         AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
-        if (!assertAssertp) return;
+        // A cover property runs its pass statement on a vacuous success too, but counts
+        // only its nonvacuous successes (IEEE 1800-2023 16.14.3, 20.11)
+        AstCover* const coverp = VN_CAST(assertp, Cover);
+        const bool cover = coverp && !coverp->isCoverSeq() && !coverp->isSeqEvent()
+                           && (coverp->passsp() || coverp->coverincsp());
+        if (!assertAssertp && !cover) return;
         AstNodeExpr* const bodyp = VN_AS(assertp->propp(), PropSpec)->propp();
         if (!bodyp->exists(
                 [](const AstNode* np) { return VN_IS(np, Implication) || VN_IS(np, AbortOn); })) {
@@ -11108,12 +11120,14 @@ class AssertNfaVisitor final : public VNVisitor {
         // A future value function delays the evaluation of the property
         // (IEEE 1800-2023 16.9.4), but not of a condition in its pass action
         if (bodyp->exists([](const AstNode* np) { return isFutureValueFn(np); })) return;
-        // A boolean body is left in place, with its match item assignments
-        const bool lowerBody = hasMultiCycleExpr(bodyp);
+        // A boolean body is left in place, with its match item assignments, but that of a
+        // cover, as V3AssertPre counts only the nonvacuous successes of its implications
+        const bool lowerBody = hasMultiCycleExpr(bodyp) || cover;
         if (lowerBody && bodyp->exists([](const AstExprStmt*) { return true; })) return;
         SingleTickProp prop;
         if (!buildSingleTickProp(bodyp, prop)) return;
-        if (!prop.nonvacuousp) {
+        // One never vacuous is left as it is, but a cover, whose coverage counts its successes
+        if (!prop.nonvacuousp && !cover) {
             deleteSingleTickProp(prop);
             return;
         }
@@ -11123,11 +11137,18 @@ class AssertNfaVisitor final : public VNVisitor {
         } else {
             VL_DO_DANGLING(prop.successp->deleteTree(), prop.successp);
         }
-        if (assertAssertp->passsp()) {
+        if (!prop.nonvacuousp) return;
+        if (cover && coverp->coverincsp()) {
+            // The coverage counts the nonvacuous successes
+            FileLine* const flp = assertp->fileline();
+            AstNodeStmt* const incsp = coverp->coverincsp()->unlinkFrBackWithNext();
+            coverp->addCoverincsp(
+                new AstIf{flp, sampled(prop.nonvacuousp->cloneTreePure(false)), incsp});
+        }
+        if (assertp->passsp()) {
             // The pass action runs only when the property holds. A single-tick property has
             // one attempt per tick, so no fail action prefix.
-            assertAssertp->addPasssp(
-                newExclusiveSplitPassActions(assertAssertp, sampled(prop.nonvacuousp)));
+            assertp->addPasssp(newExclusiveSplitPassActions(assertp, sampled(prop.nonvacuousp)));
         } else {
             VL_DO_DANGLING(prop.nonvacuousp->deleteTree(), prop.nonvacuousp);
         }
