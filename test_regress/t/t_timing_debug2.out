@@ -1,5 +1,6 @@
 -V{t#,#}- Verilated::debug is on. Message prefix indicates {<thread>,<sequence_number>}.
 -V{t#,#}+    Vt_timing_debug2___024root___ctor_var_reset
+-V{t#,#}+      Vt_timing_debug2_t___ctor_var_reset
 -V{t#,#}+++++TOP Evaluate Vt_timing_debug2::eval_step
 -V{t#,#}+ Eval
 -V{t#,#}+    Vt_timing_debug2___024root___eval_debug_assertions
@@ -7,19 +8,14 @@
 -V{t#,#}+    Vt_timing_debug2___024root___eval_static
 -V{t#,#}+      Vt_timing_debug2_t___eval_static__TOP__t
 -V{t#,#}+        Vt_timing_debug2_t__03A__03AEventClass::new
--V{t#,#}+        Vt_timing_debug2_t__03A__03AEventClass::_ctor_var_reset
 -V{t#,#}+        Vt_timing_debug2_t__03A__03AWaitClass::new
--V{t#,#}+        Vt_timing_debug2_t__03A__03AWaitClass::_ctor_var_reset
 -V{t#,#}+        Vt_timing_debug2_t__03A__03ALocalWaitClass::new
--V{t#,#}+        Vt_timing_debug2_t__03A__03ALocalWaitClass::_ctor_var_reset
 -V{t#,#}+        Vt_timing_debug2_t__03A__03AClkClass::new
--V{t#,#}+        Vt_timing_debug2_t__03A__03AClkClass::_ctor_var_reset
 -V{t#,#}+        Vt_timing_debug2_t__03A__03ADelay10::new
 -V{t#,#}+        Vt_timing_debug2_t__03A__03ADelay20::new
 -V{t#,#}+        Vt_timing_debug2_t__03A__03ADelay40::new
 -V{t#,#}+        Vt_timing_debug2_t__03A__03ANoDelay::new
 -V{t#,#}+        Vt_timing_debug2_t__03A__03AAssignDelayClass::new
--V{t#,#}+        Vt_timing_debug2_t__03A__03AAssignDelayClass::_ctor_var_reset
 -V{t#,#}+    Vt_timing_debug2___024root___eval_initial
 -V{t#,#}+      Vt_timing_debug2_t___eval_initial__TOP__t__Vtiming__0
 -V{t#,#}+    Vt_timing_debug2___024root____VbeforeTrig_h########__0
