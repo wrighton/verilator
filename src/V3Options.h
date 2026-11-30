@@ -479,7 +479,7 @@ private:
     // main switch: -fico-public-change-detect: change detection of public variables
     bool m_fIcoPublicChangeDetect = false;
     bool m_fIndexedNba = false;  // main switch: -findexed-nba: fold decoded bit banks
-    bool m_fDispatchSkip = false;  // main switch: -fdispatch-skip
+    bool m_fDispatchSkip;  // main switch: -fno-dispatch-skip: skip idle trigger tests in groups
     bool m_fInline;      // main switch: -fno-inline: module inlining
     bool m_fInlineCFuncs;  // main switch: -fno-inline-cfuncs: inline small C functions
     bool m_fInlineFuncs = true;  // main switch: -fno-inline-funcs: function inlining
