@@ -266,6 +266,7 @@ class VlRandomizer VL_NOT_FINAL {
     std::vector<size_t> m_constraintVarEnds;
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
+    std::vector<uint32_t> m_constraintsColumn;  // Per m_constraints_line, its item's column
     std::vector<std::string> m_softConstraints;  // Soft constraints
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
@@ -967,8 +968,11 @@ public:
 
     // varNames are the solver variables the constraint names, kept without copying until
     // clearConstraints(), so they must live that long (the generated code passes literals)
+    // column is that of the constraint item, its copies, as for the elements of a foreach,
+    // reported unsatisfied once, or 0 for a constraint no item states
     void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
-              const char* filename = "", uint32_t linenum = 0, const char* source = "");
+              const char* filename = "", uint32_t linenum = 0, const char* source = "",
+              uint32_t column = 0);
     void soft(std::string constraint, const char* filename = "", uint32_t linenum = 0,
               const char* source = "");
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
