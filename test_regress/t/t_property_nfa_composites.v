@@ -47,9 +47,9 @@ module t (
 
   // Same-end intersect over branching left operands
   int isect_pass_one = 0, isect_pass_both = 0, isect_pass_zero = 0;
-  int isect_fail_left = 0, isect_fail_right = 0, isect_fail_zero = 0;
+  int isect_fail_right = 0, isect_fail_zero = 0;
   int isect_unexp_one = 0, isect_unexp_both = 0, isect_unexp_zero_pass = 0;
-  int isect_unexp_zero_fail = 0, isect_unexp_left = 0, isect_unexp_right = 0;
+  int isect_unexp_zero_fail = 0, isect_unexp_right = 0;
 
   assert property (@(posedge clk) ((1'b1 ##1 1'b1) or(1'b1 ##1 1'b0)) intersect (1'b1 ##1 1'b1))
     isect_pass_one <= isect_pass_one + 1;
@@ -66,12 +66,6 @@ module t (
   assert property (@(posedge clk) (1'b0 or 1'b0) intersect 1'b1)
     isect_unexp_zero_fail <= isect_unexp_zero_fail + 1;
   else isect_fail_zero <= isect_fail_zero + 1;
-
-  // Known limit: an 'or' inside an intersect keeps a merge vertex, which does not report an
-  // attempt in which every operand fails: no failure, where 17 attempts fail
-  assert property (@(posedge clk) ((1'b1 ##1 1'b0) or(1'b1 ##1 1'b0)) intersect (1'b1 ##1 1'b1))
-    isect_unexp_left <= isect_unexp_left + 1;
-  else isect_fail_left <= isect_fail_left + 1;
 
   assert property (@(posedge clk) ((1'b1 ##1 1'b1) or(1'b1 ##1 1'b0)) intersect (1'b1 ##1 1'b0))
     isect_unexp_right <= isect_unexp_right + 1;
@@ -134,14 +128,12 @@ module t (
     `checkd(isect_pass_one, 17);
     `checkd(isect_pass_both, 17);
     `checkd(isect_pass_zero, 18);
-    `checkd(isect_fail_left, 0);
     `checkd(isect_fail_right, 17);
     `checkd(isect_fail_zero, 18);
     `checkd(isect_unexp_one, 0);
     `checkd(isect_unexp_both, 0);
     `checkd(isect_unexp_zero_pass, 0);
     `checkd(isect_unexp_zero_fail, 0);
-    `checkd(isect_unexp_left, 0);
     `checkd(isect_unexp_right, 0);
     $write("*-* All Finished *-*\n");
     $finish;

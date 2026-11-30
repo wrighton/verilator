@@ -1,0 +1,62 @@
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:24:63: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   24 |       c |-> ##[0:2] ((a ##1 b ##1 b) or (a ##1 b ##1 b ##1 b) or (a ##1 b ##1 b ##1 b ##1 b)));
+      |                                                               ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:26:63: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   26 |       c |=> ##[0:2] ((a ##1 b ##1 b) or (a ##1 b ##1 b ##1 b) or (a ##1 b ##1 b ##1 b ##1 b)));
+      |                                                               ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:28:82: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   28 |   assert property (@(posedge clk) a |-> (##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c));
+      |                                                                                  ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:30:50: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   30 |   assert property (@(posedge clk) a |-> ((##1 b) or (##2 c)) ##1 a);
+      |                                                  ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:32:46: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   32 |   assert property (@(posedge clk) ((a ##1 b) or (b ##1 a)) intersect (c ##1 c));
+      |                                              ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:33:52: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   33 |   assert property (@(posedge clk) ((1'b1 ##1 1'b0) or (1'b1 ##1 1'b0)) intersect (1'b1 ##1 1'b1));
+      |                                                    ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:34:63: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   34 |   assert property (@(posedge clk) a |-> c throughout ((##1 b) or (##2 b)));
+      |                                                               ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:35:60: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   35 |   assert property (@(posedge clk) ((a ##1 b) or (b ##1 a)) within (c ##3 c));
+      |                                                            ^~~~~~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:36:60: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   36 |   assert property (@(posedge clk) a |-> ##[1:2] ((a ##1 b) within (c ##3 c)));
+      |                                                            ^~~~~~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:38:55: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   38 |   assert property (@(posedge clk) (a[*1:9] ##[0:1] c) or (d ##1 c));
+      |                                                       ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:39:62: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   39 |   assert property (@(posedge clk) b |-> ((a ##[0:1] c[*1:9]) or (d ##1 c)));
+      |                                                              ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:40:54: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   40 |   assert property (@(posedge clk) b |=> ((a[*40:41]) or (d ##1 c)));
+      |                                                      ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:42:52: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   42 |   assert property (@(posedge clk) c |-> ((a ##1 b) or b [* 1:$]) ##1 d);
+      |                                                    ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:43:51: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   43 |   assert property (@(posedge clk) c |-> (a ##1 b) or (b ##[1:$] d));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:44:51: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   44 |   assert property (@(posedge clk) c |-> (a ##1 b) or (b [-> 1] ##1 d));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:46:51: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   46 |   assert property (@(posedge clk) c |-> (a ##1 b) or (d ##1 b [* 2]));
+      |                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:49:54: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   49 |   assert property (@(posedge clk) a ##0 ((a [* 1:2]) or (!c)) ##0 (b || a));
+      |                                                      ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:50:54: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   50 |   assert property (@(posedge clk) a |-> ((a [* 1:2]) or (!c)) ##0 (b || a));
+      |                                                      ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:51:67: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   51 |   assert property (@(posedge clk) a ##1 !a |-> a ##1 ((b [* 1:$]) or (a)) ##0 (b || c));
+      |                                                                   ^~
+%Error-UNSUPPORTED: t/t_property_or_merge_unsup.v:58:7: Unsupported: sequence 'or' whose operands can each fail, other than of few sequences of bounded length ending the property (IEEE 1800-2023 16.9.7).
+   58 |       or (!a ##1 b ##1 !c ##1 !a ##1 b ##1 !c ##1 !a ##1 b ##1 !c ##1 !a ##1 b ##1 !c ##1 !a
+      |       ^~
+%Error: Exiting due to

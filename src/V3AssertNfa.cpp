@@ -1431,6 +1431,92 @@ class SvaNfaBuilder final {
         return true;
     }
 
+    // Whether nodep is a sequence of bounded length of boolean leaves, the alternatives of which
+    // newFixedAlternatives would make without its limits
+    static bool boundedAlternatives(AstNodeExpr* nodep) {
+        std::map<int, std::vector<AstNodeExpr*>> checks;
+        if (flattenFixedSeq(nodep, 0, checks)) return true;
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return boundedAlternatives(orp->lhsp()) && boundedAlternatives(orp->rhsp());
+        }
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            const AstConst* const minp = VN_CAST(repp->countp(), Const);
+            const AstConst* const maxp = VN_CAST(repp->maxCountp(), Const);
+            return minp && maxp && minp->toUInt() && isPlainBoolean(repp->exprp());
+        }
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        if (!sexprp) return false;
+        const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+        if (!delayp || !delayp->isCycleDelay() || delayp->isUnbounded()
+            || !VN_IS(delayp->lhsp(), Const)
+            || (delayp->isRangeDelay() && !VN_IS(delayp->rhsp(), Const))) {
+            return false;
+        }
+        return (!sexprp->preExprp() || boundedAlternatives(sexprp->preExprp()))
+               && boundedAlternatives(sexprp->exprp());
+    }
+
+    // Whether every attempt of nodep, a sequence of bounded length, matches: its boolean leaves
+    // are constants that hold
+    static bool alwaysMatches(const AstNodeExpr* nodep) {
+        if (const AstConst* const constp = VN_CAST(nodep, Const)) return !constp->isZero();
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return alwaysMatches(orp->lhsp()) || alwaysMatches(orp->rhsp());
+        }
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return alwaysMatches(repp->exprp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            return (!sexprp->preExprp() || alwaysMatches(sexprp->preExprp()))
+                   && alwaysMatches(sexprp->exprp());
+        }
+        return false;
+    }
+    // Whether nodep is a sequence of booleans, concatenations, repetitions and 'or's
+    static bool isSeqOfBooleans(const AstNodeExpr* nodep) {
+        if (isPlainBoolean(nodep)) return true;
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            return (!sexprp->preExprp() || isSeqOfBooleans(sexprp->preExprp()))
+                   && isSeqOfBooleans(sexprp->exprp());
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return isSeqOfBooleans(orp->lhsp()) && isSeqOfBooleans(orp->rhsp());
+        }
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return isPlainBoolean(repp->exprp());
+        }
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return isPlainBoolean(repp->exprp());
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return isPlainBoolean(repp->exprp());
+        }
+        return false;
+    }
+    // Whether no attempt of nodep, a sequence of booleans, can fail: it always matches, or only
+    // waits, for a goto or nonconsecutive repetition or after an unbounded cycle delay
+    static bool neverFails(const AstNodeExpr* nodep) {
+        if (alwaysMatches(nodep)) return true;
+        if (VN_IS(nodep, SGotoRep) || VN_IS(nodep, SNonConsRep)) return true;
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            return repp->unbounded() && countp && countp->isZero();
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return neverFails(orp->lhsp()) || neverFails(orp->rhsp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            return delayp && delayp->isUnbounded() && isPlainBoolean(sexprp->exprp())
+                   && (!sexprp->preExprp() || neverFails(sexprp->preExprp()));
+        }
+        return false;
+    }
+    // Whether attempts of nodep, an operand of an 'or', can fail
+    static bool orOperandCanFail(AstNodeExpr* nodep) {
+        return (boundedAlternatives(nodep) && !alwaysMatches(nodep))
+               || (isSeqOfBooleans(nodep) && !neverFails(nodep));
+    }
     // rhsp is null for a single operand, as the alternatives of a ranged delay
     BuildResult buildFixedSeqOrProp(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                     SvaStateVertex* entryVtxp, FileLine* flp) {
@@ -2053,10 +2139,20 @@ class SvaNfaBuilder final {
             }
         }
         // Other operands meet at a merge vertex, which does not see an attempt in which every
-        // operand fails: such an attempt is not reported (a limit). Their own 'or's keep their
-        // merge vertices too, as an operand rejecting alone would fail the attempt.
+        // operand fails: such an attempt is not reported (a limit). Where the operands, of
+        // booleans, can each fail and were not tracked above, that is reported as unsupported
+        // instead. Their own 'or's keep their merge vertices too, as an operand rejecting alone
+        // would fail the attempt.
+        const bool mergesSeqs = canFail && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp));
+        if (mergesSeqs && orOperandCanFail(lhsp) && orOperandCanFail(rhsp)) {
+            flp->v3warn(E_UNSUPPORTED,
+                        "Unsupported: sequence 'or' whose operands can each fail, other than of"
+                        " few sequences of bounded length ending the property"
+                        " (IEEE 1800-2023 16.9.7).");
+            return BuildResult::failWithError();
+        }
         VL_RESTORER(m_inMergeFallback);
-        if (canFail && (!isPlainBoolean(lhsp) || !isPlainBoolean(rhsp))) m_inMergeFallback = true;
+        if (mergesSeqs) m_inMergeFallback = true;
         // A disjunction operand of a body disjunction is a body leaf too, e.g. x || y || z;
         // another operand is not at the end of the body
         VL_RESTORER(m_wantBoolLeaf);
