@@ -1230,6 +1230,26 @@ public:
         return false;
     }
 
+    // Link the modport name of an interface reference to the Modport Node under the interface,
+    // returning the modport's symbol, or nullptr after an error
+    VSymEnt* linkModport(AstIfaceRefDType* ifacerefp, VSymEnt* ifaceSymp) {
+        VSymEnt* const foundp = ifaceSymp->findIdFallback(ifacerefp->modportName());
+        if (foundp) {
+            if (AstModport* const modportp = VN_CAST(foundp->nodep(), Modport)) {
+                UINFO(4, "Link Modport: " << modportp);
+                ifacerefp->modportp(modportp);
+                return foundp;
+            }
+        }
+        const string suggest
+            = suggestSymFallback(ifaceSymp, ifacerefp->modportName(), LinkNodeMatcherModport{});
+        ifacerefp->modportFileline()->v3error(
+            "Modport not found under interface "
+            << ifacerefp->prettyNameQ(ifacerefp->ifaceName()) << ": "
+            << ifacerefp->prettyNameQ(ifacerefp->modportName()) << '\n'
+            << (suggest.empty() ? "" : ifacerefp->warnMore() + suggest));
+        return nullptr;
+    }
     void computeIfaceVarSyms() {
         for (VSymEnt* varSymp : m_ifaceVarSyms) {
             AstVar* const varp = varSymp ? VN_AS(varSymp->nodep(), Var) : nullptr;
@@ -1291,26 +1311,9 @@ public:
             }
             VSymEnt* const ifaceSymp = getNodeSym(ifacerefp->ifaceViaCellp());
             VSymEnt* ifOrPortSymp = ifaceSymp;
-            // Link Modport names to the Modport Node under the Interface
             if (ifacerefp->isModport()) {
-                VSymEnt* const foundp = ifaceSymp->findIdFallback(ifacerefp->modportName());
-                bool ok = false;
-                if (foundp) {
-                    if (AstModport* const modportp = VN_CAST(foundp->nodep(), Modport)) {
-                        UINFO(4, "Link Modport: " << modportp);
-                        ifacerefp->modportp(modportp);
-                        ifOrPortSymp = foundp;
-                        ok = true;
-                    }
-                }
-                if (!ok) {
-                    const string suggest = suggestSymFallback(ifaceSymp, ifacerefp->modportName(),
-                                                              LinkNodeMatcherModport{});
-                    ifacerefp->modportFileline()->v3error(
-                        "Modport not found under interface "
-                        << ifacerefp->prettyNameQ(ifacerefp->ifaceName()) << ": "
-                        << ifacerefp->prettyNameQ(ifacerefp->modportName()) << '\n'
-                        << (suggest.empty() ? "" : ifacerefp->warnMore() + suggest));
+                if (VSymEnt* const foundp = linkModport(ifacerefp, ifaceSymp)) {
+                    ifOrPortSymp = foundp;
                 }
             }
             // Alias won't expand until interfaces and modport names are known; see notes at top
@@ -10926,6 +10929,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
     void visit(AstIfaceRefDType* nodep) override {
         if (nodep->user3SetOnce()) return;
         LINKDOT_VISIT_START();
+        // The modport of a type not of an interface variable, as of a typedef or a type
+        // parameter value, is part of the type (IEEE 1800-2023 25.9)
+        if (nodep->isModport() && !nodep->modportp() && nodep->ifaceViaCellp()
+            && m_statep->existsNodeSym(nodep->ifaceViaCellp())) {
+            m_statep->linkModport(nodep, m_statep->getNodeSym(nodep->ifaceViaCellp()));
+        }
         if (nodep->paramsp()) {
             // If there is no parameters, there is no need to visit this node.
             AstIface* const ifacep = nodep->ifacep();
