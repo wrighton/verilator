@@ -3791,10 +3791,12 @@ class SolverSmtLowering final : public V3SolverLowering {
             std::vector<DistBucket> buckets = collectDistBuckets(distp);
 
             if (buckets.empty()) {
-                // All weights are zero: dist is vacuously true (unconstrained)
-                AstConstraintExpr* const truep
-                    = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}};
-                constrExprp->replaceWith(truep);
+                // All weights are zero, and a value of total weight zero is constrained out, as
+                // is a value the list does not name (IEEE 1800-2023 18.5.3), so none is allowed
+                AstConstraintExpr* const falsep
+                    = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitFalse{}}};
+                falsep->isSoft(constrExprp->isSoft());
+                constrExprp->replaceWith(falsep);
                 VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
                 continue;
             }
