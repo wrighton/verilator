@@ -87,7 +87,8 @@ module t (
       `checkd(passes[6], vacuous);
       `checkd(passes[7], 0);
       `checkd(covers[0], 0);
-      `checkd(covers[1], 0);
+      // A cover runs its pass statement on a vacuous success too
+      `checkd(covers[1], vacuous);
       `checkd(fails[0], exp_fails);
       `checkd(fails[1], 100);
       `checkd(ref_fails[1], 45);
