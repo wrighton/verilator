@@ -1296,24 +1296,23 @@ public:
     bool cleanOut() const override { V3ERROR_NA_RETURN(true); }
 };
 class AstCvtArrayToArray final : public AstNodeExpr {
-    // Copy/Cast from dynamic/unpacked types to dynamic/unpacked types
+    // Copy/Cast from dynamic/unpacked types to dynamic/unpacked types through their generic
+    // stream (IEEE 1800-2023 11.4.14)
     // @astgen op1 := fromp : AstNodeExpr
 private:
     const bool m_reverse;  // whether ordering gets reversed in this operation (ex: {<<{expr}})
     const int m_blockSize;  // num bits per block in a streaming operation (ex: 4 in {<<4{expr}}))
-    const int m_dstElementBits;  // num bits in lhs (ex: 8 if to byte-queue, 1 if to bit-queue)
-    const int m_srcElementBits;  // num bits in rhs (ex 8 if from byte-queue, 1 if from bit-queue)
+    const bool m_unpack;  // whether a stream target undoes the reversal (ex: {<<4{dst}} = src)
 
 public:
     // cppcheck-suppress constParameterPointer
     // cppcheck-suppress constParameterCallback
     AstCvtArrayToArray(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp, bool reverse,
-                       int blockSize, int dstElementBits, int srcElementBits)
+                       int blockSize, bool unpack = false)
         : ASTGEN_SUPER_CvtArrayToArray(fl)
         , m_reverse{reverse}
         , m_blockSize{blockSize}
-        , m_dstElementBits{dstElementBits}
-        , m_srcElementBits{srcElementBits} {
+        , m_unpack{unpack} {
         this->fromp(fromp);
         dtypeFrom(dtp);
     }
@@ -1321,8 +1320,7 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstCvtArrayToArray* const sp = VN_DBG_AS(samep, CvtArrayToArray);
         return reverse() == sp->reverse() && blockSize() == sp->blockSize()
-               && dstElementBits() == sp->dstElementBits()
-               && srcElementBits() == sp->srcElementBits();
+               && unpack() == sp->unpack();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1331,25 +1329,27 @@ public:
     bool cleanOut() const override { return true; }
     bool reverse() const { return m_reverse; }
     int blockSize() const { return m_blockSize; }
-    int dstElementBits() const { return m_dstElementBits; }
-    int srcElementBits() const { return m_srcElementBits; }
+    bool unpack() const { return m_unpack; }
 };
 class AstCvtArrayToPacked final : public AstNodeExpr {
     // Cast from dynamic queue data type to packed array
     // @astgen op1 := fromp : AstNodeExpr
     const int m_packedWidth;  // Width the source is left-justified in, kept if dtype narrows
+    const bool m_unpack;  // whether a stream target unpacks it, needing its bits (ex: {>>{d}} = q)
 public:
     // cppcheck-suppress constParameterPointer
     // cppcheck-suppress constParameterCallback
-    AstCvtArrayToPacked(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp)
+    AstCvtArrayToPacked(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp, bool unpack = false)
         : ASTGEN_SUPER_CvtArrayToPacked(fl)
-        , m_packedWidth{dtp->widthMin()} {
+        , m_packedWidth{dtp->widthMin()}
+        , m_unpack{unpack} {
         this->fromp(fromp);
         dtypeFrom(dtp);
     }
     ASTGEN_MEMBERS_AstCvtArrayToPacked;
     bool sameNode(const AstNode* samep) const override {
-        return packedWidth() == VN_DBG_AS(samep, CvtArrayToPacked)->packedWidth();
+        const AstCvtArrayToPacked* const sp = VN_DBG_AS(samep, CvtArrayToPacked);
+        return packedWidth() == sp->packedWidth() && unpack() == sp->unpack();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
@@ -1357,6 +1357,7 @@ public:
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
     int packedWidth() const { return m_packedWidth; }
+    bool unpack() const { return m_unpack; }
 };
 class AstCvtArrayToString final : public AstNodeExpr {
     // Cast from a dynamic array, queue or unpacked array of bytes to string

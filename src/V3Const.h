@@ -52,12 +52,20 @@ public:
     // Only the current node and lower, with special SenTree optimization
     // Return new node that may have replaced nodep
     static AstNode* constifyExpensiveEdit(AstNode* nodep) VL_MT_DISABLED;
-    // Append the leaves of a value to 'termps' leftmost first: the elements and members of an
-    // unpacked array or struct, selected from copies of it that warn if impure and 'warnImpure',
-    // else the value itself, as its 64 bits if a real and 'packReal'
+    // Append the leaves of a value to 'termps' leftmost first, as its generic stream takes them
+    // (IEEE 1800-2023 11.4.14.1): the elements and members of an unpacked array or struct, those
+    // of a constant array, or else selected from copies of it that warn if impure and
+    // 'warnImpure', else the value itself, as its 64 bits if a real and 'packReal'
     static void collectFixedAggregateTerms(VNDeleter& deleter, AstNodeExpr* fromp,
                                            std::vector<AstNodeExpr*>& termps, bool packReal,
                                            bool warnImpure = true) VL_MT_DISABLED;
+    // Return the re-ordering with which a '<<' stream target unpacks the bits it takes from its
+    // source (IEEE 1800-2023 11.4.14.3), given 'streamp', the re-ordering that packs them
+    static AstNodeExpr* makeStreamUnpack(AstStreamL* streamp) VL_MT_DISABLED;
+    // Return the width of the whole elements in which a queue or dynamic array stream target
+    // takes all of its source (IEEE 1800-2023 11.4.14.4, 6.24.3): those of its first dimension
+    // that is not a queue or dynamic array, or 0 if they are not of a fixed size
+    static int streamWholeWidth(const AstNodeDType* dtypep) VL_MT_DISABLED;
 };
 
 #endif  // Guard

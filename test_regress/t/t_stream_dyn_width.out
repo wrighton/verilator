@@ -1,0 +1,13 @@
+%Warning: t/t_stream_dyn_width.v:34: Stream target requires 15 bits, but source expression only provides 0 bits, zero-filled (IEEE 1800-2023 11.4.14.3)
+%Warning: t/t_stream_dyn_width.v:36: Stream target requires 16 bits, but source expression only provides 0 bits, zero-filled (IEEE 1800-2023 11.4.14.3)
+%Warning: t/t_stream_dyn_width.v:47: Stream target requires 15 bits, but source expression only provides 8 bits, zero-filled (IEEE 1800-2023 11.4.14.3)
+%Warning: t/t_stream_dyn_width.v:49: Stream target requires 16 bits, but source expression only provides 8 bits, zero-filled (IEEE 1800-2023 11.4.14.3)
+%Warning: t/t_stream_dyn_width.v:53: Stream target requires 18 bits, but source expression only provides 8 bits, zero-filled (IEEE 1800-2023 11.4.14.3)
+%Warning: t/t_stream_dyn_width.v:101: Target fixed size variable (7 bits) is narrower than the stream (16 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:104: Target fixed size variable (7 bits) is narrower than the stream (16 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:106: Target fixed size variable (12 bits) is narrower than the stream (16 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:117: Target fixed size variable (96 bits) is narrower than the stream (128 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:121: Target fixed size variable (48 bits) is narrower than the stream (64 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:193: Target fixed size variable (24 bits) is narrower than the stream (32 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+%Warning: t/t_stream_dyn_width.v:220: Target fixed size variable (24 bits) is narrower than the stream (32 bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)
+*-* All Finished *-*

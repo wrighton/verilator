@@ -11,6 +11,9 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
+# A stream with a slice of 2**31 bits or more must not hang
+test.timeout(300)
+
 test.compile()
 
 test.execute()

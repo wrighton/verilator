@@ -4139,6 +4139,51 @@ void Verilated::queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE
     VL_WARN_MT("", 0, "", msg.c_str());
 }
 
+// The source locations at which a run-time warning of a stream has been given
+struct VlStreamWarned final {
+    VerilatedMutex m_mutex;  // Protects m_sites
+    std::set<std::pair<std::string, int>> m_sites VL_GUARDED_BY(m_mutex);  // filename, line
+};
+
+// Issue a run-time warning of a stream at a source location only the first time there
+static void vl_stream_warn_once(const char* filename, int linenum,
+                                const std::string& msg) VL_MT_SAFE {
+    static VlStreamWarned s_warned;
+    {
+        const VerilatedLockGuard lock{s_warned.m_mutex};
+        if (!s_warned.m_sites.emplace(filename, linenum).second) return;
+    }
+    VL_WARN_MT(filename, linenum, "", msg.c_str());
+}
+
+void Verilated::streamWholeWarning(const char* filename, int linenum, int bits,
+                                   int wholeBits) VL_MT_SAFE {
+    // Slowpath - Called only when a stream target takes a source of other than whole elements
+    vl_stream_warn_once(filename, linenum,
+                        "Stream target of whole elements takes a source of "s
+                            + std::to_string(bits) + " bits, zero-filled to "
+                            + std::to_string(wholeBits)
+                            + " bits (IEEE 1800-2023 11.4.14.4, 6.24.3)");
+}
+
+void Verilated::streamShortWarning(const char* filename, int linenum, int bits,
+                                   int neededBits) VL_MT_SAFE {
+    // Slowpath - Called only when a stream target takes a source of fewer bits than it needs
+    vl_stream_warn_once(filename, linenum,
+                        "Stream target requires "s + std::to_string(neededBits)
+                            + " bits, but source expression only provides " + std::to_string(bits)
+                            + " bits, zero-filled (IEEE 1800-2023 11.4.14.3)");
+}
+
+void Verilated::streamWideWarning(const char* filename, int linenum, int bits,
+                                  int fixedBits) VL_MT_SAFE {
+    // Slowpath - Called only when a stream source is wider than its fixed-size target
+    vl_stream_warn_once(filename, linenum,
+                        "Target fixed size variable ("s + std::to_string(fixedBits)
+                            + " bits) is narrower than the stream (" + std::to_string(bits)
+                            + " bits), taking its leftmost bits (IEEE 1800-2023 11.4.14)");
+}
+
 void Verilated::scTimePrecisionError(int sc_prec, int vl_prec) VL_MT_SAFE {
     std::ostringstream msg;
     msg << "SystemC's sc_set_time_resolution is 10^-" << sc_prec

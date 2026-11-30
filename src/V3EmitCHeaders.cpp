@@ -27,6 +27,7 @@
 #include <cstdint>
 #include <set>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -35,6 +36,8 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // Internal EmitC implementation
 
 class EmitCHeader final : public EmitCBaseVisitorConst {
+    // Unpacked structures that bit-stream conversions move, which get stream methods
+    const std::unordered_set<const AstNodeDType*>& m_streamedps;
     V3UniqueNames m_names;  // Generates unique names
     VMemberMap m_memberMap;  // Finds members of classes
     // METHODS
@@ -489,10 +492,57 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         }
         puts("return false;\n");
         puts("}\n");
+        if (m_streamedps.count(sdtypep)) emitStreamMethods(sdtypep);
         puts("};\n");
         puts("template <>\n");
         putns(sdtypep, "struct VlIsCustomStruct<" + EmitCUtil::prefixNameProtect(sdtypep)
                            + "> : public std::true_type {};\n");
+    }
+    // Add the unpacked structures in a value of 'dtypep' to 'streamedps'
+    static void addStreamedStructs(const AstNodeDType* dtypep,
+                                   std::unordered_set<const AstNodeDType*>& streamedps) {
+        dtypep = dtypep->skipRefp();
+        const AstStructDType* const sdtypep = VN_CAST(dtypep, StructDType);
+        if (dtypep->isNonPackedArray()) {
+            addStreamedStructs(dtypep->subDTypep(), streamedps);
+        } else if (sdtypep && !sdtypep->packed() && streamedps.insert(sdtypep).second) {
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                addStreamedStructs(itemp->dtypep(), streamedps);
+            }
+        }
+    }
+    // Methods for the bit-stream walker in verilated_funcs.h to move an unpacked structure's
+    // members to or from a stream, in declaration order (IEEE 1800-2023 11.4.14.1). Templates, so
+    // they compile only if used.
+    void emitStreamMethods(const AstNodeUOrStructDType* sdtypep) {
+        // Whether a member has a dynamically sized part, so the stream has no fixed width, and
+        // then the width of the stream
+        putns(sdtypep, "\nstatic constexpr bool _vl_stream_dynamic = "s
+                           + (sdtypep->isStreamableFixedAggregate() ? "false" : "true") + ";\n");
+        puts("template <typename T_Int = int>\n");
+        puts("T_Int _vl_stream_width() const {\n");
+        puts("return 0");
+        for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+            putns(itemp, " + _vl_stream_bits(" + itemp->nameProtect() + ", "
+                             + EmitCUtil::streamLayout(itemp->dtypep()).second + ")");
+        }
+        puts(";\n}\n");
+        putns(sdtypep, "template <typename T_Stream>\n");
+        puts("void _vl_stream_put(T_Stream& out, int& pos) const {\n");
+        for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+            const std::pair<string, string> layout = EmitCUtil::streamLayout(itemp->dtypep());
+            putns(itemp, "_vl_stream_pack<" + layout.first + ", 0>(out, pos, " + layout.second
+                             + ", " + itemp->nameProtect() + ");\n");
+        }
+        puts("}\n");
+        putns(sdtypep, "template <typename T_Stream>\n");
+        puts("void _vl_stream_get(const T_Stream& from, int& pos) {\n");
+        for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+            const std::pair<string, string> layout = EmitCUtil::streamLayout(itemp->dtypep());
+            putns(itemp, "_vl_stream_unpack<" + layout.first + ", 0>(" + itemp->nameProtect()
+                             + ", from, pos, " + layout.second + ");\n");
+        }
+        puts("}\n");
     }
 
     // getfunc: VL_ASSIGNSEL_XX(rbits, obits, off, lhsdata, rhsdata);
@@ -732,7 +782,9 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
     // VISITORS
     void visit(AstNode* nodep) override { nodep->v3fatalSrc("Unused"); }  // LCOV_EXCL_LINE
 
-    explicit EmitCHeader(const AstNodeModule* modp) {
+    EmitCHeader(const AstNodeModule* modp,
+                const std::unordered_set<const AstNodeDType*>& streamedps)
+        : m_streamedps{streamedps} {
         UINFO(5, "  Emitting header for " << EmitCUtil::prefixNameProtect(modp));
 
         // Open output file
@@ -783,7 +835,32 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
     ~EmitCHeader() override = default;
 
 public:
-    static void main(const AstNodeModule* modp) { const EmitCHeader emitCHeader{modp}; }
+    static void main(const AstNodeModule* modp,
+                     const std::unordered_set<const AstNodeDType*>& streamedps) {
+        const EmitCHeader emitCHeader{modp, streamedps};
+    }
+    // The unpacked structures that bit-stream conversions move, whose generated classes need
+    // stream methods for the walker in verilated_funcs.h. The conversions may be in any module,
+    // class or package, and the structures are emitted with whichever declares them, so the
+    // whole netlist is searched, once.
+    static std::unordered_set<const AstNodeDType*> streamedStructs() {
+        std::unordered_set<const AstNodeDType*> streamedps;
+        v3Global.rootp()->foreach([&](const AstNodeExpr* nodep) {
+            const AstNodeExpr* fromp = nullptr;
+            if (const AstCvtArrayToPacked* const cvtp = VN_CAST(nodep, CvtArrayToPacked)) {
+                fromp = cvtp->fromp();
+            } else if (const AstCvtPackedToArray* const cvtp = VN_CAST(nodep, CvtPackedToArray)) {
+                fromp = cvtp->fromp();
+            } else if (const AstCvtArrayToArray* const cvtp = VN_CAST(nodep, CvtArrayToArray)) {
+                fromp = cvtp->fromp();
+            } else {
+                return;
+            }
+            addStreamedStructs(nodep->dtypep(), streamedps);
+            addStreamedStructs(fromp->dtypep(), streamedps);
+        });
+        return streamedps;
+    }
 };
 
 //######################################################################
@@ -792,11 +869,12 @@ public:
 void V3EmitC::emitcHeaders() {
     UINFO(2, __FUNCTION__ << ":");
 
+    const std::unordered_set<const AstNodeDType*> streamedps = EmitCHeader::streamedStructs();
     // Process each module in turn
     for (const AstNode* const nodep : v3Global.rootp()->modulespList()) {
         if (VN_IS(nodep, Class)) continue;  // Declared with the ClassPackage
         const AstNodeModule* const modp = VN_AS(nodep, NodeModule);
         if (modp->isConstPool()) continue;  // Emitted by V3EmitCConstPool
-        EmitCHeader::main(modp);
+        EmitCHeader::main(modp, streamedps);
     }
 }

@@ -1099,7 +1099,9 @@ Summary:
 
    Rarely needed. Disable converting assignments of whole unpacked arrays into
    assignments of the individual elements. Signals that are accessed from
-   SystemC are always converted.
+   SystemC are always converted. An assignment to a slice of an unpacked
+   array, including a stream into one, writes only the elements of the slice
+   either way.
 
 .. option:: -fno-split
 
@@ -1140,7 +1142,8 @@ Summary:
 
    Rarely needed. Set the maximum array size (number of elements) for slice
    optimization to avoid excessive memory usage. Defaults to 256. A value
-   of 0 removes the limit.
+   of 0 removes the limit. An assignment to a slice of an unpacked array
+   writes only the elements of the slice either way.
 
 .. option:: --func-recursion-depth <value>
 

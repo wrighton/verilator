@@ -11,7 +11,7 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-# Dumps also cover AstCvtArrayToPacked::dump and dumpJson
+# Dumps also cover AstCvtArrayToPacked and AstCvtArrayToArray dump and dumpJson
 test.compile(verilator_flags2=["--dump-tree", "--dump-tree-json"])
 
 test.execute()

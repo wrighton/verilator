@@ -31,79 +31,97 @@
                               : ... note: In instance 't'
    19 |     packed_data_32 = {<<4'bx{byte_in}};
       |                       ^~
-%Error: t/t_stream_bad.v:24:31: Streaming concatenation cannot be connected to 'inout' port (IEEE 1800-2023 11.4.14)
+%Warning-WIDTHEXPAND: t/t_stream_bad.v:28:15: Stream target requires 16 bits, but source expression only provides 8 bits (IEEE 1800-2023 11.4.14.3)
+                                            : ... note: In instance 't'
+   28 |     {>>{nar}} = w8;
+      |               ^
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Warning-WIDTHEXPAND: t/t_stream_bad.v:29:21: Stream target requires 16 bits, but source expression only provides 8 bits (IEEE 1800-2023 11.4.14.3)
+                                            : ... note: In instance 't'
+   29 |     {>>{nar3[1:2]}} = w8;
+      |                     ^
+%Error: t/t_stream_bad.v:34:31: Streaming concatenation cannot be connected to 'inout' port (IEEE 1800-2023 11.4.14)
                               : ... note: In instance 't'
-   24 |   sub_inout i_sub_inout (.io({>>{io_bus}}));
+   34 |   sub_inout i_sub_inout (.io({>>{io_bus}}));
       |                               ^~
-%Error: t/t_stream_bad.v:29:26: Streaming concatenation cannot be connected to 'ref' port (IEEE 1800-2023 11.4.14)
+%Error: t/t_stream_bad.v:39:26: Streaming concatenation cannot be connected to 'ref' port (IEEE 1800-2023 11.4.14)
                               : ... note: In instance 't'
-   29 |   sub_ref i_sub_ref (.r({>>{ref_var}}));
+   39 |   sub_ref i_sub_ref (.r({>>{ref_var}}));
       |                          ^~
-%Error: t/t_stream_bad.v:48:16: Streaming concatenation assigned to 'byte$[int]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:40:30: Streaming concatenation assigned to 'byte$[int]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   48 |     assoc_dest = {>>{source_q}};
+   40 |   sub_assoc i_sub_assoc (.p({>>{ref_var}}));
+      |                              ^~
+%Error: t/t_stream_bad.v:41:28: Streaming concatenation assigned to 'byte$[*]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+                              : ... note: In instance 't'
+   41 |   sub_wild i_sub_wild (.p({>>{ref_var}}));
+      |                            ^~
+%Error: t/t_stream_bad.v:60:16: Streaming concatenation assigned to 'byte$[int]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+                              : ... note: In instance 't'
+   60 |     assoc_dest = {>>{source_q}};
       |                ^
-%Error: t/t_stream_bad.v:49:16: Streaming concatenation assigned to 'byte$[int]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:61:16: Streaming concatenation assigned to 'byte$[int]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   49 |     assoc_dest = {<<8{source_d}};
+   61 |     assoc_dest = {<<8{source_d}};
       |                ^
-%Error: t/t_stream_bad.v:50:19: Streaming concatenation assigned to 'byte$[*]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:62:19: Streaming concatenation assigned to 'byte$[*]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   50 |     wildcard_dest = {<<8{source_q}};
+   62 |     wildcard_dest = {<<8{source_q}};
       |                   ^
-%Error: t/t_stream_bad.v:51:19: Streaming concatenation assigned to 'byte$[*]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:63:19: Streaming concatenation assigned to 'byte$[*]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   51 |     wildcard_dest = {>>{source_d}};
+   63 |     wildcard_dest = {>>{source_d}};
       |                   ^
-%Error: t/t_stream_bad.v:52:23: Streaming concatenation assigned to 'byte$[int]$[]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:64:23: Streaming concatenation assigned to 'byte$[int]$[]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   52 |     dyn_of_assoc_dest = {>>{source_q}};
+   64 |     dyn_of_assoc_dest = {>>{source_q}};
       |                       ^
-%Error: t/t_stream_bad.v:53:25: Streaming concatenation assigned to 'byte$[int]$[$]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:65:25: Streaming concatenation assigned to 'byte$[int]$[$]', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   53 |     queue_of_assoc_dest = {>>{source_q}};
+   65 |     queue_of_assoc_dest = {>>{source_q}};
       |                         ^
-%Error: t/t_stream_bad.v:54:16: Streaming concatenation assigned to 'class Cls', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:66:16: Streaming concatenation assigned to 'class Cls', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   54 |     class_dest = {>>{source_q}};
+   66 |     class_dest = {>>{source_q}};
       |                ^
-%Error: t/t_stream_bad.v:55:17: Streaming concatenation assigned to 'struct t.assoc_struct_t', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:67:17: Streaming concatenation assigned to 'struct t.assoc_struct_t', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   55 |     struct_dest = {>>{source_q}};
+   67 |     struct_dest = {>>{source_q}};
       |                 ^
-%Error: t/t_stream_bad.v:83:15: Streaming concatenation assigned to 'struct t.nest_assoc_t', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_bad.v:95:15: Streaming concatenation assigned to 'struct t.nest_assoc_t', but an associative array or class is illegal in the destination type (IEEE 1800-2023 6.24.3).
                               : ... note: In instance 't'
-   83 |     nest_dest = {>>{source_q}};
+   95 |     nest_dest = {>>{source_q}};
       |               ^
-%Error: t/t_stream_bad.v:99:16: Streaming concatenation assigned to 'union t.union_t', but 'union t.union_t' is not a bit-stream type (IEEE 1800-2023 11.4.14).
-                              : ... note: In instance 't'
-   99 |     union_dest = {>>{source_q}};
-      |                ^
-%Error: t/t_stream_bad.v:100:15: Streaming concatenation assigned to 'real', but 'real' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+%Error: t/t_stream_bad.v:111:16: Streaming concatenation assigned to 'union t.union_t', but 'union t.union_t' is not a bit-stream type (IEEE 1800-2023 11.4.14).
                                : ... note: In instance 't'
-  100 |     real_dest = {>>{source_q}};
+  111 |     union_dest = {>>{source_q}};
+      |                ^
+%Error: t/t_stream_bad.v:112:15: Streaming concatenation assigned to 'real', but 'real' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+                               : ... note: In instance 't'
+  112 |     real_dest = {>>{source_q}};
       |               ^
-%Error: t/t_stream_bad.v:101:16: Streaming concatenation assigned to 'event', but 'event' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+%Error: t/t_stream_bad.v:113:16: Streaming concatenation assigned to 'event', but 'event' is not a bit-stream type (IEEE 1800-2023 11.4.14).
                                : ... note: In instance 't'
-  101 |     event_dest = {>>{source_q}};
+  113 |     event_dest = {>>{source_q}};
       |                ^
-%Error-UNSUPPORTED: t/t_stream_bad.v:101:16: Assignment to and from event in statically scheduled context.
+%Error-UNSUPPORTED: t/t_stream_bad.v:113:16: Assignment to and from event in statically scheduled context.
                                            : ... note: In instance 't'
                                            : Static event scheduling won't be able to handle this.
                                            : ... Suggest move the event into a completely dynamic context, eg. a class,  and reference it only from such context.
-  101 |     event_dest = {>>{source_q}};
+  113 |     event_dest = {>>{source_q}};
       |                ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: t/t_stream_bad.v:102:19: Streaming concatenation assigned to 'real$[]', but 'real$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+%Error: t/t_stream_bad.v:114:19: Streaming concatenation assigned to 'real$[]', but 'real$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
                                : ... note: In instance 't'
-  102 |     real_dyn_dest = {>>{source_q}};
+  114 |     real_dyn_dest = {>>{source_q}};
       |                   ^
-%Error: t/t_stream_bad.v:103:22: Streaming concatenation assigned to 'chandle$[]', but 'chandle$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+%Error: t/t_stream_bad.v:115:22: Streaming concatenation assigned to 'chandle$[]', but 'chandle$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
                                : ... note: In instance 't'
-  103 |     chandle_dyn_dest = {>>{source_q}};
+  115 |     chandle_dyn_dest = {>>{source_q}};
       |                      ^
-%Error: t/t_stream_bad.v:104:20: Streaming concatenation assigned to 'event$[]', but 'event$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
+%Error: t/t_stream_bad.v:116:20: Streaming concatenation assigned to 'event$[]', but 'event$[]' is not a bit-stream type (IEEE 1800-2023 11.4.14).
                                : ... note: In instance 't'
-  104 |     event_dyn_dest = {>>{source_q}};
+  116 |     event_dyn_dest = {>>{source_q}};
       |                    ^
 %Error: Exiting due to

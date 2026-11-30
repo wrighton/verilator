@@ -38,6 +38,11 @@ module t (
     `checkh(q.size(), 2);
     `checkh(q[0], sb[7:0]);
     `checkh(q[1], sb[15:8]);
+    // A stream target undoes the re-ordering, also of a dynamically sized source
+    {<<byte{d}} = q;
+    `checkh(d.size(), 2);
+    `checkh(d[0], sb[15:8]);
+    `checkh(d[1], sb[7:0]);
   end
 
   // A stream not filling the last element is left-justified, zero-filled on the right

@@ -1778,313 +1778,16 @@ inline QData VL_STREAML_FAST_QQI(int lbits, QData ld, IData rd_log2) VL_PURE {
     return ret >> (VL_QUADSIZE - lbits);
 }
 
-template <typename T>
-inline void VL_STREAML_FAST_RQI(int lbits, VlQueue<T>& q, QData ld, IData rd_log2) VL_PURE {
-    const QData ret = VL_STREAML_FAST_QQI(lbits, ld, rd_log2);
-    q.clear();
-    const int numQData = 8 / sizeof(T);
-    const bool needsMask = sizeof(T) < 8;
-    for (int ii = numQData - 1; ii >= 0; ii--) {
-        if VL_CONSTEXPR_CXX17 (needsMask) {
-            VL_CONSTEXPR_CXX17 uint64_t mask = VL_MASK_Q(sizeof(T) * 8);
-            q.push_back(static_cast<T>(ret >> (ii * sizeof(T) * 8)) & mask);
-        } else {
-            q.push_back(static_cast<T>(ret));
-        }
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAML_FAST_RQI(int lbits, VlQueue<VlWide<N_Words>>& q, QData ld,
-                                IData rd_log2) VL_PURE {
-    const QData ret = VL_STREAML_FAST_QQI(lbits, ld, rd_log2);
-    q.clear();
-    VlWide<N_Words> value;
-    value[N_Words - 1] = static_cast<EData>(ret >> 32);
-    value[N_Words - 2] = static_cast<EData>(ret);
-    for (int i = N_Words - 3; i >= 0; i--) value[i] = 0;
-    q.push_back(value);
-}
-
-template <typename T>
-inline void VL_STREAMR_RII(int lbits, VlQueue<T>& q, IData ld, IData rd_log2) VL_PURE {
-    q.clear();
-    VL_CONSTEXPR_CXX17 int valueSize = sizeof(T);
-    if VL_CONSTEXPR_CXX17 (valueSize < 4) {
-        VL_CONSTEXPR_CXX17 int mask = VL_MASK_I(valueSize * 8);
-        // Push all bytes of the 32-bit integer, MSB first (Big-Endian)
-        VL_CONSTEXPR_CXX17 int qElementsPerWord = 4 / valueSize;
-        for (int i = 0; i < qElementsPerWord; i++) {
-            q.push_back(
-                static_cast<T>(((ld >> (qElementsPerWord - i - 1) * 8 * valueSize)) & mask));
-        }
-    } else {
-        q.push_back(static_cast<T>(ld));
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAMR_RII(int lbits, VlQueue<VlWide<N_Words>>& q, IData ld,
-                           IData rd_log2) VL_PURE {
-    q.clear();
-    VlWide<N_Words> value;
-    VL_SET_WI(value, ld);
-    q.push_back(value);
-}
-
-template <typename T>
-inline void VL_STREAMR_RQI(int lbits, VlQueue<T>& q, QData ld, IData rd_log2) VL_PURE {
-    q.clear();  // Empty the queue first
-    // If this is a queue of bytes (unsigned char)
-    if VL_CONSTEXPR_CXX17 (sizeof(T) == 1) {
-        // Push all 8 bytes of the 64-bit integer, MSB first (Big-Endian)
-        q.push_back(static_cast<T>((ld >> 56) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 48) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 40) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 32) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 24) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 16) & 0xFF));
-        q.push_back(static_cast<T>((ld >> 8) & 0xFF));
-        q.push_back(static_cast<T>(ld & 0xFF));
-    } else {
-        const int numQData = 8 / sizeof(T);
-        for (int ii = numQData - 1; ii >= 0; ii--) {
-            q.push_back(static_cast<T>(ld >> (ii * sizeof(T) * 8)));
-        }
-    }
-}
-
-template <typename T>
-inline IData VL_STREAMR_IRI(int lbits, VlQueue<T>& q, IData rd_log2) VL_PURE {
-    IData value = 0;  // Starts at 0. Out-of-range bits will remain 0.
-    const size_t len = q.size();
-
-    if VL_CONSTEXPR_CXX17 (sizeof(T) == 1) {  // If it is a queue of bytes
-        if (len > 0) value |= static_cast<IData>(q.at(0)) << 24;
-        if (len > 1) value |= static_cast<IData>(q.at(1)) << 16;
-        if (len > 2) value |= static_cast<IData>(q.at(2)) << 8;
-        if (len > 3) value |= static_cast<IData>(q.at(3));
-    } else if VL_CONSTEXPR_CXX17 (sizeof(T) == 2) {
-        if (len > 0) value |= static_cast<IData>(q.at(0)) << 16;
-        if (len > 1) value |= static_cast<IData>(q.at(1));
-    } else if VL_CONSTEXPR_CXX17 (sizeof(T) == 8) {
-        if (len > 0) value = static_cast<IData>(q.at(0));
-    } else {  // If it is a queue of larger types (e.g. ints)
-        VL_CONSTEXPR_CXX17 int shiftAmt = sizeof(T) > 4 ? 32 : 0;
-        if (len > 0) value = static_cast<IData>(q.at(0) >> shiftAmt);
-    }
-
-    return value;
-}
-
-template <typename T>
-inline IData VL_STREAMR_QRI(int lbits, VlQueue<T>& q, IData rd_log2) VL_PURE {
-    QData value = 0;
-    const size_t len = q.size();
-
-    if VL_CONSTEXPR_CXX17 (sizeof(T) == 1) {
-        // Must cast to QData BEFORE shifting to prevent 32-bit overflow!
-        if (len > 0) value |= static_cast<QData>(q.at(0)) << 56;
-        if (len > 1) value |= static_cast<QData>(q.at(1)) << 48;
-        if (len > 2) value |= static_cast<QData>(q.at(2)) << 40;
-        if (len > 3) value |= static_cast<QData>(q.at(3)) << 32;
-        if (len > 4) value |= static_cast<QData>(q.at(4)) << 24;
-        if (len > 5) value |= static_cast<QData>(q.at(5)) << 16;
-        if (len > 6) value |= static_cast<QData>(q.at(6)) << 8;
-        if (len > 7) value |= static_cast<QData>(q.at(7));
-    } else {
-        // If it is a queue of larger types (e.g. ints/longs)
-        if (len > 0) value = static_cast<QData>(q.at(0));
-    }
-
-    return value;
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAMR_RQI(int lbits, VlQueue<VlWide<N_Words>>& q, QData ld,
-                           IData rd_log2) VL_PURE {
-    q.clear();  // Empty the queue first
-    VlWide<N_Words> value;
-    VL_SET_WQ(value, ld);
-    q.push_back(value);
-}
-
-template <typename T>
-inline void VL_STREAMR_RWI(int lbits, int queueBits, VlQueue<T>& q, WDataInP const lwp,
-                           IData rd_log2) VL_PURE {
-    q.clear();  // Empty the queue first
-    if (queueBits != 8 * static_cast<int>(sizeof(T))) {
-        // Elements narrower than their storage type, push MSB first
-        for (int msb = lbits - 1; msb - queueBits + 1 >= 0; msb -= queueBits) {
-            QData value = 0;
-            for (int bit = msb; bit > msb - queueBits; --bit)
-                value = (value << 1) | ((lwp[VL_BITWORD_E(bit)] >> VL_BITBIT_E(bit)) & 1);
-            q.push_back(static_cast<T>(value));
-        }
-        return;
-    }
-    const int numWords = VL_BITWORD_E(lbits);
-    QData qdataValue = 0;
-    for (int word = numWords - 1; word >= 0; word--) {
-        VL_CONSTEXPR_CXX17 int valueSize = sizeof(T);
-        if VL_CONSTEXPR_CXX17 (valueSize < 4) {
-            VL_CONSTEXPR_CXX17 int mask = VL_MASK_I(valueSize * 8);
-            // Push all bytes of the 32-bit integer, MSB first (Big-Endian)
-            VL_CONSTEXPR_CXX17 int qElementsPerWord = 4 / valueSize;
-            for (int i = 0; i < qElementsPerWord; i++) {
-                q.push_back(static_cast<T>(
-                    ((lwp[word] >> (qElementsPerWord - i - 1) * 8 * valueSize)) & mask));
-            }
-        } else if VL_CONSTEXPR_CXX17 (sizeof(T) == 8) {
-            const int shiftAmt = (word & 0x1) << 5;
-            qdataValue |= static_cast<QData>(lwp[word]) << shiftAmt;
-            if ((word & 0x1) == 0) {
-                q.push_back(qdataValue);
-                qdataValue = 0;
-            }
-        } else {
-            q.push_back(static_cast<T>(lwp[word]));
-        }
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAMR_RWI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q,
-                           WDataInP const lwp, IData rd_log2) VL_PURE {
-    q.clear();  // Empty the queue first
-    const int numWords = VL_BITWORD_E(lbits);
-    VlWide<N_Words> value;
-    for (int ii = 0; ii < N_Words; ii++) value.at(ii) = 0;
-    for (int word = numWords - 1; word >= 0; word--) {
-        value.at(word) = lwp[word];
-        if ((word % N_Words) == 0) { q.push_back(value); }
-    }
-}
-
-template <typename T>
-inline VlQueue<T> VL_STREAMR_RRI(int lbits, const VlQueue<T> q, IData rd) VL_MT_SAFE {
-    return q;
-}
-
 inline VlQueue<std::string> VL_STREAMR_NRI(int lbits, const VlQueue<std::string>& q,
                                            IData rd) VL_MT_SAFE {
     return q;
 }
 
-template <typename T_Value, typename T_Other>
-inline void VL_STREAMR_RRI(int lbits, VlQueue<T_Value>& to_q, const VlQueue<T_Other>& from_q,
-                           IData rd) VL_MT_SAFE {
-    to_q.clear();
-    VL_CONSTEXPR_CXX17 size_t otherSize = sizeof(T_Other);
-    VL_CONSTEXPR_CXX17 size_t sizeOfThis = sizeof(T_Value);
-    T_Value temp = 0;
-    if (otherSize > sizeOfThis) {
-        for (auto val : from_q) {
-            for (int ii = otherSize / sizeOfThis - 1; ii >= 0; ii--) {
-                temp = (static_cast<T_Value>(val >> (ii * 8 * sizeOfThis)));
-                to_q.push_back(temp);
-            }
-        }
-    } else {
-        // How many of the other element fits in this element.
-        size_t otherInElement = sizeOfThis / otherSize - 1;
-        for (auto val : from_q) {
-            // Shift the element into the correct position and merge
-            temp |= (static_cast<T_Value>(val) << (otherInElement * 8 * otherSize));
-            otherInElement--;
-            if (otherInElement == -1) {
-                to_q.push_back(temp);
-                temp = 0;
-                otherInElement = sizeOfThis - 1;
-            }
-        }
-        // Push any remaining leftover elements (upper bits will remain zero-padded)
-        if (otherInElement < sizeOfThis - 1) { to_q.push_back(temp); }
-    }
-}
-
-template <typename T_Other, std::size_t N_Words>
-inline void VL_STREAMR_RRI(int lbits, VlQueue<VlWide<N_Words>>& to_q,
-                           const VlQueue<T_Other>& from_q, IData rd) VL_MT_SAFE {
-    to_q.clear();
-
-    VL_CONSTEXPR_CXX17 size_t otherSize = sizeof(T_Other);
-    VL_CONSTEXPR_CXX17 size_t sizeOfThis = 4 * N_Words;
-    VL_CONSTEXPR_CXX17 int numOtherInWord = 4 / otherSize;
-    VlWide<N_Words> temp;
-    for (int ii = 0; ii < N_Words; ii++) { temp.at(ii) = 0; }
-    if VL_CONSTEXPR_CXX17 (numOtherInWord > 0) {
-        size_t elementCount = sizeOfThis - 1;
-        for (auto val : from_q) {
-            temp.at((elementCount / numOtherInWord) % N_Words)
-                |= (static_cast<EData>(val) << (elementCount * 8 * otherSize));
-            elementCount--;
-            // If we've collected enough elements for the target type, push and reset
-            if (elementCount == -1) {
-                to_q.push_back(temp);
-                for (int ii = 0; ii < N_Words; ii++) { temp.at(ii) = 0; }
-                elementCount = sizeOfThis - 1;
-            }
-        }
-        // Push any remaining leftover elements (upper bits will remain zero-padded)
-        if (elementCount < sizeOfThis - 1) { to_q.push_back(temp); }
-    } else {  //QData
-        size_t wordCount = N_Words - 1;
-        for (auto val : from_q) {
-            temp.at(wordCount % N_Words) = (static_cast<EData>(static_cast<QData>(val) >> 32));
-            wordCount--;
-            if (wordCount == -1) {
-                to_q.push_back(temp);
-                for (int ii = 0; ii < N_Words; ii++) { temp.at(ii) = 0; }
-                wordCount = N_Words - 1;
-            }
-            temp.at(wordCount % N_Words) = (static_cast<EData>(val));
-            wordCount--;
-            if (wordCount == -1) {
-                to_q.push_back(temp);
-                for (int ii = 0; ii < N_Words; ii++) { temp.at(ii) = 0; }
-                wordCount = N_Words - 1;
-            }
-        }
-        // Push any remaining leftover elements (upper bits will remain zero-padded)
-        if (wordCount < N_Words - 1) { to_q.push_back(temp); }
-    }
-}
-
-template <typename T_Value, std::size_t N_Words>
-inline void VL_STREAMR_RRI(int lbits, VlQueue<T_Value>& to_q,
-                           const VlQueue<VlWide<N_Words>>& from_q, IData rd) VL_MT_SAFE {
-    to_q.clear();
-
-    VL_CONSTEXPR_CXX17 size_t sizeOfThis = sizeof(T_Value);
-    T_Value temp = 0;
-    for (auto val : from_q) {
-        if VL_CONSTEXPR_CXX17 (sizeof(T_Value) == 8) {
-            // iterate backwards because queues are msb first
-            for (int wordIndex = N_Words - 1; wordIndex >= 0; wordIndex -= 2) {
-                temp |= (static_cast<T_Value>(val.at(wordIndex)) << 32);
-                if (wordIndex - 1 >= 0) { temp |= (static_cast<T_Value>(val.at(wordIndex - 1))); }
-                to_q.push_back(temp);
-                temp = 0;
-            }
-        } else {
-            //iterate backwards because queues are msb first
-            for (int wordIndex = N_Words - 1; wordIndex >= 0; wordIndex--) {
-                for (int elemInWord = sizeof(EData) / sizeOfThis - 1; elemInWord >= 0;
-                     elemInWord--) {
-                    temp
-                        = (static_cast<T_Value>(val.at(wordIndex) >> elemInWord * 8 * sizeOfThis));
-                    to_q.push_back(temp);
-                }
-            }
-        }
-    }
-}
-
 // Regular "slow" streaming operators
 inline IData VL_STREAML_III(int lbits, IData ld, IData rd) VL_PURE {
     IData ret = 0;
-    // Slice size should never exceed the lhs width
+    // A slice wider than the value is one block (IEEE 1800-2023 11.4.14.2)
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
     const IData mask = VL_MASK_I(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
@@ -2094,116 +1797,10 @@ inline IData VL_STREAML_III(int lbits, IData ld, IData rd) VL_PURE {
     return ret;
 }
 
-template <typename T>
-inline VlQueue<T> VL_STREAML_RRI(int lbitsIn, const VlQueue<T> q, IData rd) VL_MT_SAFE {
-    // TODO this function needs to have a temp variable made in verilator and passed in.
-    // dynamicly make our "temp variable"
-    // lbitsIn is always 0
-    VlQueue<T> out_queue;
-    const int lbits = q.size() * 8 * sizeof(T);
-    out_queue.renew(q.size());
-    VL_CONSTEXPR_CXX17 unsigned int moduloMask = 8 * sizeof(T) - 1;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        for (int sbit = 0; sbit < ssize && sbit < lbits - istart; ++sbit) {
-
-            const int qIndex = (ostart + sbit) / (8 * sizeof(T));
-            const int shiftLeft = (istart + sbit) & moduloMask;
-            const int shiftRight = ((ostart + sbit) & moduloMask);
-            const T bit = ((q.at(qIndex)) >> shiftRight & 1) << shiftLeft;
-            const int writeIndx = (istart + sbit) / (8 * sizeof(T));
-            out_queue.atWrite(writeIndx) |= bit;
-        }
-    }
-
-    return out_queue;
-}
-
-template <std::size_t N_Words>
-inline VlQueue<VlWide<N_Words>> VL_STREAML_RRI(int lbitsIn, const VlQueue<VlWide<N_Words>> q,
-                                               IData rd) VL_MT_SAFE {
-    // TODO this function needs to have a temp variable.
-    // dynamicly make our "temp variable"
-    // lbitsIn is always zero
-    const int lbits = q.size() * 8 * sizeof(IData) * N_Words;
-    VL_CONSTEXPR_CXX17 int sizeOfElement = 8 * sizeof(IData) * N_Words;
-    VlQueue<VlWide<N_Words>> out_queue;
-    out_queue.renew(q.size());
-    VL_CONSTEXPR_CXX17 unsigned int moduloMask = sizeOfElement - 1;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        for (int sbit = 0; sbit < ssize && sbit < lbits - istart; ++sbit) {
-
-            const int qIndex = (ostart + sbit) / (sizeOfElement);
-            const int shiftLeftTotal = (istart + sbit) & moduloMask;
-            const int shiftRightTotal = ((ostart + sbit) & moduloMask);
-            const int shiftRight = VL_MASK_I(shiftRightTotal);
-            const int wordIn = VL_BITWORD_E(shiftRightTotal);
-            const int shiftLeft = VL_MASK_I(shiftLeftTotal);
-            const int wordOut = VL_BITWORD_E(shiftLeftTotal);
-            const EData bit = ((q.at(qIndex).at(wordIn)) >> shiftRight & 1) << shiftLeft;
-            const int writeIndx = (istart + sbit) / (sizeOfElement);
-            out_queue.atWrite(writeIndx).at(wordOut) |= bit;
-        }
-    }
-
-    return out_queue;
-}
-
-template <typename T>
-inline void VL_STREAML_RII(int lbits, int queueBits, VlQueue<T>& q, IData ld,
-                           IData rd) VL_MT_SAFE {
-
-    IData ret = 0;
-    if (lbits < queueBits) lbits = queueBits;
-    // Slice size should never exceed the lhs width
-    const IData mask = VL_MASK_I(rd);
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        ret |= ((ld >> istart) & mask) << ostart;
-    }
-    q.clear();
-    VL_CONSTEXPR_CXX17 int numBitsPerQElem = sizeof(T) * 8;
-    const bool needsMask = sizeof(T) < 4;
-    VL_CONSTEXPR_CXX17 int elementMask = VL_MASK_I(numBitsPerQElem * needsMask);
-    VL_CONSTEXPR_CXX17 int qElementPerWord = numBitsPerQElem < 32 ? 32 / numBitsPerQElem : 1;
-    for (int i = 0; i < qElementPerWord; i++) {
-        if VL_CONSTEXPR_CXX17 (needsMask) {
-            q.push_back(static_cast<T>(((ret >> (qElementPerWord - i - 1) * numBitsPerQElem))
-                                       & elementMask));
-        } else {
-            q.push_back(static_cast<T>((ret)));
-        }
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAML_RII(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q, IData ld,
-                           IData rd) VL_MT_SAFE {
-    if (lbits < queueBits) lbits = queueBits;
-    IData ret = 0;
-    // Slice size should never exceed the lhs width
-    const IData mask = VL_MASK_I(rd);
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        ret |= ((ld >> istart) & mask) << ostart;
-    }
-    q.clear();
-    VlWide<N_Words> value;
-    value[0] = ret;
-    VL_MEMSET_ZERO_W(value + 1, N_Words - 1);
-    q.push_back(value);
-}
-
 inline QData VL_STREAML_QQI(int lbits, QData ld, IData rd) VL_PURE {
     QData ret = 0;
-    // Slice size should never exceed the lhs width
+    // A slice wider than the value is one block (IEEE 1800-2023 11.4.14.2)
+    if (rd > static_cast<IData>(lbits)) rd = lbits;
     const QData mask = VL_MASK_Q(rd);
     for (int istart = 0; istart < lbits; istart += rd) {
         int ostart = lbits - rd - istart;
@@ -2216,10 +1813,11 @@ inline QData VL_STREAML_QQI(int lbits, QData ld, IData rd) VL_PURE {
 inline WDataOutP VL_STREAML_WWI(int lbits, WDataOutP owp, WDataInP const lwp,
                                 IData rd) VL_MT_SAFE {
     VL_ZERO_W(lbits, owp);
-    // Slice size should never exceed the lhs width
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
+    // A slice wider than the value is one block (IEEE 1800-2023 11.4.14.2), so the step stays
+    // within the value
+    const int ssize = (rd < static_cast<IData>(lbits)) ? static_cast<int>(rd) : lbits;
+    for (int istart = 0; istart < lbits; istart += ssize) {
+        int ostart = lbits - ssize - istart;
         ostart = ostart > 0 ? ostart : 0;
         for (int sbit = 0; sbit < ssize && sbit < lbits - istart; ++sbit) {
             // Extract a single bit from lwp and shift it to the correct
@@ -2229,270 +1827,6 @@ inline WDataOutP VL_STREAML_WWI(int lbits, WDataOutP owp, WDataInP const lwp,
             owp[VL_BITWORD_E(ostart + sbit)] |= bit;
         }
     }
-    return owp;
-}
-
-template <typename T>
-inline void VL_STREAML_RWI(int lbits, int queueBits, VlQueue<T>& q, WDataInP const lwp,
-                           IData rd) VL_MT_SAFE {
-    const bool needsMask = sizeof(T) < 4;
-    VL_CONSTEXPR_CXX17 int numBitsInT = 8 * sizeof(T);
-    VL_CONSTEXPR_CXX17 int mask = VL_MASK_I(numBitsInT * needsMask);
-    q.renew(lbits / numBitsInT);
-    // Bits are OR-ed in below, but renew() fills with the possibly randomized default
-    for (int i = 0; i < lbits / numBitsInT; ++i) q.atWrite(i) = 0;
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
-    for (int istart = 0; istart < lbits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        for (int sbit = 0; sbit < ssize && sbit < lbits - istart; ++sbit) {
-            const EData bit = (VL_BITRSHIFT_W(lwp, (istart + sbit)) & 1)
-                              << VL_BITBIT_E(ostart + sbit);
-            int qIndex = istart / numBitsInT;
-            if VL_CONSTEXPR_CXX17 (needsMask) {
-                int elementInWord = VL_BITBIT_I(ostart + sbit) / numBitsInT;
-                elementInWord *= numBitsInT;
-                q.atWrite(qIndex) |= (bit >> elementInWord) & mask;
-            } else if VL_CONSTEXPR_CXX17 (sizeof(T) > 4) {
-                int wordInElement = VL_BITBIT_Q(ostart) > 32;
-                wordInElement *= 32;
-                q.atWrite(qIndex) |= static_cast<T>(bit) << wordInElement;
-            } else {
-                q.atWrite(qIndex) |= (bit);
-            }
-        }
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_STREAML_RWI(int lbits, int queueBits, VlQueue<VlWide<N_Words>>& q,
-                           WDataInP const lwp, IData rd) VL_MT_SAFE {
-    VL_CONSTEXPR_CXX17 int numBitsInT = 4 * N_Words * 8;
-    const int ibits = lbits;  // Padding the destination must not extend source reads
-    if (lbits < queueBits) lbits = queueBits;  // If queue is larger than the rhs
-    const int leftOver = (lbits % numBitsInT) > 0;
-    q.renew(lbits / numBitsInT + leftOver);
-    // Bits are OR-ed in below, but renew() fills with the possibly randomized default
-    for (int i = 0; i < lbits / numBitsInT + leftOver; ++i) {
-        for (int w = 0; w < N_Words; ++w) q.atWrite(i).at(w) = 0;
-    }
-    const int ssize = (rd < static_cast<IData>(lbits)) ? rd : (static_cast<IData>(lbits));
-    for (int istart = 0; istart < ibits; istart += rd) {
-        int ostart = lbits - rd - istart;
-        ostart = ostart > 0 ? ostart : 0;
-        for (int sbit = 0; sbit < ssize && sbit < ibits - istart; ++sbit) {
-            const EData bit = (VL_BITRSHIFT_W(lwp, (istart + sbit)) & 1)
-                              << VL_BITBIT_E(ostart + sbit);
-            int qIndex = istart / numBitsInT;
-            int wordInWide = VL_BITWORD_E(ostart % numBitsInT);
-            q.atWrite(qIndex).at(wordInWide) |= (bit);
-        }
-    }
-}
-
-// The first obits bits of a queue or dynamic array of lbits wide elements, left-aligned and
-// filled with zero bits on the right (IEEE 1800-2023 11.4.14, 11.4.14.3)
-template <typename T_Ret, typename T_Elem>
-inline T_Ret _vl_pack_r(int obits, int lbits, const VlQueue<T_Elem>& q) {
-    T_Ret ret = 0;
-    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
-        // Lowest bit of the element in the result, negative if only its upper bits fit
-        const int lsb = obits - (i + 1) * lbits;
-        const QData elem = q.at(i);
-        ret |= static_cast<T_Ret>(lsb >= 0 ? elem << lsb : elem >> -lsb);
-    }
-    return ret;
-}
-template <typename T_Elem>
-inline WDataOutP _vl_pack_w_r(int obits, int lbits, WDataOutP owp, const VlQueue<T_Elem>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
-        const int lsb = obits - (i + 1) * lbits;
-        const QData elem = q.at(i);
-        if (lsb >= 0) {
-            _vl_insert_WQ(owp, elem, lsb + lbits - 1, lsb);
-        } else {
-            _vl_insert_WQ(owp, elem >> -lsb, lsb + lbits - 1, 0);
-        }
-    }
-    return owp;
-}
-
-template <typename T>
-inline IData VL_PACK_I_RI(int obits, int lbits, const VlQueue<T>& q) {
-    return _vl_pack_r<IData>(obits, lbits, q);
-}
-
-template <typename T>
-struct VlUnpackedElements final {
-    static constexpr size_t count = 1;
-};
-
-template <typename T, size_t N>
-struct VlUnpackedElements<VlUnpacked<T, N>> final {
-    static constexpr size_t count = N * VlUnpackedElements<T>::count;
-};
-
-template <std::size_t N_Depth>
-inline IData VL_PACK_I_UI(int /*obits*/, int lbits, const VlUnpacked<CData, N_Depth>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i)
-        ret |= static_cast<IData>(q[N_Depth - 1 - i]) << (i * lbits);
-    return ret;
-}
-
-template <std::size_t N_Depth>
-inline IData VL_PACK_I_UI(int /*obits*/, int lbits, const VlUnpacked<SData, N_Depth>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i)
-        ret |= static_cast<IData>(q[N_Depth - 1 - i]) << (i * lbits);
-    return ret;
-}
-
-template <std::size_t N_Depth>
-inline IData VL_PACK_I_UI(int /*obits*/, int lbits, const VlUnpacked<IData, N_Depth>& q) {
-    IData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i) ret |= q[N_Depth - 1 - i] << (i * lbits);
-    return ret;
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline IData VL_PACK_I_UI(const int obits, const int lbits,
-                          const VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q) {
-    IData ret = 0;
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        const IData sub_val = VL_PACK_I_UI(sub_bits, lbits, q[N_Depth - 1 - i]);
-        ret |= sub_val << (i * sub_bits);
-    }
-    return ret;
-}
-
-template <typename T>
-inline QData VL_PACK_Q_RI(int obits, int lbits, const VlQueue<T>& q) {
-    return _vl_pack_r<QData>(obits, lbits, q);
-}
-
-template <std::size_t N_Depth>
-inline QData VL_PACK_Q_UI(int /*obits*/, int lbits, const VlUnpacked<CData, N_Depth>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i)
-        ret |= static_cast<QData>(q[N_Depth - 1 - i]) << (i * lbits);
-    return ret;
-}
-
-template <std::size_t N_Depth>
-inline QData VL_PACK_Q_UI(int /*obits*/, int lbits, const VlUnpacked<SData, N_Depth>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i)
-        ret |= static_cast<QData>(q[N_Depth - 1 - i]) << (i * lbits);
-    return ret;
-}
-
-template <std::size_t N_Depth>
-inline QData VL_PACK_Q_UI(int /*obits*/, int lbits, const VlUnpacked<IData, N_Depth>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i)
-        ret |= static_cast<QData>(q[N_Depth - 1 - i]) << (i * lbits);
-    return ret;
-}
-
-inline QData VL_PACK_Q_RQ(int obits, int lbits, const VlQueue<QData>& q) {
-    return _vl_pack_r<QData>(obits, lbits, q);
-}
-
-inline IData VL_PACK_I_RQ(int obits, int lbits, const VlQueue<QData>& q) {
-    return _vl_pack_r<IData>(obits, lbits, q);
-}
-
-// A wide element is wider than the result, so only the first one contributes
-template <std::size_t N_Words>
-inline IData VL_PACK_I_RW(int obits, int lbits, const VlQueue<VlWide<N_Words>>& q) {
-    return VL_SEL_IWII(lbits, q.at(0), lbits - obits, obits) & VL_MASK_I(obits);
-}
-
-template <std::size_t N_Words>
-inline QData VL_PACK_Q_RW(int obits, int lbits, const VlQueue<VlWide<N_Words>>& q) {
-    return VL_SEL_QWII(lbits, q.at(0), lbits - obits, obits) & VL_MASK_Q(obits);
-}
-
-template <std::size_t N_Depth>
-inline QData VL_PACK_Q_UQ(int /*obits*/, int lbits, const VlUnpacked<QData, N_Depth>& q) {
-    QData ret = 0;
-    for (size_t i = 0; i < N_Depth; ++i) ret |= q[N_Depth - 1 - i] << (i * lbits);
-    return ret;
-}
-
-template <typename T>
-inline WDataOutP VL_PACK_W_RI(int obits, int lbits, WDataOutP owp, const VlQueue<T>& q) {
-    return _vl_pack_w_r(obits, lbits, owp, q);
-}
-
-template <std::size_t N_Depth>
-inline WDataOutP VL_PACK_W_UI(int obits, int lbits, WDataOutP owp,
-                              const VlUnpacked<CData, N_Depth>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (size_t i = 0; i < N_Depth; ++i)
-        _vl_insert_WI(owp, q[N_Depth - 1 - i], i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-template <std::size_t N_Depth>
-inline WDataOutP VL_PACK_W_UI(int obits, int lbits, WDataOutP owp,
-                              const VlUnpacked<SData, N_Depth>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (size_t i = 0; i < N_Depth; ++i)
-        _vl_insert_WI(owp, q[N_Depth - 1 - i], i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-template <std::size_t N_Depth>
-inline WDataOutP VL_PACK_W_UI(int obits, int lbits, WDataOutP owp,
-                              const VlUnpacked<IData, N_Depth>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (size_t i = 0; i < N_Depth; ++i)
-        _vl_insert_WI(owp, q[N_Depth - 1 - i], i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-inline WDataOutP VL_PACK_W_RQ(int obits, int lbits, WDataOutP owp, const VlQueue<QData>& q) {
-    return _vl_pack_w_r(obits, lbits, owp, q);
-}
-
-template <std::size_t N_Depth>
-inline WDataOutP VL_PACK_W_UQ(int obits, int lbits, WDataOutP owp,
-                              const VlUnpacked<QData, N_Depth>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (size_t i = 0; i < N_Depth; ++i)
-        _vl_insert_WQ(owp, q[N_Depth - 1 - i], i * lbits + lbits - 1, i * lbits);
-    return owp;
-}
-
-template <std::size_t N_Words>
-inline WDataOutP VL_PACK_W_RW(int obits, int lbits, WDataOutP owp,
-                              const VlQueue<VlWide<N_Words>>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    for (int i = 0; i < q.size() && i * lbits < obits; ++i) {
-        const int lsb = obits - (i + 1) * lbits;
-        if (lsb >= 0) {
-            _vl_insert_WW(owp, q.at(i), lsb + lbits - 1, lsb);
-        } else {
-            VlWide<N_Words> upper;
-            VL_SEL_WWII(lbits + lsb, lbits, upper, q.at(i), -lsb, lbits + lsb);
-            _vl_insert_WW(owp, upper, lsb + lbits - 1, 0);
-        }
-    }
-    return owp;
-}
-
-template <std::size_t N_Depth, std::size_t N_Words>
-inline WDataOutP VL_PACK_W_UW(int obits, int lbits, WDataOutP owp,
-                              const VlUnpacked<VlWide<N_Words>, N_Depth>& q) {
-    VL_MEMSET_ZERO_W(owp, VL_WORDS_I(obits));
-    if (VL_UNLIKELY(obits < q.size() * lbits)) return owp;  // Though is illegal for q to be larger
-    const int offset = obits - q.size() * lbits;
-    for (size_t i = 0; i < N_Depth; ++i)
-        _vl_insert_WW(owp, q[N_Depth - 1 - i], i * lbits + lbits - 1 + offset, i * lbits + offset);
     return owp;
 }
 
@@ -2964,469 +2298,449 @@ inline WDataOutP VL_SEL_WWII(int obits, int lbits, WDataOutP owp, WDataInP const
     return owp;
 }
 
-template <typename T>
-inline VlQueue<T> VL_CLONE_Q(const VlQueue<T>& from, int lbits, int srcElementBits,
-                             int dstElementBits) {
-    VlQueue<T> ret;
-    VL_COPY_Q(ret, from, lbits, srcElementBits, dstElementBits);
-    return ret;
-}
+//=========================================================================
+// Bit-stream walker
+//
+// Moves the packed leaf values of a bit-stream value (IEEE 1800-2023 6.24.3), in stream order,
+// into or out of a generic stream: a packed value whose first streamed bit is its MSB
+// (11.4.14.1). A queue or dynamic array streams from index 0, and a fixed-size unpacked array
+// from its left bound (12.7.3). Element 0 is the right bound, so bit d of N_Desc is set when
+// unpacked dimension d, the outermost 0, is descending. 'pos' counts the stream bits right of the
+// next leaf. A stream shorter than its target is zero-filled on the right, and a longer one gives
+// its leftmost bits; a queue or dynamic array target is resized to the fewest whole elements
+// holding the rest of the stream (11.4.14, 11.4.14.3, 11.4.14.4).
 
-template <typename T>
-inline VlQueue<T> VL_REVCLONE_Q(const VlQueue<T>& from, int lbits, int srcElementBits,
-                                int dstElementBits) {
-    VlQueue<T> ret;
-    VL_REVCOPY_Q(ret, from, lbits, srcElementBits, dstElementBits);
-    return ret;
-}
+template <typename T_Leaf>
+struct VlUnpackedElements final {
+    static constexpr size_t count = 1;
+};
+template <typename T_Value, size_t N_Depth>
+struct VlUnpackedElements<VlUnpacked<T_Value, N_Depth>> final {
+    static constexpr size_t count = N_Depth * VlUnpackedElements<T_Value>::count;
+};
+// Whether a value has a queue or dynamic array, also as a member of an unpacked structure, so its
+// stream has no fixed width or shape
+template <typename T_Value, typename = void>
+struct VlStreamDynamic final : std::false_type {};
+template <typename T_Struct>
+struct VlStreamDynamic<T_Struct, typename std::enable_if<VlIsCustomStruct<T_Struct>::value>::type>
+    final : std::integral_constant<bool, T_Struct::_vl_stream_dynamic> {};
+template <typename T_Value, size_t N_MaxSize>
+struct VlStreamDynamic<VlQueue<T_Value, N_MaxSize>> final : std::true_type {};
+template <typename T_Value, size_t N_Depth>
+struct VlStreamDynamic<VlUnpacked<T_Value, N_Depth>> final
+    : std::integral_constant<bool, VlStreamDynamic<T_Value>::value> {};
 
-// Helper function to get a bit from a queue at a specific bit index
-template <typename T>
-inline bool VL_GET_QUEUE_BIT(const VlQueue<T>& queue, int srcElementBits, size_t bitIndex) {
-    const size_t elemIdx = bitIndex / srcElementBits;
-    if (VL_UNLIKELY(elemIdx >= queue.size())) return false;
-
-    const T element = queue.at(elemIdx);
-    if (srcElementBits == 1) return element & 1;
-
-    const size_t bitInElem = bitIndex % srcElementBits;
-    const size_t actualBitPos = srcElementBits - 1 - bitInElem;
-    return (element >> actualBitPos) & 1;
-}
-
-// Helper function to set a bit in the destination queue
-template <typename T>
-inline void VL_SET_QUEUE_BIT(VlQueue<T>& queue, int dstElementBits, size_t bitIndex, bool value) {
-    if (dstElementBits == 1) {
-        if (VL_UNLIKELY(bitIndex >= queue.size())) return;
-        queue.atWrite(bitIndex) = value ? 1 : 0;
-    } else {
-        const size_t elemIdx = bitIndex / dstElementBits;
-        if (VL_UNLIKELY(elemIdx >= queue.size())) return;
-        const size_t bitInElem = bitIndex % dstElementBits;
-        const size_t actualBitPos = dstElementBits - 1 - bitInElem;
-        if (value) {
-            queue.atWrite(elemIdx) |= (static_cast<T>(1) << actualBitPos);
-        } else {
-            queue.atWrite(elemIdx) &= ~(static_cast<T>(1) << actualBitPos);
+// Append a leaf of lbits bits to a wide stream, or to a stream of up to 64 bits
+template <typename T_Leaf,
+          typename std::enable_if<!VlIsCustomStruct<T_Leaf>::value, int>::type = 0>
+inline void _vl_stream_put(WDataOutP owp, int& pos, int lbits, T_Leaf leaf) VL_MT_SAFE {
+    if (sizeof(T_Leaf) <= sizeof(EData) && pos >= lbits) {
+        // The stream is still zero where the leaf goes, and a leaf of up to a word spans at most
+        // two words
+        const int lsb = pos - lbits;
+        const EData bits = static_cast<EData>(leaf) & VL_MASK_E(lbits);
+        owp[VL_BITWORD_E(lsb)] |= bits << VL_BITBIT_E(lsb);
+        if (VL_BITBIT_E(lsb) + lbits > VL_EDATASIZE) {
+            owp[VL_BITWORD_E(lsb) + 1] |= bits >> (VL_EDATASIZE - VL_BITBIT_E(lsb));
         }
+    } else if (pos >= lbits) {
+        _vl_insert_WQ(owp, leaf, pos - 1, pos - lbits);
+    } else if (pos > 0) {
+        _vl_insert_WQ(owp, static_cast<QData>(leaf) >> (lbits - pos), pos - 1, 0);
+    }
+    pos -= lbits;
+}
+template <std::size_t N_Words>
+inline void _vl_stream_put(WDataOutP owp, int& pos, int lbits,
+                           const VlWide<N_Words>& leaf) VL_MT_SAFE {
+    if (pos >= lbits) {
+        _vl_insert_WW(owp, leaf, pos - 1, pos - lbits);
+    } else if (pos > 0) {
+        VlWide<N_Words> upper;
+        VL_SEL_WWII(pos, lbits, upper, leaf, lbits - pos, pos);
+        _vl_insert_WW(owp, upper, pos - 1, 0);
+    }
+    pos -= lbits;
+}
+inline void _vl_stream_put(QData& out, int& pos, int lbits, QData leaf) VL_PURE {
+    if (pos >= lbits) {
+        out |= leaf << (pos - lbits);
+    } else if (pos > 0) {
+        out |= leaf >> (lbits - pos);
+    }
+    pos -= lbits;
+}
+template <std::size_t N_Words>
+inline void _vl_stream_put(QData& out, int& pos, int lbits, const VlWide<N_Words>& leaf) VL_PURE {
+    // A leaf wider than the stream gives at most its leftmost 'pos' bits
+    if (pos > 0) out |= VL_SEL_QWII(lbits, leaf, lbits - pos, pos);
+    pos -= lbits;
+}
+// An unpacked structure streams its members by methods V3EmitCHeaders gives it
+template <typename T_Stream, typename T_Struct,
+          typename std::enable_if<VlIsCustomStruct<T_Struct>::value, int>::type = 0>
+inline void _vl_stream_put(T_Stream& out, int& pos, int, const T_Struct& leaf) VL_MT_SAFE {
+    leaf._vl_stream_put(out, pos);
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Leaf>
+inline void _vl_stream_pack(T_Stream& out, int& pos, int lbits, const T_Leaf& from) VL_MT_SAFE {
+    _vl_stream_put(out, pos, lbits, from);
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Value, std::size_t N_Depth>
+inline void _vl_stream_pack(T_Stream& out, int& pos, int lbits,
+                            const VlUnpacked<T_Value, N_Depth>& from) VL_MT_SAFE {
+    const bool descending = (N_Desc >> N_Dim) & 1;
+    for (std::size_t i = 0; i < N_Depth && pos > 0; ++i) {
+        _vl_stream_pack<N_Desc, N_Dim + 1>(out, pos, lbits,
+                                           from[descending ? N_Depth - 1 - i : i]);
+    }
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Value, std::size_t N_MaxSize>
+inline void _vl_stream_pack(T_Stream& out, int& pos, int lbits,
+                            const VlQueue<T_Value, N_MaxSize>& from) VL_MT_SAFE {
+    for (int i = 0; i < from.size() && pos > 0; ++i) {
+        _vl_stream_pack<N_Desc, N_Dim + 1>(out, pos, lbits, from.at(i));
     }
 }
 
-// Helper function to get a bit from a VlWide queue at a specific bit index
-template <std::size_t N_Words>
-inline bool VL_GET_QUEUE_BIT(const VlQueue<VlWide<N_Words>>& queue, int srcElementBits,
-                             size_t bitIndex) {
-    const size_t elemIdx = bitIndex / srcElementBits;
-    if (VL_UNLIKELY(elemIdx >= queue.size())) return false;
-
-    const VlWide<N_Words>& element = queue.at(elemIdx);
-    const size_t bitInElem = bitIndex % srcElementBits;
-    const size_t actualBitPos = srcElementBits - 1 - bitInElem;
-
-    return VL_BITISSET_W(element.data(), actualBitPos);
+// Take the next leaf of lbits bits from a wide stream, or from a stream of up to 64 bits
+template <typename T_Leaf,
+          typename std::enable_if<!VlIsCustomStruct<T_Leaf>::value, int>::type = 0>
+inline void _vl_stream_get(T_Leaf& leaf, WDataInP rwp, int& pos, int lbits) VL_MT_SAFE {
+    QData value = 0;
+    if (pos >= lbits) {
+        // A leaf of up to 32 bits spans at most two words
+        value = sizeof(T_Leaf) <= sizeof(IData) ? VL_SEL_IWII(pos, rwp, pos - lbits, lbits)
+                                                : VL_SEL_QWII(pos, rwp, pos - lbits, lbits);
+    } else if (pos > 0) {
+        value = VL_SEL_QWII(pos, rwp, 0, pos) << (lbits - pos);
+    }
+    leaf = static_cast<T_Leaf>(value & VL_MASK_Q(lbits));
+    pos -= lbits;
 }
-
-// Helper function to set a bit in a VlWide queue at a specific bit index
 template <std::size_t N_Words>
-inline void VL_SET_QUEUE_BIT(VlQueue<VlWide<N_Words>>& queue, int dstElementBits, size_t bitIndex,
-                             bool value) {
-    const size_t elemIdx = bitIndex / dstElementBits;
-    if (VL_UNLIKELY(elemIdx >= queue.size())) return;
-
-    const size_t bitInElem = bitIndex % dstElementBits;
-    const size_t actualBitPos = dstElementBits - 1 - bitInElem;
-
-    VlWide<N_Words>& element = queue.atWrite(elemIdx);
-    if (value) {
-        VL_ASSIGNBIT_WO(actualBitPos, element);
-    } else {
-        VL_ASSIGNBIT_WI(actualBitPos, element, 0);
+inline void _vl_stream_get(VlWide<N_Words>& leaf, WDataInP rwp, int& pos, int lbits) VL_MT_SAFE {
+    VL_ZERO_W(lbits, leaf);
+    if (pos >= lbits) {
+        VL_SEL_WWII(lbits, pos, leaf, rwp, pos - lbits, lbits);
+    } else if (pos > 0) {
+        VlWide<N_Words> upper;
+        VL_SEL_WWII(pos, pos, upper, rwp, 0, pos);
+        _vl_insert_WW(leaf, upper, lbits - 1, lbits - pos);
+    }
+    leaf[VL_WORDS_I(lbits) - 1] &= VL_MASK_E(lbits);
+    pos -= lbits;
+}
+template <typename T_Leaf,
+          typename std::enable_if<!VlIsCustomStruct<T_Leaf>::value, int>::type = 0>
+inline void _vl_stream_get(T_Leaf& leaf, QData from, int& pos, int lbits) VL_PURE {
+    QData value = 0;
+    if (pos >= lbits) {
+        value = from >> (pos - lbits);
+    } else if (pos > 0) {
+        value = from << (lbits - pos);
+    }
+    leaf = static_cast<T_Leaf>(value & VL_MASK_Q(lbits));
+    pos -= lbits;
+}
+template <std::size_t N_Words>
+inline void _vl_stream_get(VlWide<N_Words>& leaf, QData from, int& pos, int lbits) VL_PURE {
+    // A leaf wider than the stream takes at most its remaining 'pos' bits, on the left
+    VL_ZERO_W(lbits, leaf);
+    if (pos > 0) _vl_insert_WQ(leaf, from & VL_MASK_Q(pos), lbits - 1, lbits - pos);
+    pos -= lbits;
+}
+template <typename T_Stream, typename T_Struct,
+          typename std::enable_if<VlIsCustomStruct<T_Struct>::value, int>::type = 0>
+inline void _vl_stream_get(T_Struct& leaf, const T_Stream& from, int& pos, int) VL_MT_SAFE {
+    leaf._vl_stream_get(from, pos);
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Leaf>
+inline void _vl_stream_unpack(T_Leaf& to, const T_Stream& from, int& pos, int lbits) VL_MT_SAFE {
+    _vl_stream_get(to, from, pos, lbits);
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Value, std::size_t N_Depth>
+inline void _vl_stream_unpack(VlUnpacked<T_Value, N_Depth>& to, const T_Stream& from, int& pos,
+                              int lbits) VL_MT_SAFE {
+    const bool descending = (N_Desc >> N_Dim) & 1;
+    for (std::size_t i = 0; i < N_Depth; ++i) {
+        _vl_stream_unpack<N_Desc, N_Dim + 1>(to[descending ? N_Depth - 1 - i : i], from, pos,
+                                             lbits);
     }
 }
-
-template <typename T>
-inline void VL_ZERO_INIT_QUEUE_ELEM(T& elem) {
-    elem = 0;
-}
-
-template <std::size_t N_Words>
-inline void VL_ZERO_INIT_QUEUE_ELEM(VlWide<N_Words>& elem) {
-    for (size_t j = 0; j < N_Words; ++j) { elem.at(j) = 0; }
-}
-
-// These overloads work for both VlQueue<CData> (and similar) as well
-// as VlQueue<VlWide<N>>, including queues with different element types.
-template <typename T>
-inline void VL_COPY_Q(VlQueue<T>& q, const VlQueue<T>& from, int /*lbits*/, int srcElementBits,
-                      int dstElementBits) {
-    if (srcElementBits == dstElementBits) {
-        // Simple case: same element bit width, direct copy of each element
-        if (VL_UNLIKELY(&q == &from)) return;  // Skip self-assignment when it's truly a no-op
-        q = from;
-    } else {
-        // Different element bit widths: use streaming conversion
-        VlQueue<T> srcCopy = from;
-        const size_t srcTotalBits = from.size() * srcElementBits;
-        const size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
-        q.renew(dstSize);
-        for (size_t i = 0; i < dstSize; ++i) { VL_ZERO_INIT_QUEUE_ELEM(q.atWrite(i)); }
-        for (size_t bitIndex = 0; bitIndex < srcTotalBits; ++bitIndex) {
-            VL_SET_QUEUE_BIT(q, dstElementBits, bitIndex,
-                             VL_GET_QUEUE_BIT(srcCopy, srcElementBits, bitIndex));
+// A fixed-size array of integral leaves wholly within a wide stream takes each leaf at its fixed
+// offset, without the bookkeeping of a leaf that may lie beyond the stream
+template <uint64_t N_Desc, int N_Dim, typename T_Value, std::size_t N_Depth,
+          typename std::enable_if<std::is_integral<T_Value>::value, int>::type = 0>
+inline void _vl_stream_unpack(VlUnpacked<T_Value, N_Depth>& to, const WDataInP& from, int& pos,
+                              int lbits) VL_MT_SAFE {
+    const bool descending = (N_Desc >> N_Dim) & 1;
+    const int bits = static_cast<int>(N_Depth) * lbits;
+    if (VL_UNLIKELY(pos < bits)) {
+        for (std::size_t i = 0; i < N_Depth; ++i) {
+            _vl_stream_get(to[descending ? N_Depth - 1 - i : i], from, pos, lbits);
         }
+        return;
     }
-}
-
-// Keep the same-type overload separate for its direct-copy optimization and alias handling;
-// differently typed queues cannot alias.
-template <typename T_Dst, typename T_Src>
-inline typename std::enable_if<!std::is_same<T_Dst, T_Src>::value>::type
-VL_COPY_Q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, int /*lbits*/, int srcElementBits,
-          int dstElementBits) {
-    const size_t srcTotalBits = from.size() * srcElementBits;
-    const size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
-    q.renew(dstSize);
-    for (size_t i = 0; i < dstSize; ++i) { VL_ZERO_INIT_QUEUE_ELEM(q.atWrite(i)); }
-    for (size_t bitIndex = 0; bitIndex < srcTotalBits; ++bitIndex) {
-        VL_SET_QUEUE_BIT(q, dstElementBits, bitIndex,
-                         VL_GET_QUEUE_BIT(from, srcElementBits, bitIndex));
-    }
-}
-
-// This works for both VlQueue<CData> (and similar) as well as VlQueue<VlWide<N>>,
-// including queues with different element types.
-template <typename T_Dst, typename T_Src>
-inline void VL_REVCOPY_Q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, int lbits,
-                         int srcElementBits, int dstElementBits) {
-    const size_t srcTotalBits = from.size() * srcElementBits;
-    const size_t dstSize = (srcTotalBits + dstElementBits - 1) / dstElementBits;
-
-    // Always make a copy to handle the case where q and from are the same queue
-    VlQueue<T_Src> srcCopy = from;
-
-    // Initialize all elements to zero using appropriate method
-    q.renew(dstSize);
-    for (size_t i = 0; i < dstSize; ++i) VL_ZERO_INIT_QUEUE_ELEM(q.atWrite(i));
-
-    if (lbits == 1) {
-        // Simple bit reversal: write directly to destination
-        for (int i = srcTotalBits - 1; i >= 0; --i) {
-            VL_SET_QUEUE_BIT(q, dstElementBits, srcTotalBits - 1 - i,
-                             VL_GET_QUEUE_BIT(srcCopy, srcElementBits, i));
-        }
-    } else {
-        // Generalized block-reversal for lbits > 1:
-        // 1. Reverse all bits using 1-bit blocks
-        // 2. Split into lbits-sized blocks and pad incomplete blocks on the left
-        // 3. Reverse each lbits-sized block using 1-bit blocks
-        const size_t numCompleteBlocks = srcTotalBits / lbits;
-        const size_t remainderBits = srcTotalBits % lbits;
-        const size_t srcBlocks = numCompleteBlocks + (remainderBits > 0 ? 1 : 0);
-
-        size_t dstBitIndex = 0;
-
-        for (size_t block = 0; block < srcBlocks; ++block) {
-            const size_t blockStart = block * lbits;
-            const int bitsToProcess = VL_LIKELY(block < numCompleteBlocks) ? lbits : remainderBits;
-            for (int bit = bitsToProcess - 1; bit >= 0; --bit) {
-                const size_t reversedBitIndex = blockStart + bit;
-                const size_t originalBitIndex = srcTotalBits - 1 - reversedBitIndex;
-                VL_SET_QUEUE_BIT(q, dstElementBits, dstBitIndex++,
-                                 VL_GET_QUEUE_BIT(srcCopy, srcElementBits, originalBitIndex));
+    const int rbits = pos;
+    pos -= bits;
+    if (sizeof(T_Value) <= sizeof(IData)) {
+        // As VL_SEL_IWII within the stream, in the loop: a leaf spans at most two words
+        const IData mask = VL_MASK_I(lbits);
+        for (std::size_t i = 0; i < N_Depth; ++i) {
+            const int lsb = pos + static_cast<int>(i) * lbits;
+            const int msbWord = VL_BITWORD_E(lsb + lbits - 1);
+            EData value = VL_BITRSHIFT_W(from, lsb);
+            if (msbWord != VL_BITWORD_E(lsb)) {
+                value |= from[msbWord] << (VL_EDATASIZE - VL_BITBIT_E(lsb));
             }
-            dstBitIndex += lbits - bitsToProcess;
+            to[descending ? i : N_Depth - 1 - i] = static_cast<T_Value>(value & mask);
+        }
+    } else {
+        const QData mask = VL_MASK_Q(lbits);
+        for (std::size_t i = 0; i < N_Depth; ++i) {
+            to[descending ? i : N_Depth - 1 - i]
+                = static_cast<T_Value>(VL_SEL_QWII(rbits, from, pos + i * lbits, lbits) & mask);
         }
     }
 }
-
-// Reverse element order of an unpacked array in-place.
-// Used by emitter for descending-range arrays after VL_UNPACK_*.
-template <typename T_Value, std::size_t N_Depth>
-inline void VL_UNPACK_REVERSED(VlUnpacked<T_Value, N_Depth>& q) {
-    for (size_t i = 0; i < N_Depth / 2; ++i) {
-        const T_Value tmp = q[i];
-        q[i] = q[N_Depth - 1 - i];
-        q[N_Depth - 1 - i] = tmp;
+// A slice of a fixed-size unpacked array, written through to the array
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Value, std::size_t N_Depth>
+inline void _vl_stream_unpack(VlUnpackedSliceRef<T_Value, N_Depth>& to, const T_Stream& from,
+                              int& pos, int lbits) VL_MT_SAFE {
+    const bool descending = (N_Desc >> N_Dim) & 1;
+    for (std::size_t i = 0; i < N_Depth; ++i) {
+        _vl_stream_unpack<N_Desc, N_Dim + 1>(to[descending ? N_Depth - 1 - i : i], from, pos,
+                                             lbits);
+    }
+}
+template <uint64_t N_Desc, int N_Dim, typename T_Stream, typename T_Value, std::size_t N_MaxSize>
+inline void _vl_stream_unpack(VlQueue<T_Value, N_MaxSize>& to, const T_Stream& from, int& pos,
+                              int lbits) VL_MT_SAFE {
+    // A dynamically sized element takes the rest of the stream (IEEE 1800-2023 11.4.14.4), so
+    // is the only one, as may be one of an unpacked structure with such a member
+    const int elementBits = lbits * VlUnpackedElements<T_Value>::count;
+    const size_t size = pos <= 0                          ? 0
+                        : VlStreamDynamic<T_Value>::value ? 1
+                                                          : (pos + elementBits - 1) / elementBits;
+    const size_t maxSize = N_MaxSize && size > N_MaxSize ? N_MaxSize : size;
+    to.renew(maxSize);
+    size_t i = 0;
+    for (; i < maxSize && pos > 0; ++i) {
+        _vl_stream_unpack<N_Desc, N_Dim + 1>(to.atWrite(i), from, pos, lbits);
+    }
+    if (VL_UNLIKELY(i < maxSize)) to.resize(i);
+    if (N_MaxSize && VL_UNLIKELY(pos > 0)) {
+        // Discard elements beyond the bound, with the warning IEEE 1800-2023 7.10.5 requires
+        Verilated::queueBoundError(N_MaxSize, i + (pos + elementBits - 1) / elementBits);
     }
 }
 
-// Return a reversed copy of an unpacked array.
-// Used by emitter for descending-range arrays before VL_PACK_*.
+// Return the generic stream of a value, left-justified in obits bits
+template <uint64_t N_Desc, typename T_Value>
+inline WDataOutP VL_STREAM_PACK_W(int obits, int lbits, WDataOutP owp,
+                                  const T_Value& from) VL_MT_SAFE {
+    VL_ZERO_W(obits, owp);
+    int pos = obits;
+    _vl_stream_pack<N_Desc, 0>(owp, pos, lbits, from);
+    return owp;
+}
+template <uint64_t N_Desc, typename T_Value>
+inline QData VL_STREAM_PACK_Q(int obits, int lbits, const T_Value& from) VL_MT_SAFE {
+    QData out = 0;
+    int pos = obits;
+    _vl_stream_pack<N_Desc, 0>(out, pos, lbits, from);
+    return out;
+}
+template <uint64_t N_Desc, typename T_Value>
+inline IData VL_STREAM_PACK_I(int obits, int lbits, const T_Value& from) VL_MT_SAFE {
+    return static_cast<IData>(VL_STREAM_PACK_Q<N_Desc>(obits, lbits, from));
+}
+
+// Unpack a generic stream of rbits bits into a value
+template <uint64_t N_Desc, typename T_Value>
+inline void VL_STREAM_UNPACK_W(int lbits, int rbits, T_Value&& to, WDataInP rwp) VL_MT_SAFE {
+    int pos = rbits;
+    _vl_stream_unpack<N_Desc, 0>(to, rwp, pos, lbits);
+}
+template <uint64_t N_Desc, typename T_Value>
+inline void VL_STREAM_UNPACK_Q(int lbits, int rbits, T_Value&& to, QData from) VL_MT_SAFE {
+    int pos = rbits;
+    _vl_stream_unpack<N_Desc, 0>(to, from, pos, lbits);
+}
+template <uint64_t N_Desc, typename T_Value>
+inline void VL_STREAM_UNPACK_I(int lbits, int rbits, T_Value&& to, IData from) VL_MT_SAFE {
+    VL_STREAM_UNPACK_Q<N_Desc>(lbits, rbits, to, from);
+}
+
+// Assign a queue of the same fixed-size elements directly, returning false for other values. That
+// is the stream conversion only if the elements have no dynamically sized part, which the stream
+// would flatten and a target would unpack greedily (IEEE 1800-2023 11.4.14.4).
+template <typename T_Dst, typename T_Src>
+inline bool _vl_stream_assign(T_Dst&, const T_Src&) VL_MT_SAFE {
+    return false;
+}
+template <typename T_Value, std::size_t N_DstMaxSize, std::size_t N_SrcMaxSize>
+inline bool _vl_stream_assign(VlQueue<T_Value, N_DstMaxSize>& to,
+                              const VlQueue<T_Value, N_SrcMaxSize>& from) VL_MT_SAFE {
+    if (VlStreamDynamic<T_Value>::value) return false;
+    to = from;
+    return true;
+}
+
+// The number of bits in the stream of a value of leaves of lbits bits
+template <typename T_Leaf,
+          typename std::enable_if<!VlIsCustomStruct<T_Leaf>::value, int>::type = 0>
+inline int _vl_stream_bits(const T_Leaf&, int lbits) VL_MT_SAFE {
+    return lbits;
+}
+template <typename T_Struct,
+          typename std::enable_if<VlIsCustomStruct<T_Struct>::value, int>::type = 0>
+inline int _vl_stream_bits(const T_Struct& from, int lbits) VL_MT_SAFE {
+    return VlStreamDynamic<T_Struct>::value ? from._vl_stream_width() : lbits;
+}
+template <typename T_Value, std::size_t N_MaxSize>
+inline int _vl_stream_bits(const VlQueue<T_Value, N_MaxSize>& from, int lbits) VL_MT_SAFE;
 template <typename T_Value, std::size_t N_Depth>
-inline VlUnpacked<T_Value, N_Depth> VL_PACK_REVERSED(const VlUnpacked<T_Value, N_Depth>& q) {
-    VlUnpacked<T_Value, N_Depth> ret;
-    for (size_t i = 0; i < N_Depth; ++i) ret[i] = q[N_Depth - 1 - i];
-    return ret;
+inline int _vl_stream_bits(const VlUnpacked<T_Value, N_Depth>& from, int lbits) VL_MT_SAFE {
+    // Elements with a dynamically sized part each have their own width
+    if (!VlStreamDynamic<T_Value>::value) {
+        return VlUnpackedElements<VlUnpacked<T_Value, N_Depth>>::count * lbits;
+    }
+    int bits = 0;
+    for (std::size_t i = 0; i < N_Depth; ++i) bits += _vl_stream_bits(from[i], lbits);
+    return bits;
+}
+template <typename T_Value, std::size_t N_MaxSize>
+inline int _vl_stream_bits(const VlQueue<T_Value, N_MaxSize>& from, int lbits) VL_MT_SAFE {
+    if (!VlStreamDynamic<T_Value>::value) {
+        return from.size() * VlUnpackedElements<T_Value>::count * lbits;
+    }
+    int bits = 0;
+    for (int i = 0; i < from.size(); ++i) bits += _vl_stream_bits(from.at(i), lbits);
+    return bits;
 }
 
-// Overloads for VlUnpacked source -> VlQueue destination
-template <typename T, std::size_t N_Depth>
-inline void VL_COPY_Q(VlQueue<T>& q, const VlUnpacked<T, N_Depth>& from, int lbits,
-                      int srcElementBits, int dstElementBits) {
-    VlQueue<T> srcQ;
-    srcQ.renew(N_Depth);
-    for (size_t i = 0; i < N_Depth; ++i) srcQ.atWrite(i) = from[i];
-    VL_COPY_Q(q, srcQ, lbits, srcElementBits, dstElementBits);
+// The leaves of the whole elements a queue or dynamic array stream target takes: those of its
+// first dimension that is not a queue or dynamic array
+template <typename T_Value>
+struct VlStreamWholeElements final {
+    static constexpr size_t count = VlUnpackedElements<T_Value>::count;
+};
+template <typename T_Value, std::size_t N_MaxSize>
+struct VlStreamWholeElements<VlQueue<T_Value, N_MaxSize>> final {
+    static constexpr size_t count = VlStreamWholeElements<T_Value>::count;
+};
+
+// The bits a stream target unpacks from a stream of 'bits' bits: a dynamically sized one takes
+// whole elements of the stream zero-filled on the right
+template <typename T_Dst>
+inline int _vl_stream_whole(const T_Dst&, int bits, int) VL_MT_SAFE {
+    return bits;
+}
+template <typename T_Value, std::size_t N_MaxSize>
+inline int _vl_stream_whole(const VlQueue<T_Value, N_MaxSize>&, int bits, int lbits) VL_MT_SAFE {
+    const int elementBits = lbits * VlStreamWholeElements<T_Value>::count;
+    return (bits + elementBits - 1) / elementBits * elementBits;
 }
 
-template <typename T, std::size_t N_Depth>
-inline void VL_REVCOPY_Q(VlQueue<T>& q, const VlUnpacked<T, N_Depth>& from, int lbits,
-                         int srcElementBits, int dstElementBits) {
-    VlQueue<T> srcQ;
-    srcQ.renew(N_Depth);
-    for (size_t i = 0; i < N_Depth; ++i) srcQ.atWrite(i) = from[N_Depth - 1 - i];
-    VL_COPY_Q(q, srcQ, lbits, srcElementBits, dstElementBits);
+// Re-order the stream of bits bits at streamp in blocks of rd bits (IEEE 1800-2023 11.4.14.2)
+// into otherp, swapping the two so that streamp holds the result
+inline void _vl_stream_reorder(int bits, EData*& streamp, EData*& otherp, int rd) VL_MT_SAFE {
+    VL_STREAML_WWI(bits, WDataOutP::external(otherp), WDataInP::external(streamp), rd);
+    std::swap(streamp, otherp);
+}
+
+// Warn, once for the source location filename:linenum, of a dynamically sized stream of 'bits'
+// bits that does not fit a fixed-size value of fixedBits bits. If 'unpack', the value is a stream
+// target, and a source of fewer bits, even none, is an error (IEEE 1800-2023 11.4.14.3), after
+// which it is zero-filled on the right; a longer one gives its leftmost bits. Else the stream is
+// a source, zero-filled on the right if shorter, and wider than the value an error (11.4.14),
+// after which the value takes its leftmost bits, as the stream is left-aligned in it.
+inline void _vl_stream_fits(int fixedBits, int bits, bool unpack, const char* filename,
+                            int linenum) VL_MT_SAFE {
+    if (unpack) {
+        if (VL_UNLIKELY(bits < fixedBits)) {
+            Verilated::streamShortWarning(filename, linenum, bits, fixedBits);
+        }
+    } else if (VL_UNLIKELY(fixedBits && bits > fixedBits)) {
+        Verilated::streamWideWarning(filename, linenum, bits, fixedBits);
+    }
+}
+
+// Return the generic stream of a dynamically sized value as a fixed-size value of obits bits,
+// checked as by _vl_stream_fits
+template <uint64_t N_Desc, typename T_Value>
+inline WDataOutP VL_STREAM_PACK_W(int obits, int lbits, WDataOutP owp, const T_Value& from,
+                                  bool unpack, const char* filename, int linenum) VL_MT_SAFE {
+    _vl_stream_fits(obits, _vl_stream_bits(from, lbits), unpack, filename, linenum);
+    return VL_STREAM_PACK_W<N_Desc>(obits, lbits, owp, from);
+}
+template <uint64_t N_Desc, typename T_Value>
+inline QData VL_STREAM_PACK_Q(int obits, int lbits, const T_Value& from, bool unpack,
+                              const char* filename, int linenum) VL_MT_SAFE {
+    _vl_stream_fits(obits, _vl_stream_bits(from, lbits), unpack, filename, linenum);
+    return VL_STREAM_PACK_Q<N_Desc>(obits, lbits, from);
+}
+template <uint64_t N_Desc, typename T_Value>
+inline IData VL_STREAM_PACK_I(int obits, int lbits, const T_Value& from, bool unpack,
+                              const char* filename, int linenum) VL_MT_SAFE {
+    return static_cast<IData>(
+        VL_STREAM_PACK_Q<N_Desc>(obits, lbits, from, unpack, filename, linenum));
+}
+
+// Convert a value into another through their generic stream, re-ordered in blocks of 'slice'
+// bits for a '<<' stream (IEEE 1800-2023 11.4.14.2), or not if 0. If 'unpack', the re-ordering
+// is undone, as a stream target unpacks its source (11.4.14.3). fixedBits are the bits of a
+// fixed-size result, else 0, checked as by _vl_stream_fits.
+template <uint64_t N_DstDesc, uint64_t N_SrcDesc, typename T_Dst, typename T_Src>
+inline void VL_STREAM_COPY(T_Dst&& to, const T_Src& from, int dstLbits, int srcLbits, int slice,
+                           bool unpack, int fixedBits, const char* filename,
+                           int linenum) VL_MT_SAFE {
+    if (!slice && dstLbits == srcLbits && N_DstDesc == N_SrcDesc && _vl_stream_assign(to, from)) {
+        return;
+    }
+    const int srcBits = _vl_stream_bits(from, srcLbits);
+    _vl_stream_fits(fixedBits, srcBits, unpack, filename, linenum);
+    int bits = srcBits;
+    if (unpack) {
+        // A dynamically sized target takes whole elements (11.4.14.4)
+        bits = _vl_stream_whole(to, srcBits, dstLbits);
+        if (VL_UNLIKELY(bits != srcBits)) {
+            Verilated::streamWholeWarning(filename, linenum, srcBits, bits);
+        }
+    }
+    // A slice at least as wide as the stream is one block, so re-orders nothing
+    if (slice >= bits) slice = 0;
+    const int words = VL_WORDS_I(bits) + 1;
+    // The stream, and room to re-order it into, in one allocation
+    std::vector<EData> buffer((slice ? 2 : 1) * words);
+    EData* streamp = buffer.data();
+    EData* otherp = streamp + words;
+    VL_STREAM_PACK_W<N_SrcDesc>(bits, srcLbits, WDataOutP::external(streamp), from);
+    if (slice) {
+        // Packing takes the blocks from the right, so unpacking takes them from the left. That
+        // differs only if a block is short, and then is the same re-ordering of the bits
+        // reversed, reversed back.
+        const bool shortBlock = unpack && slice < bits && bits % slice;
+        if (shortBlock) _vl_stream_reorder(bits, streamp, otherp, 1);
+        _vl_stream_reorder(bits, streamp, otherp, slice);
+        if (shortBlock) _vl_stream_reorder(bits, streamp, otherp, 1);
+    }
+    VL_STREAM_UNPACK_W<N_DstDesc>(dstLbits, bits, to, WDataInP::external(streamp));
+}
+template <typename T_Dst, uint64_t N_DstDesc, uint64_t N_SrcDesc, typename T_Src>
+inline T_Dst VL_STREAM_CLONE(const T_Src& from, int dstLbits, int srcLbits, int slice, bool unpack,
+                             int fixedBits, const char* filename, int linenum) VL_MT_SAFE {
+    T_Dst to;
+    VL_STREAM_COPY<N_DstDesc, N_SrcDesc>(to, from, dstLbits, srcLbits, slice, unpack, fixedBits,
+                                         filename, linenum);
+    return to;
 }
 
 //======================================================================
 // Expressions needing insert/select
-
-inline void VL_UNPACK_RI_I(int lbits, int rbits, VlQueue<CData>& q, IData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_I(int lbits, int rbits, VlQueue<SData>& q, IData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_I(int lbits, int rbits, VlQueue<IData>& q, IData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_Q(int lbits, int rbits, VlQueue<CData>& q, QData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_Q(int lbits, int rbits, VlQueue<SData>& q, QData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_Q(int lbits, int rbits, VlQueue<IData>& q, QData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RQ_Q(int lbits, int rbits, VlQueue<QData>& q, QData from) {
-    const size_t size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const QData mask = VL_MASK_Q(lbits);
-    for (size_t i = 0; i < size; ++i) q.atWrite(size - 1 - i) = (from >> (i * lbits)) & mask;
-}
-
-inline void VL_UNPACK_RI_W(int lbits, int rbits, VlQueue<CData>& q, WDataInP rwp) {
-    const int size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) {
-        // Extract from MSB to LSB: MSB goes to index 0
-        const int bitPos = rbits - (i + 1) * lbits;
-        const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
-        const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
-        q.atWrite(i) = VL_SEL_IWII(rbits, rwp, actualBitPos, actualWidth) & mask;
-    }
-}
-
-inline void VL_UNPACK_RI_W(int lbits, int rbits, VlQueue<SData>& q, WDataInP rwp) {
-    const int size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) {
-        // Extract from MSB to LSB: MSB goes to index 0
-        const int bitPos = rbits - (i + 1) * lbits;
-        const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
-        const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
-        q.atWrite(i) = VL_SEL_IWII(rbits, rwp, actualBitPos, actualWidth) & mask;
-    }
-}
-
-inline void VL_UNPACK_RI_W(int lbits, int rbits, VlQueue<IData>& q, WDataInP rwp) {
-    const int size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < size; ++i) {
-        // Extract from MSB to LSB: MSB goes to index 0
-        const int bitPos = rbits - (i + 1) * lbits;
-        const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
-        const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
-        q.atWrite(i) = VL_SEL_IWII(rbits, rwp, actualBitPos, actualWidth) & mask;
-    }
-}
-
-inline void VL_UNPACK_RQ_W(int lbits, int rbits, VlQueue<QData>& q, WDataInP rwp) {
-    const int size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    const QData mask = VL_MASK_Q(lbits);
-    for (size_t i = 0; i < size; ++i) {
-        // Extract from MSB to LSB: MSB goes to index 0
-        const int bitPos = rbits - (i + 1) * lbits;
-        const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
-        const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
-        q.atWrite(i) = VL_SEL_QWII(rbits, rwp, actualBitPos, actualWidth) & mask;
-    }
-}
-
-template <std::size_t N_Words>
-inline void VL_UNPACK_RW_W(int lbits, int rbits, VlQueue<VlWide<N_Words>>& q, WDataInP rwp) {
-    const int size = (rbits + lbits - 1) / lbits;
-    q.renew(size);
-    for (size_t i = 0; i < size; ++i) {
-        // Extract from MSB to LSB: MSB goes to index 0
-        const int bitPos = rbits - (i + 1) * lbits;
-        const int actualBitPos = (bitPos < 0) ? 0 : bitPos;
-        const int actualWidth = (bitPos < 0) ? (lbits + bitPos) : lbits;
-        VL_SEL_WWII(actualWidth, rbits, q.atWrite(i), rwp, actualBitPos, actualWidth);
-        q.atWrite(i)[VL_WORDS_I(lbits) - 1] &= VL_MASK_E(lbits);  // Clean it
-    }
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_I(int lbits, int /*rbits*/, VlUnpacked<CData, N_Depth>& q, IData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_I(int lbits, int /*rbits*/, VlUnpacked<SData, N_Depth>& q, IData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_I(int lbits, int /*rbits*/, VlUnpacked<IData, N_Depth>& q, IData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline void VL_UNPACK_UI_I(const int lbits, const int rbits,
-                           VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q, const IData from) {
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        const IData sub_from = (from >> ((N_Depth - 1 - i) * sub_bits));
-        VL_UNPACK_UI_I(lbits, sub_bits, q[i], sub_from);
-    }
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_Q(int lbits, int /*rbits*/, VlUnpacked<CData, N_Depth>& q, QData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_Q(int lbits, int /*rbits*/, VlUnpacked<SData, N_Depth>& q, QData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_Q(int lbits, int /*rbits*/, VlUnpacked<IData, N_Depth>& q, QData from) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline void VL_UNPACK_UI_Q(const int lbits, const int rbits,
-                           VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q, const QData from) {
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        const QData sub_from = (from >> ((N_Depth - 1 - i) * sub_bits));
-        VL_UNPACK_UI_Q(lbits, sub_bits, q[i], sub_from);
-    }
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UQ_Q(int lbits, int /*rbits*/, VlUnpacked<QData, N_Depth>& q, QData from) {
-    const QData mask = VL_MASK_Q(lbits);
-    for (size_t i = 0; i < N_Depth; ++i) q[i] = (from >> ((N_Depth - 1 - i) * lbits)) & mask;
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline void VL_UNPACK_UI_W(const int lbits, const int rbits,
-                           VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        VL_UNPACK_UI_W(lbits, rbits, q[i], rwp, bit_offset + (N_Depth - 1 - i) * sub_bits);
-    }
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline void VL_UNPACK_UQ_W(const int lbits, const int rbits,
-                           VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        VL_UNPACK_UQ_W(lbits, rbits, q[i], rwp, bit_offset + (N_Depth - 1 - i) * sub_bits);
-    }
-}
-
-template <typename T_Sub, std::size_t N_Sub, std::size_t N_Depth>
-inline void VL_UNPACK_UW_W(const int lbits, const int rbits,
-                           VlUnpacked<VlUnpacked<T_Sub, N_Sub>, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const int sub_bits = VlUnpackedElements<VlUnpacked<T_Sub, N_Sub>>::count * lbits;
-    for (size_t i = 0; i < N_Depth; ++i) {
-        VL_UNPACK_UW_W(lbits, rbits, q[i], rwp, bit_offset + (N_Depth - 1 - i) * sub_bits);
-    }
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_W(int lbits, int rbits, VlUnpacked<CData, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i)
-        q[i] = VL_SEL_IWII(rbits, rwp, bit_offset + (N_Depth - 1 - i) * lbits, lbits) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_W(int lbits, int rbits, VlUnpacked<SData, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i)
-        q[i] = VL_SEL_IWII(rbits, rwp, bit_offset + (N_Depth - 1 - i) * lbits, lbits) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UI_W(int lbits, int rbits, VlUnpacked<IData, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const IData mask = VL_MASK_I(lbits);
-    for (size_t i = 0; i < N_Depth; ++i)
-        q[i] = VL_SEL_IWII(rbits, rwp, bit_offset + (N_Depth - 1 - i) * lbits, lbits) & mask;
-}
-
-template <std::size_t N_Depth>
-inline void VL_UNPACK_UQ_W(int lbits, int rbits, VlUnpacked<QData, N_Depth>& q, WDataInP rwp,
-                           const int bit_offset = 0) {
-    const QData mask = VL_MASK_Q(lbits);
-    for (size_t i = 0; i < N_Depth; ++i)
-        q[i] = VL_SEL_QWII(rbits, rwp, bit_offset + (N_Depth - 1 - i) * lbits, lbits) & mask;
-}
-
-template <std::size_t N_Depth, std::size_t N_Words>
-inline void VL_UNPACK_UW_W(int lbits, int rbits, VlUnpacked<VlWide<N_Words>, N_Depth>& q,
-                           WDataInP rwp, const int bit_offset = 0) {
-    for (size_t i = 0; i < N_Depth; ++i)
-        VL_SEL_WWII(lbits, rbits, q[i], rwp, bit_offset + (N_Depth - 1 - i) * lbits, lbits);
-}
 
 // Return QData from double (numeric)
 // EMIT_RULE: VL_RTOIROUND_Q_D:  oclean=dirty; lclean==clean/real
