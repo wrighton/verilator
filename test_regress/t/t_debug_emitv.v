@@ -741,6 +741,10 @@ module t (/*AUTOARG*/
     ProcessKiller killer;
     killer = new(process::self());
   end
+
+  program p_nested;
+    initial $display("nested");
+  endprogram
 endmodule
 
 module param_mod #(
