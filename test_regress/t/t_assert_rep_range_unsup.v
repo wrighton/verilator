@@ -33,9 +33,6 @@ module t;
   property p_cons_range_seq;
     @(posedge clk) a |-> b [* 1: 2] ##1 (a ##1 b);
   endproperty
-  property p_cons_range_lead_range;
-    @(posedge clk) a |-> ##[1:2] b [* 1: 2] ##1 a;
-  endproperty
 
   a_nc_range :
   assert property (p_nc_range);
@@ -56,6 +53,4 @@ module t;
   assert property (p_cons_range_multi);
   a_cons_range_seq :
   assert property (p_cons_range_seq);
-  a_cons_range_lead_range :
-  assert property (p_cons_range_lead_range);
 endmodule
