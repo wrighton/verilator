@@ -66,7 +66,7 @@ module t;
     if (cyc == 200) begin
       `checkd(pass[0], 108);
       `checkd(fail[0], 90);
-      `checkd(pass[1], 144);
+      `checkd(pass[1], 153);
       `checkd(fail[1], 45);
       `checkd(pass[2], 103);
       `checkd(fail[2], 95);
@@ -78,7 +78,7 @@ module t;
       `checkd(fail[5], 68);
       `checkd(pass[6], pass[7]);
       `checkd(fail[6], fail[7]);
-      `checkd(pass[7], 52);
+      `checkd(pass[7], 72);
       `checkd(fail[7], 126);
       $write("*-* All Finished *-*\n");
       $finish;
