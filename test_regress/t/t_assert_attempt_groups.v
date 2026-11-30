@@ -13,7 +13,8 @@
 // against a model of each attempt. An attempt starts on every tick (IEEE 1800-2023 16.14.6).
 // An implication attempt fails once if the consequent fails for some match of the
 // antecedent, and passes once when no more matches can come and each consequent matched
-// (IEEE 1800-2023 16.12.7). A cover counts the attempts passing nonvacuously.
+// (IEEE 1800-2023 16.12.7). A cover counts the attempts passing nonvacuously, and runs its
+// pass statement on each attempt passing, as the pass action of an assertion runs (16.14.3).
 
 module t;
   logic clk = 0;
@@ -155,19 +156,19 @@ module t;
       `checkd(p_goto_delay, 69);
       `checkd(f_goto_delay, 10);
       `checkd(f_goto_delay_only, 10);
-      `checkd(c_goto_delay, 30);
+      `checkd(c_goto_delay, p_goto_delay);
       `checkd(p_goto_nonover, 70);
       `checkd(f_goto_nonover, 9);
       `checkd(f_goto_nonover_only, 9);
-      `checkd(c_goto_nonover, 31);
+      `checkd(c_goto_nonover, p_goto_nonover);
       `checkd(c_goto_range, 48);
       `checkd(c_noncons, 32);
-      `checkd(c_cons_fused, 17);
+      `checkd(c_cons_fused, p_cons_fused);
       `checkd(c_seq, 73);
-      `checkd(c_isect, 11);
+      `checkd(c_isect, p_isect);
       `checkd(p_empty_ante, 44);
       `checkd(f_empty_ante, 35);
-      `checkd(c_empty_ante, 44);
+      `checkd(c_empty_ante, p_empty_ante);
       `checkd(p_not_not, 40);
       `checkd(f_not_not, 35);
       `checkd(f_not_not_fail_only, 35);

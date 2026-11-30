@@ -11,8 +11,9 @@
 
 // A cover property covers an attempt once, at its first match (IEEE 1800-2023 16.14.3), also
 // of an 'or' whose operands match the attempt on different ticks, or in a ranged delay, as a
-// sequence or as the consequent of an implication. Each tick's count is checked against the
-// attempts first matching on it.
+// sequence or as the consequent of an implication, whose pass statement runs on a vacuous
+// success too. Each tick's count is checked against the attempts first matching on it, and of
+// an implication those succeeding vacuously on it.
 module t (
     input clk
 );
@@ -81,6 +82,13 @@ module t (
         else if (ha[s] && hb[s+1] && hc[s+2]) f[7] = s + 2;
         if (ha[s] && hb[s+1] && (ha[s+2] || (hc[s+1] && hd[s+2]))) f[8] = s + 2;
         for (int r = 0; r < ROWS; ++r) if (f[r] >= 0 && f[r] <= END) ++exp[r][f[r]];
+        if (!ha[s]) begin
+          ++exp[6][s];
+          ++exp[7][s];
+          ++exp[8][s];
+        end else if (!hb[s+1] && s + 1 <= END) begin
+          ++exp[8][s+1];
+        end
       end
       total = '{default: 0};
       for (int r = 0; r < ROWS; ++r) begin
