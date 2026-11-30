@@ -290,6 +290,27 @@ class TinyFractions;
   }
 endclass
 
+// A := range partly outside the expression's type, and one inside it
+class WidenedConstant;
+  rand bit [6:0] x;
+  constraint c {
+    x dist {
+      [100 : 200] := 1,
+      50 := 1
+    };
+  }
+endclass
+
+class InsideConstant;
+  rand bit [6:0] x;
+  constraint c {
+    x dist {
+      [100 : 110] := 1,
+      50 := 1
+    };
+  }
+endclass
+
 module t;
   localparam int N = 8192;
 
@@ -867,6 +888,32 @@ module t;
       `check_dist(counts[0], N/ 6, N/ 3);
       `check_dist(counts[1], 2 * N/ 6, N/ 3);
       `check_dist(counts[2], 3 * N/ 6, N/ 3);
+    end
+
+    begin
+      // [100:200] weighs all its 101 values, though x can take only 28 (IEEE 1800-2023 18.5.3)
+      WidenedConstant widened;
+      InsideConstant contained;
+      int hits[2];
+      widened = new;
+      contained = new;
+      widened.srandom(1);
+      contained.srandom(1);
+      hits = '{0, 0};
+      repeat (4 * N) begin
+        randomize_result = widened.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(widened.x inside {7'd50, [7'd100 : 7'd127]}, 1);
+        hits[0] += int'(widened.x == 7'd50);
+      end
+      repeat (N) begin
+        randomize_result = contained.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(contained.x inside {7'd50, [7'd100 : 7'd110]}, 1);
+        hits[1] += int'(contained.x == 7'd50);
+      end
+      `check_dist(hits[0], 4 * N / 102, 4 * N / 102);
+      `check_dist(hits[1], N / 12, N / 12);
     end
 
     $write("Fast digest=%0h\n", digest);
