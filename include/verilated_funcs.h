@@ -3237,7 +3237,11 @@ inline void VL_ZERO_INIT_QUEUE_ELEM(VlWide<N_Words>& elem) {
     for (size_t j = 0; j < N_Words; ++j) { elem.at(j) = 0; }
 }
 
-// Bits [lsb, lsb + n) of a queue element, n at most 64, as the low bits of the result
+// Most bits the queue stream copies below move at a time, the width of their pieces
+static constexpr int VL_QUEUE_PIECE_BITS = 64;
+
+// Bits [lsb, lsb + n) of a queue element, n at most VL_QUEUE_PIECE_BITS, as the low bits of the
+// result
 template <typename T>
 inline uint64_t _vl_q_elem_bits(const T& elem, int lsb, int n) VL_PURE {
     return (static_cast<uint64_t>(elem) >> lsb) & VL_MASK_Q(n);
@@ -3269,8 +3273,9 @@ inline void _vl_q_elem_or_bits(VlWide<N_Words>& elem, int lsb, int n, uint64_t v
         put += take;
     }
 }
-// Bits [pos, pos + n), n at most 64, of the stream of the 'width'-bit elements of a queue, the
-// leftmost first, as the low bits of the result, the first of them its most significant
+// Bits [pos, pos + n), n at most VL_QUEUE_PIECE_BITS, of the stream of the 'width'-bit elements of
+// a queue, the leftmost first, as the low bits of the result, the first of them its most
+// significant
 template <typename T>
 inline uint64_t _vl_q_stream_bits(const VlQueue<T>& q, int width, size_t pos, int n) VL_PURE {
     auto it = q.begin() + static_cast<std::ptrdiff_t>(pos / width);
@@ -3278,8 +3283,8 @@ inline uint64_t _vl_q_stream_bits(const VlQueue<T>& q, int width, size_t pos, in
     uint64_t value = 0;
     while (n > 0) {
         const int take = std::min(width - offset, n);
-        value
-            = (take < 64 ? value << take : 0) | _vl_q_elem_bits(*it, width - offset - take, take);
+        value = (take < VL_QUEUE_PIECE_BITS ? value << take : 0)
+                | _vl_q_elem_bits(*it, width - offset - take, take);
         ++it;
         offset = 0;
         n -= take;
@@ -3318,7 +3323,7 @@ inline void _vl_q_copy_range(VlQueue<T_Dst>& q, int dstElementBits, const VlQueu
                              int srcElementBits, size_t start, size_t end,
                              size_t outPos) VL_MT_SAFE {
     for (size_t pos = start; pos < end;) {
-        const int n = static_cast<int>(std::min<size_t>(64, end - pos));
+        const int n = static_cast<int>(std::min<size_t>(VL_QUEUE_PIECE_BITS, end - pos));
         _vl_q_stream_or_bits(q, dstElementBits, outPos, n,
                              _vl_q_stream_bits(from, srcElementBits, pos, n));
         pos += n;
@@ -3370,11 +3375,12 @@ inline void _vl_copy_q(VlQueue<T_Dst>& q, const VlQueue<T_Src>& from, uint32_t l
     } else if (lbits == 1) {
         // Every bit reversed, 64 at a time
         for (size_t outPos = 0; outPos < srcTotalBits;) {
-            const int n = static_cast<int>(std::min<size_t>(64, srcTotalBits - outPos));
+            const int n
+                = static_cast<int>(std::min<size_t>(VL_QUEUE_PIECE_BITS, srcTotalBits - outPos));
             const uint64_t value
                 = _vl_q_stream_bits(from, srcElementBits, srcTotalBits - outPos - n, n);
             _vl_q_stream_or_bits(q, dstElementBits, outPos, n,
-                                 _vl_bitreverse_q(value) >> (64 - n));
+                                 _vl_bitreverse_q(value) >> (VL_QUEUE_PIECE_BITS - n));
             outPos += n;
         }
     } else {
