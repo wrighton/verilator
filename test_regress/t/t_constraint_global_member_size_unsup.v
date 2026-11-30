@@ -5,8 +5,8 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // Constrains elements by the size of their array, which another class's constraint sizes, so
-// the member's constraints are solved with it, cloned, which reports its select by a non-rand
-// member unsupported
+// the member's constraints are solved with it, cloned; its select by a non-rand member is
+// solved (t_constraint_global_state_index_elem), not reported
 class Last;
   rand bit b;
 endclass
