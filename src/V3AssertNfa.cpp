@@ -9740,7 +9740,8 @@ class AssertNfaVisitor final : public VNVisitor {
         SvaGroupProperty prop;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp)) {
-            // The merged automaton lowers it instead
+            // The merged automaton lowers it instead, which may not count it per attempt
+            V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
             if (prop.m_overLimit) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
                                          " property exceeds the limits of their states; its"
@@ -9801,6 +9802,18 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool needsAttemptGroups(const PropertyParts& parts, const AstNodeExpr* bodyp,
                                    bool hasPassAction, bool isCover) {
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
+            return true;
+        }
+        // The cover of a sequence or a consequent of a repetition range of an empty match, which
+        // matches an attempt on several ticks (IEEE 1800-2023 16.9.2.1), and the merged automaton
+        // covers at each of them, not once, at its first match (16.14.3)
+        if (isCover && !parts.isFollowedBy
+            && (parts.hasImplication ? bodyp : parts.seqExprp)
+                   ->exists([](const AstSConsRep* repp) {
+                       const AstConst* const countp = VN_CAST(repp->countp(), Const);
+                       return (repp->maxCountp() || repp->unbounded()) && countp
+                              && countp->isZero();
+                   })) {
             return true;
         }
         // The passes of a cover once each attempt, at its first match (IEEE 1800-2023 16.14.3):
