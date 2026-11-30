@@ -5609,10 +5609,11 @@ private:
     // only be through one of its interface ports, to the interface it is specialized for, so
     // widthing it reads that. Return false if one is not so; widthing a reference into an
     // instance still to be specialized would size the declaration in the module that instance
-    // is specialized from.
-    bool relinkPortIfaceRefs(const AstNodeModule* modp, AstNodeDType* dtypep) {
+    // is specialized from. With 'inPlace', 'modp' is not specialized as its instance overrides
+    // nothing, also of its interfaces, so its ports read the interfaces it declares.
+    bool relinkPortIfaceRefs(const AstNodeModule* modp, AstNodeDType* dtypep, bool inPlace) {
         return !dtypep->exists([&](AstVarXRef* refp) {
-            if (modp->name() == modp->origName()) return true;
+            if (modp->name() == modp->origName() && !inPlace) return true;
             // Through an element of an interface array port, which all have one interface
             const string& dotted = refp->dotted();
             const auto portIt
@@ -5621,7 +5622,9 @@ private:
             const AstNodeDType* portDTypep = portIt->second->subDTypep();
             if (dotted.find("__BRA__") != string::npos) portDTypep = portDTypep->subDTypep();
             const AstIfaceRefDType* const irefp = VN_CAST(portDTypep, IfaceRefDType);
-            AstIface* const ifacep = irefp ? irefp->ifaceViaCellp() : nullptr;
+            AstIface* const ifacep = !irefp    ? nullptr
+                                     : inPlace ? irefp->ifacep()
+                                               : irefp->ifaceViaCellp();
             if (!ifacep) return true;
             if (ifacep->name() == ifacep->origName()) m_processor.keepOriginal(ifacep);
             const auto varIt = moduleItems(ifacep).m_vars.find(refp->name());
@@ -5648,6 +5651,9 @@ private:
         }
         AstNodeModule* modp = m_modp;
         bool first = true;
+        // Whether the last instance, connected to interfaces, is not specialized, as it overrides
+        // nothing, so its declarations are read in place
+        bool inPlace = false;
         for (const string& name : names) {
             // Below a module not specialized, its instances are shared with the specializations
             // still to be copied from it
@@ -5675,7 +5681,9 @@ private:
                 // matters unless the one queried has a type that what it overrides cannot change
                 // One through an element of an interface array port cannot be read at all
                 const bool ifacesChanged = !ifacesDefault(cellp);
-                if (&name == &names.back() && unlinkedVar(cellp->modp(), xrefp->name())) {
+                if (&name == &names.back() && unlinkedVar(cellp->modp(), xrefp->name())
+                    && (cellp->paramsp() || ifacesChanged
+                        || !linkUnlinkedInPlace(cellp->modp(), xrefp->name()))) {
                     unsupportedIfaceQuery(xrefp);
                     // Not to be widthed, which it cannot be
                     xrefp->replaceWith(new AstConst{xrefp->fileline(), AstConst::BitFalse{}});
@@ -5708,6 +5716,7 @@ private:
                 m_processor.nodeDeparam(cellp, cellp->modp(), modp,
                                         modp->someInstanceName() + hierName);
                 modp = cellp->modp();
+                inPlace = ifacePorts && !cellp->paramsp() && modp->name() == modp->origName();
             } else {
                 // So specialize a copy of a shared instance, whose parameter values are read in
                 // the shared module, kept unaltered in its turn
@@ -5727,10 +5736,10 @@ private:
             // is named now, as when the module is reached, so it can be relinked
             std::vector<AstUnlinkedRef*> unlinkedps;
             dtypep->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
-            if (modp->name() != modp->origName()) {
+            if (modp->name() != modp->origName() || inPlace) {
                 for (AstUnlinkedRef* const refp : vlstd::reverse_view(unlinkedps)) iterate(refp);
             }
-            if (!relinkPortIfaceRefs(modp, varp->subDTypep())) {
+            if (!relinkPortIfaceRefs(modp, varp->subDTypep(), inPlace)) {
                 // One through an element of an array, of instances or of interface ports, cannot
                 // be read at all
                 if (!unlinkedps.empty()) {
@@ -6030,6 +6039,17 @@ private:
         const auto it = vars.find(name);
         return it != vars.end() && it->second->subDTypep()
                && it->second->subDTypep()->exists([](const AstUnlinkedRef*) { return true; });
+    }
+    // Name the references through an element of an interface array port in declaration 'name'
+    // of 'modp', not specialized as its instance overrides nothing, also of its interfaces, and
+    // link them to the interfaces its ports declare, so it can be read in place. Return false
+    // if one is not through such a port.
+    bool linkUnlinkedInPlace(AstNodeModule* modp, const string& name) {
+        AstNodeDType* const dtypep = moduleItems(modp).m_vars.find(name)->second->subDTypep();
+        std::vector<AstUnlinkedRef*> unlinkedps;
+        dtypep->foreach([&](AstUnlinkedRef* refp) { unlinkedps.push_back(refp); });
+        for (AstUnlinkedRef* const refp : vlstd::reverse_view(unlinkedps)) iterate(refp);
+        return relinkPortIfaceRefs(modp, dtypep, true);
     }
     // Report type query 'xrefp' through an instance connected to an interface, which it cannot
     // be specialized for yet
