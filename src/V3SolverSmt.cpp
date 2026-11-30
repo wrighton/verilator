@@ -858,7 +858,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             for (size_t i = 0; i < operandps.size(); ++i) {
                 const GuardCheck check = addGuardStmts(blockp, operandps[i], guardp, readpr);
                 AstNodeExpr* decidesp = check.valuep;
-                if (isAnd || i == 0 && VN_IS(exprp, LogIf)) {
+                if (isAnd || (i == 0 && VN_IS(exprp, LogIf))) {
                     decidesp = new AstLogNot{fl, decidesp};
                 }
                 blockp->addStmtsp(new AstAssign{
