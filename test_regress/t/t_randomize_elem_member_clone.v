@@ -39,6 +39,29 @@ class Holder;
   endfunction
 endclass
 
+// The objects' constraint on their member's field narrows its own: solved with the holder
+class WideSub;
+  rand bit [4:0] x;
+  constraint c_x {x inside {[5'd1 : 5'd10]};}
+endclass
+
+class NarrowItem;
+  rand bit [6:0] v;
+  rand WideSub s;
+  constraint c_sub {s.x < 5'd4;}
+  function new();
+    s = new;
+  endfunction
+endclass
+
+class NarrowHolder;
+  rand NarrowItem a[3];
+  constraint c_h {a[1].v == 7'd5;}
+  function new();
+    foreach (a[i]) a[i] = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Holder h = new;
@@ -52,6 +75,16 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(h.a[1].v, 5);
       foreach (h.a[i]) `checkd(h.a[i].s.x inside {[5'd1 : 5'd2]}, 1'b1);
+    end
+
+    begin
+      automatic NarrowHolder nh = new;
+      repeat (16) begin
+        randomize_result = nh.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(nh.a[1].v, 5);
+        foreach (nh.a[i]) `checkd(nh.a[i].s.x inside {[5'd1 : 5'd3]}, 1'b1);
+      end
     end
 
     $write("*-* All Finished *-*\n");
