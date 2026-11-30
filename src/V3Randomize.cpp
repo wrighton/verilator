@@ -777,7 +777,22 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
-        cloneConstrp->foreach([](AstConstraintUnique* uniquep) { uniquep->cloned(true); });
+        // The handles to the object, the variable counting as one, outside those to the object
+        // of a constraint cloned before
+        int depth = 1;
+        for (const AstNodeExpr* pathp = objp; pathp;) {
+            if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+                ++depth;
+                pathp = refp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                pathp = selp->fromp();
+            } else {
+                pathp = nullptr;
+            }
+        }
+        cloneConstrp->foreach([depth](AstConstraintUnique* uniquep) {
+            uniquep->clonedDepth(uniquep->clonedDepth() + depth);
+        });
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
