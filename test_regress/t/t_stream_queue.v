@@ -389,6 +389,21 @@ module t;
     qdata_pkt = {>>{vlwide_pkt_128}};
     `checks_w(128, {i_header, i_len, i_crc, i_data}, {>>{vlwide_pkt_128}});
     `checks_w(128, {>>{qdata_pkt}}, {>>{i_header, i_len, i_crc, i_data}});
+    begin
+      bit b1_q[$];
+      bit r1_q[$];
+      bit [7:0] self_q[$];
+      // One-bit elements reversed in blocks of several bits, from the right, the last short
+      b1_q = '{1'b1, 1'b0, 1'b0, 1'b1, 1'b1, 1'b0, 1'b1, 1'b1, 1'b0, 1'b1};
+      r1_q = {<<4{b1_q}};
+      `checks(r1_q.size(), 10);
+      `checks_w(10, {>>{r1_q}}, 10'b1101_0110_10);
+      // A queue reversed into itself
+      self_q = '{8'h12, 8'h34, 8'h56};
+      self_q = {<<4{self_q}};
+      `checks(self_q.size(), 3);
+      `checks_w(24, {>>{self_q}}, 24'h654321);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
 
