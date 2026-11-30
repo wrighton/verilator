@@ -991,16 +991,26 @@ class WidthSelVisitor final : public VNVisitor {
         UINFOTREE(9, nodep, "", "SELPM0");
         V3Width::widthParamsEdit(nodep->rhsp());  // constifyEdit doesn't ensure widths finished
         V3Const::constifyEdit(nodep->rhsp());  // May relink pointed to node, ok if not const
-        V3Const::constifyParamsEdit(nodep->thsp());  // May relink pointed to node
-        checkConstantOrReplace(nodep->thsp(),
-                               "Width of :+ or :- bit slice range isn't a constant");
+        // The width of a with[] range of a queue or dynamic array may vary, as it is evaluated
+        // just before the array is streamed (IEEE 1800-2023 11.4.14.4)
+        const AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefp();
+        const bool varWidth
+            = m_padQueue && (VN_IS(fromDtp, QueueDType) || VN_IS(fromDtp, DynArrayDType));
+        if (varWidth) {
+            V3Const::constifyEdit(nodep->thsp());  // May relink pointed to node
+        } else {
+            V3Const::constifyParamsEdit(nodep->thsp());  // May relink pointed to node
+            checkConstantOrReplace(nodep->thsp(),
+                                   "Width of :+ or :- bit slice range isn't a constant");
+        }
         UINFOTREE(9, nodep, "", "SELPM3");
         // Now replace it with an AstSel
         AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
         AstNodeExpr* rhsp = nodep->rhsp()->unlinkFrBack();
         AstNodeExpr* const widthp = nodep->thsp()->unlinkFrBack();
         unknownIndexNoSelRange(nodep, rhsp);
-        const int width = VN_AS(widthp, Const)->toSInt();
+        const AstConst* const widthConstp = VN_CAST(widthp, Const);
+        const int width = widthConstp ? widthConstp->toSInt() : 0;
         if (width > (1 << 28)) {
             nodep->v3error("Width of :+ or :- is huge; vector of over 1 billion bits: "
                            << widthp->prettyName());
@@ -1122,8 +1132,27 @@ class WidthSelVisitor final : public VNVisitor {
                                                   static_cast<uint32_t>(width - 1)}};
                     addp->dtypeSetLogicSized(addWidth, signing);
                     lsbp = addp;
-                } else {
+                } else if (widthConstp) {
                     lsbp = newSubNeg(lsbp, width - 1);
+                } else {
+                    // lsb - width + 1, of a width evaluated twice, once for the slice
+                    FileLine* const flp = lsbp->fileline();
+                    if (!widthp->isPure()) {
+                        widthp->v3warn(E_UNSUPPORTED, "Unsupported: with[] stream expression"
+                                                      " '-:' width with side effects.");
+                    }
+                    AstNodeExpr* widep = widthp->cloneTree(false);
+                    if (widep->isSigned()) {
+                        widep = new AstExtendS{flp, widep, VL_QUADSIZE};
+                    } else {
+                        widep = new AstExtend{flp, widep, VL_QUADSIZE};
+                    }
+                    widep->dtypeSetLogicSized(VL_QUADSIZE, VSigning::SIGNED);
+                    lsbp = new AstSub{flp, lsbp, widep};
+                    lsbp->dtypeSetLogicSized(VL_QUADSIZE, VSigning::SIGNED);
+                    lsbp = new AstAdd{flp, lsbp,
+                                      new AstConst{flp, AstConst::WidthedValue{}, VL_QUADSIZE, 1}};
+                    lsbp->dtypeSetLogicSized(VL_QUADSIZE, VSigning::SIGNED);
                 }
             }
             const VCMethod method = backnessp ? VCMethod::DYN_SLICE_PLUS_BACK
