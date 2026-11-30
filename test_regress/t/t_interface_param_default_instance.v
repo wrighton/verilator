@@ -171,12 +171,28 @@ interface ifc_tval #(
   endfunction
 endinterface
 
+// One giving no values whose type is queried
+interface ifc_query #(
+    parameter int A = 8,
+    parameter int B = A
+);
+  logic [B-1:0] b;
+endinterface
+
 interface ifc_query_lp #(
     parameter int A = 8,
     parameter int B = A
 );
   logic [B-1:0] b;
 endinterface
+
+module user #(
+    parameter int W = 1
+) (
+    output int o
+);
+  assign o = W;
+endmodule
 
 // Ones giving no values deeper than the others
 interface ifc_late #(
@@ -257,6 +273,8 @@ module sub;
   ifc_tval #(.A(9), .B(7)) vx ();
   ifc_tval #(.A(9)) vy ();
   ifc_tval #(.A(9), .B(8)) vz ();
+  ifc_query #(.A(9), .B(8)) qx ();
+  ifc_query #(.A(9)) qy ();
   ifc_query_lp #(.A(9), .B(8)) lpx ();
   ifc_query_lp #(.A(9)) lpy ();
 endmodule
@@ -278,6 +296,9 @@ module t;
   ifc_tdep dd ();
   ifc_ptype dp ();
   ifc_tval dv ();
+  ifc_query dq ();
+  int qo;
+  user #(.W($bits(dq.b))) u (qo);
   ifc_query_lp dlp ();
   localparam int LPW = $bits(dlp.b);
   sub s ();
@@ -366,6 +387,9 @@ module t;
     `checkd(s.vx.bv(), 709);
     `checkd(s.vy.bv(), 809);
     `checkd(dv.bv(), 708);
+    `checkd($bits(s.qx.b), 8);
+    `checkd($bits(s.qy.b), 9);
+    `checkd(u.W, 8);
     `checkd($bits(s.lpx.b), 8);
     `checkd($bits(s.lpy.b), 9);
     `checkd(LPW, 8);
