@@ -1292,28 +1292,28 @@ class SvaNfaBuilder final {
     }
 
 public:
-    // Most ticks of a sequence that a throughout over it after a ranged delay is folded into
+    // Most ticks of a sequence that a throughout over it after a cycle delay is folded into
     static constexpr int MAX_THROUGHOUT_FOLD_TICKS = 32;
-    // Fold each `g throughout s` after a ranged delay under nodep, with g a plain boolean, into
+    // Fold each `g throughout s` after a cycle delay under nodep, with g a plain boolean, into
     // a sequence matching on the same ticks (IEEE 1800-2023 16.9.9), as without the delay, the
     // matches of the candidates of an attempt telling it apart: `x && g` of a boolean x,
     // `(x && g)[*m:n]` of a consecutive repetition of one, and of a fixed-length sequence of
     // plain booleans of fewer than MAX_THROUGHOUT_FOLD_TICKS ticks, with no repetition, the
     // sequence with g conjoined into the checks of each of its ticks
-    static void foldRangeThroughouts(AstNode* nodep) {
+    static void foldDelayThroughouts(AstNode* nodep) {
         std::vector<AstSThroughout*> throughps;
         nodep->foreach([&](AstSExpr* sexprp) {
             const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
-            if (!delayp || !delayp->isRangeDelay()) return;
+            if (!delayp || !delayp->isCycleDelay()) return;
             AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
             if (throughp && isPlainBoolean(throughp->lhsp())) throughps.push_back(throughp);
         });
-        for (AstSThroughout* const throughp : throughps) foldRangeThroughout(throughp);
+        for (AstSThroughout* const throughp : throughps) foldDelayThroughout(throughp);
     }
 
 private:
-    // Fold one `g throughout s`, see foldRangeThroughouts, unless s does not fit
-    static void foldRangeThroughout(AstSThroughout* throughp) {
+    // Fold one `g throughout s`, see foldDelayThroughouts, unless s does not fit
+    static void foldDelayThroughout(AstSThroughout* throughp) {
         FileLine* const flp = throughp->fileline();
         AstNodeExpr* const guardp = throughp->lhsp();
         AstNodeExpr* const seqp = throughp->rhsp();
@@ -6269,8 +6269,8 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(outerp), outerp);
         }
 
-        // A throughout after a ranged delay is lowered as the sequence it matches as
-        SvaNfaBuilder::foldRangeThroughouts(propp);
+        // A throughout after a cycle delay is lowered as the sequence it matches as
+        SvaNfaBuilder::foldDelayThroughouts(propp);
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
         // The coverage of a cover property of an implication into an accept_on is counted only
