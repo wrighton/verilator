@@ -4,10 +4,11 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
+// verilator lint_off WIDTHEXPAND
 class C;
-  rand bit [99:0] z;
+  rand bit [7:0] n;
   bit [99:0] lo = 5;
-  constraint c_z {z dist {[lo : 20] :/ 1};}
+  constraint c_n {n dist {[lo : 20] :/ 1};}
 endclass
 
 module t;
