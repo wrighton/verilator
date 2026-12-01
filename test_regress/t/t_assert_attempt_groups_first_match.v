@@ -12,7 +12,9 @@
 // The pass action and the cover of a first_match of matches of several lengths, at the end of a
 // consequent or of a sequence property, or of an antecedent, run and count once for each
 // attempt, at its first match (IEEE 1800-2023 16.9.8, 16.14.1, 16.14.3), as without the
-// first_match. The counts are those of a per-attempt reference; the last rows are without it.
+// first_match; the pass statement of a cover of an implication of a single-match consequent also
+// on a vacuous success, as the pass action. The counts are those of a per-attempt reference; the
+// last rows are without it.
 
 module t (
     input clk
@@ -163,7 +165,7 @@ module t (
       `checkd(covers[5], 63);
       `checkd(passes[6], 122);
       `checkd(fails[6], 28);
-      `checkd(covers[6], 79);
+      `checkd(covers[6], passes[6]);
       `checkd(passes[7], 68);
       `checkd(fails[7], 83);
       `checkd(covers[7], 28);
@@ -172,7 +174,7 @@ module t (
       `checkd(covers[8], 73);
       `checkd(passes[9], 122);
       `checkd(fails[9], 28);
-      `checkd(covers[9], 79);
+      `checkd(covers[9], passes[9]);
       $write("*-* All Finished *-*\n");
       $finish;
     end
