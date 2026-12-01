@@ -15,8 +15,8 @@ module t (
   // Two ranged cycle delays in one intersect operand of a negated property is unsupported
   assert property (not ((a ##[1:$] b ##[1:2] c) intersect (d ##2 e)));
 
-  // Single common length, but an operand is not a plain boolean sequence
-  assert property ((a throughout (b ##1 c)) intersect (d ##[0:2] e));
+  // Single common length, but an operand is not a plain boolean sequence, of a cover sequence
+  cover sequence ((a throughout (b ##1 c)) intersect (d ##[0:2] e));
 
   // Operand top-level delay fixed but length varies via a nested range, of a cover sequence
   cover sequence ((a ##2 (b ##[1:3] c)) intersect (d ##[3:5] e));
