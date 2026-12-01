@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // An object reached along two rand class handles, by objects randomized each by its own
-// randomize(), is solved once with both (IEEE 1800-2023 18.4)
+// randomize(), or by those and one a class's own solve solves, is solved once with both
+// (IEEE 1800-2023 18.4)
 
 class Leaf;
   rand bit [7:0] x;
@@ -125,6 +126,48 @@ class Outer;
   endfunction
 endclass
 
+// An object shared with one a class's own solve solves, as its constraints read it, is solved
+// in that solve, once with all the constraints on it
+class OwnMid;
+  rand Leaf l;
+  rand bit [7:0] v;
+  randc bit [1:0] w;
+  bit [7:0] lim;
+  constraint k {v == l.x; l.x >= lim; w < 2'd3;}
+  function new(Leaf s);
+    l = s;
+  endfunction
+endclass
+
+class OwnTop;
+  rand OwnMid m1, m2;
+  rand bit [3:0] q;
+  bit on = 1;
+  constraint c {on -> m1.l.x < 8'd10;}
+  function new(Leaf s1, Leaf s2);
+    m1 = new(s1);
+    m2 = new(s2);
+  endfunction
+endclass
+
+class OwnPair;
+  rand OwnMid a, b;
+  function new(Leaf s1, Leaf s2);
+    a = new(s1);
+    b = new(s2);
+  endfunction
+endclass
+
+class OwnOuter;
+  rand OwnMid m;
+  rand OwnPair p;
+  constraint c {m.l.x < 8'd10;}
+  function new(Leaf s, Leaf t);
+    m = new(s);
+    p = new(t, s);
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Leaf shared = new;
@@ -213,6 +256,112 @@ module t;
     result = clash.randomize();
     `checkd(result, 0);
     `checkd(clash.low.l.x, 8'd15);
+
+    // Its randc variables, and those of the shared object, stepping once per call
+    begin
+      automatic Leaf s = new;
+      automatic OwnTop ownTop = new(s, s);
+      automatic bit [3:0] rcs = '0;
+      automatic bit [3:0] ws = '0;
+      for (int i = 0; i < 12; ++i) begin
+        result = ownTop.randomize();
+        `checkd(result, 1);
+        `checkd(s.x < 8'd10, 1'b1);
+        `checkd(ownTop.m1.v, s.x);
+        `checkd(ownTop.m2.v, s.x);
+        `checkd(s.pres, i + 1);
+        `checkd(rcs[s.rc], 1'b0);
+        rcs[s.rc] = 1'b1;
+        `checkd(ws[ownTop.m2.w], 1'b0);
+        ws[ownTop.m2.w] = 1'b1;
+        if (i % 4 == 3) rcs = '0;
+        if (i % 3 == 2) ws = '0;
+      end
+      result = ownTop.randomize() with {q < 4'd3;};
+      `checkd(result, 1);
+      `checkd(ownTop.q < 4'd3, 1'b1);
+      `checkd(s.x < 8'd10, 1'b1);
+      `checkd(ownTop.m1.v, s.x);
+      `checkd(ownTop.m2.v, s.x);
+    end
+
+    // A failed call changes nothing, and the next one solves the objects again
+    begin
+      automatic Leaf s = new;
+      automatic OwnTop ownTop = new(s, s);
+      automatic bit [7:0] x;
+      automatic bit [7:0] v1;
+      automatic bit [7:0] v2;
+      result = ownTop.randomize();
+      `checkd(result, 1);
+      x = s.x;
+      v1 = ownTop.m1.v;
+      v2 = ownTop.m2.v;
+      ownTop.m2.lim = 8'd200;
+      result = ownTop.randomize();
+      `checkd(result, 0);
+      `checkd(s.x, x);
+      `checkd(ownTop.m1.v, v1);
+      `checkd(ownTop.m2.v, v2);
+      ownTop.m2.lim = 8'd4;
+      repeat (4) begin
+        result = ownTop.randomize();
+        `checkd(result, 1);
+        `checkd(s.x >= 8'd4 && s.x < 8'd10, 1'b1);
+        `checkd(ownTop.m1.v, s.x);
+        `checkd(ownTop.m2.v, s.x);
+      end
+    end
+
+    // Shared no more, without the constraint reading it, along both handles, and null
+    begin
+      automatic Leaf s = new;
+      automatic Leaf t = new;
+      automatic OwnTop ownTop = new(s, t);
+      repeat (4) begin
+        result = ownTop.randomize();
+        `checkd(result, 1);
+        `checkd(s.x < 8'd10, 1'b1);
+        `checkd(ownTop.m1.v, s.x);
+        `checkd(ownTop.m2.v, t.x);
+      end
+      ownTop.on = 0;
+      ownTop.m2.l = s;
+      repeat (4) begin
+        result = ownTop.randomize();
+        `checkd(result, 1);
+        `checkd(ownTop.m1.v, s.x);
+        `checkd(ownTop.m2.v, s.x);
+      end
+      ownTop.on = 1;
+      ownTop.m2 = ownTop.m1;
+      repeat (4) begin
+        result = ownTop.randomize();
+        `checkd(result, 1);
+        `checkd(s.x < 8'd10, 1'b1);
+        `checkd(ownTop.m1.v, s.x);
+      end
+      ownTop.m2 = null;
+      result = ownTop.randomize();
+      `checkd(result, 1);
+      `checkd(s.x < 8'd10, 1'b1);
+      `checkd(ownTop.m1.v, s.x);
+    end
+
+    // Shared through an object of a class with no constraints of its own
+    begin
+      automatic Leaf s = new;
+      automatic Leaf t = new;
+      automatic OwnOuter ownOuter = new(s, t);
+      repeat (8) begin
+        result = ownOuter.randomize();
+        `checkd(result, 1);
+        `checkd(s.x < 8'd10, 1'b1);
+        `checkd(ownOuter.m.v, s.x);
+        `checkd(ownOuter.p.a.v, t.x);
+        `checkd(ownOuter.p.b.v, s.x);
+      end
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
