@@ -22,7 +22,7 @@ def check_no_splits():
 
 def check_all_file():
     for filename in test.glob_some(test.obj_dir + "/*.cpp"):
-        if re.search(r'__ALL.cpp', filename):
+        if re.search(r'__ALL\.cpp', filename):
             return
 
 

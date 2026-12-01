@@ -48,7 +48,7 @@ def check_splits():
 
 def check_no_all_file():
     for filename in test.glob_some(test.obj_dir + "/*.cpp"):
-        if re.search(r'__ALL.cpp', filename):
+        if re.search(r'__ALL\.cpp', filename):
             test.error("__ALL.cpp file found: " + filename)
 
 
@@ -90,7 +90,7 @@ def check_gcc_flags(filename):
                     print(filetype + ", " + opt + ", " + line)
                 if filetype != opt:
                     test.error(filetype + " file compiled as if was " + opt + ": " + line)
-            elif re.search(r'.cpp', line) and not re.search(r'-Os', line):
+            elif re.search(r'\.cpp', line) and not re.search(r'-Os', line):
                 test.error("library file not compiled with OPT_GLOBAL: " + line)
 
 
