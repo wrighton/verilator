@@ -1459,6 +1459,29 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (mergeable && !m_dispatch.mergedPaths(elemDtp->classp()).empty()) {
             m_dispatch.mergeElements(targetClassp, arrVarp);
         }
+        // The paths of the scalar fields through member objects of the elements that
+        // targetClassp's constraints read
+        std::set<std::string> solvedPaths;
+        const auto addPathsp = [&](const AstNode* nodep) {
+            nodep->foreach([&](const AstNodeExpr* refp) {
+                if (!samePath(refp, arrRefp)) return;
+                const AstNodeExpr* const selp = VN_CAST(refp->backp(), NodeExpr);
+                if (!selp || selp->op1p() != refp) return;
+                std::string path;
+                for (const AstNodeExpr* exprp = selp;;) {
+                    const AstMemberRef* const memberp = VN_CAST(exprp->backp(), MemberRef);
+                    if (!memberp || memberp->fromp() != exprp) break;
+                    path += (path.empty() ? "" : ".") + memberp->name();
+                    exprp = memberp;
+                }
+                if (!path.empty()) solvedPaths.emplace(path);
+            });
+        };
+        targetClassp->foreachMember(
+            [&](const AstClass*, const AstConstraint* constrp) { addPathsp(constrp); });
+        if (withIt != m_inlineWithps.end()) {
+            for (const AstNode* const withp : withIt->second) addPathsp(withp);
+        }
         const std::vector<AstConstraint*> constrps = constraints(elemDtp->classp());
         FileLine* const fl = arrVarp->fileline();
         for (AstConstraint* const constrp : constrps) {
@@ -1490,14 +1513,24 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
                 continue;
             }
-            // The cloned items are in the order of the original ones. A constraint the class of
-            // the objects has cloned from one of its rand objects is solved by that object's own
+            // The cloned items are in the order of the original ones. The scalar fields of
+            // member objects that targetClassp's constraints read are solver variables of the
+            // elements of a one-dimensional array. A constraint the class of the objects has
+            // cloned from one of its rand objects is otherwise solved by that object's own
             // randomize(), so its dropped items are not reported.
+            const bool scalarsSolved
+                = !arrSelp && !assocDtp && idxVarps.size() == 1
+                  && !VN_IS(arrVarp->dtypep()->skipRefp(), WildcardArrayDType);
             const auto cloneIt = m_cloneObjps.find(constrp);
             const bool fromMember
                 = cloneIt != m_cloneObjps.end()
                   && VN_IS(cloneIt->second.objp->dtypep()->skipRefp(), ClassRefDType);
-            dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp(), !fromMember);
+            dropIgnoredConstraintItems(constrp->itemsp(), cloneConstrp->itemsp(),
+                                       scalarsSolved ? &solvedPaths : nullptr, !fromMember);
+            for (AstNode *itemp = cloneConstrp->itemsp(), *nextp; itemp; itemp = nextp) {
+                nextp = itemp->nextp();
+                guardMemberObjects(VN_AS(itemp, NodeConstraintItem));
+            }
             if (!cloneConstrp->itemsp()) {
                 VL_DO_DANGLING(cloneConstrp->deleteTree(), cloneConstrp);
                 VL_DO_DANGLING(idxVarsp->deleteTree(), idxVarsp);
@@ -1513,27 +1546,95 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Rand fields that are arrays or objects are not solver variables of the elements of a rand
     // handle array (see createWriteVarForClassFields), so the items of the elements' constraints
     // on them are ignored. This includes the constraints the element class has cloned from its
-    // own rand objects, which those objects' randomize() solves.
-    static bool readsIgnoredField(const AstNode* const nodep) {
-        return nodep->exists([](const AstVarRef* const refp) {
+    // own rand objects, which those objects' randomize() solves, but for the scalar fields in
+    // solvedPathsp.
+    static bool readsIgnoredField(const AstNode* const nodep,
+                                  const std::set<std::string>* solvedPathsp) {
+        return nodep->exists([&](const AstVarRef* const refp) {
             const AstVar* const varp = refp->varp();
             const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            // A static member is one variable for all the objects, not a field of each
+            // A static member is one variable for all the objects, not a field of each. An
+            // object's scalar field, through member objects, is a variable of the solver,
+            // by its path.
             return varp->isClassMember() && !varp->lifetime().isStatic()
                    && varp->rand().isRandomizable()
-                   && (VN_IS(dtypep, ClassRefDType) || dtypep->isNonPackedArray());
+                   && (VN_IS(dtypep, ClassRefDType)
+                           ? !(solvedPathsp && isScalarMemberChain(refp, *solvedPathsp))
+                           : dtypep->isNonPackedArray());
         });
+    }
+    // Make itemp, a clone of an item of an element's constraint, apply only where the member
+    // objects of the element whose fields it reads are not null, as only then are their
+    // constraints, cloned with the element's, constraints of the element
+    static void guardMemberObjects(AstNodeConstraintItem* itemp) {
+        // The handles, by their depth below the element
+        std::vector<std::pair<int, AstMemberRef*>> handles;
+        int maxDepth = 0;
+        itemp->foreach([&](AstMemberRef* selp) {
+            const AstVar* const varp = selp->varp();
+            const AstMemberRef* const fieldp = VN_CAST(selp->backp(), MemberRef);
+            if (!fieldp || fieldp->fromp() != selp || varp->lifetime().isStatic()
+                || !varp->rand().isRandomizable()
+                || !VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)) {
+                return;
+            }
+            for (const auto& handle : handles)
+                if (handle.second->sameTree(selp)) return;
+            handles.emplace_back(memberDepth(selp), selp);
+            maxDepth = std::max(maxDepth, handles.back().first);
+        });
+        // Outermost first, each handle once
+        std::vector<AstNodeExpr*> condps;
+        for (int depth = 1; depth <= maxDepth; ++depth)
+            for (const auto& handle : handles)
+                if (handle.first == depth) condps.push_back(newNonNullp(handle.second));
+        if (condps.empty()) return;
+        VNRelinker relinker;
+        itemp->unlinkFrBack(&relinker);
+        AstNodeConstraintItem* guardedp = itemp;
+        for (auto it = condps.rbegin(); it != condps.rend(); ++it)
+            guardedp = new AstConstraintIf{(*it)->fileline(), *it, guardedp, nullptr};
+        relinker.relink(guardedp);
+    }
+    // The number of member selects of exprp
+    static int memberDepth(const AstNodeExpr* exprp) {
+        int depth = 0;
+        while (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            exprp = selp->fromp();
+            ++depth;
+        }
+        return depth;
+    }
+    // Whether exprp, of a class handle, is not null
+    static AstNodeExpr* newNonNullp(AstNodeExpr* exprp) {
+        return new AstNeq{exprp->fileline(), exprp->cloneTreePure(false),
+                          new AstConst{exprp->fileline(), AstConst::Null{}}};
+    }
+    // Whether refp, of a member object, is read as the start of a select chain of members of
+    // objects only, ending at a scalar field whose path is one of solvedPaths
+    static bool isScalarMemberChain(const AstVarRef* const refp,
+                                    const std::set<std::string>& solvedPaths) {
+        const AstNode* nodep = refp;
+        std::string path = refp->name();
+        while (const AstMemberRef* const selp = VN_CAST(nodep->backp(), MemberRef)) {
+            if (selp->fromp() != nodep) break;
+            path += "." + selp->name();
+            nodep = selp;
+        }
+        return nodep != refp && VN_AS(nodep, NodeExpr)->dtypep()->skipRefp()->isIntegralOrPacked()
+               && solvedPaths.count(path);
     }
     // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
     // setting droppedr if it or an item in it is. Of an if or a foreach that does not in its
     // condition or header, or of a foreach over a fixed-size such array, which reads only its
     // dimensions, only the items that do are dropped, and their other items are solved.
-    static bool isIgnoredItem(const AstNode* const origp, AstNode* const clonep, bool& droppedr) {
+    static bool isIgnoredItem(const AstNode* const origp, AstNode* const clonep, bool& droppedr,
+                              const std::set<std::string>* solvedPathsp) {
         if (const AstConstraintIf* const ifp = VN_CAST(origp, ConstraintIf)) {
-            if (!readsIgnoredField(ifp->condp())) {
+            if (!readsIgnoredField(ifp->condp(), solvedPathsp)) {
                 AstConstraintIf* const cloneIfp = VN_AS(clonep, ConstraintIf);
-                dropIgnoredItems(ifp->thensp(), cloneIfp->thensp(), droppedr);
-                dropIgnoredItems(ifp->elsesp(), cloneIfp->elsesp(), droppedr);
+                dropIgnoredItems(ifp->thensp(), cloneIfp->thensp(), droppedr, solvedPathsp);
+                dropIgnoredItems(ifp->elsesp(), cloneIfp->elsesp(), droppedr, solvedPathsp);
                 return !cloneIfp->thensp() && !cloneIfp->elsesp();
             }
         } else if (const AstConstraintForeach* const foreachp
@@ -1541,12 +1642,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
             const AstNodeExpr* const fromp = foreachp->headerp()->fromp();
             const bool fixedFrom
                 = VN_IS(fromp, VarRef) && VN_IS(fromp->dtypep()->skipRefp(), UnpackArrayDType);
-            if (fixedFrom || !readsIgnoredField(foreachp->headerp())) {
+            if (fixedFrom || !readsIgnoredField(foreachp->headerp(), solvedPathsp)) {
                 AstConstraintForeach* const cloneForeachp = VN_AS(clonep, ConstraintForeach);
-                dropIgnoredItems(foreachp->bodyp(), cloneForeachp->bodyp(), droppedr);
+                dropIgnoredItems(foreachp->bodyp(), cloneForeachp->bodyp(), droppedr,
+                                 solvedPathsp);
                 return !cloneForeachp->bodyp();
             }
-        } else if (!readsIgnoredField(origp)) {
+        } else if (!readsIgnoredField(origp, solvedPathsp)) {
             return false;
         }
         droppedr = true;
@@ -1554,21 +1656,24 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // Drop such items of the clones clonesp of the items origsp, in the same order, setting
     // droppedr if any is
-    static void dropIgnoredItems(const AstNode* origp, AstNode* clonep, bool& droppedr) {
+    static void dropIgnoredItems(const AstNode* origp, AstNode* clonep, bool& droppedr,
+                                 const std::set<std::string>* solvedPathsp) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
-            if (isIgnoredItem(origp, clonep, droppedr)) {
+            if (isIgnoredItem(origp, clonep, droppedr, solvedPathsp)) {
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
         }
     }
     // Drop such items of the clones clonesp of the constraint items origsp, reporting, if
     // report, each item of the constraint with one dropped, as a waiver of the item applies
-    static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep, bool report) {
+    static void dropIgnoredConstraintItems(const AstNode* origp, AstNode* clonep,
+                                           const std::set<std::string>* solvedPathsp,
+                                           bool report) {
         for (AstNode* nextp; clonep; clonep = nextp, origp = origp->nextp()) {
             nextp = clonep->nextp();
             bool dropped = false;
-            if (isIgnoredItem(origp, clonep, dropped)) {
+            if (isIgnoredItem(origp, clonep, dropped, solvedPathsp)) {
                 VL_DO_DANGLING(clonep->unlinkFrBack()->deleteTree(), clonep);
             }
             // Reported once for each location, also when cloned for several arrays
