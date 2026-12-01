@@ -539,6 +539,20 @@ public:
         emitVarDecl(nodep);
     }
 
+    // The source of conversion nodep, for a bit-stream cast checked to be a whole number of
+    // elements
+    void emitCvtArrayFrom(const AstCvtArrayToArray* nodep) {
+        if (!nodep->castWhole()) {
+            iterateAndNextConstNull(nodep->fromp());
+            return;
+        }
+        puts("VL_STREAM_WHOLE_Q(");
+        iterateAndNextConstNull(nodep->fromp());
+        puts(", " + cvtToStr(nodep->srcElementBits()) + ", " + cvtToStr(nodep->dstElementBits())
+             + ", ");
+        putsQuoted(protect(nodep->fileline()->filename()));
+        puts(", " + cvtToStr(nodep->fileline()->lineno()) + ")");
+    }
     void visit(AstCvtArrayToArray* nodep) override {
         // A descending fixed-size target takes the first element at its highest index
         const AstUnpackArrayDType* const unpackDtp
@@ -549,7 +563,7 @@ public:
         puts(nodep->reverse() ? "VL_REVCLONE_Q<" : "VL_CLONE_Q<");
         puts(nodep->dtypep()->cType("", false, false));
         puts(">(");
-        iterateAndNextConstNull(nodep->fromp());
+        emitCvtArrayFrom(nodep);
         puts(", ");
         puts(cvtToStr(nodep->blockSize()) + "U");
         puts(", ");
@@ -787,7 +801,7 @@ public:
             iterateAndNextConstNull(nodep->lhsp());
             puts(", ");
             rhs = false;
-            iterateAndNextConstNull(castp->fromp());
+            emitCvtArrayFrom(castp);
             puts(", ");
             puts(cvtToStr(castp->blockSize()) + "U");
             puts(", ");
