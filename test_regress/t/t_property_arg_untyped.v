@@ -33,6 +33,7 @@ module t (
   logic [2:0] arr[4];
   logic [1:0] x = 0;
   logic [3:0] y = 0;
+  logic [3:0] ones = '1;
   int cyc = 0;
 
   always @(posedge clk) begin
@@ -243,6 +244,13 @@ module t (
   property p_outer(c, d);
     p_inner(c, d);
   endproperty
+  // An unsized fill literal takes the width of the actual argument
+  property p_fill(a);
+    a == '1;
+  endproperty
+  property p_fill_seq(a);
+    a != '0 ##1 a == '1;
+  endproperty
 
 `define CHECK_OP(name, inst, expr) \
   int fails_op_``name = 0, ref_fails_op_``name = 0; \
@@ -275,6 +283,9 @@ module t (
   // Same property with actual arguments of other types
   `CHECK_OP(or_wide, p_or(y, x), (y | x) < 4'h8)
   `CHECK_OP(signed_wide, p_signed(y), $signed(y) < 0)
+  `CHECK_OP(fill, p_fill(ones), ones == '1)
+  `CHECK_OP(fill_wide, p_fill(wide), wide == '1)
+  `CHECK_OP(fill_seq, p_fill_seq(ones), ones != '0 ##1 ones == '1)
   // verilator lint_on WIDTH
 
   // Counts read in final (Postponed) to avoid same-timestep races.
@@ -327,6 +338,9 @@ module t (
     `checkd(fails_op_thru, ref_fails_op_thru);
     `checkd(fails_op_or_wide, ref_fails_op_or_wide);
     `checkd(fails_op_signed_wide, ref_fails_op_signed_wide);
+    `checkd(fails_op_fill, ref_fails_op_fill);
+    `checkd(fails_op_fill_wide, ref_fails_op_fill_wide);
+    `checkd(fails_op_fill_seq, ref_fails_op_fill_seq);
     `checkd(ref_fails_op_or, 19);
     `checkd(ref_fails_op_and, 4);
     `checkd(ref_fails_op_xor, 22);
@@ -352,6 +366,9 @@ module t (
     `checkd(ref_fails_op_thru, 13);
     `checkd(ref_fails_op_or_wide, 19);
     `checkd(ref_fails_op_signed_wide, 22);
+    `checkd(ref_fails_op_fill, 0);
+    `checkd(ref_fails_op_fill_wide, 41);
+    `checkd(ref_fails_op_fill_seq, 0);
     $write("*-* All Finished *-*\n");
   end
 endmodule
