@@ -364,12 +364,17 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<std::string>
         m_constraints_line;  // fileline content of the constraint for unsat constraints
     std::vector<uint32_t> m_constraintsColumn;  // Per m_constraints_line, its item's column
-    std::vector<std::string> m_softConstraints;  // Soft constraints
+    std::vector<std::string> m_softConstraints;  // Soft constraints, lowest priority first
     // Solver variables the soft constraints are disabled by, flattened in m_softConstraints
     // order; copied, as the name of an object in an array is formatted at runtime
     std::vector<std::string> m_softVarNames;
     // Per soft constraint, the end of its names in m_softVarNames
     std::vector<size_t> m_softVarEnds;
+    // The picks of dists (soft_dist), lowest priority first, all of a lower priority than
+    // m_softConstraints, and their names likewise
+    std::vector<std::string> m_distPicks;
+    std::vector<std::string> m_distPickVarNames;
+    std::vector<size_t> m_distPickVarEnds;
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -1617,6 +1622,11 @@ public:
     void soft(std::string constraint, std::initializer_list<std::string> varNames,
               const char* filename = "", uint32_t linenum = 0, const char* source = "",
               uint32_t column = 0);
+    // A soft constraint picking a value of a dist, of lower priority than every other soft
+    // constraint, as a dist's weights constrain nothing (IEEE 1800-2023 18.5.13)
+    void soft_dist(std::string constraint, std::initializer_list<std::string> varNames,
+                   const char* filename = "", uint32_t linenum = 0, const char* source = "",
+                   uint32_t column = 0);
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
     void pin_var(const char* name, int width, uint64_t value) {
@@ -1625,6 +1635,7 @@ public:
         hard(std::move(constraint), {name});
     }
     void disable_soft(const std::string& varName);
+
     // Add a hard constraint that applies only while variable varName is registered
     void pin_frozen(const std::string& varName, std::string&& constraint) {
         m_frozenPins.emplace_back(varName, std::move(constraint));
@@ -1957,6 +1968,11 @@ public:
               const char* filename = "", uint32_t linenum = 0, const char* source = "",
               uint32_t column = 0) {
         state().soft(std::move(constraint), varNames, filename, linenum, source, column);
+    }
+    void soft_dist(std::string constraint, std::initializer_list<std::string> varNames,
+                   const char* filename = "", uint32_t linenum = 0, const char* source = "",
+                   uint32_t column = 0) {
+        state().soft_dist(std::move(constraint), varNames, filename, linenum, source, column);
     }
     void func_round_start(int lastRound,
                           std::initializer_list<std::pair<const char*, int>> argRounds) {
