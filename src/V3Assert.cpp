@@ -2753,8 +2753,8 @@ class AssertVisitor final : public VNVisitor {
                 + message + "\n");
     }
     // Report a display in the Postponed region of what its static process cannot read: a
-    // non-static class property, method or 'this', or an argument or automatic variable of a
-    // task or function, which ends before the display
+    // non-static class property, method or 'this', or an automatic variable of a task or
+    // function traced by $monitor, which ends before the display
     void checkPostponedDisplay(const AstDisplay* nodep) const {
         nodep->fmtp()->foreach([&](const AstNodeExpr* exprp) {
             if (VN_IS(exprp, ThisRef)) {
@@ -2789,12 +2789,6 @@ class AssertVisitor final : public VNVisitor {
                                   << refp->prettyNameQ()
                                   << " traced by $monitor, but it is deallocated when its task"
                                      " or function returns (IEEE 1800-2023 13.3.2).");
-                } else if (automatic || varp->isIO()) {
-                    refp->v3warn(E_UNSUPPORTED,
-                                 "Unsupported: " << nodep->verilogKwd()
-                                                 << " of argument or automatic variable "
-                                                 << refp->prettyNameQ()
-                                                 << " of a task or function.");
                 }
             }
         });
@@ -5306,6 +5300,8 @@ class AssertVisitor final : public VNVisitor {
         exprsp->foreachAndNext([&](AstVarRef* refp) {
             AstVar* const varp = refp->varp();
             if (!varp->isFuncLocal()) return;
+            // Other static variables are read when shown (V3Begin moves them out of the subroutine)
+            if (!varp->isIO() && varp->lifetime().isStatic()) return;
             AstVar*& shadowpr = shadowps[varp];
             if (!shadowpr) {
                 shadowpr = new AstVar{fl, VVarType::MODULETEMP, prefix + "_" + varp->name(),

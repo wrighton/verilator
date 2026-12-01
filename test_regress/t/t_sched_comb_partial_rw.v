@@ -113,4 +113,78 @@ module t;
     `checkh(st.b[1], ~{2'b00, crc[45:40]});
   end
 
+  // An always_comb updating a member of an unpacked structure it alone writes runs once
+  typedef struct {
+    bit [3:0] a;
+    bit [3:0] b;
+  } own_t;
+  own_t own;
+  // verilator lint_off ALWCOMBORDER
+  always_comb own.a = own.a + 4'd1;
+  // verilator lint_on ALWCOMBORDER
+  always @(posedge clk) `checkh(own.a, 4'h1);
+
+  // Elements of an unpacked array of unpacked structures
+  typedef struct {
+    logic [3:0] a;
+    logic [5:0] b;
+  } elem_t;
+  // verilator lint_off MULTIDRIVEN
+  // verilator lint_off UNOPTFLAT
+  elem_t arr[2];
+  // verilator lint_on UNOPTFLAT
+  // verilator lint_on MULTIDRIVEN
+  logic [5:0] arr_out;
+  assign arr[1].b = crc[21:16];
+  always_comb begin
+    arr[0].a = '0;
+    arr_out = arr[1].b;
+  end
+  always @(posedge clk) `checkh(arr_out, crc[21:16]);
+
+  // An always_comb reading back a member of an unpacked structure it wrote
+  typedef struct {
+    logic [6:0] a;
+    logic [6:0] b;
+  } back_t;
+  back_t back;
+  always_comb begin
+    back.a = crc[6:0];
+    back.b = ~back.a;
+  end
+  always @(posedge clk) `checkh(back.b, ~crc[6:0]);
+
+  // Characters of a string member of an unpacked structure, written by two processes
+  typedef struct {
+    string s;
+    bit [3:0] n;
+  } str_t;
+  // verilator lint_off MULTIDRIVEN
+  // verilator lint_off UNOPTFLAT
+  str_t sv = '{"AB", 0};
+  // verilator lint_on UNOPTFLAT
+  // verilator lint_on MULTIDRIVEN
+  byte sv_out;
+  always @(posedge clk) sv.s[1] = 8'h30 + 8'(crc[3:0]);
+  always @* begin
+    sv.s[0] = 8'h41;
+    sv_out = sv.s[1];
+  end
+  always @(negedge clk) `checkh(sv_out, sv.s[1]);
+
+  // Characters of the only member of an unpacked structure, a string
+  typedef struct {string s;} str1_t;
+  // verilator lint_off MULTIDRIVEN
+  // verilator lint_off UNOPTFLAT
+  str1_t sw = '{"AB"};
+  // verilator lint_on UNOPTFLAT
+  // verilator lint_on MULTIDRIVEN
+  byte sw_out;
+  always @(posedge clk) sw.s[1] = 8'h30 + 8'(crc[7:4]);
+  always @* begin
+    sw.s[0] = 8'h41;
+    sw_out = sw.s[1];
+  end
+  always @(negedge clk) `checkh(sw_out, sw.s[1]);
+
 endmodule
