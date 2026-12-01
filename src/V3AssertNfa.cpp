@@ -6472,6 +6472,11 @@ class AssertNfaVisitor final : public VNVisitor {
             abortedp = abortp->propp();
         }
         const bool nestedAborts = groupAbortp && VN_IS(groupAbortp->propp(), AbortOn);
+        // Of a wait without a bound, whose threads the merged automaton keeps after the first
+        // match, which decides the attempt, so the abort would fail attempts that passed
+        const bool abortWaits = groupAbortp && groupAbortp->propp()->exists([](const AstNode* np) {
+            return unboundedWait(np);
+        });
         const bool abortGroups
             = groupAbortp && !negated
               && (VN_IS(assertp, Assert)
@@ -6500,7 +6505,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // for the vacuous successes of its attempts, which run its pass statement too.
         if (!propertyControlp
             && (negated ? negatedGroups(groupParts)
-                        : (abortGroups && nestedAborts)
+                        : (abortGroups && (nestedAborts || abortWaits))
                               || needsAttemptGroups(groupParts, assertp->passsp() != nullptr,
                                                     coverp != nullptr))
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
