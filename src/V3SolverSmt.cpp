@@ -708,6 +708,12 @@ class FastConstraintBuilder final {
     int m_viewWidth = 0;
     bool m_viewSigned = false;
     bool m_supported = true;
+    // The target is a member through class handles, which may be null or shared, so it is not
+    // sampled, but its ranges narrow the values spreading ties it to (see buildSpread)
+    bool m_spreadOnly = false;
+    // Spreading a constraint of each element of an array, the item of a foreach over it, the
+    // array (see buildSpreadArray)
+    AstNodeExpr* m_spreadArrayp = nullptr;
     std::vector<AstNodeExpr*> m_constants;  // Detached bound references and constified copies
     // In element mode, describing a constraint of each element of a native array (see
     // SolverScalarArrayVisitor) the foreach over it iterates: its reference in the header
@@ -751,17 +757,39 @@ class FastConstraintBuilder final {
         while (nodep && !VN_IS(nodep, NodeModule)) nodep = nodep->backp();
         return nodep;
     }
+    // Whether 'refp' is a member through class handles from a variable, only
+    static bool handlePath(const AstMemberRef* refp) {
+        for (const AstNodeExpr* fromp = refp->fromp();;) {
+            if (!VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) return false;
+            if (VN_IS(fromp, VarRef)) return true;
+            const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef);
+            if (!fromRefp) return false;
+            fromp = fromRefp->fromp();
+        }
+    }
     void findTarget(AstNodeExpr* exprp) {
         exprp->foreach([&](AstNodeExpr* const nodep) {
             AstVar* varp = nullptr;
+            bool spreadOnly = false;
             if (AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+                // The handle a member through class handles is read through is no target
+                const AstMemberRef* const upRefp = VN_CAST(refp->backp(), MemberRef);
+                if (upRefp && upRefp->fromp() == refp
+                    && upRefp->user2p() != upRefp->varp()->user2p()
+                    && VN_IS(refp->dtypep()->skipRefp(), ClassRefDType))
+                    return;
                 if (refp->user1()) varp = refp->varp();
             } else if (AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
                 // Only a capture of this object's scalar, not a path through a
                 // possibly null/aliased member object.
                 if (VN_IS(refp->fromp(), VarRef) && refp->fromp()->user1()
-                    && refp->user2p() == refp->varp()->user2p())
+                    && refp->user2p() == refp->varp()->user2p()) {
                     varp = refp->varp();
+                } else if (VN_IS(refp->dtypep()->skipRefToEnump(), BasicDType)
+                           && handlePath(refp)) {
+                    varp = refp->varp();
+                    spreadOnly = true;
+                }
             }
             // A solved array size too, so its spreading draws in its ranges, if it is of the
             // class constrained here rather than one it extends
@@ -779,6 +807,7 @@ class FastConstraintBuilder final {
             if (m_targetp && !m_targetp->sameTree(nodep)) m_supported = false;
             m_targetp = nodep;
             m_varp = varp;
+            m_spreadOnly = spreadOnly;
         });
         if (!m_targetp) {
             m_supported = false;
@@ -1080,18 +1109,28 @@ class FastConstraintBuilder final {
     }
     AstNodeStmt* newDomainp(FileLine* fl, const Ranges& ranges, bool soft, const AstDist* distp,
                             bool isEnum = false) const {
-        AstCMethodHard* const beginp = newCallp(fl, VCMethod::RANDOMIZER_FAST_BEGIN);
-        AstNodeExpr* const targetp = m_targetp->cloneTreePure(false);
+        AstCMethodHard* const beginp
+            = newCallp(fl, m_spreadOnly ? VCMethod::RANDOMIZER_SPREAD_BEGIN
+                                        : VCMethod::RANDOMIZER_FAST_BEGIN);
+        AstNodeExpr* const targetp
+            = (m_spreadArrayp ? m_spreadArrayp : m_targetp)->cloneTreePure(false);
         if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
         if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef))
             refp->access(VAccess::READWRITE);
         beginp->addPinsp(targetp);
-        beginp->addPinsp(new AstConst{fl, static_cast<uint32_t>(m_varp->width())});
+        beginp->addPinsp(new AstConst{
+            fl, static_cast<uint32_t>(m_spreadArrayp ? m_viewWidth : m_varp->width())});
         beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, m_viewSigned});
         beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, soft});
-        beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp != nullptr});
-        beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp && rangeMass(distp)});
-        beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, isEnum});
+        if (m_spreadOnly) {
+            // Through class handles, a target of any spreading, else of one of many terms
+            beginp->addPinsp(
+                new AstConst{fl, AstConst::BitTrue{}, !VN_IS(m_spreadArrayp, VarRef)});
+        } else {
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp != nullptr});
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp && rangeMass(distp)});
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, isEnum});
+        }
         beginp->addPinsp(new AstConst{fl, static_cast<uint32_t>(m_viewLsb)});
         beginp->addPinsp(new AstConst{fl, static_cast<uint32_t>(m_viewWidth)});
         AstNodeStmt* const stmtp = beginp->makeStmt();
@@ -1528,8 +1567,96 @@ class FastConstraintBuilder final {
         }
         return blockp;
     }
+    // The description of constraint 'exprp' of a member through class handles, a target of
+    // spreading only, read when no handle on its path is null; constant ranges only, as the
+    // constraint is still not sampled
+    AstNodeStmt* buildSpread(AstConstraintExpr* exprp) {
+        FileLine* const fl = exprp->fileline();
+        AstNodeStmt* const disablep = newCallp(fl, VCMethod::RANDOMIZER_FAST_DISABLE)->makeStmt();
+        if (!m_supported || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) return disablep;
+        const Ranges ranges = parse(exprp->exprp());
+        if (!m_supported) return disablep;
+        disablep->addNext(
+            newIfNonNullp(m_targetp, newDomainp(fl, ranges, exprp->isSoft(), nullptr)));
+        V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
+        return disablep;
+    }
+    // 'stmtp' run when no class handle on the path to 'refp' is null
+    static AstNodeStmt* newIfNonNullp(AstNodeExpr* refp, AstNodeStmt* stmtp) {
+        FileLine* const fl = stmtp->fileline();
+        AstNodeExpr* nonNullp = nullptr;
+        for (AstNodeExpr* pathp = refp; VN_IS(pathp, MemberRef);) {
+            AstNodeExpr* const fromp = VN_AS(pathp, MemberRef)->fromp();
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, fromp->cloneTreePure(false), new AstConst{fl, AstConst::Null{}}};
+            nonNullp = nonNullp ? new AstLogAnd{fl, neqp, nonNullp} : neqp;
+            pathp = fromp;
+        }
+        return nonNullp ? new AstIf{fl, nonNullp, stmtp} : stmtp;
+    }
+    // The descriptions of the items of foreach 'foreachp' over an array of integral elements,
+    // own or a member through class handles, that constrain the element of each iteration
+    // against constants: targets of spreading only, as a non-native array is solved
+    static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
+                                         V3UniqueNames& names) {
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        const AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
+        if (!idxVarp || idxVarp->nextp()) return nullptr;
+        const AstMemberRef* const memberp = VN_CAST(arrayp, MemberRef);
+        if (!VN_IS(arrayp, VarRef) && !(memberp && handlePath(memberp))) return nullptr;
+        const AstNodeDType* const arrayDtp = arrayp->dtypep()->skipRefp();
+        if (!VN_IS(arrayDtp, UnpackArrayDType) && !VN_IS(arrayDtp, DynArrayDType)
+            && !VN_IS(arrayDtp, QueueDType))
+            return nullptr;
+        const AstNodeDType* const elemDtp = arrayDtp->subDTypep()->skipRefToEnump();
+        if (!VN_IS(elemDtp, BasicDType) || !elemDtp->isIntegralOrPacked()
+            || elemDtp->width() > VL_QUADSIZE)
+            return nullptr;
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
+            AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+            if (!exprp || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) continue;
+            FastConstraintBuilder builder{genp, names};
+            builder.m_spreadArrayp = arrayp;
+            builder.m_spreadOnly = true;
+            builder.m_viewWidth = elemDtp->width();
+            builder.m_viewSigned = elemDtp->isSigned();
+            // The element of each iteration, the only one the item reads
+            exprp->exprp()->foreach([&](AstNodeExpr* const nodep) {
+                const AstNodeExpr* fromp = nullptr;
+                const AstNodeExpr* indexp = nullptr;
+                if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+                    fromp = selp->fromp();
+                    indexp = selp->bitp();
+                } else if (const AstDynArraySel* const selp = VN_CAST(nodep, DynArraySel)) {
+                    fromp = selp->fromp();
+                    indexp = selp->bitp();
+                } else if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
+                    if (selp->fromBack()) builder.m_supported = false;
+                    fromp = selp->fromp();
+                    indexp = selp->bitp();
+                }
+                if (!fromp || !fromp->sameTree(arrayp)) return;
+                if (!isForeachIndex(indexp, idxVarp)
+                    || (builder.m_targetp && !builder.m_targetp->sameTree(nodep))) {
+                    builder.m_supported = false;
+                }
+                builder.m_targetp = nodep;
+            });
+            if (!builder.m_targetp || !builder.m_supported) continue;
+            builder.m_viewp = builder.m_targetp;
+            const Ranges ranges = builder.parse(exprp->exprp());
+            if (!builder.m_supported) continue;
+            stmtsp = AstNode::addNext(
+                stmtsp, newIfNonNullp(arrayp, builder.newDomainp(exprp->fileline(), ranges,
+                                                                 exprp->isSoft(), nullptr)));
+            V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
+        }
+        return stmtsp;
+    }
     AstNodeStmt* build(AstConstraintExpr* exprp) {
         findTarget(exprp->exprp());
+        if (m_spreadOnly) return buildSpread(exprp);
         Ranges ranges;
         AstNodeStmt* stmtp = nullptr;
         AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
@@ -1696,6 +1823,11 @@ public:
                       ? builder.build(VN_AS(itemp, ConstraintExpr))
                       : builder.newCallp(itemp->fileline(), VCMethod::RANDOMIZER_FAST_DISABLE)
                             ->makeStmt();
+            if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                if (AstNodeStmt* const spreadp = buildSpreadArray(foreachp, genp, *namesp)) {
+                    stmtp->addNext(spreadp);
+                }
+            }
             if (distGensp && builder.m_supported) {
                 if (const AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
                     if (AstDist* const distp = VN_CAST(exprp->exprp(), Dist)) {
