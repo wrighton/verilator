@@ -26,6 +26,7 @@ interface ifc_alone (
     @(posedge clk);
     #1;
     `checkh(v[1:0], 2'bzz);
+    `checkh(v[1:0] === 2'b00, 1'b0);
     `checkh(v[3:2], 2'b01);
     @(negedge clk);
     cb.v <= 4'b0010;
@@ -49,6 +50,7 @@ interface ifc_ext (
     @(posedge clk);
     #1;
     `checkh(v[1:0], 2'bzz);
+    `checkh(v[1:0] === 2'b00, 1'b0);
     `checkh(v[3:2], 2'b01);
     @(negedge clk);
     cb.v <= 4'b0010;
