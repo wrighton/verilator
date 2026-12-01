@@ -69,6 +69,25 @@ class QueueHolder;
   endfunction
 endclass
 
+// With its rand_mode off, a static rand array keeps its values, which the constraints read: of
+// the class itself, and of another class
+class ModeOwn;
+  static rand bit [7:0] s[$];
+  constraint c {foreach (s[i]) s[i] < 8'd20;}
+endclass
+
+class ModeElem;
+  static rand bit [7:0] q[$];
+endclass
+
+class ModeHolder;
+  rand ModeElem m;
+  constraint c {foreach (ModeElem::q[i]) ModeElem::q[i] < 8'd20;}
+  function new;
+    m = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     // Of a fixed-size array
@@ -122,6 +141,37 @@ module t;
         `checkd(QueueElem::q.size(), 3);
         foreach (QueueElem::q[i]) `checkd(QueueElem::q[i] < 10, 1);
       end
+    end
+    // Kept with its rand_mode off
+    begin
+      automatic ModeOwn mo = new;
+      automatic ModeHolder mh = new;
+      int randomize_result;
+      mo.s.rand_mode(0);
+      ModeOwn::s = '{8'd1, 8'd2, 8'd3};
+      randomize_result = mo.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ModeOwn::s.size(), 3);
+      `checkd(ModeOwn::s[2], 3);
+      ModeOwn::s = '{8'd1, 8'd40};
+      randomize_result = mo.randomize();
+      `checkd(randomize_result, 0);
+      `checkd(ModeOwn::s[1], 40);
+      mh.m.q.rand_mode(0);
+      ModeElem::q = '{8'd4, 8'd5};
+      randomize_result = mh.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ModeElem::q[0], 4);
+      `checkd(ModeElem::q[1], 5);
+      ModeElem::q = '{8'd4, 8'd50};
+      randomize_result = mh.randomize();
+      `checkd(randomize_result, 0);
+      `checkd(ModeElem::q[1], 50);
+      mh.m.q.rand_mode(1);
+      randomize_result = mh.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ModeElem::q.size(), 2);
+      foreach (ModeElem::q[i]) `checkd(ModeElem::q[i] < 8'd20, 1);
     end
 
     $write("*-* All Finished *-*\n");
