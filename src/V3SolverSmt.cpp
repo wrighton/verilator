@@ -2618,6 +2618,7 @@ private:
     std::unordered_set<const AstCMethodHard*> m_positiveInsides;
     const AstNodeExpr* m_freshIndexp = nullptr;  // Fresh element index, see newFreshInsidep
     VDouble0 m_statFreshInsides;  // Statistic tracking
+    VDouble0 m_statElemGuardNames;  // Guards named once for all elements, see newTableTermp
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
     struct ForeachDim final {
@@ -3759,6 +3760,19 @@ private:
         return preamblep;
     }
 
+    // The name of the 'width'-bit solver term 'textp' builds, defined once for all equal terms
+    // in each solver session (see VlRandomizerState::table_term)
+    AstNodeExpr* newTableTermp(AstNodeExpr* const textp, int width) const {
+        FileLine* const fl = textp->fileline();
+        AstNodeExpr* const argsp = new AstConst{fl, static_cast<uint32_t>(width)};
+        argsp->addNext(new AstConst{fl, AstConst::WidthedValue{}, 8,
+                                    static_cast<uint32_t>(textNeeds(textp))});
+        argsp->addNext(textp);
+        AstCMethodHard* const callp
+            = newRandomizerCallp(fl, VCMethod::RANDOMIZER_TABLE_TERM, argsp);
+        callp->dtypeSetString();
+        return new AstSFormatF{fl, "%s", false, callp};
+    }
     // Call of 'method' of the randomizer
     AstCMethodHard* newRandomizerCallp(FileLine* fl, VCMethod method, AstNodeExpr* pinsp) const {
         AstCMethodHard* const callp = new AstCMethodHard{
@@ -6908,6 +6922,10 @@ private:
         FileLine* const fl = nodep->fileline();
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        // A solver guard of each element of a foreach that does not depend on the element is
+        // named once (see newTableTermp), else its text repeats for every element
+        const bool elementInvariant = !m_foreachIdxVars.empty() && nodep->condp()->user1()
+                                      && !referencesForeachIdx(nodep->condp());
         GuardFlagsMap flags;
         GuardResult result;
         {
@@ -6917,7 +6935,13 @@ private:
             m_inGuardCondition = true;
             result = newGuardResult(nodep->condp(), blockp, flags);
             AstNodeExpr* const predicatep = nodep->condp()->unlinkFrBack();
-            nodep->condp(formatGuardPredicate(predicatep, flags));
+            AstNodeExpr* const textp = formatGuardPredicate(predicatep, flags);
+            if (elementInvariant) {
+                ++m_statElemGuardNames;
+                nodep->condp(newTableTermp(textp, 1));
+            } else {
+                nodep->condp(textp);
+            }
         }
         UASSERT_OBJ(flags.empty(), nodep, "Unconsumed guard predicate proofs");
         AstNodeExpr* const thenTextp = formatValueRegion(nodep->thenp());
@@ -10858,6 +10882,8 @@ public:
                             m_statHolderLimitReads);
         V3Stats::addStatSum("Optimizations, Constraint inside over a fresh index",
                             m_statFreshInsides);
+        V3Stats::addStatSum("Optimizations, Constraint guards named for all elements",
+                            m_statElemGuardNames);
     }
     // Constraint items calling functions with random arguments
     const std::vector<ConstraintFuncCall>& funcCalls() const { return m_funcCalls; }
