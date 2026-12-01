@@ -72,6 +72,30 @@ class TypedMonitor #(
   endfunction
 endclass
 
+// A class naming its own specialization, as a factory registration does
+class Holder #(
+    type T = int
+);
+endclass
+
+class IdMonitor #(
+    type VIF = int
+);
+  typedef Holder#(IdMonitor#(VIF)) type_id;
+  VIF vif;
+
+  function void connect(Context cntxt);
+    vif = cntxt.vif;
+  endfunction
+endclass
+
+// Specializations differing only in the modport of their virtual interface
+class VifBox #(
+    type VIF = int
+);
+  VIF vif;
+endclass
+
 class Reader;
   virtual my_if.signal_mp sig;
 
@@ -124,8 +148,18 @@ module t;
       automatic TypedMonitor #(virtual my_if.passive_mp) tm = new;
       automatic TypedMonitor tdflt = new;
       automatic sig_vif_t sv;
+      automatic IdMonitor #(virtual my_if.signal_mp) im = new;
+      automatic IdMonitor #(virtual my_if.active_mp) ia = new;
+      automatic IdMonitor #(virtual my_if) iw = new;
+      automatic VifBox #(virtual my_if.signal_mp) bs = new;
+      automatic VifBox #(virtual my_if.active_mp) ba = new;
       tm.connect(c);
       tdflt.connect(c);
+      im.connect(c);
+      ia.connect(c);
+      iw.connect(c);
+      bs.vif = c.vif.signal_mp;
+      ba.vif = c.vif.active_mp;
       sv = c.vif.signal_mp;
       d.drive(8'hEF);
       @(posedge clk);
@@ -133,6 +167,13 @@ module t;
       `checkh(tm.vif.mon_cb.data, 8'hEF);
       `checkh(tdflt.vif.mon_cb.data, 8'hEF);
       `checkh(sv.data, 8'hEF);
+      `checkh(im.vif.data, 8'hEF);
+      `checkh(iw.vif.data, 8'hEF);
+      `checkh(bs.vif.data, 8'hEF);
+      ia.vif.data = 8'h5A;
+      `checkh(im.vif.data, 8'h5A);
+      ba.vif.data = 8'hA5;
+      `checkh(bs.vif.data, 8'hA5);
     end
 
     // Modport expressions through a virtual interface
