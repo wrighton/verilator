@@ -2359,6 +2359,9 @@ class CaptureVisitor final : public VNVisitor {
     const bool m_randomizesThis;  // True for randomize() in class method
     // Static members a randomize() argument list makes random, if any
     const std::unordered_set<const AstVar*>* const m_randomArgps;
+    // Static class members some reference in the expression marks random, see
+    // getVarRefCaptureMode
+    std::unordered_set<const AstVar*> m_randomStatics;
 
     // METHODS
 
@@ -2445,7 +2448,11 @@ class CaptureVisitor final : public VNVisitor {
             // is random, so the solution is written to it. Any other is captured by value.
             const AstClass* const funcClassp = m_targetp ? m_targetp : callerClassp;
             if (AstClass::isClassExtendedFrom(funcClassp, varClassp)) return CaptureMode::CAP_NO;
-            if (varRefp->user1()) return CaptureMode::CAP_NO;
+            // Also an unmarked reference to such a one, as a foreach header, so it reads the
+            // solved size
+            if (varRefp->user1() || m_randomStatics.count(varRefp->varp())) {
+                return CaptureMode::CAP_NO;
+            }
             // Also one an argument list makes random (IEEE 1800-2023 18.11)
             if (m_randomArgps && m_randomArgps->count(varRefp->varp())) return CaptureMode::CAP_NO;
             return CaptureMode::CAP_VALUE;
@@ -2610,6 +2617,13 @@ public:
         , m_targetp{targetp}
         , m_randomizesThis{randomizesThis}
         , m_randomArgps{randomArgps} {
+        // Collected first, so an unmarked reference to one is not captured by value
+        nodep->foreachAndNext([&](const AstVarRef* refp) {
+            if (refp->user1() && refp->varp()->lifetime().isStatic()
+                && VN_IS(refp->varp()->user2p(), Class)) {
+                m_randomStatics.emplace(refp->varp());
+            }
+        });
         iterateAndNextNull(nodep);
     }
 
