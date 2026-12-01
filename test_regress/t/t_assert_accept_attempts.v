@@ -109,15 +109,15 @@ module t (
   endfunction
 
   // Actions of property p run for the attempts decided before tick n with the outcome, passing
-  // vacuously too, of a vacuous success while the control of the assumptions is on when it is
-  // decided
+  // vacuously too, of a vacuous success while the control of the assumptions is on when it
+  // starts, which it keeps (IEEE 1800-2023 20.11)
   function automatic int expCount(int p, int n, int outc);
     int count = 0;
     int t;
     for (int s = 0; s < n; ++s) begin
       const int o = outcome(p, s, n, t);
       if (!(o == outc || (outc == 1 && o == 2)) || t >= n) continue;
-      if (p >= 4 && o == 2 && t >= VACUOUS_OFF && t < VACUOUS_ON) continue;
+      if (p >= 4 && o == 2 && s >= VACUOUS_OFF && s < VACUOUS_ON) continue;
       ++count;
     end
     return count;

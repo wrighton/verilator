@@ -210,7 +210,8 @@ module t (
     endcase
   endfunction
 
-  // True if the action of property p of the outcome is on at tick t
+  // True if the action of property p of the outcome is on for the attempt started on tick t,
+  // whose action controls it keeps (IEEE 1800-2023 20.11)
   function automatic bit actionOn(int p, int t, int outc);
     if (p < 8 || p > 10) return 1;
     if (outc == 1) return t < PASS_OFF || t >= PASS_ON;
@@ -222,7 +223,7 @@ module t (
     int count = 0;
     int t;
     for (int s = 0; s < n; ++s) begin
-      if (outcome(p, s, n, t) == outc && t < n && actionOn(p, t, outc)) ++count;
+      if (outcome(p, s, n, t) == outc && t < n && actionOn(p, s, outc)) ++count;
     end
     return count;
   endfunction

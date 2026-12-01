@@ -1015,6 +1015,7 @@ class AssertVisitor final : public VNVisitor {
                     coverVacuousPasssp = passsp->cloneTree(true);
                 }
                 if (passsp) {
+                    // Unless V3AssertNfa gates it, also on the pass control on attempt start
                     if (!passGated) {
                         passsp = newIfAssertPassOn(passsp, nodep->directive(), nodep->userType(),
                                                    /*vacuous=*/false);
