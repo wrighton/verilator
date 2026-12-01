@@ -2740,6 +2740,11 @@ class LinkDotFindVisitor final : public VNVisitor {
         iterate(nodep->exprp());
     }
     void visit(AstConstraint* nodep) override {  // FindVisitor::
+        if (VN_IS(m_curSymp->nodep(), Class)
+            && VN_AS(m_curSymp->nodep(), Class)->isInterfaceClass()) {
+            nodep->v3error("Interface class cannot contain constraints (IEEE 1800-2023 8.26): "
+                           << nodep->prettyNameQ() << ".");
+        }
         VL_RESTORER(m_curSymp);
         // Change to appropriate package if extern declaration (vs definition)
         VSymEnt* upSymp = m_curSymp;
