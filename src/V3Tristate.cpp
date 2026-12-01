@@ -2695,6 +2695,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_tgraph.didProcess(nodep);
             AstNodeExpr* en1p = getEnp(expr1p);
             AstNodeExpr* en2p = getEnp(expr2p);
+            // That is only for those conditions: an operator gives x, never z, for a z operand
+            // (IEEE 1800-2023 11.4), so without a z constant operand the result is driven
+            const auto isZConst = [](const AstNodeExpr* exprp) {
+                const AstConst* const constp = VN_CAST(exprp, Const);
+                return constp && constp->num().hasZ();
+            };
+            if (!isZConst(expr1p) && !isZConst(expr2p)) {
+                VL_DO_DANGLING(pushDeletep(en1p), en1p);
+                VL_DO_DANGLING(pushDeletep(en2p), en2p);
+                nodep->user1p(newAllZerosOrOnes(nodep, true));
+                expr1p->user1p(nullptr);
+                expr2p->user1p(nullptr);
+                return;
+            }
             AstNodeExpr* subexpr1p = expr1p->cloneTreePure(false);
             AstNodeExpr* subexpr2p = expr2p->cloneTreePure(false);
             if (isAnd) {

@@ -2470,6 +2470,14 @@ class ConstVisitor final : public VNVisitor {
         }
         return false;
     }
+    // Whether an operator applied to nodep may be dropped, as 'x & 1' for 'x': not while z is
+    // meaningful, before V3Tristate and V3Unknown, if nodep reads a net of a module, which may
+    // be z, as an operator gives x for z (IEEE 1800-2023 11.4)
+    static bool operandNeverZ(const AstNode* nodep) {
+        return v3Global.constRemoveXs() || !nodep->exists([](const AstNodeVarRef* refp) {
+            return refp->varp()->isNetOrNetPort() && !refp->varp()->isFuncLocal();
+        });
+    }
     // Not for reassociation, where cancelling can fold a legal comb loop into 'x = x'
     static bool operandsSameTree(AstNode* node1p, const AstNode* node2p) {
         return operandsSame(node1p, node2p)
@@ -5928,7 +5936,7 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstNeq    {matchAggregateEqConst(nodep)}",  "DONE");
     TREEOP ("AstNeqCase{matchAggregateEqConst(nodep)}",  "DONE");
     // Zero on one side or the other
-    TREEOP ("AstAdd   {$lhsp.isZero, $rhsp}",   "replaceWRhs(nodep)");
+    TREEOP ("AstAdd   {$lhsp.isZero, $rhsp, operandNeverZ($rhsp)}",   "replaceWRhs(nodep)");
     TREEOP ("AstAnd   {$lhsp.isZero, $rhsp}",   "replaceValChkPure(nodep, 0)");
     // Masking that always yields zero
     TREEOP ("AstAnd   {$lhsp.castConst, matchMaskedZero(nodep)}", "replaceValChkPure(nodep, 0)");
@@ -5946,30 +5954,30 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstPowSS {$rhsp.isZero}",          "replaceValChkPure(nodep, 1)");  // Overrides lhs zero rule
     TREEOP ("AstPowSU {$rhsp.isZero}",          "replaceValChkPure(nodep, 1)");  // Overrides lhs zero rule
     TREEOP ("AstPowUS {$rhsp.isZero}",          "replaceValChkPure(nodep, 1)");  // Overrides lhs zero rule
-    TREEOP ("AstOr    {$lhsp.isZero, $rhsp}",   "replaceWRhs(nodep)");
+    TREEOP ("AstOr    {$lhsp.isZero, $rhsp, operandNeverZ($rhsp)}",   "replaceWRhs(nodep)");
     TREEOP ("AstShiftL    {$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
     TREEOP ("AstShiftLOvr {$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
     TREEOP ("AstShiftR    {$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
     TREEOP ("AstShiftROvr {$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
     TREEOP ("AstShiftRS   {$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
     TREEOP ("AstShiftRSOvr{$lhsp.isZero, $rhsp}",  "replaceValChkPure(nodep, 0)");
-    TREEOP ("AstXor   {$lhsp.isZero, $rhsp}",   "replaceWRhs(nodep)");
+    TREEOP ("AstXor   {$lhsp.isZero, $rhsp, operandNeverZ($rhsp)}",   "replaceWRhs(nodep)");
     TREEOP ("AstSub   {$lhsp.isZero, $rhsp}",   "AstNegate{$rhsp}");
-    TREEOP ("AstAdd   {$lhsp, $rhsp.isZero}",   "replaceWLhs(nodep)");
+    TREEOP ("AstAdd   {$lhsp, $rhsp.isZero, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     TREEOP ("AstAnd   {$lhsp, $rhsp.isZero}",   "replaceValChkPure(nodep, 0)");
     TREEOP ("AstLogAnd{$lhsp, $rhsp.isZero}",   "replaceValChkPure(nodep, 0)");
     TREEOP ("AstLogOr {$lhsp, $rhsp.isZero}",   "replaceWLhsBool(nodep)");
     TREEOP ("AstMul   {$lhsp, $rhsp.isZero}",   "replaceValChkPure(nodep, 0)");
     TREEOP ("AstMulS  {$lhsp, $rhsp.isZero}",   "replaceValChkPure(nodep, 0)");
-    TREEOP ("AstOr    {$lhsp, $rhsp.isZero}",   "replaceWLhs(nodep)");
+    TREEOP ("AstOr    {$lhsp, $rhsp.isZero, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     TREEOP ("AstShiftL    {$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
     TREEOP ("AstShiftLOvr {$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
     TREEOP ("AstShiftR    {$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
     TREEOP ("AstShiftROvr {$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
     TREEOP ("AstShiftRS   {$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
     TREEOP ("AstShiftRSOvr{$lhsp, $rhsp.isZero}",  "replaceWLhs(nodep)");
-    TREEOP ("AstSub   {$lhsp, $rhsp.isZero}",   "replaceWLhs(nodep)");
-    TREEOP ("AstXor   {$lhsp, $rhsp.isZero}",   "replaceWLhs(nodep)");
+    TREEOP ("AstSub   {$lhsp, $rhsp.isZero, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
+    TREEOP ("AstXor   {$lhsp, $rhsp.isZero, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     // String concatenation
     TREEOP ("AstConcatN {$lhsp.isZero, $rhsp}", "replaceWRhs(nodep)");  // Empty string
     TREEOP ("AstConcatN {$lhsp, $rhsp.isZero}", "replaceWLhs(nodep)");  // Empty string
@@ -5977,21 +5985,21 @@ class ConstVisitor final : public VNVisitor {
     TREEOP ("AstConcatN {operandLiteralFormat($lhsp), $rhsp.castConst}", "replaceConcatNFormat(nodep)");
     TREEOP ("AstConcatN {operandsMergeableFormats($lhsp,,$rhsp)}", "replaceConcatNFormats(nodep)");
     // Non-zero on one side or the other
-    TREEOP ("AstAnd   {$lhsp.isAllOnes, $rhsp}",        "replaceWRhs(nodep)");
+    TREEOP ("AstAnd   {$lhsp.isAllOnes, $rhsp, operandNeverZ($rhsp)}",        "replaceWRhs(nodep)");
     TREEOP ("AstLogAnd{$lhsp.isTrue, $rhsp}",        "replaceWRhsBool(nodep)");
     TREEOP ("AstOr    {$lhsp.isAllOnes, $rhsp, $rhsp.isPure}",        "replaceWLhs(nodep)");  // ->allOnes
     TREEOP ("AstLogOr {$lhsp.isTrue, $rhsp}",        "replaceNum(nodep,1)");
-    TREEOP ("AstAnd   {$lhsp, $rhsp.isAllOnes}",        "replaceWLhs(nodep)");
+    TREEOP ("AstAnd   {$lhsp, $rhsp.isAllOnes, operandNeverZ($lhsp)}",        "replaceWLhs(nodep)");
     TREEOP ("AstLogAnd{$lhsp, $rhsp.isTrue}",        "replaceWLhsBool(nodep)");
     TREEOP ("AstOr    {$lhsp, $rhsp.isAllOnes, $lhsp.isPure}",        "replaceWRhs(nodep)");  // ->allOnes
     TREEOP ("AstLogOr {$lhsp, $rhsp.isTrue, $lhsp.isPure, nodep->isPure()}",        "replaceNum(nodep,1)");
     TREEOP ("AstXor   {$lhsp.isAllOnes, $rhsp}",        "AstNot{$rhsp}");
-    TREEOP ("AstMul   {$lhsp.isOne, $rhsp}",    "replaceWRhs(nodep)");
-    TREEOP ("AstMulS  {$lhsp.isOne, $rhsp}",    "replaceWRhs(nodep)");
-    TREEOP ("AstDiv   {$lhsp, $rhsp.isOne}",    "replaceWLhs(nodep)");
-    TREEOP ("AstDivS  {$lhsp, $rhsp.isOne}",    "replaceWLhs(nodep)");
-    TREEOP ("AstMul   {operandIsPowTwo($lhsp), operandsSameWidth($lhsp,,$rhsp)}", "replaceMulShift(nodep)");  // a*2^n -> a<<n
-    TREEOP ("AstDiv   {$lhsp, operandIsPowTwo($rhsp)}", "replaceDivShift(nodep)");  // a/2^n -> a>>n
+    TREEOP ("AstMul   {$lhsp.isOne, $rhsp, operandNeverZ($rhsp)}",    "replaceWRhs(nodep)");
+    TREEOP ("AstMulS  {$lhsp.isOne, $rhsp, operandNeverZ($rhsp)}",    "replaceWRhs(nodep)");
+    TREEOP ("AstDiv   {$lhsp, $rhsp.isOne, operandNeverZ($lhsp)}",    "replaceWLhs(nodep)");
+    TREEOP ("AstDivS  {$lhsp, $rhsp.isOne, operandNeverZ($lhsp)}",    "replaceWLhs(nodep)");
+    TREEOP ("AstMul   {operandIsPowTwo($lhsp), operandsSameWidth($lhsp,,$rhsp), operandNeverZ($rhsp)}", "replaceMulShift(nodep)");  // a*2^n -> a<<n
+    TREEOP ("AstDiv   {$lhsp, operandIsPowTwo($rhsp), operandNeverZ($lhsp)}", "replaceDivShift(nodep)");  // a/2^n -> a>>n
     TREEOP ("AstModDiv{$lhsp, operandIsPowTwo($rhsp)}", "replaceModAnd(nodep)");  // a % 2^n -> a&(2^n-1)
     TREEOP ("AstPow   {operandIsTwo($lhsp), !$rhsp.isZero}",    "replacePowShift(nodep)");  // 2**a == 1<<a
     TREEOP ("AstPowSU {operandIsTwo($lhsp), !$rhsp.isZero}",    "replacePowShift(nodep)");  // 2**a == 1<<a
@@ -6041,8 +6049,8 @@ class ConstVisitor final : public VNVisitor {
     TREEOP1("AstLt   {$lhsp.isAllOnes, $rhsp, $lhsp->width()==$rhsp->width()}",  "replaceNumLimited(nodep,0)");
     TREEOP1("AstGte  {$lhsp.isAllOnes, $rhsp, $lhsp->width()==$rhsp->width()}",  "replaceNumLimited(nodep,1)");
     // Two level bubble pushing
-    TREEOP ("AstNot   {$lhsp.castNot,  $lhsp->width()==VN_AS($lhsp,,Not)->lhsp()->width()}", "replaceWChild(nodep, $lhsp->castNot()->lhsp())");  // NOT(NOT(x))->x
-    TREEOP ("AstLogNot{$lhsp.castLogNot}",              "replaceWChild(nodep, $lhsp->castLogNot()->lhsp())");  // LOGNOT(LOGNOT(x))->x
+    TREEOP ("AstNot   {$lhsp.castNot,  $lhsp->width()==VN_AS($lhsp,,Not)->lhsp()->width(), operandNeverZ($lhsp)}", "replaceWChild(nodep, $lhsp->castNot()->lhsp())");  // NOT(NOT(x))->x
+    TREEOP ("AstLogNot{$lhsp.castLogNot, operandNeverZ($lhsp)}", "replaceWChild(nodep, $lhsp->castLogNot()->lhsp())");  // LOGNOT(LOGNOT(x))->x
     TREEOPV("AstNot   {$lhsp.castEqCase, $lhsp.width1}","AstNeqCase{$lhsp->castEqCase()->lhsp(),$lhsp->castEqCase()->rhsp()}");
     TREEOP ("AstLogNot{$lhsp.castEqCase}",              "AstNeqCase{$lhsp->castEqCase()->lhsp(),$lhsp->castEqCase()->rhsp()}");
     TREEOPV("AstNot   {$lhsp.castNeqCase, $lhsp.width1}","AstEqCase{$lhsp->castNeqCase()->lhsp(),$lhsp->castNeqCase()->rhsp()}");
@@ -6099,8 +6107,8 @@ class ConstVisitor final : public VNVisitor {
     // Identical operands on both sides
     // AstLogAnd/AstLogOr already converted to AstAnd/AstOr for these rules
     // AstAdd->ShiftL(#,1) but uncommon
-    TREEOP ("AstAnd    {operandsSameTree($lhsp,,$rhsp)}",   "replaceWLhs(nodep)");
-    TREEOP ("AstOr     {operandsSameTree($lhsp,,$rhsp)}",   "replaceWLhs(nodep)");
+    TREEOP ("AstAnd    {operandsSameTree($lhsp,,$rhsp), operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
+    TREEOP ("AstOr     {operandsSameTree($lhsp,,$rhsp), operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     TREEOP ("AstSub    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstXor    {operandsSameTree($lhsp,,$rhsp)}",   "replaceZero(nodep)");
     TREEOP ("AstEq     {operandsSameTree($lhsp,,$rhsp)}",   "replaceNum(nodep,1)");  // We let X==X -> 1, although in a true 4-state sim it's X.
@@ -6144,9 +6152,9 @@ class ConstVisitor final : public VNVisitor {
     TREEOPV("AstLte   {$lhsp->width()==$rhsp->width(), $rhsp.isAllOnes}", "replaceNum(nodep,1)");
     // Simplify reduction operators
     // This also gets &{...,0,....} => const 0  (Common for unused_ok signals)
-    TREEOPV("AstRedAnd{$lhsp, $lhsp.width1}",   "replaceWLhs(nodep)");
-    TREEOPV("AstRedOr {$lhsp, $lhsp.width1}",   "replaceWLhs(nodep)");
-    TREEOPV("AstRedXor{$lhsp, $lhsp.width1}",   "replaceWLhs(nodep)");
+    TREEOPV("AstRedAnd{$lhsp, $lhsp.width1, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
+    TREEOPV("AstRedOr {$lhsp, $lhsp.width1, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
+    TREEOPV("AstRedXor{$lhsp, $lhsp.width1, operandNeverZ($lhsp)}",   "replaceWLhs(nodep)");
     TREEOPV("AstRedAnd{$lhsp.castConcat}",      "AstAnd{AstRedAnd{$lhsp->castConcat()->lhsp()}, AstRedAnd{$lhsp->castConcat()->rhsp()}}");  // &{a,b} => {&a}&{&b}
     TREEOPV("AstRedOr {$lhsp.castConcat}",      "AstOr {AstRedOr {$lhsp->castConcat()->lhsp()}, AstRedOr {$lhsp->castConcat()->rhsp()}}");  // |{a,b} => {|a}|{|b}
     TREEOPV("AstRedXor{$lhsp.castConcat}",      "AstXor{AstRedXor{$lhsp->castConcat()->lhsp()}, AstRedXor{$lhsp->castConcat()->rhsp()}}");  // ^{a,b} => {^a}^{^b}
