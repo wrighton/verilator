@@ -37,7 +37,7 @@
    57 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
       |                                                                                   ^~~
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:37: Unsupported: property 'or' with an operand ending in a ranged delay
-   60 |   assert property (@(posedge clk) a or (b [* 1:$] ##[1:2] c));
+   60 |   assert property (@(posedge clk) a or (b ##[1:$] c ##[1:2] d));
       |                                     ^~
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:68:50: Unsupported: property 'iff' with a multi-cycle operand (IEEE 1800-2023 16.12.8)
                                                        : ... note: In instance 't'

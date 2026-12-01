@@ -12378,6 +12378,20 @@ class AssertNfaVisitor final : public VNVisitor {
             && hasInnerUnboundedOr(parts.hasImplication ? bodyp : parts.seqExprp)) {
             return true;
         }
+        // A consecutive repetition of no length bound, also in an antecedent, whose threads of
+        // different attempts the merged automaton merges once they repeat, so neither their
+        // passes nor their failures are told apart, nor the first match of each (IEEE 1800-2023
+        // 16.9.2, 16.12.7, 16.14.1, 16.14.3); not of an implication in the consequent, which
+        // attempt groups do not take, nor reading a sequence's triggered state
+        const AstNodeExpr* const repBodyp = parts.hasImplication ? bodyp : parts.seqExprp;
+        const auto unboundedRep = [](const AstSConsRep* repp) { return repp->unbounded(); };
+        if (!parts.isFollowedBy && !repBodyp->exists([](const AstImplication*) { return true; })
+            && !readsTriggered(repBodyp)
+            && !(parts.hasImplication && readsTriggered(parts.triggerExprp))
+            && (repBodyp->exists(unboundedRep)
+                || (parts.hasImplication && parts.triggerExprp->exists(unboundedRep)))) {
+            return true;
+        }
         AstNode::user3ClearTree();  // See SvaNfaBuilder::repetitionFlags
         uint64_t repetitionWalks = 0;
         OneThreadMemo oneThreads;
