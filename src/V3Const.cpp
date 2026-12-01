@@ -3902,9 +3902,12 @@ class ConstVisitor final : public VNVisitor {
                 srcp->unlinkFrBack();
                 // A fixed-size source as a queue of its elements, left index first
                 if (fixedSrc) srcp = newUnpackToQueuep(srcp);
+                // A cast of a whole number of target elements needs no check
+                const bool castWhole
+                    = nodep->castWhole() && dstElementBits && srcElementBits % dstElementBits;
                 AstNodeExpr* newp = new AstCvtArrayToArray{
-                    srcp->fileline(), srcp,           dstDTypep,     isReverse,
-                    blockSize,        dstElementBits, srcElementBits};
+                    srcp->fileline(), srcp,           dstDTypep,      isReverse,
+                    blockSize,        dstElementBits, srcElementBits, castWhole};
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(streamp), streamp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);

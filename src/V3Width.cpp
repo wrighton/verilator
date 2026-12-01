@@ -3668,6 +3668,7 @@ class WidthVisitor final : public VNVisitor {
             // Packed values cast to byte arrays use the existing packed-to-array lowering.
             if (isByteArrayDType(toDtp, false) && fromDtp->isIntegralOrPacked()
                 && !VN_IS(nodep->fromp(), NodeStream)) {
+                checkCastWhole(nodep, fromDtp->width(), toDtp);
                 AstNodeExpr* const fromp = nodep->fromp()->unlinkFrBack();
                 AstNodeExpr* const newp
                     = new AstCvtPackedToArray{nodep->fileline(), fromp, nodep->dtypep()};
@@ -3771,6 +3772,7 @@ class WidthVisitor final : public VNVisitor {
                 }
             } else if (VN_IS(toDtp, QueueDType)) {
                 if (VN_IS(fromDtp, BasicDType)) {
+                    checkCastWhole(nodep, fromDtp->width(), toDtp);
                     AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
                     // A right stream does not reorder a packed value
                     if (AstStreamR* const streamp = VN_CAST(fromp, StreamR)) {
@@ -3794,7 +3796,8 @@ class WidthVisitor final : public VNVisitor {
                                                   false,
                                                   1,
                                                   dstElementBits,
-                                                  srcElementBits};
+                                                  srcElementBits,
+                                                  (srcElementBits % dstElementBits) != 0};
                 }
             } else if (VN_IS(toDtp, ClassRefDType)) {
                 // Can just remove cast
@@ -3967,6 +3970,19 @@ class WidthVisitor final : public VNVisitor {
             return false;
         }
         return true;
+    }
+    // Error if a bit-stream cast of a value of 'bits' bits to dynamically sized type toDtp is not
+    // a whole number of its elements, a size mismatch known at compile time (IEEE 1800-2023
+    // 6.24.3)
+    static void checkCastWhole(const AstCast* const nodep, const int bits,
+                               const AstNodeDType* const toDtp) {
+        const int elementBits = toDtp->skipRefp()->subDTypep()->width();
+        if (elementBits && bits % elementBits) {
+            nodep->v3error("Bit-stream cast of " << bits << " bits to "
+                                                 << toDtp->prettyDTypeNameQ()
+                                                 << " is not a whole number of its " << elementBits
+                                                 << "-bit elements (IEEE 1800-2023 6.24.3).");
+        }
     }
     // A dynamic array or queue, or if 'fixed' an unpacked array, of byte sized integral elements
     static bool isByteArrayDType(const AstNodeDType* const dtypep, const bool fixed) {

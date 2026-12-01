@@ -4139,6 +4139,23 @@ void Verilated::queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE
     VL_WARN_MT("", 0, "", msg.c_str());
 }
 
+void Verilated::streamCastError(const char* filename, int linenum, uint64_t bits,
+                                uint64_t unitBits) VL_MT_SAFE {
+    // Slowpath - Called only when the source of a bit-stream cast to a queue is not a whole
+    // number of its elements
+    const std::string msg
+        = "Bit-stream cast of " + std::to_string(bits) + " bits to a queue of "
+          + std::to_string(unitBits)
+          + "-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).";
+    // An error, as $error reports one: counted, and stopping per +verilator+error+limit
+    const std::string filenameStr{filename ? filename : ""};
+    VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //
+        vl_print_warn_error("%Error", filenameStr.empty() ? nullptr : filenameStr.c_str(), linenum,
+                            msg.c_str());
+    }});
+    VL_STOP_MT(filename, linenum, "", true);
+}
+
 void Verilated::streamSizeWarning(const char* filename, int linenum, uint64_t bits,
                                   uint64_t minBits, uint64_t maxBits,
                                   uint64_t unitBits) VL_MT_SAFE {
