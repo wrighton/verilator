@@ -129,8 +129,18 @@ static AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
             constp->num().opBitsOne(num);
         }
     }
-    return new AstSFormatF{nodep->fileline(), (nodep->width() & 3) ? "#b%b" : "#x%x", false,
-                           nodep};
+    FileLine* const fl = nodep->fileline();
+    // A constant wider than 64 bits is an indexed literal of its unsigned value, whose text does
+    // not grow with the width for a small value as a binary or hex one does. A value computed
+    // when randomize() is called stays hex or binary, which is formatted word by word.
+    const AstConst* const constp = VN_CAST(nodep, Const);
+    if (constp && nodep->width() > VL_QUADSIZE) {
+        const std::string literal
+            = "(_ bv" + constp->num().toDecimalU() + " " + cvtToStr(nodep->width()) + ")";
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+        return new AstSFormatF{fl, literal, false, nullptr};
+    }
+    return new AstSFormatF{fl, (nodep->width() & 3) ? "#b%b" : "#x%x", false, nodep};
 }
 
 // Call f on each field that the solver registers for an element object of class classp
@@ -6988,20 +6998,56 @@ private:
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         const int width = nodep->widthConst();
+        const int fromWidth = nodep->fromp()->width();
         const AstConst* const lsbConstp = VN_CAST(nodep->lsbp(), Const);
         if (lsbConstp && lsbConstp->num().fitsInUInt()
             && static_cast<uint64_t>(lsbConstp->toUInt()) + width
-                   <= static_cast<uint64_t>(nodep->fromp()->width())) {
+                   <= static_cast<uint64_t>(fromWidth)) {
             const uint32_t lsb = lsbConstp->toUInt();
             editSMT(nodep, nodep->fromp(), new AstSFormatF{fl, cvtToStr(lsb), false, nullptr},
                     new AstSFormatF{fl, cvtToStr(lsb + width - 1), false, nullptr});
             return;
         }
-        // Shift right by the position, as bits out of range read zero (IEEE 1800-2023 11.5.1),
-        // over zeros appended below for a part-select starting below the value. The extension
-        // is wide enough that neither the position nor the shift wraps.
-        AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
-        AstNodeExpr* lsbp = nodep->lsbp()->unlinkFrBack();
+        AstNodeExpr* const lsbp = nodep->lsbp();
+        if (!lsbConstp && lsbp->width() <= VL_QUADSIZE && !isRandIndex(lsbp) && lsbp->isPure()) {
+            // A position computed when randomize() is called is a plain extract where all the
+            // bits are in range, whose size does not grow with the width as a shift's does. It
+            // is read several times, so one with side effects is the shift below, reading it
+            // once (IEEE 1800-2023 18.5.12).
+            AstNodeExpr* const posp
+                = lsbp->isSigned() ? static_cast<AstNodeExpr*>(new AstExtendS{
+                                         fl, lsbp->cloneTreePure(false), VL_QUADSIZE})
+                                   : new AstExtend{fl, lsbp->cloneTreePure(false), VL_QUADSIZE};
+            AstNodeExpr* const inRangep = new AstLogAnd{
+                fl,
+                new AstGteS{fl, posp->cloneTreePure(false),
+                            new AstConst{fl, AstConst::WidthedValue{}, VL_QUADSIZE, 0}},
+                new AstLteS{fl, posp,
+                            new AstConst{fl, AstConst::Unsized64{},
+                                         static_cast<uint64_t>(fromWidth - width)}}};
+            AstNodeExpr* const shiftp = newShiftedSelp(fl, nodep->fromp()->cloneTreePure(false),
+                                                       lsbp->cloneTreePure(false), width);
+            AstNodeExpr* const hip = new AstAdd{
+                fl, new AstExtend{fl, lsbp->cloneTreePure(false), VL_QUADSIZE},
+                new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(width - 1)}};
+            AstSFormatF* const extractp = editSMT(
+                nodep, nodep->fromp(), new AstSFormatF{fl, "%0d", false, lsbp->unlinkFrBack()},
+                new AstSFormatF{fl, "%0d", false, hip});
+            AstNodeExpr* const otherwisep = VN_AS(iterateSubtreeReturnEdits(shiftp), NodeExpr);
+            editStateInRange(extractp, inRangep, width, otherwisep);
+            return;
+        }
+        AstSel* const selp = newShiftedSelp(fl, nodep->fromp()->unlinkFrBack(),
+                                            nodep->lsbp()->unlinkFrBack(), width);
+        nodep->replaceWith(selp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(selp);
+    }
+    // The 'width' bits of 'fromp' from 'lsbp' on, as a shift right by the position, as bits out
+    // of range read zero (IEEE 1800-2023 11.5.1), over zeros appended below for a part-select
+    // starting below the value. The extension is wide enough that neither the position nor the
+    // shift wraps.
+    static AstSel* newShiftedSelp(FileLine* fl, AstNodeExpr* fromp, AstNodeExpr* lsbp, int width) {
         const int padWidth = width - 1;
         const int extWidth = std::max(fromp->width() + padWidth, lsbp->width()) + 1;
         if (padWidth) {
@@ -7027,9 +7073,7 @@ private:
         shiftp->user1(true);
         AstSel* const selp = new AstSel{fl, shiftp, 0, width};
         selp->user1(true);
-        nodep->replaceWith(selp);
-        VL_DO_DANGLING(pushDeletep(nodep), nodep);
-        iterate(selp);
+        return selp;
     }
     // A constrained mark is not a rand qualifier. Only owned scalar STATE-index reads
     // have a stable canonical name and a storage type this staging path can preserve.
