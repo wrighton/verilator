@@ -2,3 +2,7 @@
                                              : ... note: In instance 't'
    26 |   assert property (@(posedge clk) a [= 1:40] ##1 b [= 1:40] |-> c)
       |   ^~~~~~
+-Info: t/t_assert_attempt_groups_limit.v:28:3: Matches of the attempts of this cover sequence are not told apart, as its sequence exceeds the limits of their states; its pass statement and coverage may count once per tick rather than once per match (IEEE 1800-2023 16.14.3).
+                                             : ... note: In instance 't'
+   28 |   cover sequence (@(posedge clk) b [+] ##1 (a ##1 c) [* 40]);
+      |   ^~~~~
