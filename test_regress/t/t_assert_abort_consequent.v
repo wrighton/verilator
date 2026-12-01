@@ -144,7 +144,10 @@ module t (
     if (cyc == END + 4) begin
       `checkd(passes[0], expCount(0, 1));
       `checkd(passes[1], expCount(1, 1));
+      `checkd(passes[2], expCount(2, 1));
+      `checkd(passes[3], expCount(3, 1));
       `checkd(passes[8], expCount(8, 1));
+      `checkd(passes[9], expCount(9, 1));
       `checkd(passes[10], expCount(10, 1));
       for (int p = 0; p < N; ++p) `checkd(fails[p], expCount(p, 0));
       $write("*-* All Finished *-*\n");

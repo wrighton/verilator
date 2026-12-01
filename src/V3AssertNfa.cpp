@@ -2656,18 +2656,32 @@ public:
     // The automaton of an operand of an obligation of operands: a sequence, or of an
     // implication of a boolean antecedent, which passes where the antecedent does not hold,
     // vacuously (IEEE 1800-2023 16.14.8), as the sequence !antecedent or antecedent ##0 seq
-    bool buildOperandNfa(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* nodep,
-                         Nfa& nfar) {
-        if (!antecedentp) return buildNfa(nodep, nfar);
-        if (!isBooleanLeaf(antecedentp)) return false;
-        Nfa vacuousNfa = boolean(antecedentp, true);
-        for (Trans& transr : vacuousNfa.m_trans) transr.vacuous = true;
-        const Nfa holdsNfa = boolean(antecedentp, false);
-        const Nfa seqNfa = build(nodep);
-        if (m_failed) return false;
-        return finishNfa(alternative(vacuousNfa, overlapped ? fuse(holdsNfa, seqNfa)
-                                                            : concat(holdsNfa, seqNfa)),
-                         nfar);
+    // Under a reject_on or sync_reject_on of a boolean, or several, which rejects the operand
+    // on each tick from its start to its decision it holds (IEEE 1800-2023 16.12.14), each
+    // transition also requires that none holds, so no thread outlives the tick a reject holds
+    bool buildOperandNfa(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* nodep, Nfa& nfar,
+                         const AstAbortOn* rejectp = nullptr) {
+        Nfa nfa;
+        if (!antecedentp) {
+            nfa = build(nodep);
+        } else {
+            if (!isBooleanLeaf(antecedentp)) return false;
+            Nfa vacuousNfa = boolean(antecedentp, true);
+            for (Trans& transr : vacuousNfa.m_trans) transr.vacuous = true;
+            const Nfa holdsNfa = boolean(antecedentp, false);
+            const Nfa seqNfa = build(nodep);
+            if (m_failed) return false;
+            nfa = alternative(vacuousNfa,
+                              overlapped ? fuse(holdsNfa, seqNfa) : concat(holdsNfa, seqNfa));
+        }
+        for (const AstAbortOn* abortp = rejectp; abortp;
+             abortp = VN_CAST(abortp->propp(), AbortOn)) {
+            UASSERT_OBJ(!abortp->kind().isAccept() && isBooleanLeaf(abortp->condp()), abortp,
+                        "Operand under an abort other than a reject of a boolean");
+            const uint64_t notRejectBit = atomBit(abortp->condp(), true);
+            for (Trans& transr : nfa.m_trans) transr.guard |= notRejectBit;
+        }
+        return finishNfa(nfa, nfar);
     }
 
 private:
@@ -2749,6 +2763,7 @@ struct SvaGroupOperand final {
     bool overlapped;  // The implication is overlapped
     AstNodeExpr* seqp;  // Sequence
     bool negated;  // The operand is negated
+    const AstAbortOn* rejectp = nullptr;  // The reject_on chain over the operand, or nullptr
 };
 
 // The operands of an obligation of operands, a flat property 'or' or 'and' (IEEE 1800-2023
@@ -2806,7 +2821,7 @@ struct SvaGroupProperty final {
             const SvaGroupOperand& operand = operands.m_operands[k];
             SvaGroupNfa nfa;
             const bool built = builder.buildOperandNfa(operand.antecedentp, operand.overlapped,
-                                                       operand.seqp, nfa);
+                                                       operand.seqp, nfa, operand.rejectp);
             m_overLimit = builder.isOverLimit();
             if (!built || nfa.m_nullable) return false;
             const int offset = m_consequent.m_states;
@@ -5993,12 +6008,46 @@ class AssertNfaVisitor final : public VNVisitor {
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
         return true;
     }
+    // True if a node is a property, not a sequence: an implication, an abort, a negation of
+    // more than a boolean, or of another property operator
+    static bool isPropertyOperand(const AstNode* nodep) {
+        return nodep->exists([](const AstNodeExpr* np) {
+            const AstLogNot* const notp = VN_CAST(np, LogNot);
+            return VN_IS(np, Implication) || VN_IS(np, AbortOn) || VN_IS(np, Until)
+                   || (notp && !SvaGroupNfaBuilder::isBooleanLeaf(notp->lhsp()));
+        });
+    }
     // Collect the operands of a property 'or' or 'and' of one connective, negated as negated,
     // moving the negation of an 'or' or 'and' to its operands (IEEE 1800-2023 16.12.3). False
     // if it has operands of both connectives, or an implication of another antecedent.
-    static bool collectOperands(AstNodeExpr* nodep, bool negated, SvaGroupOperands& operandsr) {
+    // With rejects, an operand may also be a reject_on or sync_reject_on of a boolean, or
+    // several, over a sequence or an implication of a boolean antecedent
+    static bool collectOperands(AstNodeExpr* nodep, bool negated, SvaGroupOperands& operandsr,
+                                bool rejects = false) {
         // Beyond the operands attempt groups take, so the walks of the operands stay bounded
         if (operandsr.m_operands.size() > SvaGroupOperands::MAX_OPERANDS) return false;
+        if (const AstAbortOn* const rejectp = rejects ? VN_CAST(nodep, AbortOn) : nullptr) {
+            AstNodeExpr* bodyp = nodep;
+            while (const AstAbortOn* const abortp = VN_CAST(bodyp, AbortOn)) {
+                if (abortp->kind().isAccept()
+                    || !SvaGroupNfaBuilder::isBooleanLeaf(abortp->condp())) {
+                    return false;
+                }
+                bodyp = abortp->propp();
+            }
+            const AstImplication* const implp = VN_CAST(bodyp, Implication);
+            if (negated || isPropertyOperand(implp ? implp->rhsp() : bodyp)
+                || (implp
+                    && (implp->isFollowedBy()
+                        || !SvaGroupNfaBuilder::isBooleanLeaf(implp->lhsp())))) {
+                return false;
+            }
+            operandsr.m_operands.push_back(
+                implp ? SvaGroupOperand{implp->lhsp(), implp->isOverlapped(), implp->rhsp(),
+                                        negated, rejectp}
+                      : SvaGroupOperand{nullptr, true, bodyp, negated, rejectp});
+            return true;
+        }
         if (SvaGroupNfaBuilder::isBooleanLeaf(nodep)) {
             operandsr.m_operands.push_back({nullptr, true, nodep, negated});
             return true;
@@ -6009,9 +6058,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         // An 'or' or 'and' of a property operand, a negation of more than a boolean or an
         // implication, is a property 'or' or 'and'; of sequences only, a sequence
-        const bool ofProperties = nodep->exists([](AstNodeExpr* np) {
+        const bool ofProperties = nodep->exists([rejects](AstNodeExpr* np) {
             const AstLogNot* const notp = VN_CAST(np, LogNot);
-            return VN_IS(np, Implication)
+            return VN_IS(np, Implication) || (rejects && VN_IS(np, AbortOn))
                    || (notp && !SvaGroupNfaBuilder::isBooleanLeaf(notp->lhsp()));
         });
         const AstSAnd* const sandp = VN_CAST(nodep, SAnd);
@@ -6026,8 +6075,8 @@ class AssertNfaVisitor final : public VNVisitor {
             if (operandsr.m_hasConnective && operandsr.m_isAnd != isAnd) return false;
             operandsr.m_hasConnective = true;
             operandsr.m_isAnd = isAnd;
-            return collectOperands(biopp->lhsp(), negated, operandsr)
-                   && collectOperands(biopp->rhsp(), negated, operandsr);
+            return collectOperands(biopp->lhsp(), negated, operandsr, rejects)
+                   && collectOperands(biopp->rhsp(), negated, operandsr, rejects);
         }
         if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
             if (implp->isFollowedBy() || !SvaGroupNfaBuilder::isBooleanLeaf(implp->lhsp())) {
@@ -6480,6 +6529,24 @@ class AssertNfaVisitor final : public VNVisitor {
                 && operands.m_operands.size() <= SvaGroupOperands::MAX_OPERANDS
                 && lowerAttemptGroups(assertp, operandParts, false, senTreep, disableExprp,
                                       groupsOverLimit, negatedAbortp, &operands, true)) {
+                return;
+            }
+        }
+        // An implication into a reject_on or sync_reject_on of a boolean, or into a property
+        // 'or' or 'and' of such operands, which starts with the consequent, on each match of the
+        // antecedent (IEEE 1800-2023 16.12.7, 16.12.14): attempt groups tell its attempts apart,
+        // each obligation failing on the tick a reject holds
+        if (!propertyControlp && !negated && parts.hasImplication && !parts.isFollowedBy
+            && (VN_IS(assertp, Assert) || coversProperty(assertp))
+            && (VN_IS(seqBodyp, AbortOn) || VN_IS(seqBodyp, SOr) || VN_IS(seqBodyp, SAnd)
+                || VN_IS(seqBodyp, LogOr) || VN_IS(seqBodyp, LogAnd))) {
+            SvaGroupOperands operands;
+            if (collectOperands(seqBodyp, false, operands, true)
+                && operands.m_operands.size() <= SvaGroupOperands::MAX_OPERANDS
+                && std::any_of(operands.m_operands.begin(), operands.m_operands.end(),
+                               [](const SvaGroupOperand& operand) { return operand.rejectp; })
+                && lowerAttemptGroups(assertp, parts, false, senTreep, disableExprp,
+                                      groupsOverLimit, nullptr, &operands)) {
                 return;
             }
         }
