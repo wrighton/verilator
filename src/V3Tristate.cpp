@@ -471,6 +471,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // drives this var across hierarchy with a plain (non-Z)
                                      // assign be recognised as a tristate contributor even
                                      // though that module's own graph has no Z on the net.
+        bool portContrib = false;  // Input port of a module driven across hierarchy: its
+                                   // connection is one more driver, resolved with the others
+                                   // as an interface net's (combineIfaceContribs)
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
         AstVar* renVarp = nullptr;  // Input __ren: enable of the net an input port connects to
         bool assigned = false;  // Written as a whole other than by a cell's port connection
@@ -1075,10 +1078,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Figure out if this var needs tristate expanded.
             if (m_tgraph.isTristate(invarp)) {
                 // Check if the var is owned by a different module (cross-module reference).
-                // For interface vars this is expected; for regular modules it's unsupported.
+                // For interface vars and input ports this is expected; for other vars of
+                // regular modules it's unsupported.
                 AstNodeModule* const ownerModp = findParentModule(invarp);
                 const bool isCrossModule = ownerModp && ownerModp != nodep;
-                const bool isIfaceTri = isCrossModule && VN_IS(ownerModp, Iface);
+                const bool isIfaceTri
+                    = isCrossModule
+                      && (VN_IS(ownerModp, Iface) || invarp->declDirection() == VDirection::INPUT);
 
                 if (isCrossModule && !isIfaceTri) {
                     // Hierarchical writes to non-interface module tri wires are unsupported
@@ -1095,7 +1101,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                 } else if (isIfaceTri) {
                     // Mark here too, so a net made tristate only by an external 'z driver
                     // still captures a plain cross-hierarchy driver processed later.
-                    m_varAux(invarp).ifaceTristate = true;
+                    if (VN_IS(ownerModp, Iface)) {
+                        m_varAux(invarp).ifaceTristate = true;
+                    } else {
+                        m_varAux(invarp).portContrib = true;
+                    }
                     // Interface tristate vars: drivers from different interface instances
                     // must be processed separately. E.g. io_ifc.d and io_ifc_local.d both
                     // target the same AstVar d in the ifc interface, but each instance needs
@@ -2610,7 +2620,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             // contribution; a non-interface cross-module tri driver is rejected
             // (E_UNSUPPORTED) later in insertTristates.
             if (nodep->access().isWriteOrRW() && VN_IS(nodep, VarXRef)
-                && (m_varAux(nodep->varp()).ifaceTristate || nodep->varp()->user1p())) {
+                && (m_varAux(nodep->varp()).ifaceTristate || m_varAux(nodep->varp()).portContrib
+                    || nodep->varp()->user1p())) {
                 m_tgraph.setTristate(nodep->varp());
             }
         } else {
@@ -2802,15 +2813,43 @@ class TristateVisitor final : public TristateBaseVisitor {
 
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
-        // for each interface tristate signal into final resolution logic.
+        // for each interface tristate signal or input port into final resolution logic.
         // Key is the canonical AstVar in the interface module (shared across instances).
-        for (const std::pair<AstVar* const, std::vector<std::pair<AstVar*, AstVar*>>>& kv :
+        // An input port resolves to a net, read instead of it in its module and across
+        // hierarchy; the port, driven by its connection, is one more driver
+        std::unordered_map<const AstVar*, AstVar*> portNets;
+        for (const auto& kv : m_ifaceContribs) {
+            AstVar* const invarp = kv.first;
+            if (!m_varAux(invarp).portContrib) continue;
+            AstVar* const netp = new AstVar{invarp->fileline(), VVarType::MODULETEMP,
+                                            invarp->name() + "__VtriNet", invarp};
+            netp->setDfgTriLowered();
+            findParentModule(invarp)->addStmtsp(netp);
+            portNets.emplace(invarp, netp);
+        }
+        if (!portNets.empty()) {
+            v3Global.rootp()->foreach([&](AstNodeVarRef* refp) {
+                if (!refp->access().isReadOnly()) return;
+                const auto it = portNets.find(refp->varp());
+                if (it == portNets.end()) return;
+                refp->varp(it->second);
+                if (AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+                    xrefp->name(it->second->name());
+                }
+            });
+        }
+        for (std::pair<AstVar* const, std::vector<std::pair<AstVar*, AstVar*>>>& kv :
              m_ifaceContribs) {
             AstVar* const invarp = kv.first;
-            const std::vector<std::pair<AstVar*, AstVar*>>& contribs = kv.second;
+            std::vector<std::pair<AstVar*, AstVar*>>& contribs = kv.second;
             AstNodeModule* const ifaceModp = findParentModule(invarp);
             UASSERT_OBJ(ifaceModp, invarp, "Interface tristate var has no parent module");
             FileLine* const fl = invarp->fileline();
+            AstVar* netp = invarp;  // The resolved net
+            if (m_varAux(invarp).portContrib) {
+                netp = portNets.at(invarp);
+                addPortConnection(ifaceModp, invarp, contribs);
+            }
 
             UINFO(8, "  IFACE COMBINE " << contribs.size() << " contribs for " << invarp);
 
@@ -2833,12 +2872,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
 
             // Create or get __en var for this interface signal
-            AstVar* envarp = VN_CAST(invarp->user1p(), Var);
+            AstVar* envarp = VN_CAST(netp->user1p(), Var);
             if (!envarp) {
-                envarp = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__en", invarp};
+                envarp = new AstVar{fl, VVarType::MODULETEMP, netp->name() + "__en", invarp};
                 envarp->setDfgTriLowered();
                 ifaceModp->addStmtsp(envarp);
-                invarp->user1p(envarp);
+                netp->user1p(envarp);
             }
 
             // Assign combined enable
@@ -2857,11 +2896,28 @@ class TristateVisitor final : public TristateBaseVisitor {
 
             // Assign final value to invarp
             AstAssignW* const assp
-                = new AstAssignW{fl, new AstVarRef{fl, invarp, VAccess::WRITE}, orp};
+                = new AstAssignW{fl, new AstVarRef{fl, netp, VAccess::WRITE}, orp};
             assp->user2Or(U2_BOTH);
             UINFOTREE(9, assp, "", "iface-lhsp-eqn");
             ifaceModp->addStmtsp(new AstAlways{assp});
         }
+    }
+    // An input port driven across hierarchy, driven by its connection, is a driver of the net
+    // it resolves to, enabled where the connection's enable is, if it has one
+    void addPortConnection(AstNodeModule* modp, AstVar* portp,
+                           std::vector<std::pair<AstVar*, AstVar*>>& contribs) {
+        FileLine* const fl = portp->fileline();
+        AstVar* enVarp = VN_CAST(portp->user1p(), Var);
+        if (!enVarp) {
+            enVarp = new AstVar{fl, VVarType::MODULETEMP, portp->name() + "__VtriConn__en", portp};
+            enVarp->setDfgTriLowered();
+            modp->addStmtsp(enVarp);
+            AstAssignW* const enAssp = new AstAssignW{
+                fl, new AstVarRef{fl, enVarp, VAccess::WRITE}, newAllZerosOrOnes(portp, true)};
+            enAssp->user2Or(U2_BOTH);
+            modp->addStmtsp(new AstAlways{enAssp});
+        }
+        contribs.push_back({enVarp, portp});
     }
 
 public:
