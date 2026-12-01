@@ -1499,6 +1499,109 @@ module t;
     end
 
     begin
+      // A member object or array element fails after the object's solve and earlier ones
+      Late l;
+      LateBase b;
+      ItemBad ib;
+      bit [1:0] cycle[$];
+      bit [1:0] nested_cycle[$];
+      bit [6:0] values[$];
+      bit [1:0] cyc;
+      bit [1:0] nested_cyc;
+      int result;
+      l = new;
+      b = l;
+      $cast(ib, l.based);
+      for (int i = 0; i < 8; ++i) begin
+        for (int fail = 0; fail < 6; ++fail) begin
+          l.x = 7'(i + 90);
+          l.sized.values = '{7'(i), 7'(i + 1)};
+          l.first.v = 7'(i + 30);
+          ib.v = 7'(i + 35);
+          foreach (l.items[k]) l.items[k].v = 7'(k + i + 40);
+          foreach (l.elems[k]) l.elems[k].v = 7'(k + i + 50);
+          l.nested.item.v = 7'(i + 60);
+          cyc = l.cyc;
+          nested_cyc = l.nested.cyc;
+          l.elems[1].bad = fail % 3 == 0;
+          ib.bad = fail % 3 == 1;
+          l.nested.member.bad = fail % 3 == 2;
+          if (fail < 3) result = b.randomize();
+          else result = l.randomize() with {x < 7'd50;};
+          `checkd(result, 0);
+          `checkd(l.x, 7'(i + 90));
+          `checkd(l.cyc, cyc);
+          `checkd(l.sized.values.size(), 2);
+          foreach (l.sized.values[k]) `checkd(l.sized.values[k], 7'(k + i));
+          `checkd(l.first.v, 7'(i + 30));
+          `checkd(ib.v, 7'(i + 35));
+          foreach (l.items[k]) `checkd(l.items[k].v, 7'(k + i + 40));
+          foreach (l.elems[k]) `checkd(l.elems[k].v, 7'(k + i + 50));
+          `checkd(l.nested.item.v, 7'(i + 60));
+          `checkd(l.nested.cyc, nested_cyc);
+          `checkd(l.post_count, 2 * i);
+          `checkd(l.first.post_count, 2 * i);
+          `checkd(ib.post_count, 2 * i);
+          foreach (l.items[k]) `checkd(l.items[k].post_count, 2 * i);
+          `checkd(l.elems[0].post_count, 2 * i);
+          `checkd(l.nested.item.post_count, 2 * i);
+        end
+        l.elems[1].bad = 0;
+        ib.bad = 0;
+        l.nested.member.bad = 0;
+        result = l.randomize();
+        `checkd(result, 1);
+        `checkd(l.sized.values.size(), 4);
+        // Randomized with the object holding it (IEEE 1800-2023 18.5.9)
+        `checkd(l.reader.v, l.x);
+        `checkd(l.reader.w, l.cyc);
+        result = l.reader.randomize(null);
+        `checkd(result, 1);
+        cycle.push_back(l.cyc);
+        nested_cycle.push_back(l.nested.cyc);
+        result = l.randomize() with {first.v == 7'(i);};
+        `checkd(result, 1);
+        `checkd(l.reader.v, l.x);
+        values.push_back(l.x);
+        `checkd(l.post_count, 2 * i + 2);
+        `checkd(l.nested.item.post_count, 2 * i + 2);
+        `checkd(l.elems[1].post_count, 2 * i + 2);
+        cycle.push_back(l.cyc);
+        nested_cycle.push_back(l.nested.cyc);
+      end
+      l.reader.holder = null;
+      // Randomized also by randomize() with
+      `checkd(values.unique().size() > 1, 1);
+      // The failed calls do not use values of the randc cycles
+      for (int i = 0; i < 16; i += 4) begin
+        for (int j = i; j < i + 4; ++j) begin
+          for (int k = j + 1; k < i + 4; ++k) begin
+            `checkd(cycle[j] == cycle[k], 0);
+            `checkd(nested_cycle[j] == nested_cycle[k], 0);
+          end
+        end
+      end
+    end
+
+    begin
+      // A failed call leaves what a callback sets in a variable that is not random
+      ModeOff m;
+      int result;
+      m = new;
+      m.writer = new;
+      m.writer.back = m;
+      m.x.rand_mode(0);
+      m.bad = 1;
+      for (int i = 0; i < 4; ++i) begin
+        m.x = 7'(i);
+        result = m.randomize();
+        `checkd(result, 0);
+        `checkd(m.x, 77);
+      end
+      m.writer.back = null;
+    end
+
+    begin
       // The member objects are randomized together (IEEE 1800-2023 18.5.8)
       SibOwner o;
       SibOwnerFirst f;
@@ -1558,6 +1661,21 @@ module t;
     end
 
     begin
+      // Member objects whose solve failed keep what a later callback sets
+      LateHolder h;
+      int result;
+      h = new;
+      h.plain.bad = 1;
+      h.owner.bad = 1;
+      result = h.randomize();
+      `checkd(result, 0);
+      `checkd(h.plain.v, 55);
+      `checkd(h.owner.z, 66);
+      h.wrap.a.b.a = null;
+      h.wrap.a.h = null;
+    end
+
+    begin
       // The elements a resize after the solve adds are randomized
       SizeOnlyOwner p;
       int result;
@@ -1607,6 +1725,59 @@ module t;
         `checkd(result, 1);
         `checkd(r.data.size(), 2);
       end
+    end
+
+    begin
+      // A failed call keeps what a callback run on the failure sets, and leaves an object a
+      // callback detached
+      FailHolder h;
+      PostCallee old;
+      int result;
+      h = new;
+      for (int i = 0; i < 4; ++i) begin
+        old = h.leaf;
+        h.y = 7'(i + 5);
+        h.sized = '{1, 2};
+        h.bad = 1;
+        h.swap = 1;
+        result = h.randomize();
+        `checkd(result, 0);
+        `checkd(h.y, 77);
+        `checkd(h.sized.size(), 0);
+        h.y = 7'(i + 5);
+        h.sized = '{1, 2};
+        result = h.randomize() with {y < 7'd100;};
+        `checkd(result, 0);
+        `checkd(h.y, 77);
+        `checkd(h.sized.size(), 0);
+        `checkd(h.leaf == old, 0);
+        h.bad = 0;
+        h.swap = 0;
+        old.v = 16'(i + 21);
+        old.bad = 1;
+        result = old.randomize();
+        `checkd(result, 0);
+        `checkd(old.v, 16'(i + 21));
+      end
+      h.writer.back = null;
+    end
+
+    begin
+      // The pre_randomize() of an object of a cycle a member object holds
+      NestHolder h;
+      int result;
+      h = new;
+      h.y = 7'd5;
+      h.bad = 1;
+      result = h.randomize();
+      `checkd(result, 0);
+      `checkd(h.y, 77);
+      `checkd(h.a.pres, 1);
+      `checkd(h.a.b.pres, 1);
+      `checkd(h.ws[0].a.b.pres, 1);
+      h.a.b.a = null;
+      h.a.h = null;
+      h.ws[0].a.b.a = null;
     end
 
     $write("*-* All Finished *-*\n");
