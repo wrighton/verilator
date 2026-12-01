@@ -210,6 +210,117 @@ class NestedHolder;
   constraint c_g {foreach (ns[i]) ns[i].v inside {[3 : 9]};}
 endclass
 
+// Scalar fields through member objects of the objects, one and two levels down, under hard
+// and soft constraints of the container, with the member objects' own constraints
+class Leaf;
+  rand bit [7:0] g;
+  constraint c_g {g < 8'd20;}
+endclass
+
+class Init;
+  rand bit [7:0] profile;
+  rand Leaf glb;
+  rand Leaf core[2];
+  constraint c_init {profile < 8'd4;}
+  constraint c_pair {profile != glb.g;}  // Two member objects of the element
+  function new();
+    glb = new;
+    foreach (core[k]) core[k] = new;
+  endfunction
+endclass
+
+class Inst;
+  rand Init init;
+  function new();
+    init = new;
+  endfunction
+endclass
+
+class SoftEnv;
+  rand bit [7:0] profile;
+  rand Inst inst[];
+  constraint c_profile {
+    foreach (inst[i]) {
+      soft inst[i].init.profile == profile;
+      soft inst[i].init.glb.g == 8'd30;
+    }
+  }
+  function new();
+    inst = new[2];
+    foreach (inst[i]) inst[i] = new;
+  endfunction
+endclass
+
+class HardEnv;
+  rand Inst inst[2];
+  constraint c_glb {
+    foreach (inst[i]) {
+      inst[i].init.glb.g > 8'd10;
+      inst[i].init.core[0].g == 8'd5;
+      inst[i].init.profile != 8'd2;
+    }
+  }
+  function new();
+    foreach (inst[i]) inst[i] = new;
+  endfunction
+endclass
+
+// A null member object, kept out by a guard
+class NullEnv;
+  rand Inst q[$];
+  constraint c {
+    foreach (q[i]) {
+      if (q[i].init != null) {
+        q[i].init.profile > 8'd1;
+        q[i].init.glb.g != 8'd1;
+      }
+    }
+  }
+  function new();
+    Inst e;
+    repeat (2) begin
+      e = new;
+      q.push_back(e);
+    end
+    q[1].init = null;
+  endfunction
+endclass
+
+// Through a rand handle, not an array
+class SingleEnv;
+  rand Inst h;
+  constraint c {soft h.init.profile == 8'd200;}
+  function new();
+    h = new;
+  endfunction
+endclass
+
+// Member objects of a class with a derived class overriding its constraint
+class Mode;
+  rand bit [7:0] profile;
+  constraint c_init {profile < 8'd4;}
+endclass
+
+class ModeD extends Mode;
+  constraint c_init {profile inside {[8'd6 : 8'd8]};}
+endclass
+
+class ModeInst;
+  rand Mode m;
+endclass
+
+class ModeEnv;
+  rand ModeInst a[2];
+  constraint c {foreach (a[i]) if (a[i].m != null) a[i].m.profile > 8'd1;}
+  function new();
+    ModeD d;
+    foreach (a[i]) a[i] = new;
+    a[0].m = new;
+    d = new;
+    a[1].m = d;
+  endfunction
+endclass
+
 module t;
   task automatic check_items(Item items[$], int above, int below);
     foreach (items[i]) begin
@@ -377,7 +488,45 @@ module t;
     `checkd(b.s[16].x, 5'd9);
   endtask
 
+  task automatic test_member_scalars;
+    SoftEnv se = new;
+    HardEnv he = new;
+    NullEnv ne = new;
+    SingleEnv sge = new;
+    ModeEnv me = new;
+    int randomize_result;
+    bit profiles[bit [7:0]];
+    repeat (20) begin
+      randomize_result = se.randomize();
+      `checkd(randomize_result, 1);
+      foreach (se.inst[i]) begin
+        `checkd(se.inst[i].init.profile < 8'd4, 1'b1);
+        `checkd(se.inst[i].init.glb.g < 8'd20, 1'b1);
+      end
+      profiles[se.inst[0].init.profile] = 1;
+      randomize_result = he.randomize();
+      `checkd(randomize_result, 1);
+      foreach (he.inst[i]) begin
+        `checkd(he.inst[i].init.glb.g > 8'd10 && he.inst[i].init.glb.g < 8'd20, 1'b1);
+        `checkd(he.inst[i].init.core[0].g, 5);
+        `checkd(he.inst[i].init.profile inside {0, 1, 3}, 1'b1);
+      end
+      randomize_result = ne.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(ne.q[0].init.profile inside {[8'd2 : 8'd3]}, 1'b1);
+      randomize_result = sge.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(sge.h.init.profile < 8'd4, 1'b1);
+      randomize_result = me.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(me.a[0].m.profile inside {[8'd2 : 8'd3]}, 1'b1);
+      `checkd(me.a[1].m.profile inside {[8'd6 : 8'd8]}, 1'b1);
+    end
+    `checkd(profiles.num() > 1, 1'b1);
+  endtask
+
   initial begin
+    test_member_scalars();
     test_nested_items();
     test_fixed();
     test_multi();
