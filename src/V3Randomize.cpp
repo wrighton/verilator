@@ -1340,8 +1340,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     }
                 }
             }
+            // A reader so coupled is then compared with all of classp's holders too
             for (const RandomizeUtil::HolderPath* const pathp : ownps) {
-                coupleHolders({&readerPath, pathp});
+                if (coupleHolders({&readerPath, pathp})) m_comparedReaderPaths.emplace(readerPath);
             }
             if (newps.empty() || !complete) continue;
             if (!array) newps.push_back(&readerPath);
