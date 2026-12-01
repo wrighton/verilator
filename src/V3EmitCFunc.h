@@ -546,16 +546,24 @@ public:
     }
 
     // Emit the source of nodep; a fixed-size one with descending inner dimensions is read with
-    // them reversed, as its outermost dimension is reversed by the conversion if descending
+    // them reversed, as its outermost dimension is reversed by the conversion if descending; for
+    // a bit-stream cast, checked to be a whole number of elements
     void emitArrayToArraySource(const AstCvtArrayToArray* nodep) {
         const std::string reverseCall
             = VN_IS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)
                   ? EmitCUtil::unpackReverseCall(nodep->fromp()->dtypep(), true,
                                                  "VL_UNPACKED_DIRS")
                   : "";
+        if (nodep->castWhole()) puts("VL_STREAM_WHOLE_Q(");
         if (!reverseCall.empty()) puts(reverseCall + "(");
         iterateAndNextConstNull(nodep->fromp());
         if (!reverseCall.empty()) puts(")");
+        if (nodep->castWhole()) {
+            puts(", " + cvtToStr(nodep->srcElementBits()) + ", "
+                 + cvtToStr(nodep->dstElementBits()) + ", ");
+            putsQuoted(protect(nodep->fileline()->filename()));
+            puts(", " + cvtToStr(nodep->fileline()->lineno()) + ")");
+        }
     }
     void visit(AstCvtArrayToArray* nodep) override {
         // A descending fixed-size target takes the first element at its highest index
