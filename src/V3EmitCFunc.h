@@ -318,23 +318,6 @@ public:
         else if (VN_IS(dtp, QueueDType) || VN_IS(dtp, DynArrayDType))
             puts("R");
     }
-    // Return a call reversing the descending dimensions of an unpacked array, "" if none
-    static std::string unpackReverseCall(const AstNodeDType* dtypep) {
-        // VL_PACK_*/VL_UNPACK_* take each dimension in element order, but streaming is left to
-        // right (IEEE 1800-2023 11.4.14), so every descending dimension must be reversed
-        std::string args;
-        size_t usedLength = 0;  // Length of args up to the last reversed dimension
-        while (const AstUnpackArrayDType* const adtypep
-               = VN_CAST(dtypep->skipRefp(), UnpackArrayDType)) {
-            if (!args.empty()) args += ", ";
-            const bool reverse = !adtypep->declRange().ascending();
-            args += reverse ? "1" : "0";
-            if (reverse) usedLength = args.size();
-            dtypep = adtypep->subDTypep();
-        }
-        if (!usedLength) return "";
-        return "VL_CVT_UNPACK_TO_UNPACK<" + args.substr(0, usedLength) + ">";
-    }
     void emitScIQW(AstVar* nodep) {
         UASSERT_OBJ(nodep->isSc(), nodep, "emitting SystemC operator on non-SC variable");
         puts(nodep->isScBigUint()                           ? "SB"
@@ -815,7 +798,8 @@ public:
         bool decind = false;
         bool rhs = true;
         const AstSel* partialSelp = nullptr;  // Target of VL_ASSIGNSEL_PARTIAL_*
-        std::string reverseUnpackCall;  // Set for CvtPackedToArray with descending dimensions
+        // Set for CvtPackedToArray/CvtArrayToArray with descending dimensions
+        std::string reverseUnpackCall;
         const AstUnpackArrayDType* const unpackDtp
             = VN_CAST(nodep->dtypep()->skipRefp(), UnpackArrayDType);
         if (AstSel* const selp = VN_CAST(nodep->lhsp(), Sel)) {
@@ -1314,7 +1298,15 @@ public:
         }
     }
     void visit(AstCoverInc* nodep) override {
-        if (VN_IS(nodep->declp(), CoverOtherDecl)) {
+        if (VN_IS(nodep->declp(), CoverOtherDecl) && nodep->countp()) {
+            putns(nodep, v3Global.opt.threads() > 1 ? "VL_COV_ADD_MT(" : "VL_COV_ADD_ST(");
+            putCoverageArray(nodep->declp());
+            puts("[");
+            puts(cvtToStr(coverageBinNum(nodep->declp())));
+            puts("], ");
+            iterateConst(nodep->countp());
+            puts(");\n");
+        } else if (VN_IS(nodep->declp(), CoverOtherDecl)) {
             if (v3Global.opt.threads() > 1) {
                 putns(nodep, "");
                 putCoverageArray(nodep->declp());
@@ -2092,10 +2084,7 @@ public:
                   ? VN_CAST(nodep->backp()->dtypep()->skipRefp(), QueueDType)
                   : nullptr;
         if (qdtp) {
-            // A packed source into wide elements also needs the element width to justify
-            if (nodep->lhsp()->isWide()
-                || (qdtp->subDTypep()->isWide()
-                    && nodep->lhsp()->dtypep()->skipRefp()->isIntegralOrPacked())) {
+            if (nodep->lhsp()->isWide()) {
                 emitOpName(nodep,
                            "VL_STREAMR_%nq%lq%rq(%lw," + std::to_string(qdtp->subDTypep()->width())
                                + ", %P, %li, %ri)",
