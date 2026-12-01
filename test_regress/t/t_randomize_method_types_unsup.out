@@ -10,7 +10,19 @@
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:42:33: Unsupported: randomizing this expression, treating as state
    42 |   constraint c_ignored { soft q.unique()[0].y == 4'h5; }
       |                                 ^~~~~~
-%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:48:14: Unsupported: random member variable with the type of the containing class
-   48 |   rand SList next;
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:49:50: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   49 |   constraint c_deep {foreach (d3[i, j]) d3[i][j].size() < 4;}
+      |                                                  ^~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:50:49: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   50 |   constraint c_of_arrays {foreach (d3[i]) d3[i].size() < 4;}
+      |                                                 ^~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:51:45: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   51 |   constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
+      |                                             ^~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:53:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   53 |   constraint c_static {foreach (st[i]) st[i].size() < 4;}
+      |                                              ^~~~
+%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:59:14: Unsupported: random member variable with the type of the containing class
+   59 |   rand SList next;
       |              ^~~~
 %Error: Exiting due to
