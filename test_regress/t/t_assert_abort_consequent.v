@@ -34,15 +34,16 @@ module t (
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
   end
 
-  localparam int N = 11;
+  localparam int N = 12;
   int passes[N], fails[N];
   // Of each property: its antecedent is a ##1 b, else a; it is overlapped; its abort is a
   // reject_on (f), an accept_on (r) or an accept_on (z), z never holding; its consequent is c,
   // c ##1 d, c ##[1:2] d or c |-> d
-  localparam bit ANT2[N] = '{0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0};
-  localparam bit OVERLAPPED[N] = '{1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 0};
-  localparam int ABORT[N] = '{0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 2};
-  localparam int CONS[N] = '{1, 1, 2, 1, 1, 2, 1, 2, 0, 3, 2};
+  localparam bit ANT2[N] = '{0, 0, 0, 1, 0, 0, 1, 0, 0, 0, 0, 0};
+  localparam bit OVERLAPPED[N] = '{1, 0, 1, 1, 1, 1, 1, 0, 0, 1, 0, 1};
+  localparam int ABORT[N] = '{0, 0, 0, 0, 1, 1, 1, 1, 1, 0, 2, 0};
+  // The last property negates its consequent
+  localparam int CONS[N] = '{1, 1, 2, 1, 1, 2, 1, 2, 0, 3, 2, 1};
   assert property (@(posedge clk) disable iff (cyc > END) a |-> reject_on (f) (c ##1 d))
     ++passes[0];
   else ++fails[0];
@@ -75,6 +76,9 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) a |=> accept_on (z) (c ##[1:2] d))
     ++passes[10];
   else ++fails[10];
+  assert property (@(posedge clk) disable iff (cyc > END) a |-> not reject_on (f) (c ##1 d))
+    ++passes[11];
+  else ++fails[11];
 
   // Sampled values of each tick
   bit ah[END + 8], bh[END + 8], ch[END + 8], dh[END + 8], fh[END + 8], rh[END + 8];
@@ -92,6 +96,15 @@ module t (
   // Outcome of the attempt of property p started on tick s: 1 passing, 2 passing vacuously, 0
   // failing; t is the tick it is decided on
   function automatic int outcome(int p, int s, output int t);
+    if (p == N - 1) begin
+      // not of a failure passes, of a success fails (IEEE 1800-2023 16.12.3)
+      const int o = consequentOutcome(p, s, t);
+      return o == 2 && !ah[s] ? 2 : o == 0 ? 1 : 0;
+    end
+    return consequentOutcome(p, s, t);
+  endfunction
+
+  function automatic int consequentOutcome(int p, int s, output int t);
     int e;
     t = s;
     if (!ah[s]) return 2;
