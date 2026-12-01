@@ -278,6 +278,54 @@ class ArrHolder;
   endfunction
 endclass
 
+// A member object detached by a callback during a failed call, then attached again by one
+// during a later failed call
+class ReMember;
+  rand bit [6:0] x;
+  rand bit [6:0] arr[];
+  constraint c {
+    x > 7'd3;
+    foreach (arr[i]) arr[i] > 7'd5;
+  }
+endclass
+
+typedef class ReHolder;
+
+// In a cycle of rand handles with the holder: detaches or attaches its member object
+class ReCycle;
+  rand ReHolder back;
+  bit detach;
+  bit attach;
+  ReMember saved;
+  function void pre_randomize();
+    if (back == null) return;
+    if (detach) begin
+      saved = back.m;
+      back.m = null;
+    end
+    if (attach) back.m = saved;
+  endfunction
+endclass
+
+// Not in a cycle with the holder: attaches its member object
+class ReAttacher;
+  ReHolder back;
+  bit attach;
+  ReMember saved;
+  function void pre_randomize();
+    if (attach) back.m = saved;
+  endfunction
+endclass
+
+class ReHolder;
+  rand bit [6:0] y;
+  rand ReMember m;
+  rand ReAttacher a;
+  rand ReCycle c;
+  bit bad;
+  constraint cb {bad -> y == 7'd1 && y == 7'd2;}
+endclass
+
 module t;
   initial begin
     automatic OuterPlain op = new;
@@ -446,6 +494,51 @@ module t;
     `checkd(ah.inner.post_count, 1);
     ah.items.delete();
     ah = null;
+
+    begin
+      // A failed call leaves the values a member object had before it, also one a callback
+      // detached in an earlier failed call and attaches again in this one
+      ReHolder h;
+      ReMember m;
+      h = new;
+      m = new;
+      m.arr = new[4];
+      h.c = new;
+      h.c.back = h;
+      h.a = new;
+      h.a.back = h;
+      h.a.saved = m;
+      for (int i = 0; i < 4; ++i) begin
+        h.m = m;
+        h.c.detach = 0;
+        h.c.attach = 0;
+        h.a.attach = 0;
+        h.bad = 0;
+        r = h.randomize();
+        `checkd(r, 1);
+        h.c.detach = 1;
+        h.bad = 1;
+        m.x = 7'(20 + i);
+        r = h.randomize();
+        `checkd(r, 0);
+        `checkd(h.m == null, 1);
+        `checkd(m.x, 7'(20 + i));
+        m.x = 7'(40 + i);
+        m.arr = new[6 + i];
+        foreach (m.arr[k]) m.arr[k] = 7'(60 + k);
+        h.c.detach = 0;
+        h.c.attach = i[0];
+        h.a.attach = !i[0];
+        r = h.randomize();
+        `checkd(r, 0);
+        `checkd(h.m == m, 1);
+        `checkd(m.x, 7'(40 + i));
+        `checkd(m.arr.size(), 6 + i);
+        foreach (m.arr[k]) `checkd(m.arr[k], 7'(60 + k));
+      end
+      h.c.back = null;
+      h.a.back = null;
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
