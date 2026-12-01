@@ -60,6 +60,22 @@ module sub (
   assign up_cell_tracked_is_z = t.up_cell_tracked === 7'bzzzzzzz;
 endmodule
 
+// Compares its own port with z in a function, from an instance unconnected or forced
+module port_fn (
+    input wire [3:0] p
+);
+  function automatic bit pz();
+    return p === 4'bzzzz;
+  endfunction
+endmodule
+module port_fn_forced (
+    input wire [3:0] p
+);
+  function automatic bit pz();
+    return p === 4'bzzzz;
+  endfunction
+endmodule
+
 module t (
     input clk
 );
@@ -116,6 +132,46 @@ module t (
     pkg::pv = crc[5];
   end
 
+  // Case equality in a function or a task compares enables as elsewhere
+  function automatic bit tri_net_is_z();
+    return tri_net === 1'bz;
+  endfunction
+  function bit w_part_upper_is_z();
+    return w_part[3:2] === 2'bzz;
+  endfunction
+  port_fn u_pfz (.p());
+  port_fn_forced u_pff (.p(crc[3:0]));
+  function automatic bit late_is_z();
+    bit res;
+    res = 1'b0;
+    res = tri_net === 1'bz;
+    return res;
+  endfunction
+  function automatic bit nested_not_both_z();
+    return {tri_net === 1'bz, w_part[3] === 1'bz} !== 2'b11;
+  endfunction
+  function automatic bit fn_arg_z(input logic [3:0] arg);
+    return arg === 4'bzzzz;
+  endfunction
+  function automatic bit fn_local_z();
+    logic [3:0] lcl;
+    lcl = crc[3:0];
+    return lcl === 4'bzzzz;
+  endfunction
+  function automatic int tri_net_case();
+    // verilator lint_off CASEWITHX
+    case (tri_net)
+      1'bz: return 1;
+      1'b1: return 2;
+      default: return 3;
+    endcase
+    // verilator lint_on CASEWITHX
+  endfunction
+  bit down_tracked_driven;
+  task check_down_tracked;
+    down_tracked_driven = u.down_tracked !== 7'bzzzzzzz;
+  endtask
+
   always @(posedge clk) begin
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
@@ -149,6 +205,19 @@ module t (
     `checkd(w_part[1] === 1'bz, 1'b0);
     `checkd(w_part[3:2] === 2'bzz, 1'b1);
     `checkd(unset === 1'bz, 1'b0);
+    `checkd(tri_net_is_z(), !crc[10]);
+    `checkd(w_part_upper_is_z(), 1'b1);
+    `checkd(tri_net_case(), !crc[10] ? 1 : crc[11] ? 2 : 3);
+    `checkd(nested_not_both_z(), crc[10]);
+    `checkd(late_is_z(), !crc[10]);
+    `checkd(fn_arg_z(crc[3:0]), 1'b0);
+    `checkd(fn_local_z(), 1'b0);
+    `checkd(u_pfz.pz(), 1'b1);
+    `checkd(u_pff.pz(), 1'b0);
+    if (cyc == 5) force u_pff.p = 4'b0101;
+    if (cyc > 5) `checkd(u_pff.p === 4'b0101, 1'b1);
+    check_down_tracked();
+    `checkd(down_tracked_driven, cyc[0]);
     if (cyc == 20) begin
       $write("*-* All Finished *-*\n");
       $finish;
