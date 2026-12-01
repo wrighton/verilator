@@ -124,8 +124,42 @@ module t (
     return n;
   endfunction
 
+  // A repetition of a range under the throughout, whose threads are one of each length of an
+  // attempt, failing once with the attempt (IEEE 1800-2023 16.14.1)
+  int fail_rep_range = 0;
+  assert property (@(posedge clk) d |-> ##2 (f throughout g [* 1:2]))
+  else fail_rep_range++;
+  int fail_rep_range_dense = 0;
+  assert property (@(posedge clk) dd |-> ##2 (f throughout g [* 1:2]))
+  else fail_rep_range_dense++;
+  int fail_rep_range2_dense = 0;
+  assert property (@(posedge clk) dd |-> ##2 (f throughout g [* 2:3]))
+  else fail_rep_range2_dense++;
+  int fail_rep_seq_dense = 0;
+  assert property (@(posedge clk) dd |-> ##3 (f throughout (g [* 1:2] ##1 f)))
+  else fail_rep_seq_dense++;
+  // Attempts of attempt start sh failing a throughout of f over g held n ticks from s + delay
+  function automatic int refRepRange(bit dense, int delay, int n);
+    int count = 0;
+    for (int s = 0; s < CYCLES; s++) begin
+      automatic bit ok = fHolds(s + delay, n);
+      for (int k = 0; k < n; k++) ok = ok && gh[s+delay+k];
+      count += int'((dense ? ddh[s] : dh[s]) && !ok);
+    end
+    return count;
+  endfunction
+  function automatic int refRepSeq();
+    int count = 0;
+    for (int s = 0; s < CYCLES; s++) count += int'(ddh[s] && !(fHolds(s + 3, 2) && gh[s+3]));
+    return count;
+  endfunction
+
   always @(negedge clk) begin
     if (cyc == CYCLES + 8) begin
+      `checkd(fail_rep_range, refRepRange(0, 2, 1));
+      `checkd(fail_rep_range_dense, refRepRange(1, 2, 1));
+      `checkd(fail_rep_range2_dense, refRepRange(1, 2, 2));
+      `checkd(fail_rep_seq_dense, refRepSeq());
       `checkd(fail_range, refRange());
       `checkd(fail_fixed, refFixed());
       `checkd(fail_nested, refNested());
