@@ -26,4 +26,6 @@ module t (
   assert property (@(posedge clk) a [= 1:40] ##1 b [= 1:40] |-> c)
   else $display("fail");
   cover sequence (@(posedge clk) b [+] ##1 (a ##1 c) [* 40]);
+  // Also of a consequent under an abort, a tick after the antecedent of an implication under it
+  assert property (@(posedge clk) a |-> sync_accept_on (b) (c |=> b ##[1:$] a ##[1:61] c));
 endmodule
