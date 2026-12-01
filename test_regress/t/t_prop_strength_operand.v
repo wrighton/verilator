@@ -69,7 +69,7 @@ module t (
     `checkd(ref_fails_weak, 22);
     `checkd(ref_fails_not, 10);
     `checkd(ref_fails_strong, 14);
-    `checkd(ref_covers, 20);
+    `checkd(ref_covers, 26);
     $write("*-* All Finished *-*\n");
   end
 endmodule
