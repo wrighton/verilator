@@ -11983,6 +11983,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
     VDouble0 m_statNestedMerges;  // Statistic tracking
     VDouble0 m_statElemSizes;  // Statistic tracking, sizes of elements of arrays solved
+    VDouble0 m_statJointSolves;  // Statistic tracking
     // The task merging an object of a class into a randomizer (see addNestedMergeBody)
     struct NestedMergeTask final {
         AstTask* taskp = nullptr;  // The task
@@ -14310,6 +14311,48 @@ class SolverSmtLowering final : public V3SolverLowering {
                                             new AstConst{fl, AstConst::BitFalse{}})
                                   ->makeStmt());
     }
+    AstVar* newJointRandomizerp(AstClass* classp, AstVar* fvarp, AstNodeStmt*& beginpr,
+                                AstNodeStmt*& endpr) override {
+        FileLine* const fl = classp->fileline();
+        ++m_statJointSolves;
+        // Kept over calls, as the randomizer of a class, for the randc cycles it solves
+        AstVar* const jointp
+            = new AstVar{fl, VVarType::MEMBER, "__Vjoint",
+                         classp->findBasicDType(VBasicDTypeKwd::RANDOM_GENERATOR)};
+        jointp->user2p(classp);
+        classp->addMembersp(jointp);
+        beginpr = implementConstraintsClear(fl, jointp);
+        beginpr->addNext(newGenMethodp(fl, jointp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                                       new AstConst{fl, AstConst::BitTrue{}})
+                             ->makeStmt());
+        endpr = newGenMethodp(fl, jointp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                              new AstConst{fl, AstConst::BitFalse{}})
+                    ->makeStmt();
+        AstNodeExpr* const failedp = new AstLogNot{fl, newSolverCallp(jointp)};
+        failedp->dtypeSetBit();
+        endpr->addNext(
+            new AstIf{fl, failedp,
+                      new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                    new AstConst{fl, AstConst::WidthedValue{}, 32, 0}}});
+        return jointp;
+    }
+    AstNodeStmt* newJointMergep(FileLine* fl, AstNodeExpr* objp, AstClass* classp,
+                                AstNodeExpr* intop, AstNodeExpr* pathp) override {
+        // Merged before, perhaps of an object no longer held
+        AstCMethodHard* const clearp
+            = new AstCMethodHard{fl, intop->cloneTree(false), VCMethod::RANDOMIZER_CLEAR_NESTED,
+                                 pathp->cloneTree(false)};
+        clearp->dtypeSetVoid();
+        AstNodeStmt* const stmtsp = clearp->makeStmt();
+        AstTask* const mergeTaskp = getCreateNestedMergeTask(classp).taskp;
+        AstArg* const argsp = new AstArg{fl, "", intop};
+        argsp->addNext(new AstArg{fl, "", pathp});
+        AstMethodCall* const callp = new AstMethodCall{fl, objp, mergeTaskp->name(), argsp};
+        callp->taskp(mergeTaskp);
+        callp->dtypeSetVoid();
+        stmtsp->addNext(callp->makeStmt());
+        return stmtsp;
+    }
     // Merge into the randomizer genp, in classp's setup setupTaskp, each object of the array
     // arrVarp (see addElementMerges)
     void addElementMerge(AstClass* classp, AstTask* setupTaskp, AstVar* genp, AstVar* arrVarp) {
@@ -15343,6 +15386,7 @@ public:
         }
         V3Stats::addStatSum("Randomize, Merged rand class handles", m_statNestedMerges);
         V3Stats::addStatSum("Randomize, Solved sizes of elements of arrays", m_statElemSizes);
+        V3Stats::addStatSum("Randomize, Joint solves of objects reached twice", m_statJointSolves);
         for (auto& classEntry : m_gatedMemberPaths) {
             for (auto& pathEntry : classEntry.second)
                 VL_DO_DANGLING(pathEntry.second->deleteTree(), pathEntry.second);
@@ -16013,7 +16057,9 @@ public:
             beginValp = new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
         }
 
-        if (genp && m_dispatch.isMerged(nodep)) addNestedMergeBody(nodep, randomizep, genp);
+        if (genp && (m_dispatch.isMerged(nodep) || m_dispatch.jointMerges(nodep))) {
+            addNestedMergeBody(nodep, randomizep, genp);
+        }
         AstFunc* const updatep = addUpdateRandVarsBody(nodep, randomizep);
         // A copy of the object has its own rand_mode state
         if (genp && randModeVarp) addSetRandMode(updatep, genp, randModeVarp);
