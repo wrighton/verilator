@@ -158,6 +158,7 @@ class TristateVertex final : public V3GraphVertex {
     bool m_isTristate = false;  // Logic indicates a tristate
     bool m_feedsTri = false;  // Propagates to a tristate node (on RHS)
     bool m_processed = false;  // Tristating was cleaned up
+    bool m_ifaceXrefDriver = false;  // Hierarchical reference driving an interface net
 public:
     TristateVertex(V3Graph* graphp, AstNode* nodep)
         : V3GraphVertex{graphp}
@@ -187,6 +188,8 @@ public:
     void feedsTri(bool flag) { m_feedsTri = flag; }
     bool processed() const { return m_processed; }
     void processed(bool flag) { m_processed = flag; }
+    bool ifaceXrefDriver() const { return m_ifaceXrefDriver; }
+    void ifaceXrefDriver(bool flag) { m_ifaceXrefDriver = flag; }
 };
 
 //######################################################################
@@ -247,7 +250,11 @@ private:
             // drive this signal; they now need tristate drivers
             for (V3GraphEdge& edge : vtxp->inEdges()) {
                 TristateVertex* const vvertexp = static_cast<TristateVertex*>(edge.fromp());
-                if (const AstVarRef* const refp = VN_CAST(vvertexp->nodep(), VarRef)) {
+                // A hierarchical reference driving an interface net is one of its drivers too
+                const AstNodeVarRef* const refp = vvertexp->ifaceXrefDriver()
+                                                      ? VN_AS(vvertexp->nodep(), NodeVarRef)
+                                                      : VN_CAST(vvertexp->nodep(), VarRef);
+                if (refp) {
                     if (refp->access().isWriteOrRW()
                         // Doesn't hurt to not check if already set, but by doing so when we
                         // print out the debug messages, we'll see this node at level 0 instead.
@@ -324,6 +331,7 @@ public:
         if (AstNode* const refp = nodep->op4p()) deleteVerticesFromSubtreeRecurse(refp);
     }
     void setTristate(AstNode* nodep) { makeVertex(nodep)->isTristate(true); }
+    void setIfaceXrefDriver(AstNode* nodep) { makeVertex(nodep)->ifaceXrefDriver(true); }
     bool isTristate(const AstNode* nodep) {
         const TristateVertex* const vertexp = reinterpret_cast<TristateVertex*>(nodep->user4p());
         return vertexp && vertexp->isTristate();
@@ -824,6 +832,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             // An input passed through, its __en not made, as it is not tristate here
             if (readsConnectionEn(refp)) return newReadEnp(refp, newAllZerosOrOnes(varp, false));
             if (!varp->isNet()) return newAllZerosOrOnes(varp, true);
+        } else if (AstVarXRef* const xrefp = VN_CAST(exprp, VarXRef)) {
+            // An interface net, resolved in its interface
+            if (isIfaceNetLhs(xrefp)) {
+                AstVar* const enVarp = getCreateEnVarp(xrefp->varp(), false);
+                return newReadEnp(xrefp, newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(),
+                                                    VAccess::READ, xrefp->inlinedDots()));
+            }
         } else if (AstConst* const constp = VN_CAST(exprp, Const)) {
             return getNonZConstp(constp);
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
@@ -3438,6 +3453,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_inForceLhs && isIfaceStrengthNet(nodep->varp())) return;
         if (m_graphing) {
             if (nodep->access().isWriteOrRW()) associateLogic(nodep, nodep->varp());
+            if (nodep->access().isWriteOrRW() && VN_IS(nodep, VarXRef) && isIfaceNetLhs(nodep)) {
+                m_tgraph.setIfaceXrefDriver(nodep);
+            }
             if (nodep->access().isReadOrRW()) associateLogic(nodep->varp(), nodep);
             if (nodep->access().isWriteOrRW()) {
                 AuxAstVar& aux = m_varAux(nodep->varp());
