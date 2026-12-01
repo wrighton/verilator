@@ -2892,12 +2892,24 @@ private:
         return "";
     }
 
+    // An object of a one-dimensional array of objects of a variable or member, selected by an
+    // index from the front, whose members the solver has as variables of their own
+    static bool isObjectElementSel(const AstNode* nodep) {
+        if (!VN_IS(nodep, ArraySel) && !isFrontElementSel(nodep)) return false;
+        const AstNodeExpr* const fromp = VN_AS(nodep, NodeSel)->fromp();
+        return VN_IS(VN_AS(nodep, NodeExpr)->dtypep()->skipRefp(), ClassRefDType)
+               && (VN_IS(fromp, VarRef) || VN_IS(fromp, MemberRef));
+    }
+
     // Solver name of the element at index 'idxp' of the array named 'namep'. The index is
-    // formatted as 32 bits, so as 8 hex digits.
-    static AstNodeExpr* newElementNamep(FileLine* fl, AstNodeExpr* namep, AstNodeExpr* idxp) {
+    // formatted as 32 bits, so as 8 hex digits, or as hexFormat. An object of an array of
+    // fixed size is registered with an index of hex digits without padding, of other arrays
+    // with 8 (createWriteVarForClassFields).
+    static AstNodeExpr* newElementNamep(FileLine* fl, AstNodeExpr* namep, AstNodeExpr* idxp,
+                                        const char* const hexFormat = "%x") {
         AstNodeExpr* const idx32p
             = adjustWidth(fl, idxp->cloneTreePure(false), 32, VSigning::UNSIGNED);
-        AstSFormatF* const hexp = new AstSFormatF{fl, "%x", false, idx32p};
+        AstSFormatF* const hexp = new AstSFormatF{fl, hexFormat, false, idx32p};
         AstNodeExpr* const prefixp
             = new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "."}};
         return new AstConcatN{fl, prefixp, hexp};
@@ -2909,15 +2921,24 @@ private:
             return new AstConst{fl, AstConst::String{}, solverVarName(refp)};
         }
 
+        // An object of an array of fixed size of objects
+        if (VN_IS(nodep, ArraySel) && isObjectElementSel(nodep)) {
+            const AstArraySel* const selp = VN_AS(nodep, ArraySel);
+            return newElementNamep(fl, buildNamePrefix(fl, selp->fromp()), selp->bitp(), "%0x");
+        }
+
         // Empty if not rooted in a variable, as under an unsupported MemberRef reported below
         const AstNodeExpr* const fromp = getFromp(nodep);
         AstNodeExpr* const namep
             = fromp ? buildNamePrefix(fl, fromp) : new AstConst{fl, AstConst::String{}, ""};
 
-        // A member of a member object chain (e.g. 'r.c.x' in a global constraint) is
-        // registered with its dotted path, as a struct member is
+        // A member of a member object chain (e.g. 'r.c.x' in a global constraint), also of an
+        // object of an array of them (e.g. 'r.a[i].x'), is registered with its dotted path, as
+        // a struct member is
         if (VN_IS(nodep, StructSel)
-            || (VN_IS(nodep, MemberRef) && (VN_IS(fromp, VarRef) || VN_IS(fromp, MemberRef)))) {
+            || (VN_IS(nodep, MemberRef)
+                && (VN_IS(fromp, VarRef) || VN_IS(fromp, MemberRef)
+                    || isObjectElementSel(fromp)))) {
             return new AstConcatN{fl, namep,
                                   new AstConst{fl, AstConst::String{}, "." + nodep->name()}};
         } else if (VN_IS(nodep, MemberRef)) {
@@ -2984,7 +3005,9 @@ private:
         // Handle MemberRef or StructSel (V3Width converts MemberRef -> StructSel for structs)
         if (AstNodeExpr* const selFromp = getSelFromp(exprp)) {
             const std::string selName = exprp->name();
-            // Check if fromp chain contains ArraySel (e.g., cfg[i].w)
+            // A member of an object of an array of them has a variable of its own (e.g.
+            // objs[i].w); another member of an element (e.g. structs[i].w) is in the element
+            if (isObjectElementSel(selFromp)) return buildPathExpr(fl, selFromp, selName);
             if (const AstArraySel* const arrSelp = VN_CAST(selFromp, ArraySel)) {
                 return buildArraySelNameExpr(fl, arrSelp);
             }
