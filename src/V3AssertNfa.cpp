@@ -5196,8 +5196,6 @@ public:
     }
     // The automaton of a boolean true, of one match on its tick
     Nfa newTrueNfa() { return trueNfa(); }
-    // The automaton of 1 ##1 nfa, of a consequent starting a tick after the abort over it
-    Nfa newPrefixedNfa(const Nfa& nfa) { return concat(trueNfa(), nfa); }
     // The automaton of nfa ##1 1, as an antecedent of |=> is that of |-> (IEEE 1800-2023
     // F.3.4.3.3), where an empty match of the antecedent starts the consequent on the first tick
     // of the attempt, as `empty ##1 1` is `##0 1` (16.9.2.1, 16.12.7)
@@ -5243,31 +5241,30 @@ struct SvaGroupProperty final {
         }
     }
     VL_UNCOPYABLE(SvaGroupProperty);
-    // Build the automata of the antecedent, if any, and the consequent, under an abort of
-    // abortCondp if not nullptr, an accept_on if accept, else a reject_on; a consequent starting a
-    // tick after the abort over it if delayed. False if one is not supported, too large, or the
-    // consequent has an empty match, which no attempt can pass on.
+    // Build the automata of the antecedent, if any, and the consequent, under the aborts of
+    // abortsp if not nullptr, outermost first, each its condition and whether an accept_on, else
+    // a reject_on, of which the outermost wins on a tick both conditions hold (IEEE 1800-2023
+    // 16.12.14). False if one is not supported, too large, or the consequent has an empty match,
+    // which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp,
-               AstNodeExpr* abortCondp = nullptr, bool accept = false, bool delayed = false) {
+               const std::vector<std::pair<AstNodeExpr*, bool>>* abortsp = nullptr) {
         SvaGroupNfaBuilder builder;
         const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
                            || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
-        if (delayed) {
-            m_consequent = builder.newPrefixedNfa(m_consequent);
-            if (m_consequent.m_states > SvaGroupNfaBuilder::MAX_STATES) {
-                m_overLimit = true;
-                return false;
+        if (abortsp) {
+            // Innermost first, so an outer reject_on also fails the accepts of an inner accept_on,
+            // and an outer accept_on accepts whatever an inner reject_on fails
+            for (auto it = abortsp->rbegin(); it != abortsp->rend(); ++it) {
+                if (!(it->second ? builder.acceptOn(it->first, m_consequent)
+                                 : builder.rejectOn(it->first, m_consequent))) {
+                    m_overLimit = builder.isOverLimit();
+                    return false;
+                }
+                if (it->second) m_accepts = true;
             }
         }
-        if (abortCondp
-            && !(accept ? builder.acceptOn(abortCondp, m_consequent)
-                        : builder.rejectOn(abortCondp, m_consequent))) {
-            m_overLimit = builder.isOverLimit();
-            return false;
-        }
-        m_accepts = abortCondp && accept;
         if (!antecedentp) {
             m_antecedent = builder.newTrueNfa();
         } else if (!builder.buildNfa(antecedentp, m_antecedent)) {
@@ -12042,11 +12039,11 @@ class AssertNfaVisitor final : public VNVisitor {
         attachAttemptPassActions(assertAssertp, senTreep, signals.attemptPassCountp,
                                  signals.attemptNonvacuousPassCountp);
     }
-    // An abort over the consequent of an implication flattened, see newFlatAntecedentp
+    // The aborts over the consequent of an implication flattened, see newFlatAntecedentp
     struct FlatConsequent final {
-        AstNodeExpr* abortCondp = nullptr;  // Condition of the abort, not owned, or nullptr
-        bool accept = false;  // The abort is an accept_on, else a reject_on
-        bool delayed = false;  // The consequent starts a tick after the abort over it
+        // Of each, outermost first, its condition, not owned, and whether it is an accept_on,
+        // else a reject_on
+        std::vector<std::pair<AstNodeExpr*, bool>> aborts;
     };
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
@@ -12054,15 +12051,14 @@ class AssertNfaVisitor final : public VNVisitor {
     // negated: the consequent is negated, which groups take for an implication (see
     // groupsNegate)
     // abortp: the aborts over the property of parts, which end every attempt in flight, if any
-    // flatp: of a consequent flattened, its abort and whether it starts a tick after it, see
-    // newFlatAntecedentp
+    // flatp: of a consequent flattened, its aborts, see newFlatAntecedentp
     // matches: of a cover sequence, counting each match of each attempt (see
     // SvaGroupProperty::m_matches)
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp,
                             bool negated, const AstAbortOn* abortp = nullptr,
                             const FlatConsequent* flatp = nullptr, bool matches = false) {
-        AstNodeExpr* const abortCondp = flatp ? flatp->abortCondp : nullptr;
+        const bool flatAborts = flatp && !flatp->aborts.empty();
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         UASSERT_OBJ(!matches || countsMatches(assertp), assertp, "Matches of no cover sequence");
         if (coverp ? (coverp->isCoverSeq() && !matches) || coverp->isSeqEvent()
@@ -12070,7 +12066,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         if (parts.isFollowedBy) return false;
-        UASSERT_OBJ(!negated || !abortCondp, assertp, "Negated property of a flattened abort");
+        UASSERT_OBJ(!negated || !flatAborts, assertp, "Negated property of a flattened abort");
         // Of a cover sequence, a match counts as it ends, whatever the strength
         if (!matches
             && effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
@@ -12081,7 +12077,7 @@ class AssertNfaVisitor final : public VNVisitor {
         prop.m_negated = negated;
         prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
-                        bodyp, abortCondp, flatp && flatp->accept, flatp && flatp->delayed)) {
+                        bodyp, flatAborts ? &flatp->aborts : nullptr)) {
             // The merged automaton lowers it instead, which may not count it per attempt
             V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
             m_groupsRefused = !prop.m_overLimit;
@@ -12111,54 +12107,99 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool groupsNegate(const PropertyParts& parts) {
         return parts.hasImplication && !parts.isFollowedBy;
     }
+    // The condition of any of the aborts of flat, owned by the caller
+    static AstNodeExpr* newFlatAbortCondp(FileLine* flp, const FlatConsequent& flat) {
+        AstNodeExpr* condp = nullptr;
+        for (const auto& abort : flat.aborts) {
+            AstNodeExpr* const abortCondp = abort.first->cloneTreePure(false);
+            condp = condp ? new AstLogOr{flp, condp, abortCondp} : abortCondp;
+            condp->dtypeSetBit();
+        }
+        return condp;
+    }
     // The antecedent, owned by the caller, of the implication of parts with the antecedents of
     // the implications of booleans in its consequent joined to its own, as `(a ##0 c) |-> q` for
     // `a |-> (c |-> q)` and `(a ##1 c) |-> q` for `a |=> (c |-> q)`, vacuous as either antecedent
-    // has no match (IEEE 1800-2023 16.12.7, 16.14.8); and in flatr the condition of one abort
-    // among them, which ends an attempt of its operand on a tick its condition holds, from its
-    // start (16.12.14). A reject_on also fails an implication under it whose antecedent does not
-    // hold, so such an antecedent joins as `c || f`; an accept_on succeeds vacuously, as the
-    // implication does. Under the abort, the last implication may be `c |=> q`, whose consequent,
-    // starting a tick after c, is lowered as `1 ##1 q` from the tick of c, which the abort covers
-    // (flatr.delayed). bodyr: the consequent, then the innermost consequent; overlappedr: whether
-    // that starts on the tick the antecedent matches. Or nullptr, if the consequent has no such
-    // implication or abort.
+    // has no match (IEEE 1800-2023 16.12.7, 16.14.8); and in flatr the conditions of the aborts
+    // among them, nested at one point, which end an attempt of their operand on a tick a
+    // condition holds, from its start (16.12.14). The implications under the aborts join as a
+    // sequence, from the start of the aborts, of the conjunction of the antecedents of each tick,
+    // the last implication of `|=>` adding a tick of 1, as the consequent starts on the tick that
+    // sequence matches; on each tick before its last, the condition f of any abort ends it as a
+    // match, as `f or (c && !f ##1 ...)`, and on its last it joins as `d || f`. So an
+    // implication under the aborts which is vacuous on a tick their condition holds starts the
+    // consequent, whose obligation the abort then fails, or accepts, on that tick, as it does an
+    // obligation in flight. bodyr: the consequent, then the innermost consequent; overlappedr:
+    // whether that starts on the tick the antecedent matches. Or nullptr, if the consequent has
+    // no such implication or abort.
     static AstNodeExpr* newFlatAntecedentp(const PropertyParts& parts, AstNodeExpr*& bodyr,
                                            bool& overlappedr, FlatConsequent& flatr) {
         flatr = FlatConsequent{};
         AstNodeExpr* flatp = nullptr;
         bool overlapped = parts.isOverlapped;
+        // Under the aborts: whether they start on the tick the antecedent before them matches,
+        // and the antecedents of each tick from their start, owned, a nullptr for a tick of 1
+        bool abortOverlapped = true;
+        std::vector<AstNodeExpr*> tickps;
         AstNodeExpr* bodyp = bodyr;
-        while (!flatr.delayed) {
+        while (true) {
             if (const AstAbortOn* const abortp = VN_CAST(bodyp, AbortOn)) {
-                if (flatr.abortCondp || !isBoolean(abortp->condp())) break;
-                flatr.abortCondp = abortp->condp();
-                flatr.accept = abortp->kind().isAccept();
+                if (!tickps.empty() || !isBoolean(abortp->condp())) break;
+                if (flatr.aborts.empty()) abortOverlapped = overlapped;
+                flatr.aborts.emplace_back(abortp->condp(), abortp->kind().isAccept());
                 bodyp = abortp->propp();
                 continue;
             }
             const AstImplication* const implp = VN_CAST(bodyp, Implication);
             if (!implp || implp->isFollowedBy() || !isBoolean(implp->lhsp())) break;
             FileLine* const iflp = implp->fileline();
-            AstNodeExpr* condp = implp->lhsp()->cloneTreePure(false);
-            if (flatr.abortCondp && !flatr.accept) {
-                condp = new AstLogOr{iflp, condp, flatr.abortCondp->cloneTreePure(false)};
-                condp->dtypeSetBit();
+            AstNodeExpr* const condp = implp->lhsp()->cloneTreePure(false);
+            if (!flatr.aborts.empty()) {
+                if (tickps.empty() || !overlapped) {
+                    tickps.push_back(condp);
+                } else {
+                    tickps.back() = new AstLogAnd{iflp, tickps.back(), condp};
+                    tickps.back()->dtypeSetBit();
+                }
+            } else {
+                if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
+                AstDelay* const delayp
+                    = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
+                flatp = new AstSExpr{iflp, flatp, delayp, condp};
+                flatp->dtypeSetBit();
             }
-            if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
-            AstDelay* const delayp
-                = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
-            flatp = new AstSExpr{iflp, flatp, delayp, condp};
-            flatp->dtypeSetBit();
             overlapped = implp->isOverlapped();
-            if (flatr.abortCondp && !overlapped) {
-                flatr.delayed = true;
-                overlapped = true;
-            }
             bodyp = implp->rhsp();
         }
-        if (!flatp && !flatr.abortCondp) return nullptr;
+        if (!flatp && flatr.aborts.empty()) return nullptr;
         if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
+        if (!tickps.empty()) {
+            FileLine* const flp = bodyp->fileline();
+            // A consequent of `|=>` starts a tick after the last antecedent
+            if (!overlapped) tickps.push_back(nullptr);
+            overlapped = true;
+            AstNodeExpr* seqp = tickps.back();
+            if (seqp) {
+                seqp = new AstLogOr{flp, seqp, newFlatAbortCondp(flp, flatr)};
+                seqp->dtypeSetBit();
+            } else {
+                seqp = new AstConst{flp, AstConst::BitTrue{}};
+            }
+            for (auto it = std::next(tickps.rbegin()); it != tickps.rend(); ++it) {
+                AstNodeExpr* const notCondp = new AstLogNot{flp, newFlatAbortCondp(flp, flatr)};
+                notCondp->dtypeSetBit();
+                AstNodeExpr* const tickp = new AstLogAnd{flp, *it, notCondp};
+                tickp->dtypeSetBit();
+                AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1U}, true};
+                AstNodeExpr* const nextp = new AstSExpr{flp, tickp, delayp, seqp};
+                nextp->dtypeSetBit();
+                seqp = new AstSOr{flp, newFlatAbortCondp(flp, flatr), nextp};
+            }
+            AstDelay* const delayp
+                = new AstDelay{flp, new AstConst{flp, abortOverlapped ? 0U : 1U}, true};
+            flatp = new AstSExpr{flp, flatp, delayp, seqp};
+            flatp->dtypeSetBit();
+        }
         bodyr = bodyp;
         overlappedr = overlapped;
         return flatp;
@@ -13200,7 +13241,7 @@ class AssertNfaVisitor final : public VNVisitor {
             if (flatp) {
                 flatParts.triggerExprp = flatp;
                 flatParts.seqExprp = flatBodyp;
-                const bool grouped = flat.abortCondp
+                const bool grouped = !flat.aborts.empty()
                                      && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep,
                                                            disableExprp, false, nullptr, &flat);
                 VL_DO_DANGLING(flatp->deleteTree(), flatp);
