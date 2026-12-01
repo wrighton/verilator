@@ -2113,10 +2113,12 @@ void AstConstraintExpr::dump(std::ostream& str) const {
     Super::dump(str);
     if (isDisableSoft()) str << " [DISSOFT]";
     if (isSoft()) str << " [SOFT]";
+    if (isDistPick()) str << " [DISTPICK]";
 }
 void AstConstraintExpr::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isDisableSoft);
     dumpJsonBoolFuncIf(str, isSoft);
+    dumpJsonBoolFuncIf(str, isDistPick);
     dumpJsonGen(str);
 }
 void AstConstraintForeach::dump(std::ostream& str) const {
