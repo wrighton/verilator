@@ -5055,9 +5055,8 @@ struct SvaGroupProperty final {
     // supported, too large, or the consequent has an empty match, which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp) {
         SvaGroupNfaBuilder builder;
-        const bool built
-            = (!m_negated && builder.buildLivenessNfa(consequentp, m_consequent, m_strong))
-              || builder.buildNfa(consequentp, m_consequent);
+        const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
+                           || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
         if (!antecedentp) {
@@ -7550,8 +7549,9 @@ public:
         emitKillAckNba(c);
         // An attempt whose strong consequent is pending at the end of simulation fails (IEEE
         // 1800-2023 16.12.12, 16.12.13), as many times as the last committed groups hold; so
-        // does one of a negated consequent, whose weak operand holds there (F.5.3)
-        if ((prop.m_strong || prop.m_negated) && VN_IS(assertp, Assert)) {
+        // does one of a negated weak consequent, whose operand holds there (F.5.3), but not of a
+        // negated strong one, whose operand fails there
+        if (prop.m_strong != prop.m_negated && VN_IS(assertp, Assert)) {
             AstVar* const pendingp = newVarp("__pending", m_u32DTypep);
             AstNodeStmt* const stmtsp = new AstAssign{
                 flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
@@ -11625,10 +11625,16 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         // Attempt groups take each negated consequent other than a boolean, as the merged
         // automaton merges the obligations of its attempts, and a boolean one whose passes are
-        // counted, which the merged automaton counts once a tick
+        // counted, which the merged automaton counts once a tick. Without them, a negated until
+        // or s_eventually after an antecedent of one match each keeps the merged automaton,
+        // which counts the failures of one of booleans by attempt.
+        const bool countsPasses = (assertAssertp && assertAssertp->passsp()) || coverp;
+        const bool negatedGroups
+            = negated && (!isBoolean(seqBodyp) || countsPasses)
+              && (countsPasses || !(VN_IS(seqBodyp, Until) || VN_IS(seqBodyp, Eventually))
+                  || !oneThreadPerAttempt(parts.triggerExprp, false));
         if ((!negated || groupsNegate(parts)) && !propertyControlp
-            && ((negated
-                 && (!isBoolean(seqBodyp) || (assertAssertp && assertAssertp->passsp()) || coverp))
+            && (negatedGroups
                 || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
                                       coverp != nullptr, assertAssertp != nullptr))
             && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
