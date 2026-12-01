@@ -581,6 +581,16 @@ force, release
    #. Expressions using multiple variable references or function calls on
       forced right-hand side are not sensitive to dependency changes.
 
+   As an extension to IEEE 1800-2023 10.6.2, the left-hand side of a
+   `force` or `release` may also be a whole unpacked structure, a member of
+   an unpacked structure, or a bit-select or part-select of a variable.
+   Releasing a member of an unpacked structure ends only the force of that
+   member; while the whole structure is still forced, the member again
+   takes the value of that force. Releasing a bit-select or part-select
+   ends every force on those bits: the bits of a variable keep their value
+   until the next assignment, and the bits of a net take the value of its
+   drivers.
+
 inside
    Inside expressions may not include unpacked array traversal or $ as an
    upper bound. Case inside and case matches are also unsupported.
