@@ -5126,8 +5126,9 @@ class AssertNfaVisitor final : public VNVisitor {
         return canSplitImplicationPassActions(parts);
     }
 
-    // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
-    void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
+    // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null.
+    // Returns whether the pass handlers took passes.
+    bool finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
                          bool replayPasses, const MatchPasses& passes,
@@ -5144,6 +5145,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                      newTypedConstp(flp, matchCountp->dtypep(), 0)};
         }
 
+        bool passesTaken = false;
         AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp && !countsMatches(assertp) && !coverp->isSeqEvent() && coverp->passsp()
             && splitsVacuousPasses(assertp, parts)) {
@@ -5153,9 +5155,11 @@ class AssertNfaVisitor final : public VNVisitor {
                 // Takes the match, which the split pass statement tests
                 outputExprp = splitCoverPassStatements(coverp, vacuousp, vacuousCountp,
                                                        outputExprp, passes);
+                passesTaken = true;
             }
         }
         const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
+        if (assertAssertp && (splitPasssp || matchp)) passesTaken = true;
         attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp, threadFailCountp,
                              false, replayPasses, splitPasssp ? MatchPasses{} : passes);
         // After the replays, which clone the fail action without the pass actions
@@ -5171,6 +5175,7 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNode* const innerPropp = propp->propp();
         innerPropp->replaceWith(outputExprp);
         VL_DO_DANGLING(pushDeletep(innerPropp), innerPropp);
+        return passesTaken;
     }
 
     // Replace one VarRef to a captured local var with $past(rhs, K)
@@ -6203,13 +6208,24 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         const bool countedAccept
             = countedAbortp && countedAbortp->kind().isAccept() && !acceptAllPasses;
+        // So are the attempts of a reject completing together, of a pass action or a pass
+        // statement of a cover
+        AstAbortOn* const rejectp = VN_CAST(parts.seqExprp, AbortOn);
+        const bool passesCounted
+            = assertAssertp
+                  ? needMatch
+                  : coverp && coverp->passsp() && !coverp->isSeqEvent() && !countsMatches(assertp);
+        const bool countedRejectPasses
+            = passesCounted && !negated && rejectp && !rejectp->kind().isAccept()
+              && countsAbortAttempts(rejectp) && !rejectsMergedAttempts(parts, facts)
+              && !(parts.hasImplication && severalMatchLengths(parts.triggerExprp));
         // Every rejected thread of the operand of a negated property passes it. The final checks
         // of the threads of matches of several lengths are not those of the attempts
-        SvaNfaLowering::SignalSet signals
-            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp,
-                                 needsThreadFailReplay || replayPasses,
-                                 needsThreadFailReplay || replayPasses, countedAbortp != nullptr,
-                                 countedAccept, !facts.severalLengths, facts.throughoutInRing);
+        SvaNfaLowering::SignalSet signals = m_loweringp->lower(
+            assertp, graph, senTreep, result.finalCondp, disableExprp,
+            needsThreadFailReplay || replayPasses, needsThreadFailReplay || replayPasses,
+            countedAbortp != nullptr, countedAccept || countedRejectPasses, !facts.severalLengths,
+            facts.throughoutInRing);
         if (defaultFail) assertAssertp->addFailsp(newDefaultFailp(flp));
         // The pass action of an accept runs once for each attempt it accepts on a tick, as it
         // accepts every attempt in flight (IEEE 1800-2023 16.12.14, 16.14.1), and otherwise once
@@ -6242,12 +6258,29 @@ class AssertNfaVisitor final : public VNVisitor {
             signals.threadFailCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
                                                    signals.liveCountp, signals.threadFailCountp};
         }
+        if (countedRejectPasses) {
+            // The attempts of a range of a consequent may pass together on a tick it does not
+            // reject
+            UASSERT_OBJ(signals.matchCountp, assertp, "Counted reject without a match count");
+            passes.matchCountp = signals.matchCountp;
+            signals.matchCountp = nullptr;
+        }
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
-        finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
-                        signals.threadFailCountp, replayPasses, passes, acceptedCountp);
+        const bool passesTaken = finishDirective(assertp, parts, senTreep, outputExprp, matchExprp,
+                                                 signals.matchCountp, signals.threadFailCountp,
+                                                 replayPasses, passes, acceptedCountp);
+        if (passes.matchCountp && !passesTaken) {
+            // The pass statement of a cover not split by vacuity runs on each attempt matching
+            UASSERT_OBJ(coverp, assertp, "Counted passes not taken");
+            AstNodeStmt* const passsp = coverp->passsp()->unlinkFrBackWithNext();
+            coverp->addPasssp(newPassOnIf(flp, new AstConst{flp, AstConst::BitTrue{}},
+                                          newCountedActionp(flp, passes.matchCountp, passsp),
+                                          coverp->userType(), coverp->directive(),
+                                          /*vacuous=*/false));
+        }
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
