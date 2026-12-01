@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_assert_obs_defer_pexpr_unsup.v:14:5: Unsupported: Observed deferred immediate assertion in an action of a property expression.
+                                                           : ... note: In instance 't'
+   14 |     assert #0 (cyc != 3);
+      |     ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_assert_obs_defer_pexpr_unsup.v:18:5: Unsupported: Observed deferred immediate assertion in an action of a property expression.
+                                                           : ... note: In instance 't'
+   18 |     assert #0 (cyc != 4);
+      |     ^~~~~~
+%Error: Exiting due to
