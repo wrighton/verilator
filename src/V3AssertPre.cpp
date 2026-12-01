@@ -164,6 +164,7 @@ private:
     // AstClockingItem::user3p()         // AstClocking*. Clocking block of the item, captured
     //                                   //               by AssertPreClockingVisitor
     // AstPExpr::user1()                 // bool.         Created from AstUntil
+    // AstPExprClause::user1()           // bool.         Gated by the disable iff of its PExpr
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
@@ -855,11 +856,7 @@ private:
             remainp = new AstIf{flp, new AstVarRef{flp, throughoutOkp, VAccess::READ}, remainp,
                                 new AstPExprClause{flp, /*pass=*/false}};
         }
-        if (m_disableSeqIfp && remainp) {
-            AstIf* const disableSeqIfp = m_disableSeqIfp->cloneTree(false);
-            disableSeqIfp->addThensp(remainp);
-            remainp = disableSeqIfp;
-        }
+        if (m_disableSeqIfp && remainp) remainp = newDisableGatep(remainp);
         if (remainp) {
             if (throughoutOkp) {
                 // throughoutOkp is declared in beginp scope -- check must be inside it
@@ -870,6 +867,21 @@ private:
         }
         nodep->replaceWith(beginp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
+    }
+    // The statements, run only if the disable condition has not held since the procedural
+    // expression started
+    AstNodeStmt* newDisableGatep(AstNodeStmt* stmtsp) {
+        UASSERT_OBJ(m_disableSeqIfp, stmtsp, "No disable condition to gate by");
+        AstIf* const ifp = m_disableSeqIfp->cloneTree(false);
+        ifp->addThensp(stmtsp);
+        return ifp;
+    }
+    void visit(AstPExprClause* nodep) override {
+        if (!nodep->user1() || !m_disableSeqIfp) return;
+        nodep->user1(false);
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        relinker.relink(newDisableGatep(nodep));
     }
     void visit(AstSenTree* nodep) override {
         const AstSampled* sampledp;
@@ -1535,9 +1547,13 @@ private:
                 return new AstEventControl{flp, new AstSenTree{flp, sensesp->cloneTree(true)},
                                            nullptr};
             };
+            // The window waits on its own, so its outcomes are gated by the disable iff when
+            // the procedural expression is visited (IEEE 1800-2023 16.12)
             AstNodeStmt* const failsp = new AstPExprClause{flp, false};
+            failsp->user1(true);
             failsp->addNext(setDone());
             AstNodeStmt* const passsp = new AstPExprClause{flp, true};
+            passsp->user1(true);
             passsp->addNext(setDone());
             AstLoop* const windowp = new AstLoop{flp};
             windowp->addStmtsp(new AstLoopTest{
