@@ -15,7 +15,7 @@ test.lint(fails=True, expect_filename=test.golden_filename)
 
 test.extract(in_filename=test.top_filename,
              out_filename=test.root + "/docs/gen/ex_ALWNOWAIT_faulty.rst",
-             lines="12-12")
+             lines="24-24")
 
 test.extract(in_filename=test.golden_filename,
              out_filename=test.root + "/docs/gen/ex_ALWNOWAIT_msg.rst",
