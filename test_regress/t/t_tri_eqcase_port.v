@@ -27,6 +27,18 @@ module compass (
   assign o = (i === 1'bz) ? 1'b0 : i;
 endmodule
 
+// An inout port with no driver in this module
+module pad (
+    inout [2:0] io
+);
+endmodule
+
+// An input port not read in this module
+module lin (
+    input [2:0] i
+);
+endmodule
+
 module t (
     input clk
 );
@@ -48,6 +60,23 @@ module t (
   wire cmp_v, cmp_w;
   compass u_cmp_v (.i(v[0]), .o(cmp_v));
   compass u_cmp_w (.i(w[0]), .o(cmp_w));
+  pad u_pad (.io(w));
+  pad u_pad_v (.io(v));
+  lin u_lin (.i(v));
+
+  // Compared from another module, a port has the drive state of its connection
+  bit pad_bit_z;
+  task check_pad_bit;
+    pad_bit_z = u_pad.io[0] === 1'bz;
+  endtask
+  function automatic int pad_case();
+    // verilator lint_off CASEWITHX
+    case (u_pad.io)
+      3'bzzz: return 1;
+      default: return 2;
+    endcase
+    // verilator lint_on CASEWITHX
+  endfunction
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -61,6 +90,18 @@ module t (
     `checkh(uc_0z, 1'b0);
     `checkh(cmp_v, v[0]);
     `checkh(cmp_w, en & v[0]);
+    `checkh(u_var.in === 3'bzzz, 1'b0);
+    `checkh(u_var.in[0] !== 1'bz, 1'b1);
+    `checkh(u_tri.in === 3'bzzz, !en);
+    `checkh(u_tri.in[0] === 1'bz, !en);
+    `checkh(u_expr.in === 3'bzzz, 1'b0);
+    `checkh(u_pad.io === 3'bzzz, !en);
+    `checkh(u_pad_v.io[1] === 1'bz, 1'b0);
+    `checkh(u_lin.i === 3'bzzz, 1'b0);
+    `checkh(u_lin.i[0] === 1'bz, 1'b0);
+    check_pad_bit();
+    `checkh(pad_bit_z, !en);
+    `checkh(pad_case(), en ? 2 : 1);
     if (cyc == 9) begin
       $write("*-* All Finished *-*\n");
       $finish;
