@@ -270,7 +270,7 @@ class HQ;  // H with a queue
   }
 endclass
 
-class K;  // foreach over a packed struct, which iterates its bits
+class KS;  // foreach over a packed struct, which iterates its bits
   typedef struct packed {logic flag; logic [2:0] count;} value_t;
   rand value_t s;
   constraint k {
@@ -291,7 +291,7 @@ module t;
     automatic J j = new;
     automatic GQ gq = new;
     automatic HQ hq = new;
-    automatic K k = new;
+    automatic KS ks = new;
 
     `check_rand(c, c.x, 4 < c.x && c.x < 7);
     `check_rand(d, d.posit, (d.posit ? 4 : -3) < d.x && d.x < (d.posit ? 7 : 0));
@@ -382,7 +382,7 @@ module t;
     foreach (hq.a[i]) begin
       `check_rand(hq, hq.a[i], (hq.a[i] != hq.b));
     end
-    `check_rand(k, k.s, k.s[3] == 1);
+    `check_rand(ks, ks.s, ks.s[3] == 1);
     $write("*-* All Finished *-*\n");
     $finish;
   end

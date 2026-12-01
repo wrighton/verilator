@@ -198,55 +198,6 @@ module t;
     tgt_rv = tgt_rifs[1];
   end
 
-  // The handle selecting the target is evaluated as the NBA executes, not when the timing control
-  // completes, for virtual interfaces and class handles
-  class HndCls;
-    int d, e, f;
-    HndCls nxt;
-    HndCls aa[int];
-  endclass
-  virtual tgt_if hnd_vif;
-  HndCls hnd_ca = new, hnd_cb = new, hnd_c, hnd_n0 = new, hnd_n1 = new;
-  HndCls hnd_aa[int], hnd_wa[*], hnd_aa_def = new, hnd_wa_def = new;
-  HndCls hnd_holder = new, hnd_holder_def = new;
-  typedef struct {HndCls aa[int];} hnd_struct_t;
-  hnd_struct_t hnd_s;
-  HndCls hnd_s_def = new;
-  tgt_if hnd_vaa_if (), hnd_vwa_if ();
-  virtual tgt_if hnd_vaa[int], hnd_vwa[*];
-  initial begin
-    hnd_vif = tgt_ifs[0];
-    hnd_c = hnd_ca;
-    hnd_vif.hd <= #5 1;
-    hnd_vif.he <= @(cev) 2;
-    hnd_c.d <= #5 3;
-    hnd_c.e <= @(cev) 4;
-    hnd_ca.nxt = hnd_n0;
-    hnd_c.nxt.f <= #5 5;
-    hnd_ca.nxt = hnd_n1;
-    hnd_vif = tgt_ifs[1];
-    hnd_c = hnd_cb;
-    // Reading handles from associative arrays must not insert missing keys
-    hnd_aa = '{default: hnd_aa_def};
-    hnd_wa = '{default: hnd_wa_def};
-    hnd_holder.aa = '{default: hnd_holder_def};
-    hnd_s.aa = '{default: hnd_s_def};
-    hnd_vaa = '{default: hnd_vaa_if};
-    hnd_vwa = '{default: hnd_vwa_if};
-    hnd_aa[99].d <= #5 7;
-    hnd_wa[99].d <= #5 8;
-    hnd_holder.aa[99].d <= #5 9;
-    hnd_s.aa[99].d <= #5 10;
-    hnd_vaa[99].hd <= #5 11;
-    hnd_vwa[99].he <= #5 12;
-    `checkd(hnd_aa.exists(99), 0)
-    `checkd(hnd_wa.exists(99), 0)
-    `checkd(hnd_holder.aa.exists(99), 0)
-    `checkd(hnd_s.aa.exists(99), 0)
-    `checkd(hnd_vaa.exists(99), 0)
-    `checkd(hnd_vwa.exists(99), 0)
-  end
-
   // Likewise through a handle of a task that the task then assigns another handle: of a class or
   // a virtual interface, an argument, a local, a 'ref' argument, a class property or an element of
   // an array argument, with or without a delay, and with or without a timing control after the
@@ -413,6 +364,55 @@ module t;
     `checks(str, "24 0 25 0 0 0")
   end
 
+  // The handle selecting the target is evaluated as the NBA executes, not when the timing control
+  // completes, for virtual interfaces and class handles
+  class HndCls;
+    int d, e, f;
+    HndCls nxt;
+    HndCls aa[int];
+  endclass
+  virtual tgt_if hnd_vif;
+  HndCls hnd_ca = new, hnd_cb = new, hnd_c, hnd_n0 = new, hnd_n1 = new;
+  HndCls hnd_aa[int], hnd_wa[*], hnd_aa_def = new, hnd_wa_def = new;
+  HndCls hnd_holder = new, hnd_holder_def = new;
+  typedef struct {HndCls aa[int];} hnd_struct_t;
+  hnd_struct_t hnd_s;
+  HndCls hnd_s_def = new;
+  tgt_if hnd_vaa_if (), hnd_vwa_if ();
+  virtual tgt_if hnd_vaa[int], hnd_vwa[*];
+  initial begin
+    hnd_vif = tgt_ifs[0];
+    hnd_c = hnd_ca;
+    hnd_vif.hd <= #5 1;
+    hnd_vif.he <= @(cev) 2;
+    hnd_c.d <= #5 3;
+    hnd_c.e <= @(cev) 4;
+    hnd_ca.nxt = hnd_n0;
+    hnd_c.nxt.f <= #5 5;
+    hnd_ca.nxt = hnd_n1;
+    hnd_vif = tgt_ifs[1];
+    hnd_c = hnd_cb;
+    // Reading handles from associative arrays must not insert missing keys
+    hnd_aa = '{default: hnd_aa_def};
+    hnd_wa = '{default: hnd_wa_def};
+    hnd_holder.aa = '{default: hnd_holder_def};
+    hnd_s.aa = '{default: hnd_s_def};
+    hnd_vaa = '{default: hnd_vaa_if};
+    hnd_vwa = '{default: hnd_vwa_if};
+    hnd_aa[99].d <= #5 7;
+    hnd_wa[99].d <= #5 8;
+    hnd_holder.aa[99].d <= #5 9;
+    hnd_s.aa[99].d <= #5 10;
+    hnd_vaa[99].hd <= #5 11;
+    hnd_vwa[99].he <= #5 12;
+    `checkd(hnd_aa.exists(99), 0)
+    `checkd(hnd_wa.exists(99), 0)
+    `checkd(hnd_holder.aa.exists(99), 0)
+    `checkd(hnd_s.aa.exists(99), 0)
+    `checkd(hnd_vaa.exists(99), 0)
+    `checkd(hnd_vwa.exists(99), 0)
+  end
+
   initial begin
     #20;
     `checks(cat_log, "11@3 11@5 11@7 ")
@@ -435,6 +435,10 @@ module t;
     `checks(tgt_str, "0 0 0 0")
     tgt_str = $sformatf("%0d %0d %0d %0d", tgt_ifs[1].x, tgt_ifs[1].y, tgt_ifs[1].z, tgt_ifs[1].w);
     `checks(tgt_str, "99 10 20 30")
+    tgt_str = $sformatf("%0d %0d %0d %0d", tgt_os[0].n, tgt_os[1].n, tgt_os[2].n, tgt_os[3].n);
+    `checks(tgt_str, "5 6 7 0")
+    tgt_str = $sformatf("%0d %0d", tgt_rifs[0].x, tgt_rifs[1].x);
+    `checks(tgt_str, "8 0")
     `checkd(tgt_ifs[0].hd, 1);
     `checkd(tgt_ifs[0].he, 2);
     `checkd(tgt_ifs[1].hd, 0);
@@ -457,10 +461,6 @@ module t;
     `checkd(hnd_s_def.d, 10)
     `checkd(hnd_vaa_if.hd, 11)
     `checkd(hnd_vwa_if.he, 12)
-    tgt_str = $sformatf("%0d %0d %0d %0d", tgt_os[0].n, tgt_os[1].n, tgt_os[2].n, tgt_os[3].n);
-    `checks(tgt_str, "5 6 7 0")
-    tgt_str = $sformatf("%0d %0d", tgt_rifs[0].x, tgt_rifs[1].x);
-    `checks(tgt_str, "8 0")
     // Last, as VCS evaluates the delay of an NBA to a concatenation for each part
     `checkd(dly_calls, 3)
   end
