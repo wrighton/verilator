@@ -72,7 +72,7 @@ test.file_grep(solver_log,
 
 # The solver log is the output under test: each command and reply is one whole line
 test.file_grep(solver_log, r'^# Open: \S+\n  ; sampler: default$')
-test.file_grep(solver_log, r'^  \(assert .* w #b0{19999}\)+$')
+test.file_grep(solver_log, r'^  \(assert .* w \(_ bv0 19999\)\)+$')
 test.file_grep(solver_log, r'^< \(\(w #b[01]{19999}\)\)$')
 # A diversity pin on all of w is one whole command
 test.file_grep(solver_log, r'^  \(assert \(= __Va\d+ \(= w #b[01]{19999}\)\)\)$')
