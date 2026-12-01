@@ -64,10 +64,10 @@
 //       as a whole with a pure value only if it changed it). No wait is listed this way if
 //       evaluating a trigger may start or end a process, fire an event, or call a DPI import not
 //       declared pure, or if the design has user C++ code ('$c' not declared pure, '`systemc_*')
-//       or DPI export tasks that may suspend. In a model with a wait listed this way, or with a
-//       'wait fork', which awaits trigger evaluation on the wait list of the fork-done event of
-//       its process, the waits awaiting trigger evaluation are ordered among the listed ones
-//       (evaluationKeyed).
+//       or DPI export tasks that may suspend at a timing control. In a model with a wait listed
+//       this way, or with a 'wait fork', which awaits trigger evaluation on the wait list of the
+//       fork-done event of its process, the waits awaiting trigger evaluation are ordered among
+//       the listed ones (evaluationKeyed).
 // - for each wait(cond) statement:
 //     - replace it with a loop like: while (!cond) @(<vars from cond>)
 // - for each fork:
@@ -546,6 +546,10 @@ public:
                 ++m_suspendableExports;
                 v3Global.setUsesSuspendableExports();
             }
+            // Only one that may wait at a timing control can be killed while suspended in it,
+            // which runs its C++ caller later; one only killing its own process returns to its
+            // caller at once, as after a return (see TimingHandleVisitor)
+            if (hasFlags(dpiExportp, T_SUSPENDER)) v3Global.setUsesTimingControlExports();
         }
 
         if (dumpGraphLevel() >= 6) m_suspGraph.dumpDotFilePrefixed("timing_deps");
@@ -604,9 +608,9 @@ class TimingHandleVisitor final : public VNVisitorConst {
     // waited on. User '$c' code not declared pure, and '`systemc_*' code, may write any variable,
     // assign any event, or fire it, by name or through others, so no wait is listed in a design
     // with such code, other than the std package's (see isStdModule). No wait is listed either in
-    // a design with DPI export tasks that may suspend: killing a process suspended in one runs
-    // the C++ code that called it, which may fire an event, while the killed waiter is dropped
-    // from its wait list at a trigger evaluation.
+    // a design with DPI export tasks that may suspend at a timing control: killing a process
+    // suspended in one runs the C++ code that called it, which may fire an event, while the killed
+    // waiter is dropped from its wait list at a trigger evaluation.
     // A wait woken on a wait list evaluates its trigger at its place among the triggers
     // evaluated at every trigger evaluation (see VlDynamicTriggerScheduler::startWait). This
     // needs the handles not to change, no wait to start, and no event to fire while triggers are
@@ -947,7 +951,7 @@ public:
     const std::string& userCReason() const { return m_userCReason; }
     // Why no wait may be listed, as the design has DPI export tasks that may suspend, or empty
     static std::string exportReason() {
-        return v3Global.usesSuspendableExports()
+        return v3Global.usesTimingControlExports()
                    ? "the design has DPI export tasks that may suspend"
                    : "";
     }
@@ -1247,7 +1251,7 @@ class TimingControlVisitor final : public VNVisitor {
     // list of the event, or "" if it does
     string notListedReason(const AstSenTree* const sentreep) const {
         if (!m_handlesp->userCReason().empty()) return m_handlesp->userCReason();
-        if (v3Global.usesSuspendableExports()) return TimingHandleVisitor::exportReason();
+        if (v3Global.usesTimingControlExports()) return TimingHandleVisitor::exportReason();
         if (!m_handlesp->orderReason().empty()) return m_handlesp->orderReason();
         const AstSenItem* const itemp = sentreep->sensesp();
         const AstMemberRef* const eventp = VN_CAST(itemp->sensp(), MemberRef);
@@ -2445,7 +2449,7 @@ public:
         V3Stats::addStat("Timing, user C++ code, keeping all polling",
                          m_handlesp && !m_handlesp->userCReason().empty() ? 1 : 0);
         V3Stats::addStat("Timing, DPI export tasks that may suspend, keeping all polling",
-                         m_handlesp && v3Global.usesSuspendableExports() ? 1 : 0);
+                         m_handlesp && v3Global.usesTimingControlExports() ? 1 : 0);
     }
 };
 
