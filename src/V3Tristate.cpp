@@ -473,6 +473,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // though that module's own graph has no Z on the net.
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
         AstVar* renVarp = nullptr;  // Input __ren: enable of the net an input port connects to
+        bool assigned = false;  // Written as a whole other than by a cell's port connection
+        bool xrefCaseEn = false;  // A port compared through a hierarchical reference
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -668,9 +670,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     // input port of a module instantiated by another module. Its __en is otherwise only the
     // enable of drivers in this module, such as a pull, not of what drives the port.
     bool readsConnectionEn(const AstNodeVarRef* refp) const {
-        const AstVar* const varp = refp->varp();
-        return VN_IS(refp, VarRef) && VN_IS(m_modp, Module) && m_modp->level() > 2
-               && !m_modp->hierBlock() && varp->isIO() && !varp->declDirection().isWritable();
+        return VN_IS(refp, VarRef) && hasConnectionEn(refp->varp(), false);
+    }
+    // Whether port varp of this module has the enable of the net it connects to in an instance:
+    // an input, or, read through a hierarchical reference, an inout, whose connection also has
+    // the drivers in this module
+    bool hasConnectionEn(const AstVar* varp, bool viaXref) const {
+        return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
+               && (!varp->declDirection().isWritable()
+                   || (viaXref && varp->declDirection() == VDirection::INOUT));
     }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
@@ -735,7 +743,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (m_tgraph.isTristate(varp)) return newReadEnp(refp, newEnVarRefp(refp));
             // An input passed through, its __en not made, as it is not tristate here
             if (readsConnectionEn(refp)) return newReadEnp(refp, newAllZerosOrOnes(varp, false));
-            if (!varp->isNet()) return newAllZerosOrOnes(varp, true);
+            // A variable, or an assigned net that is not tristate, is driven
+            if (!varp->isNet() || (!varp->isIO() && m_varAux(varp).assigned)) {
+                return newAllZerosOrOnes(varp, true);
+            }
         } else if (AstConst* const constp = VN_CAST(exprp, Const)) {
             return getNonZConstp(constp);
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
@@ -782,7 +793,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (AstVarRef* const varrefp = VN_CAST(nodep, VarRef)) {
             return newReadEnp(varrefp, newEnVarRefp(varrefp));
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
-            AstVar* const enVarp = getCreateEnVarp(xrefp->varp(), false);
+            // A port of another instance has the enable of its connection, not just that of
+            // the drivers in its module
+            AstVar* const renVarp = m_varAux(xrefp->varp()).renVarp;
+            AstVar* const enVarp = renVarp ? renVarp : getCreateEnVarp(xrefp->varp(), false);
             return newReadEnp(xrefp, newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(),
                                                 VAccess::READ, xrefp->inlinedDots()));
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
@@ -2549,6 +2563,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_renPins.erase(it);
                 AstNodeExpr* const exprp = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
                 AstNodeExpr* enp = newConnectionEnp(exprp);
+                // Of a connection not of the port's width, e.g. a stream of a queue, only the
+                // port's width says whether driven
+                if (enp && enp->width() != nodep->modVarp()->width()) {
+                    const AstConst* const constp = VN_CAST(enp, Const);
+                    const bool driven = constp && constp->num().isEqAllOnes();
+                    VL_DO_DANGLING(pushDeletep(enp), enp);
+                    enp = driven ? newAllZerosOrOnes(nodep->modVarp(), true) : nullptr;
+                }
                 if (!enp && enVarp) enp = new AstVarRef{exprp->fileline(), enVarp, VAccess::READ};
                 nodep->exprp(enp ? enp : newAllZerosOrOnes(nodep->modVarp(), false));
                 VL_DO_DANGLING(pushDeletep(exprp), exprp);
@@ -2568,6 +2590,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (m_graphing) {
             if (nodep->access().isWriteOrRW()) associateLogic(nodep, nodep->varp());
             if (nodep->access().isReadOrRW()) associateLogic(nodep->varp(), nodep);
+            if (nodep->access().isWriteOrRW() && !m_cellp && !VN_IS(nodep->backp(), NodeSel)) {
+                m_varAux(nodep->varp()).assigned = true;
+            }
             // A plain (non-Z) cross-hierarchy driver has no Z in its own module's graph, so
             // mark a net already known tristate (interface net, or a net whose module already
             // created its __en) tristate here. Interface nets collect the driver as a
@@ -2677,6 +2702,14 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_unique = 0;
         m_logicp = nullptr;
         m_modp = nodep;
+        // A port compared through a hierarchical reference reads its connection's enable, so
+        // make it now, for the instances to connect
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (varp && m_varAux(varp).xrefCaseEn && hasConnectionEn(varp, true)) {
+                getCreateRenVarp(varp);
+            }
+        }
         // Walk the graph, finding all variables and tristate constructs
         m_graphing = true;
         UINFO(9, dbgState() << "graphing mod " << nodep);
@@ -2824,6 +2857,24 @@ public:
     // CONSTRUCTORS
     explicit TristateVisitor(AstNetlist* netlistp) {
         m_tgraph.clearAndCheck();
+        // Modules under an instance are processed before it, so first find the ports compared
+        // through a hierarchical reference
+        netlistp->foreach([this](const AstNodeBiop* cmpp) {
+            if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+            if (!VN_IS(cmpp->lhsp(), Const)) return;
+            const AstNodeExpr* basep = cmpp->rhsp();
+            while (true) {
+                if (const AstSel* const selp = VN_CAST(basep, Sel)) {
+                    basep = selp->fromp();
+                } else if (const AstExtend* const extendp = VN_CAST(basep, Extend)) {
+                    basep = extendp->lhsp();
+                } else {
+                    break;
+                }
+            }
+            const AstVarXRef* const refp = VN_CAST(basep, VarXRef);
+            if (refp && refp->varp()->isIO()) m_varAux(refp->varp()).xrefCaseEn = true;
+        });
         // Process interface modules first, so an interface tristate net is recorded
         // (AuxAstVar::ifaceTristate) before any module that drives it across hierarchy is
         // graphed. A module driving such a net with a plain (non-Z) assign has no Z in its
