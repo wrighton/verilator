@@ -2180,6 +2180,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // Whether nodep shifts by a constant amount, moving the bits of its operand, z ones too
+    static bool isConstShift(const AstNode* nodep) {
+        const AstNodeBiop* const biopp = VN_CAST(nodep, NodeBiop);
+        return biopp && (VN_IS(biopp, ShiftL) || VN_IS(biopp, ShiftR) || VN_IS(biopp, ShiftRS))
+               && VN_IS(biopp->rhsp(), Const);
+    }
     static void valueReads(AstNode* nodep, std::vector<AstVar*>& varps) {
         // Variables whose value, z included, nodep's value carries: a z read only as e.g. a
         // condition or operator operand gives x, not z (IEEE 1800-2023 11.4)
@@ -2200,6 +2206,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             valueReads(extendp->lhsp(), varps);
         } else if (const AstExtendS* const extendsp = VN_CAST(nodep, ExtendS)) {
             valueReads(extendsp->lhsp(), varps);
+        } else if (isConstShift(nodep)) {
+            valueReads(VN_AS(nodep, NodeBiop)->lhsp(), varps);
         } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
             valueReads(condp->thenp(), varps);
             valueReads(condp->elsep(), varps);
@@ -2229,6 +2237,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
             return enabledValueReads(extendp->lhsp(), varps);
         }
+        if (isConstShift(nodep)) return enabledValueReads(VN_AS(nodep, NodeBiop)->lhsp(), varps);
         return VN_IS(nodep, Const);
     }
     void markTristateValueAssigns(AstNodeModule* nodep) {
@@ -2565,6 +2574,34 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_tgraph.didProcess(nodep);
         }
     }
+    // The bits of a shifted operand move, z ones too, and the bits a shift brings in are driven
+    // (IEEE 1800-2023 11.4.10), so the enable of a shift is the enable shifted alike: the
+    // complement of the shifted complement for a logical shift, which brings in ones. Only by a
+    // constant amount, as only that carries a net's value (see isConstShift)
+    template <typename T_Shift>
+    void visitShift(T_Shift* nodep, bool logical) {
+        if (!isConstShift(nodep)) {
+            visit(static_cast<AstNode*>(nodep));
+            return;
+        }
+        iterateChildren(nodep);
+        if (m_graphing) {
+            associateLogic(nodep->lhsp(), nodep);
+        } else if (AstNodeExpr* const enp = VN_CAST(nodep->lhsp()->user1p(), NodeExpr)) {
+            UINFO(9, dbgState() << nodep);
+            FileLine* const fl = nodep->fileline();
+            nodep->lhsp()->user1p(nullptr);
+            AstNodeExpr* const amountp = nodep->rhsp()->cloneTreePure(false);
+            T_Shift* const shiftp = new T_Shift{fl, logical ? new AstNot{fl, enp} : enp, amountp};
+            shiftp->dtypeFrom(nodep);
+            nodep->user1p(logical ? static_cast<AstNodeExpr*>(new AstNot{fl, shiftp}) : shiftp);
+            m_tgraph.didProcess(nodep);
+        }
+    }
+    void visit(AstShiftL* nodep) override { visitShift(nodep, true); }
+    void visit(AstShiftR* nodep) override { visitShift(nodep, true); }
+    // An arithmetic right shift brings in copies of the sign bit, so of its enable too
+    void visit(AstShiftRS* nodep) override { visitShift(nodep, false); }
     void visit(AstConcat* nodep) override {
         if (m_graphing) {
             iterateChildren(nodep);
@@ -2905,6 +2942,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             return zReachesValue(repp->srcp());
         }
         if (const AstSel* const selp = VN_CAST(nodep, Sel)) return zReachesValue(selp->fromp());
+        if (isConstShift(nodep)) return zReachesValue(VN_AS(nodep, NodeBiop)->lhsp());
         if (const AstNodeUniop* const uniopp = VN_CAST(nodep, NodeUniop)) {
             return (VN_IS(uniopp, Extend) || VN_IS(uniopp, ExtendS))
                    && zReachesValue(uniopp->lhsp());
