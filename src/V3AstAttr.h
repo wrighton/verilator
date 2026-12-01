@@ -1117,7 +1117,6 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_TABLE_BEGIN,             "table_begin",            false,  CLEAN,  false,      "rrrr") \
     macro(RANDOMIZER_TABLE_END,               "table_end",              false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_TABLE_ENTRY,             "table_entry",            false,  CLEAN,  false,      "rr") \
-    macro(RANDOMIZER_TABLE_PREFIX_FROM,       "table_prefix_from",      false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_TABLE_TERM,              "table_term",             false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_UNIQUE,                  "rand_unique",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_UNIQUE_DOMAIN,           "unique_domain",          false,  CLEAN,  false,      "rrr") \
@@ -1160,9 +1159,11 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(UNPACKED_ASSIGN,                    "assign",                 false,  CLEAN,  false,      "r") \
     macro(UNPACKED_FILL,                      "fill",                   false,  CLEAN,  false,      "r") \
     macro(UNPACKED_NEQ,                       "neq",                    PURE,   CLEAN,  false,      "r") \
+    macro(RANDOMIZER_CANDIDATE,               "candidate",              false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_CLEAR_NESTED,            "clear_nested",           false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_MERGE_NESTED,            "merge_nested",           false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_NESTED_BUSY,             "nested_busy",            false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_NESTED_INTO,             "nested_into",            false,  CLEAN,  false,      "mr") \
     macro(RANDOMIZER_SET_NESTED_BUSY,         "set_nested_busy",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
