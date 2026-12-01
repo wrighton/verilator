@@ -43,6 +43,7 @@ endclass
 
 class Caller extends CallerBase;
   static int unsigned cst;
+  static rand int unsigned crst;
 
   function void run();
     automatic Item c = new;
@@ -93,6 +94,19 @@ class Caller extends CallerBase;
       `checkd(v, 3 * i + 1);
     end
   endfunction
+
+  // A static rand member of the caller is a state value of the object's randomize()
+  function void rand_state_run();
+    automatic Item c = new;
+    automatic int randomize_result;
+    for (int i = 0; i < 20; i++) begin
+      crst = 4 + i;
+      randomize_result = c.randomize() with { x == crst; };
+      `checkd(randomize_result, 1);
+      `checkd(c.x, 4 + i);
+      `checkd(crst, 4 + i);
+    end
+  endfunction
 endclass
 
 module t;
@@ -103,6 +117,7 @@ module t;
     cl.run();
     Caller::srun();
     cl.std_run();
+    cl.rand_state_run();
     c.self_run();
     for (int i = 0; i < 20; i++) begin
       randomize_result = c.randomize() with { st inside {[i:i + 1]}; st != i; };
