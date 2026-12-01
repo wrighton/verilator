@@ -2939,6 +2939,7 @@ public:
         AstNodeExpr* throughoutRejectp = nullptr;  // Reject when a throughout guard drops
         AstNodeExpr* threadFailCountp = nullptr;  // Number of threads rejected on this tick
         AstNodeExpr* liveCountp = nullptr;  // Threads in flight or starting on this tick
+        bool pendingFails = false;  // Failures of attempts pending at the end are emitted
     };
 
 private:
@@ -4029,7 +4030,8 @@ public:
                     AstSenTree* const senTreep, AstNodeExpr* const matchCondp,
                     AstNodeExpr* const disableExprp, const bool needThreadFailCount,
                     const bool needRejectCount, const bool needLiveCount,
-                    const bool needMatchCount, const bool countTerminals, const bool guardedRing) {
+                    const bool needMatchCount, AstNodeExpr* const startGatep,
+                    const bool emitPending, const bool countTerminals, const bool guardedRing) {
         // countTerminals: count the failures of the final checks too. guardedRing: a throughout
         // follows a delay ring, whose threads its guard drops
         FileLine* const flp = assertp->fileline();
@@ -4186,9 +4188,12 @@ public:
         c.guardedRing = guardedRing;
 
         // Phase 1: Resolve combinational Links.
-        AstNodeExpr* const triggerExprp
+        // Attempts start while the assertion is on, and, of the attempts whose actions an action
+        // control on their start tick enables, while startGatep holds
+        AstNodeExpr* triggerExprp
             = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
                          : assertOnCond(flp, assertp->userType(), assertp->directive());
+        if (startGatep) triggerExprp = new AstLogAnd{flp, triggerExprp, startGatep};
         resolveLinks(c, triggerExprp, countMatches);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -4199,8 +4204,8 @@ public:
         emitKillAckNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs = computeSignals(c, needThreadFailCount, needRejectCount,
-                                              countMatches, needLiveCount, countTerminals);
+        SignalSet sigs = computeSignals(c, needThreadFailCount, needRejectCount, countMatches,
+                                        needLiveCount, countTerminals);
 
         // Strong s_always[m:n] end-of-simulation liveness: if any in-window state
         // is still set at $finish, the universal-quantifier window never completed
@@ -4209,7 +4214,7 @@ public:
         // "Assertion failed in %m" message.
         // pending = |{strong state registers, strong delay live counts != 0};
         AstNodeExpr* pendingp = nullptr;
-        for (int i = 0; i < N; ++i) {
+        for (int i = 0; i < N && emitPending; ++i) {
             if (!vtx[i]->m_strongPending) continue;
             AstNodeExpr* pendingExprp = nullptr;
             if (vtx[i]->datap()->stateVarp) {
@@ -4227,6 +4232,7 @@ public:
             }
         }
         if (pendingp) {
+            sigs.pendingFails = true;
             AstCExpr* const assertOnp
                 = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
             AstNodeExpr* const condp = new AstLogAnd{flp, assertOnp, pendingp};
@@ -4434,6 +4440,12 @@ class AssertNfaVisitor final : public VNVisitor {
     V3UniqueNames m_propTempNames{"__VnfaSampled"};  // Hoisted $sampled(propp) temps
     V3UniqueNames m_failCountNames{"__VnfaRemainingFailCount"};  // Fail replay counter names
     V3UniqueNames m_passCountNames{"__VnfaRemainingPassCount"};  // Pass replay counter names
+    // An action control task may change the pass, fail or vacuous control, see
+    // actionControlsMayChange
+    bool m_actionCtlMayChange = false;
+    // The actions of the assertion lowered run as the action controls on the start tick of
+    // their attempts enable them, which start gated so (IEEE 1800-2023 20.11)
+    bool m_startGated = false;
     // Process evaluating the current assertion on each tick: of a concurrent assertion item
     AstAlways* m_evalProcp = nullptr;
 
@@ -4534,12 +4546,49 @@ class AssertNfaVisitor final : public VNVisitor {
         return !hasMultiCycleExpr(parts.triggerExprp);
     }
 
+    // True if an action control task may change the pass, fail or vacuous control: one of the
+    // design, or of another model of a hierarchical or library build, which shares its context.
+    // A control through the VerilatedContext API only is not seen.
+    static bool actionControlsMayChange(AstNetlist* netlistp) {
+        if (v3Global.opt.hierarchical() || v3Global.opt.hierChild()
+            || !v3Global.opt.libCreate().empty()) {
+            return true;
+        }
+        return netlistp->exists([](const AstAssertCtl* ctlp) {
+            VAssertCtlType type = ctlp->ctlType();
+            if (const AstConst* const constp = VN_CAST(ctlp->controlTypep(), Const)) {
+                type = VAssertCtlType{constp->toSInt()};
+            } else if (type == VAssertCtlType::_TO_BE_EVALUATED) {
+                return true;
+            }
+            return type == VAssertCtlType::PASS_ON || type == VAssertCtlType::PASS_OFF
+                   || type == VAssertCtlType::FAIL_ON || type == VAssertCtlType::FAIL_OFF
+                   || type == VAssertCtlType::NONVACUOUS_ON || type == VAssertCtlType::VACUOUS_OFF;
+        });
+    }
+
+    // An if running bodyp when firep holds, as a pass action enabled by the pass control of a
+    // vacuous success if vacuous, else of a nonvacuous one, unless its attempts start so
+    AstIf* newPassIf(FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp,
+                     const AstNodeCoverOrAssert* assertp, bool vacuous) const {
+        if (!m_startGated) {
+            return newPassOnIf(flp, firep, bodyp, assertp->userType(), assertp->directive(),
+                               vacuous);
+        }
+        AstIf* const ifp = new AstIf{flp, firep, bodyp};
+        ifp->isBoundsCheck(true);
+        ifp->isAssertPassGate(true);
+        ifp->user1(true);
+        return ifp;
+    }
+
     // Prepend stmtsp, the pass actions of attempts passing on a tick another attempt fails, to
     // the fail action, gated here by the fail control, which does not apply to the pass actions
-    // (IEEE 1800-2023 20.11)
-    static void prependFailAction(AstAssert* assertp, AstNodeStmt* stmtsp) {
+    // (IEEE 1800-2023 20.11), unless its attempts start so
+    void prependFailAction(AstAssert* assertp, AstNodeStmt* stmtsp) const {
         if (!assertp->failsGated()) {
-            if (AstNodeStmt* const failsp = assertp->failsp()) {
+            AstNodeStmt* const failsp = assertp->failsp();
+            if (failsp && !m_startGated) {
                 failsp->unlinkFrBackWithNext();
                 assertp->addFailsp(
                     newIfAssertFailOn(failsp, assertp->directive(), assertp->userType()));
@@ -4793,6 +4842,13 @@ class AssertNfaVisitor final : public VNVisitor {
         return severalMatchLengths(bodyp);
     }
 
+    // Where the attempt of the implication of parts starting on a tick is not among those an
+    // accept in its consequent accepts: one whose antecedent does not match, whose vacuous
+    // success runs apart, and any of a nonoverlapped implication, whose consequent starts later
+    static AstNodeExpr* newStartNotAcceptedp(FileLine* flp, const PropertyParts& parts) {
+        if (!parts.isOverlapped) return new AstConst{flp, AstConst::BitTrue{}};
+        return new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+    }
     // The count countp less one where startp holds, of an attempt starting in it, or nothing
     static AstNodeExpr* newCountButStartp(FileLine* flp, AstNodeExpr* countp,
                                           AstNodeExpr* startp) {
@@ -4865,13 +4921,19 @@ class AssertNfaVisitor final : public VNVisitor {
     // of the implication does not match (IEEE 1800-2023 16.12.7) and, of one under aborts, none
     // of them fired since the attempt started (16.12.14). nullptr if it cannot, as a
     // followed-by. Several attempts of an antecedent of more than one tick may on one tick, as
-    // many as countpr, set to their number then.
+    // many as countpr, set to their number then. Of the attempts the pass control startOnp on
+    // their start tick enables, if non-null (IEEE 1800-2023 20.11).
     static AstNodeExpr* newVacuousCondp(FileLine* flp, const PropertyParts& parts,
-                                        AstSenTree* senTreep, AstNodeExpr*& countpr) {
+                                        AstSenTree* senTreep, AstNodeExpr*& countpr,
+                                        AstNodeExpr* startOnp) {
         countpr = nullptr;
         if (parts.hasImplication) {
-            if (parts.isFollowedBy) return nullptr;
-            return new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+            if (parts.isFollowedBy) {
+                if (startOnp) VL_DO_DANGLING(startOnp->deleteTree(), startOnp);
+                return nullptr;
+            }
+            AstNodeExpr* const condp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+            return startOnp ? new AstLogAnd{flp, condp, startOnp} : condp;
         }
         AstImplication* const implp = abortedImplication(parts.seqExprp);
         UASSERT_OBJ(implp, parts.seqExprp, "Vacuous success of a property without implication");
@@ -4907,14 +4969,57 @@ class AssertNfaVisitor final : public VNVisitor {
                 startedp->sentreep(senTreep->cloneTree(false));
                 termp = new AstLogAnd{flp, startedp, termp};
             }
-            if (elems.size() == 1) return termp;
+            if (startOnp) {
+                termp = new AstLogAnd{flp, termp,
+                                      tick ? newPastp(flp, startOnp, tick, senTreep)
+                                           : startOnp->cloneTreePure(false)};
+            }
+            if (elems.size() == 1) {
+                if (startOnp) VL_DO_DANGLING(startOnp->deleteTree(), startOnp);
+                return termp;
+            }
             condp = condp ? new AstLogOr{flp, condp, termp->cloneTreePure(false)}
                           : termp->cloneTreePure(false);
             AstNodeExpr* const termCountp = new AstExtend{flp, termp, 32};
             countp = countp ? new AstAdd{flp, countp, termCountp} : termCountp;
         }
+        if (startOnp) VL_DO_DANGLING(startOnp->deleteTree(), startOnp);
         countpr = countp;
         return condp;
+    }
+
+    // The arguments of the lowering of the automaton of an assertion its copies share, see
+    // lowerCopy
+    struct CopyLowering final {
+        AstNodeCoverOrAssert* assertp;
+        SvaGraph* graphp;
+        AstSenTree* senTreep;
+        AstNodeExpr* finalCondp;
+        AstNodeExpr* disableExprp;
+        bool needThreadFailCount;  // Also the count of rejected threads
+        bool needLiveCount;
+        bool needMatchCount;
+        bool countTerminals;  // Count the failures of the final checks too
+        bool guardedRing;  // A throughout guard drops the threads of a ring before it
+    };
+    // Lower a copy of the automaton of an assertion, its attempts starting while startGatep, if
+    // non-null, holds, failing those pending at the end of simulation if emitPending
+    SvaNfaLowering::SignalSet lowerCopy(const CopyLowering& copy, AstNodeExpr* startGatep,
+                                        bool emitPending, bool needLiveCount = false) {
+        return m_loweringp->lower(copy.assertp, *copy.graphp, copy.senTreep, copy.finalCondp,
+                                  copy.disableExprp, copy.needThreadFailCount,
+                                  copy.needThreadFailCount, copy.needLiveCount || needLiveCount,
+                                  copy.needMatchCount, startGatep, emitPending,
+                                  copy.countTerminals, copy.guardedRing);
+    }
+
+    // Delete the counts of a copy of an automaton its outcomes do not take, after
+    // assembleResult took its other signals
+    static void deleteSignals(SvaNfaLowering::SignalSet& sigs) {
+        for (AstNodeExpr** const exprpp :
+             {&sigs.matchCountp, &sigs.threadFailCountp, &sigs.liveCountp}) {
+            if (*exprpp) VL_DO_DANGLING((*exprpp)->deleteTree(), *exprpp);
+        }
     }
 
     // The passes of the matches of an assertion, value initialized for none of these
@@ -4924,6 +5029,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // The attempts it accepts, else one, and the matches otherwise, else one, if non-null
         AstNodeExpr* acceptCountp;
         AstNodeExpr* matchCountp;
+        // The matches of the attempts it accepts, if not those of the other passes
+        AstNodeExpr* acceptMatchp;
     };
 
     // The pass action of assertp, taken from it, enabled by the pass control of a nonvacuous
@@ -4959,8 +5066,7 @@ class AssertNfaVisitor final : public VNVisitor {
         if (vacuousp) {
             AstNodeStmt* vacuousBodyp = passsp->cloneTree(false);
             if (vacuousCountp) vacuousBodyp = newCountedActionp(flp, vacuousCountp, vacuousBodyp);
-            splitsp = newPassOnIf(flp, vacuousp, vacuousBodyp, assertp->userType(),
-                                  assertp->directive(), /*vacuous=*/true);
+            splitsp = newPassIf(flp, vacuousp, vacuousBodyp, assertp, /*vacuous=*/true);
         }
 
         return AstNode::addNextNull<AstNodeStmt>(
@@ -4982,9 +5088,11 @@ class AssertNfaVisitor final : public VNVisitor {
     // nonvacuous successes (IEEE 1800-2023 16.14.3): split its pass statement as the pass
     // action of an assertion, and credit its coverage on a match only. Takes vacuousp,
     // vacuousCountp and matchp, and returns its outcome, a match or a vacuous success.
+    // passMatchp, if non-null, is the match of the attempts started with the pass statement
+    // on, taken
     AstNodeExpr* splitCoverPassStatements(AstCover* coverp, AstNodeExpr* vacuousp,
                                           AstNodeExpr* vacuousCountp, AstNodeExpr* matchp,
-                                          const MatchPasses& passes) {
+                                          const MatchPasses& passes, AstNodeExpr* passMatchp) {
         FileLine* const flp = coverp->fileline();
         if (AstNodeStmt* const incsp = coverp->coverincsp()) {
             incsp->unlinkFrBackWithNext();
@@ -4992,8 +5100,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         AstNodeExpr* const outcomep
             = new AstLogOr{flp, matchp->cloneTreePure(false), vacuousp->cloneTreePure(false)};
-        coverp->addPasssp(
-            newVacuousSplitPassActions(coverp, vacuousp, vacuousCountp, matchp, passes));
+        if (passMatchp) VL_DO_DANGLING(matchp->deleteTree(), matchp);
+        coverp->addPasssp(newVacuousSplitPassActions(coverp, vacuousp, vacuousCountp,
+                                                     passMatchp ? passMatchp : matchp, passes));
         return outcomep;
     }
 
@@ -5094,17 +5203,17 @@ class AssertNfaVisitor final : public VNVisitor {
         if (passes.acceptFirep) {
             AstNodeStmt* bodyp = passsp->cloneTree(true);
             if (passes.acceptCountp) bodyp = newCountedActionp(flp, passes.acceptCountp, bodyp);
-            acceptsp = newPassOnIf(
-                flp, new AstLogAnd{flp, passes.acceptFirep, matchp->cloneTreePure(false)}, bodyp,
-                assertp->userType(), assertp->directive(), /*vacuous=*/true);
+            AstNodeExpr* const acceptMatchp
+                = passes.acceptMatchp ? passes.acceptMatchp : matchp->cloneTreePure(false);
+            acceptsp = newPassIf(flp, new AstLogAnd{flp, passes.acceptFirep, acceptMatchp}, bodyp,
+                                 assertp, /*vacuous=*/true);
             matchp = new AstLogAnd{
                 flp, new AstLogNot{flp, passes.acceptFirep->cloneTreePure(false)}, matchp};
         }
         UASSERT_OBJ(passes.acceptFirep || !passes.acceptCountp, assertp,
                     "Accepted attempts counted without an accept");
         if (passes.matchCountp) passsp = newCountedActionp(flp, passes.matchCountp, passsp);
-        AstIf* const matchesp = newPassOnIf(flp, matchp, passsp, assertp->userType(),
-                                            assertp->directive(), /*vacuous=*/false);
+        AstIf* const matchesp = newPassIf(flp, matchp, passsp, assertp, /*vacuous=*/false);
         return AstNode::addNextNull<AstNodeStmt>(acceptsp, matchesp);
     }
 
@@ -5138,7 +5247,7 @@ class AssertNfaVisitor final : public VNVisitor {
             AstNodeStmt* const replayFailsp = assertp->failsp()->cloneTree(true);
             assertp->addFailsp(newActionReplayp(
                 assertp->fileline(), threadFailCountp,
-                actionsAtStart
+                actionsAtStart || m_startGated
                     ? replayFailsp
                     : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType())));
         }
@@ -5192,8 +5301,8 @@ class AssertNfaVisitor final : public VNVisitor {
     bool finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
                          AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
-                         bool replayPasses, const MatchPasses& passes,
-                         AstNodeExpr* acceptedCountp) {
+                         bool replayPasses, const MatchPasses& passes, AstNodeExpr* acceptedCountp,
+                         AstNodeExpr* coverPassMatchp = nullptr) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -5209,6 +5318,14 @@ class AssertNfaVisitor final : public VNVisitor {
         bool passesTaken = false;
         AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coversProperty(assertp)) {
+            // Its pass statement runs on a tick an accept_on accepts attempts of a copy with the
+            // pass control, which the result, of another copy, does not see
+            if (passes.acceptMatchp && !v3Global.opt.coverageUser()) {
+                outputExprp
+                    = new AstLogOr{flp, outputExprp,
+                                   new AstLogAnd{flp, passes.acceptFirep->cloneTreePure(false),
+                                                 passes.acceptMatchp->cloneTreePure(false)}};
+            }
             // Credited on no tick an accept_on accepts the attempts (IEEE 1800-2023 16.14.8),
             // but over an implication into an implication, whose vacuous successes of the inner
             // one the automaton counts as matches, as before (known limit)
@@ -5220,8 +5337,11 @@ class AssertNfaVisitor final : public VNVisitor {
             bool splitPasssp = false;
             if (coverp->passsp() && splitsVacuousPasses(assertp, parts)) {
                 AstNodeExpr* vacuousCountp;
-                if (AstNodeExpr* const vacuousp
-                    = newVacuousCondp(flp, parts, senTreep, vacuousCountp)) {
+                if (AstNodeExpr* const vacuousp = newVacuousCondp(
+                        flp, parts, senTreep, vacuousCountp,
+                        m_startGated ? assertPassOnCond(flp, assertp->userType(),
+                                                        assertp->directive(), /*vacuous=*/true)
+                                     : nullptr)) {
                     // The attempts an accept accepts on a tick are those in flight but the
                     // one starting on it, whose vacuous success runs on its own
                     MatchPasses splitPasses = passes;
@@ -5230,8 +5350,9 @@ class AssertNfaVisitor final : public VNVisitor {
                             flp, splitPasses.acceptCountp, vacuousp->cloneTreePure(false));
                     }
                     // Takes the match, which the split pass statement tests
-                    outputExprp = splitCoverPassStatements(coverp, vacuousp, vacuousCountp,
-                                                           outputExprp, splitPasses);
+                    outputExprp
+                        = splitCoverPassStatements(coverp, vacuousp, vacuousCountp, outputExprp,
+                                                   splitPasses, coverPassMatchp);
                     splitPasssp = true;
                     passesTaken = true;
                 }
@@ -5239,8 +5360,9 @@ class AssertNfaVisitor final : public VNVisitor {
             if (coverp->passsp() && passes.acceptFirep && !splitPasssp) {
                 // The attempts it accepts run the pass statement as vacuous successes
                 AstNodeStmt* const passsp = coverp->passsp()->unlinkFrBackWithNext();
-                coverp->addPasssp(
-                    newMatchPassesp(coverp, outputExprp->cloneTreePure(false), passsp, passes));
+                coverp->addPasssp(newMatchPassesp(
+                    coverp, coverPassMatchp ? coverPassMatchp : outputExprp->cloneTreePure(false),
+                    passsp, passes));
                 passesTaken = true;
             } else if (!coverp->passsp() && passes.acceptFirep) {
                 pushDeletep(passes.acceptFirep);
@@ -5254,7 +5376,11 @@ class AssertNfaVisitor final : public VNVisitor {
         // After the replays, which clone the fail action without the pass actions
         if (splitPasssp) {
             AstNodeExpr* vacuousCountp;
-            AstNodeExpr* const vacuousp = newVacuousCondp(flp, parts, senTreep, vacuousCountp);
+            AstNodeExpr* const vacuousp = newVacuousCondp(
+                flp, parts, senTreep, vacuousCountp,
+                m_startGated ? assertPassOnCond(flp, assertp->userType(), assertp->directive(),
+                                                /*vacuous=*/true)
+                             : nullptr);
             // On a tick an accept accepts attempts, they succeed vacuously too
             if (vacuousp && !vacuousCountp) std::swap(vacuousCountp, acceptedCountp);
             splitImplicationPassActions(assertAssertp, vacuousp, vacuousCountp, matchp, passes);
@@ -6355,14 +6481,7 @@ class AssertNfaVisitor final : public VNVisitor {
             = passesCounted && !negated && rejectp && !rejectp->kind().isAccept()
               && countsAbortAttempts(rejectp) && !rejectsMergedAttempts(parts, facts)
               && !(parts.hasImplication && severalMatchLengths(parts.triggerExprp));
-        // Every rejected thread of the operand of a negated property passes it. The final checks
-        // of the threads of matches of several lengths are not those of the attempts
-        SvaNfaLowering::SignalSet signals = m_loweringp->lower(
-            assertp, graph, senTreep, result.finalCondp, disableExprp,
-            needsThreadFailReplay || replayPasses, needsThreadFailReplay || replayPasses,
-            countedAbortp != nullptr, countedAccept || countedRejectPasses, !facts.severalLengths,
-            facts.throughoutInRing);
-        if (defaultFail) assertAssertp->addFailsp(newDefaultFailp(flp));
+
         // The pass action of an accept runs once for each attempt it accepts on a tick, as it
         // accepts every attempt in flight (IEEE 1800-2023 16.12.14, 16.14.1), and otherwise once
         // for each attempt completing, as several in the range of a consequent
@@ -6373,31 +6492,114 @@ class AssertNfaVisitor final : public VNVisitor {
         if ((needMatch || coversProperty(assertp)) && !negated) {
             passes.acceptFirep = newAcceptFirep(flp, parts.seqExprp);
         }
+        // An action control may change while an attempt is in flight, which keeps the controls
+        // of its start tick (IEEE 1800-2023 20.11). The automaton does not tell its attempts
+        // apart, so it is lowered once for each control of an action, its attempts starting as
+        // that control enables them: for the fail action, the pass action, and the pass action
+        // of the attempts an accept_on accepts, which succeed vacuously (16.14.8).
+        VL_RESTORER(m_startGated);
+        const bool hasFails = assertAssertp && (assertAssertp->failsp() || defaultFail);
+        const bool failCopy = m_actionCtlMayChange && hasFails;
+        const bool passCopy = m_actionCtlMayChange && assertAssertp && assertAssertp->passsp();
+        // So is the pass statement of a cover, but not its coverage count
+        const bool coverPassCopy
+            = m_actionCtlMayChange && coverp && !coverp->isSeqEvent() && coverp->passsp();
+        m_startGated = m_actionCtlMayChange && (assertAssertp || coverPassCopy);
+        const bool acceptCopy = (passCopy || coverPassCopy) && passes.acceptFirep;
+        // Every rejected thread of the operand of a negated property passes it
+        const CopyLowering copy{assertp,
+                                &graph,
+                                senTreep,
+                                result.finalCondp,
+                                disableExprp,
+                                needsThreadFailReplay || replayPasses,
+                                countedAbortp != nullptr,
+                                countedAccept || countedRejectPasses,
+                                !facts.severalLengths,
+                                facts.throughoutInRing};
+        const VAssertType userType = assertp->userType();
+        const VAssertDirectiveType directive = assertp->directive();
+        AstNodeExpr* firstGatep = nullptr;
+        if (failCopy) {
+            firstGatep = assertFailOnCond(flp, userType, directive);
+        } else if (passCopy || (coverPassCopy && !v3Global.opt.coverageUser())) {
+            firstGatep = assertPassOnCond(flp, userType, directive, /*vacuous=*/false);
+        }
+        SvaNfaLowering::SignalSet signals = lowerCopy(copy, firstGatep, true);
+        // The failures of attempts pending at the end of simulation are those of the first copy,
+        // which is not gated by the fail control only of an assertion without a fail action;
+        // such an assertion is not lowered here with a strong property
+        UASSERT_OBJ(!signals.pendingFails || !firstGatep || failCopy, assertp,
+                    "Pending failures of a copy gated by the pass control");
+        // The copies other than the first give the matches of the passes
+        SvaNfaLowering::SignalSet passSignals;
+        SvaNfaLowering::SignalSet acceptSignals;
+        if (failCopy && passCopy) {
+            passSignals
+                = lowerCopy(copy, assertPassOnCond(flp, userType, directive, false), false);
+        }
+        if (acceptCopy) {
+            // Its attempts in flight are those an accept accepts
+            acceptSignals
+                = lowerCopy(copy, assertPassOnCond(flp, userType, directive, true), false, true);
+            // But the one starting on the tick, whose vacuous success runs apart where its
+            // antecedent does not match; of a cover, its split pass statement takes it apart
+            AstNodeExpr* acceptedp = acceptSignals.liveCountp->cloneTreePure(false);
+            if (assertAssertp && parts.hasImplication && !parts.isFollowedBy) {
+                acceptedp = newCountButStartp(flp, acceptedp, newStartNotAcceptedp(flp, parts));
+            }
+            passes.acceptMatchp
+                = new AstNeq{flp, acceptedp, newTypedConstp(flp, acceptedp->dtypep(), 0)};
+        }
+        SvaNfaLowering::SignalSet& passesSignals = failCopy && passCopy ? passSignals : signals;
+        if (defaultFail) assertAssertp->addFailsp(newDefaultFailp(flp));
+        if (replayPasses && &passesSignals != &signals) {
+            std::swap(signals.threadFailCountp, passesSignals.threadFailCountp);
+        }
         if (acceptAllPasses) {
+            SvaNfaLowering::SignalSet& liveSignals = acceptCopy ? acceptSignals : signals;
             assertAssertp->addPasssp(newCountedActionp(
                 flp,
-                new AstCond{flp, sampledClone(countedAbortp->condp()), signals.liveCountp,
+                new AstCond{flp, sampledClone(countedAbortp->condp()), liveSignals.liveCountp,
                             new AstConst{flp, AstConst::WidthedValue{}, 32, 1}},
                 assertAssertp->passsp()->unlinkFrBackWithNext()));
-            signals.liveCountp = nullptr;
+            liveSignals.liveCountp = nullptr;
         } else if (countedAccept) {
-            UASSERT_OBJ(signals.matchCountp && passes.acceptFirep, assertp,
+            SvaNfaLowering::SignalSet& liveSignals = acceptCopy ? acceptSignals : signals;
+            UASSERT_OBJ(passesSignals.matchCountp && passes.acceptFirep, assertp,
                         "Counted accept without a match count");
-            // The attempts it accepts succeed vacuously (IEEE 1800-2023 16.14.8), as the one
-            // starting on the tick whose antecedent does not match
-            acceptedCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
-                                         signals.liveCountp->cloneTreePure(false),
-                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}};
-            passes.acceptCountp = signals.liveCountp;
-            passes.matchCountp = signals.matchCountp;
-            signals.matchCountp = nullptr;
+            if (acceptCopy) {
+                // The copy of the accepted attempts holds the one starting on the tick, whose
+                // vacuous success runs apart where its antecedent does not match; of a cover, its
+                // split pass statement takes it apart
+                AstNodeExpr* acceptedp = liveSignals.liveCountp;
+                if (assertAssertp && parts.hasImplication && !parts.isFollowedBy) {
+                    acceptedp
+                        = newCountButStartp(flp, acceptedp, newStartNotAcceptedp(flp, parts));
+                }
+                passes.acceptCountp = acceptedp;
+            } else {
+                // The attempts it accepts succeed vacuously (IEEE 1800-2023 16.14.8), as the one
+                // starting on the tick whose antecedent does not match
+                acceptedCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
+                                             liveSignals.liveCountp->cloneTreePure(false),
+                                             new AstConst{flp, AstConst::WidthedValue{}, 32, 1}};
+                passes.acceptCountp = liveSignals.liveCountp;
+            }
+            liveSignals.liveCountp = nullptr;
+            passes.matchCountp = passesSignals.matchCountp;
+            passesSignals.matchCountp = nullptr;
         } else if (countedAbortp) {
             V3Stats::addStatSum("Assertions, NFA counted reject attempts", 1);
             // A reject fails every attempt in flight (IEEE 1800-2023 16.12.14)
             UASSERT_OBJ(signals.threadFailCountp, assertp, "Reject without a thread fail count");
             signals.threadFailCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
                                                    signals.liveCountp, signals.threadFailCountp};
+            signals.liveCountp = nullptr;
         }
+        // The pass statement of a cover runs for the matches of the attempts it starts with on:
+        // those of the cover without coverage counts, else of a copy of it, passMatchp
+        AstNodeExpr* passMatchp = nullptr;
         if (countedRejectPasses) {
             // The attempts of a range of a consequent may pass together on a tick it does not
             // reject
@@ -6405,21 +6607,58 @@ class AssertNfaVisitor final : public VNVisitor {
             passes.matchCountp = signals.matchCountp;
             signals.matchCountp = nullptr;
         }
+        if (coverPassCopy && v3Global.opt.coverageUser()) {
+            SvaNfaLowering::SignalSet coverPassSignals
+                = lowerCopy(copy, assertPassOnCond(flp, userType, directive, false), false);
+            passMatchp = m_loweringp->assembleResult(assertp, negated, result.finalCondp,
+                                                     coverPassSignals, nullptr);
+            if (passes.matchCountp) {
+                // The counted passes are those of the copy too
+                VL_DO_DANGLING(passes.matchCountp->deleteTree(), passes.matchCountp);
+                passes.matchCountp = coverPassSignals.matchCountp;
+                coverPassSignals.matchCountp = nullptr;
+            }
+            deleteSignals(coverPassSignals);
+        }
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(
-            assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
+            assertp, negated, result.finalCondp, signals,
+            needMatch && &passesSignals == &signals ? &matchExprp : nullptr);
+        if (&passesSignals != &signals) {
+            AstNodeExpr* const passOutputp
+                = m_loweringp->assembleResult(assertp, negated, result.finalCondp, passesSignals,
+                                              needMatch ? &matchExprp : nullptr);
+            VL_DO_DANGLING(passOutputp->deleteTree(), passOutputp);
+            deleteSignals(passesSignals);
+        }
+        if (acceptCopy) {
+            AstNodeExpr* const acceptOutputp = m_loweringp->assembleResult(
+                assertp, negated, result.finalCondp, acceptSignals, nullptr);
+            VL_DO_DANGLING(acceptOutputp->deleteTree(), acceptOutputp);
+            deleteSignals(acceptSignals);
+        }
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
+        if (signals.liveCountp)
+            VL_DO_DANGLING(signals.liveCountp->deleteTree(), signals.liveCountp);
+        // The match count of the first copy, whose passes another copy gives, which only a
+        // cover sequence takes
+        if (signals.matchCountp && !countsMatches(assertp)) {
+            VL_DO_CLEAR(signals.matchCountp->deleteTree(), signals.matchCountp = nullptr);
+        }
         const bool passesTaken = finishDirective(assertp, parts, senTreep, outputExprp, matchExprp,
                                                  signals.matchCountp, signals.threadFailCountp,
-                                                 replayPasses, passes, acceptedCountp);
-        if (passes.matchCountp && !passesTaken) {
-            // The pass statement of a cover not split by vacuity runs on each attempt matching
+                                                 replayPasses, passes, acceptedCountp, passMatchp);
+        // The fail action runs as its attempts start, not gated again
+        if (failCopy) assertAssertp->failsGated(true);
+        if (!passesTaken && (passes.matchCountp || coverPassCopy)) {
+            // The pass statement of a cover not split by vacuity runs on each attempt matching,
+            // of those starting with it on
             UASSERT_OBJ(coverp, assertp, "Counted passes not taken");
-            AstNodeStmt* const passsp = coverp->passsp()->unlinkFrBackWithNext();
-            coverp->addPasssp(newPassOnIf(flp, new AstConst{flp, AstConst::BitTrue{}},
-                                          newCountedActionp(flp, passes.matchCountp, passsp),
-                                          coverp->userType(), coverp->directive(),
-                                          /*vacuous=*/false));
+            AstNodeStmt* passsp = coverp->passsp()->unlinkFrBackWithNext();
+            if (passes.matchCountp) passsp = newCountedActionp(flp, passes.matchCountp, passsp);
+            coverp->addPasssp(
+                newPassIf(flp, passMatchp ? passMatchp : new AstConst{flp, AstConst::BitTrue{}},
+                          passsp, coverp, /*vacuous=*/false));
         }
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
@@ -6472,7 +6711,10 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
 public:
-    explicit AssertNfaVisitor(AstNetlist* nodep) { iterate(nodep); }
+    explicit AssertNfaVisitor(AstNetlist* nodep)
+        : m_actionCtlMayChange{actionControlsMayChange(nodep)} {
+        iterate(nodep);
+    }
 };
 
 //######################################################################
