@@ -9,8 +9,7 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A task not inlined, as a reference argument is a select, calling a method reading a member of
-// its object
+// A task given a select as a reference argument, calling a method reading a member of its object
 
 package p;
   class res #(
