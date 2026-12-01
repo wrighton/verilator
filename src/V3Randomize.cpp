@@ -2681,6 +2681,8 @@ class RandomizeVisitor final : public VNVisitor {
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     // Whether the basic randomization of the class is split, see basicRandSplit
     std::unordered_map<const AstClass*, bool> m_basicRandSplit;
+    // Whether the class's hierarchy has a rand struct holding a handle, see restoresOnFailure
+    std::unordered_map<const AstClass*, bool> m_structHandleClasses;
     // Methods implementing randomize(null), see addRandomizeNullBody
     enum class NullPhase : uint8_t { NONE, ENTRY, PRE, CHECK, POST };
     std::vector<std::tuple<AstClass*, NullPhase, AstFunc*>>
@@ -4145,6 +4147,48 @@ class RandomizeVisitor final : public VNVisitor {
         m_basicRandSplit[rootp] = split;
         return split;
     }
+    // Whether randomize() of classp copies its random variables first and assigns them back if
+    // the call fails (IEEE 1800-2023 18.6.3), as a member object may fail after the solve: its
+    // basic randomization is split, or a class of its hierarchy has a rand unpacked struct
+    // holding a class handle, whose object the basic randomization randomizes after the solve
+    bool restoresOnFailure(AstClass* const classp) {
+        if (classp->isInterfaceClass()) return false;
+        if (basicRandSplit(classp)) return true;
+        AstClass* const rootp = classp->baseMostClassp();
+        const auto it = m_structHandleClasses.find(rootp);
+        if (it != m_structHandleClasses.end()) return it->second;
+        return m_structHandleClasses[rootp] = hasStructHandleMember(rootp);
+    }
+    // Whether classp, or a class derived from it, declares a rand member holding a class handle
+    // in a rand member of an unpacked struct
+    bool hasStructHandleMember(AstClass* const classp) {
+        for (AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+            const AstVar* const memberVarp = VN_CAST(itemp, Var);
+            if (memberVarp && memberVarp->rand().isRandomizable()
+                && structHoldsHandle(memberVarp->dtypep())) {
+                return true;
+            }
+        }
+        const auto& derivedps = m_derivedClasses[classp];
+        return std::any_of(derivedps.begin(), derivedps.end(),
+                           [&](AstClass* derivedp) { return hasStructHandleMember(derivedp); });
+    }
+    // Whether dtypep, or the elements of an array of it, is an unpacked struct with a rand
+    // member holding a class handle
+    static bool structHoldsHandle(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+        const AstStructDType* const structp = VN_CAST(dtypep, StructDType);
+        if (!structp || structp->packed()) return false;
+        for (const AstMemberDType* memberp = structp->membersp(); memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            if (!memberp->rand().isRandomizable()) continue;
+            const AstNodeDType* subp = memberp->subDTypep()->skipRefp();
+            while (subp->isNonPackedArray()) subp = subp->subDTypep()->skipRefp();
+            if (VN_IS(subp, ClassRefDType) || structHoldsHandle(subp)) return true;
+        }
+        return false;
+    }
     // Whether classp, or a class derived from it, declares a member splitting basicRandSplit
     bool hasSplitMember(AstClass* const classp) {
         for (AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
@@ -4887,9 +4931,8 @@ class RandomizeVisitor final : public VNVisitor {
         const bool split = basicRandSplit(nodep);
         // Members randomized after the solve may fail then, so the random variables are copied
         // first, assigned back if the call fails (18.6.3)
-        AstNodeStmt* const restoresp = split && !nodep->isInterfaceClass()
-                                           ? m_solverp->addFailureRestore(randomizep, nodep)
-                                           : nullptr;
+        AstNodeStmt* const restoresp
+            = restoresOnFailure(nodep) ? m_solverp->addFailureRestore(randomizep, nodep) : nullptr;
         // The phases call pre/post_randomize of the object and its rand class members
         // (IEEE 1800-2023 18.6)
         AstTask* const preTaskp = getCreatePhaseTask(nodep, PRE_RANDOMIZE_TASK_NAME);
@@ -5321,7 +5364,7 @@ class RandomizeVisitor final : public VNVisitor {
             newThisTaskCall(classp, getCreatePhaseTask(classp, PRE_RANDOMIZE_TASK_NAME)));
         // As for randomize(), also through a base-class handle
         const bool split = basicRandSplit(classp);
-        AstNodeStmt* const restoresp = split && !classp->isInterfaceClass()
+        AstNodeStmt* const restoresp = restoresOnFailure(classp)
                                            ? m_solverp->addFailureRestore(randomizeFuncp, classp)
                                            : nullptr;
 
