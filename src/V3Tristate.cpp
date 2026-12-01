@@ -721,7 +721,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         U2_BOTH = 3,  // Both visit bits set
         U2_PULL_UNSUPPORTED = 4,  // Pull propagation already diagnosed this node
         U2_PIN_ASSIGN = 8,  // Assignment of a port connection's output
-        U2_IFACE_CASE = 16  // Comparison recorded in m_ifaceCaseVarps
+        U2_IFACE_CASE = 16,  // Comparison recorded in m_ifaceCaseVarps
+        U2_WIRED_MERGE = 32,  // '&' or '|' merging the drivers of a wired net
+        U2_WIRED_PART = 64  // Placing a driver of part of a wired net, see visitWiredPart
     };
 
     // MEMBERS
@@ -1566,7 +1568,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     void aggregateTriSameStrength(AstNodeModule* nodep, AstVar* const varp, AstVar* const envarp,
                                   RefStrengthVec::iterator beginStrength,
                                   RefStrengthVec::iterator endStrength,
-                                  IfaceExportContext* const ifacep = nullptr) {
+                                  IfaceExportContext* const ifacep = nullptr,
+                                  bool wiredAnd = false) {
         // Separate procedural processes are independent drivers, but ordered assignments within
         // one process form a single driver. Create data and enable variables for each driver, then
         // aggregate independent drivers using | to form assignments to varp and envarp.
@@ -1704,15 +1707,23 @@ class TristateVisitor final : public TristateBaseVisitor {
             FileLine* const fl = driver.m_refsp.front()->m_varrefp->fileline();
             AstNodeExpr* const ref1p = new AstVarRef{fl, newLhsp, VAccess::READ};
             AstNodeExpr* const ref2p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
-            AstNodeExpr* const andp = new AstAnd{fl, ref1p, ref2p};
-
-            // or this to the others
-            orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+            if (wiredAnd) {
+                // A wand or triand ands its drivers, a driver's z bits taking no part (IEEE
+                // 1800-2023 6.6.3, Table 6-3), so as 1s
+                AstNodeExpr* const termp = new AstOr{fl, ref1p, new AstNot{fl, ref2p}};
+                orp = (!orp) ? termp : new AstAnd{fl, orp, termp};
+            } else {
+                AstNodeExpr* const andp = new AstAnd{fl, ref1p, ref2p};
+                // or this to the others
+                orp = (!orp) ? andp : new AstOr{fl, orp, andp};
+            }
 
             AstNodeExpr* const ref3p = new AstVarRef{fl, newEnLhsp, VAccess::READ};
             enp = (!enp) ? ref3p : new AstOr{ref3p->fileline(), enp, ref3p};
         }
         if (ifacep) return;  // Interface drivers already have separate rank contributions.
+        // Bits no driver of a wand drives are z, so 0 as those of other nets
+        if (wiredAnd) orp = new AstAnd{orp->fileline(), orp, enp->cloneTreePure(false)};
         for (const SelDriverBin& bin : bins) {
             FileLine* const fl = bin.m_enLhsp->fileline();
             nodep->addStmtsp(
@@ -2029,7 +2040,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->addStmtsp(enVarStrengthp);
 
             aggregateTriSameStrength(nodep, varStrengthp, enVarStrengthp, beginStrength,
-                                     endStrength);
+                                     endStrength, nullptr,
+                                     invarp->isWiredNet() && !invarp->isWor());
 
             AstNodeExpr* exprCurrentStrengthp;
             if (enp) {
@@ -2302,6 +2314,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         return exprp;
     }
 
+    void graphWiredAssign(AstAssignW* nodep) {
+        // Its terms are clones of the drivers' values, vertices of which are deleted
+        nodep->foreach([](AstNode* np) { np->user4p(nullptr); });
+        VL_RESTORER(m_graphing);
+        VL_RESTORER(m_logicp);
+        m_graphing = true;
+        m_logicp = nodep;
+        nodep->user2Or(U2_GRAPHING);
+        iterateAndNextNull(nodep->rhsp());
+        m_alhs = true;
+        iterateAndNextNull(nodep->lhsp());
+        m_alhs = false;
+        associateLogic(nodep->rhsp(), nodep);
+        associateLogic(nodep, nodep->lhsp());
+    }
     void mergeWiredNetsAssignments() {
         // Support for WOR/TRIOR/WAND/TRIAND, by merging the Assignments for the
         // same Net (merge by or for WOR/TIOR and merge by and for WAND/TRIAND), or the same
@@ -2357,19 +2384,31 @@ class TristateVisitor final : public TristateBaseVisitor {
                         notMask.opNot(mask);
                         termp = new AstOr{fl, termp, new AstConst{fl, notMask}};
                     }
+                    termp->user2Or(U2_WIRED_PART);
                 }
-                wExp = wExp ? newMergeExpr(wExp, termp, fl, varp->isWor()) : termp;
+                if (wExp) {
+                    wExp = newMergeExpr(wExp, termp, fl, varp->isWor());
+                    wExp->user2Or(U2_WIRED_MERGE);
+                } else {
+                    wExp = termp;
+                }
             }
             // Undriven bits of an and are not driven to 1
             if (!varp->isWor() && !driven.isEqAllOnes()) {
                 wExp = new AstAnd{fl, wExp, new AstConst{fl, driven}};
+                wExp->user2Or(U2_WIRED_PART);
             }
             AstAssignW* const wAssignp = new AstAssignW{fl, elemp->cloneTreePure(false), wExp};
             assigns[0]->replaceWith(wAssignp);
+            for (AstAssignW* const assignp : assigns) {
+                m_tgraph.deleteVerticesFromSubtreeRecurse(assignp);
+            }
             VL_DO_DANGLING(pushDeletep(assigns[0]), assigns[0]);
             for (size_t i = 1; i < assigns.size(); ++i) {
                 VL_DO_DANGLING(pushDeletep(assigns[i]->unlinkFrBack()), assigns[i]);
             }
+            // Graphed in place of the drivers, so a z of theirs reaches the net
+            graphWiredAssign(wAssignp);
             if (elemAssigns.first.second.empty()) m_assigns[varp] = {wAssignp};
         }
     }
@@ -2480,6 +2519,20 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
             return enabledValueReads(extendp->lhsp(), varps);
+        }
+        // A driver of a wired net placed in the bits it drives, see visitWiredPart
+        if (nodep->user2() & U2_WIRED_PART) {
+            // And's merge, Or's shift, or shift's extend
+            const AstNode* termp = VN_AS(nodep, NodeBiop)->lhsp();
+            if (const AstShiftL* const shiftp = VN_CAST(termp, ShiftL)) termp = shiftp->lhsp();
+            if (const AstExtend* const extendp = VN_CAST(termp, Extend)) termp = extendp->lhsp();
+            return enabledValueReads(termp, varps);
+        }
+        // The merge of a wired net's drivers carries each one's value, z included
+        if (nodep->user2() & U2_WIRED_MERGE) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return enabledValueReads(biopp->lhsp(), varps)
+                   && enabledValueReads(biopp->rhsp(), varps);
         }
         if (isConstShift(nodep)) return enabledValueReads(VN_AS(nodep, NodeBiop)->lhsp(), varps);
         return VN_IS(nodep, Const);
@@ -2824,6 +2877,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     // constant amount, as only that carries a net's value (see isConstShift)
     template <typename T_Shift>
     void visitShift(T_Shift* nodep, bool logical) {
+        if (visitWiredPart(nodep)) return;
         if (!isConstShift(nodep)) {
             visit(static_cast<AstNode*>(nodep));
             return;
@@ -2936,7 +2990,78 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
     }
 
+    // The merge of two drivers of a wired net: a driver's z bits do not take part (IEEE
+    // 1800-2023 6.6.3, Tables 6-3 and 6-4), so are taken as the identity of the merge, 1 for
+    // wand and 0 for wor, and a bit of the net is z only where both drivers' are
+    void visitWiredMerge(AstNodeBiop* nodep, bool isAnd, AstNodeExpr* en1p, AstNodeExpr* en2p) {
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* const expr1p = nodep->lhsp();
+        AstNodeExpr* const expr2p = nodep->rhsp();
+        const auto relinkTerm = [&](AstNodeExpr* exprp, AstNodeExpr* enp) {
+            VNRelinker relinker;
+            exprp->unlinkFrBack(&relinker);
+            AstNodeExpr* termp;
+            if (isAnd) {
+                termp = new AstOr{fl, exprp, new AstNot{fl, enp->cloneTreePure(false)}};
+            } else {
+                termp = new AstAnd{fl, exprp, enp->cloneTreePure(false)};
+            }
+            relinker.relink(termp);
+        };
+        relinkTerm(expr1p, en1p);
+        relinkTerm(expr2p, en2p);
+        expr1p->user1p(nullptr);
+        expr2p->user1p(nullptr);
+        nodep->user1p(new AstOr{fl, en1p, en2p});
+    }
+
+    // The drivers of a wired net merged by mergeWiredNetsAssignments with the bits of the net
+    // each drives: as one drives z on the other bits, its enable there is 0, and the net's bits
+    // no driver drives are z. Its value there is the identity of the merge, which visitWiredMerge
+    // takes where the enable is 0.
+    // The bits of a wired net a driver of a part drives, see visitWiredPart
+    static AstConst* newWiredPartMaskp(AstNodeExpr* nodep) {
+        const AstShiftL* const shiftp = VN_IS(nodep, ShiftL)
+                                            ? VN_AS(nodep, ShiftL)
+                                            : VN_AS(VN_AS(nodep, Or)->lhsp(), ShiftL);
+        V3Number mask{nodep, nodep->width(), 0};
+        mask.setMask(VN_AS(shiftp->lhsp(), Extend)->lhsp()->width(),
+                     VN_AS(shiftp->rhsp(), Const)->toSInt());
+        return new AstConst{nodep->fileline(), mask};
+    }
+    bool visitWiredPart(AstNodeExpr* nodep) {
+        if (m_graphing || !(nodep->user2() & U2_WIRED_PART)) return false;
+        FileLine* const fl = nodep->fileline();
+        if (AstAnd* const andp = VN_CAST(nodep, And)) {
+            // The merge, and the bits any driver drives
+            iterate(andp->lhsp());
+            if (AstNodeExpr* const enp = VN_CAST(andp->lhsp()->user1p(), NodeExpr)) {
+                andp->lhsp()->user1p(nullptr);
+                nodep->user1p(new AstAnd{fl, enp, andp->rhsp()->cloneTreePure(false)});
+                m_tgraph.didProcess(nodep);
+            }
+            return true;
+        }
+        // A driver of a part, (extended driver << lsb), and for a wand '| bits not driven'
+        AstShiftL* const shiftp = VN_IS(nodep, ShiftL) ? VN_AS(nodep, ShiftL)
+                                                       : VN_AS(VN_AS(nodep, Or)->lhsp(), ShiftL);
+        AstExtend* const extendp = VN_AS(shiftp->lhsp(), Extend);
+        AstNodeExpr* const termp = extendp->lhsp();
+        iterate(termp);
+        if (termp->user1p()) {
+            AstNodeExpr* const enp = getEnp(termp);
+            termp->user1p(nullptr);
+            nodep->user1p(new AstShiftL{fl, new AstExtend{fl, enp, nodep->width()},
+                                        shiftp->rhsp()->cloneTreePure(false), nodep->width()});
+            m_tgraph.didProcess(nodep);
+            m_tgraph.didProcess(shiftp, true);
+            m_tgraph.didProcess(extendp, true);
+        }
+        return true;
+    }
+
     void visitAndOr(AstNodeBiop* nodep, bool isAnd) {
+        if (visitWiredPart(nodep)) return;
         iterateChildren(nodep);
         UINFO(9, dbgState() << nodep);
         if (m_graphing) {
@@ -2967,6 +3092,18 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;  // no tristates in either expression, so nothing to do
             }
             m_tgraph.didProcess(nodep);
+            if (nodep->user2() & U2_WIRED_MERGE) {
+                // A driver of a part with no z drives its bits alone
+                for (AstNodeExpr* const exprp : {expr1p, expr2p}) {
+                    if (!exprp->user1p() && (exprp->user2() & U2_WIRED_PART)) {
+                        exprp->user1p(newWiredPartMaskp(exprp));
+                    }
+                }
+                AstNodeExpr* const en1p = getEnp(expr1p);
+                AstNodeExpr* const en2p = getEnp(expr2p);
+                visitWiredMerge(nodep, isAnd, en1p, en2p);
+                return;
+            }
             // That is only for those conditions: an operator gives x, never z, for a z operand
             // (IEEE 1800-2023 11.4), so without a z constant operand the result is driven
             const auto isZConst = [](const AstNodeExpr* exprp) {
