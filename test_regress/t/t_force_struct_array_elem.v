@@ -10,7 +10,7 @@
 // verilog_format: on
 
 // Elements of unpacked-array members of an unpacked struct forced, alone and with forces of the
-// struct or of the member
+// struct or of the member, and members of a nested struct forced
 
 module t;
   typedef struct {
@@ -24,6 +24,15 @@ module t;
     in_t sa[2];
   } st_t;
 
+  typedef struct {
+    logic [7:0] a;
+    logic [7:0] b;
+  } ab_t;
+  typedef struct {
+    ab_t inner;
+    logic [7:0] t;
+  } nest_t;
+
   st_t s;
   st_t fs;
   st_t copy;
@@ -32,6 +41,9 @@ module t;
   logic [7:0] fa[3];
   in_t fi;
   logic [7:0] loc[3];
+  nest_t n;
+  nest_t tn;
+  logic [7:0] nsrc;
 
   initial begin
     s.a = 8'h11;
@@ -90,6 +102,32 @@ module t;
     s.arr[1] = 8'h01;
     #1;
     `checkh(s.arr[1], 8'h01);
+    // A write of a forced member is not seen while it is forced
+    force s.a = f2;
+    #1;
+    s.a = 8'h02;
+    copy = s;
+    `checkh({s.a, copy.a}, 16'h7878);
+    release s.a;
+    #1;
+    `checkh(s.a, 8'h78);
+    // A forced member of a nested struct, in direct and whole reads
+    n.inner.a = 8'h31;
+    n.inner.b = 8'h32;
+    n.t = 8'h33;
+    nsrc = 8'hd1;
+    force n.inner.b = nsrc;
+    #1;
+    tn = n;
+    `checkh({n.inner.b, tn.inner.a, tn.inner.b, tn.t}, 32'hd131d133);
+    n.inner.b = 8'h77;
+    nsrc = 8'hd2;
+    #1;
+    tn = n;
+    `checkh({n.inner.b, tn.inner.b, tn.t}, 24'hd2d233);
+    release n.inner.b;
+    #1;
+    `checkh(n.inner.b, 8'hd2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
