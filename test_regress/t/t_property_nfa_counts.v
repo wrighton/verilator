@@ -96,6 +96,7 @@ module t (
   else begin
     if (neg_chain_target) neg_chain_fail++;
   end
+  // Its pass statement runs once for each attempt succeeding, as the pass action does
   cover property (@(posedge clk) not (neg_chain_a ##1 neg_chain_b ##1 neg_chain_c))
     if (neg_chain_target) neg_chain_cover++;
 
@@ -272,7 +273,7 @@ module t (
       `checkd(neg_large_fail_at_b, 1);
       `checkd(neg_chain_pass, 2);
       `checkd(neg_chain_fail, 1);
-      `checkd(neg_chain_cover, 1);
+      `checkd(neg_chain_cover, 2);
       `checkd(neg_imp_pass, 2);
       `checkd(vacuous_pass, 12);
       `checkd(negated_vacuous_pass, 12);
