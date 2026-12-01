@@ -2939,6 +2939,34 @@ void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
     if (next) m_threads.push_back(next);
 }
 
+void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start, bool failOn,
+                                 bool vacuousPassOn) {
+    // Not a step of the table, which steps again next
+    m_stepCurp = nullptr;
+    m_groups.clear();
+    m_threads.clear();
+    m_overflow = false;
+    QData count = start ? 1 : 0;
+    QData failOnCount = start && failOn ? 1 : 0;
+    QData passOnCount = start && vacuousPassOn ? 1 : 0;
+    for (const Group& group : cur.m_groups) {
+        count += group.m_count;
+        failOnCount += group.m_count - group.m_failOffCount;
+        passOnCount += group.m_count - group.m_vacuousPassOffCount;
+    }
+    const auto saturated
+        = [](QData n) { return n > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(n); };
+    const IData attempts = saturated(count);
+    const IData actionsOn = saturated(accept ? passOnCount : failOnCount);
+    m_fails = accept ? 0 : attempts;
+    m_failsOn = accept ? 0 : actionsOn;
+    // An accepted attempt succeeds vacuously (IEEE 1800-2023 16.14.8)
+    m_passes = accept ? attempts : 0;
+    m_passesOn = accept ? actionsOn : 0;
+    m_nonvacuousPasses = 0;
+    m_nonvacuousPassesOn = 0;
+}
+
 void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms,
                                  bool start, bool keep, bool failOn, bool passOn,
                                  bool vacuousPassOn) {
