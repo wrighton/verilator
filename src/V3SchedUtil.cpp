@@ -426,7 +426,53 @@ BitRange accessedBits(const AstVarRef* refp, bool* exactp) {
     if (exactp) *exactp = true;
     const AstNodeDType* dtypep = refp->varScopep()->dtypep()->skipRefp();
     const int width = flatWidthOf(dtypep);
-    if (!width) return {0, 1};  // As a whole
+    if (!width) {
+        // A value without a flat bit layout, such as an unpacked structure: the grains of it (see
+        // AstNodeDType::grains()) that constant selects of elements and members of it access
+        const uint64_t grains = dtypep->grains();
+        // One grain other than an aggregate, such as a dynamic array: any access is of it whole
+        if (grains == 1 && !VN_IS(dtypep, StructDType) && !VN_IS(dtypep, UnpackArrayDType)) {
+            return {0, 1};
+        }
+        if (grains > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+            if (exactp) *exactp = false;
+            return {0, 1};  // As a whole
+        }
+        uint64_t lo = 0;
+        uint64_t hi = grains;
+        const auto select = [&](uint64_t offset, uint64_t count) {
+            lo = std::min(lo + offset, hi);
+            hi = std::min(lo + count, hi);
+        };
+        const AstNode* fromp = refp;
+        while (true) {
+            const AstNode* const backp = fromp->backp();
+            if (const AstArraySel* const selp = VN_CAST(backp, ArraySel)) {
+                const AstConst* const idxp = VN_CAST(selp->bitp(), Const);
+                if (selp->fromp() != fromp || !idxp || !idxp->num().fitsInUInt()
+                    || !VN_IS(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType)) {
+                    break;
+                }
+                const uint64_t elemGrains = selp->dtypep()->grains();
+                select(idxp->num().toUInt() * elemGrains, elemGrains);
+            } else if (const AstStructSel* const selp = VN_CAST(backp, StructSel)) {
+                const AstMemberDType* const memberp = selp->memberp();
+                if (selp->fromp() != fromp || !VN_IS(memberp->parentp(), StructDType)) break;
+                select(memberp->firstGrain(), memberp->grains());
+            } else {
+                break;
+            }
+            fromp = backp;
+        }
+        // All of what is selected only if assigned as a whole, not at an unknown position,
+        // through a further select or method, or as an argument
+        if (exactp) {
+            const AstNodeAssign* const assignp = VN_CAST(fromp->backp(), NodeAssign);
+            *exactp = lo < hi && assignp && assignp->lhsp() == fromp;
+        }
+        if (lo >= hi) return {0, static_cast<int>(grains)};  // Out of range: anywhere
+        return {static_cast<int>(lo), static_cast<int>(hi)};
+    }
     int64_t lo = 0;
     int64_t hi = width;
     const AstNode* fromp = refp;
@@ -470,6 +516,10 @@ BitRange accessedBits(const AstVarRef* refp, bool* exactp) {
     }
     if (exactp) *exactp = *exactp && maxLsb >= 0 && minLsb == maxLsb;
     return {static_cast<int>(lo + selLo), static_cast<int>(lo + selHi)};
+}
+
+bool writeCoversReads(const AstVarRef* refp, bool exact) {
+    return exact || flatWidthOf(refp->varScopep()->dtypep());
 }
 
 size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ranges,
@@ -667,6 +717,7 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
     std::unordered_set<const AstVarScope*> implicitSensitivities;
     std::unordered_map<const AstVarScope*, BitRanges> assigned;  // Bits it may assign so far
     std::unordered_map<const AstVarScope*, BitRanges> exactAssigned;  // Bits it assigns all of
+    std::unordered_map<const AstVarScope*, BitRanges> covered;  // Bits covering later reads
     std::unordered_map<const AstVarScope*, BitRanges> readFirst;  // Bits read, unassigned
     std::vector<AstVarScope*> readOrder;  // Variables in 'readFirst', in order
     std::unordered_set<const AstVarScope*> readBeforeAssigned;  // Read before assigning any bit
@@ -693,9 +744,10 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
         const BitRange bits = precise ? accessedBits(refp, &exact) : wholeBits;
         if (access.isWriteOrRW() && !vscp->varp()->ignoreSchedWrite()) {
             assigned[vscp].add(bits);
+            if (writeCoversReads(refp, exact)) covered[vscp].add(bits);
             if (exact) exactAssigned[vscp].add(bits);
         }
-        if (access.isReadOrRW() && !assigned[vscp].covers(bits)) {
+        if (access.isReadOrRW() && !covered[vscp].covers(bits)) {
             if (vscp->varp()->isInternal() && vscp->varp()->ignoreSchedWrite()
                 && !VN_IS(vscp->dtypep()->skipRefp(), CDType)) {
                 internalReads.emplace(vscp);
@@ -704,7 +756,7 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
             } else {
                 if (implicitSensitivities.emplace(vscp).second) readOrder.push_back(vscp);
                 if (assigned[vscp].empty()) readBeforeAssigned.emplace(vscp);
-                for (const BitRange& part : assigned[vscp].uncovered(bits)) {
+                for (const BitRange& part : covered[vscp].uncovered(bits)) {
                     readFirst[vscp].add(part);
                 }
             }
@@ -784,6 +836,8 @@ computeImplicitSensitivities(AstNodeProcedure* procp, const SoleWriterMap& soleW
         const BitRanges& writtenBits = assigned[vscp];
         const BitRanges& readBits = readFirst[vscp];
         if (!precise || !implicitSensitivities.count(vscp) || writtenBits.empty()) continue;
+        // One without a flat layout stays sensitive as a whole
+        if (!flatWidthOf(vscp->dtypep())) continue;
         if (readBeforeAssigned.count(vscp)
             && (writtenBits.intersects(readBits)
                 || VN_IS(vscp->dtypep()->skipRefp(), UnpackArrayDType))) {
