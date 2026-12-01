@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_force_unpacked_limit_unsup.v:16:5: Unsupported: force or release of an unpacked array of more elements than --fslice-element-limit.
+   16 |     force over_limit = src5;   
+      |     ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_unpacked_limit_unsup.v:17:5: Unsupported: force or release of an unpacked array of more elements than --fslice-element-limit.
+   17 |     release over_limit;   
+      |     ^~~~~~~
+%Error: Exiting due to
