@@ -429,6 +429,147 @@ RandDispatch::addDispatch(const std::vector<const AstClass*>& classps) {
     return addedps;
 }
 
+void RandDispatch::addDerived(const AstClass* classp,
+                              std::unordered_set<const AstClass*>& classesr) const {
+    if (!classesr.insert(classp).second) return;
+    const auto it = m_derivedps.find(classp);
+    if (it == m_derivedps.end()) return;
+    for (const AstClass* const derivedp : it->second) addDerived(derivedp, classesr);
+}
+
+std::unordered_set<const AstClass*> RandDispatch::reachedClasses(const AstClass* classp) const {
+    // An object of a class may be of a derived class, with its handles too
+    std::unordered_set<const AstClass*> reachedps;
+    addDerived(classp, reachedps);
+    std::vector<const AstClass*> pendingps{reachedps.begin(), reachedps.end()};
+    while (!pendingps.empty()) {
+        const AstClass* const nextp = pendingps.back();
+        pendingps.pop_back();
+        for (const AstClass* cp = nextp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            for (const AstNode* memberp = cp->membersp(); memberp; memberp = memberp->nextp()) {
+                const AstVar* const varp = VN_CAST(memberp, Var);
+                if (!varp || !varp->rand().isRandomizable()) continue;
+                const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                if (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+                const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
+                if (!classRefp) continue;
+                std::unordered_set<const AstClass*> addedps;
+                addDerived(classRefp->classp(), addedps);
+                for (const AstClass* const addedp : addedps) {
+                    if (reachedps.insert(addedp).second) pendingps.push_back(addedp);
+                }
+            }
+        }
+    }
+    return reachedps;
+}
+
+void RandDispatch::findJointSolves(AstNetlist* netlistp) {
+    std::unordered_map<const AstClass*, std::unordered_set<const AstClass*>> reaches;
+    const auto reachOf
+        = [&](const AstClass* classp) -> const std::unordered_set<const AstClass*>& {
+        const auto it = reaches.find(classp);
+        if (it != reaches.end()) return it->second;
+        return reaches.emplace(classp, reachedClasses(classp)).first->second;
+    };
+    const auto constrained = [](const AstClass* classp) {
+        return classp->existsMember(
+            [](const AstClass*, const AstNode* memberp) { return VN_IS(memberp, Constraint); });
+    };
+    // Whether the objects of a class reached can be solved in one solve: merged by their own
+    // class if it declares or inherits constraints, and not of a cycle of rand class handles,
+    // whose objects are flagged while randomized instead
+    const auto joinable = [&](const AstClass* classp) {
+        if (constrained(classp) && !isMergeable(classp)) return false;
+        for (const AstClass* cp = classp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            for (const AstNode* memberp = cp->membersp(); memberp; memberp = memberp->nextp()) {
+                const AstVar* const varp = VN_CAST(memberp, Var);
+                if (!varp || !varp->rand().isRandomizable()) continue;
+                const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                if (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+                const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
+                if (classRefp && reachOf(classRefp->classp()).count(classp)) return false;
+            }
+        }
+        return true;
+    };
+    // Whether the solve of an object of classp solves other objects too: those of its rand
+    // class handles that its constraints read, or that are merged into it
+    const auto solvesOthers = [&](const AstClass* classp) {
+        const bool merged = isMerged(classp);
+        for (const AstClass* cp = classp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            for (const AstNode* memberp = cp->membersp(); memberp; memberp = memberp->nextp()) {
+                const AstVar* const varp = VN_CAST(memberp, Var);
+                if (!varp || !varp->rand().isRandomizable()) continue;
+                const AstNodeDType* dtypep = varp->dtypep()->skipRefp();
+                if (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+                const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
+                if (!classRefp) continue;
+                if (varp->globalConstrained() || merged || dispatches(classRefp->classp())) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    };
+    netlistp->foreach([&](AstClass* classp) {
+        if (classp->isInterfaceClass()) return;
+        std::vector<AstVar*> candidateps;
+        classp->foreachMember([&](const AstClass*, AstVar* varp) {
+            if (varp->globalConstrained()) return;  // Solved by classp's constraints
+            const AstClass* const handleClassp = randHandleClassp(varp);
+            if (!handleClassp || handleClassp->isInterfaceClass()) return;
+            const std::unordered_set<const AstClass*>& reachedps = reachOf(handleClassp);
+            for (const AstClass* const reachedp : reachedps) {
+                if (reachedp == classp || AstClass::isClassExtendedFrom(reachedp, classp)
+                    || AstClass::isClassExtendedFrom(classp, reachedp)) {
+                    return;
+                }
+            }
+            candidateps.push_back(varp);
+        });
+        // Those reaching a class another one reaches, so may reach one object: by the number of
+        // them reaching each class, linear in them
+        std::unordered_map<const AstClass*, size_t> reachCounts;
+        for (AstVar* const varp : candidateps) {
+            for (const AstClass* const reachedp : reachOf(randHandleClassp(varp))) {
+                ++reachCounts[reachedp];
+            }
+        }
+        std::vector<AstVar*> memberps;
+        for (AstVar* const varp : candidateps) {
+            const std::unordered_set<const AstClass*>& reachedps = reachOf(randHandleClassp(varp));
+            if (std::any_of(reachedps.begin(), reachedps.end(),
+                            [&](const AstClass* reachedp) { return reachCounts[reachedp] > 1; })) {
+                memberps.push_back(varp);
+            }
+        }
+        if (memberps.empty()) return;
+        // The classes of all the objects such a solve may reach
+        std::unordered_set<const AstClass*> closureps;
+        for (AstVar* const varp : memberps) {
+            const std::unordered_set<const AstClass*>& reachedps = reachOf(randHandleClassp(varp));
+            closureps.insert(reachedps.begin(), reachedps.end());
+        }
+        if (!std::all_of(closureps.begin(), closureps.end(), joinable)) return;
+        // Not if no solve of an object reached solves another object, as then a shared object
+        // is solved by its own randomize() alone, once per call (see VlRandomizeCall)
+        if (std::none_of(closureps.begin(), closureps.end(), solvesOthers)) return;
+        for (const AstClass* const reachedp : closureps) {
+            m_jointReachps.insert(reachedp);
+            std::unordered_set<const AstClass*> familyps;
+            addDerived(reachedp, familyps);
+            if (std::any_of(familyps.begin(), familyps.end(), constrained)) {
+                m_jointMergedps.insert(reachedp);
+            }
+        }
+        m_jointps.emplace(classp, std::move(memberps));
+    });
+}
+
 std::vector<std::vector<AstVar*>> RandDispatch::mergedPaths(AstClass* classp) const {
     std::vector<std::vector<AstVar*>> paths;
     if (m_mergedps.empty()) return paths;
