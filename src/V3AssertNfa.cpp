@@ -3772,7 +3772,8 @@ public:
     // abortp: the aborts over the property, which end every attempt in flight, if any
     GroupCounts lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
                             AstSenTree* const senTreep, AstNodeExpr* const disableExprp,
-                            AstAlways* const evalProcp, const AstAbortOn* const abortp) {
+                            AstAlways* const evalProcp, const AstAbortOn* const abortp,
+                            const bool abortNegated) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
         AstVar* const killVarp
@@ -3845,7 +3846,9 @@ public:
             AstNodeStmt* const stepStmtp = new AstStmtExpr{flp, stepp};
             if (!abortFirep) return stepStmtp;
             AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
-            abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
+            // Of a negation of the aborts, an accept fails its attempts, a reject passes them
+            AstNodeExpr* const acceptp = newAbortsFirep(flp, abortp, true);
+            abortArgsp->addNext(abortNegated ? new AstLogNot{flp, acceptp} : acceptp);
             abortArgsp->addNext(startp->cloneTreePure(false));
             abortArgsp->addNext(assertFailOnCond(flp, c.assertType, c.directiveType));
             abortArgsp->addNext(assertPassOnCond(flp, c.assertType, c.directiveType, true));
@@ -5851,11 +5854,12 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // Lower a weak assertion, or a cover property, to attempt groups, if they support it, taking
     // senTreep; false if not, with overLimitr set if over the limits of the attempt groups
-    // abortp: the abort over the property of parts, if any
+    // abortp: the abort over the property of parts, if any, negated if abortNegated
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             bool negated, AstSenTree* senTreep, AstNodeExpr* disableExprp,
                             bool& overLimitr, const AstAbortOn* abortp = nullptr,
-                            const SvaGroupOperands* operandsp = nullptr) {
+                            const SvaGroupOperands* operandsp = nullptr,
+                            bool abortNegated = false) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -5888,10 +5892,10 @@ class AssertNfaVisitor final : public VNVisitor {
             isectp->v3warn(NEVERMATCH, "Sequence can never match because intersect operands"
                                        " have no common length.");
         }
-        finishGroupsDirective(
-            assertp,
-            m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp, m_evalProcp, abortp),
-            senTreep);
+        finishGroupsDirective(assertp,
+                              m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp,
+                                                       m_evalProcp, abortp, abortNegated),
+                              senTreep);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
         if (operandsp) V3Stats::addStatSum("Assertions, NFA attempt group operand properties", 1);
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
@@ -6361,6 +6365,29 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
+        // A negation of aborts of an assertion over a property its operands lower, as of one
+        // operand negated, which the aborts end, an accept failing and a reject passing the
+        // attempts (IEEE 1800-2023 16.12.3, 16.12.14)
+        AstAbortOn* const negatedAbortp
+            = negated && !parts.hasImplication ? VN_CAST(seqBodyp, AbortOn) : nullptr;
+        if (!propertyControlp && negatedAbortp && VN_IS(assertp, Assert)) {
+            AstNodeExpr* negatedp = negatedAbortp;
+            while (const AstAbortOn* const abortp = VN_CAST(negatedp, AbortOn)) {
+                negatedp = abortp->propp();
+            }
+            SvaGroupOperands operands;
+            PropertyParts operandParts = parts;
+            operandParts.hasImplication = false;
+            operandParts.isFollowedBy = false;
+            operandParts.triggerExprp = nullptr;
+            operandParts.seqExprp = negatedp;
+            if (collectOperands(negatedp, true, operands)
+                && operands.m_operands.size() <= SvaGroupOperands::MAX_OPERANDS
+                && lowerAttemptGroups(assertp, operandParts, false, senTreep, disableExprp,
+                                      groupsOverLimit, negatedAbortp, &operands, true)) {
+                return;
+            }
+        }
         // A property 'or' or 'and' of operands, its obligations ending when their operands decide,
         // of an assertion or a cover property also under aborts, which end them as of another
         // property
