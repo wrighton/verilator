@@ -3155,6 +3155,13 @@ class RandomizeVisitor final : public VNVisitor {
         AstVar* m_takenVarp;  // Whether an object holding the object called it, if made earlier
     };
     std::vector<OnceGuard> m_onceGuards;
+    // The task walking the objects of each class's rand class handles, see getCreateReachTask
+    std::unordered_map<const AstClass*, AstTask*> m_reachTasks;
+    // The function walking them to solve them, see getCreateJointObjsFunc
+    std::unordered_map<const AstClass*, AstFunc*> m_jointObjsFuncs;
+    // The function randomizing them from an object, see getCreateJointRandFunc
+    std::unordered_map<const AstClass*, AstFunc*> m_jointRandFuncs;
+    bool m_jointTasksMade = false;  // See makeJointTasks
     // Stamp owners (stampOwnerp) of the classes of objects of rand handles
     std::unordered_set<const AstClass*> m_randTargets;
     // Part of randomize() called on the objects of an array of handles not in a cycle
@@ -4951,6 +4958,13 @@ class RandomizeVisitor final : public VNVisitor {
     void addBasicMemberCall(AstFunc* const funcp, AstClass* const nodep,
                             AstClass* const ownerClassp, AstVar* const memberVarp,
                             const bool inCycle, const std::string& name) {
+        funcp->addStmtsp(
+            newBasicMemberCallp(funcp, nodep, ownerClassp, memberVarp, inCycle, name));
+    }
+    // The call of addBasicMemberCall, not added
+    AstNodeStmt* newBasicMemberCallp(AstFunc* const funcp, AstClass* const nodep,
+                                     AstClass* const ownerClassp, AstVar* const memberVarp,
+                                     const bool inCycle, const std::string& name) {
         FileLine* const fl = nodep->fileline();
         AstClass* const memberClassp
             = VN_AS(memberVarp->dtypep()->skipRefp(), ClassRefDType)->classp();
@@ -4974,7 +4988,259 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeStmt* stmtsp = newBasicAndAssignp(fl, funcp->fvarp(), callp);
         if (takesMemberCall(memberFuncp)) stmtsp = AstNode::addNext(newMemberCallp(fl), stmtsp);
         AstIf* const ifp = new AstIf{fl, condp, stmtsp};
-        funcp->addStmtsp(wrapIfRandMode(nodep, memberVarp, ifp));
+        return wrapIfRandMode(nodep, memberVarp, ifp);
+    }
+    // The task of classp walking the objects of its rand class handles, see
+    // RandDispatch::findJointSolves
+    AstTask* getCreateReachTask(AstClass* const classp) {
+        AstTask*& taskpr = m_reachTasks[classp];
+        if (taskpr) return taskpr;
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, "__VreachObjs"};
+        taskpr = taskp;
+        taskp->classMethod(true);
+        taskp->isVirtual(true);
+        classp->addMembersp(taskp);
+        m_memberMap.insert(classp, taskp);
+        classp->foreachMember([&](AstClass* const ownerClassp, AstVar* const memberVarp) {
+            if (isJointHandle(memberVarp)) {
+                taskp->addStmtsp(newReachMemberp(fl, classp, ownerClassp, memberVarp));
+            }
+        });
+        return taskp;
+    }
+    // Statement of classp reaching the object of its rand class handle memberVarp, of
+    // ownerClassp, then walking its objects if it is reached first
+    AstNodeStmt* newReachMemberp(FileLine* const fl, AstClass* const classp,
+                                 AstClass* const ownerClassp, AstVar* const memberVarp) {
+        AstTask* const walkp = getCreateReachTask(RandDispatch::randHandleClassp(memberVarp));
+        AstNodeExpr* const nonNullp
+            = new AstNeq{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
+                         new AstConst{fl, AstConst::Null{}}};
+        nonNullp->dtypeSetBit();
+        AstCExpr* const reachp = new AstCExpr{fl};
+        reachp->dtypeSetBit();
+        reachp->add("VlRandomizeCall::reach(&*");
+        reachp->add(new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ});
+        reachp->add(")");
+        AstNodeExpr* const condp = new AstLogAnd{fl, nonNullp, reachp};
+        condp->dtypeSetBit();
+        AstMethodCall* const callp = new AstMethodCall{
+            fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}, walkp->name(), nullptr};
+        callp->taskp(walkp);
+        callp->dtypeSetVoid();
+        return wrapIfRandMode(classp, memberVarp, new AstIf{fl, condp, callp->makeStmt()});
+    }
+    // The function of classp randomizing and merging into the randomizer __Vinto, at the
+    // path __Vpath, the objects of its rand class handles, of a solve of all the objects an
+    // object's handles reach (see newJointRandp)
+    AstFunc* getCreateJointObjsFunc(AstClass* const classp) {
+        AstFunc*& funcpr = m_jointObjsFuncs[classp];
+        if (funcpr) return funcpr;
+        FileLine* const fl = classp->fileline();
+        AstFunc* const funcp = V3Randomize::newRandomizeFunc(m_memberMap, classp, "__VjointObjs");
+        funcpr = funcp;
+        AstVar* const intop = new AstVar{fl, VVarType::MEMBER, "__Vinto",
+                                         classp->findBasicDType(VBasicDTypeKwd::RANDOM_GENERATOR)};
+        intop->direction(VDirection::REF);
+        AstVar* const pathp
+            = new AstVar{fl, VVarType::MEMBER, "__Vpath", classp->findStringDType()};
+        pathp->direction(VDirection::INPUT);
+        for (AstVar* const varp : {intop, pathp}) {
+            varp->funcLocal(true);
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            funcp->addDeclsp(varp);
+        }
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, AstConst::WidthedValue{}, 32, 1}});
+        classp->foreachMember([&](AstClass* const ownerClassp, AstVar* const memberVarp) {
+            if (!isJointHandle(memberVarp)) return;
+            const auto newPathp = [&]() {
+                AstNodeExpr* const namep = new AstConcatN{
+                    fl, new AstVarRef{fl, pathp, VAccess::READ},
+                    new AstConst{fl, AstConst::String{}, "." + memberVarp->name()}};
+                namep->dtypeSetString();
+                return namep;
+            };
+            funcp->addStmtsp(newJointMemberp(
+                fl, classp, ownerClassp, memberVarp, funcp->fvarp(),
+                [&]() { return new AstVarRef{fl, intop, VAccess::READWRITE}; }, newPathp));
+        });
+        return funcp;
+    }
+    // Whether the object of memberVarp is walked by __VreachObjs and __VjointObjs: a rand
+    // class handle, not an array of them nor an interface class handle, which points into an
+    // object; no such object is solved with others (see RandDispatch::findJointSolves)
+    static bool isJointHandle(const AstVar* const memberVarp) {
+        const AstClass* const memberClassp = RandDispatch::randHandleClassp(memberVarp);
+        return memberClassp && !memberClassp->isInterfaceClass();
+    }
+    // Statement of classp walking, in a solve of all the objects an object's handles reach
+    // (see newJointRandp), the object of its rand class handle memberVarp, of ownerClassp,
+    // once: randomizing the members of the object randomized by its own randomize() as such,
+    // merging it into the randomizer newIntop() at the path newPathp() if its class has
+    // constraints, else only giving it the stamp of the call, as solved by the constraints of
+    // classp; then those of its handles; clearing fvarp if a randomization fails
+    AstNodeStmt* newJointMemberp(FileLine* const fl, AstClass* const classp,
+                                 AstClass* const ownerClassp, AstVar* const memberVarp,
+                                 AstVar* const fvarp,
+                                 const std::function<AstNodeExpr*()>& newIntop,
+                                 const std::function<AstNodeExpr*()>& newPathp) {
+        AstClass* const memberClassp = RandDispatch::randHandleClassp(memberVarp);
+        const auto newRefp
+            = [&]() { return new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}; };
+        const auto newCallp = [&](AstNodeFTask* const ftaskp, AstArg* const argsp) {
+            AstMethodCall* const callp = new AstMethodCall{fl, newRefp(), ftaskp->name(), argsp};
+            callp->taskp(ftaskp);
+            callp->dtypeFrom(ftaskp);
+            return callp;
+        };
+        const auto newStampp = [&](const char* const callName) -> AstNodeExpr* {
+            if (!isRandTarget(memberClassp)) return nullptr;
+            AstMemberRef* const stampRefp
+                = new AstMemberRef{fl, newRefp(), getCreateStampVar(memberClassp, "rand")};
+            stampRefp->access(VAccess::READWRITE);
+            AstCExpr* const callp = new AstCExpr{fl};
+            callp->dtypeSetBit();
+            callp->add(std::string{"VlRandomizeCall::"} + callName + "(");
+            callp->add(stampRefp);
+            callp->add(")");
+            return callp;
+        };
+        AstNodeStmt* thensp = nullptr;
+        if (!memberVarp->globalConstrained()) {
+            // Randomized by its own randomize() otherwise, but for the objects of its handles
+            // walked here
+            AstNodeStmt* takenp = nullptr;
+            const std::vector<const char*> parts
+                = basicRandSplit(memberClassp)
+                      ? std::vector<const char*>{BASIC_RANDOMIZE_VARS_FUNC_NAME,
+                                                 BASIC_RANDOMIZE_ELEMS_FUNC_NAME}
+                      : std::vector<const char*>{BASIC_RANDOMIZE_FUNC_NAME};
+            for (const char* const name : parts) {
+                takenp = AstNode::addNext(
+                    takenp, newBasicAndAssignp(fl, fvarp,
+                                               newCallp(V3Randomize::newRandomizeFunc(
+                                                            m_memberMap, memberClassp, name),
+                                                        nullptr)));
+            }
+            if (m_dispatch.jointMerges(memberClassp)) {
+                takenp = AstNode::addNext(takenp,
+                                          m_solverp->newJointMergep(fl, newRefp(), memberClassp,
+                                                                    newIntop(), newPathp()));
+            }
+            AstArg* const argsp = new AstArg{fl, "", newIntop()};
+            argsp->addNext(new AstArg{fl, "", newPathp()});
+            takenp = AstNode::addNext(
+                takenp, newBasicAndAssignp(fl, fvarp,
+                                           newCallp(getCreateJointObjsFunc(memberClassp), argsp)));
+            // Not again if randomized in the call already
+            AstNodeExpr* const takep = newStampp("jointTake");
+            thensp = takep ? new AstIf{fl, takep, takenp} : takenp;
+        } else {
+            if (AstNodeExpr* const markp = newStampp("jointMark")) {
+                AstCExpr* const stmtp = VN_AS(markp, CExpr);
+                stmtp->dtypeSetVoid();
+                thensp = new AstStmtExpr{fl, stmtp};
+            }
+            AstArg* const argsp = new AstArg{fl, "", newIntop()};
+            argsp->addNext(new AstArg{fl, "", newPathp()});
+            thensp = AstNode::addNextNull(
+                thensp, newBasicAndAssignp(fl, fvarp,
+                                           newCallp(getCreateJointObjsFunc(memberClassp), argsp)));
+        }
+        AstNodeExpr* const nonNullp
+            = new AstNeq{fl, newRefp(), new AstConst{fl, AstConst::Null{}}};
+        nonNullp->dtypeSetBit();
+        AstCExpr* const visitp = new AstCExpr{fl};
+        visitp->dtypeSetBit();
+        visitp->add("VlRandomizeCall::jointVisit(&*");
+        visitp->add(newRefp());
+        visitp->add(")");
+        AstNodeExpr* const condp = new AstLogAnd{fl, nonNullp, visitp};
+        condp->dtypeSetBit();
+        return wrapIfRandMode(classp, memberVarp, new AstIf{fl, condp, thensp});
+    }
+    // The randomization, in objsFuncp of nodep, of the objects of its rand class handles
+    // jointps, of their classes, each randomized by its own randomize() separatep, unless one
+    // object is reached along two of them: then they and all the objects they reach are
+    // solved in one solve (IEEE 1800-2023 18.4), each merged by its own class, with the basic
+    // randomization of each run once. As by its own randomize(), an object is randomized
+    // there once per call (see applyOnceGuard).
+    AstNodeStmt* newJointRandp(FileLine* const fl, AstClass* const nodep, AstFunc* const objsFuncp,
+                               const std::vector<std::pair<AstClass*, AstVar*>>& jointps,
+                               AstNodeStmt* const separatep) {
+        makeJointTasks();
+        AstVar* const fvarp = objsFuncp->fvarp();
+        AstNodeStmt* const walkp = new AstCStmt{fl, "VlRandomizeCall::reachBegin();"};
+        for (const auto& pair : jointps) {
+            walkp->addNext(newReachMemberp(fl, nodep, pair.first, pair.second));
+        }
+        AstNodeStmt* beginp = nullptr;
+        AstNodeStmt* endp = nullptr;
+        AstVar* const jointVarp = m_solverp->newJointRandomizerp(nodep, fvarp, beginp, endp);
+        AstNodeStmt* const jointp = new AstCStmt{fl, "VlRandomizeCall::jointBegin();"};
+        jointp->addNext(beginp);
+        for (const auto& pair : jointps) {
+            AstVar* const memberVarp = pair.second;
+            jointp->addNext(newJointMemberp(
+                fl, nodep, pair.first, memberVarp, fvarp,
+                [&]() {
+                    return new AstVarRef{fl, VN_AS(jointVarp->user2p(), NodeModule), jointVarp,
+                                         VAccess::READWRITE};
+                },
+                [&]() { return new AstConst{fl, AstConst::String{}, memberVarp->name()}; }));
+        }
+        // After the basic randomization, whose values the solve overrides
+        jointp->addNext(endp);
+        AstCExpr* const endCallp = new AstCExpr{fl};
+        endCallp->dtypeSetVoid();
+        endCallp->add("VlRandomizeCall::jointEnd(");
+        endCallp->add(new AstVarRef{fl, fvarp, VAccess::READ});
+        endCallp->add(")");
+        jointp->addNext(new AstStmtExpr{fl, endCallp});
+        AstCExpr* const twicep = new AstCExpr{fl, "VlRandomizeCall::reachEnd()", 1};
+        twicep->dtypeSetBit();
+        walkp->addNext(new AstIf{fl, twicep, jointp, separatep});
+        return walkp;
+    }
+    // Create the tasks walking the objects of rand class handles of all the classes whose
+    // objects such a solve reaches, as of a derived class's objects too
+    void makeJointTasks() {
+        if (m_jointTasksMade) return;
+        m_jointTasksMade = true;
+        std::vector<AstClass*> classps;
+        v3Global.rootp()->foreach([&](AstClass* const classp) {
+            if (m_dispatch.jointReaches(classp)) classps.push_back(classp);
+        });
+        for (AstClass* const classp : classps) {
+            getCreateReachTask(classp);
+            getCreateJointObjsFunc(classp);
+        }
+    }
+    // Run each part of the basic randomization of an object of a class whose objects joint
+    // solves reach once in such a solve, see RandDispatch::findJointSolves
+    void addBasicOnceGuards(AstNetlist* const netlistp) {
+        netlistp->foreach([&](AstClass* const classp) {
+            if (!m_dispatch.jointReaches(classp)) return;
+            int part = 0;
+            for (const char* const name :
+                 {BASIC_RANDOMIZE_FUNC_NAME, BASIC_RANDOMIZE_VARS_FUNC_NAME,
+                  BASIC_RANDOMIZE_ELEMS_FUNC_NAME}) {
+                ++part;
+                AstFunc* const funcp = VN_CAST(m_memberMap.findMember(classp, name), Func);
+                if (!funcp || !funcp->stmtsp()) continue;
+                FileLine* const fl = funcp->fileline();
+                AstNode* const bodyp = funcp->stmtsp()->unlinkFrBackWithNext();
+                AstCExpr* const oncep = new AstCExpr{
+                    fl, "VlRandomizeCall::basicOnce(this, " + std::to_string(part) + ")", 1};
+                oncep->dtypeSetBit();
+                AstNodeStmt* const elsep
+                    = new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                    new AstConst{fl, AstConst::WidthedValue{}, 32, 1}};
+                funcp->addStmtsp(new AstIf{fl, oncep, VN_AS(bodyp, NodeStmt), elsep});
+            }
+        });
     }
     // Whether the basic randomization of classp is split, see addBasicRandomizeBody: a class of
     // its hierarchy has a rand array of handles, a rand member object randomized by its own
@@ -5149,6 +5415,9 @@ class RandomizeVisitor final : public VNVisitor {
         }
         AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(nodep, "new"), NodeFTask);
         UASSERT_OBJ(newp, nodep, "No new() in class");
+        // The handles whose objects may be solved in one solve (see newJointRandp)
+        const std::vector<AstVar*>* const jointMembersp = m_dispatch.jointMembers(nodep);
+        AstBegin* jointBlockp = nullptr;
         nodep->foreachMember([&](AstClass* classp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             // Of the objects of an array of handles handled in constraints, the solve sets only
@@ -5200,6 +5469,15 @@ class RandomizeVisitor final : public VNVisitor {
                     addBasicMemberCall(
                         elemsFailPreFuncp, nodep, classp, memberVarp, inCycle,
                         getCreateRandomizeNullFunc(classRefp->classp(), NullPhase::PRE)->name());
+                } else if (!inCycle && jointMembersp
+                           && std::find(jointMembersp->begin(), jointMembersp->end(), memberVarp)
+                                  != jointMembersp->end()) {
+                    // Where the first is, randomized with the others (see newJointRandp)
+                    if (!jointBlockp) {
+                        jointBlockp
+                            = new AstBegin{fl, m_uniqueNames.get("__VjointBlock"), nullptr, false};
+                        objsFuncp->addStmtsp(jointBlockp);
+                    }
                 } else if (!inCycle) {
                     // Its pre-randomize phase is called by this object's
                     addBasicMemberCall(objsFuncp, nodep, classp, memberVarp, inCycle,
@@ -5243,6 +5521,59 @@ class RandomizeVisitor final : public VNVisitor {
                 funcp->addStmtsp(blockp);
             }
         });
+        // Once the members are walked, as the function may be added to a class walked
+        if (jointBlockp) {
+            AstClass* const rootp = jointRootp(nodep);
+            AstFuncRef* const callp = new AstFuncRef{fl, getCreateJointRandFunc(rootp)};
+            if (rootp != nodep) callp->classOrPackagep(rootp);
+            jointBlockp->addStmtsp(newBasicAndAssignp(fl, objsFuncp->fvarp(), callp));
+        }
+    }
+    // The class whose function randomizes the objects of the rand class handles of classp solved
+    // in one solve when they reach an object twice (see getCreateJointRandFunc): the base-most
+    // class of those with the same handles so solved, as theirs, so their objects run one copy
+    AstClass* jointRootp(AstClass* const classp) const {
+        const std::vector<AstVar*>& memberps = *m_dispatch.jointMembers(classp);
+        const std::set<const AstVar*> memberSet{memberps.begin(), memberps.end()};
+        AstVar* const modeVarp = RandModeVars::randModeVarp(classp);
+        AstClass* rootp = classp;
+        while (rootp->extendsp()) {
+            AstClass* const basep = rootp->extendsp()->classp();
+            const std::vector<AstVar*>* const baseMembersp = m_dispatch.jointMembers(basep);
+            if (!baseMembersp || RandModeVars::randModeVarp(basep) != modeVarp) break;
+            if (std::set<const AstVar*>{baseMembersp->begin(), baseMembersp->end()} != memberSet) {
+                break;
+            }
+            rootp = basep;
+        }
+        return rootp;
+    }
+    // The function of rootp randomizing the objects of its rand class handles solved in one
+    // solve when they reach an object twice (see newJointRandp), else each by its own
+    // randomize()
+    AstFunc* getCreateJointRandFunc(AstClass* const rootp) {
+        AstFunc*& funcpr = m_jointRandFuncs[rootp];
+        if (funcpr) return funcpr;
+        FileLine* const fl = rootp->fileline();
+        AstFunc* const funcp
+            = V3Randomize::newRandomizeFunc(m_memberMap, rootp, "__VjointRand", false);
+        funcpr = funcp;
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, AstConst::WidthedValue{}, 32, 1}});
+        const std::vector<AstVar*>& memberps = *m_dispatch.jointMembers(rootp);
+        const std::unordered_set<const AstVar*> memberSet{memberps.begin(), memberps.end()};
+        std::vector<std::pair<AstClass*, AstVar*>> jointps;
+        AstNodeStmt* separatep = nullptr;
+        rootp->foreachMember([&](AstClass* const ownerClassp, AstVar* const memberVarp) {
+            if (!memberSet.count(memberVarp)) return;
+            // Not of a cycle of rand class handles, see RandDispatch::findJointSolves
+            separatep = AstNode::addNextNull(
+                separatep, newBasicMemberCallp(funcp, rootp, ownerClassp, memberVarp, false,
+                                               NOCB_RANDOMIZE_FUNC_NAME));
+            jointps.emplace_back(ownerClassp, memberVarp);
+        });
+        funcp->addStmtsp(newJointRandp(fl, rootp, funcp, jointps, separatep));
+        return funcp;
     }
 
     // Call setting the modes of the static constraints of the object fromp, or this if nullptr,
@@ -6466,6 +6797,7 @@ public:
                                  std::get<2>(m_randomizeNullFuncs[i]));
         }
         for (const OnceGuard& guard : m_onceGuards) applyOnceGuard(guard);
+        addBasicOnceGuards(nodep);
         m_solverp->finish();
         nodep->foreach([&](AstConstraint* constrp) {
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
@@ -6554,6 +6886,8 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
         // Before constraints are cloned, which would declare more in their classes
         RandDispatch dispatch{nodep};
         const RandomizeMarkVisitor markVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
+        // Once the handles solved by constraints are marked
+        dispatch.findJointSolves(nodep);
         const RandomizeVisitor randomizeVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
         for (const auto& it : cloneObjps) it.second.objp->deleteTree();
     }
