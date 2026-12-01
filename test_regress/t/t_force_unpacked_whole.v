@@ -1,0 +1,86 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+// Force and release of a whole unpacked array
+
+// verilog_format: off
+`define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+module t;
+  logic clk = 0;
+
+  // Updated by a nonblocking assignment
+  logic [6:0] m[0:2] = '{0, 0, 0};
+  logic [6:0] fm[0:2] = '{7'h1, 7'h2, 7'h3};
+  always_ff @(posedge clk) m <= '{7'h4, 7'h5, 7'h6};
+
+  // Two dimensions, with a descending range
+  logic [6:0] md[1:0][3];
+  logic [6:0] fmd[1:0][3];
+
+  // A nested pattern
+  logic [6:0] mn[2][0:1];
+
+  // Continuously driven
+  logic [14:0] src[2:4];
+  logic [14:0] fsrc[2:4];
+  wire [14:0] w[2:4];
+  assign w = src;
+
+  initial begin
+    force m = fm;
+    #1 clk = 1;
+    #1;
+    `checkh(m[2], 7'h3);
+    // The force follows its right-hand side
+    fm[0] = 7'h9;
+    #1;
+    `checkh(m[0], 7'h9);
+    // A released variable keeps its value until next assigned
+    release m;
+    #1;
+    `checkh(m[2], 7'h3);
+    clk = 0;
+    #1 clk = 1;
+    #1;
+    `checkh(m[0], 7'h4);
+    `checkh(m[2], 7'h6);
+
+    foreach (md[i, j]) md[i][j] = 7'(i * 3 + j);
+    foreach (fmd[i, j]) fmd[i][j] = 7'(7'h40 + i * 3 + j);
+    force md = fmd;
+    #1;
+    md[0][1] = 7'h7f;
+    `checkh(md[0][1], 7'h41);
+    `checkh(md[1][2], 7'h45);
+    release md;
+    md[1][2] = 7'h11;
+    #1;
+    `checkh(md[1][2], 7'h11);
+    `checkh(md[0][1], 7'h41);
+
+    force mn = '{'{7'h21, 7'h22}, '{7'h23, 7'h24}};
+    #1;
+    `checkh(mn[0][1], 7'h22);
+    `checkh(mn[1][0], 7'h23);
+    release mn;
+
+    src = '{15'h1, 15'h2, 15'h3};
+    fsrc = '{15'h7001, 15'h7002, 15'h7003};
+    force w = fsrc;
+    #1;
+    `checkh(w[3], 15'h7002);
+    // A released net takes the value of its driver
+    release w;
+    #1;
+    `checkh(w[3], 15'h2);
+
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+endmodule
