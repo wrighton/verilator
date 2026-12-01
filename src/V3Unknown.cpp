@@ -147,6 +147,7 @@ class UnknownVisitor final : public VNVisitor {
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_constXCvt = false;  // Convert X's
     bool m_allowXUnique = true;  // Allow unique assignments
+    bool m_caseValue = false;  // In the value of a case item, see visit(AstNodeExpr*)
     // Actuals of the output arguments of the current call, written by V3Task's copy-out
     std::unordered_set<const AstNode*> m_outArgps;
 
@@ -660,10 +661,34 @@ class UnknownVisitor final : public VNVisitor {
     }
     void visit(AstCaseItem* nodep) override {
         VL_RESTORER(m_constXCvt);
+        VL_RESTORER(m_caseValue);
         m_constXCvt = false;  // Avoid losing the X's in casex
+        m_caseValue = true;
         iterateAndNextNull(nodep->condsp());
         m_constXCvt = true;
+        m_caseValue = false;
         iterateAndNextNull(nodep->stmtsp());
+    }
+    void visit(AstNodeExpr* nodep) override {
+        // Only a case item's value, also as a value of a condition giving it, keeps its X's,
+        // which V3Case matches; an operand of anything else is converted, as it is computed
+        if (!m_caseValue) {
+            iterateChildren(nodep);
+            return;
+        }
+        VL_RESTORER(m_constXCvt);
+        VL_RESTORER(m_caseValue);
+        m_constXCvt = true;
+        m_caseValue = false;
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            iterateAndNextNull(condp->condp());
+            m_constXCvt = false;
+            m_caseValue = true;
+            iterateAndNextNull(condp->thenp());
+            iterateAndNextNull(condp->elsep());
+            return;
+        }
+        iterateChildren(nodep);
     }
     void visit(AstNodeDType* nodep) override {
         VL_RESTORER(m_constXCvt);
