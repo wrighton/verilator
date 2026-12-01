@@ -4026,6 +4026,40 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->foreach([this](AstAssignForce* forcep) { queueForceEnable(forcep); });
         nodep->foreach([this](AstRelease* relp) { queueForceEnable(relp); });
         recordVifCaseEqs(nodep);
+        // A case equality with a constant compares enables too (IEEE 1800-2023 11.4.5), in a
+        // task or function as elsewhere; but not of an argument or local variable of a task or
+        // function, which holds no z, nor of a forced port of this module, whose enable a
+        // hierarchical force cannot yet reach (as in the module's own logic)
+        const auto keepsValueCompare = [](const AstNodeExpr* exprp) {
+            return exprp->exists([](const AstVarRef* refp) {
+                const AstVar* const varp = refp->varp();
+                return varp->isFuncLocal() || (varp->isIO() && varp->isForced());
+            });
+        };
+        // Only the outermost: visitCaseEq lowers those within, as in a module
+        std::vector<AstNodeBiop*> caseEqps;
+        std::unordered_set<const AstNodeBiop*> withinps;  // Within one collected
+        nodep->foreach([&](AstNodeBiop* cmpp) {
+            if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+            if (cmpp->user2() & U2_IFACE_CASE) return;
+            AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
+            if (!constp || keepsValueCompare(cmpp->rhsp())) return;
+            // The graph does not reach here; a z constant is lowered as it would mark it
+            if (constp->num().hasZ()) m_tgraph.setTristate(constp);
+            if (withinps.count(cmpp)) return;
+            cmpp->rhsp()->foreach([&](const AstNodeBiop* innerp) { withinps.emplace(innerp); });
+            caseEqps.push_back(cmpp);
+        });
+        for (AstNodeBiop* const cmpp : caseEqps) visitCaseEq(cmpp, VN_IS(cmpp, NeqCase));
+        // So does a case statement
+        std::vector<AstCase*> casesps;
+        nodep->foreach([&](AstCase* casep) {
+            if (!casep->caseInside() && !(casep->user2() & U2_IFACE_CASE)
+                && !keepsValueCompare(casep->exprp())) {
+                casesps.push_back(casep);
+            }
+        });
+        for (AstCase* const casep : casesps) compareCaseEnables(casep, false);
     }
     // Record for compareIfaceCaseEnables the case equalities and case statements under 'nodep',
     // a class or function this pass does not otherwise process, that compare an interface net
@@ -4163,8 +4197,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Make a case statement whose expression reads a tristate variable, or a variable of
     // another module, compare the expression's enable too, as 'case (1'b1)' with a condition
-    // for each item, and the same in the checks of 'unique' V3Assert made from the items
-    void compareCaseEnables(AstCase* nodep) {
+    // for each item, and the same in the checks of 'unique' V3Assert made from the items;
+    // 'graphed' as for compareCaseEnablesWith
+    void compareCaseEnables(AstCase* nodep, bool graphed = true) {
         AstNodeExpr* const exprp = nodep->exprp();
         if (!readsTristateVar(exprp, true)) {
             if (AstVar* const varp = ifaceCaseVarp(exprp)) {
@@ -4185,7 +4220,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;
             }
         }
-        compareCaseEnablesWith(nodep, enp, true);
+        compareCaseEnablesWith(nodep, enp, graphed);
     }
     // Whether each item of a case statement has its expression's width
     static bool caseItemsMatchWidth(const AstCase* nodep) {
