@@ -2997,6 +2997,21 @@ void VlAssertAttempts::stepMerged(const Tick& tick, const VlAssertAttempts& cur,
     if (next) m_threads.push_back(next);
 }
 
+void VlAssertAttempts::stepAbort(const VlAssertAttempts& cur, bool accept, bool start) {
+    // Not a step of the table, which steps again next
+    m_stepCurp = nullptr;
+    m_groups.clear();
+    m_threads.clear();
+    m_overflow = false;
+    QData count = start ? 1 : 0;
+    for (const Group& group : cur.m_groups) count += group.m_count;
+    const IData attempts = count > VL_MASK_I(32) ? VL_MASK_I(32) : static_cast<IData>(count);
+    m_fails = accept ? 0 : attempts;
+    // An accepted attempt succeeds vacuously (IEEE 1800-2023 16.14.8)
+    m_passes = accept ? attempts : 0;
+    m_nonvacuousPasses = 0;
+}
+
 void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms,
                                  bool start, bool keep, bool failOn) {
     // A combinational step may run again on the same inputs
