@@ -11,4 +11,8 @@
                                         : ... note: In instance 't.sub'
    33 |   assign dummy_port.master.signal = signal_i;
       |                            ^~~~~~
+%Error: t/t_lint_modport_dir_bad.v:38:25: Attempt to drive input-only modport: 'signal'
+                                        : ... note: In instance 't.sub'
+   38 |     output w = dummy_in.signal;
+      |                         ^~~~~~
 %Error: Exiting due to
