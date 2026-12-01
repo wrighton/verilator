@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_constraint_disable_soft_unsup.v:68:28: Unsupported: 'disable soft' of 'x' of an object selected by a random index.
+                                                             : ... note: In instance 't'
+   68 |       disable soft objs[r].x;
+      |                            ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_constraint_disable_soft_unsup.v:73:28: Unsupported: 'disable soft' of 'x' of an object selected by a random index.
+                                                             : ... note: In instance 't'
+   73 |       disable soft objs[r].x;
+      |                            ^
+%Error-UNSUPPORTED: t/t_constraint_disable_soft_unsup.v:76:49: Unsupported: 'disable soft' of 'x' of a queue element or another object that cannot be named.
+                                                             : ... note: In instance 't'
+   76 |     ok = q.randomize() with {disable soft dq[0].x;};
+      |                                                 ^
+%Error: Exiting due to

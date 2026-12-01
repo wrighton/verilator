@@ -1338,7 +1338,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         // at runtime does, must be taken as a non-randc variable, so its constraint is never
         // randc-only.
         // A nested access path is recorded by its root variable, as an element of an array is,
-        // so that a disable soft of a member of one of its elements finds it
+        // so that a disable soft of the root variable finds it
         UASSERT_OBJ(m_constraintVarsp, nodep,
                     "Variable reference outside a constraint expression");
         if (nodep->user1()) m_constraintVarsp->insert(m_nestedAccessp ? nodep->name() : smtName);
@@ -3082,15 +3082,35 @@ class ConstraintExprVisitor final : public VNVisitor {
                 varName = buildMemberPath(memberRefp);
             } else if (!(namep = newSolverPathNamep(memberRefp))) {
                 // Not the name a constraint records for the member of an array element (see
-                // recordElemName()), e.g. by a random index, so this removes those on the
-                // members of all the elements under the root variable of the path, which every
-                // such constraint records (see visit(AstNodeVarRef*))
-                while (VN_IS(rootp, NodeSel) || VN_IS(rootp, MemberRef)) {
-                    rootp = VN_IS(rootp, NodeSel) ? VN_AS(rootp, NodeSel)->fromp()
-                                                  : VN_AS(rootp, MemberRef)->fromp();
+                // recordElemName()), so the soft constraints it directly appears in are not
+                // known apart from those of the other elements' members (IEEE 1800-2023
+                // 18.5.13.2)
+                bool randIndex = false;
+                for (const AstNodeExpr* pathp = memberRefp->fromp(); pathp;) {
+                    if (const AstMemberRef* const refp = VN_CAST(pathp, MemberRef)) {
+                        pathp = refp->fromp();
+                    } else if (const AstNodeSel* const selp = VN_CAST(pathp, NodeSel)) {
+                        randIndex |= selp->bitp()->exists([](const AstNodeVarRef* refp) {
+                            return refp->varp()->rand().isRandomizable();
+                        });
+                        pathp = selp->fromp();
+                    } else {
+                        pathp = nullptr;
+                    }
                 }
-                UASSERT_OBJ(VN_IS(rootp, VarRef), nodep, "Disable soft of an unnamed path");
-                varName = VN_AS(rootp, VarRef)->name();
+                if (randIndex) {
+                    memberRefp->v3warn(E_UNSUPPORTED,
+                                       "Unsupported: 'disable soft' of "
+                                           << memberRefp->prettyNameQ()
+                                           << " of an object selected by a random index.");
+                } else {
+                    memberRefp->v3warn(E_UNSUPPORTED,
+                                       "Unsupported: 'disable soft' of "
+                                           << memberRefp->prettyNameQ()
+                                           << " of a queue element or another object that"
+                                              " cannot be named.");
+                }
+                // Not run: compiling stops
             }
         } else {
             nodep->v3fatalSrc("Unexpected expression type in disable soft");
