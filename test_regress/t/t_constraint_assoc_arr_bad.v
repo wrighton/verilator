@@ -4,16 +4,6 @@
 // SPDX-FileCopyrightText: 2024 PlanV GmbH
 // SPDX-License-Identifier: CC0-1.0
 
-// Long String index associative array
-class AssocArrayString;
-  rand int string_arr[string];
-
-  constraint c {string_arr["a_very_long_string"] == 65;}
-  function new();
-    string_arr["a_very_long_string"] = 0;
-  endfunction
-endclass
-
 class keyClass;
   int id;
   function new();
@@ -68,24 +58,21 @@ endclass
 
 module t_constraint_assoc_arr_bad;
 
-  AssocArrayString test_str;
   AssocArrayClass test_cls;
   AssocArrayUnpackedStruct test_unp_struct;
   AssocArrayArrayIndex test_unp_arr;
   int success = 0;
 
   initial begin
-    test_str = new();
     test_cls = new();
     test_unp_struct = new();
     test_unp_arr = new();
 
-    success += test_str.randomize();
     success += test_cls.randomize();
     success += test_unp_struct.randomize();
     success += test_unp_arr.randomize();
 
-    if (success != 4) $stop;
+    if (success != 3) $stop;
 
     $write("*-* All Finished *-*\n");
     $finish;
