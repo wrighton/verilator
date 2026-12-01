@@ -2561,11 +2561,17 @@ private:
     AstClass* const m_classp;  // Class being processed
     // The rand class handles a state read is compared with, see randHoldersp()
     struct RandHolders final {
-        std::vector<AstVar*> handleps;  // The handles
-        size_t candidates = 0;  // The handles of the class there are
+        std::vector<RandomizeUtil::HolderPath> pathps;  // The holders
+        size_t candidates = 0;  // The rand class handles of the class there are
     };
-    // Of each class read through, the RandHolders of m_classp
+    // Of each class read through, the RandHolders of m_classp, and those of a read compared
+    // only with its own rand class handles
     std::unordered_map<const AstClass*, RandHolders> m_randHolderps;
+    std::unordered_map<const AstClass*, RandHolders> m_callerHolderps;
+    AstClassRefDType* m_thisDTypep = nullptr;  // Type of 'this' compared with holders
+    // Whether reads are compared only with the objects of the class's own rand class handles,
+    // as in a constraint cloned from an object not coupled for its reads, see randHoldersp()
+    const bool m_ownHolders;
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Setup of the constraint, for memberref
@@ -5217,6 +5223,7 @@ private:
 
     // Element of a dynamic array or queue, counted from the front
     void visitElementSel(AstNodeSel* nodep) {
+        if (editStateElementRead(nodep)) return;
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
         if (nodep->bitp() == m_freshIndexp) {
@@ -8396,6 +8403,7 @@ private:
         return condp;
     }
     void visit(AstArraySel* nodep) override {
+        if (editStateElementRead(nodep)) return;
         if (editFormat(nodep)) return;
         if (nodep->bitp() == m_freshIndexp) {
             // The fresh index of an array 'inside', already an SMT term (see newFreshInsidep)
@@ -8938,36 +8946,37 @@ private:
             editStateMemberRead(nodep);
         }
     }
-    // The rand class handles of the class being processed whose objects the solve randomizes,
-    // as globally constrained, and whose declared class is that of the non-rand class handle
-    // through which nodep reads a rand integral member, or one derived from it, so they may
-    // hold the same object (see coupleStateReads in V3Randomize), the first
+    // The objects the solve of the class being processed randomizes, itself and those of its
+    // globally constrained rand class handles (RandomizeUtil::holderPaths), that may be the
+    // object of the non-rand class handle through which nodep reads a rand integral member, or
+    // if 'element' an array of them (see coupleStateReads in V3Randomize), the first
     // RandomizeUtil::RAND_HOLDERS_MAX of them; or nullptr if not such a read, or if no class is
     // processed, as for std::randomize()
-    const RandHolders* randHoldersp(const AstMemberRef* nodep) {
+    const RandHolders* randHoldersp(const AstMemberRef* nodep, bool element = false) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
         if (!m_classp || !nodep->varp()->rand().isRandomizable()
-            || !nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            || !(element ? dtypep->isNonPackedArray()
+                               && RandomizeUtil::arrayElementDTypep(nodep->dtypep())
+                                      ->isIntegralOrPacked()
+                         : dtypep->isIntegralOrPacked())) {
             return nullptr;
         }
         const AstClass* const readClassp = RandomizeUtil::nonRandHandleClassp(nodep->fromp());
         if (!readClassp) return nullptr;
-        const auto pair = m_randHolderps.emplace(readClassp, RandHolders{});
+        // An object read through a variable of the scope randomize() with is called from (IEEE
+        // 1800-2023 18.7.1), not a member, is compared only with the objects of the rand class
+        // handles of the object randomized, as is one read in a constraint of an object not
+        // coupled for it (m_ownHolders), so a class cloning many constraints compares no more
+        const AstNodeVarRef* const baseRefp
+            = VN_CAST(const_cast<AstNodeExpr*>(nodep->fromp())->baseFromp(true), NodeVarRef);
+        const bool own = m_ownHolders || (baseRefp && !baseRefp->varp()->isClassMember());
+        const auto pair
+            = (own ? m_callerHolderps : m_randHolderps).emplace(readClassp, RandHolders{});
         RandHolders& holders = pair.first->second;
-        if (!pair.second) return &holders;
-        m_classp->foreachMember([&](AstClass* const, AstVar* const varp) {
-            if (!varp->rand().isRandomizable()) return;
-            const AstClassRefDType* const classRefp
-                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
-            if (!classRefp || !AstClass::isClassExtendedFrom(classRefp->classp(), readClassp)) {
-                return;
-            }
-            // Coupled, unless past the limit
-            ++holders.candidates;
-            if (varp->globalConstrained()
-                && holders.handleps.size() < RandomizeUtil::RAND_HOLDERS_MAX) {
-                holders.handleps.push_back(varp);
-            }
-        });
+        if (pair.second) {
+            holders.pathps
+                = RandomizeUtil::holderPaths(m_classp, readClassp, true, holders.candidates, own);
+        }
         return &holders;
     }
     // Whether nodep, an operator above a read that randHoldersp() returns handles for,
@@ -8977,13 +8986,32 @@ private:
         return (VN_IS(nodep, NodeBiop) && !VN_IS(nodep, NodeSel)) || VN_IS(nodep, NodeUniop)
                || VN_IS(nodep, Cond) || VN_IS(nodep, Inside) || VN_IS(nodep, InsideRange);
     }
+    // The read of an array, of a rand member through a non-rand class handle, of which nodep
+    // selects an element at a state index, if randHoldersp() returns holders for it
+    AstMemberRef* holderElementReadp(const AstNode* nodep) {
+        if (nodep->user1()) return nullptr;
+        const AstQueueSel* const queueSelp = VN_CAST(nodep, QueueSel);
+        if (!VN_IS(nodep, ArraySel) && !VN_IS(nodep, DynArraySel)
+            && !(queueSelp && !queueSelp->fromBack())) {
+            return nullptr;
+        }
+        const AstNodeSel* const selp = VN_AS(nodep, NodeSel);
+        AstMemberRef* const refp = VN_CAST(selp->fromp(), MemberRef);
+        if (!refp || refp->user1() || selp->bitp()->user1()
+            || !selp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            return nullptr;
+        }
+        const RandHolders* const holdersp = randHoldersp(refp, true);
+        return holdersp && !holdersp->pathps.empty() ? refp : nullptr;
+    }
     // Whether nodep, a state expression, reads through a chain of isRandHolderOperator() nodes
     // a rand member that randHoldersp() returns handles for
     bool readsRandHolder(const AstNode* nodep) {
+        if (holderElementReadp(nodep)) return true;
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             if (refp->user1()) return false;
             const RandHolders* const holdersp = randHoldersp(refp);
-            return holdersp && !holdersp->handleps.empty();
+            return holdersp && !holdersp->pathps.empty();
         }
         if (!isRandHolderOperator(nodep)) return false;
         for (const AstNode* const childp :
@@ -9003,10 +9031,11 @@ private:
     // operand still decides whether the other is evaluated, as where it compares a handle with
     // null; so does the condition of a state '?:'.
     bool markRandHolderReads(AstNode* nodep, bool guard) {
+        if (holderElementReadp(nodep)) return true;
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             if (refp->user1()) return false;
             const RandHolders* const holdersp = randHoldersp(refp);
-            return holdersp && !holdersp->handleps.empty();
+            return holdersp && !holdersp->pathps.empty();
         }
         if (!isRandHolderOperator(nodep)) return false;
         if (!nodep->user1() && !guard
@@ -9071,20 +9100,35 @@ private:
         return true;
     }
     // Format nodep, a state read, as a value, unless reading a rand member through a non-rand
-    // class handle holding the object of a rand class handle of the solve (randHoldersp), when
-    // it reads the random variable of that object (IEEE 1800-2023 18.4), so its value satisfies
-    // the constraint (18.6.1). The read is compared with each such holder: the code is
-    // O(reads * holders), RandomizeUtil::RAND_HOLDERS_MAX bounding holders.
+    // class handle holding an object the solve randomizes (randHoldersp), when it reads the
+    // random variable of that object (IEEE 1800-2023 18.4), so its value satisfies the
+    // constraint (18.6.1). The read is compared with each such holder: the code is
+    // O(reads * holders), RandomizeUtil::RAND_HOLDERS_MAX bounding holders. Past it, only
+    // the class's own rand class handles are warned about, any other holder is state.
     void editStateMemberRead(AstMemberRef* nodep) {
         const RandHolders* const holdersp = randHoldersp(nodep);
-        if (!holdersp || holdersp->handleps.empty()) {
+        if (!holdersp || holdersp->pathps.empty()) {
             editFormat(nodep);
             return;
         }
+        editHolderRead(nodep, nodep, holdersp);
+    }
+    // As editStateMemberRead, of nodep, an element select at a state index of an array of a
+    // rand member read through a non-rand class handle (holderElementReadp); false if not one
+    bool editStateElementRead(AstNodeSel* nodep) {
+        AstMemberRef* const arrayp = holderElementReadp(nodep);
+        if (!arrayp) return false;
+        editHolderRead(nodep, arrayp, randHoldersp(arrayp, true));
+        return true;
+    }
+    // Format nodep, reading refp, a rand member through a non-rand class handle, or an element
+    // of it, as the random variable of each holder of holdersp holding its object, else as a
+    // value (see editStateMemberRead)
+    void editHolderRead(AstNodeExpr* nodep, AstMemberRef* refp, const RandHolders* holdersp) {
         if (holdersp->candidates > RandomizeUtil::RAND_HOLDERS_MAX) {
             ++m_statHolderLimitReads;
             nodep->v3warn(CONSTRAINTIGN, "Constraint read of "
-                                             << nodep->prettyNameQ()
+                                             << refp->prettyNameQ()
                                              << " through a non-rand class handle compared with "
                                                 "the objects of the first "
                                              << RandomizeUtil::RAND_HOLDERS_MAX << " of "
@@ -9093,11 +9137,14 @@ private:
                                                 " treating it as state for the others.");
         }
         FileLine* const fl = nodep->fileline();
-        AstVar* const memberVarp = nodep->varp();
-        AstNodeExpr* const handlep = nodep->fromp()->cloneTreePure(false);
+        AstVar* const memberVarp = refp->varp();
+        AstNodeExpr* const handlep = refp->fromp()->cloneTreePure(false);
         AstNodeExpr* pathp = nullptr;
-        AstNodeExpr* const nonNullp = newReadHandlesNonNullp(nodep, pathp);
+        AstNodeExpr* const nonNullp = newReadHandlesNonNullp(refp, pathp);
         UASSERT_OBJ(nonNullp, nodep, "Member read through no class handle");
+        // The element select, its array replaced for each holder
+        AstNodeSel* const elemSelp = nodep == refp ? nullptr : VN_AS(nodep, NodeSel);
+        AstNodeSel* const elemTmplp = elemSelp ? elemSelp->cloneTree(false) : nullptr;
         // Holds each text while formatted
         AstSFormatF* const textp = new AstSFormatF{fl, "%s", false, nullptr};
         textp->dtypeSetString();
@@ -9105,28 +9152,71 @@ private:
         textp->addExprsp(nodep);
         editFormat(nodep);
         AstNodeExpr* exprp = textp->exprsp()->unlinkFrBack();
-        for (auto it = holdersp->handleps.rbegin(); it != holdersp->handleps.rend(); ++it) {
-            AstVar* const holderVarp = *it;
-            AstNodeModule* const holderClassp = VN_AS(holderVarp->user2p(), NodeModule);
-            AstVarRef* const holderRefp
-                = new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ};
-            holderRefp->user1(true);
-            AstMemberRef* const readp = new AstMemberRef{fl, holderRefp, memberVarp};
-            readp->dtypep(memberVarp->dtypep());
+        for (auto it = holdersp->pathps.rbegin(); it != holdersp->pathps.rend(); ++it) {
+            const RandomizeUtil::HolderPath& path = *it;
+            // The random object, and the holder compared with the handle, not null where every
+            // handle to it is not
+            AstNodeExpr* randObjp = nullptr;
+            AstNodeExpr* holderp = nullptr;
+            AstNodeExpr* holderNonNullp = nullptr;
+            for (AstVar* const holderVarp : path) {
+                AstNodeModule* const holderClassp = VN_AS(holderVarp->user2p(), NodeModule);
+                if (holderp) {
+                    AstNodeExpr* const nonNullHerep = new AstNeq{
+                        fl, holderp->cloneTreePure(false), new AstConst{fl, AstConst::Null{}}};
+                    holderNonNullp = holderNonNullp
+                                         ? new AstLogAnd{fl, holderNonNullp, nonNullHerep}
+                                         : nonNullHerep;
+                    AstMemberRef* const randRefp = new AstMemberRef{fl, randObjp, holderVarp};
+                    randRefp->dtypep(holderVarp->dtypep());
+                    randObjp = randRefp;
+                    AstMemberRef* const holderRefp = new AstMemberRef{fl, holderp, holderVarp};
+                    holderRefp->dtypep(holderVarp->dtypep());
+                    holderp = holderRefp;
+                } else {
+                    randObjp = new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ};
+                    holderp = new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ};
+                }
+                randObjp->user1(true);
+            }
+            AstNodeExpr* readp;
+            if (randObjp) {
+                AstMemberRef* const memberReadp = new AstMemberRef{fl, randObjp, memberVarp};
+                memberReadp->dtypep(memberVarp->dtypep());
+                readp = memberReadp;
+            } else {
+                // The object randomized itself
+                readp = new AstVarRef{fl, VN_AS(memberVarp->user2p(), NodeModule), memberVarp,
+                                      VAccess::READ};
+                if (!m_thisDTypep) {
+                    m_thisDTypep = new AstClassRefDType{fl, m_classp, nullptr};
+                    v3Global.rootp()->typeTablep()->addTypesp(m_thisDTypep);
+                }
+                holderp = new AstThisRef{fl, m_thisDTypep};
+            }
             readp->user1(true);
+            if (elemTmplp) {
+                AstNodeSel* const selp = elemTmplp->cloneTree(false);
+                AstNodeExpr* const oldp = selp->fromp();
+                oldp->replaceWith(readp);
+                VL_DO_DANGLING(oldp->deleteTree(), oldp);
+                selp->user1(true);
+                readp = selp;
+            }
             textp->addExprsp(readp);
             iterateAndNextNull(readp);
             AstNodeExpr* const randTextp = textp->exprsp()->unlinkFrBack();
             // The handle is not null, so neither is a holder equal to it
-            AstNodeExpr* const condp = new AstLogAnd{
-                fl, nonNullp->cloneTreePure(false),
-                new AstEq{fl, handlep->cloneTreePure(false),
-                          new AstVarRef{fl, holderClassp, holderVarp, VAccess::READ}}};
+            AstNodeExpr* condp
+                = new AstLogAnd{fl, nonNullp->cloneTreePure(false),
+                                new AstEq{fl, handlep->cloneTreePure(false), holderp}};
+            if (holderNonNullp) condp = new AstLogAnd{fl, holderNonNullp, condp};
             exprp = new AstCond{fl, condp, randTextp, exprp};
             exprp->dtypeSetString();
             exprp->user1(true);  // Formatted
         }
         textp->addExprsp(exprp);
+        if (elemTmplp) VL_DO_DANGLING(elemTmplp->deleteTree(), elemTmplp);
         VL_DO_DANGLING(handlep->deleteTree(), handlep);
         VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
     }
@@ -10821,18 +10911,17 @@ private:
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
-                                   StaticReachFuncs& staticReaches,
-                                   const MemberSizeBindings& memberSizes, AstNode* nodep,
-                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
-                                   std::set<std::string>& writtenVars,
-                                   uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
-                                   AstNodeFTask* memberrefInitTaskp = nullptr,
-                                   VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
-                                   std::set<const AstVar*>* newWrittenVarsp = nullptr,
-                                   StagedFieldGroup* stagedFieldsp = nullptr)
+    explicit ConstraintExprVisitor(
+        AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
+        const MemberSizeBindings& memberSizes, AstNode* nodep, AstBegin* inlineInitp, AstVar* genp,
+        AstVar* randModeVarp, std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
+        VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
+        AstNodeFTask* prepareConstrainedArraysp = nullptr,
+        std::set<const AstVar*>* newWrittenVarsp = nullptr,
+        StagedFieldGroup* stagedFieldsp = nullptr, bool ownHolders = false)
         : m_classp{classp}
+        , m_ownHolders{ownHolders}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
         , m_genp{genp}
@@ -15169,6 +15258,11 @@ public:
                               ? pathsIt->second
                               : memberSizePaths.emplace(classp, gateMemberPaths(classp))
                                     .first->second;
+                    // A constraint cloned from an object not coupled for its reads compares
+                    // them only with the class's own rand class handles
+                    const auto cloneIt = m_cloneObjps.find(constrp);
+                    const bool ownHolders
+                        = cloneIt != m_cloneObjps.end() && !cloneIt->second.allHolders;
                     const ConstraintExprVisitor exprVisitor{
                         classp,
                         m_memberMap,
@@ -15185,7 +15279,8 @@ public:
                         &sizeArrays,
                         prepareArraysTaskp,
                         &m_newWrittenVars,
-                        &stagedFields(classp)};
+                        &stagedFields(classp),
+                        ownHolders};
                     std::vector<ConstraintFuncCall>& calls = m_constraintFuncCalls[constrp];
                     const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
                     calls.insert(calls.end(), newCalls.begin(), newCalls.end());
