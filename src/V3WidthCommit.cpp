@@ -29,6 +29,7 @@
 
 #include "V3Const.h"
 #include "V3MemberMap.h"
+#include "V3SenExprBuilder.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -385,6 +386,39 @@ private:
             }
         }
     }
+    // Replace the 'always @*' event control of nodep by one listing the variables its body reads
+    // (IEEE 1800-2023 9.4.2.2), now, as V3Const may later fold some reads away, e.g. in
+    // '$time + 64'(y) * 0'. Only for a body reading the time, which V3Active keeps clocked, so it
+    // runs when a variable of its event control changes; for another body a combinational
+    // process, which runs when what is left of its reads changes, gives the same values.
+    // Returns whether it did, which it does unless the body reads no variable, or one whose
+    // changes an event control can't detect, e.g. a queue, which a combinational process reads
+    bool replaceStarSenses(AstAlways* nodep) {
+        std::unordered_set<const AstVar*> localps;
+        nodep->foreach([&](const AstVar* varp) { localps.insert(varp); });
+        std::unordered_set<const AstVar*> donep;
+        std::vector<AstNodeVarRef*> readps;
+        nodep->foreach([&](AstNodeVarRef* refp) {
+            if (!refp->access().isReadOrRW() || localps.count(refp->varp())) return;
+            if (donep.insert(refp->varp()).second) readps.push_back(refp);
+        });
+        if (readps.empty()) return false;
+        for (const AstNodeVarRef* const refp : readps) {
+            if (!SenExprBuilder::isSupportedDType(refp->varp()->dtypep())) return false;
+        }
+        AstSenItem* itemsp = nullptr;
+        for (AstNodeVarRef* const refp : readps) {
+            AstNodeVarRef* const senp = refp->cloneTree(false);
+            senp->access(VAccess::READ);
+            AstSenItem* const itemp
+                = new AstSenItem{refp->fileline(), VEdgeType::ET_CHANGED, senp};
+            itemsp = itemsp ? itemsp->addNext(itemp) : itemp;
+        }
+        AstSenTree* const oldp = nodep->sentreep();
+        oldp->replaceWith(new AstSenTree{oldp->fileline(), itemsp});
+        VL_DO_DANGLING(pushDeletep(oldp), oldp);
+        return true;
+    }
     void visit(AstAlways* nodep) override {
         // As have not optimized SenTrees yet, an 'always .*' will be on first and only SenItem
         if (nodep->sentreep() && nodep->sentreep()->sensesp()
@@ -399,8 +433,11 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            const bool readsTime = nodep->exists([](const AstTime*) { return true; })
+                                   || nodep->exists([](const AstTimeD*) { return true; });
+            // Defer the timing-control check until all task bodies have been visited, unless the
+            // process now waits on what it reads
+            if (!readsTime || !replaceStarSenses(nodep)) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
