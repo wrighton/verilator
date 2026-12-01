@@ -1,6 +1,6 @@
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:22:65: Unsupported: multi-cycle sequence expression inside consecutive repetition (IEEE 1800-2023 16.9.2)
                                                        : ... note: In instance 't'
-   22 |   assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:2]));
+   22 |   assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:$] #-# d));
       |                                                                 ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:40:51: Unsupported: ranged cycle delay in an operand of property 'and'
