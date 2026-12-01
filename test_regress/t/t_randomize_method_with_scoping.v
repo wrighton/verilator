@@ -271,6 +271,28 @@ class ScopeCaller;
   endfunction
 endclass
 
+// A name qualified by a class scope is the caller's member, also the object's when the caller
+// randomizes itself
+class ScopeBase;
+  rand int x;
+  rand int y;
+  constraint c_x {x inside {[0 : 100]};}
+endclass
+class ScopeDerived extends ScopeBase;
+  function int doit();
+    if (this.randomize() with { ScopeBase::x == 5; } != 1) $stop;
+    if (x != 5) $stop;
+    if (randomize() with { ScopeDerived::x == 6; } != 1) $stop;
+    return x;
+  endfunction
+  // The caller's member, when it is not the object randomized
+  function int other(ScopeBase o);
+    x = 33;
+    if (o.randomize() with { y == ScopeBase::x; } != 1) $stop;
+    return o.y;
+  endfunction
+endclass
+
 module t;
   SubC obj = new;
   LocalExt lext = new;
@@ -327,6 +349,8 @@ module t;
   LocalStatic lstatic_other = new;
   ScopeCaller scaller = new;
   ScopeOwn sown = new;
+  ScopeDerived sderived = new;
+  ScopeBase sown_base = new;
 
   initial begin
     int ok;
@@ -340,6 +364,8 @@ module t;
     ok = sown.randomize() with { r == scope_pkg::s; };
     `checkd(ok, 1);
     `checkd(sown.r, 11);
+    `checkd(sderived.doit(), 6);
+    `checkd(sderived.other(sown_base), 33);
     $write("*-* All Finished *-*\n");
     $finish;
   end
