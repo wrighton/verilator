@@ -11290,6 +11290,13 @@ class AssertNfaVisitor final : public VNVisitor {
                 [](const AstSGotoRep* repp) { return repp->maxCountp() != nullptr; })) {
             return true;
         }
+        // The passes of a cover of a sequence waiting in a goto repetition, whose attempts
+        // waiting together succeed together, once each (IEEE 1800-2023 16.14.3), which the merged
+        // automaton counts once a tick
+        if (isCover && !parts.hasImplication
+            && parts.seqExprp->exists([](const AstSGotoRep*) { return true; })) {
+            return true;
+        }
         const auto unboundedp = [](const AstNode* np) {
             const AstDelay* const delayp = VN_CAST(np, Delay);
             const AstSConsRep* const repp = VN_CAST(np, SConsRep);
