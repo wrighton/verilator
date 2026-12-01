@@ -83,7 +83,20 @@ private:
 
     // Bases of member accesses and method calls through nullable references, in traversal
     // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
+    // A base reading a variable that a statement within the expression writes, e.g. a temporary
+    // holding the result of a call, has no value to check before the expression is evaluated, so
+    // is not one of them.
     static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) {
+        std::unordered_set<const AstVar*> stmtWrittenps;
+        exprp->foreach([&](const AstExprStmt* stmtp) {
+            stmtp->stmtsp()->foreachAndNext([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW()) stmtWrittenps.insert(refp->varp());
+            });
+        });
+        const auto readsStmtWritten = [&](const AstNodeExpr* fromp) {
+            return fromp->exists(
+                [&](const AstVarRef* refp) { return stmtWrittenps.count(refp->varp()) > 0; });
+        };
         std::vector<const AstNodeExpr*> bases;
         exprp->foreach([&](const AstNode* nodep) {
             const AstNodeExpr* fromp = nullptr;
@@ -92,7 +105,7 @@ private:
             } else if (const AstCMethodCall* const cMethodCallp = VN_CAST(nodep, CMethodCall)) {
                 fromp = cMethodCallp->fromp();
             }
-            if (fromp && isNullableRef(fromp)) bases.push_back(fromp);
+            if (fromp && isNullableRef(fromp) && !readsStmtWritten(fromp)) bases.push_back(fromp);
         });
         return bases;
     }
