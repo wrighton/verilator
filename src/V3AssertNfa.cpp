@@ -4662,6 +4662,9 @@ public:
 class SvaGroupNfa final {
 public:
     static constexpr int FINAL = -1;  // Target of a final transition
+    // Target of a transition ending an obligation of the consequent as a vacuous success, of an
+    // accept_on (IEEE 1800-2023 16.12.14, 16.14.8)
+    static constexpr int ACCEPT = -2;
     struct Trans final {
         int src;  // Source state
         uint64_t guard;  // Atom bits that must hold
@@ -5163,6 +5166,19 @@ public:
     }
     // True if the last automaton was not built as it exceeds a limit
     bool isOverLimit() const { return m_overLimit; }
+    // The automaton nfar under an accept_on of condp, which ends an obligation in flight as a
+    // vacuous success on a tick its condition holds, also where it would match or fail (IEEE
+    // 1800-2023 16.12.14, 16.14.8): an accepting transition from each state. False if condp is
+    // not a boolean.
+    bool acceptOn(AstNodeExpr* condp, Nfa& nfar) {
+        if (!isBooleanLeaf(condp)) return false;
+        const uint64_t cond = atomBit(condp, false);
+        if (m_failed) return false;  // Over the limit of atoms
+        for (int state = 0; state < nfar.m_states; ++state) {
+            nfar.m_trans.push_back({state, cond, Nfa::ACCEPT});
+        }
+        return true;
+    }
     // The automaton nfar under a reject_on of condp, which fails an obligation in flight on a
     // tick its condition holds, also where it would match (IEEE 1800-2023 16.12.14): each
     // transition also needs the condition not to hold. False if condp is not a boolean.
@@ -5180,6 +5196,8 @@ public:
     }
     // The automaton of a boolean true, of one match on its tick
     Nfa newTrueNfa() { return trueNfa(); }
+    // The automaton of 1 ##1 nfa, of a consequent starting a tick after the abort over it
+    Nfa newPrefixedNfa(const Nfa& nfa) { return concat(trueNfa(), nfa); }
     // The automaton of nfa ##1 1, as an antecedent of |=> is that of |-> (IEEE 1800-2023
     // F.3.4.3.3), where an empty match of the antecedent starts the consequent on the first tick
     // of the attempt, as `empty ##1 1` is `##0 1` (16.9.2.1, 16.12.7)
@@ -5215,6 +5233,9 @@ struct SvaGroupProperty final {
     // Of a cover sequence: an obligation passes on each tick it matches, and ends without an
     // outcome, so each match of each attempt counts (IEEE 1800-2023 16.14.3)
     bool m_matches = false;
+    // The consequent is under an accept_on: an attempt succeeds nonvacuously only where an
+    // obligation of it matches, not where it is accepted (IEEE 1800-2023 16.14.8)
+    bool m_accepts = false;
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -5222,20 +5243,31 @@ struct SvaGroupProperty final {
         }
     }
     VL_UNCOPYABLE(SvaGroupProperty);
-    // Build the automata of the antecedent, if any, and the consequent, under a reject_on of
-    // rejectCondp if not nullptr. False if one is not supported, too large, or the consequent
-    // has an empty match, which no attempt can pass on.
+    // Build the automata of the antecedent, if any, and the consequent, under an abort of
+    // abortCondp if not nullptr, an accept_on if accept, else a reject_on; a consequent starting a
+    // tick after the abort over it if delayed. False if one is not supported, too large, or the
+    // consequent has an empty match, which no attempt can pass on.
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp,
-               AstNodeExpr* rejectCondp = nullptr) {
+               AstNodeExpr* abortCondp = nullptr, bool accept = false, bool delayed = false) {
         SvaGroupNfaBuilder builder;
         const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
                            || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
-        if (rejectCondp && !builder.rejectOn(rejectCondp, m_consequent)) {
+        if (delayed) {
+            m_consequent = builder.newPrefixedNfa(m_consequent);
+            if (m_consequent.m_states > SvaGroupNfaBuilder::MAX_STATES) {
+                m_overLimit = true;
+                return false;
+            }
+        }
+        if (abortCondp
+            && !(accept ? builder.acceptOn(abortCondp, m_consequent)
+                        : builder.rejectOn(abortCondp, m_consequent))) {
             m_overLimit = builder.isOverLimit();
             return false;
         }
+        m_accepts = abortCondp && accept;
         if (!antecedentp) {
             m_antecedent = builder.newTrueNfa();
         } else if (!builder.buildNfa(antecedentp, m_antecedent)) {
@@ -7805,13 +7837,16 @@ private:
     // A constant table of the automata of prop, see VlAssertAttempts::step
     static AstVarRef* newGroupTablep(FileLine* flp, const SvaGroupProperty& prop) {
         // Transitions of one source and guard, in a fixed order
-        using Key = std::tuple<bool, int, uint64_t, bool>;  // Consequent, source, guard, final
+        // Consequent, source, guard, kind: 0 to targets, 1 final, 2 accepting (see ACCEPT)
+        using Key = std::tuple<bool, int, uint64_t, int>;
         std::map<Key, uint64_t> targets;
         const auto addTrans = [&](const SvaGroupNfa& nfa, bool consequent) {
             for (const SvaGroupNfa::Trans& trans : nfa.m_trans) {
-                const bool final = trans.dst == SvaGroupNfa::FINAL;
-                const Key key{consequent, trans.src, trans.guard, final};
-                if (final) {
+                const int kind = trans.dst == SvaGroupNfa::FINAL    ? 1
+                                 : trans.dst == SvaGroupNfa::ACCEPT ? 2
+                                                                    : 0;
+                const Key key{consequent, trans.src, trans.guard, kind};
+                if (kind) {
                     targets.emplace(key, 0);
                 } else {
                     targets[key] |= 1ULL << trans.dst;
@@ -7825,19 +7860,23 @@ private:
             for (const int init : nfa.m_init) mask |= 1ULL << init;
             return mask;
         };
-        // Flags of the first header word, as VL_ATTEMPTS_NEGATED and VL_ATTEMPTS_MATCHES of
-        // VlAssertAttempts
+        // Flags of the first header word, as VL_ATTEMPTS_NEGATED, VL_ATTEMPTS_MATCHES and
+        // VL_ATTEMPTS_ACCEPTS of VlAssertAttempts
         constexpr uint64_t negatedFlag = 1ULL << 63;
         constexpr uint64_t matchesFlag = 1ULL << 62;
+        constexpr uint64_t acceptsFlag = 1ULL << 61;
         std::vector<uint64_t> words;
         words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
                         | (static_cast<uint64_t>(targets.size()) << 16)
-                        | (prop.m_negated ? negatedFlag : 0) | (prop.m_matches ? matchesFlag : 0));
+                        | (prop.m_negated ? negatedFlag : 0) | (prop.m_matches ? matchesFlag : 0)
+                        | (prop.m_accepts ? acceptsFlag : 0));
         words.push_back(initMask(prop.m_antecedent));
         words.push_back(initMask(prop.m_consequent));
         for (const auto& it : targets) {
+            // As VL_ATTEMPTS_CONSEQUENT, VL_ATTEMPTS_FINAL and VL_ATTEMPTS_ACCEPT
             words.push_back(std::get<1>(it.first) | (std::get<0>(it.first) ? 1ULL << 8 : 0)
-                            | (std::get<3>(it.first) ? 1ULL << 9 : 0));
+                            | (std::get<3>(it.first) == 1 ? 1ULL << 9 : 0)
+                            | (std::get<3>(it.first) == 2 ? 1ULL << 10 : 0));
             words.push_back(std::get<2>(it.first));
             words.push_back(it.second);
         }
@@ -12003,19 +12042,27 @@ class AssertNfaVisitor final : public VNVisitor {
         attachAttemptPassActions(assertAssertp, senTreep, signals.attemptPassCountp,
                                  signals.attemptNonvacuousPassCountp);
     }
+    // An abort over the consequent of an implication flattened, see newFlatAntecedentp
+    struct FlatConsequent final {
+        AstNodeExpr* abortCondp = nullptr;  // Condition of the abort, not owned, or nullptr
+        bool accept = false;  // The abort is an accept_on, else a reject_on
+        bool delayed = false;  // The consequent starts a tick after the abort over it
+    };
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
     // bodyp is the body of the property after the 'not's processAssertion took it to negate;
     // negated: the consequent is negated, which groups take for an implication (see
     // groupsNegate)
     // abortp: the aborts over the property of parts, which end every attempt in flight, if any
-    // rejectCondp: the condition of a reject_on over the consequent, if any
+    // flatp: of a consequent flattened, its abort and whether it starts a tick after it, see
+    // newFlatAntecedentp
     // matches: of a cover sequence, counting each match of each attempt (see
     // SvaGroupProperty::m_matches)
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp,
                             bool negated, const AstAbortOn* abortp = nullptr,
-                            AstNodeExpr* rejectCondp = nullptr, bool matches = false) {
+                            const FlatConsequent* flatp = nullptr, bool matches = false) {
+        AstNodeExpr* const abortCondp = flatp ? flatp->abortCondp : nullptr;
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         UASSERT_OBJ(!matches || countsMatches(assertp), assertp, "Matches of no cover sequence");
         if (coverp ? (coverp->isCoverSeq() && !matches) || coverp->isSeqEvent()
@@ -12023,6 +12070,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         if (parts.isFollowedBy) return false;
+        UASSERT_OBJ(!negated || !abortCondp, assertp, "Negated property of a flattened abort");
         // Of a cover sequence, a match counts as it ends, whatever the strength
         if (!matches
             && effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
@@ -12033,7 +12081,7 @@ class AssertNfaVisitor final : public VNVisitor {
         prop.m_negated = negated;
         prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
-                        bodyp, rejectCondp)) {
+                        bodyp, abortCondp, flatp && flatp->accept, flatp && flatp->delayed)) {
             // The merged automaton lowers it instead, which may not count it per attempt
             V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
             m_groupsRefused = !prop.m_overLimit;
@@ -12064,38 +12112,37 @@ class AssertNfaVisitor final : public VNVisitor {
         return parts.hasImplication && !parts.isFollowedBy;
     }
     // The antecedent, owned by the caller, of the implication of parts with the antecedents of
-    // the overlapped implications of booleans in its consequent joined to its own, as
-    // `(a ##0 c) |-> q` for `a |-> (c |-> q)`, vacuous as either antecedent has no match (IEEE
-    // 1800-2023 16.12.7, 16.14.8); and in rejectCondpr the condition of one reject_on among
-    // them, which fails an attempt of its operand on a tick its condition holds, from its start
-    // (16.12.14), also of an implication under it whose antecedent does not hold, so such an
-    // antecedent joins as `c || f`. bodyr: the consequent, then the innermost consequent;
-    // overlappedr: whether that starts on the tick the antecedent matches. Or nullptr, if the
-    // consequent has no such implication or reject.
+    // the implications of booleans in its consequent joined to its own, as `(a ##0 c) |-> q` for
+    // `a |-> (c |-> q)` and `(a ##1 c) |-> q` for `a |=> (c |-> q)`, vacuous as either antecedent
+    // has no match (IEEE 1800-2023 16.12.7, 16.14.8); and in flatr the condition of one abort
+    // among them, which ends an attempt of its operand on a tick its condition holds, from its
+    // start (16.12.14). A reject_on also fails an implication under it whose antecedent does not
+    // hold, so such an antecedent joins as `c || f`; an accept_on succeeds vacuously, as the
+    // implication does. Under the abort, the last implication may be `c |=> q`, whose consequent,
+    // starting a tick after c, is lowered as `1 ##1 q` from the tick of c, which the abort covers
+    // (flatr.delayed). bodyr: the consequent, then the innermost consequent; overlappedr: whether
+    // that starts on the tick the antecedent matches. Or nullptr, if the consequent has no such
+    // implication or abort.
     static AstNodeExpr* newFlatAntecedentp(const PropertyParts& parts, AstNodeExpr*& bodyr,
-                                           bool& overlappedr, AstNodeExpr*& rejectCondpr) {
-        rejectCondpr = nullptr;
+                                           bool& overlappedr, FlatConsequent& flatr) {
+        flatr = FlatConsequent{};
         AstNodeExpr* flatp = nullptr;
         bool overlapped = parts.isOverlapped;
         AstNodeExpr* bodyp = bodyr;
-        while (true) {
+        while (!flatr.delayed) {
             if (const AstAbortOn* const abortp = VN_CAST(bodyp, AbortOn)) {
-                if (rejectCondpr || abortp->kind().isAccept() || !isBoolean(abortp->condp())) {
-                    break;
-                }
-                rejectCondpr = abortp->condp();
+                if (flatr.abortCondp || !isBoolean(abortp->condp())) break;
+                flatr.abortCondp = abortp->condp();
+                flatr.accept = abortp->kind().isAccept();
                 bodyp = abortp->propp();
                 continue;
             }
             const AstImplication* const implp = VN_CAST(bodyp, Implication);
-            if (!implp || implp->isFollowedBy() || !implp->isOverlapped()
-                || !isBoolean(implp->lhsp())) {
-                break;
-            }
+            if (!implp || implp->isFollowedBy() || !isBoolean(implp->lhsp())) break;
             FileLine* const iflp = implp->fileline();
             AstNodeExpr* condp = implp->lhsp()->cloneTreePure(false);
-            if (rejectCondpr) {
-                condp = new AstLogOr{iflp, condp, rejectCondpr->cloneTreePure(false)};
+            if (flatr.abortCondp && !flatr.accept) {
+                condp = new AstLogOr{iflp, condp, flatr.abortCondp->cloneTreePure(false)};
                 condp->dtypeSetBit();
             }
             if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
@@ -12103,10 +12150,14 @@ class AssertNfaVisitor final : public VNVisitor {
                 = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
             flatp = new AstSExpr{iflp, flatp, delayp, condp};
             flatp->dtypeSetBit();
-            overlapped = true;
+            overlapped = implp->isOverlapped();
+            if (flatr.abortCondp && !overlapped) {
+                flatr.delayed = true;
+                overlapped = true;
+            }
             bodyp = implp->rhsp();
         }
-        if (!flatp && !rejectCondpr) return nullptr;
+        if (!flatp && !flatr.abortCondp) return nullptr;
         if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
         bodyr = bodyp;
         overlappedr = overlapped;
@@ -13098,8 +13149,8 @@ class AssertNfaVisitor final : public VNVisitor {
             && parts.seqExprp->exists([](const AstSConsRep* repp) { return repp->unbounded(); })
             && !readsTriggered(parts.seqExprp)
             && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp,
-                                  /*negated=*/false, /*abortp=*/nullptr,
-                                  /*rejectCondp=*/nullptr, /*matches=*/true)) {
+                                  /*negated=*/false, /*abortp=*/nullptr, /*flatp=*/nullptr,
+                                  /*matches=*/true)) {
             return;
         }
         // An abort over a property of a wait of no length bound, which the lowering per attempt
@@ -13117,41 +13168,41 @@ class AssertNfaVisitor final : public VNVisitor {
             if (hasUnboundedWait(operandp) && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;
-                AstNodeExpr* rejectCondp = nullptr;
+                FlatConsequent flat;
                 AstNodeExpr* flatp = nullptr;
                 if (operandParts.hasImplication && !operandParts.isFollowedBy) {
                     flatp = newFlatAntecedentp(operandParts, operandBodyp,
-                                               operandParts.isOverlapped, rejectCondp);
+                                               operandParts.isOverlapped, flat);
                     if (flatp) operandParts.triggerExprp = flatp;
                 }
                 const bool grouped
                     = !operandParts.isFollowedBy
                       && lowerAttemptGroups(assertp, operandParts, operandBodyp, senTreep,
-                                            disableExprp, false, abortp, rejectCondp);
+                                            disableExprp, false, abortp, &flat);
                 if (flatp) VL_DO_DANGLING(flatp->deleteTree(), flatp);
                 if (grouped) return;
             }
         }
-        // An implication into a reject_on, also through implications of booleans in its
+        // An implication into an abort, also through implications of booleans in its
         // consequent, of a wait of no length bound, which the lowering per attempt does not take
         // and the merged automaton merges the attempts of: attempt groups of the implication
-        // flattened, whose obligations the reject fails on a tick its condition holds (IEEE
-        // 1800-2023 16.12.7, 16.12.14); not reading a sequence's triggered state
+        // flattened, whose obligations a reject_on fails, and an accept_on ends as vacuous
+        // successes, on a tick its condition holds (IEEE 1800-2023 16.12.7, 16.12.14, 16.14.8);
+        // not reading a sequence's triggered state
         if (!negated && !propertyControlp && parts.hasImplication && !parts.isFollowedBy
             && (hasUnboundedWait(seqBodyp) || hasUnboundedWait(parts.triggerExprp))
             && !readsTriggered(seqBodyp) && !readsTriggered(parts.triggerExprp)) {
             PropertyParts flatParts = parts;
             AstNodeExpr* flatBodyp = seqBodyp;
-            AstNodeExpr* rejectCondp = nullptr;
+            FlatConsequent flat;
             AstNodeExpr* const flatp
-                = newFlatAntecedentp(parts, flatBodyp, flatParts.isOverlapped, rejectCondp);
+                = newFlatAntecedentp(parts, flatBodyp, flatParts.isOverlapped, flat);
             if (flatp) {
                 flatParts.triggerExprp = flatp;
                 flatParts.seqExprp = flatBodyp;
-                const bool grouped
-                    = rejectCondp
-                      && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep, disableExprp,
-                                            false, nullptr, rejectCondp);
+                const bool grouped = flat.abortCondp
+                                     && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep,
+                                                           disableExprp, false, nullptr, &flat);
                 VL_DO_DANGLING(flatp->deleteTree(), flatp);
                 if (grouped) return;
             }
