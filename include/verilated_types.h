@@ -4386,6 +4386,8 @@ private:
         QData m_consequentStart;  // Threads of a new obligation
         bool m_negated;  // The consequent is negated
         bool m_matches;  // Each match counts, of a cover sequence, see VL_ATTEMPTS_MATCHES
+        QData m_accepts;  // Consequent states an accept_on accepts on, see VL_ATTEMPTS_ACCEPT
+        bool m_accepting;  // Nonvacuous only by a match, see VL_ATTEMPTS_ACCEPTS
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
