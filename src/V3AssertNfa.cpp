@@ -4783,12 +4783,13 @@ class AssertNfaVisitor final : public VNVisitor {
         return ifp;
     }
 
-    // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, as
-    // many as vacuousCountp if non-null, and those of its matches, when nonvacuousMatchp holds,
-    // see newMatchPassesp
-    void splitImplicationPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
-                                     AstNodeExpr* vacuousCountp, AstNodeExpr* nonvacuousMatchp,
-                                     const MatchPasses& passes) {
+    // The pass action of assertp, taken from it, split into its vacuous successes, when
+    // vacuousp (if non-null) holds, as many as vacuousCountp if non-null, and those of its
+    // matches, when nonvacuousMatchp holds, see newMatchPassesp
+    AstNodeStmt* newVacuousSplitPassActions(AstNodeCoverOrAssert* assertp, AstNodeExpr* vacuousp,
+                                            AstNodeExpr* vacuousCountp,
+                                            AstNodeExpr* nonvacuousMatchp,
+                                            const MatchPasses& passes) {
         FileLine* const flp = assertp->fileline();
 
         AstNodeStmt* passsp = assertp->passsp()->unlinkFrBackWithNext();
@@ -4801,11 +4802,38 @@ class AssertNfaVisitor final : public VNVisitor {
                                   assertp->directive(), /*vacuous=*/true);
         }
 
-        splitsp = AstNode::addNextNull<AstNodeStmt>(
+        return AstNode::addNextNull<AstNodeStmt>(
             splitsp, newMatchPassesp(assertp, nonvacuousMatchp, passsp, passes));
+    }
+    // Split the pass action into its vacuous successes, when vacuousp (if non-null) holds, as
+    // many as vacuousCountp if non-null, and those of its matches, when nonvacuousMatchp holds,
+    // see newMatchPassesp
+    void splitImplicationPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
+                                     AstNodeExpr* vacuousCountp, AstNodeExpr* nonvacuousMatchp,
+                                     const MatchPasses& passes) {
+        AstNodeStmt* const splitsp = newVacuousSplitPassActions(assertp, vacuousp, vacuousCountp,
+                                                                nonvacuousMatchp, passes);
         // Another attempt failing on the same tick runs the fail action instead
         prependFailAction(assertp, splitsp->cloneTree(true));
         assertp->addPasssp(splitsp);
+    }
+    // A cover property runs its pass statement on a vacuous success too, but counts only its
+    // nonvacuous successes (IEEE 1800-2023 16.14.3): split its pass statement as the pass
+    // action of an assertion, and credit its coverage on a match only. Takes vacuousp,
+    // vacuousCountp and matchp, and returns its outcome, a match or a vacuous success.
+    AstNodeExpr* splitCoverPassStatements(AstCover* coverp, AstNodeExpr* vacuousp,
+                                          AstNodeExpr* vacuousCountp, AstNodeExpr* matchp,
+                                          const MatchPasses& passes) {
+        FileLine* const flp = coverp->fileline();
+        if (AstNodeStmt* const incsp = coverp->coverincsp()) {
+            incsp->unlinkFrBackWithNext();
+            coverp->addCoverincsp(new AstIf{flp, matchp->cloneTreePure(false), incsp});
+        }
+        AstNodeExpr* const outcomep
+            = new AstLogOr{flp, matchp->cloneTreePure(false), vacuousp->cloneTreePure(false)};
+        coverp->addPasssp(
+            newVacuousSplitPassActions(coverp, vacuousp, vacuousCountp, matchp, passes));
+        return outcomep;
     }
 
     // On a PropSpec-wrapped assertion whose NFA build failed with a semantic
@@ -4881,8 +4909,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // The pass action passsp of the matches matchp, gated by the control of a nonvacuous
     // success, but on a tick an accept_on accepts, by that of a vacuous one, as an attempt it
     // accepts succeeds vacuously (IEEE 1800-2023 16.14.8)
-    AstNodeStmt* newMatchPassesp(AstAssert* assertp, AstNodeExpr* matchp, AstNodeStmt* passsp,
-                                 const MatchPasses& passes) {
+    AstNodeStmt* newMatchPassesp(AstNodeCoverOrAssert* assertp, AstNodeExpr* matchp,
+                                 AstNodeStmt* passsp, const MatchPasses& passes) {
         FileLine* const flp = assertp->fileline();
         AstNodeStmt* acceptsp = nullptr;
         if (passes.acceptFirep) {
@@ -4964,6 +4992,11 @@ class AssertNfaVisitor final : public VNVisitor {
                                         const PropertyParts& parts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         if (!assertAssertp || !assertAssertp->passsp()) return false;
+        return splitsVacuousPasses(assertp, parts);
+    }
+    // Whether the vacuous successes of a property are told apart, see newVacuousCondp
+    static bool splitsVacuousPasses(const AstNodeCoverOrAssert* assertp,
+                                    const PropertyParts& parts) {
         if (!parts.hasImplication) {
             const AstImplication* const implp = abortedImplication(parts.seqExprp);
             if (!implp || !hasMultiCycleExpr(implp->lhsp())) return implp;
@@ -4994,6 +5027,17 @@ class AssertNfaVisitor final : public VNVisitor {
                                      newTypedConstp(flp, matchCountp->dtypep(), 0)};
         }
 
+        AstCover* const coverp = VN_CAST(assertp, Cover);
+        if (coverp && !countsMatches(assertp) && !coverp->isSeqEvent() && coverp->passsp()
+            && splitsVacuousPasses(assertp, parts)) {
+            AstNodeExpr* vacuousCountp;
+            if (AstNodeExpr* const vacuousp
+                = newVacuousCondp(flp, parts, senTreep, vacuousCountp)) {
+                // Takes the match, which the split pass statement tests
+                outputExprp = splitCoverPassStatements(coverp, vacuousp, vacuousCountp,
+                                                       outputExprp, passes);
+            }
+        }
         const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
         attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp, threadFailCountp,
                              false, replayPasses, splitPasssp ? MatchPasses{} : passes);
@@ -5208,6 +5252,17 @@ class AssertNfaVisitor final : public VNVisitor {
                 prop.successp = new AstLogOr{flp, lhs.successp, rhs.successp};
             }
             prop.nonvacuousp = newOrNonvacuous(flp, lhs.nonvacuousp, rhs.nonvacuousp);
+            return true;
+        }
+        // An intersect or within of Booleans matches on the tick both hold (16.9.6, 16.9.10)
+        if (VN_IS(nodep, SIntersect) || VN_IS(nodep, SWithin)) {
+            if (!buildSingleTickProp(biopp->lhsp(), lhs) || lhs.nonvacuousp
+                || !buildSingleTickProp(biopp->rhsp(), rhs) || rhs.nonvacuousp) {
+                deleteSingleTickProp(lhs);
+                deleteSingleTickProp(rhs);
+                return false;
+            }
+            prop.successp = new AstLogAnd{flp, lhs.successp, rhs.successp};
             return true;
         }
         // A side effect is left where V3AssertPre evaluates it once. An s_eventually waits for
