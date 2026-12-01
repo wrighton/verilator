@@ -33,8 +33,6 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END) d |-> (b throughout (c ##1 a)))
     passes[2]++;
   else fails[2]++;
-  // Through a ranged delay, the attempts are not told apart yet, so these counts are not checked
-  // (known limit)
   assert property (@(posedge clk) disable iff (cyc > END) d |-> ##[0:1] (b throughout c))
     passes[3]++;
   else fails[3]++;
@@ -60,6 +58,12 @@ module t (
       `checkd(fails[0], 68);
       `checkd(fails[1], 65);
       `checkd(fails[2], 85);
+`ifdef VACUOUS_OFF
+      `checkd(passes[3], 45);
+`else
+      `checkd(passes[3], 151);
+`endif
+      `checkd(fails[3], 50);
       `checkd(covers[0], passes[0]);
       `checkd(covers[1], passes[1]);
       $write("*-* All Finished *-*\n");
