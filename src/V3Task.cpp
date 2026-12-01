@@ -394,10 +394,12 @@ private:
                 const AstVar* const portp = itr.first;
                 const AstArg* const argp = itr.second;
                 if (const AstNodeExpr* const pinp = argp->exprp()) {
-                    // A function cannot suspend (IEEE 1800-2023 13.4), so no other process
-                    // reuses the temporaries capturing the location's indices while needed
+                    // The reference stays bound to the location at the call (IEEE 1800-2023
+                    // 13.5.2), also in a task that suspends: the inlined call keeps the
+                    // location's indices and handles in variables of the process or call it
+                    // is in (refPinLocation)
                     if ((portp->isRef() || portp->isConstRef()) && !VN_IS(pinp, VarRef)
-                        && !(nodep->taskp()->verilogFunction() && isInlinableRefPin(pinp))) {
+                        && !isInlinableRefPin(pinp)) {
                         UINFO(9, "No function inline due to ref " << pinp);
                         taskVtxp->noInline(true);
                     }
@@ -793,37 +795,43 @@ class TaskVisitor final : public VNVisitor {
         m_scopep->addVarsp(newvscp);
         return newvscp;
     }
-    // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
-    AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
-                                const std::string& suffix) {
+    // Create variable of type 'dtypep' for the call 'refp', named after the called task and
+    // 'suffix', of the process or call the call is in
+    AstVarScope* createCallVarScope(const AstNodeFTaskRef* refp, FileLine* flp,
+                                    AstNodeDType* dtypep, const std::string& suffix) {
         const std::string name = refp->taskp()->shortName() + suffix;
-        AstVarScope* newvscp = nullptr;
         if (m_forkItemp) {
             // Each process the fork item starts, such as in a loop, has its own automatic
             // variables (IEEE 1800-2023 9.3.2), so make them variables of the fork item
-            newvscp = createLocalVarScope(
-                invarp->fileline(), "__Vforkitem_" + name + "_" + std::to_string(m_forkVarNum++),
-                invarp->dtypep());
+            AstVarScope* const newvscp = createLocalVarScope(
+                flp, "__Vforkitem_" + name + "_" + std::to_string(m_forkVarNum++), dtypep);
             m_forkItemp->addDeclsp(newvscp->varp());
             ++m_statForkItemVars;
-        } else if (m_cfuncp) {
+            return newvscp;
+        }
+        if (m_cfuncp) {
             // Each call has its own automatic variables (IEEE 1800-2023 6.21), and the variables
             // left in a task are automatic, as V3Begin moved the static ones out of it. So in a
             // function make them locals. A module or class variable would be shared by calls
             // running at the same time, or recursively, and one in a class would be in every
             // object.
-            newvscp
-                = createFuncVar(m_cfuncp, "__Vauto_" + name + "_" + std::to_string(m_autoVarNum++),
-                                invarp->dtypep());
             ++m_statAutoLocals;
-        } else {
-            // Create under the scope of the caller, rather than that of the task, for cache
-            // locality. Share the variable with the other scopes of the module, so the same calls
-            // in instances use the same variables
-            V3SharedTmps& tmps = VN_IS(refp, FuncRef) ? m_funcTmps : m_taskTmps;
-            newvscp = tmps.make(invarp->fileline(), m_scopep, invarp->dtypep(), name);
-            newvscp->varp()->funcLocal(false);
+            return createFuncVar(m_cfuncp,
+                                 "__Vauto_" + name + "_" + std::to_string(m_autoVarNum++), dtypep);
         }
+        // Create under the scope of the caller, rather than that of the task, for cache
+        // locality. Share the variable with the other scopes of the module, so the same calls
+        // in instances use the same variables
+        V3SharedTmps& tmps = VN_IS(refp, FuncRef) ? m_funcTmps : m_taskTmps;
+        AstVarScope* const newvscp = tmps.make(flp, m_scopep, dtypep, name);
+        newvscp->varp()->funcLocal(false);
+        return newvscp;
+    }
+    // Create variable for 'invarp' of the call 'refp', named after the called task and 'suffix'
+    AstVarScope* createVarScope(const AstNodeFTaskRef* refp, AstVar* invarp,
+                                const std::string& suffix) {
+        AstVarScope* const newvscp
+            = createCallVarScope(refp, invarp->fileline(), invarp->dtypep(), suffix);
         AstVar* const newvarp = newvscp->varp();
         newvarp->propagateAttrFrom(invarp);
         newvarp->lifetime(invarp->lifetime());
@@ -871,13 +879,12 @@ class TaskVisitor final : public VNVisitor {
         }
         return locp;
     }
-    // Replace 'exprp' with a temporary assigned after 'beginp'
+    // Replace 'exprp' with a temporary assigned after 'beginp', of the process or call, as a
+    // suspended task keeps it while others run the same code
     void captureRefPinPart(const AstNodeFTaskRef* refp, AstNodeExpr* exprp, AstNode* beginp) {
         if (VN_IS(exprp, Const)) return;
         FileLine* const flp = exprp->fileline();
-        V3SharedTmps& tmps = VN_IS(refp, FuncRef) ? m_funcTmps : m_taskTmps;
-        AstVarScope* const vscp
-            = tmps.make(flp, m_scopep, exprp->dtypep(), refp->taskp()->shortName() + "__Vref");
+        AstVarScope* const vscp = createCallVarScope(refp, flp, exprp->dtypep(), "__Vref");
         vscp->varp()->isInternal(true);
         exprp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
         beginp->addNextHere(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, exprp});
