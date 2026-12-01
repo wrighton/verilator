@@ -120,9 +120,10 @@
                                              : ... Right-hand data type: 'string'
   109 |     fq2 = {sv, q};
       |            ^~
-%Error: t/t_unpacked_concat_item_bad.v:110:11: Unpacked array concatenation item is neither an element nor an array of elements of its target (IEEE 1800-2023 10.10)
-                                             : ... Element data type: 'int$[]'
-                                             : ... Item data type: 'int'
+%Error: t/t_unpacked_concat_item_bad.v:110:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)
+                                             : ... note: In instance 't'
+                                             : ... Left-hand data type: 'int$[]'
+                                             : ... Right-hand data type: 'int'
   110 |     df = {x, dd};
       |           ^
 %Error: t/t_unpacked_concat_item_bad.v:111:11: Illegal assignment: types are not assignment compatible (IEEE 1800-2023 7.6)

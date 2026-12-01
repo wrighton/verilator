@@ -5491,7 +5491,7 @@ class ConstVisitor final : public VNVisitor {
             const AstNodeDType* const srcDTypep = srcp->dtypep()->skipRefp();
             AstNodeDType* const dstDTypep = nodep->dtypep()->skipRefp();
             if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType))
-                && VN_IS(dstDTypep, QueueDType)) {
+                && (VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType))) {
                 const uint32_t blockSize = streamBlockSize(streamp);
                 int srcElementBits = 0;
                 if (const AstNodeDType* const elemDtp = srcDTypep->subDTypep()) {
@@ -5502,9 +5502,12 @@ class ConstVisitor final : public VNVisitor {
                     dstElementBits = elemDtp->width();
                 }
                 streamp->unlinkFrBack();
+                // A cast of a whole number of target elements needs no check
+                const bool castWhole
+                    = nodep->castWhole() && dstElementBits && srcElementBits % dstElementBits;
                 AstNodeExpr* newp = new AstCvtArrayToArray{
-                    srcp->fileline(), srcp->unlinkFrBack(), dstDTypep,     isReverse,
-                    blockSize,        dstElementBits,       srcElementBits};
+                    srcp->fileline(), srcp->unlinkFrBack(), dstDTypep, isReverse, blockSize,
+                    dstElementBits,   srcElementBits,       false,     castWhole};
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(streamp), streamp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);

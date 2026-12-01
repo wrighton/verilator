@@ -1,6 +1,6 @@
-%Error-UNSUPPORTED: t/t_let_unsup.v:16:11: Unsupported: static cast to 'int$[]' from 'byte$[]'
+%Error-UNSUPPORTED: t/t_let_unsup.v:20:11: Unsupported: bit-stream cast to 'struct t.str_t' from 'struct t.s16_t', involving a class object, string, or dynamically sized array.
                                          : ... note: In instance 't'
-   16 |     if (H(dyn) != (30 + 1)) $stop;
+   20 |     if (H(s16) != 2) $stop;
       |           ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to

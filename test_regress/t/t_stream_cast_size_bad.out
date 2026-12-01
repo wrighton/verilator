@@ -1,0 +1,14 @@
+%Error: t/t_stream_cast_size_bad.v:14:18: Bit-stream cast of 12 bits to 'byte$[$]' is not a whole number of its 8-bit elements (IEEE 1800-2023 6.24.3).
+                                        : ... note: In instance 't'
+   14 |     bq = byte_q_t'(12'habc);
+      |                  ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_stream_cast_size_bad.v:15:19: Bit-stream cast of 24 bits to 'shortint$[$]' is not a whole number of its 16-bit elements (IEEE 1800-2023 6.24.3).
+                                        : ... note: In instance 't'
+   15 |     sq = short_q_t'(24'habcdef);
+      |                   ^
+%Error: t/t_stream_cast_size_bad.v:16:18: Bit-stream cast of 12 bits to 'byte$[$]' is not a whole number of its 8-bit elements (IEEE 1800-2023 6.24.3).
+                                        : ... note: In instance 't'
+   16 |     bq = byte_q_t'({<<4{12'habc}});
+      |                  ^
+%Error: Exiting due to
