@@ -87,4 +87,10 @@ module t;
     return rec_a(x);
   endfunction
   always @* g = rec_a(a);
+
+  // One reading the time waits on what it reads, so is fine
+  time h;
+  always @* begin
+    #1 h = $time + 64'(a);
+  end
 endmodule
