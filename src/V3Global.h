@@ -113,6 +113,8 @@ class V3Global final {
     bool m_usesStdPackage = false;  // Design uses the std package
     bool m_usesSuspendableExports = false;  // Design uses timing constructs in suspendable exports
                                             // (implies m_usesTiming)
+    bool m_usesTimingControlExports = false;  // Design has exports that may suspend at a timing
+                                              // control (implies m_usesSuspendableExports)
     bool m_usesTiming = false;  // Design uses timing constructs
     bool m_usesForce = false;  // Design uses force/release statements
     bool m_usesZeroDelay = false;  // Design uses #0 delay (or non-constant delay)
@@ -221,6 +223,8 @@ public:
     void setUsesStdPackage() { m_usesStdPackage = true; }
     bool usesSuspendableExports() const { return m_usesSuspendableExports; }
     void setUsesSuspendableExports() { m_usesSuspendableExports = true; }
+    bool usesTimingControlExports() const { return m_usesTimingControlExports; }
+    void setUsesTimingControlExports() { m_usesTimingControlExports = true; }
     bool usesTiming() const { return m_usesTiming; }
     void setUsesTiming() { m_usesTiming = true; }
     bool usesZeroDelay() const { return m_usesZeroDelay; }
