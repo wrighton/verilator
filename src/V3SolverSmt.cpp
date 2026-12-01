@@ -3096,6 +3096,7 @@ public:
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
+    int m_distOffsetNum = 0;  // Dist range offset temporary counter within a class
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
@@ -3694,7 +3695,22 @@ class SolverSmtLowering final : public V3SolverLowering {
         } else {
             offsetp = new AstModDiv{fl, offsetp, rangeSzp};
         }
-        offsetp = new AstCCast{fl, offsetp, distWidth};
+        if (distWidth > VL_QUADSIZE) {
+            // Evaluate the offset once, as wide expansion would evaluate it per word. A C cast
+            // is only to a basic C type, so the offset is zero extended.
+            const std::string id = cvtToStr(m_distOffsetNum++);
+            AstVar* const offsetVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vdist_offset" + id,
+                                                  distp->findUInt64DType()};
+            offsetVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstBegin* const blockp = new AstBegin{fl, "__Vdist_offset_block" + id, nullptr, true};
+            blockp->addDeclsp(offsetVarp);
+            blockp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, offsetVarp, VAccess::WRITE}, offsetp});
+            AstNodeExpr* const readp = new AstVarRef{fl, offsetVarp, VAccess::READ};
+            offsetp = new AstExprStmt{fl, blockp, new AstExtend{fl, readp, distWidth}};
+        } else {
+            offsetp = new AstCCast{fl, offsetp, distWidth};
+        }
         AstNodeExpr* const valuep = new AstAdd{fl, irp->lhsp()->cloneTreePure(false), offsetp};
         AstNodeExpr* const eqp = new AstEq{fl, distExprCopyp, valuep};
         eqp->user1(true);
@@ -4115,6 +4131,7 @@ public:
     AstNodeExpr* lowerClassRandomize(AstClass* nodep, AstFunc* randomizep,
                                      AstVar* randModeVarp) override {
         m_distNum = 0;
+        m_distOffsetNum = 0;
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* beginValp = nullptr;
         AstVar* genp = SmtUtil::getRandomGenerator(nodep);
