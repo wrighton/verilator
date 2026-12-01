@@ -6160,7 +6160,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // Recurse..., backward as must do packages before using packages
         iterateChildrenBackwardsConst(nodep);
     }
-    void visit(AstTypeTable*) override {}
+    void visit(AstTypeTable* nodep) override {
+        // A type parameter's value V3Param moved here still has a modport to link
+        for (AstNode* typep = nodep->typesp(); typep; typep = typep->nextp()) {
+            if (AstIfaceRefDType* const irefp = VN_CAST(typep, IfaceRefDType)) iterate(irefp);
+        }
+    }
     // The scope for the internal cover sequence of the sequence method of refp: the
     // innermost of the current module and the generate blocks enclosing the method that
     // declares the sequence or a variable the instance references, or holds the loop of a
