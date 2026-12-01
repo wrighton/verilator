@@ -9834,6 +9834,10 @@ public:
 // Top-level visitor
 
 class AssertNfaVisitor final : public VNVisitor {
+    // Attempt groups refused the property last offered to them, not for a limit
+    bool m_groupsRefused = false;
+    // The lowering per attempt, over its limits, left a pass action to the merged automaton
+    bool m_passOverLimit = false;
     // STATE
     AstNodeModule* m_modp = nullptr;  // Current module being processed
     AstClocking* m_defaultClockingp = nullptr;  // Default clocking
@@ -10862,8 +10866,10 @@ class AssertNfaVisitor final : public VNVisitor {
         return node.rhsp ? findOverLimit(*node.rhsp) : nullptr;
     }
     // Sets errored if reporting an error
+    // passOverLimitr: set if over its limits it leaves a pass action to the merged automaton
     static std::unique_ptr<SvaAttemptNode> attemptTree(const AstNodeCoverOrAssert* assertp,
-                                                       AstNodeExpr* bodyp, bool& errored) {
+                                                       AstNodeExpr* bodyp, bool& errored,
+                                                       bool& passOverLimitr) {
         // A subroutine call of a match item or a future value is not on a tick of the attempt,
         // and a cover sequence counts each match. A local variable read is a sampled value of
         // a fixed number of ticks before (see AssertNfaMatchItemVisitor), the same for all the
@@ -10905,6 +10911,8 @@ class AssertNfaVisitor final : public VNVisitor {
             // The NFA lowering of an implication with an antecedent of variable length gives
             // the attempts in flight one state, so where another property operator needs the
             // outcome of each attempt, it is unsupported; a pass action it takes as before
+            // A pass action the merged automaton would run at each match, see processAssertion
+            if (mergedTakes && passAttempts) passOverLimitr = true;
             if (limitp != treep.get() && !mergedTakes) {
                 const AstImplication* const implp = limitp->overLimitp;
                 std::string limit = "of more than "
@@ -10931,6 +10939,7 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (treep->latency > SvaAttemptNode::MAX_LATENCY) {
             V3Stats::addStatSum("Assertions, NFA per-attempt properties over width limit", 1);
+            if (mergedTakes && passAttempts) passOverLimitr = true;
             return nullptr;
         }
         return treep;
@@ -11249,6 +11258,7 @@ class AssertNfaVisitor final : public VNVisitor {
                         bodyp)) {
             // The merged automaton lowers it instead, which may not count it per attempt
             V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
+            m_groupsRefused = !prop.m_overLimit;
             if (prop.m_overLimit) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
                                          " property exceeds the limits of their states; its"
@@ -11668,6 +11678,7 @@ class AssertNfaVisitor final : public VNVisitor {
         FileLine* const flp = assertp->fileline();
 
         bool attemptErrored = false;
+        m_passOverLimit = false;
         // The lowering per attempt takes the empty match of a repetition next to a cycle delay
         // as an alternative of the sequence (IEEE 1800-2023 16.9.2.1)
         AstNodeExpr* expandedp = nullptr;
@@ -11687,7 +11698,7 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
         if (expandedp) {
-            attemptTreep = attemptTree(assertp, expandedp, attemptErrored);
+            attemptTreep = attemptTree(assertp, expandedp, attemptErrored, m_passOverLimit);
             if (attemptTreep) {
                 AstNodeExpr* const oldp = propp->propp();
                 oldp->replaceWith(expandedp);
@@ -11697,7 +11708,7 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
         if (!attemptTreep && !attemptErrored) {
-            attemptTreep = attemptTree(assertp, propp->propp(), attemptErrored);
+            attemptTreep = attemptTree(assertp, propp->propp(), attemptErrored, m_passOverLimit);
         }
         if (const std::unique_ptr<SvaAttemptNode> treep = std::move(attemptTreep)) {
             finishAttemptDirective(
@@ -11722,11 +11733,49 @@ class AssertNfaVisitor final : public VNVisitor {
             = negated && (!isBoolean(seqBodyp) || countsPasses)
               && (countsPasses || !(VN_IS(seqBodyp, Until) || VN_IS(seqBodyp, Eventually))
                   || !oneThreadPerAttempt(parts.triggerExprp, false));
-        if ((!negated || groupsNegate(parts)) && !propertyControlp
-            && (negatedGroups
-                || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
-                                      coverp != nullptr, assertAssertp != nullptr))
+        m_groupsRefused = false;
+        const bool groupsPicked
+            = (!negated || groupsNegate(parts)) && !propertyControlp
+              && (negatedGroups
+                  || needsAttemptGroups(parts, seqBodyp, assertAssertp && assertAssertp->passsp(),
+                                        coverp != nullptr, assertAssertp != nullptr));
+        if (groupsPicked
             && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp, negated)) {
+            return;
+        }
+        // The merged automaton does not count apart the attempts of what attempt groups refuse:
+        // the obligations of an implication in the consequent, after an antecedent of several
+        // matches or with pass actions or a cover counted by attempt (IEEE 1800-2023 16.12.7),
+        // and a pass action the lowering per attempt left, which would run at each match of
+        // its consequent (16.14.1)
+        const AstImplication* nestedp = nullptr;
+        if (groupsPicked && m_groupsRefused && !negated && parts.hasImplication
+            && !parts.isFollowedBy) {
+            const AstNodeExpr* consequentp = seqBodyp;
+            while (const AstSClocked* const clockedp = VN_CAST(consequentp, SClocked)) {
+                consequentp = clockedp->exprp();
+            }
+            nestedp = VN_CAST(consequentp, Implication);
+        }
+        // Of a repetition range: the ring buffer of a ranged delay counts its passes by attempt
+        const bool passOverLimit
+            = m_passOverLimit && seqBodyp->exists([](const AstSConsRep* repp) {
+                  return repp->maxCountp() || repp->unbounded();
+              });
+        m_passOverLimit = false;
+        if (nestedp || passOverLimit) {
+            if (nestedp) {
+                nestedp->v3warn(E_UNSUPPORTED, "Unsupported: implication in the consequent of an"
+                                               " implication whose attempts are counted apart"
+                                               " (IEEE 1800-2023 16.12.7).");
+            } else {
+                assertp->v3warn(E_UNSUPPORTED,
+                                "Unsupported: pass action of an implication whose consequent has"
+                                " several match lengths, past the limits of telling its attempts"
+                                " apart (IEEE 1800-2023 16.14.1).");
+            }
+            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+            replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
         }
 
