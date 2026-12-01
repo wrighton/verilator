@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:16:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   16 |     force arr = '{f(a), 8'h2, f(8'h5)};
+      |     ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
