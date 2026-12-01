@@ -4830,7 +4830,29 @@ class AssertNfaVisitor final : public VNVisitor {
         return parts.hasImplication
                && (facts.throughoutAfterRange || facts.throughoutOverRepRange);
     }
-
+    // Fuse into the antecedent of the implication of partsr the antecedents of the implications
+    // at the top of its consequent, while fuses holds of them: `(a ##0 s) |-> p` for
+    // `a |-> (s |-> p)`, and `(a ##1 s) |-> p` for `a |=> (s |-> p)`, vacuous as the antecedent
+    // of either does not match (IEEE 1800-2023 16.12.7). Returns the fused antecedent, which
+    // the caller owns, or nullptr if none is fused.
+    template <typename T_Fuses>
+    static AstNodeExpr* fuseAntecedents(PropertyParts& partsr, const T_Fuses& fuses) {
+        AstNodeExpr* triggerp = nullptr;
+        while (const AstImplication* const implp = VN_CAST(partsr.seqExprp, Implication)) {
+            if (!fuses(implp)) break;
+            FileLine* const flp = implp->fileline();
+            AstDelay* const delayp
+                = new AstDelay{flp, new AstConst{flp, partsr.isOverlapped ? 0U : 1U}, true};
+            triggerp = new AstSExpr{
+                flp, triggerp ? triggerp : partsr.triggerExprp->cloneTreePure(false), delayp,
+                implp->lhsp()->cloneTreePure(false)};
+            triggerp->dtypeSetBit();
+            partsr.triggerExprp = triggerp;
+            partsr.isOverlapped = implp->isOverlapped();
+            partsr.seqExprp = implp->rhsp();
+        }
+        return triggerp;
+    }
     // Whether the attempts that an abort in the consequent of the implication of parts ends are
     // counted as those of an abort of the property, see abortCountingAttempts. They are not
     // those: the abort starts with the consequent, on each match of the antecedent, and an
@@ -4876,11 +4898,6 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         return countsAbortAttempts(abortp);
-    }
-    // True if nodep is an implication into an implication
-    static bool nestedImplication(const AstNodeExpr* nodep) {
-        const AstImplication* const implp = VN_CAST(nodep, Implication);
-        return implp && VN_IS(implp->rhsp(), Implication);
     }
     // True if the attempts in flight of the property under abortp are each one thread of the
     // automaton, as of a fixed delay chain or an implication of two, the last of which may end
@@ -5408,14 +5425,10 @@ class AssertNfaVisitor final : public VNVisitor {
                                    new AstLogAnd{flp, passes.acceptFirep->cloneTreePure(false),
                                                  passes.acceptMatchp->cloneTreePure(false)}};
             }
-            // Credited on no tick an accept_on accepts the attempts (IEEE 1800-2023 16.14.8),
-            // but over an implication into an implication, whose vacuous successes of the inner
-            // one the automaton counts as matches, as before (known limit)
-            const AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
+            // Credited on no tick an accept_on accepts the attempts (IEEE 1800-2023 16.14.8)
             AstNodeExpr* const creditp
-                = passes.acceptFirep && !(abortp && nestedImplication(abortp->propp()))
-                      ? new AstLogNot{flp, passes.acceptFirep->cloneTreePure(false)}
-                      : nullptr;
+                = passes.acceptFirep ? new AstLogNot{flp, passes.acceptFirep->cloneTreePure(false)}
+                                     : nullptr;
             bool splitPasssp = false;
             if (coverp->passsp() && splitsVacuousPasses(assertp, parts)) {
                 AstNodeExpr* vacuousCountp;
@@ -6380,22 +6393,9 @@ class AssertNfaVisitor final : public VNVisitor {
                 bodyp = implp->rhsp();
             }
             if (VN_IS(bodyp, Until)) {
-                flatTriggerp = parts.triggerExprp->cloneTreePure(false);
-                bool overlapped = parts.isOverlapped;
-                AstNodeExpr* groupBodyp = seqBodyp;
-                while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
-                    FileLine* const iflp = implp->fileline();
-                    AstDelay* const delayp
-                        = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
-                    flatTriggerp = new AstSExpr{iflp, flatTriggerp, delayp,
-                                                implp->lhsp()->cloneTreePure(false)};
-                    flatTriggerp->dtypeSetBit();
-                    overlapped = implp->isOverlapped();
-                    groupBodyp = implp->rhsp();
-                }
-                groupParts.triggerExprp = flatTriggerp;
-                groupParts.isOverlapped = overlapped;
-                groupParts.seqExprp = groupBodyp;
+                flatTriggerp = fuseAntecedents(groupParts, [](const AstImplication* implp) {
+                    return !implp->isFollowedBy();
+                });
             }
         }
         // A strong until as a branch of a property if/else, whose pending attempts at the end
@@ -6430,7 +6430,21 @@ class AssertNfaVisitor final : public VNVisitor {
                       : coversProperty(assertp)
                             && (nestedAborts || !countsAbortAttempts(groupAbortp)
                                 || abortMatchesApart(groupAbortp)));
-        if (abortGroups) groupParts = decomposeProperty(abortedp);
+        if (abortGroups) {
+            groupParts = decomposeProperty(abortedp);
+            // An implication into implications of boolean antecedents under aborts is that of
+            // their antecedents, fused as above, which attempt groups lower
+            if (groupParts.hasImplication && !groupParts.isFollowedBy) {
+                AstNodeExpr* const triggerp
+                    = fuseAntecedents(groupParts, [](const AstImplication* implp) {
+                          return !implp->isFollowedBy() && !hasMultiCycleExpr(implp->lhsp());
+                      });
+                if (triggerp) {
+                    UASSERT_OBJ(!flatTriggerp, assertp, "Flattened twice");
+                    flatTriggerp = triggerp;
+                }
+            }
+        }
         // An assertion that had first_match may take attempt groups: its first_match is lowered
         // to a sequence ending only at its first match, or removed where that decides as well.
         // A cover with a pass statement takes them where an assertion with a pass action does,
