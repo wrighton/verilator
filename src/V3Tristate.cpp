@@ -2686,8 +2686,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;  // no tristates in either expression, so nothing to do
             }
             m_tgraph.didProcess(nodep);
-            AstNodeExpr* en1p = getEnp(expr1p);
-            AstNodeExpr* en2p = getEnp(expr2p);
             // That is only for those conditions: an operator gives x, never z, for a z operand
             // (IEEE 1800-2023 11.4), so without a z constant operand the result is driven
             const auto isZConst = [](const AstNodeExpr* exprp) {
@@ -2695,13 +2693,17 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return constp && constp->num().hasZ();
             };
             if (!isZConst(expr1p) && !isZConst(expr2p)) {
-                VL_DO_DANGLING(pushDeletep(en1p), en1p);
-                VL_DO_DANGLING(pushDeletep(en2p), en2p);
+                for (AstNodeExpr* const exprp : {expr1p, expr2p}) {
+                    if (AstNode* const enp = exprp->user1p()) {
+                        exprp->user1p(nullptr);
+                        VL_DO_DANGLING(pushDeletep(enp), enp);
+                    }
+                }
                 nodep->user1p(newAllZerosOrOnes(nodep, true));
-                expr1p->user1p(nullptr);
-                expr2p->user1p(nullptr);
                 return;
             }
+            AstNodeExpr* en1p = getEnp(expr1p);
+            AstNodeExpr* en2p = getEnp(expr2p);
             AstNodeExpr* subexpr1p = expr1p->cloneTreePure(false);
             AstNodeExpr* subexpr2p = expr2p->cloneTreePure(false);
             if (isAnd) {
