@@ -11052,9 +11052,15 @@ class AssertNfaVisitor final : public VNVisitor {
         // merged automaton runs at each match, not once at the first match of an attempt (IEEE
         // 1800-2023 16.12.6, 16.14.1)
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        // The merged automaton keeps a property reading a sequence's triggered state, which
+        // it reads on the tick of the attempt as set there (IEEE 1800-2023 16.13.6); the
+        // values this lowering keeps are sampled before it is set
         const bool passAttempts = assertAssertp && assertAssertp->passsp()
                                   && treep->kind == SvaAttemptNode::Kind::IMPLICATION
-                                  && treep->lhsp && isVarLenSequence(*treep->lhsp);
+                                  && treep->lhsp && isVarLenSequence(*treep->lhsp)
+                                  && !bodyp->exists([](const AstCMethodHard* methodp) {
+                                         return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
+                                     });
         const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (cover || !implications || (!other && implications < 2))
