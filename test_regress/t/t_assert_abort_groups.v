@@ -13,13 +13,14 @@
 // flight, accepting or rejecting it, and each attempt otherwise passes, vacuously too, or
 // fails once (IEEE 1800-2023 16.12.7, 16.12.14, 16.14.1), running the action if on when it
 // started (20.11). An accepted attempt succeeds vacuously (16.14.8). Of nested aborts, the
-// outermost holding decides. The counts are those of a per-attempt reference.
+// outermost holding decides. Of their negation, an accepted attempt fails and a rejected one
+// passes vacuously (16.12.3). The counts are those of a per-attempt reference.
 
 module t (
     input clk
 );
   localparam int TICKS = 220;
-  localparam int N = 10;
+  localparam int N = 13;
   localparam int PASS_OFF = 40;
   localparam int PASS_ON = 80;
   localparam int FAIL_OFF = 90;
@@ -75,6 +76,12 @@ module t (
   else ++fails[8];
   assert property (@(posedge clk) reject_on (pe) accept_on (pr) (pa ##1 pb)) ++passes[9];
   else ++fails[9];
+  assert property (@(posedge clk) not reject_on (pr) (pa |=> pb)) ++passes[10];
+  else ++fails[10];
+  assert property (@(posedge clk) not accept_on (pr) (pa |=> pb)) ++passes[11];
+  else ++fails[11];
+  assume property (@(posedge clk) not reject_on (pr) (pa |=> pb)) ++passes[12];
+  else ++fails[12];
 
   // Sampled values of each tick
   bit ah[TICKS + 4], dh[TICKS + 4], eh[TICKS + 4], rh[TICKS + 4], qh[TICKS + 4];
@@ -125,6 +132,16 @@ module t (
       t = s + 1;
       return int'(pbh[t]);
     end
+    if (p >= 10) begin
+      // Of the negation: the inner accepted or passing fails it, rejected or failing passes it
+      for (t = s; t <= s + 1; ++t) begin
+        if (t >= n) return -1;
+        if (prh[t]) return p == 11 ? 0 : 2;
+        if (t == s && !pah[t]) return 0;
+      end
+      t = s + 1;
+      return pbh[t] ? 0 : 1;
+    end
     if (p == 6) begin
       t = s;
       if (rh[t]) return 2;
@@ -151,7 +168,7 @@ module t (
 
   // True if the action of property p of the outcome is on for the attempt started on tick s
   function automatic bit actionOn(int p, int s, int outc);
-    if (p != 3 && p != 4 && p != 7) return 1;
+    if (p != 3 && p != 4 && p != 7 && p != 12) return 1;
     if (outc == 2 && s >= VACUOUS_OFF && s < VACUOUS_ON) return 0;
     if (outc != 0) return s < PASS_OFF || s >= PASS_ON;
     return s < FAIL_OFF || s >= FAIL_ON;
