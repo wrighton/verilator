@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // An accept_on accepting attempts waiting in a range runs the pass action for each, as do the
-// attempts completing together in the range (IEEE 1800-2023 16.12.14, 16.14.1).
+// attempts completing together in the range, also under a reject_on
+// (IEEE 1800-2023 16.12.14, 16.14.1).
 
 module t;
   bit clk = 0;
@@ -41,6 +42,12 @@ module t;
   else;
   assert property (@(posedge clk) sync_accept_on (r2) (b ##[1:2] a2)) ++seqCompletedPasses;
   else;
+  int rejectCompletedPasses = 0;
+  int seqRejectCompletedPasses = 0;
+  assert property (@(posedge clk) reject_on (r2) (e |-> (b ##[1:2] a2))) ++rejectCompletedPasses;
+  else;
+  assert property (@(posedge clk) sync_reject_on (r2) (b ##[1:2] a2)) ++seqRejectCompletedPasses;
+  else;
 
   initial begin
     repeat (4) @(posedge clk);
@@ -50,6 +57,8 @@ module t;
     `checkd(seqPasses, 3);
     `checkd(completedPasses, 4);
     `checkd(seqCompletedPasses, 2);
+    `checkd(rejectCompletedPasses, 4);
+    `checkd(seqRejectCompletedPasses, 2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
