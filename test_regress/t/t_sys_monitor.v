@@ -10,11 +10,11 @@ module t (
 
   int cyc = 0;
 
-  function automatic int monitor_func2(input int di);
+  function static int monitor_func2(input int di);
     $monitor("[%0t] func2 di=%0d", $time, di);
     return di;
   endfunction
-  function automatic int monitor_func(input int di);
+  function static int monitor_func(input int di);
     $monitor("[%0t] func di=%0d", $time, di);
     return di;
   endfunction
