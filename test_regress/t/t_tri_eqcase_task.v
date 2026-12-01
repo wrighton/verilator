@@ -16,6 +16,17 @@ module sub (
 );
 endmodule
 
+// An input port not read in its module
+module lin (
+    input wire [2:0] i
+);
+endmodule
+
+module lin32 (
+    input bit [31:0] i
+);
+endmodule
+
 // Compares its own port in a function, called from another module
 module port_fn (
     input wire [3:0] p
@@ -31,6 +42,16 @@ module t;
   sub u (n);
   wire [3:0] pv = 4'b0011;
   port_fn u_pf (pv);
+  // A port of another instance compares as its connection drives it
+  logic [2:0] lvar = 3'b010;
+  wire [2:0] lw = lvar;
+  lin u_lin (lw);
+  lin u_lin_nc (.i());
+  byte q[$] = '{8'h01, 8'h02, 8'h03, 8'h04};
+  lin32 u_lin_q (.i({>>{q}}));
+  function automatic bit p1_is_z();
+    return u.p[1] === 1'bz;
+  endfunction
 
   // A variable holds no z
   logic [6:0] var_v = 7'h35;
@@ -75,6 +96,12 @@ module t;
     `checkh(nested_not_both_z(), 1'b0);
     `checkh(late_is_z(), 1'b1);
     `checkh(p_is_driven(), 1'b0);
+    `checkh(p1_is_z(), 1'b1);
+    `checkh(u.p[1] === 1'bz, 1'b1);
+    `checkh(u_lin.i === 3'bzzz, 1'b0);
+    `checkh(u_lin.i[0] === 1'bz, 1'b0);
+    `checkh(u_lin_nc.i === 3'bzzz, 1'b1);
+    `checkh(u_lin_q.i === 32'h01020304, 1'b1);
     check_static();
     `checkh(task_is_z, 1'b1);
     check_automatic(is_z);
@@ -85,6 +112,8 @@ module t;
     `checkh(nested_not_both_z(), 1'b1);
     `checkh(late_is_z(), 1'b0);
     `checkh(p_is_driven(), 1'b1);
+    `checkh(p1_is_z(), 1'b0);
+    `checkh(u.p[1] === 1'bz, 1'b0);
     check_static();
     `checkh(task_is_z, 1'b0);
     check_automatic(is_z);
