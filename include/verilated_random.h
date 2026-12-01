@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <unordered_map>
 #include <unordered_set>
 
 //=============================================================================
@@ -113,7 +114,7 @@ public:
         return arr_vars.find(base_name + "0") != arr_vars.end();
     }
 };
-// SMT key width per associative-array level (string = 128, integral = 8 * sizeof).
+// SMT key width per associative-array level (string = 64, its ordinal; integral = 8 * sizeof).
 template <typename T>
 struct VlRandomAssocKeyWidths final {
     static void push(std::vector<size_t>&) {}
@@ -121,7 +122,7 @@ struct VlRandomAssocKeyWidths final {
 template <typename T_Key, typename T_Value>
 struct VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value>> final {
     static void push(std::vector<size_t>& widths) {
-        widths.push_back(std::is_same<T_Key, std::string>::value ? 128 : sizeof(T_Key) * 8);
+        widths.push_back(std::is_same<T_Key, std::string>::value ? 64 : sizeof(T_Key) * 8);
         VlRandomAssocKeyWidths<T_Value>::push(widths);
     }
 };
@@ -275,6 +276,10 @@ class VlRandomizer VL_NOT_FINAL {
     const VlQueue<CData>* m_randmodep = nullptr;  // rand_mode state;
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
+    // String keys of associative arrays, numbered as met, see stringKeyOrdinal. Kept for the
+    // randomizer's life, as registrations and constraints of different calls must agree, so it
+    // holds every distinct key the randomizer has met.
+    std::unordered_map<std::string, QData> m_stringKeyOrdinals;
     int m_index = 0;  // Internal counter for key generation
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
     std::map<std::string, std::set<uint64_t>>
@@ -384,6 +389,11 @@ public:
     ~VlRandomizer() = default;
 
     // METHODS
+    // Ordinal naming a string key of an associative array to the solver: its characters, however
+    // many, are no fixed-width index, so keys are numbered as first met, never sharing a number
+    QData stringKeyOrdinal(const std::string& key) {
+        return m_stringKeyOrdinals.emplace(key, m_stringKeyOrdinals.size()).first->second;
+    }
     // Finds the next solution satisfying the constraints
     bool next(VlRNGReseeds& rngr);
     // Validate the constraints against the current runtime values of every
@@ -444,34 +454,12 @@ public:
         idx_width = key.size() * 32;
     }
 
-    // process_key: Handle string key, encoded as 128-bit hex
+    // process_key: Handle string key, by its 64-bit ordinal, see stringKeyOrdinal
     template <typename T_Key>
     typename std::enable_if<std::is_same<T_Key, std::string>::value>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
-        // Convert the input string to its ASCII hexadecimal representation
-        std::ostringstream oss;
-        for (unsigned char c : key) {
-            oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c);
-        }
-        std::string hex_str = oss.str();
-        // Ensure the hex string is exactly 128 bits (32 hex characters)
-        hex_str = hex_str.size() > 32 ? hex_str.substr(0, 32)
-                                      : std::string(32 - hex_str.size(), '0') + hex_str;
-
-        // Split the hex string into 4 segments (32-bit per segment)
-        integral_index.clear();
-        for (size_t i = 0; i < hex_str.size(); i += 8) {
-            integral_index.push_back(std::stoul(hex_str.substr(i, 8), nullptr, 16));
-        }
-
-        indexed_name = base_name + "["
-                       + (hex_str.find_first_not_of('0') == std::string::npos
-                              ? "0"
-                              : hex_str.substr(hex_str.find_first_not_of('0')))
-                       + "]";
-
-        idx_width = 128;
+        process_key(stringKeyOrdinal(key), indexed_name, integral_index, base_name, idx_width);
     }
 
     // process_key: Unsupported key type fallback
