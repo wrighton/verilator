@@ -55,6 +55,26 @@ endclass
 
 typedef ParamGrandchild param_alias_t;
 
+// Variables of a package and of the compilation unit, from a class method
+package var_pkg;
+  int V = 6;
+endpackage
+int unit_v = 5;
+class VarItem;
+  rand bit [3:0] other;
+endclass
+class VarCaller;
+  function void check(VarItem tr);
+    int randomize_result;
+    randomize_result = tr.randomize() with {other == 4'(var_pkg::V);};
+    `checkd(randomize_result, 1)
+    `checkh(tr.other, 4'd6)
+    randomize_result = tr.randomize() with {other == 4'(unit_v);};
+    `checkd(randomize_result, 1)
+    `checkh(tr.other, 4'd5)
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Cls #() cd = new;
@@ -103,6 +123,12 @@ module t;
       randomize_result = derived.randomize() with {this.f == local::f;};
       `checkd(randomize_result, 1)
       `checkh(derived.f, f)
+    end
+
+    begin
+      automatic VarCaller vc = new;
+      automatic VarItem vi = new;
+      vc.check(vi);
     end
 
     $write("*-* All Finished *-*\n");
