@@ -257,6 +257,8 @@ class AstNodeCCall VL_NOT_FINAL : public AstNodeExpr {
     // dist-ast-dump-suppress  // Too verbose
     string m_argTypes;
     bool m_superReference = false;  // Called with super reference
+    // A coroutine called without co_await in the process of the caller, see V3Timing
+    bool m_inCallerProcess = false;
     bool m_mayEnqueueGlobalNBA = false;  // May enqueue an NBA to the global queue (see V3Delayed)
     bool m_inAssertAction = false;  // In the action block of an immediate assertion
 
@@ -275,7 +277,8 @@ public:
     bool sameNode(const AstNode* samep) const override {
         const AstNodeCCall* const asamep = VN_DBG_AS(samep, NodeCCall);
         return funcp() == asamep->funcp() && argTypes() == asamep->argTypes()
-               && superReference() == asamep->superReference();
+               && superReference() == asamep->superReference()
+               && inCallerProcess() == asamep->inCallerProcess();
     }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
@@ -291,6 +294,8 @@ public:
     bool cleanOut() const final override { return true; }
     bool superReference() const { return m_superReference; }
     void superReference(bool flag) { m_superReference = flag; }
+    bool inCallerProcess() const { return m_inCallerProcess; }
+    void inCallerProcess(bool flag) { m_inCallerProcess = flag; }
     bool mayEnqueueGlobalNBA() const { return m_mayEnqueueGlobalNBA; }
     void setMayEnqueueGlobalNBA() { m_mayEnqueueGlobalNBA = true; }
     bool inAssertAction() const { return m_inAssertAction; }
