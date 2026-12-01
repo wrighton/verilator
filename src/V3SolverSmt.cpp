@@ -9756,9 +9756,11 @@ private:
                 // Only a hard() constraint lists names, and a fold gets the name below only
                 // when its text constrains the array
                 std::set<std::string> names;
-                VL_RESTORER(m_constraintVarsp);
-                m_constraintVarsp = &names;
-                iterate(itemp);
+                {
+                    VL_RESTORER(m_constraintVarsp);
+                    m_constraintVarsp = &names;
+                    iterate(itemp);
+                }
             } else if (isForeignStatic(varp)) {
                 // Registered in this class's solve with the rand_mode of its own class, as its
                 // other references are (see visit(AstNodeVarRef))
