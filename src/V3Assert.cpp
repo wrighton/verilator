@@ -359,6 +359,7 @@ class AssertVisitor final : public VNVisitor {
     AstVar* m_obsDoneVarp = nullptr;  // Set when the outermost scope ends without a disable
     std::vector<AstNode*> m_obsWaitsp;  // Current process waits, flushed if it has pending calls
     bool m_inSpawnedFork = false;  // Under a fork...join_any or fork...join_none
+    bool m_inPExprAction = false;  // Under an action of a property expression assertion
     AstVar* m_obsEventp = nullptr;  // Current module event to run deferred calls
     AstAlwaysReactive* m_obsReactivep = nullptr;  // Current module block running deferred calls
     AstNodeProcedure* m_procedurep = nullptr;  // Current procedure
@@ -900,7 +901,9 @@ class AssertVisitor final : public VNVisitor {
     void visitAssertionIterate(AstNodeCoverOrAssert* nodep, AstNodeStmt* failsp) {
         FileLine* const flp = nodep->fileline();
         const bool obsDeferred = nodep->userType() == VAssertType::OBSERVED_DEFERRED_IMMEDIATE;
-        if (obsDeferred && (!v3Global.opt.timing().isSetTrue() || m_ftaskp || m_inSpawnedFork)) {
+        if (obsDeferred
+            && (!v3Global.opt.timing().isSetTrue() || m_ftaskp || m_inSpawnedFork
+                || m_inPExprAction)) {
             if (v3Global.opt.timing().isSetFalse()) {
                 nodep->v3warn(E_NOTIMING,
                               "Observed deferred immediate assertion requires --timing");
@@ -913,8 +916,9 @@ class AssertVisitor final : public VNVisitor {
                 // would share one queue
                 nodep->v3warn(E_UNSUPPORTED,
                               "Unsupported: Observed deferred immediate assertion in "
-                                  << (m_ftaskp ? "a task or function."
-                                               : "fork...join_any or fork...join_none."));
+                                  << (m_ftaskp          ? "a task or function."
+                                      : m_inPExprAction ? "an action of a property expression."
+                                                        : "fork...join_any or fork...join_none."));
             }
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
@@ -926,6 +930,13 @@ class AssertVisitor final : public VNVisitor {
         if (!nodep->immediate()) AssertDeFutureVisitor{nodep->propp(), m_modp, m_modPastNum++};
 
         iterateAndNextNull(nodep->sentreep());
+        // An action of a property expression runs in a process of each attempt, which a queue of
+        // the deferred assertion's process does not follow
+        VL_RESTORER(m_inPExprAction);
+        if (!nodep->immediate()) {
+            // One assertion's property, read once
+            m_inPExprAction = nodep->propp()->exists([](const AstPExpr*) { return true; });
+        }
         if (AstAssert* const assertp = VN_CAST(nodep, Assert)) {
             iterateAndNextNull(assertp->failsp());
         } else if (AstAssertIntrinsic* const assertp = VN_CAST(nodep, AssertIntrinsic)) {
