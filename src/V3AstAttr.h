@@ -1232,8 +1232,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(SCHED_QUEUE_WAIT,                   "queueWait",              false,  CLEAN,  AWAITABLE,  "rrrrr") \
     macro(SCHED_REACTIVE,                     "reactive",               false,  CLEAN,  AWAITABLE,  "rrr") \
     macro(SCHED_RESUME,                       "resume",                 false,  CLEAN,  false,      "TODO") \
-    macro(SCHED_RESUME_REACTIVE,              "resumeReactive",         false,  CLEAN,  false,      "") \
     macro(SCHED_RESUME_FORK_STARTS,           "resumeForkStarts",       false,  CLEAN,  false,      "") \
+    macro(SCHED_RESUME_REACTIVE,              "resumeReactive",         false,  CLEAN,  false,      "") \
     macro(SCHED_RESUME_ZERO_DELAY,            "resumeZeroDelay",        false,  CLEAN,  false,      "") \
     macro(SCHED_RESUMPTION,                   "resumption",             false,  CLEAN,  AWAITABLE,  "rrrr") \
     macro(SCHED_TRIGGER,                      "trigger",                false,  CLEAN,  AWAITABLE,  "rrrrr") \
@@ -1261,6 +1261,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSERT_ATTEMPTS_PASSES,             "passes",                 PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PENDING,            "pendingObligationAttempts", PURE, CLEAN, false,     "") \
     macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrr") \
+    macro(ASSERT_ATTEMPTS_STEP_ABORT,         "stepAbort",              false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_MARK_RANDC_STATIC,       "markRandcStatic",        false,  CLEAN,  false,      "r") \
