@@ -333,6 +333,8 @@ protected:
     DerivedClassMap m_derivedClassps;  // Directly derived classes, see addFailureRestore
     bool m_derivedBuilt = false;  // m_derivedClassps is built
     std::unordered_set<const AstClass*> m_savedClasses;  // Classes copying their variables
+    std::vector<AstClass*> m_restoreClassps;  // Classes of addFailureRestore, in call order
+    std::unordered_set<const AstVar*> m_savedStateVarps;  // See addSavedState
 
     // CONSTRUCTORS
     V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
@@ -363,6 +365,12 @@ public:
     // the statement, run after the solves, assigning them back if funcp failed, or discarding
     // the copies otherwise
     AstNodeStmt* addFailureRestore(AstFunc* funcp, AstClass* classp);
+    // Copy also varp, a member of a class holding state of its randomization, as the cycle of a
+    // randc variable, which a failed randomize() leaves unchanged too
+    void addSavedState(const AstVar* varp) { m_savedStateVarps.emplace(varp); }
+    // Build the methods the statements of addFailureRestore call, once every class is lowered,
+    // so they also copy the state addSavedState registered
+    void buildFailureRestores();
 
 private:
     void addDerivedClass(AstClass* classp);

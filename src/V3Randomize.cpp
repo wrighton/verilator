@@ -3164,6 +3164,8 @@ class RandomizeVisitor final : public VNVisitor {
     std::vector<OnceGuard> m_onceGuards;
     // The task walking the objects of each class's rand class handles, see getCreateReachTask
     std::unordered_map<const AstClass*, AstTask*> m_reachTasks;
+    // The task of each class stamping the objects of its rand handles, see newSolvedStampsp
+    std::unordered_map<const AstClass*, AstTask*> m_solvedStampTasks;
     // The function walking them to solve them, see getCreateJointObjsFunc
     std::unordered_map<const AstClass*, AstFunc*> m_jointObjsFuncs;
     // The function randomizing them from an object, see getCreateJointRandFunc
@@ -3175,6 +3177,9 @@ class RandomizeVisitor final : public VNVisitor {
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
     std::unordered_set<const AstClass*> m_globalOwnerClassps;  // Classes solving sub-objects
+    // Of those, the ones randomizing other member objects before their solve, see
+    // constraintsReadMemberObjs
+    std::unordered_set<const AstClass*> m_readsMemberObjsClassps;
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
     ElemRandModes m_elemModes;  // Per-element rand_mode() state
     std::map<AstClass*, std::vector<AstClass*>> m_derivedClasses;  // Directly derived classes
@@ -3182,6 +3187,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
         m_implementsIface;
     VDouble0 m_statIfaceSteps;  // Statistic tracking: extends entries looked at by implementsIface
+    VDouble0 m_statSolvedStamps;  // Statistic tracking: stamps of solved objects made
     const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     const ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
     // Number of modes of each static constraint_mode array, and of each static rand_mode array
@@ -3945,6 +3951,9 @@ class RandomizeVisitor final : public VNVisitor {
             m_staticRandcVars.emplace(varp, newp);
         }
         (isStatic ? varClassp : classp)->addMembersp(newp);
+        // A failed randomize() leaves the cycle too, so no value is skipped (IEEE 1800-2023
+        // 18.4.2, 18.6.3)
+        m_solverp->addSavedState(newp);
         UINFO(9, "created " << varp);
         return newp;
     }
@@ -4451,9 +4460,9 @@ class RandomizeVisitor final : public VNVisitor {
         FileLine* const fl = classp->fileline();
         classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
-            // The objects of an array of handles too, unless of a cycle
+            // The objects of an array of handles too; of a cycle, only in the pre-randomize phase
             if (RandomizeUtil::isClassHandleArray(memberVarp)) {
-                if (classInRandHandleCycle(handleArrayClassp(memberVarp))) return;
+                if (!pre && classInRandHandleCycle(handleArrayClassp(memberVarp))) return;
                 VL_RESTORER(m_elemPart);
                 m_elemPart = pre ? ElemPart::PRE : ElemPart::POST;
                 AstNodeStmt* const stmtp = newMemberRandStmtsp(
@@ -4469,8 +4478,11 @@ class RandomizeVisitor final : public VNVisitor {
             if (!classRefp) return;
             AstClass* const memberClassp = classRefp->classp();
             if (memberClassp == classp) return;  // Avoid self-reference
-            // A cycle's objects are randomized by member.randomize(), which calls their callbacks
-            if (inRandHandleCycle(memberVarp, classp)) return;
+            // A cycle's objects are randomized by member.randomize(), which calls their
+            // post_randomize(); their pre_randomize() runs in this phase, before any solve, as
+            // for the other objects (IEEE 1800-2023 18.6.1), the once-per-call guard of the
+            // phases stopping at the cycle
+            if (!pre && inRandHandleCycle(memberVarp, classp)) return;
 
             // Force-visit member class if not yet processed
             if (memberClassp->user1()) {
@@ -4857,42 +4869,80 @@ class RandomizeVisitor final : public VNVisitor {
     }
     // After a successful solve of classp: its objects stamped, then the others randomized
     AstNodeStmt* newSolvedObjsp(FileLine* fl, AstClass* classp, AstVar* fvarp) {
-        std::set<const AstClass*> visited;
         return AstNode::addNextNull(
-            newSolvedStampsp(fl, classp, nullptr, visited),
+            newSolvedStampsp(fl, classp),
             newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
     }
-    // Stamp the objects of the rand handles of classp, through fromp if a member object, that a
-    // successful solve of classp randomized, as their handles are selected through by
+    // The class of the objects of rand handle varp that newSolvedStampsp stamps, or nullptr
+    AstClass* solvedStampClassp(const AstVar* varp) {
+        const AstClassRefDType* const refDtp = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+        if (!refDtp || !varp->rand().isRandomizable() || !varp->globalConstrained())
+            return nullptr;
+        AstClass* const memberClassp = refDtp->classp();
+        if (memberClassp->isInterfaceClass() || !isRandTarget(memberClassp)) return nullptr;
+        return memberClassp;
+    }
+    // The task of classp stamping the objects of its rand handles as newSolvedStampsp does, and
+    // theirs, each once: an object already stamped in the call had them stamped, by this walk or
+    // by its own solve, so the code grows with the classes, not with the paths of handles, and a
+    // cycle of objects ends
+    AstTask* getCreateSolvedStampTask(AstClass* classp) {
+        AstTask*& taskpr = m_solvedStampTasks[classp];
+        if (taskpr) return taskpr;
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, "__VsolvedStamps"};
+        taskpr = taskp;
+        taskp->classMethod(true);
+        classp->addMembersp(taskp);
+        m_memberMap.insert(classp, taskp);
+        classp->foreachMember([&](AstClass* const ownerp, AstVar* const varp) {
+            AstClass* const memberClassp = solvedStampClassp(varp);
+            if (!memberClassp) return;
+            const RandomizeMode rmode = {.asUQuad = varp->user1()};
+            if (rmode.usesMode) return;  // Then randomized through other handles too
+            const auto newRefp = [&]() { return new AstVarRef{fl, ownerp, varp, VAccess::READ}; };
+            AstVar* const stampVarp = getCreateStampVar(memberClassp, "rand");
+            AstNodeExpr* const condp = new AstLogAnd{
+                fl, new AstNeq{fl, newRefp(), new AstConst{fl, AstConst::Null{}}},
+                new AstNeq{fl, new AstMemberRef{fl, newRefp(), stampVarp}, newCallStampp(fl)}};
+            AstMemberRef* const stampRefp = new AstMemberRef{fl, newRefp(), stampVarp};
+            stampRefp->access(VAccess::WRITE);
+            AstNodeStmt* const thensp = new AstAssign{fl, stampRefp, newCallStampp(fl)};
+            ++m_statSolvedStamps;
+            thensp->addNext(newSolvedStampCallp(fl, memberClassp, newRefp()));
+            taskp->addStmtsp(new AstIf{fl, condp, thensp});
+        });
+        return taskp;
+    }
+    // Statement calling the task of memberClassp stamping the objects of object objp
+    AstNodeStmt* newSolvedStampCallp(FileLine* fl, AstClass* memberClassp, AstNodeExpr* objp) {
+        AstTask* const taskp = getCreateSolvedStampTask(memberClassp);
+        AstMethodCall* const callp = new AstMethodCall{fl, objp, taskp->name()};
+        callp->taskp(taskp);
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
+    // Stamp the objects of the rand handles of classp, and theirs (getCreateSolvedStampTask),
+    // that a successful solve of classp randomized, as their handles are selected through by
     // constraints, so a member call reaching one through another handle skips it
-    AstNodeStmt* newSolvedStampsp(FileLine* fl, AstClass* classp, AstNodeExpr* fromp,
-                                  std::set<const AstClass*>& visitedr) {
-        if (!visitedr.insert(classp).second) return nullptr;
+    AstNodeStmt* newSolvedStampsp(FileLine* fl, AstClass* classp) {
         AstNodeStmt* stmtsp = nullptr;
         classp->foreachMember([&](AstClass* ownerp, AstVar* const varp) {
-            const AstClassRefDType* const refDtp
-                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
-            if (!refDtp || !varp->rand().isRandomizable() || !varp->globalConstrained()) return;
-            AstClass* const memberClassp = refDtp->classp();
-            if (memberClassp->isInterfaceClass() || !isRandTarget(memberClassp)) return;
-            const RandomizeMode rmode = {.asUQuad = varp->user1()};
-            if (fromp && rmode.usesMode) return;  // Then randomized through other handles too
-            const auto newRefp = [&]() -> AstNodeExpr* {
-                if (fromp) return new AstMemberRef{fl, fromp->cloneTree(false), varp};
-                return new AstVarRef{fl, ownerp, varp, VAccess::READ};
-            };
+            AstClass* const memberClassp = solvedStampClassp(varp);
+            if (!memberClassp) return;
+            const auto newRefp = [&]() { return new AstVarRef{fl, ownerp, varp, VAccess::READ}; };
             AstMemberRef* const stampRefp
                 = new AstMemberRef{fl, newRefp(), getCreateStampVar(memberClassp, "rand")};
             stampRefp->access(VAccess::WRITE);
             AstNodeStmt* thensp = new AstAssign{fl, stampRefp, newCallStampp(fl)};
+            ++m_statSolvedStamps;
             AstNodeExpr* const objp = newRefp();
-            thensp
-                = AstNode::addNextNull(thensp, newSolvedStampsp(fl, memberClassp, objp, visitedr));
+            thensp = AstNode::addNextNull(
+                thensp, newSolvedStampCallp(fl, memberClassp, objp->cloneTree(false)));
             AstNodeStmt* const stmtp
                 = new AstIf{fl, new AstNeq{fl, objp, new AstConst{fl, AstConst::Null{}}}, thensp};
-            stmtsp = AstNode::addNext(stmtsp, fromp ? stmtp : wrapIfRandMode(classp, varp, stmtp));
+            stmtsp = AstNode::addNext(stmtsp, wrapIfRandMode(classp, varp, stmtp));
         });
-        visitedr.erase(classp);
         return stmtsp;
     }
     // Whether classp extends or implements class ifacep, directly or not. Found once per class
@@ -5423,6 +5473,63 @@ class RandomizeVisitor final : public VNVisitor {
         const bool split = hasSplitMember(rootp);
         m_basicRandSplit[rootp] = split;
         return split;
+    }
+    // Whether a constraint of classp, a global constraint owner, reads an object of a class that
+    // its member objects not solved by it, or the objects they hold, may be: then it reads their
+    // values, so it randomizes them before its solve; otherwise after, as their constraints may
+    // read its own variables (IEEE 1800-2023 18.5.8)
+    bool constraintsReadMemberObjs(AstClass* const classp) {
+        std::unordered_set<const AstClass*> reachable;
+        classp->foreachMember([&](AstClass*, AstVar* const varp) {
+            if (!varp->rand().isRandomizable() || varp->globalConstrained()) return;
+            if (AstClass* const memberClassp = randHandleClassp(varp)) {
+                addRandReachable(memberClassp, reachable);
+            }
+        });
+        if (reachable.empty()) return false;
+        // The classes of the handles that may hold such objects
+        std::unordered_set<const AstClass*> handleClasses;
+        for (const AstClass* const reachp : reachable) addWithBases(reachp, handleClasses);
+        const auto readsReachable = [&](const AstMemberRef* refp) {
+            const AstClassRefDType* const refDtp
+                = VN_CAST(refp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+            return refDtp && handleClasses.count(refDtp->classp());
+        };
+        bool reads = false;
+        classp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
+            reads = reads || constrp->exists(readsReachable);
+        });
+        return reads;
+    }
+    // The class of the objects of rand class handle or array of handles varp, or nullptr
+    static AstClass* randHandleClassp(const AstVar* const varp) {
+        if (const AstClassRefDType* const refDtp
+            = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType)) {
+            return refDtp->classp();
+        }
+        return RandomizeUtil::isClassHandleArray(varp) ? handleArrayClassp(varp) : nullptr;
+    }
+    // Add classp and the classes it extends or implements, directly or not
+    static void addWithBases(const AstClass* const classp,
+                             std::unordered_set<const AstClass*>& classesr) {
+        if (!classesr.insert(classp).second) return;
+        for (const AstClassExtends* const extendsp : classp->extendspList()) {
+            addWithBases(extendsp->classp(), classesr);
+        }
+    }
+    // Add classp, the classes derived from it, and those of the objects their rand handles hold
+    void addRandReachable(AstClass* const classp,
+                          std::unordered_set<const AstClass*>& reachabler) {
+        if (!reachabler.insert(classp).second) return;
+        for (AstClass* const derivedp : m_derivedClasses[classp]) {
+            addRandReachable(derivedp, reachabler);
+        }
+        classp->foreachMember([&](AstClass*, AstVar* const varp) {
+            if (!varp->rand().isRandomizable()) return;
+            if (AstClass* const memberClassp = randHandleClassp(varp)) {
+                addRandReachable(memberClassp, reachabler);
+            }
+        });
     }
     // Whether randomize() of classp copies its random variables first and assigns them back if
     // the call fails (IEEE 1800-2023 18.6.3), as a member object may fail after the solve: its
@@ -6355,9 +6462,12 @@ class RandomizeVisitor final : public VNVisitor {
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
         // The solve of a global constraint owner also sets leaves of its member objects, so
         // their own randomization runs before it and its registrations, and its solution is kept
-        // over their basic randomization. Other classes randomize them after a successful solve.
+        // over their basic randomization. Other classes randomize them after a successful solve,
+        // as a global constraint owner does the member objects its solve does not set, unless
+        // its constraints read them, see constraintsReadMemberObjs.
         const bool globalOwner = m_globalOwnerClassps.count(nodep);
-        const bool objsBeforeSolve = split && globalOwner;
+        const bool elemsBeforeSolve = split && globalOwner;
+        const bool objsBeforeSolve = elemsBeforeSolve && m_readsMemberObjsClassps.count(nodep);
         // Its rand class handles whose objects its own solve may solve, see addOwnJoin
         const RandDispatch::OwnJoin* const ownJoinp
             = objsBeforeSolve ? m_dispatch.ownJoin(nodep) : nullptr;
@@ -6365,11 +6475,13 @@ class RandomizeVisitor final : public VNVisitor {
             = ownJoinp ? new AstBegin{fl, m_uniqueNames.get("__VownJoin"), nullptr, false}
                        : nullptr;
         if (ownBeginp) randomizep->addStmtsp(ownBeginp);
-        if (objsBeforeSolve) {
+        if (elemsBeforeSolve) {
             randomizep->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
                 new AstFuncRef{fl, V3Randomize::newRandomizeFunc(
                                        m_memberMap, nodep, BASIC_RANDOMIZE_ELEMS_FUNC_NAME)}});
+        }
+        if (objsBeforeSolve) {
             randomizep->addStmtsp(
                 newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
         }
@@ -6383,19 +6495,22 @@ class RandomizeVisitor final : public VNVisitor {
         populatePhaseTask(postTaskp, nodep, "post_randomize");
         AstNodeStmt* afterp = nullptr;
         AstNodeStmt* failp = nullptr;
-        if (split && !globalOwner) {
-            std::set<const AstClass*> visited;
-            afterp = newSolvedStampsp(fl, nodep, nullptr, visited);
-            afterp = AstNode::addNextNull(
-                afterp, newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FUNC_NAME, fvarp));
+        if (split && !objsBeforeSolve) {
+            afterp = newSolvedStampsp(fl, nodep);
+            if (!elemsBeforeSolve) {
+                afterp = AstNode::addNextNull(
+                    afterp, newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FUNC_NAME, fvarp));
+            }
             afterp = AstNode::addNextNull(
                 afterp, newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_FUNC_NAME, fvarp));
             failp = newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME, fvarp);
-            failp->addNext(
-                newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FAIL_PRE_FUNC_NAME, fvarp));
+            if (!elemsBeforeSolve) {
+                failp->addNext(
+                    newBasicPartCallp(fl, nodep, BASIC_RANDOMIZE_ELEMS_FAIL_PRE_FUNC_NAME, fvarp));
+            }
         }
         randomizep->addStmtsp(
-            objsBeforeSolve
+            elemsBeforeSolve
                 ? newBasicAndAssignp(fl, fvarp, beginValp)
                 : new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, beginValp});
         m_solverp->addAfterClassSolve(nodep, randomizep);
@@ -6919,7 +7034,12 @@ public:
         nodep->foreach([&](AstClass* const classp) {
             if (!classp->user1()) return;
             // Before any class unlinks the member-selects of the constraints it shares
-            if (classOwnsGlobalConstraint(classp)) m_globalOwnerClassps.insert(classp);
+            if (classOwnsGlobalConstraint(classp)) {
+                m_globalOwnerClassps.insert(classp);
+                // Found before any class is lowered, which moves the constraints that a derived
+                // class inherits
+                if (constraintsReadMemberObjs(classp)) m_readsMemberObjsClassps.insert(classp);
+            }
             classp->foreachMember([&](AstClass* const ownerClassp, AstConstraint* const constrp) {
                 constrp->foreach([&](AstMemberRef* const memberRefp) {
                     AstVar* const varp = memberRefp->varp();
@@ -6963,6 +7083,7 @@ public:
                                  std::get<1>(m_randomizeNullFuncs[i]),
                                  std::get<2>(m_randomizeNullFuncs[i]));
         }
+        m_solverp->buildFailureRestores();
         for (const OnceGuard& guard : m_onceGuards) applyOnceGuard(guard);
         addBasicOnceGuards(nodep);
         m_solverp->finish();
@@ -6972,6 +7093,7 @@ public:
     }
     ~RandomizeVisitor() override {
         V3Stats::addStatSum("Randomize, Interface class search steps", m_statIfaceSteps);
+        V3Stats::addStatSum("Randomize, Solved object stamps", m_statSolvedStamps);
     }
 };
 
