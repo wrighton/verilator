@@ -1,62 +1,66 @@
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:21:67: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:23:67: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
                                                                  : ... note: In instance 't'
-   21 |   assert property (@(posedge clk) !e ##[1:2] a |=> (a [= 2] ##1 a |-> e [-> 1]));
+   23 |   assert property (@(posedge clk) !e ##[1:2] a |=> (a [= 2] ##1 a |-> e [-> 1])) $display("pass");
       |                                                                   ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:22:68: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:24:68: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
                                                                  : ... note: In instance 't'
-   22 |   assert property (@(posedge clk) f [-> 1] |=> ((!c) [* 1:3] ##1 c |-> (d) [* 2]));
+   24 |   assert property (@(posedge clk) f [-> 1] |=> ((!c) [* 1:3] ##1 c |-> (d) [* 2]));
       |                                                                    ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:23:62: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:26:54: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
                                                                  : ... note: In instance 't'
-   23 |   cover property (@(posedge clk) b [= 1] ##1 !b |=> (c ##1 b |=> c));
-      |                                                              ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:25:56: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   25 |   assert property (@(posedge clk) c |-> (a [= 2] ##1 b |-> d));
-      |                                                        ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:28:80: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   28 |   assert property (@(posedge clk) disable iff (dis) a ##1 c |-> (a [= 1] ##1 a |-> (c) [* 2]));
-      |                                                                                ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:29:74: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   29 |   assert property (@(posedge clk) disable iff (dis) c [= 1] ##1 e |-> (c |-> c ##1 a));
-      |                                                                          ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:30:81: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   30 |   assert property (@(posedge clk) disable iff (dis) !a ##1 f |=> (f [= 2] ##1 b |=> (a) [* 2]));
-      |                                                                                 ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:32:52: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   32 |                    f [-> 1] |-> ((b) [* 1:2] ##1 a |-> (!d) [* 2]));
-      |                                                    ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:33:76: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   33 |   assert property (@(posedge clk) disable iff (dis) c [-> 2] |=> (c ##1 !c |-> (!c) [* 2]));
-      |                                                                            ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:34:82: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   34 |   cover property (@(posedge clk) disable iff (dis) !a ##[1:2] b |=> (b ##[1:3] b |-> e [-> 1]));
-      |                                                                                  ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:35:64: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   35 |   cover property (@(posedge clk) d ##[1:2] b |=> (!d ##[1:2] a |=> (!d) [* 2]));
-      |                                                                ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:36:77: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   36 |   cover property (@(posedge clk) disable iff (dis) b ##[1:2] b |-> (b ##1 f |-> ##[0:2] c));
-      |                                                                             ^~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:37:54: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
-                                                                 : ... note: In instance 't'
-   37 |   cover property (@(posedge clk) e ##[1:2] c |-> (!b |=> (b) [* 2]));
+   26 |   assert property (@(posedge clk) a ##[1:2] b |-> (c #-# d [-> 1]));
       |                                                      ^~~
--Info: t/t_property_nested_implication_unsup.v:42:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their states; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:27:62: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   27 |   cover property (@(posedge clk) b [= 1] ##1 !b |=> (c ##1 b |=> c));
+      |                                                              ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:29:56: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   29 |   assert property (@(posedge clk) c |-> (a [= 2] ##1 b |-> d));
+      |                                                        ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:32:80: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   32 |   assert property (@(posedge clk) disable iff (dis) a ##1 c |-> (a [= 1] ##1 a |-> (c) [* 2]));
+      |                                                                                ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:33:74: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   33 |   assert property (@(posedge clk) disable iff (dis) c [= 1] ##1 e |-> (c |-> c ##1 a));
+      |                                                                          ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:34:81: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   34 |   assert property (@(posedge clk) disable iff (dis) !a ##1 f |=> (f [= 2] ##1 b |=> (a) [* 2]));
+      |                                                                                 ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:36:52: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   36 |                    f [-> 1] |-> ((b) [* 1:2] ##1 a |-> (!d) [* 2]));
+      |                                                    ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:37:76: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   37 |   assert property (@(posedge clk) disable iff (dis) c [-> 2] |=> (c ##1 !c |-> (!c) [* 2]));
+      |                                                                            ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:38:82: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   38 |   cover property (@(posedge clk) disable iff (dis) !a ##[1:2] b |=> (b ##[1:3] b |-> e [-> 1]));
+      |                                                                                  ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:39:64: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   39 |   cover property (@(posedge clk) d ##[1:2] b |=> (!d ##[1:2] a |=> (!d) [* 2]));
+      |                                                                ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:40:77: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   40 |   cover property (@(posedge clk) disable iff (dis) b ##[1:2] b |-> (b ##1 f |-> ##[0:2] c));
+      |                                                                             ^~~
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:41:54: Unsupported: implication in the consequent of an implication whose attempts are counted apart (IEEE 1800-2023 16.12.7).
+                                                                 : ... note: In instance 't'
+   41 |   cover property (@(posedge clk) e ##[1:2] c |-> (!b |=> (b) [* 2]));
+      |                                                      ^~~
+-Info: t/t_property_nested_implication_unsup.v:46:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their states; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
                                                    : ... note: In instance 't'
-   42 |   assert property (@(posedge clk) c ##[1:200] d |-> a ##1 b [*1:2])
+   46 |   assert property (@(posedge clk) c ##[1:200] d |-> a ##1 b [*1:2])
       |   ^~~~~~
-%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:42:3: Unsupported: pass action of an implication whose consequent has several match lengths, past the limits of telling its attempts apart (IEEE 1800-2023 16.14.1).
+%Error-UNSUPPORTED: t/t_property_nested_implication_unsup.v:46:3: Unsupported: pass action of an implication whose consequent has several match lengths, past the limits of telling its attempts apart (IEEE 1800-2023 16.14.1).
                                                                 : ... note: In instance 't'
-   42 |   assert property (@(posedge clk) c ##[1:200] d |-> a ##1 b [*1:2])
+   46 |   assert property (@(posedge clk) c ##[1:200] d |-> a ##1 b [*1:2])
       |   ^~~~~~
 %Error: Exiting due to
