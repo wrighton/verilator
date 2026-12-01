@@ -128,10 +128,28 @@ class DistFull64;
   constraint c_sx {sx dist {[$ : $] := 1};}
 endclass
 
-// Signed expression wider than 64 bits, with bounds that fit in 64 bits
+// Signed expression wider than 64 bits, with bounds that fit in 64 bits, one negative
 class DistSignedWide;
   rand bit signed [79:0] w;
+  rand bit signed [79:0] v;
   constraint c_w {w dist {[80'sd3 : 80'sd10] := 1};}
+  constraint c_v {v dist {[-80'sd5 : 80'sd2] :/ 1};}
+endclass
+
+// Bounds past 64 bits: 4 values weighing as much as 5 := 4, all 2^64 values from 2^64, and a
+// reversed range, which holds no values
+class DistWideBounds;
+  rand bit [79:0] x;
+  rand bit [79:0] y;
+  rand bit [79:0] z;
+  constraint c_x {
+    x dist {
+      [80'h1_0000_0000_0000_0000 : 80'h1_0000_0000_0000_0003] := 1,
+      80'd5 := 4
+    };
+  }
+  constraint c_y {y dist {[80'h1_0000_0000_0000_0000 : 80'h1_ffff_ffff_ffff_ffff] :/ 1};}
+  constraint c_z {z dist {[80'd10 : 80'd3] :/ 1, 80'd20 := 1, 80'd30 := 3};}
 endclass
 
 // A single-range draw has the same global RNG consumption at narrow and wide widths.
@@ -326,11 +344,37 @@ module t;
     // --- T10: signed expression wider than 64 bits ---
     begin
       automatic DistSignedWide obj = new();
-      repeat (20) begin
+      automatic int cnt_v_neg = 0;
+      repeat (N) begin
         randomize_result = obj.randomize();
         `checkd(randomize_result, 1);
         `check_range(obj.w, 3, 10)
+        `check_range(obj.v, -5, 2)
+        if (obj.v < 0) cnt_v_neg++;
       end
+      `check_tol(cnt_v_neg, N * 5 / 8)
+    end
+
+    // --- T10b: bounds wider than 64 bits ---
+    begin
+      automatic DistWideBounds obj = new();
+      automatic int cnt_x_5 = 0;
+      automatic int cnt_y_hi = 0;
+      automatic int cnt_z_20 = 0;
+      repeat (N) begin
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x != 80'd5)
+          `check_range(obj.x, 80'h1_0000_0000_0000_0000, 80'h1_0000_0000_0000_0003)
+        if (obj.x == 80'd5) cnt_x_5++;
+        `check_range(obj.y, 80'h1_0000_0000_0000_0000, 80'h1_ffff_ffff_ffff_ffff)
+        if (obj.y[63]) cnt_y_hi++;
+        if (obj.z != 80'd30) `checkd(obj.z, 80'd20);
+        if (obj.z == 80'd20) cnt_z_20++;
+      end
+      `check_tol(cnt_x_5, N / 2)
+      `check_tol(cnt_y_hi, N / 2)
+      `check_tol(cnt_z_20, N / 4)
     end
 
     // --- T11: a wide offset must not advance the global RNG twice ---
