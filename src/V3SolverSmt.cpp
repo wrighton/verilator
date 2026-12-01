@@ -12030,8 +12030,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         return andp;
     }
 
-    // Number of values from lop to hip, as a 64-bit expression (0 for all 2^64 values), or
-    // nullptr for constant bounds selecting none
+    // Number of values from lop to hip, as a 64-bit expression (0 for all 2^64 values), or a
+    // constant of the bits it needs if constant bounds select more than 2^64 values, or nullptr
+    // for constant bounds selecting none
     static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, bool loSigned,
                                          bool hiSigned) {
         AstNodeExpr* const lop = irp->lhsp();
@@ -12057,11 +12058,15 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (reversed.isNeqZero()) return nullptr;
             V3Number sizeLess1{fl, width, 0};
             sizeLess1.opSub(hi, lo);
-            if (sizeLess1.mostSetBitP1() > 64) {
-                irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range size wider than 64 bits.");
-                return new AstConst{fl, AstConst::Unsized64{}, 1};
+            if (sizeLess1.mostSetBitP1() <= VL_QUADSIZE) {
+                return new AstConst{fl, AstConst::Unsized64{}, sizeLess1.toUQuad() + 1};
             }
-            return new AstConst{fl, AstConst::Unsized64{}, sizeLess1.toUQuad() + 1};
+            const V3Number one{fl, width, 1};
+            V3Number size{fl, width, 0};
+            size.opAdd(sizeLess1, one);
+            V3Number count{fl, static_cast<int>(size.mostSetBitP1()), 0};
+            count.opAssign(size);
+            return new AstConst{fl, count};
         }
         if (lop->width() > 64 || hip->width() > 64) {
             irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range bound wider than 64 bits");
@@ -12075,7 +12080,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     // Consecutive values of the dist expression in a range, for its weight and pick
     struct DistPiece final {
         AstNodeExpr* firstp;  // First value, at the dist expression width
-        AstNodeExpr* countp;  // Number of values, 64 bits
+        AstNodeExpr* countp;  // Number of values, 64 bits, or wider for a constant above 2^64
     };
     // Delete the clone templates of a piece
     void deletePiece(DistPiece& piece) {
@@ -12216,7 +12221,14 @@ class SolverSmtLowering final : public V3SolverLowering {
             std::vector<DistPiece> pieces = newDistPieces(distp, ditemp->rangep());
             int bits = weightp ? weightp->num().mostSetBitP1()
                                : std::min(ditemp->weightp()->width(), VL_QUADSIZE);
-            if (!ditemp->isWhole() && VN_IS(ditemp->rangep(), InsideRange) && !pieces.empty()) {
+            if (pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE) {
+                // A constant range of more than 2^64 values, its count of the bits it needs:
+                // the weights and their sum hold it, also for a weight of the whole range, to
+                // which it is added only to be tested for zero
+                const int sizeBits = VN_AS(pieces[0].countp, Const)->num().mostSetBitP1();
+                bits = ditemp->isWhole() ? std::max(bits, sizeBits) : bits + sizeBits;
+            } else if (!ditemp->isWhole() && VN_IS(ditemp->rangep(), InsideRange)
+                       && !pieces.empty()) {
                 // The bits of the range size, of up to 2^64 values per piece: a constant count
                 // of 0 is 2^64 values
                 uint64_t sizeHi = 0;
@@ -12259,7 +12271,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                         VL_DO_DANGLING(pushDeletep(countp), countp);
                         countp = allp;
                     } else {
-                        countp = new AstExtend{fl, countp, width};
+                        // Of 64 bits, or of more for more than 2^64 values
+                        countp = newResized(fl, countp, width, false);
                     }
                 }
                 return sump ? new AstAdd{fl, sump, countp} : countp;
@@ -12474,28 +12487,42 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstNodeExpr* newPieceValue(AstDist* distp, const DistPiece& piece) {
         FileLine* const fl = distp->fileline();
         const int distWidth = distp->exprp()->width();
+        const int countWidth = piece.countp->width();
         AstNodeExpr* offsetp = new AstRand{fl, nullptr, false};
-        offsetp->dtypeSetUInt64();
-        if (VN_IS(piece.countp, Const) && VN_AS(piece.countp, Const)->isZero()) {
-            // All 2^64 values, any random value is in the range
+        if (countWidth > VL_QUADSIZE) {
+            // More than 2^64 values, a constant count of the bits it needs: drawn with 64 bits
+            // more than the count, the offset is biased by at most 2^-64, and is less than the
+            // count, so it fits the expression width
+            const int randWidth = countWidth + VL_QUADSIZE;
+            offsetp->dtypep(offsetp->findBitDType(randWidth, randWidth, VSigning::UNSIGNED));
+            offsetp = new AstModDiv{
+                fl, offsetp, new AstExtend{fl, piece.countp->cloneTreePure(false), randWidth}};
+            offsetp = newResized(fl, offsetp, distWidth, false);
         } else {
-            offsetp = new AstModDiv{fl, offsetp, piece.countp->cloneTreePure(false)};
+            offsetp->dtypeSetUInt64();
+            if (VN_IS(piece.countp, Const) && VN_AS(piece.countp, Const)->isZero()) {
+                // All 2^64 values, any random value is in the range
+            } else {
+                offsetp = new AstModDiv{fl, offsetp, piece.countp->cloneTreePure(false)};
+            }
         }
-        // Evaluate the 64-bit offset once before wide expansion can duplicate operands.
+        // Evaluate the offset once before wide expansion can duplicate operands.
         // A C cast is only to a basic C type; a wider result needs zero extension.
         if (distWidth > VL_QUADSIZE) {
-            AstVar* const offsetVarp
-                = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vdist_offset"),
-                             distp->findUInt64DType()};
+            const bool wideOffset = countWidth > VL_QUADSIZE;
+            AstVar* const offsetVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vdist_offset"),
+                wideOffset ? distp->findBitDType(distWidth, distWidth, VSigning::UNSIGNED)
+                           : distp->findUInt64DType()};
             offsetVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             AstBegin* const blockp
                 = new AstBegin{fl, m_uniqueNames.get("__Vdist_offset_block"), nullptr, true};
             blockp->addDeclsp(offsetVarp);
             blockp->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, offsetVarp, VAccess::WRITE}, offsetp});
-            offsetp = new AstExprStmt{
-                fl, blockp,
-                new AstExtend{fl, new AstVarRef{fl, offsetVarp, VAccess::READ}, distWidth}};
+            AstNodeExpr* const readp = new AstVarRef{fl, offsetVarp, VAccess::READ};
+            offsetp = new AstExprStmt{fl, blockp,
+                                      wideOffset ? readp : new AstExtend{fl, readp, distWidth}};
         } else {
             offsetp = new AstCCast{fl, offsetp, distWidth};
         }
