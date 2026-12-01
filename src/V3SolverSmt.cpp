@@ -3133,15 +3133,6 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (result.isNegative()) result.setZero();
         return result;
     }
-    // A range size as a 64-bit constant, or an unsupported diagnostic when
-    // the cardinality does not fit in 64 bits
-    static AstNodeExpr* newRangeSizeConst(FileLine* const fl, const V3Number& size,
-                                          const AstNode* const nodep) {
-        if (size.mostSetBitP1() <= 64)
-            return new AstConst{fl, AstConst::Unsized64{}, size.toUQuad()};
-        nodep->v3warn(E_UNSUPPORTED, "Unsupported: dist range size wider than 64 bits.");
-        return new AstConst{fl, AstConst::Unsized64{}, 1};
-    }
 
     // Expand unique{a,b,c} with explicit elements into pairwise != constraints.
     // Whole-array unique{arr} is left for ConstraintExprVisitor's rand_unique handling.
@@ -3460,20 +3451,44 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
     }
 
-    // Number of values in the range at 'width' bits (64 or wider); a
-    // reversed range is empty. A constant size is computed without
-    // wraparound by constRangeSize; a size whose cardinality does not fit
-    // in 64 bits is unsupported.
+    // Fold a range bound wider than 64 bits that is a constant expression not folded yet, e.g.
+    // a negated or cast literal, so it has the exact size of constant bounds; such a bound
+    // that is not a constant stays, and is unsupported (newDistRangeSize)
+    void foldWideDistBound(AstNodeExpr* boundp) {
+        if (boundp->width() <= VL_QUADSIZE || VN_IS(boundp, Const)) return;
+        AstNode* const foldedp = V3Const::constifyEdit(boundp->cloneTreePure(false));
+        if (VN_IS(foldedp, Const)) {
+            boundp->replaceWith(foldedp);
+            VL_DO_DANGLING(pushDeletep(boundp), boundp);
+        } else {
+            VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        }
+    }
+
+    // Bits of the number of values in the range: of the exact size of constant bounds, which
+    // may hold more than 2**64 values, else of up to 2**64 values
+    static int distRangeSizeBits(const AstInsideRange* irp) {
+        const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
+        const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
+        if (lopCp && hipCp) {
+            return std::max(VL_QUADSIZE + 1,
+                            static_cast<int>(constRangeSize(lopCp, hipCp).mostSetBitP1()));
+        }
+        return VL_QUADSIZE + 1;
+    }
+
+    // Number of values in the range at 'width' bits (64 or wider, and at least
+    // distRangeSizeBits); a reversed range is empty. A constant size is computed
+    // without wraparound by constRangeSize.
     static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, int width) {
         const bool isSigned = irp->lhsp()->isSigned();
         const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
         const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
         if (lopCp && hipCp) {
             const V3Number size = constRangeSize(lopCp, hipCp);
-            if (width == 64) return newRangeSizeConst(fl, size, irp);
-            if (size.mostSetBitP1() > 65 || (size.mostSetBitP1() == 65 && size.countOnes() != 1)) {
-                return newRangeSizeConst(fl, size, irp);
-            }
+            UASSERT_OBJ(static_cast<int>(size.mostSetBitP1()) <= width, irp,
+                        "Range size wider than its arithmetic");
+            if (width == 64) return new AstConst{fl, AstConst::Unsized64{}, size.toUQuad()};
             V3Number num{fl, width, 0};
             num.opAssign(size);
             return new AstConst{fl, num};
@@ -3501,14 +3516,16 @@ class SolverSmtLowering final : public V3SolverLowering {
 
     // Width of the weight arithmetic of 'distp': 64 bits when every weight
     // and range bound is constant and the exact total is at most 2**32,
-    // else wide enough to hold every weight times its range size (at most
-    // 2**64), summed over the buckets, exactly
+    // else wide enough to hold every weight times its range size, summed
+    // over the buckets, exactly
     static int distWeightWidth(AstDist* distp) {
         int productBits = 64;
         int items = 0;
         for (const AstDistItem* const ditemp : distp->itemspList()) {
             const bool sized = !ditemp->isWhole() && VN_IS(ditemp->rangep(), InsideRange);
-            productBits = std::max(productBits, ditemp->weightp()->width() + (sized ? 65 : 0));
+            const int sizeBits
+                = sized ? distRangeSizeBits(VN_AS(ditemp->rangep(), InsideRange)) : 0;
+            productBits = std::max(productBits, ditemp->weightp()->width() + sizeBits);
             ++items;
         }
         const int width = std::max(DIST_WIDE_WIDTH, productBits + V3Number::log2b(items) + 1);
@@ -3796,24 +3813,44 @@ class SolverSmtLowering final : public V3SolverLowering {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
         const int distWidth = distp->exprp()->width();
-        const int drawWidth = isWideRange(irp) ? 128 : 64;
+        // A range of more than 2**64 values, which has constant bounds, draws 64 random bits
+        // more than its size, so the reduction is biased by at most 2**-64, and its offset keeps
+        // the expression width
+        const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
+        const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
+        int sizeBits = 0;
+        bool hugeRange = false;
+        if (lopCp && hipCp) {
+            const V3Number size = constRangeSize(lopCp, hipCp);
+            sizeBits = size.mostSetBitP1();
+            hugeRange = sizeBits > VL_QUADSIZE + 1
+                        || (sizeBits == VL_QUADSIZE + 1 && size.countOnes() > 1);
+        }
+        const int drawWidth = hugeRange ? sizeBits + VL_QUADSIZE : isWideRange(irp) ? 128 : 64;
         AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
         dtypeSetWidth(randp, drawWidth);
         AstNodeExpr* offsetp = new AstModDiv{fl, randp, newDistRangeSize(fl, irp, drawWidth)};
-        if (drawWidth != 64) offsetp = new AstSel{fl, offsetp, 0, 64};
+        if (hugeRange) {
+            offsetp = new AstSel{fl, offsetp, 0, distWidth};
+        } else if (drawWidth != 64) {
+            offsetp = new AstSel{fl, offsetp, 0, 64};
+        }
         if (distWidth > VL_QUADSIZE) {
             // Evaluate the offset once, as wide expansion would evaluate it per word. A C cast
-            // is only to a basic C type, so the offset is zero extended.
+            // is only to a basic C type, so a 64-bit offset is zero extended.
             const std::string id = cvtToStr(m_distOffsetNum++);
-            AstVar* const offsetVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vdist_offset" + id,
-                                                  distp->findUInt64DType()};
+            AstVar* const offsetVarp = new AstVar{
+                fl, VVarType::BLOCKTEMP, "__Vdist_offset" + id,
+                hugeRange ? distp->findBitDType(distWidth, distWidth, VSigning::UNSIGNED)
+                          : distp->findUInt64DType()};
             offsetVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             AstBegin* const blockp = new AstBegin{fl, "__Vdist_offset_block" + id, nullptr, true};
             blockp->addDeclsp(offsetVarp);
             blockp->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, offsetVarp, VAccess::WRITE}, offsetp});
             AstNodeExpr* const readp = new AstVarRef{fl, offsetVarp, VAccess::READ};
-            offsetp = new AstExprStmt{fl, blockp, new AstExtend{fl, readp, distWidth}};
+            offsetp = new AstExprStmt{fl, blockp,
+                                      hugeRange ? readp : new AstExtend{fl, readp, distWidth}};
         } else {
             offsetp = new AstCCast{fl, offsetp, distWidth};
         }
@@ -3918,6 +3955,12 @@ class SolverSmtLowering final : public V3SolverLowering {
 
             AstDist* const distp = VN_CAST(constrExprp->exprp(), Dist);
             if (!distp) continue;
+            for (AstDistItem* const ditemp : distp->itemspList()) {
+                if (AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange)) {
+                    foldWideDistBound(irp->lhsp());
+                    foldWideDistBound(irp->rhsp());
+                }
+            }
 
             FileLine* const fl = distp->fileline();
 
