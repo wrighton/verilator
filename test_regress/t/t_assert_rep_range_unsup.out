@@ -1,27 +1,27 @@
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:19:37: Unsupported: goto repetition range followed by a later sequence element in a property (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:22:39: Unsupported: goto repetition range followed by a later sequence element in a property (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   19 |     @(posedge clk) not (b [-> 1: 2] ##1 a);
-      |                                     ^~
+   22 |     @(posedge clk) a #-# (b [-> 1: 2] ##1 a);
+      |                                       ^~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:22:45: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:25:45: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   22 |     @(posedge clk) a |-> (b ##1 a [* 1: 2]) ##1 b;
+   25 |     @(posedge clk) a |-> (b ##1 a [* 1: 2]) ##1 b;
       |                                             ^~
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:25:37: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
-                                                      : ... note: In instance 't'
-   25 |     @(posedge clk) a |-> b [* 1: 2] ##2 a;
-      |                                     ^~
 %Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:28:37: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   28 |     @(posedge clk) a |-> b [* 1: 2] ##[1:2] a;
+   28 |     @(posedge clk) a |-> b [* 1: 2] ##2 a;
       |                                     ^~
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:31:45: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:31:37: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   31 |     @(posedge clk) a |-> (a ##1 b) [* 1: 2] ##1 b;
+   31 |     @(posedge clk) a |-> b [* 1: 2] ##[1:2] a;
+      |                                     ^~
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:34:45: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+                                                      : ... note: In instance 't'
+   34 |     @(posedge clk) a |-> (a ##1 b) [* 1: 2] ##1 b;
       |                                             ^~
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:34:37: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:37:37: Unsupported: consecutive repetition range followed by a later sequence element in a property, other than '##0' or '##1' and a boolean (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   34 |     @(posedge clk) a |-> b [* 1: 2] ##1 (a ##1 b);
+   37 |     @(posedge clk) a |-> b [* 1: 2] ##1 (a ##1 b);
       |                                     ^~
 %Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:13:28: Unsupported: [=M:N] nonconsecutive range repetition (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
@@ -31,12 +31,12 @@
                                                       : ... note: In instance 't'
    16 |     @(posedge clk) a [= 1: 2] |-> b;
       |                               ^~~
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:59:17: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:64:17: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
                                                       : ... note: In instance 't'
-   59 |     x [-> 1: 2] |-> y;
+   64 |     x [-> 1: 2] |-> y;
       |                 ^~~
-%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:67:7: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
+%Error-UNSUPPORTED: t/t_assert_rep_range_unsup.v:72:7: Unsupported: [->M:N] goto range repetition in this context (IEEE 1800-2023 16.9.2)
                                                      : ... note: In instance 't'
-   67 |     x [-> 1: 2];
+   72 |     x [-> 1: 2];
       |       ^~~
 %Error: Exiting due to

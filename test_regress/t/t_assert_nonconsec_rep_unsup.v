@@ -9,7 +9,11 @@ module t (
 );
   logic a, b, c, d;
 
-  // A step after a nonconsecutive repetition that must reject, in a negated property
+  // A step after a nonconsecutive repetition that must reject, in the consequent of a
+  // followed-by
+  assert property (@(posedge clk) c #-# (a [= 2] ##1 b));
+
+  // Supported: the attempts of the negation are told apart
   assert property (@(posedge clk) not (a [= 2] ##1 b));
 
   // Supported: the attempts of each are told apart

@@ -5228,6 +5228,9 @@ struct SvaGroupProperty final {
     // The consequent is negated: an obligation fails on its first match, and succeeds when no
     // thread of it is left (IEEE 1800-2023 16.12.3)
     bool m_negated = false;
+    // A negation of only a sequence, not of a consequent, whose attempts pending at the end of
+    // simulation do not fail, as for the merged automaton
+    bool m_negatedSequence = false;
     // Of a cover sequence: an obligation passes on each tick it matches, and ends without an
     // outcome, so each match of each attempt counts (IEEE 1800-2023 16.14.3)
     bool m_matches = false;
@@ -8038,8 +8041,9 @@ public:
         // An attempt whose strong consequent is pending at the end of simulation fails (IEEE
         // 1800-2023 16.12.12, 16.12.13), as many times as the last committed groups hold; so
         // does one of a negated weak consequent, whose operand holds there (F.5.3), but not of a
-        // negated strong one, whose operand fails there
-        if (prop.m_strong != prop.m_negated && VN_IS(assertp, Assert)) {
+        // negated strong one, whose operand fails there, nor of a negated sequence, which is
+        // taken not to match there, as 'not strong (...)' (16.12.3)
+        if (prop.m_strong != prop.m_negated && !prop.m_negatedSequence && VN_IS(assertp, Assert)) {
             AstVar* const pendingp = newVarp("__pending", m_u32DTypep);
             AstNodeStmt* const stmtsp = new AstAssign{
                 flp, new AstVarRef{flp, pendingp, VAccess::WRITE},
@@ -12077,6 +12081,10 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         SvaGroupProperty prop;
         prop.m_negated = negated;
+        prop.m_negatedSequence
+            = negated && !parts.hasImplication && !bodyp->exists([](const AstNodeExpr* np) {
+                  return VN_IS(np, Until) || VN_IS(np, Eventually) || VN_IS(np, Implication);
+              });
         prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp, flatAborts ? &flatp->aborts : nullptr)) {
@@ -13331,8 +13339,12 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
         m_groupsRefused = false;
+        // A negation of a sequence of a wait of no length bound, whose attempts the merged
+        // automaton merges in the wait, so fail together once (IEEE 1800-2023 16.12.3)
+        const bool negatedWait = negated && !parts.hasImplication && !parts.isFollowedBy
+                                 && hasUnboundedWait(seqBodyp) && !readsTriggered(seqBodyp);
         const bool groupsPicked
-            = (!negated || groupsNegate(parts)) && !propertyControlp
+            = (!negated || groupsNegate(parts) || negatedWait) && !propertyControlp
               && (negatedGroups
                   || needsAttemptGroups(groupParts, groupBodyp,
                                         assertAssertp && assertAssertp->passsp(),
