@@ -16,7 +16,8 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=["--stats"])
 
-test.file_grep(test.stats, r'Randomize, Joint solves of objects reached twice\s+(\d+)', 6)
+test.file_grep(test.stats, r'Randomize, Joint solves of objects reached twice\s+(\d+)', 7)
+test.file_grep(test.stats, r'Randomize, Own solves joining objects reached twice\s+(\d+)', 3)
 
 test.execute(expect_filename=test.golden_filename)
 

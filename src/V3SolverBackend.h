@@ -193,6 +193,18 @@ public:
 // class derived from the handle's declares constraints (IEEE 1800-2023 18.5.2), so are solved
 // at runtime by the object (see V3SolverSmt), not cloned from the handle's class
 class RandDispatch final {
+public:
+    // Of a class whose own solve solves the objects of some of its rand class handles, as its
+    // constraints read them, those handles, and those of its rand class handles whose objects
+    // are randomized each by its own randomize() that may reach an object one of them does, or
+    // that another of them does: when an object is reached twice, the latter are solved in its
+    // own solve too (IEEE 1800-2023 18.4), see findJointSolves
+    struct OwnJoin final {
+        std::vector<AstVar*> globalps;  // Of the objects its constraints read
+        std::vector<AstVar*> memberps;  // Of the objects solved in its solve when shared
+    };
+
+private:
     // Classes with a derived class declaring constraints or rand class handles
     std::unordered_set<const AstClass*> m_dispatchps;
     // Classes whose objects may be merged by their own class: those and their derived
@@ -213,8 +225,23 @@ class RandDispatch final {
     // The classes of the objects such handles reach, whose objects are walked to find one
     // reached twice, then to merge them, randomizing their basic members once
     std::unordered_set<const AstClass*> m_jointReachps;
+    // Of each class, those of such handles that may reach an object its own solve solves too,
+    // see findJointSolves
+    std::unordered_map<const AstClass*, OwnJoin> m_ownJoinps;
 
     // METHODS
+    // The predicates of findJointSolves, see there
+    struct JointFind final {
+        // The classes an object of a class may reach, see reachedClasses
+        std::function<const std::unordered_set<const AstClass*>&(const AstClass*)> reachOf;
+        std::function<bool(const AstClass*)> joinable;  // Objects can be solved in one solve
+        std::function<bool(const AstClass*)> constrained;  // Declares or inherits constraints
+    };
+    // Find the OwnJoin of classp, if any, of its rand class handles candidateps whose objects
+    // it randomizes each by its own randomize(), reachCounts counting those reaching each class
+    void findOwnJoin(AstClass* classp, const std::vector<AstVar*>& candidateps,
+                     const std::unordered_map<const AstClass*, size_t>& reachCounts,
+                     const JointFind& find) VL_MT_DISABLED;
     // The classes an object of classp may reach through rand class handles, with its own
     std::unordered_set<const AstClass*>
     reachedClasses(const AstClass* classp) const VL_MT_DISABLED;
@@ -270,6 +297,12 @@ public:
     const std::vector<AstVar*>* jointMembers(const AstClass* classp) const {
         const auto it = m_jointps.find(classp);
         return it == m_jointps.end() ? nullptr : &it->second;
+    }
+    // The handles of classp solved in its own solve when they reach an object it solves, or
+    // one another does, else nullptr
+    const OwnJoin* ownJoin(const AstClass* classp) const {
+        const auto it = m_ownJoinps.find(classp);
+        return it == m_ownJoinps.end() ? nullptr : &it->second;
     }
     // Whether objects of classp are merged into such a solve, so have __Vnested_merge
     bool jointMerges(const AstClass* classp) const { return m_jointMergedps.count(classp); }
@@ -350,6 +383,15 @@ public:
     // Class randomize(): add statements that must follow the solver result,
     // after the front end has emitted the assignment that evaluates it
     virtual void addAfterClassSolve(AstClass* classp, AstFunc* randomizep) = 0;
+    // Class randomize(), or randomize() with {...}, randomizep, once lowered: merge the objects
+    // the statements newMergesp(genp) merge into the randomizer genp of classp, if condp, after
+    // the setup of its constraints, before its solve, its variables taking the names of the
+    // variables merged of the same storage; unless the setup may run again (a solve of array
+    // sizes, or rounds of the calls of the constraints' functions): then return false,
+    // deleting condp
+    virtual bool addSetupMerges(AstClass* classp, AstFunc* randomizep, AstNodeExpr* condp,
+                                const std::function<AstNodeStmt*(AstVar*)>& newMergesp)
+        = 0;
     // The randomizer of classp solving the objects of its rand class handles in one solve (see
     // RandDispatch::findJointSolves), with the statements beginning the solve, before the
     // objects are merged into it (see newJointMergep), in beginpr, and those ending it, clearing
