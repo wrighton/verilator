@@ -344,8 +344,14 @@ bool VlDynamicTriggerScheduler::evaluate() {
     if (m_listWoken.empty()) {
         // In a design with wait queues, evaluating a trigger changes no mailbox (see V3Timing),
         // so a waiter selected above would have seen the same had it tested its condition here
-        for (auto& coro : m_evaluated) coro.resume();
+        if (VL_LIKELY(!m_skippable)) {
+            for (auto& coro : m_evaluated) coro.resume();
+        } else {
+            m_skippable = false;  // Until a coroutine awaits a skippable evaluation again
+            for (auto& coro : m_evaluated) resumeOrSkip(coro);
+        }
     } else {
+        m_skippable = false;  // Until a coroutine awaits a skippable evaluation again
         evaluateWithListWoken();
     }
     m_step = Step::OTHER;
@@ -415,11 +421,24 @@ void VlDynamicTriggerScheduler::evaluateWithListWoken() {
         const auto endIt = std::upper_bound(
             nextIt, m_evaluated.end(), keySlot.first,
             [](uint64_t key, const VlCoroutineHandle& coro) { return key < coro.waitKey(); });
-        for (; nextIt != endIt; ++nextIt) nextIt->resume();
+        for (; nextIt != endIt; ++nextIt) resumeOrSkip(*nextIt);
         m_listWoken[keySlot.second].resume();
     }
-    for (; nextIt != m_evaluated.end(); ++nextIt) nextIt->resume();
+    for (; nextIt != m_evaluated.end(); ++nextIt) resumeOrSkip(*nextIt);
     m_listWoken.clear();
+}
+
+void VlDynamicTriggerScheduler::resumeOrSkip(VlCoroutineHandle& coro) {
+    // Checked at its turn, so it sees what evaluating the triggers before it did
+    VlSkippableWait* const waitp = coro.skipWaitp();
+    if (waitp && coro.waiting() && waitp->unchanged()) {
+        // It awaits trigger evaluation again in place, as it would have after evaluating it
+        startWait(coro.coro());
+        m_skippable = true;
+        m_suspended.push_back(std::move(coro));
+    } else {
+        coro.resume();
+    }
 }
 
 void VlDynamicTriggerScheduler::shutdown() {
