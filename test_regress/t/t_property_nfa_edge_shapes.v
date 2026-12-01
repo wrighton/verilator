@@ -20,6 +20,7 @@ module t (
   int np1 = 0, nf1 = 0, nc2 = 0, nc3 = 0, nf4 = 0, nc5 = 0;
 
   // verilog_format: off
+  // Each attempt fails at the first b after its start
   assert property (@(posedge clk) not (##[1:$] b)) np1 = np1 + 1; else nf1 = nf1 + 1;
 
   cover property (@(posedge clk) accept_on (x) c) nc2 = nc2 + 1;
@@ -42,7 +43,7 @@ module t (
 
   final begin
     `checkd(np1, 0);
-    `checkd(nf1, 2);
+    `checkd(nf1, 11);
     `checkd(nc2, 1);
     `checkd(nc3, 5);
     `checkd(nf4, 0);
