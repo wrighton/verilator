@@ -361,18 +361,18 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
-    // Build full path for a MemberRef chain (e.g., "obj.l2.l3.l4")
+    // Build full path for a MemberRef chain (e.g., "obj.l2.l3.l4"), also through a class handle
+    // in an unpacked struct (e.g., "s.o.v")
     std::string buildMemberPath(const AstMemberRef* const memberRefp) {
-        const AstNode* fromp = memberRefp->fromp();
-        if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) {
-            // Base case: reached root VarRef
-            return refp->name() + "." + memberRefp->name();
-        } else if (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
-            // Recursive case: build path from outer levels
-            return buildMemberPath(fromRefp) + "." + memberRefp->name();
+        return buildObjectPath(memberRefp->fromp()) + "." + memberRefp->name();
+    }
+    std::string buildObjectPath(const AstNode* const fromp) {
+        if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) return refp->name();
+        if (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+            return buildMemberPath(fromRefp);
         }
-        memberRefp->v3fatalSrc("Unexpected node type in MemberRef chain");
-        return "";
+        const AstStructSel* const selp = VN_AS(fromp, StructSel);
+        return buildObjectPath(selp->fromp()) + "." + selp->name();
     }
     // C++ initializer list of the recorded symbols
     static std::string constraintVarsList(const std::set<std::string>& vars) {
@@ -915,8 +915,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (memberRefp) {
             // For memberRefp, find the leftmost varref to get the class
             AstNode* leftMostNodep = memberRefp->fromp();
-            while (AstMemberRef* const nestedMemberRefp = VN_CAST(leftMostNodep, MemberRef)) {
-                leftMostNodep = nestedMemberRefp->fromp();
+            while (VN_IS(leftMostNodep, MemberRef) || VN_IS(leftMostNodep, StructSel)) {
+                leftMostNodep = VN_IS(leftMostNodep, MemberRef)
+                                    ? VN_AS(leftMostNodep, MemberRef)->fromp()
+                                    : VN_AS(leftMostNodep, StructSel)->fromp();
             }
             if (AstNodeVarRef* const rootVarRefp = VN_CAST(leftMostNodep, NodeVarRef)) {
                 return VN_AS(rootVarRefp->varp()->user2p(), NodeModule);
@@ -1305,8 +1307,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             if (!isSizeRef && m_sizeConstrainedArraysp) { m_sizeConstrainedArraysp->insert(varp); }
         }
 
+        // A member of the object of a class handle in a rand unpacked struct is reached as
+        // through a globally constrained handle (see structHandleMemberp)
+        AstMemberRef* const structTopp = m_nestedAccessp ? nullptr : structHandleMemberp(nodep);
         // Check if this variable is marked as globally constrained
-        const bool isGlobalConstrained = nodep->varp()->globalConstrained();
+        const bool isGlobalConstrained = nodep->varp()->globalConstrained() || structTopp;
 
         AstMemberRef* memberRefp = nullptr;
         bool structSelOrCMeth = false;
@@ -1326,6 +1331,10 @@ class ConstraintExprVisitor final : public VNVisitor {
                 topMemberRefp = topMemberRefp->backp();
             }
             memberRefp = VN_AS(topMemberRefp, MemberRef)->cloneTree(false);
+            smtName = buildMemberPath(memberRefp);
+        } else if (structTopp) {
+            // A member of the object of a class handle in an unpacked struct, by its path
+            memberRefp = structTopp->cloneTree(false);
             smtName = buildMemberPath(memberRefp);
         } else if (isSelOrMethod(nodep->backp())) {
             // Build complete path for topmost StructSel, element select or CMethodHard
@@ -1387,10 +1396,28 @@ class ConstraintExprVisitor final : public VNVisitor {
             m_rangeConstrainedEnums.push_back(varp);
         }
 
+        // Off, the rand_mode of a rand struct holding the class handle makes the handle, so its
+        // object's members, not random (IEEE 1800-2023 18.4, 18.8)
+        const RandomizeMode structMode = {.asUQuad = structTopp ? nodep->varp()->user1() : 0};
+        AstNodeExpr* structModep = nullptr;
+        if (structMode.usesMode && m_randModeVarp) {
+            FileLine* const fl = nodep->fileline();
+            structModep
+                = new AstDynArraySel{fl,
+                                     new AstVarRef{fl, VN_AS(m_randModeVarp->user2p(), NodeModule),
+                                                   m_randModeVarp, VAccess::READ},
+                                     new AstConst{fl, structMode.index}};
+            structModep->dtypeSetUInt32();
+        }
         VNRelinker relinker;
         nodep->unlinkFrBack(&relinker);
-        AstNodeExpr* const exprp
+        AstNodeExpr* exprp
             = createVarExprp(nodep, randMode, smtName, isGlobalConstrained, memberRefp, varp);
+        if (structModep) {
+            exprp = new AstCond{nodep->fileline(), structModep->cloneTree(false), exprp,
+                                getConstFormat(memberRefp->cloneTree(false))};
+            exprp->user1(true);  // Mark as formatted
+        }
         relinker.relink(exprp);
 
         // Global / inline / class-level member-select refs key on the full path
@@ -1448,9 +1475,31 @@ class ConstraintExprVisitor final : public VNVisitor {
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
                                       initp);
             }
+            if (structModep) {
+                // Not random with the struct's rand_mode off; else by its own, if it has one
+                FileLine* const fl = varp->fileline();
+                const auto newDisabledp = [&](VCMethod method) {
+                    AstCMethodHard* const callp
+                        = new AstCMethodHard{fl,
+                                             new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule),
+                                                           m_genp, VAccess::READWRITE},
+                                             method, new AstSFormatF{fl, smtName, false, nullptr}};
+                    callp->dtypeSetVoid();
+                    return callp->makeStmt();
+                };
+                addRegistrationStmt(
+                    new AstIf{fl, structModep,
+                              randMode.usesMode
+                                  ? nullptr
+                                  : newDisabledp(VCMethod::RANDOMIZER_CLEAR_VAR_DISABLED),
+                              newDisabledp(VCMethod::RANDOMIZER_SET_VAR_DISABLED)},
+                    initp);
+                structModep = nullptr;
+            }
         } else {
             // Variable already written, clean up cloned memberRefp if any
             if (memberRefp) VL_DO_DANGLING(memberRefp->deleteTree(), memberRefp);
+            if (structModep) VL_DO_DANGLING(structModep->deleteTree(), structModep);
             // Delete nodep if it's a global constraint (not deleted yet)
             if (isGlobalConstrained && !nodep->backp()) VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
@@ -1865,6 +1914,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         VL_RESTORER(m_structSel);
         m_structSel = true;
         AstNodeUOrStructDType* const structp = nodep->memberp()->parentp();
+        // A read of the struct's class handle itself is no read through it
+        const bool ofHandle
+            = VN_IS(SmtUtil::arrayElementDTypep(nodep->memberp()->subDTypep()), ClassRefDType);
         if (VN_IS(structp, StructDType)) {
             AstNodeExpr* const fromp = nodep->fromp();
             // The directly-referenced member must reach the solver even when it carries no rand
@@ -1872,6 +1924,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->memberp()->markConstrainedRand(true);
             if (isRandQualifiedPath(fromp)) {
                 markStructConstrainedRandRecurse(fromp->dtypep());
+                if (!ofHandle) noteStructHandle(pathName(fromp), fromp->dtypep());
             } else {
                 structp->markConstrainedRand(true);
             }
@@ -1882,6 +1935,10 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const fromp = VN_AS(nodep->fromp(), NodeSel)->fromp();
             if (isRandQualifiedPath(fromp)) {
                 markStructConstrainedRandRecurse(fromp->dtypep()->skipRefp()->subDTypep());
+                if (!ofHandle) {
+                    noteStructHandle(pathName(nodep->fromp()),
+                                     fromp->dtypep()->skipRefp()->subDTypep());
+                }
             } else {
                 structp->markConstrainedRand(true);
             }
@@ -2141,6 +2198,50 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         return objp->prettyName();
     }
+    // The topmost member select of a path from varrefp through a class handle in an unpacked
+    // struct whose object is solved with the struct, see V3Randomize::solvedStructHandlep,
+    // else nullptr
+    static AstMemberRef* structHandleMemberp(const AstNodeVarRef* varrefp) {
+        const AstNode* childp = varrefp;
+        AstNode* nodep = varrefp->backp();
+        bool handle = false;
+        while (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
+            if (selp->fromp() != childp) return nullptr;
+            childp = nodep;
+            nodep = nodep->backp();
+            if (VN_IS(selp->dtypep()->skipRefp(), ClassRefDType)) {
+                handle = true;
+                break;
+            }
+        }
+        if (!handle) return nullptr;
+        AstMemberRef* topp = nullptr;
+        while (AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (refp->fromp() != childp) break;
+            topp = refp;
+            childp = nodep;
+            nodep = nodep->backp();
+        }
+        return topp && V3Randomize::solvedStructHandlep(topp->fromp()) ? topp : nullptr;
+    }
+    // As a read through it, record a class handle of the rand unpacked struct structp, of path
+    // name pathName, that a solve of the struct registers (markStructConstrainedRandRecurse) as a
+    // variable of no width, which the solver rejects: not supported yet (see
+    // visit(AstConstraintExpr))
+    void noteStructHandle(const std::string& pathName, AstNodeDType* structp) {
+        const AstStructDType* const structDtp
+            = VN_CAST(SmtUtil::arrayElementDTypep(structp), StructDType);
+        if (!m_unsupportedRead.empty() || !structDtp || structDtp->packed()) return;
+        for (const AstMemberDType* const memberp : structDtp->memberspList()) {
+            if (!memberp->isConstrainedRand()) continue;
+            const std::string name = pathName + "." + memberp->prettyName();
+            if (VN_IS(SmtUtil::arrayElementDTypep(memberp->subDTypep()), ClassRefDType)) {
+                m_unsupportedRead = name;
+                return;
+            }
+            noteStructHandle(name, memberp->subDTypep());
+        }
+    }
     // Whether exprp, a chain of member selects, selects a class handle in an unpacked struct
     static bool isThroughStructHandle(const AstNodeExpr* exprp) {
         if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
@@ -2309,6 +2410,27 @@ class ConstraintExprVisitor final : public VNVisitor {
             iterateChildren(nodep);
             nodep->replaceWith(nodep->fromp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        } else if (nodep->user1() && V3Randomize::solvedStructHandlep(nodep->fromp())) {
+            // A member of the object of a class handle in an unpacked struct: the visit of the
+            // path's variable registers it, through the path, and names it by the path (see
+            // structHandleMemberp)
+            AstNodeExpr* const nonNullp = newNonNullp(nodep->fromp());
+            AstMemberRef* const namep = nodep->cloneTree(false);
+            AstNodeExpr* parentp = nodep;
+            AstNodeExpr* rootp = nodep->fromp();
+            while (!VN_IS(rootp, NodeVarRef)) {
+                parentp = rootp;
+                const AstMemberRef* const refp = VN_CAST(rootp, MemberRef);
+                rootp = refp ? refp->fromp() : VN_AS(rootp, StructSel)->fromp();
+            }
+            iterate(rootp);
+            AstNodeExpr* const textp = VN_IS(parentp, MemberRef)
+                                           ? VN_AS(parentp, MemberRef)->fromp()
+                                           : VN_AS(parentp, StructSel)->fromp();
+            nodep->replaceWith(newNullCheckedReadp(namep, nonNullp, textp->unlinkFrBack()));
+            VL_DO_DANGLING(namep->deleteTree(), namep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         } else if (nodep->user1()) {
             // Not solved with the object holding the struct yet: failing randomize(), see
@@ -3409,13 +3531,35 @@ class SolverSmtLowering final : public V3SolverLowering {
         orp->dtypeSetBit();
         return orp;
     }
+    // The rand_mode() of the rand struct of classp holding the handle objp, as cloned for, if it
+    // has one: off, the handle is not random, so its object's constraints do not apply (IEEE
+    // 1800-2023 18.4, 18.8). Else nullptr.
+    static AstNodeExpr* newStructRandModep(AstClass* classp, const AstNodeExpr* objp) {
+        const AstNodeExpr* rootp = objp;
+        while (const AstStructSel* const selp = VN_CAST(rootp, StructSel)) rootp = selp->fromp();
+        const AstVarRef* const refp = rootp != objp ? VN_CAST(rootp, VarRef) : nullptr;
+        if (!refp) return nullptr;
+        const RandomizeMode mode = {.asUQuad = refp->varp()->user1()};
+        AstVar* const modeVarp = RandModeVars::randModeVarp(classp);
+        if (!mode.usesMode || !modeVarp) return nullptr;
+        FileLine* const fl = objp->fileline();
+        AstDynArraySel* const atp = new AstDynArraySel{
+            fl, new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
+            new AstConst{fl, mode.index}};
+        atp->dtypeSetUInt32();
+        return atp;
+    }
     AstNodeStmt* wrapIfConstraintMode(AstClass* classp, AstConstraint* const constrp,
                                       AstNodeStmt* stmtp) {
         const auto it = m_clonedConstraints.find(constrp);
         if (it != m_clonedConstraints.end()) {
             // A clone has the mode of the constraint it was cloned from, in the object it was
             // cloned for (IEEE 1800-2023 18.9), not one of the class constraining that object
-            AstNodeExpr* const modep = newObjConstraintModep(it->second.objp, it->second.origp);
+            AstNodeExpr* modep = newObjConstraintModep(it->second.objp, it->second.origp);
+            if (AstNodeExpr* const structModep = newStructRandModep(classp, it->second.objp)) {
+                modep = modep ? new AstLogAnd{stmtp->fileline(), structModep, modep} : structModep;
+                modep->dtypeSetBit();
+            }
             return modep ? new AstIf{stmtp->fileline(), modep, stmtp} : stmtp;
         }
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};

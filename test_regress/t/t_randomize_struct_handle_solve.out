@@ -1,0 +1,4 @@
+%Warning-UNSATCONSTR: t/t_randomize_struct_handle_solve.v:24: Unsatisfied constraint: 'constraint oc {v > 8'd100;}'
+%Warning-UNSATCONSTR: t/t_randomize_struct_handle_solve.v:201: Unsatisfied constraint: 'ok = inl.randomize() with {s.o.v == 8'd50;};'
+%Warning: t/t_randomize_struct_handle_solve.v:49: randomize() constraint reads 's.o.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once per constraint
+*-* All Finished *-*

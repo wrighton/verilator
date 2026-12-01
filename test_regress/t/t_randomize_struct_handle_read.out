@@ -1,7 +1,5 @@
-%Warning: t/t_randomize_struct_handle_read.v:31: randomize() constraint reads 's.h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
-%Warning: t/t_randomize_struct_handle_read.v:42: randomize() constraint reads 's.h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
-%Warning: t/t_randomize_struct_handle_read.v:52: randomize() constraint reads 's.h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
-%Warning: t/t_randomize_struct_handle_read.v:58: randomize() constraint reads 'sa[1].h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
-%Warning: t/t_randomize_struct_handle_read.v:68: randomize() constraint reads 'n.in.h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
-%Warning: t/t_randomize_struct_handle_read.v:63: randomize() constraint reads 'sa[...].h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
+%Warning: t/t_randomize_struct_handle_read.v:29: randomize() constraint reads 'sa[1].h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
+%Warning: t/t_randomize_struct_handle_read.v:34: randomize() constraint reads 'sa[...].h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
+%Warning: t/t_randomize_struct_handle_read.v:51: randomize() constraint reads 's.h.x' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
+%Warning: t/t_randomize_struct_handle_read.v:61: randomize() constraint reads 's.h' through a class handle in a rand unpacked struct, which is not supported yet, so randomize() returns 0; warned once per constraint
 *-* All Finished *-*

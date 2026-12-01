@@ -263,6 +263,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_set<const AstClass*> m_structHandleClassps;
     // Constraints of members cloned into the classes solving them, with their objects' paths
     ClonedConstraints& m_clonedConstraints;
+    // Class handles in rand unpacked structs whose objects are solved with the objects holding
+    // the structs, by V3Randomize::structHandleKey; never iterated, as keyed by addresses
+    std::unordered_set<std::string>& m_solvedStructHandles;
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -492,7 +495,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
         for (AstVar* pathMemberVarp : newPath) {
             pathPrefix += GLOBAL_CONSTRAINT_SEPARATOR + pathMemberVarp->name();
         }
-
+        AstNodeExpr* const objp = buildMemberRefChain(rootVarRefp, newPath);
+        cloneObjectConstraint(constrp, objp, pathPrefix, targetClassp);
+        VL_DO_DANGLING(objp->deleteTree(), objp);
+    }
+    // Clone into targetClassp the constraint constrp of the object objp, of the path pathPrefix
+    void cloneObjectConstraint(AstConstraint* const constrp, AstNodeExpr* objp,
+                               const std::string& pathPrefix, AstClass* targetClassp) {
         const std::string newName = pathPrefix + GLOBAL_CONSTRAINT_SEPARATOR + constrp->name();
 
         // Check if this constraint already exists in the target class
@@ -508,8 +517,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
         // A clone follows its constraint's constraint_mode() in the member object
-        m_clonedConstraints.emplace(
-            cloneConstrp, ClonedConstraint{buildMemberRefChain(rootVarRefp, newPath), constrp});
+        m_clonedConstraints.emplace(cloneConstrp,
+                                    ClonedConstraint{objp->cloneTree(false), constrp});
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
@@ -518,9 +527,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (AstVarRef* const varRefp = VN_CAST(exprp, VarRef)) {
                 if (!varRefp->varp()->isClassMember() || varRefp->varp()->lifetime().isStatic())
                     return;
-                AstNodeExpr* const chainp = buildMemberRefChain(rootVarRefp, newPath);
-                AstMemberRef* const finalRefp
-                    = new AstMemberRef{varRefp->fileline(), chainp, varRefp->varp()};
+                AstMemberRef* const finalRefp = new AstMemberRef{
+                    varRefp->fileline(), objp->cloneTree(false), varRefp->varp()};
                 finalRefp->user2p(m_classp);
                 varRefp->replaceWith(finalRefp);
                 VL_DO_DANGLING(pushDeletep(varRefp), varRefp);
@@ -532,7 +540,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         });
         for (AstFuncRef* funcRefp : funcRefps) {
-            AstNodeExpr* const chainp = buildMemberRefChain(rootVarRefp, newPath);
+            AstNodeExpr* const chainp = objp->cloneTree(false);
             AstArg* const argsp
                 = funcRefp->argsp() ? funcRefp->argsp()->unlinkFrBackWithNext() : nullptr;
             AstMethodCall* const callp
@@ -579,6 +587,60 @@ class RandomizeMarkVisitor final : public VNVisitor {
             cloneNestedConstraintsRecurse(rootVarRefp, nestedClassp, newPath, targetClassp,
                                           activeClasses);
             activeClasses.erase(nestedClassp);
+        }
+    }
+
+    // Solve the objects of the class handles in rand unpacked structs that the constraints of
+    // classp, or the inline constraints withp of its randomize() call, read members of, as
+    // 's.o.v', with each object holding the struct, as of a rand class handle (IEEE 1800-2023
+    // 18.4, 18.5.8): their constraints are cloned into the class declaring the struct, whose
+    // randomize() solves them for each of its objects, see V3Randomize::solvedStructHandlep
+    void cloneStructHandleConstraints(AstClass* classp, const AstWith* withp) {
+        // In the order read, each first read of a handle not solved with its struct yet
+        std::vector<const AstStructSel*> handleps;
+        const auto addHandles = [&](const AstNode* nodep) {
+            nodep->foreach([&](const AstMemberRef* refp) {
+                const AstStructSel* const handlep
+                    = V3Randomize::solvedStructHandlep(refp->fromp());
+                if (!handlep) return;
+                if (m_solvedStructHandles.insert(V3Randomize::structHandleKey(handlep)).second) {
+                    handleps.push_back(handlep);
+                }
+            });
+        };
+        classp->foreachMember(
+            [&](AstClass* const, AstConstraint* const constrp) { addHandles(constrp); });
+        if (withp) addHandles(withp);
+        for (const AstStructSel* const handlep : handleps) {
+            // The path from the struct variable, as a member of the class declaring it
+            std::vector<const AstStructSel*> selps;
+            const AstNodeExpr* rootp = handlep;
+            while (const AstStructSel* const selp = VN_CAST(rootp, StructSel)) {
+                selps.push_back(selp);
+                rootp = selp->fromp();
+            }
+            AstVar* const structVarp = VN_IS(rootp, VarRef) ? VN_AS(rootp, VarRef)->varp()
+                                                            : VN_AS(rootp, MemberRef)->varp();
+            // The class declaring it, which may not be visited yet
+            AstNode* ownerNodep = structVarp;
+            while (!VN_IS(ownerNodep, Class)) ownerNodep = ownerNodep->backp();
+            AstClass* const ownerp = VN_AS(ownerNodep, Class);
+            FileLine* const fl = handlep->fileline();
+            AstNodeExpr* objp = new AstVarRef{fl, ownerp, structVarp, VAccess::READ};
+            std::string prefix = structVarp->name();
+            for (auto it = selps.rbegin(); it != selps.rend(); ++it) {
+                AstStructSel* const selp = new AstStructSel{fl, objp, (*it)->memberp()};
+                selp->dtypeFrom(*it);
+                objp = selp;
+                prefix += GLOBAL_CONSTRAINT_SEPARATOR + (*it)->name();
+            }
+            AstClass* const objClassp
+                = VN_AS(handlep->dtypep()->skipRefp(), ClassRefDType)->classp();
+            markGlobalConstrainedVars(objClassp);
+            for (AstConstraint* const constrp : constraintsToClone(objClassp)) {
+                cloneObjectConstraint(constrp, objp, prefix, ownerp);
+            }
+            VL_DO_DANGLING(objp->deleteTree(), objp);
         }
     }
 
@@ -816,6 +878,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!classp->user1()) classp->user1(IS_RANDOMIZED);
             markMembers(classp);
             cloneGlobalMemberConstraints(classp, nodep->fileline());
+            cloneStructHandleConstraints(classp, nodep->withp());
         }
         if (nodep->classOrPackagep()->name() == "std") {
             m_stdRandCallp = nullptr;
@@ -967,8 +1030,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& clonedConstraints)
-        : m_clonedConstraints{clonedConstraints} {
+    RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& clonedConstraints,
+                         std::unordered_set<std::string>& solvedStructHandles)
+        : m_clonedConstraints{clonedConstraints}
+        , m_solvedStructHandles{solvedStructHandles} {
         // Derived classes are needed while marking constraints, so record them first
         nodep->foreach([&](AstClass* classp) {
             if (const AstClassExtends* const extendsp = classp->extendsp()) {
@@ -1298,6 +1363,8 @@ class RandomizeVisitor final : public VNVisitor {
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
+    // See RandomizeMarkVisitor::m_solvedStructHandles
+    const std::unordered_set<std::string>& m_solvedStructHandles;
 
     // METHODS
     // Check if two nodes are semantically equivalent (not pointer equality):
@@ -1910,15 +1977,21 @@ class RandomizeVisitor final : public VNVisitor {
             AstMemberDType* const firstMemberp = unionDtp->membersp();
             return newRandStmtsp(fl, exprp, nullptr, outputVarp, offset, firstMemberp);
         } else if (const AstClassRefDType* const classRefDtp = VN_CAST(memberDtp, ClassRefDType)) {
+            // The object of a class handle in a rand unpacked struct solved with the object
+            // holding the struct has the rest of its members randomized, as a rand member
+            // object (see RandomizeMarkVisitor::cloneStructHandleConstraints)
+            const bool solved = isSolvedStructHandle(exprp);
             AstFunc* const memberFuncp
-                = V3Randomize::newRandomizeFunc(m_memberMap, classRefDtp->classp());
+                = solved ? V3Randomize::newRandomizeFunc(m_memberMap, classRefDtp->classp(),
+                                                         BASIC_RANDOMIZE_FUNC_NAME)
+                         : V3Randomize::newRandomizeFunc(m_memberMap, classRefDtp->classp());
             // A cycle of rand class handles makes the randomize functions recursive
             ReachVisited visitedps;
             if (reachesClass(classRefDtp->classp(), {m_activeClasses, false, false}, false,
                              visitedps)) {
                 memberFuncp->recursive(true);
             }
-            AstMethodCall* const callp = new AstMethodCall{fl, exprp, "randomize"};
+            AstMethodCall* const callp = new AstMethodCall{fl, exprp, memberFuncp->name()};
             callp->taskp(memberFuncp);
             callp->dtypeFrom(memberFuncp);
             AstAssign* const assignp = new AstAssign{
@@ -1932,7 +2005,15 @@ class RandomizeVisitor final : public VNVisitor {
                     fl, condp,
                     new AstNot{fl, new AstMemberRef{fl, exprp->cloneTree(false), flagVarp}}};
             }
-            return new AstIf{fl, condp, assignp};
+            AstNodeStmt* const ifp = new AstIf{fl, condp, assignp};
+            if (!solved) return ifp;
+            // Not with the rand_mode of the struct off, as its other members (IEEE 1800-2023 18.8)
+            AstVar* varp = nullptr;
+            exprp->exists([&](const AstVarRef* varrefp) {
+                if (varrefp->access().isWriteOrRW()) varp = varrefp->varp();
+                return varp != nullptr;
+            });
+            return wrapIfRandMode(VN_AS(m_modp, Class), varp, ifp);
         } else if (AstDynArrayDType* const dynarrayDtp = VN_CAST(memberDtp, DynArrayDType)) {
             return createArrayForeachLoop(fl, dynarrayDtp, exprp, outputVarp);
         } else if (AstQueueDType* const queueDtp = VN_CAST(memberDtp, QueueDType)) {
@@ -2088,8 +2169,8 @@ class RandomizeVisitor final : public VNVisitor {
         });
     }
     // True if this class owns a global constraint: a member-select chain rooted
-    // at a rand class-typed handle reaching into a sub-object, or a random static
-    // member of another class (V3Width turns a member select of a static into a VarRef).
+    // at a rand class-typed handle reaching into a sub-object, also in a struct, or a random
+    // static member of another class (V3Width turns a member select of a static into a VarRef).
     bool classOwnsGlobalConstraint(const AstClass* classp) const {
         return classp->existsMember([&](const AstClass*, const AstConstraint* constrp) {
             bool owns = false;
@@ -2103,10 +2184,73 @@ class RandomizeVisitor final : public VNVisitor {
                     // an array/assoc/queue/unpacked array of class handles.
                     const AstVarRef* const refp = VN_CAST(rootp, VarRef);
                     if (refp && handleClassp(refp->varp())) owns = true;
+                    // Or a class handle in a rand unpacked struct
+                    if (V3Randomize::solvedStructHandlep(memberRefp->fromp())) owns = true;
                 }
             });
             return owns;
         });
+    }
+    // Whether exprp is a class handle in a rand unpacked struct whose object is solved with the
+    // object holding the struct, see RandomizeMarkVisitor::cloneStructHandleConstraints
+    bool isSolvedStructHandle(const AstNodeExpr* exprp) const {
+        const AstStructSel* const handlep
+            = VN_IS(exprp, StructSel) ? V3Randomize::solvedStructHandlep(exprp) : nullptr;
+        return handlep && m_solvedStructHandles.count(V3Randomize::structHandleKey(handlep));
+    }
+    // Calls of pre_randomize() or post_randomize() (cbName) of the objects of the class handles
+    // in the rand unpacked struct structp whose objects are solved with the object holding it,
+    // which no randomize() of theirs calls (IEEE 1800-2023 18.6.2). Consumes structp.
+    AstNodeStmt* newStructHandleCallbacksp(AstNodeExpr* structp, const string& cbName) {
+        FileLine* const fl = structp->fileline();
+        AstNodeStmt* stmtsp = nullptr;
+        const AstStructDType* const structDtp
+            = VN_CAST(structp->dtypep()->skipRefp(), StructDType);
+        if (structDtp && !structDtp->packed()) {
+            for (AstMemberDType* const memberp : structDtp->memberspList()) {
+                if (!memberp->rand().isRandomizable()) continue;
+                const AstNodeDType* const memberDtp = memberp->subDTypep()->skipRefp();
+                AstStructSel* const selp
+                    = new AstStructSel{fl, structp->cloneTree(false), memberp};
+                const AstClassRefDType* const classRefp = VN_CAST(memberDtp, ClassRefDType);
+                if (VN_IS(memberDtp, StructDType)) {
+                    stmtsp = AstNode::addNextNull(stmtsp, newStructHandleCallbacksp(selp, cbName));
+                    continue;
+                }
+                AstTask* const userFuncp = classRefp && isSolvedStructHandle(selp)
+                                               ? findPrePostTask(classRefp->classp(), cbName)
+                                               : nullptr;
+                if (!userFuncp) {
+                    VL_DO_DANGLING(selp->deleteTree(), selp);
+                    continue;
+                }
+                AstMethodCall* const callp = new AstMethodCall{fl, selp, cbName};
+                callp->taskp(userFuncp);
+                callp->dtypeSetVoid();
+                stmtsp = AstNode::addNextNull(
+                    stmtsp, new AstIf{fl,
+                                      new AstNeq{fl, selp->cloneTree(false),
+                                                 new AstConst{fl, AstConst::Null{}}},
+                                      callp->makeStmt()});
+            }
+        }
+        VL_DO_DANGLING(structp->deleteTree(), structp);
+        return stmtsp;
+    }
+    // Calls of newStructHandleCallbacksp for the rand unpacked structs of classp
+    AstNodeStmt* newStructHandlesCallbacksp(AstClass* classp, const string& cbName) {
+        AstNodeStmt* stmtsp = nullptr;
+        classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
+            if (!memberVarp->rand().isRandomizable()) return;
+            if (!VN_IS(memberVarp->dtypep()->skipRefp(), StructDType)) return;
+            FileLine* const fl = memberVarp->fileline();
+            AstNodeStmt* const callsp = newStructHandleCallbacksp(
+                new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}, cbName);
+            if (callsp) {
+                stmtsp = AstNode::addNextNull(stmtsp, wrapIfRandMode(classp, memberVarp, callsp));
+            }
+        });
+        return stmtsp;
     }
     // Get or create __VrandCb_pre/__VrandCb_post task for nested callbacks
     AstTask* getCreateNestedCallbackTask(AstClass* classp, const string& suffix) {
@@ -2624,6 +2768,7 @@ class RandomizeVisitor final : public VNVisitor {
             populateNestedCallbackTask(preTaskp, nodep, "pre_randomize");
             randomizep->addStmtsp((new AstTaskRef{fl, preTaskp})->makeStmt());
         }
+        randomizep->addStmtsp(newStructHandlesCallbacksp(nodep, "pre_randomize"));
 
         // Both IS_RANDOMIZED and IS_RANDOMIZED_GLOBAL classes need full constraint support
         // IS_RANDOMIZED_GLOBAL classes can be randomized independently
@@ -2661,6 +2806,7 @@ class RandomizeVisitor final : public VNVisitor {
             populateNestedCallbackTask(postTaskp, nodep, "post_randomize");
             postp = (new AstTaskRef{fl, postTaskp})->makeStmt();
         }
+        postp = AstNode::addNextNull(postp, newStructHandlesCallbacksp(nodep, "post_randomize"));
         postp = AstNode::addNextNull(postp, newPrePostCall(nodep, "post_randomize"));
         addPostRandomizeStmts(randomizep, postp);
         if (randomizingVarp) randomizep->addStmtsp(newSetRandomizingp(fl, randomizingVarp, false));
@@ -3040,10 +3186,12 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    RandomizeVisitor(AstNetlist* nodep, const ClonedConstraints& clonedConstraints)
+    RandomizeVisitor(AstNetlist* nodep, const ClonedConstraints& clonedConstraints,
+                     const std::unordered_set<std::string>& solvedStructHandles)
         : m_inlineUniqueNames{"__Vrandwith"}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
-                                                           deleter(), clonedConstraints)} {
+                                                           deleter(), clonedConstraints)}
+        , m_solvedStructHandles{solvedStructHandles} {
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -3079,8 +3227,9 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     {
         ClonedConstraints clonedConstraints;
         {
-            const RandomizeMarkVisitor markVisitor{nodep, clonedConstraints};
-            const RandomizeVisitor randomizeVisitor{nodep, clonedConstraints};
+            std::unordered_set<std::string> solvedStructHandles;
+            const RandomizeMarkVisitor markVisitor{nodep, clonedConstraints, solvedStructHandles};
+            const RandomizeVisitor randomizeVisitor{nodep, clonedConstraints, solvedStructHandles};
         }
         V3Stats::addStat("Randomize, Member object constraints cloned", clonedConstraints.size());
         for (const auto& it : clonedConstraints) it.second.objp->deleteTree();
@@ -3156,4 +3305,54 @@ AstFunc* V3Randomize::newSRandomFunc(VMemberMap& memberMap, AstClass* nodep) {
         funcp->addStmtsp(cstmtp);
     }
     return funcp;
+}
+
+// Whether memberp, or a member after it, holds class handles
+static bool membersHoldClassHandles(const AstMemberDType* memberp) {
+    return memberp
+           && (V3Randomize::holdsClassHandles(memberp->subDTypep())
+               || membersHoldClassHandles(VN_AS(memberp->nextp(), MemberDType)));
+}
+
+bool V3Randomize::holdsClassHandles(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (VN_IS(dtypep, ClassRefDType)) return true;
+    if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+        return !structp->packed() && membersHoldClassHandles(structp->membersp());
+    }
+    if (dtypep->isNonPackedArray() || VN_IS(dtypep, AssocArrayDType)) {
+        return holdsClassHandles(dtypep->subDTypep());
+    }
+    return false;
+}
+
+const AstStructSel* V3Randomize::solvedStructHandlep(const AstNodeExpr* exprp) {
+    while (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) exprp = refp->fromp();
+    const AstStructSel* const handlep = VN_CAST(exprp, StructSel);
+    if (!handlep) return nullptr;
+    const AstClassRefDType* const refDtp = VN_CAST(handlep->dtypep()->skipRefp(), ClassRefDType);
+    if (!refDtp) return nullptr;
+    const AstNodeExpr* rootp = handlep->fromp();
+    while (const AstStructSel* const selp = VN_CAST(rootp, StructSel)) rootp = selp->fromp();
+    // A member of the object randomized, also as an inline constraint selects it
+    const AstMemberRef* const rootRefp = VN_CAST(rootp, MemberRef);
+    if (!VN_IS(rootp, VarRef) && !(rootRefp && VN_IS(rootRefp->fromp(), LambdaArgRef))) {
+        return nullptr;
+    }
+    const bool holds = refDtp->classp()->existsMember([](const AstClass*, const AstVar* varp) {
+        return varp->rand().isRandomizable() && holdsClassHandles(varp->dtypep());
+    });
+    return holds ? nullptr : handlep;
+}
+
+std::string V3Randomize::structHandleKey(const AstStructSel* selp) {
+    std::string key;
+    const AstNodeExpr* exprp = selp;
+    while (const AstStructSel* const structSelp = VN_CAST(exprp, StructSel)) {
+        key = "." + structSelp->name() + key;
+        exprp = structSelp->fromp();
+    }
+    const AstVar* const varp
+        = VN_IS(exprp, VarRef) ? VN_AS(exprp, VarRef)->varp() : VN_AS(exprp, MemberRef)->varp();
+    return cvtToHex(varp) + key;
 }
