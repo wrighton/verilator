@@ -11,7 +11,8 @@
 
 // The pass action and the cover of a sequence 'and' or 'intersect' of matches of several
 // lengths, of a consequent or of a sequence property, run and count once for each attempt, at
-// its first match (IEEE 1800-2023 16.9.5, 16.9.6, 16.14.1, 16.14.3), and an attempt of one fails
+// its first match (IEEE 1800-2023 16.9.5, 16.9.6, 16.14.1, 16.14.3), the pass statement of a cover
+// of an implication also on a vacuous success, as the pass action, and an attempt of one fails
 // once, also without a pass action. The counts are those of a per-attempt reference. An
 // intersect of operands that never match fails each attempt, without a warning; one of operands
 // with no common length warns that it never matches.
@@ -242,16 +243,16 @@ module t (
     if (cyc == END + 8) begin
       `checkd(passes[0], 109);
       `checkd(fails[0], 42);
-      `checkd(covers[0], 37);
+      `checkd(covers[0], passes[0]);
       `checkd(passes[1], 109);
       `checkd(fails[1], 42);
-      `checkd(covers[1], 37);
+      `checkd(covers[1], passes[1]);
       `checkd(passes[2], 109);
       `checkd(fails[2], 42);
-      `checkd(covers[2], 37);
+      `checkd(covers[2], passes[2]);
       `checkd(passes[3], 104);
       `checkd(fails[3], 47);
-      `checkd(covers[3], 32);
+      `checkd(covers[3], passes[3]);
       `checkd(passes[4], 62);
       `checkd(fails[4], 89);
       `checkd(covers[4], 62);
