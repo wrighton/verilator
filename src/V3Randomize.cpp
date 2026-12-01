@@ -529,7 +529,26 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Of each class, the declared classes of the non-rand class handles its constraints read
     // rand members through, see stateReadClasses()
     std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_stateReadClasses;
+    // Rand class handle arrays whose objects' constraints read, through a non-rand class
+    // handle, objects their holder holds, see coupleStateReads()
+    std::unordered_set<const AstVar*> m_coupledArrayps;
+    // The paths, from the class declaring their first, of the rand class handles, or of an
+    // array of them, to the objects coupleStateReads() solves with an object that may hold
+    // what their constraints read, which are then compared with all those that may (see
+    // ClonedConstraint::allHolders); for membership only
+    std::set<RandomizeUtil::HolderPath> m_comparedReaderPaths;
     size_t m_statCoupledHandles = 0;  // Rand class handles coupled, see coupleStateReads()
+    size_t m_statCoupledLimit = 0;  // Couplings over RAND_COUPLED_OBJECTS, not made
+    // The most objects coupled handles add to those a randomize() solves together, and the
+    // most of those counted before
+    static constexpr size_t RAND_COUPLED_OBJECTS = 16;
+    static constexpr size_t RAND_UNCOUPLED_OBJECTS = 65536;
+    // Of each randomized class, the objects a randomize() of it solves together before any
+    // coupling, see coupleHolders()
+    std::unordered_map<const AstClass*, size_t> m_uncoupledObjects;
+    // Of each class, of each class read through, see holdersComplete()
+    std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
+        m_holdersComplete;
     std::unordered_set<AstVar*>& m_elemModeArrays;  // Arrays with per-element rand_mode()
     AstClass* m_withClassp = nullptr;  // Class of obj in the current obj.randomize() with
     AstClass* m_thisWithClassp = nullptr;  // Class of the current this.randomize() with
@@ -1085,57 +1104,250 @@ class RandomizeMarkVisitor final : public VNVisitor {
         });
         return classps;
     }
-    // A constraint reads a rand member through a non-rand class handle as a state variable,
-    // unless the solve also randomizes the object through a rand class handle, when it reads
-    // that random variable (IEEE 1800-2023 18.4), see V3SolverSmt. So that both are solved
-    // together, a rand class handle of classp of that handle's declared class, or of one derived
-    // from it, holding objects the handle may hold, is globally constrained: one read by
-    // classp's constraints, or by the constraints of the class of another rand class handle of
-    // classp, which is then also. The objects of a handle whose objects classp's randomizer
-    // merges are merged into its solve.
-    void coupleStateReads(AstClass* classp) {
-        // The class of handle varp, not of an array of handles
-        const auto scalarClassp = [](const AstVar* varp) -> AstClass* {
+    // The objects whose constraints a randomize() of classp clones, through globally
+    // constrained rand class handles not through a class twice (see
+    // cloneNestedConstraintsRecurse), counted up to most + 1
+    size_t coupledObjects(AstClass* classp, size_t most) {
+        size_t count = 0;
+        std::vector<const AstClass*> onPath{classp};
+        coupledObjectsRecurse(classp, onPath, most, count);
+        return count;
+    }
+    void coupledObjectsRecurse(AstClass* classp, std::vector<const AstClass*>& onPath, size_t most,
+                               size_t& countr) {
+        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (countr > most || !varp->rand().isRandomizable() || !varp->globalConstrained()) {
+                return;
+            }
             const AstClassRefDType* const classRefp
                 = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            if (!classRefp
+                || std::find(onPath.begin(), onPath.end(), classRefp->classp()) != onPath.end()) {
+                return;
+            }
+            ++countr;
+            onPath.push_back(classRefp->classp());
+            coupledObjectsRecurse(classRefp->classp(), onPath, most, countr);
+            onPath.pop_back();
+        });
+    }
+    // Whether toClassp is readClassp, a class extending it, or one it extends
+    static bool mayHold(const AstClass* toClassp, const AstClass* readClassp) {
+        return AstClass::isClassRelated(toClassp, readClassp);
+    }
+    // Whether a randomize() of an object of classp randomizes, through rand class handles, or
+    // arrays of them, of it or of the objects it so holds, an object that may be of readClassp
+    bool reachesClass(const AstClass* classp, const AstClass* readClassp,
+                      std::unordered_set<const AstClass*>& visited) {
+        if (!visited.emplace(classp).second) return false;
+        return classp->existsMember([&](const AstClass*, const AstVar* varp) {
+            if (!varp->rand().isRandomizable()) return false;
+            const AstClassRefDType* const classRefp = VN_CAST(
+                RandomizeUtil::arrayElementDTypep(const_cast<AstNodeDType*>(varp->dtypep())),
+                ClassRefDType);
+            return classRefp
+                   && (mayHold(classRefp->classp(), readClassp)
+                       || reachesClass(classRefp->classp(), readClassp, visited));
+        });
+    }
+    // The walk of holdersComplete()
+    struct HoldersWalk final {
+        const AstClass* const readClassp;  // Class read through
+        std::vector<const AstClass*> onPath;  // Classes on the path walked
+        size_t candidates = 0;  // Objects found
+        size_t visits = 0;  // Handles visited beyond the class's own
+        bool complete = true;  // Whether none is missed
+    };
+    // Whether the objects RandomizeUtil::holderPaths() returns for classp and readClassp are
+    // all those of readClassp, or of a class extending it, a randomize() of classp randomizes;
+    // not where one may be reached through an array of handles, a class twice, more handles,
+    // or a handle of a class readClassp extends, or past RAND_HOLDERS_MAX of them, or past the
+    // handles holderPaths() visits
+    bool holdersComplete(AstClass* classp, const AstClass* readClassp) {
+        const auto pair = m_holdersComplete[classp].emplace(readClassp, false);
+        if (!pair.second) return pair.first->second;
+        HoldersWalk walk{readClassp, {classp}};
+        if (AstClass::isClassExtendedFrom(classp, readClassp)) ++walk.candidates;
+        holdersCompleteRecurse(classp, walk);
+        pair.first->second = walk.complete && walk.candidates <= RandomizeUtil::RAND_HOLDERS_MAX;
+        return pair.first->second;
+    }
+    void holdersCompleteRecurse(AstClass* fromClassp, HoldersWalk& walk) {
+        fromClassp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (!walk.complete || !varp->rand().isRandomizable()) return;
+            const AstClassRefDType* const classRefp
+                = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
+            if (!classRefp) return;
+            AstClass* const toClassp = classRefp->classp();
+            if (RandomizeUtil::isClassHandleArray(varp)) {
+                std::unordered_set<const AstClass*> visited;
+                if (mayHold(toClassp, walk.readClassp)
+                    || reachesClass(toClassp, walk.readClassp, visited)) {
+                    walk.complete = false;
+                }
+                return;
+            }
+            // Beyond classp's own, as holderPaths() counts them
+            if (walk.onPath.size() > 1 && ++walk.visits > RandomizeUtil::RAND_HOLDER_VISITS) {
+                walk.complete = false;
+                return;
+            }
+            if (AstClass::isClassExtendedFrom(toClassp, walk.readClassp)) {
+                ++walk.candidates;
+            } else if (mayHold(toClassp, walk.readClassp)) {
+                walk.complete = false;
+                return;
+            }
+            // Where holderPaths() stops
+            if (std::find(walk.onPath.begin(), walk.onPath.end(), toClassp) != walk.onPath.end()
+                || walk.onPath.size() == RandomizeUtil::RAND_HOLDER_DEPTH) {
+                std::unordered_set<const AstClass*> visited;
+                if (reachesClass(toClassp, walk.readClassp, visited)) walk.complete = false;
+                return;
+            }
+            walk.onPath.push_back(toClassp);
+            holdersCompleteRecurse(toClassp, walk);
+            walk.onPath.pop_back();
+        });
+    }
+    // Globally constrain the handles of pathps, unless, beyond rand class handles of classp,
+    // that would add more than RAND_COUPLED_OBJECTS to the objects whose constraints a
+    // randomize() of a class clones (see cloneNestedConstraintsRecurse), as on a class graph of
+    // many paths to the same classes; then the reads stay state. Each such coupling counts the
+    // objects of every randomized class, at most the RAND_UNCOUPLED_OBJECTS counted before plus
+    // RAND_COUPLED_OBJECTS each: O(couplings * classes), couplings bounded by the reads.
+    bool coupleHolders(const std::vector<const RandomizeUtil::HolderPath*>& pathps) {
+        bool own = true;  // Only rand class handles of the class, not bounded
+        for (const RandomizeUtil::HolderPath* const pathp : pathps) {
+            if (pathp->size() > 1) own = false;
+        }
+        if (!own && m_uncoupledObjects.empty()) {
+            for (AstClass* const randClassp : m_classps) {
+                if (randClassp->user1()) {
+                    m_uncoupledObjects.emplace(randClassp,
+                                               coupledObjects(randClassp, RAND_UNCOUPLED_OBJECTS));
+                }
+            }
+        }
+        std::vector<AstVar*> newps;
+        for (const RandomizeUtil::HolderPath* const pathp : pathps) {
+            for (AstVar* const varp : *pathp) {
+                if (varp->globalConstrained()) continue;
+                varp->globalConstrained(true);
+                newps.push_back(varp);
+            }
+        }
+        if (newps.empty()) return true;
+        for (AstClass* const randClassp : m_classps) {
+            if (own || !randClassp->user1()) continue;
+            const size_t most = m_uncoupledObjects[randClassp] + RAND_COUPLED_OBJECTS;
+            if (coupledObjects(randClassp, most) <= most) continue;
+            for (AstVar* const varp : newps) varp->globalConstrained(false);
+            ++m_statCoupledLimit;
+            return false;
+        }
+        m_statCoupledHandles += newps.size();
+        return true;
+    }
+    // Whether a handle of path from classp, or of an array of them, holds an object its own
+    // class merges into the solve, its constraints then not cloned into classp's
+    bool mergesPath(const AstClass* classp, const RandomizeUtil::HolderPath& path) const {
+        const AstClass* holderClassp = classp;
+        for (const AstVar* const varp : path) {
+            const AstClass* const toClassp = VN_AS(RandomizeUtil::arrayElementDTypep(
+                                                       const_cast<AstNodeDType*>(varp->dtypep())),
+                                                   ClassRefDType)
+                                                 ->classp();
+            if (m_dispatch.mergesHandle(holderClassp, toClassp)) return true;
+            holderClassp = toClassp;
+        }
+        return false;
+    }
+    // A constraint reads a rand member through a non-rand class handle as a state variable,
+    // unless the solve also randomizes the object, through rand class handles or as the object
+    // randomized, when it reads that random variable (IEEE 1800-2023 18.4), see V3SolverSmt. So
+    // that both are solved together (18.5.8), the rand class handles holding the objects the
+    // handle may hold (RandomizeUtil::holderPaths) are globally constrained, for a read by
+    // classp's constraints, or by those of an object classp holds through rand class handles,
+    // which are then also, or through one of its rand class handle arrays, whose objects'
+    // constraints classp then applies to each element (see cloneElementConstraints). The
+    // objects of a handle whose objects classp's randomizer merges are merged into its solve,
+    // so only as a holder of classp's own: a reading object so merged sets up its constraints
+    // itself, so is compared with no holder of classp, and is solved after classp otherwise.
+    void coupleStateReads(AstClass* classp) {
+        // The class of handle varp, or of the elements of an array of handles
+        const auto elemClassp = [](const AstVar* varp) -> AstClass* {
+            const AstClassRefDType* const classRefp = VN_CAST(
+                RandomizeUtil::arrayElementDTypep(varp->dtypep())->skipRefp(), ClassRefDType);
             return classRefp ? classRefp->classp() : nullptr;
         };
-        std::vector<AstVar*> handleps;  // Rand class handles of classp
-        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
-            if (varp->rand().isRandomizable() && scalarClassp(varp)) handleps.push_back(varp);
-        });
-        // Of each class read through, the handles of handleps holding its objects that reads
-        // are compared with (RandomizeUtil::RAND_HOLDERS_MAX)
-        std::unordered_map<const AstClass*, std::vector<AstVar*>> holderps;
-        const auto holdersOf = [&](const AstClass* readClassp) -> const std::vector<AstVar*>& {
-            const auto pair = holderps.emplace(readClassp, std::vector<AstVar*>{});
-            std::vector<AstVar*>& varps = pair.first->second;
+        // Of each class read through, the paths to the objects that reads are compared with
+        std::unordered_map<const AstClass*, std::vector<RandomizeUtil::HolderPath>> holderps;
+        const auto holdersOf
+            = [&](const AstClass* readClassp) -> const std::vector<RandomizeUtil::HolderPath>& {
+            const auto pair
+                = holderps.emplace(readClassp, std::vector<RandomizeUtil::HolderPath>{});
             if (pair.second) {
-                for (AstVar* const varp : handleps) {
-                    if (varps.size() == RandomizeUtil::RAND_HOLDERS_MAX) break;
-                    if (AstClass::isClassExtendedFrom(scalarClassp(varp), readClassp)) {
-                        varps.push_back(varp);
+                size_t candidates = 0;
+                pair.first->second
+                    = RandomizeUtil::holderPaths(classp, readClassp, false, candidates);
+            }
+            return pair.first->second;
+        };
+        // The holders of the objects classp's constraints read
+        for (const AstClass* const readClassp : stateReadClasses(classp)) {
+            for (const RandomizeUtil::HolderPath& path : holdersOf(readClassp)) {
+                if (path.size() > 1 && mergesPath(classp, path)) continue;
+                coupleHolders({&path});
+            }
+        }
+        // The objects reading: those classp holds through rand class handles, as holderPaths()
+        // follows them, and those of its rand class handle arrays. One solved with classp is no
+        // longer solved after the objects it reads, so it is, beyond pairs of rand class
+        // handles of classp, only where all those are compared with (holdersComplete).
+        std::vector<RandomizeUtil::HolderPath> readerps;
+        size_t candidates = 0;
+        for (const RandomizeUtil::HolderPath& path :
+             RandomizeUtil::holderPaths(classp, nullptr, false, candidates)) {
+            readerps.push_back(path);
+        }
+        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (varp->rand().isRandomizable() && RandomizeUtil::isClassHandleArray(varp)
+                && elemClassp(varp)) {
+                readerps.push_back({varp});
+            }
+        });
+        for (const RandomizeUtil::HolderPath& readerPath : readerps) {
+            if (mergesPath(classp, readerPath)) continue;
+            AstVar* const readerp = readerPath.back();
+            const bool array = RandomizeUtil::isClassHandleArray(readerp);
+            bool complete = true;
+            std::vector<const RandomizeUtil::HolderPath*> ownps;  // Pairs of classp's handles
+            std::vector<const RandomizeUtil::HolderPath*> newps;  // The others
+            for (const AstClass* const readClassp : stateReadClasses(elemClassp(readerp))) {
+                if (!holdersComplete(classp, readClassp)) complete = false;
+                for (const RandomizeUtil::HolderPath& path : holdersOf(readClassp)) {
+                    if (path == readerPath) continue;
+                    // Objects both held through the same handle of classp are solved together
+                    // by randomize() of that handle's object, as its class couples them
+                    if (!path.empty() && path.front() == readerPath.front()) continue;
+                    if (!array && readerPath.size() == 1 && path.size() == 1) {
+                        ownps.push_back(&path);
+                    } else if (path.size() > 1 && mergesPath(classp, path)) {
+                        complete = false;
+                    } else {
+                        newps.push_back(&path);
                     }
                 }
             }
-            return varps;
-        };
-        const auto couple = [&](AstVar* varp) {
-            if (varp->globalConstrained()) return;
-            varp->globalConstrained(true);
-            ++m_statCoupledHandles;
-        };
-        for (const AstClass* const readClassp : stateReadClasses(classp)) {
-            for (AstVar* const varp : holdersOf(readClassp)) couple(varp);
-        }
-        for (AstVar* const readerp : handleps) {
-            for (const AstClass* const readClassp : stateReadClasses(scalarClassp(readerp))) {
-                for (AstVar* const varp : holdersOf(readClassp)) {
-                    if (varp == readerp) continue;
-                    couple(readerp);
-                    couple(varp);
-                }
+            for (const RandomizeUtil::HolderPath* const pathp : ownps) {
+                coupleHolders({&readerPath, pathp});
             }
+            if (newps.empty() || !complete) continue;
+            if (!array) newps.push_back(&readerPath);
+            if (!coupleHolders(newps)) continue;
+            m_comparedReaderPaths.emplace(readerPath);
+            if (array) m_coupledArrayps.emplace(readerp);
         }
     }
     // Mark the globally constrained members, and clone the constraints of their objects
@@ -1322,7 +1534,20 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Add a constraint cloned from origp for the object (or object array) objp to targetClassp
     void addClonedConstraint(AstClass* targetClassp, AstConstraint* cloneConstrp,
                              AstConstraint* origp, AstNodeExpr* objp) {
-        m_cloneObjps.emplace(cloneConstrp, ClonedConstraint{objp->cloneTree(false), origp});
+        // The handles, or handle array, through which targetClassp holds the object
+        RandomizeUtil::HolderPath path;
+        const AstNodeExpr* exprp = objp;
+        while (const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
+            path.push_back(memberRefp->varp());
+            exprp = memberRefp->fromp();
+        }
+        if (const AstNodeVarRef* const varRefp = VN_CAST(exprp, NodeVarRef)) {
+            path.push_back(varRefp->varp());
+        }
+        std::reverse(path.begin(), path.end());
+        m_cloneObjps.emplace(cloneConstrp,
+                             ClonedConstraint{objp->cloneTree(false), origp,
+                                              m_comparedReaderPaths.count(path) != 0});
         targetClassp->addMembersp(cloneConstrp);
         // Its names were found by hasConstraintNamed
         const bool inserted
@@ -1441,8 +1666,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
               })
               || (withIt != m_inlineWithps.end()
                   && std::any_of(withIt->second.begin(), withIt->second.end(), referencesp));
-        // Also those reading a rand static member
-        if (!referenced && !readsRandStatic(elemDtp->classp())) return;
+        // Also those reading a rand static member, or objects the class holds
+        if (!referenced && !readsRandStatic(elemDtp->classp())
+            && !m_coupledArrayps.count(arrVarp)) {
+            return;
+        }
         // An object of a derived class declaring constraints has those of its own class
         // (IEEE 1800-2023 18.5.2): the solve merges each object by its class (see
         // RandDispatch), for an array of this class of one dimension, not an associative one;
@@ -2322,6 +2550,7 @@ public:
         V3Stats::addStat("Randomize, Member object constraints cloned", m_cloneObjps.size());
         V3Stats::addStat("Randomize, Rand class handles coupled by state reads",
                          m_statCoupledHandles);
+        V3Stats::addStat("Randomize, State read couplings over object limit", m_statCoupledLimit);
         V3Stats::addStat("Randomize, static rand member reachability steps", m_staticReachSteps);
         V3Stats::addStatSum("Randomize, Element index nodes visited", m_statElementIndexNodes);
         V3Stats::addStat("Randomize, Constraint name search steps", m_statConstraintNameSteps);
