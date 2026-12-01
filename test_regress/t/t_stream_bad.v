@@ -122,6 +122,10 @@ module t;
     narrow16 = {>>{byte4_q}};
   end
 
+  // An associative array is a valid stream source, so an output is legal, but unsupported
+  logic [31:0] out_var;
+  sub_assoc_out i_sub_assoc_out (.p({>>{out_var}}));
+  sub_wild_out i_sub_wild_out (.p({>>{out_var}}));
 endmodule
 
 module sub_inout (
@@ -141,5 +145,15 @@ endmodule
 
 module sub_wild (
     input byte p[*]
+);
+endmodule
+
+module sub_assoc_out (
+    output byte p[int]
+);
+endmodule
+
+module sub_wild_out (
+    output byte p[*]
 );
 endmodule
