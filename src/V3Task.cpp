@@ -480,8 +480,9 @@ private:
             m_ctorp->prependStmtsp(insertp);
         }
         // Reset properties before super.new, so a virtual method a base class's constructor calls
-        // reads their default values, not what their memory held (8.7 leaves them undefined);
-        // and again after it, where 8.7 initializes those without an initial value
+        // reads their default values, not what their memory held (8.7 leaves them undefined).
+        // Do not reset again after it, so a write it made survives; initial values are set
+        // there by their own statements.
         if (!nodep->isInterfaceClass() && !m_ctorp->taskPublic()) {
             FileLine* const flp = m_ctorp->fileline();
             if (m_superNewp) {

@@ -321,8 +321,10 @@ class CCtorsVisitor final : public VNVisitor {
         if (nodep->needsCReset()) {
             AstAssign* const crstp = newResetp(nodep);
             if (m_varResetp) {
-                // After super.new, IEEE 1800-2023 8.7 sets an initial value, or else the default
-                addReset(crstp, !nodep->hasUserInit());
+                // Reset once before super.new, so a virtual method the base constructor
+                // calls reads the default value. Do not reset again after it, so a write
+                // it made survives; an initial value is set there by its own statement.
+                addReset(crstp, false);
             } else if (m_cfuncp) {
                 nodep->addNextHere(crstp);
             } else {
