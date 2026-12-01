@@ -10,7 +10,8 @@
 // verilog_format: on
 
 // Without coverage collection, the pass statement of a multi-cycle cover follows the pass
-// control as with it (IEEE 1800-2023 20.11)
+// control as with it (IEEE 1800-2023 20.11), and as the pass action of an assertion of its
+// property, also on a vacuous success
 module t (
     input clk
 );
@@ -31,7 +32,7 @@ module t (
     end
   end
 
-  int n_seq = 0, n_imp = 0, n_covseq = 0;
+  int n_seq = 0, n_imp = 0, n_covseq = 0, a_imp = 0;
   int ref_seq = 0, ref_covseq = 0, all_seq = 0;
   bit a1 = 0, a2 = 0;
   always @(posedge clk) begin
@@ -41,6 +42,8 @@ module t (
 
   cover property (@(posedge clk) a ##1 b) n_seq++;
   cover property (@(posedge clk) a |-> ##1 b) n_imp++;
+  assert property (@(posedge clk) a |-> ##1 b) a_imp++;
+  else;
   cover sequence (@(posedge clk) a ##[1:2] b) n_covseq++;
   always @(posedge clk) begin
     all_seq += int'(a1 && b);
@@ -53,7 +56,8 @@ module t (
   always @(negedge clk) begin
     if (cyc == 40) begin
       `checkd(n_seq, ref_seq);
-      `checkd(n_imp, ref_seq);
+      `checkd(n_imp, a_imp);
+      `checkd(n_imp > ref_seq, 1'b1);
       `checkd(n_covseq, ref_covseq);
       // Some passed while the pass control was off
       `checkd(all_seq > ref_seq, 1'b1);
