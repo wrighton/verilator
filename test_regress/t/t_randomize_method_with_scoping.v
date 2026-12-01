@@ -7,6 +7,11 @@
 typedef class LaterTarget;
 typedef class LaterPTarget;
 
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
 class c1;
       rand int c1_f;
 endclass
@@ -217,6 +222,55 @@ endclass
 class LaterPTarget extends LaterPBase #(2);
 endclass
 
+// 'local::' names the caller's object even when it is of the class randomized
+class LocalSame;
+  rand int x;
+  function int doit(LocalSame other);
+    x = 9;
+    void'(other.randomize() with { x == local::x; });
+    return other.x;
+  endfunction
+endclass
+
+// A static member is the same for the caller and the object randomized
+class LocalStatic;
+  static rand int s;
+  function int doit(LocalStatic other);
+    s = 0;
+    void'(other.randomize() with { s == 7; });
+    return s;
+  endfunction
+endclass
+
+// A name qualified by a class or package scope is that scope's, not the randomized
+// object's member of the same name (IEEE 1800-2023 18.7)
+package scope_pkg;
+  int s = 11;
+endpackage
+class ScopeStatic;
+  static int s = 4;
+endclass
+class ScopeOwn;
+  rand int r;
+  int s = 100;
+  static int t = 3;
+endclass
+class ScopeCaller;
+  int s = 7;
+  function int doit(ScopeOwn o);
+    int ok = 1;
+    ok &= o.randomize() with { ScopeStatic::s == 4; r == ScopeStatic::s + 1; };
+    `checkd(o.r, 5);
+    ok &= o.randomize() with { r == ScopeOwn::t; };
+    `checkd(o.r, 3);
+    ok &= o.randomize() with { r == local::s; };
+    `checkd(o.r, 7);
+    ok &= o.randomize() with { r == s; };
+    `checkd(o.r, 100);
+    return ok;
+  endfunction
+endclass
+
 module t;
   SubC obj = new;
   LocalExt lext = new;
@@ -267,12 +321,25 @@ module t;
   LaterCaller lc = new;
   LaterTarget lt = new;
   LaterPTarget lpt = new;
+  LocalSame lsame = new;
+  LocalSame lother = new;
+  LocalStatic lstatic = new;
+  LocalStatic lstatic_other = new;
+  ScopeCaller scaller = new;
+  ScopeOwn sown = new;
 
   initial begin
+    int ok;
     if (obj.doit != 1) $stop;
     if (lext.doit() != 2) $stop;
     check_local_hier();
     if (lc.doit(lt, lpt) != 1) $stop;
+    `checkd(lsame.doit(lother), 9);
+    `checkd(lstatic.doit(lstatic_other), 7);
+    `checkd(scaller.doit(sown), 1);
+    ok = sown.randomize() with { r == scope_pkg::s; };
+    `checkd(ok, 1);
+    `checkd(sown.r, 11);
     $write("*-* All Finished *-*\n");
     $finish;
   end
