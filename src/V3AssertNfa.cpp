@@ -6109,14 +6109,22 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
-        // A property 'or' or 'and' of operands, its obligations ending when their operands decide
+        // A property 'or' or 'and' of operands, its obligations ending when their operands decide,
+        // of an assertion also under aborts, which end them as of another property
         if (!propertyControlp) {
+            const bool operandAborts = groupAbortp && VN_IS(assertp, Assert) && !negated;
             SvaGroupOperands operands;
-            if (collectOperands(seqBodyp, negated, operands)
-                && needsOperandGroups(operands, VN_IS(assertp, Assert) && assertp->passsp(),
-                                      coverp != nullptr)
+            if (collectOperands(operandAborts ? abortedp : seqBodyp, negated, operands)
+                && (operandAborts
+                        // The automaton counts no attempts of a connective under aborts
+                        ? operands.m_hasConnective
+                              && operands.m_operands.size() <= SvaGroupOperands::MAX_OPERANDS
+                              && hasMultiCycleExpr(abortedp)
+                        : needsOperandGroups(operands, VN_IS(assertp, Assert) && assertp->passsp(),
+                                             coverp != nullptr))
                 && lowerAttemptGroups(assertp, groupParts, false, senTreep, disableExprp,
-                                      groupsOverLimit, nullptr, &operands)) {
+                                      groupsOverLimit, operandAborts ? groupAbortp : nullptr,
+                                      &operands)) {
                 return;
             }
         }
