@@ -60,6 +60,25 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 //######################################################################
 // Helpers shared by the lowering visitors
 
+// Whether the handles on the path objp, a chain of member selects from a member of 'this', are
+// not null, nullptr if it has none: the object of a null handle is not randomized (IEEE
+// 1800-2023 18.4)
+static AstNodeExpr* newPathNonNullp(AstNodeExpr* objp) {
+    AstNodeExpr* condp = nullptr;
+    while (objp) {
+        AstMemberRef* const selp = VN_CAST(objp, MemberRef);
+        const AstVar* const varp = selp ? selp->varp() : VN_AS(objp, VarRef)->varp();
+        if (VN_IS(varp->dtypep()->skipRefp(), ClassRefDType)) {
+            FileLine* const fl = objp->fileline();
+            AstNodeExpr* const levelp
+                = new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            condp = condp ? new AstLogAnd{fl, levelp, condp} : levelp;
+        }
+        objp = selp ? selp->fromp() : nullptr;  // nullptr: 'this'
+    }
+    return condp;
+}
+
 class SmtUtil final {
 public:
     // Walk up the extends chain from classp to find the nearest ancestor (starting
@@ -162,6 +181,419 @@ public:
 };
 
 //######################################################################
+// Whether the randomized object reaches the static rand members of a class
+
+// Each call of __Vstatic_start() of StaticReachFuncs walks the objects reached and tells the
+// classes reached, so make the reads of its result that a method of a class makes one walk,
+// before the statement of its body making the first, and read whether each class was reached
+// right after it, as a later walk, from a method called, tells the classes it reached: no
+// statement of these methods changes the handles walked
+class StaticWalkHoistVisitor final : public VNVisitor {
+    const std::unordered_set<const AstNodeFTask*>& m_startFuncps;  // The methods walking
+    V3UniqueNames& m_uniqueNames;  // Unique names of the variables
+    AstNodeFTask* m_ftaskp = nullptr;  // Method being visited
+    AstNode* m_stmtp = nullptr;  // Statement of its body being visited
+    AstVar* m_walkVarp = nullptr;  // The variable of m_ftaskp holding the number of its walk
+    AstNode* m_walkStmtp = nullptr;  // The statement setting it
+    // The variable of m_ftaskp telling whether its walk reached a class, by the static telling
+    std::unordered_map<const AstVar*, AstVar*> m_reachedps;
+
+    AstVar* newLocalp(FileLine* fl, const std::string& name, AstNodeDType* dtypep) {
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get(name), dtypep};
+        varp->funcLocal(true);
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        m_ftaskp->addDeclsp(varp);
+        return varp;
+    }
+    void visit(AstNodeFTask* nodep) override {
+        VL_RESTORER(m_ftaskp);
+        VL_RESTORER(m_stmtp);
+        VL_RESTORER(m_walkVarp);
+        VL_RESTORER(m_walkStmtp);
+        m_ftaskp = nodep;
+        m_walkVarp = nullptr;
+        m_walkStmtp = nullptr;
+        m_reachedps.clear();
+        for (AstNode *stmtp = nodep->stmtsp(), *nextp; stmtp; stmtp = nextp) {
+            nextp = stmtp->nextp();
+            m_stmtp = stmtp;
+            iterate(stmtp);
+        }
+        m_reachedps.clear();
+    }
+    void visit(AstEq* nodep) override {
+        AstFuncRef* const startp = VN_CAST(nodep->rhsp(), FuncRef);
+        if (!startp || !m_startFuncps.count(startp->taskp())) {
+            iterateChildren(nodep);
+            return;
+        }
+        UASSERT_OBJ(m_ftaskp, nodep, "Static member reach outside of a method");
+        FileLine* const fl = nodep->fileline();
+        if (!m_walkVarp) {
+            m_walkVarp = newLocalp(fl, "__Vwalk", nodep->findUInt64DType());
+            m_walkStmtp = new AstAssign{fl, new AstVarRef{fl, m_walkVarp, VAccess::WRITE},
+                                        startp->cloneTree(false)};
+            m_stmtp->addHereThisAsNext(m_walkStmtp);
+        }
+        AstVarRef* const foundRefp = VN_AS(nodep->lhsp(), VarRef);
+        AstVar*& reachedpr = m_reachedps[foundRefp->varp()];
+        if (!reachedpr) {
+            reachedpr = newLocalp(fl, "__Vreached", nodep->findBitDType());
+            AstEq* const eqp = new AstEq{fl, foundRefp->cloneTree(false),
+                                         new AstVarRef{fl, m_walkVarp, VAccess::READ}};
+            eqp->dtypeSetBit();
+            m_walkStmtp->addNextHere(
+                new AstAssign{fl, new AstVarRef{fl, reachedpr, VAccess::WRITE}, eqp});
+        }
+        nodep->replaceWith(new AstVarRef{fl, reachedpr, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    StaticWalkHoistVisitor(AstClass* classp,
+                           const std::unordered_set<const AstNodeFTask*>& startFuncps,
+                           V3UniqueNames& uniqueNames)
+        : m_startFuncps{startFuncps}
+        , m_uniqueNames{uniqueNames} {
+        iterateChildren(classp);
+    }
+};
+
+// A constraint takes a static rand member of another class, whose objects the objects of the
+// constraint's class may reach through rand class handles, as a random variable, but only
+// while the randomized object reaches one through handles that are not null (IEEE 1800-2023
+// 18.4); else as a state variable, see newCallp(). For each class of such members (owner),
+// every class of the class hierarchies reached gets a virtual method
+// __Vstatic_members<N>(walk): whether its object is of the owner's class, or reaches one
+// through its rand class handles; the base-most class of each a method __Vstatic_reaches<N>(walk)
+// calling it, unless the walk already reached the object, so a walk reaches each object once,
+// also in a cycle; and the owner a static method __Vstatic_walk<N>() numbering the walks. The
+// bodies are made after the lowering, by makeBodies().
+class StaticReachFuncs final {
+    VMemberMap& m_memberMap;  // Member names cached for fast lookup
+    V3UniqueNames& m_uniqueNames;  // Unique names of loop variables
+    // The classes whose statics are read, each told reached by its static __Vstatic_found
+    std::unordered_set<const AstClass*> m_targetps;
+    AstClass* m_counterClassp = nullptr;  // Holding the number of the last walk, see newCallp
+    std::vector<AstClass*> m_roots;  // The base-most classes of the hierarchies walked
+    std::unordered_set<const AstClass*> m_rootSet;  // As m_roots
+    // The classes extending each class
+    using DerivedMap = std::unordered_map<const AstClass*, std::vector<AstClass*>>;
+    std::unordered_map<const AstFunc*, AstVar*> m_walkVarps;  // Argument of each method
+    DerivedMap m_derivedps;  // The classes extending each class, in the order of addClass()
+    std::unordered_set<const AstClass*> m_addedClassps;  // Classes addClass() added
+    // The classes of the calls of newCallp(), in order, and the methods they call, see
+    // StaticWalkHoistVisitor
+    std::vector<AstClass*> m_callerClassps;
+    std::unordered_set<const AstClass*> m_callerClassSet;
+    std::unordered_set<const AstNodeFTask*> m_startFuncps;
+    // The array of the size variable of each static array (see createOrGetSizeVar), which
+    // follows its array while the object reaches no object of its class
+    std::unordered_map<const AstVar*, AstVar*> m_sizedArrays;
+
+    // Whether the rand_mode of the rand class handle, or array of them, objp selects is on,
+    // nullptr if not used: a static handle's is held by the class declaring it or a base of it,
+    // a member's by this object
+    AstNodeExpr* newHandleModep(AstNodeExpr* objp) const {
+        while (const AstNodeSel* const selp = VN_CAST(objp, NodeSel)) objp = selp->fromp();
+        const AstVar* const varp = VN_AS(objp, VarRef)->varp();
+        const RandomizeMode mode = {.asUQuad = varp->user1()};
+        if (!varp->isRand() || !mode.usesMode) return nullptr;
+        AstVar* modeVarp = nullptr;
+        if (varp->lifetime().isStatic()) {
+            for (AstClass* cp = VN_AS(varp->user2p(), Class); cp && !modeVarp;
+                 cp = baseClassp(cp)) {
+                modeVarp = VN_CAST(m_memberMap.findMember(cp, "__Vstaticrandmode"), Var);
+            }
+        } else {
+            modeVarp = RandModeVars::randModeVarp(VN_AS(varp->user2p(), NodeModule));
+        }
+        UASSERT_OBJ(modeVarp, varp, "No rand_mode array");
+        FileLine* const fl = objp->fileline();
+        AstDynArraySel* const atp = new AstDynArraySel{
+            fl, new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
+            new AstConst{fl, mode.index}};
+        atp->dtypeSetUInt32();
+        return atp;
+    }
+
+    // The class extended by classp, if any
+    static AstClass* baseClassp(const AstClass* classp) {
+        const AstClassExtends* const extp = classp->extendsp();
+        return extp && !extp->isImplements() ? extp->classp() : nullptr;
+    }
+    static AstClass* rootClassp(AstClass* classp) {
+        while (AstClass* const basep = baseClassp(classp)) classp = basep;
+        return classp;
+    }
+    // A member variable name of classp, static if isStatic
+    AstVar* getCreateVarp(AstClass* classp, const std::string& name, bool isStatic) {
+        if (AstVar* const varp = VN_CAST(m_memberMap.findMember(classp, name), Var)) return varp;
+        AstVar* const varp
+            = new AstVar{classp->fileline(), VVarType::MEMBER, name, classp->findUInt64DType()};
+        if (isStatic) varp->lifetime(VLifetime::STATIC_EXPLICIT);
+        varp->user2p(classp);
+        classp->addMembersp(varp);
+        m_memberMap.insert(classp, varp);
+        return varp;
+    }
+    // A method name of classp, taking the number of the walk if walk, returning that number
+    // if not, else a bit
+    AstFunc* getCreateFuncp(AstClass* classp, const std::string& name, bool isVirtual, bool walk) {
+        if (AstFunc* const funcp = VN_CAST(m_memberMap.findMember(classp, name), Func)) {
+            return funcp;
+        }
+        FileLine* const fl = classp->fileline();
+        AstFunc* const funcp
+            = new AstFunc{fl, name, walk ? classp->findBitDType() : classp->findUInt64DType()};
+        if (walk) {
+            AstVar* const walkVarp
+                = new AstVar{fl, VVarType::MEMBER, "__Vwalk", classp->findUInt64DType()};
+            walkVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            walkVarp->funcLocal(true);
+            walkVarp->direction(VDirection::INPUT);
+            funcp->addDeclsp(walkVarp);
+            m_walkVarps.emplace(funcp, walkVarp);
+        }
+        funcp->classMethod(true);
+        funcp->isVirtual(isVirtual);
+        classp->addMembersp(funcp);
+        m_memberMap.insert(classp, funcp);
+        return funcp;
+    }
+    // __Vstatic_visit of the hierarchy of classp, visiting its object once per walk
+    AstFunc* getCreateVisitp(AstClass* classp) {
+        AstClass* const rootp = rootClassp(classp);
+        if (m_rootSet.insert(rootp).second) m_roots.push_back(rootp);
+        return getCreateFuncp(rootp, "__Vstatic_visit", false, true);
+    }
+    // __Vstatic_members of classp, dispatched to the object's class
+    AstFunc* getCreateMembersp(AstClass* classp) {
+        return getCreateFuncp(classp, "__Vstatic_members", true, true);
+    }
+    // A call of funcp passing the number of the walk walkp
+    static AstNodeFTaskRef* newWalkCallp(AstNodeFTaskRef* callp, AstFunc* funcp,
+                                         AstNodeExpr* walkp) {
+        callp->taskp(funcp);
+        callp->addArgsp(new AstArg{callp->fileline(), "", walkp});
+        callp->dtypeSetBit();
+        return callp;
+    }
+    AstVarRef* newWalkRefp(const AstFunc* funcp) const {
+        return new AstVarRef{funcp->fileline(), m_walkVarps.at(funcp), VAccess::READ};
+    }
+    // A reference of the static of target classp holding the number of the walk that reached
+    // it last
+    AstVarRef* newFoundRefp(FileLine* fl, AstClass* classp, VAccess access) {
+        AstVar* const foundVarp = getCreateVarp(classp, "__Vstatic_found", true);
+        AstVarRef* const refp = new AstVarRef{fl, classp, foundVarp, access};
+        refp->classOrPackagep(classp);
+        return refp;
+    }
+    void makeVisitBody(AstClass* rootp) {
+        AstFunc* const funcp = getCreateVisitp(rootp);
+        FileLine* const fl = funcp->fileline();
+        AstVar* const fvarp = funcp->fvarp();
+        AstVar* const walkedVarp = getCreateVarp(rootp, "__Vstatic_walked", false);
+        // No walk visited a new object: the walks are numbered from 1
+        AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(rootp, "new"), NodeFTask);
+        newp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, walkedVarp, VAccess::WRITE},
+                                      new AstConst{fl, AstConst::Unsized64{}, 0}});
+        AstFunc* const membersFuncp = getCreateMembersp(rootp);
+        AstNodeExpr* const membersp
+            = newWalkCallp(new AstFuncRef{fl, membersFuncp}, membersFuncp, newWalkRefp(funcp));
+        AstNodeStmt* const stmtsp
+            = new AstAssign{fl, new AstVarRef{fl, walkedVarp, VAccess::WRITE}, newWalkRefp(funcp)};
+        stmtsp->addNext(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, membersp});
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                       new AstConst{fl, AstConst::BitFalse{}}});
+        funcp->addStmtsp(new AstIf{
+            fl, new AstNeq{fl, new AstVarRef{fl, walkedVarp, VAccess::READ}, newWalkRefp(funcp)},
+            stmtsp});
+    }
+    // Statement visiting the object of handle objp, unless null or its rand_mode is off
+    AstNodeStmt* newHandleVisitp(const AstFunc* funcp, AstNodeExpr* objp) {
+        FileLine* const fl = objp->fileline();
+        AstClass* const classp = VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp();
+        AstFunc* const visitp = getCreateVisitp(classp);
+        AstNodeExpr* const callp
+            = newWalkCallp(new AstMethodCall{fl, objp->cloneTree(false), visitp->name(), nullptr},
+                           visitp, newWalkRefp(funcp));
+        AstNodeExpr* condp
+            = new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+        // Nor through a handle whose rand_mode is off, whose object is not randomized
+        // (IEEE 1800-2023 18.8)
+        if (AstNodeExpr* const modep = newHandleModep(objp)) {
+            condp = new AstLogAnd{fl, condp, modep};
+        }
+        VL_DO_DANGLING(objp->deleteTree(), objp);
+        return new AstIf{
+            fl, condp,
+            new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, callp}};
+    }
+    // Statement visiting the objects of array arrayRefp, of handles or of arrays of them
+    AstNodeStmt* newElementsVisitp(const AstFunc* funcp, AstNodeExpr* arrayRefp) {
+        FileLine* const fl = arrayRefp->fileline();
+        AstNodeDType* const dtypep = arrayRefp->dtypep()->skipRefp();
+        AstNodeDType* const elemDtp = dtypep->subDTypep();
+        const AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
+        const AstUnpackArrayDType* const unpackDtp = VN_CAST(dtypep, UnpackArrayDType);
+        const bool wildcard = VN_IS(dtypep, WildcardArrayDType);
+        AstNodeDType* const idxDtp = assocDtp   ? assocDtp->keyDTypep()
+                                     : wildcard ? dtypep->findStringDType()
+                                                : dtypep->findIntDType();
+        AstVar* const idxVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vindex"), idxDtp};
+        AstNodeExpr* idxp = new AstVarRef{fl, idxVarp, VAccess::READ};
+        AstNodeExpr* const fromp = arrayRefp->cloneTree(false);
+        AstNodeExpr* elemp;
+        if (assocDtp) {
+            elemp = new AstAssocSel{fl, fromp, idxp};
+        } else if (wildcard) {
+            elemp = new AstWildcardSel{fl, fromp, idxp};
+        } else if (unpackDtp) {
+            // The offset of the element from the low bound, as in ArraySel
+            idxp = new AstSub{fl, idxp, new AstConst{fl, static_cast<uint32_t>(unpackDtp->lo())}};
+            idxp->dtypeFrom(idxVarp);
+            elemp = new AstArraySel{fl, fromp, idxp};
+        } else if (VN_IS(fromp->dtypep()->skipRefp(), QueueDType)) {
+            elemp = new AstQueueSel{fl, fromp, idxp};
+        } else {
+            elemp = new AstDynArraySel{fl, fromp, idxp};
+        }
+        elemp->dtypep(elemDtp);
+        AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayRefp, idxVarp};
+        AstNodeStmt* const bodyp = elemDtp->skipRefp()->isNonPackedArray()
+                                       ? newElementsVisitp(funcp, elemp)
+                                       : newHandleVisitp(funcp, elemp);
+        return new AstForeach{fl, headerp, bodyp};
+    }
+    // The body of __Vstatic_members of classp: the object is of classp, and of the classes it
+    // extends, which the walk tells reached, then the objects of its rand class handles
+    void makeMembersBody(AstClass* classp) {
+        AstFunc* const funcp = getCreateMembersp(classp);
+        FileLine* const fl = funcp->fileline();
+        AstVar* const fvarp = funcp->fvarp();
+        AstNodeExpr* initp = new AstConst{fl, AstConst::BitFalse{}};
+        if (AstClass* const basep = baseClassp(classp)) {
+            AstFunc* const superFuncp = getCreateMembersp(basep);
+            AstFuncRef* const superp = new AstFuncRef{fl, superFuncp};
+            superp->classOrPackagep(basep);
+            superp->superReference(true);
+            VL_DO_DANGLING(initp->deleteTree(), initp);
+            initp = newWalkCallp(superp, superFuncp, newWalkRefp(funcp));
+        }
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, initp});
+        if (m_targetps.count(classp)) {
+            funcp->addStmtsp(
+                new AstAssign{fl, newFoundRefp(fl, classp, VAccess::WRITE), newWalkRefp(funcp)});
+        }
+        // The rand class handles it declares, and the arrays of them
+        for (AstNode* const memberp : classp->memberspList()) {
+            AstVar* const varp = VN_CAST(memberp, Var);
+            if (!varp || !varp->rand().isRandomizable()) continue;
+            AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+            // Of every dimension of an array
+            AstNodeDType* elemDtp = dtypep;
+            while (elemDtp->isNonPackedArray()) elemDtp = elemDtp->subDTypep()->skipRefp();
+            const AstClassRefDType* const refp = VN_CAST(elemDtp, ClassRefDType);
+            if (!refp || refp->classp()->isInterfaceClass()) continue;
+            AstVarRef* const varRefp = new AstVarRef{fl, classp, varp, VAccess::READ};
+            funcp->addStmtsp(elemDtp == dtypep ? newHandleVisitp(funcp, varRefp)
+                                               : newElementsVisitp(funcp, varRefp));
+        }
+    }
+    // The bodies of __Vstatic_members of classp and the classes derived from it
+    void makeMembersBodies(AstClass* classp) {
+        makeMembersBody(classp);
+        const auto it = m_derivedps.find(classp);
+        if (it != m_derivedps.end()) {
+            for (AstClass* const cp : it->second) makeMembersBodies(cp);
+        }
+    }
+
+public:
+    StaticReachFuncs(VMemberMap& memberMap, V3UniqueNames& uniqueNames)
+        : m_memberMap{memberMap}
+        , m_uniqueNames{uniqueNames} {}
+    // Record classp, for the classes extending each class (see makeBodies)
+    void addClass(AstClass* classp) {
+        if (!m_addedClassps.insert(classp).second) return;
+        if (AstClass* const basep = baseClassp(classp)) m_derivedps[basep].push_back(classp);
+    }
+    void addSizeVar(const AstVar* sizeVarp, AstVar* arrVarp) {
+        m_sizedArrays.emplace(sizeVarp, arrVarp);
+    }
+    // The static array whose size variable sizeVarp is, else nullptr
+    AstVar* sizedArrayp(const AstVar* sizeVarp) const {
+        AstVar* arrVarp = nullptr;
+        const auto it = m_sizedArrays.find(sizeVarp);
+        if (it != m_sizedArrays.end()) arrVarp = it->second;
+        return arrVarp;
+    }
+    // Whether the object of a method of classp reaches objects of class targetp: whether the
+    // walk from it, numbered by one counter for all walks, reached one. One walk per method
+    // tells every class reached (see StaticWalkHoistVisitor), so the code grows with the
+    // classes and handles walked, not with them times the classes whose statics are read.
+    AstNodeExpr* newCallp(FileLine* fl, AstClass* classp, AstClass* targetp) {
+        m_targetps.insert(targetp);
+        if (!m_counterClassp) m_counterClassp = targetp;
+        AstClass* const rootp = rootClassp(classp);
+        AstFunc* const startFuncp = getCreateFuncp(rootp, "__Vstatic_start", false, false);
+        if (!startFuncp->stmtsp()) {
+            // A new walk from this object, numbered from 1, see makeVisitBody()
+            AstVar* const walksVarp = getCreateVarp(m_counterClassp, "__Vstatic_walks", true);
+            AstVarRef* const walksRefp
+                = new AstVarRef{fl, m_counterClassp, walksVarp, VAccess::READ};
+            walksRefp->classOrPackagep(m_counterClassp);
+            AstVarRef* const walksWrRefp
+                = new AstVarRef{fl, m_counterClassp, walksVarp, VAccess::WRITE};
+            walksWrRefp->classOrPackagep(m_counterClassp);
+            startFuncp->addStmtsp(new AstAssign{
+                fl, walksWrRefp,
+                new AstAdd{fl, walksRefp, new AstConst{fl, AstConst::Unsized64{}, 1}}});
+            AstVarRef* const walksRd2p
+                = new AstVarRef{fl, m_counterClassp, walksVarp, VAccess::READ};
+            walksRd2p->classOrPackagep(m_counterClassp);
+            startFuncp->addStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, startFuncp->fvarp(), VAccess::WRITE}, walksRd2p});
+            AstFunc* const visitp = getCreateVisitp(rootp);
+            AstVar* const dummyVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vvisited", classp->findBitDType()};
+            dummyVarp->funcLocal(true);
+            dummyVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            startFuncp->addDeclsp(dummyVarp);
+            startFuncp->addStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, dummyVarp, VAccess::WRITE},
+                newWalkCallp(new AstFuncRef{fl, visitp}, visitp,
+                             new AstVarRef{fl, startFuncp->fvarp(), VAccess::READ})});
+        }
+        AstFuncRef* const startp = new AstFuncRef{fl, startFuncp};
+        startp->dtypeFrom(startFuncp);
+        if (m_callerClassSet.insert(classp).second) m_callerClassps.push_back(classp);
+        m_startFuncps.insert(startFuncp);
+        AstNodeExpr* const reachedp
+            = new AstEq{fl, newFoundRefp(fl, targetp, VAccess::READ), startp};
+        reachedp->dtypeSetBit();
+        return reachedp;
+    }
+    // Make the bodies of the methods of the hierarchies walked, after addClass() of every
+    // class
+    void makeBodies() {
+        for (AstClass* const classp : m_callerClassps) {
+            StaticWalkHoistVisitor{classp, m_startFuncps, m_uniqueNames};
+        }
+        // Grows as the bodies reach other hierarchies
+        for (size_t i = 0; i < m_roots.size(); ++i) {
+            AstClass* const rootp = m_roots[i];
+            makeVisitBody(rootp);
+            makeMembersBodies(rootp);
+        }
+    }
+};
+
+//######################################################################
 // Visitor that turns constraints into template strings for solvers
 
 class ConstraintExprVisitor final : public VNVisitor {
@@ -181,6 +613,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     V3RandomizeHandleFuncs& m_handleFuncs;  // See V3Randomize::getCreateHandleFunc
+    StaticReachFuncs& m_staticReaches;  // Methods telling whether the object reaches statics
     bool m_structSel = false;  // Marks when inside structSel
                                // (used to format "%s.%s" for struct arrays and nested structs)
     bool m_deferRandModeHoist = false;  // Wait for the complete struct member path
@@ -1027,26 +1460,36 @@ class ConstraintExprVisitor final : public VNVisitor {
         return formatp;
     }
 
+    // Disable the registered variable, so it is not written back, while its rand_mode (if
+    // randMode.usesMode) is off or reachp (if any) is false; enable it otherwise
     void setRandMode(AstVar* const varp, AstMemberRef* const memberRefp,
                      const std::string& smtName, const RandomizeMode& randMode,
-                     AstBegin* const initp) {
-        // A static's rand_mode is held by its class, a member's by its object
-        AstNodeExpr* randModeArrayp = newStaticRandModeRefp(varp);
-        if (!randModeArrayp) {
-            UASSERT_OBJ(!varp->lifetime().isStatic(), varp, "No static rand_mode array");
-            AstNodeModule* const varClassp = VN_AS(varp->user2p(), NodeModule);
-            if (AstVar* const subRandModeVarp = RandModeVars::randModeVarp(varClassp)) {
-                AstNodeExpr* const parentAccessp = memberRefp->fromp()->cloneTree(false);
-                AstMemberRef* const randModeRefp
-                    = new AstMemberRef{varp->fileline(), parentAccessp, subRandModeVarp};
-                randModeRefp->dtypep(subRandModeVarp->dtypep());
-                randModeArrayp = randModeRefp;
+                     AstNodeExpr* reachp, AstBegin* const initp) {
+        AstNodeExpr* activep = reachp;
+        if (randMode.usesMode) {
+            // A static's rand_mode is held by its class, a member's by its object
+            AstNodeExpr* randModeArrayp = newStaticRandModeRefp(varp);
+            if (!randModeArrayp) {
+                UASSERT_OBJ(!varp->lifetime().isStatic(), varp, "No static rand_mode array");
+                AstNodeModule* const varClassp = VN_AS(varp->user2p(), NodeModule);
+                if (AstVar* const subRandModeVarp = RandModeVars::randModeVarp(varClassp)) {
+                    AstNodeExpr* const parentAccessp = memberRefp->fromp()->cloneTree(false);
+                    AstMemberRef* const randModeRefp
+                        = new AstMemberRef{varp->fileline(), parentAccessp, subRandModeVarp};
+                    randModeRefp->dtypep(subRandModeVarp->dtypep());
+                    randModeArrayp = randModeRefp;
+                }
+            }
+            if (randModeArrayp) {
+                AstDynArraySel* const atp
+                    = new AstDynArraySel{varp->fileline(), randModeArrayp,
+                                         new AstConst{varp->fileline(), randMode.index}};
+                atp->dtypeSetUInt32();
+                activep = activep ? new AstLogAnd{varp->fileline(), activep, atp}
+                                  : static_cast<AstNodeExpr*>(atp);
             }
         }
-        if (randModeArrayp) {
-            AstDynArraySel* const atp = new AstDynArraySel{
-                varp->fileline(), randModeArrayp, new AstConst{varp->fileline(), randMode.index}};
-            atp->dtypeSetUInt32();
+        if (activep) {
             // rand_mode ON: clear disabled state
             AstCMethodHard* const enablep = new AstCMethodHard{
                 varp->fileline(),
@@ -1069,7 +1512,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             AstNodeExpr* const disnp = nameExprp->cloneTree(false);
             disablep->addPinsp(disnp);
             AstIf* const ifp
-                = new AstIf{varp->fileline(), atp, enablep->makeStmt(), disablep->makeStmt()};
+                = new AstIf{varp->fileline(), activep, enablep->makeStmt(), disablep->makeStmt()};
             addRegistrationStmt(ifp, initp);
         }
     }
@@ -1103,6 +1546,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             return VN_AS(memberRefp->user2p(), NodeModule);
         }
         return VN_AS(varp->user2p(), NodeModule);
+    }
+    // For a foreign static, whether the randomized object reaches objects of its class
+    AstNodeExpr* newStaticReachp(const AstVar* varp, const AstMemberRef* memberRefp) {
+        if (memberRefp || !isForeignStatic(varp)) return nullptr;
+        return m_staticReaches.newCallp(varp->fileline(), m_classp, VN_AS(varp->user2p(), Class));
     }
     // A static member of a class neither base nor derived of this class, e.g. of a rand
     // sub-object, so not of this object
@@ -1343,8 +1791,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             markp->dtypeSetVoid();
             initp->addStmtsp(markp->makeStmt());
         }
-        if (foreignMode && randMode.usesMode) {
-            setRandMode(varp, memberRefp, smtName, randMode, initp);
+        // A foreign static is a state variable, not written back, while the randomized object
+        // reaches no object of its class (IEEE 1800-2023 18.4), as while its rand_mode is off
+        AstNodeExpr* const reachp = newStaticReachp(varp, memberRefp);
+        if (reachp || (foreignMode && randMode.usesMode)) {
+            setRandMode(varp, memberRefp, smtName, randMode, reachp, initp);
         }
         // If randc, also emit markRandc() for cyclic tracking
         if (varp->isRandC()) markRandc(varp, smtName, initp);
@@ -1362,15 +1813,36 @@ class ConstraintExprVisitor final : public VNVisitor {
         // single constant to stand for it
         const bool staticArray = !memberRefp && varp->lifetime().isStatic()
                                  && varp->dtypep()->skipRefp()->isNonPackedArray();
-        if (!randMode.usesMode || staticArray) {
+        // Likewise a foreign static is its value while the randomized object reaches no object
+        // of its class (IEEE 1800-2023 18.4), its registration disabled (see setRandMode)
+        AstNodeExpr* const reachp = staticArray ? nullptr : newStaticReachp(varp, memberRefp);
+        if ((!randMode.usesMode && !reachp) || staticArray) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return exprp;
         }
 
-        // Get const format, using memberRefp if available for correct width/value
-        AstNodeExpr* constFormatp
-            = memberRefp ? getConstFormat(memberRefp->cloneTree(false)) : getConstFormat(nodep);
+        // Get const format, using memberRefp if available for correct width/value. The size
+        // variable of a static array is the array's size while the array is not randomized.
+        AstNodeExpr* constFormatp = nullptr;
+        if (AstVar* const arrVarp = reachp ? m_staticReaches.sizedArrayp(varp) : nullptr) {
+            AstNodeModule* const arrClassp = VN_AS(arrVarp->user2p(), NodeModule);
+            AstVarRef* const arrRefp
+                = new AstVarRef{varp->fileline(), arrClassp, arrVarp, VAccess::READ};
+            arrRefp->classOrPackagep(arrClassp);
+            constFormatp = getConstFormat(newArraySizep(arrRefp));
+            VL_DO_DANGLING(arrRefp->deleteTree(), arrRefp);
+            if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        } else if (memberRefp) {
+            constFormatp = getConstFormat(memberRefp->cloneTree(false));
+        } else {
+            constFormatp = getConstFormat(nodep);
+        }
+        if (!randMode.usesMode) {
+            exprp = new AstCond{varp->fileline(), reachp, exprp, constFormatp};
+            exprp->user1(true);  // Mark as formatted
+            return exprp;
+        }
 
         // Static rand vars route through the var's owning class's static array
         // (may differ from m_classp when the rand var lives in a sub-object).
@@ -1402,7 +1874,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstDynArraySel* const atp = new AstDynArraySel{
             nodep->fileline(), randModeAccessp, new AstConst{nodep->fileline(), randMode.index}};
         atp->dtypeSetUInt32();
-        exprp = new AstCond{varp->fileline(), atp, exprp, constFormatp};
+        AstNodeExpr* const activep = reachp ? new AstLogAnd{varp->fileline(), reachp, atp}
+                                            : static_cast<AstNodeExpr*>(atp);
+        exprp = new AstCond{varp->fileline(), activep, exprp, constFormatp};
         exprp->user1(true);  // Mark as formatted
         return exprp;
     }
@@ -1761,7 +2235,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (nonNullp) writeVarStmtp = new AstIf{varp->fileline(), nonNullp, writeVarStmtp};
                 addRegistrationStmt(writeVarStmtp, initp);
                 if (isGlobalConstrained && memberRefp && randMode.usesMode) {
-                    setRandMode(varp, memberRefp, smtName, randMode, initp);
+                    setRandMode(varp, memberRefp, smtName, randMode, nullptr, initp);
                 }
                 // If randc, also emit markRandc() for cyclic tracking
                 if (varp->isRandC()) markRandc(varp, smtName, initp);
@@ -4840,7 +5314,8 @@ class ConstraintExprVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
-                                   V3RandomizeHandleFuncs& handleFuncs, AstNode* nodep,
+                                   V3RandomizeHandleFuncs& handleFuncs,
+                                   StaticReachFuncs& staticReaches, AstNode* nodep,
                                    AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
                                    std::set<std::string>& writtenVars,
                                    uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
@@ -4854,6 +5329,7 @@ public:
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
         , m_handleFuncs{handleFuncs}
+        , m_staticReaches{staticReaches}
         , m_writtenVars{writtenVars}
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
@@ -4881,6 +5357,7 @@ public:
 
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
+    StaticReachFuncs m_staticReaches{m_memberMap, m_uniqueNames};
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
@@ -5063,6 +5540,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (arrVarp->lifetime().isStatic()) {
                 ownerp = VN_AS(arrVarp->user2p(), Class);
                 sizeVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_staticReaches.addSizeVar(sizeVarp, arrVarp);
             }
             ownerp->addMembersp(sizeVarp);
             m_memberMap.insert(ownerp, sizeVarp);
@@ -5689,6 +6167,28 @@ class SolverSmtLowering final : public V3SolverLowering {
         return false;
     }
 
+    // Statement keeping the registration of static array arrVarp of another class than the one
+    // whose solve is lowered disabled while the object reaches no object of its class (IEEE
+    // 1800-2023 18.4), as where it is registered first; nullptr if it is not such an array. The
+    // generator is genp, of genModp unless a local.
+    AstNodeStmt* newForeignArrayDisablep(FileLine* fl, AstNodeModule* genModp, AstVar* genp,
+                                         AstVar* arrVarp) {
+        if (!SmtUtil::isForeignStatic(m_solveClassp, arrVarp)) return nullptr;
+        AstVarRef* const genRefp = genModp ? new AstVarRef{fl, genModp, genp, VAccess::READWRITE}
+                                           : new AstVarRef{fl, genp, VAccess::READWRITE};
+        AstCMethodHard* const enablep
+            = new AstCMethodHard{fl, genRefp, VCMethod::RANDOMIZER_CLEAR_VAR_DISABLED};
+        enablep->dtypeSetVoid();
+        AstSFormatF* const namep
+            = new AstSFormatF{fl, SmtUtil::foreignStaticName(arrVarp), false, nullptr};
+        namep->dtypeSetString();
+        enablep->addPinsp(namep);
+        AstCMethodHard* const disablep = enablep->cloneTree(false);
+        disablep->method(VCMethod::RANDOMIZER_SET_VAR_DISABLED);
+        AstClass* const arrClassp = VN_AS(arrVarp->user2p(), Class);
+        return new AstIf{fl, m_staticReaches.newCallp(fl, m_solveClassp, arrClassp),
+                         enablep->makeStmt(), disablep->makeStmt()};
+    }
     // Add write_var calls for each array element after resizing it with array-size constraint
     void addArrayElemRefresh(FileLine* const fl, AstVar* const arrVarp, AstFunc* const randomizep,
                              AstVar* const genp) {
@@ -5729,6 +6229,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
 
         randomizep->addStmtsp(methodp->makeStmt());
+        if (AstNodeStmt* const disablep = newForeignArrayDisablep(fl, genModp, genp, arrVarp)) {
+            randomizep->addStmtsp(disablep);
+        }
     }
 
     AstNodeStmt* newPinSizeVariable(FileLine* const fl, AstVar* const arrVarp,
@@ -5882,13 +6385,17 @@ class SolverSmtLowering final : public V3SolverLowering {
 public:
     // CONSTRUCTORS
     SolverSmtLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
-                      V3UniqueNames& uniqueNames, const RandModeVars& modeVars, VNDeleter& deleter)
-        : V3SolverLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter} {}
+                      V3UniqueNames& uniqueNames, const RandModeVars& modeVars, VNDeleter& deleter,
+                      const ClonedConstraints& clonedConstraints)
+        : V3SolverLowering{memberMap, handleFuncs, uniqueNames,
+                           modeVars,  deleter,     clonedConstraints} {}
     ~SolverSmtLowering() override = default;
 
     // V3SolverLowering
     void prepareClass(AstClass* classp) override { createRandomGenerator(classp); }
-    void startClass(AstClass*) override {
+    void finish() override { m_staticReaches.makeBodies(); }
+    void startClass(AstClass* classp) override {
+        m_staticReaches.addClass(classp);
         m_writtenVars.clear();  // Each class has its own set of written variables
     }
     void lowerConstraintMethod(AstNodeModule* modp, AstConstraint* constrp,
@@ -5928,7 +6435,16 @@ public:
                     AstCMethodHard* const resizep = new AstCMethodHard{
                         fl, nodep->fromp()->unlinkFrBack(), VCMethod::DYN_RESIZE, sizeVarRefp};
                     resizep->dtypep(nodep->findVoidDType());
-                    resizerTaskp->addStmtsp(new AstStmtExpr{fl, resizep});
+                    AstNodeStmt* resizeStmtp = new AstStmtExpr{fl, resizep};
+                    // A static array of another class keeps its size while the object reaches
+                    // no object of that class (IEEE 1800-2023 18.4)
+                    if (SmtUtil::isForeignStatic(classp, queueVarp)) {
+                        resizeStmtp = new AstIf{fl,
+                                                m_staticReaches.newCallp(
+                                                    fl, classp, VN_AS(queueVarp->user2p(), Class)),
+                                                resizeStmtp};
+                    }
+                    resizerTaskp->addStmtsp(resizeStmtp);
                 }
 
                 // Since size variable is signed int, we need additional constraint
@@ -6002,10 +6518,20 @@ public:
                 if (constrp->itemsp()) {
                     AstBegin* const holderp = SmtUtil::newItemsHolderp(
                         constrp->fileline(), constrp->itemsp()->unlinkFrBackWithNext());
-                    taskp->addStmtsp(wrapIfConstraintMode(nodep, constrp, holderp));
+                    AstNodeStmt* stmtsp = wrapIfConstraintMode(nodep, constrp, holderp);
+                    // The constraints of objects of null handles are not solved (IEEE 1800-2023
+                    // 18.4, 18.5.8)
+                    const auto cloneIt = m_clonedConstraints.find(constrp);
+                    if (cloneIt != m_clonedConstraints.end()) {
+                        if (AstNodeExpr* const activep = newPathNonNullp(cloneIt->second)) {
+                            stmtsp = new AstIf{constrp->fileline(), activep, stmtsp};
+                        }
+                    }
+                    taskp->addStmtsp(stmtsp);
                     ConstraintExprVisitor{classp,
                                           m_memberMap,
                                           m_handleFuncs,
+                                          m_staticReaches,
                                           holderp->declsp(),
                                           nullptr,
                                           genp,
@@ -6282,6 +6808,9 @@ public:
                 if (!arrVarp->rand().isRandomizable()) continue;
                 // Do not randomize associative array size (IEEE 18.4)
                 if (VN_IS(arrVarp->dtypep()->skipRefp(), AssocArrayDType)) continue;
+                // The size of an array of an object not randomized, e.g. of a handle of the
+                // caller, is a state value
+                if (VN_IS(rootExprp, MemberRef) && !rootExprp->user1()) continue;
                 FileLine* const fl = methodp->fileline();
                 bool wasCreated = false;
                 AstClass* const varClassp = VN_AS(arrVarp->user2p(), Class);
@@ -6306,7 +6835,15 @@ public:
                     AstCMethodHard* const resizep
                         = new AstCMethodHard{fl, resizeVarRefp, VCMethod::DYN_RESIZE, sizeExprp};
                     resizep->dtypep(methodp->findVoidDType());
-                    resizeStmtsp = AstNode::addNext(resizeStmtsp, new AstStmtExpr{fl, resizep});
+                    AstNodeStmt* resizeStmtp = new AstStmtExpr{fl, resizep};
+                    // A static array of another class, a state variable while the object reaches
+                    // no object of its class (IEEE 1800-2023 18.4), whose size is then the
+                    // array's (see ConstraintExprVisitor::newStaticReachp), keeps its size then
+                    if (SmtUtil::isForeignStatic(classp, arrVarp)) {
+                        resizeStmtp = new AstIf{
+                            fl, m_staticReaches.newCallp(fl, classp, varClassp), resizeStmtp};
+                    }
+                    resizeStmtsp = AstNode::addNext(resizeStmtsp, resizeStmtp);
                 }
                 AstNodeExpr* const sizeNodeExprp = buildMemberRefExprp(rootExprp, sizeVarp);
                 methodp->replaceWith(sizeNodeExprp);
@@ -6327,9 +6864,9 @@ public:
         VInsertionSet<AstVar*> allSizeArrays;
         expandUniqueElementList(holderp->declsp());
         ConstraintExprVisitor{
-            classp,    m_memberMap,   m_handleFuncs, holderp->declsp(),     setupBlockp,
-            localGenp, randModeVarp,  m_writtenVars, &m_uniqueConstraintId, m_uniqueNames,
-            nullptr,   &allSizeArrays};
+            classp,        m_memberMap, m_handleFuncs, m_staticReaches, holderp->declsp(),
+            setupBlockp,   localGenp,   randModeVarp,  m_writtenVars,   &m_uniqueConstraintId,
+            m_uniqueNames, nullptr,     &allSizeArrays};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -6476,6 +7013,10 @@ public:
                 methodp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, dimension});
 
                 randomizeFuncp->addStmtsp(methodp->makeStmt());
+                if (AstNodeStmt* const disablep
+                    = newForeignArrayDisablep(fl, nullptr, localGenp, arrVarp)) {
+                    randomizeFuncp->addStmtsp(disablep);
+                }
             }
 
             expandUniqueElementList(capturedClonep->declsp());
@@ -6485,6 +7026,7 @@ public:
             ConstraintExprVisitor{classp,
                                   m_memberMap,
                                   m_handleFuncs,
+                                  m_staticReaches,
                                   capturedClonep->declsp(),
                                   elementSetupBlockp,
                                   localGenp,
@@ -6543,10 +7085,10 @@ public:
         randomizeFuncp->addStmtsp(setupBlockp);
         {
             expandUniqueElementList(holderp->declsp());
-            ConstraintExprVisitor{nullptr,           m_memberMap,   m_handleFuncs,
-                                  holderp->declsp(), setupBlockp,   stdrandp,
-                                  nullptr,           m_writtenVars, &m_uniqueConstraintId,
-                                  m_uniqueNames,     nullptr};
+            ConstraintExprVisitor{
+                nullptr,           m_memberMap,           m_handleFuncs, m_staticReaches,
+                holderp->declsp(), setupBlockp,           stdrandp,      nullptr,
+                m_writtenVars,     &m_uniqueConstraintId, m_uniqueNames, nullptr};
             SmtUtil::replaceWithLowered(holderp);
         }
         AstCExpr* const solverCallp = new AstCExpr{fl};
@@ -6575,13 +7117,12 @@ public:
 //######################################################################
 // V3SolverSmt class functions
 
-std::unique_ptr<V3SolverLowering> V3SolverSmt::newLowering(VMemberMap& memberMap,
-                                                           V3RandomizeHandleFuncs& handleFuncs,
-                                                           V3UniqueNames& uniqueNames,
-                                                           const RandModeVars& modeVars,
-                                                           VNDeleter& deleter) const {
-    return std::unique_ptr<V3SolverLowering>{
-        new SolverSmtLowering{memberMap, handleFuncs, uniqueNames, modeVars, deleter}};
+std::unique_ptr<V3SolverLowering>
+V3SolverSmt::newLowering(VMemberMap& memberMap, V3RandomizeHandleFuncs& handleFuncs,
+                         V3UniqueNames& uniqueNames, const RandModeVars& modeVars,
+                         VNDeleter& deleter, const ClonedConstraints& clonedConstraints) const {
+    return std::unique_ptr<V3SolverLowering>{new SolverSmtLowering{
+        memberMap, handleFuncs, uniqueNames, modeVars, deleter, clonedConstraints}};
 }
 
 std::vector<std::string> V3SolverSmt::runtimeCFlags() const {
