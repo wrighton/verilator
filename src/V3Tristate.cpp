@@ -881,7 +881,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Add the enable 'envarp' of a variable of module 'modp' to the modports that reference the
     // variable, so VarXRefs through modport paths can resolve it
-    void addEnModportVarRefs(AstNodeModule* modp, AstVar* invarp, AstVar* envarp) {
+    void addEnModportVarRefs(AstNodeModule* modp, const AstVar* invarp, AstVar* envarp) {
         for (AstNode* const stmtp : modp->stmtspList()) {
             AstModport* const modportp = VN_CAST(stmtp, Modport);
             if (!modportp) continue;
