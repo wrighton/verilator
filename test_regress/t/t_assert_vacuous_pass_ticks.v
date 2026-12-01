@@ -83,9 +83,8 @@ module t (
   else;
   assume property (@(posedge clk) ##1 a) ++passes[10];
   else ++fails[10];
-  // Of an antecedent of several ticks under an abort, attempts on one tick (16.12.14). Under
-  // nested aborts, as here, only one attempt is in flight when an abort accepts, as attempts
-  // accepted together there pass once (known limit).
+  // Of an antecedent of several ticks under an abort, attempts on one tick (16.12.14), also
+  // under nested aborts
   assert property (@(posedge clk) accept_on (rNest) (accept_on (cNest) (e ##1 d |=> a)))
     ++passes[13];
   else ++fails[13];
