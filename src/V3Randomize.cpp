@@ -3170,6 +3170,58 @@ class RandomizeVisitor final : public VNVisitor {
         UINFO(9, "created " << varp);
         return newp;
     }
+    // Return statements giving the std::randomize() argument exprp, an enum or a packed array
+    // of enums, random values of its enums, drawn from the generator stdrandp as an index into
+    // the values
+    AstNodeStmt* newStdEnumStmtsp(FileLine* const fl, AstVar* const stdrandp, AstVar* const fvarp,
+                                  AstNodeExpr* const exprp) {
+        AstNodeDType* const dtypep = exprp->dtypep()->skipRefToEnump(true);
+        AstVar* const idxVarp = new AstVar{
+            fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VenumIdx"), exprp->findUInt32DType()};
+        idxVarp->funcLocal(true);
+        idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstNodeStmt* stmtsp;
+        if (AstEnumDType* const enumDtp = VN_CAST(dtypep, EnumDType)) {
+            AstCMethodHard* const callp
+                = new AstCMethodHard{fl, new AstVarRef{fl, stdrandp, VAccess::READWRITE},
+                                     VCMethod::RANDOMIZER_BASIC_STD_RANDOMIZATION,
+                                     new AstVarRef{fl, idxVarp, VAccess::READWRITE}};
+            callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 32});
+            callp->dtypeSetBit();
+            stmtsp = new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                   new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, callp}};
+            AstNodeExpr* const moddivp
+                = new AstModDiv{fl, new AstVarRef{fl, idxVarp, VAccess::READ},
+                                new AstConst{fl, static_cast<uint32_t>(enumDtp->itemCount())}};
+            stmtsp->addNext(
+                new AstAssign{fl, exprp, new AstArraySel{fl, enumValueTabRefp(enumDtp), moddivp}});
+        } else {
+            // A packed array of enums, each element in turn
+            const AstPackArrayDType* const arrayDtp = VN_AS(dtypep, PackArrayDType);
+            AstNodeDType* const elemDtp = arrayDtp->subDTypep();
+            AstSel* const elemp
+                = new AstSel{fl, exprp,
+                             new AstMul{fl, new AstVarRef{fl, idxVarp, VAccess::READ},
+                                        new AstConst{fl, static_cast<uint32_t>(elemDtp->width())}},
+                             elemDtp->width()};
+            elemp->dtypep(elemDtp);
+            AstLoop* const loopp = new AstLoop{fl};
+            loopp->addStmtsp(new AstLoopTest{
+                fl, loopp,
+                new AstLt{fl, new AstVarRef{fl, idxVarp, VAccess::READ},
+                          new AstConst{fl, static_cast<uint32_t>(arrayDtp->elementsConst())}}});
+            loopp->addStmtsp(newStdEnumStmtsp(fl, stdrandp, fvarp, elemp));
+            loopp->addStmtsp(new AstAssign{
+                fl, new AstVarRef{fl, idxVarp, VAccess::WRITE},
+                new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, idxVarp, VAccess::READ}}});
+            stmtsp = new AstAssign{fl, new AstVarRef{fl, idxVarp, VAccess::WRITE},
+                                   new AstConst{fl, 0}};
+            stmtsp->addNext(loopp);
+        }
+        AstBegin* const beginp = new AstBegin{fl, "", stmtsp, false};
+        beginp->addDeclsp(idxVarp);
+        return beginp;
+    }
     // Return statements randomizing an std::randomize() argument without constraints
     AstNodeStmt* newBasicStdRandStmtsp(FileLine* const fl, AstVar* const stdrandp,
                                        AstVar* const fvarp, AstNodeExpr* const exprp) {
@@ -3197,6 +3249,14 @@ class RandomizeVisitor final : public VNVisitor {
             }
             VL_DO_DANGLING(exprp->deleteTree(), exprp);
             return stmtsp;
+        }
+        // An enum gets one of its values, as on the class path (IEEE 1800-2023 18.12, 6.19),
+        // so each element of an array of enums too
+        if (packedHasEnum(RandomizeUtil::arrayElementDTypep(exprp->dtypep()))) {
+            if (!dtypep->isNonPackedArray()) return newStdEnumStmtsp(fl, stdrandp, fvarp, exprp);
+            return createArrayForeachLoop(fl, dtypep, exprp, [&](AstNodeExpr* elemp) {
+                return newStdEnumStmtsp(fl, stdrandp, fvarp, elemp->cloneTree(false));
+            });
         }
         AstCMethodHard* const callp
             = new AstCMethodHard{fl, new AstVarRef{fl, stdrandp, VAccess::READWRITE},
