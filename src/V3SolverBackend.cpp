@@ -56,6 +56,7 @@
 #include "V3UniqueNames.h"
 
 #include <algorithm>
+#include <cctype>
 #include <functional>
 
 AstVar* RandModeVars::randModeVarp(AstNodeModule* classp) {
@@ -372,7 +373,14 @@ bool RandDispatch::isMergeable(const AstClass* classp) {
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         const bool handleArray
             = dtypep->isNonPackedArray() && VN_IS(dtypep->subDTypep()->skipRefp(), ClassRefDType);
-        return handleArray || s_smtSymbols.count(varp->name());
+        // Nor the symbols of SMT indexed literals, as bv0 of (_ bv0 7), which a let binding
+        // of the same name makes invalid
+        const std::string& name = varp->name();
+        const bool indexSymbol = name.size() > 2 && name.compare(0, 2, "bv") == 0
+                                 && std::all_of(name.begin() + 2, name.end(), [](char c) {
+                                        return std::isdigit(static_cast<unsigned char>(c));
+                                    });
+        return handleArray || indexSymbol || s_smtSymbols.count(name);
     });
 }
 
@@ -401,7 +409,24 @@ RandDispatch::RandDispatch(AstNetlist* netlistp) {
         }
     }
     m_mergedps = mergedClosure(m_dispatchps);
-    m_derivedps.clear();
+}
+
+std::vector<const AstClass*>
+RandDispatch::addDispatch(const std::vector<const AstClass*>& classps) {
+    // The closure of each is checked apart, so that one that cannot be merged keeps no other
+    // from being merged: quadratic in the classes given, those reached along many paths
+    std::vector<const AstClass*> addedps;
+    const std::unordered_set<const AstClass*> mergedps = std::move(m_mergedps);
+    for (const AstClass* const classp : classps) {
+        if (m_dispatchps.count(classp)) continue;
+        const std::unordered_set<const AstClass*> closureps = mergedClosure({classp});
+        if (std::all_of(closureps.begin(), closureps.end(), isMergeable)) {
+            m_dispatchps.insert(classp);
+            addedps.push_back(classp);
+        }
+    }
+    m_mergedps = addedps.empty() ? mergedps : mergedClosure(m_dispatchps);
+    return addedps;
 }
 
 std::vector<std::vector<AstVar*>> RandDispatch::mergedPaths(AstClass* classp) const {

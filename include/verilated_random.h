@@ -332,6 +332,16 @@ class VlRandomizerState VL_NOT_FINAL {
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     std::vector<std::string> m_freshVars;  // Solver constants of fresh_const()
+    // A read, through a non-rand class handle, of a constraint of an object that may be
+    // merged into another's randomizer, see candidate()
+    struct Candidate final {
+        std::string name;  // Solver name of the read
+        const void* datap;  // Storage read
+        int width;  // Bits read
+        std::string value;  // Value read when its constraints were set up
+        size_t constraint;  // The hard constraint reading it, if the next one set up is
+    };
+    std::vector<Candidate> m_candidates;  // Since clearConstraints()
     // Constants of indices a constraint selects from a scalar array that has no element there,
     // by name, with their widths: declared, so a guard of the select keeps its meaning (an
     // array whose size is solved has the elements of its size only after the size phase), but
@@ -415,8 +425,12 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<std::string> m_tableNames;  // Name of each, kept by merge_nested()
     std::vector<uint8_t> m_tableNeeds;  // Of each, see TableNeeds
     std::unordered_multimap<size_t, size_t> m_tableIds;  // Own tables by hash of head and body
-    std::string m_tablePrefix;  // Suffix of its tables' names, see table_prefix_from()
-    size_t m_tablesMerged = 0;  // Objects table_prefix_from() named since clearConstraints()
+    std::string m_tablePrefix;  // Suffix of its tables' names, see nested_into()
+    size_t m_tablesMerged = 0;  // Objects nested_into() named since clearConstraints()
+    // While its constraints are set up to be merged, the randomizer all objects of the solve
+    // merge into, and its path there, see nested_into()
+    VlRandomizerState* m_nestedIntop = nullptr;
+    std::string m_nestedPath;
     size_t m_pendingTablesHash = 0;  // Of the tables table_end() named for the next constraint
     std::vector<size_t> m_constraintTablesHash;  // Per hard constraint, of the tables it calls
     // The tables being built, innermost last, as an entry's value may read another
@@ -748,6 +762,10 @@ class VlRandomizerState VL_NOT_FINAL {
     bool restartUnheldRandc(VlSolverSession& sess, std::vector<bool> probed, bool refine,
                             std::vector<bool>& restartr);
     size_t hashConstraints(const std::vector<std::string>& extras) const;
+    // Register a read for candidate(), of the storage at datap, and name it
+    std::string addCandidate(const void* datap, int width, const std::string& value);
+    // Remove the reads through 'path' registered here, see clear_nested()
+    void clearNestedReads(const std::string& path);
     // Restart the randc cycles whose constraints changed, or keep them if keep
     void restartChangedRandc(const std::vector<std::string>& extras, bool keep);
     // The solver terms keying the used values of the elements of a randc variable
@@ -1629,6 +1647,14 @@ public:
     // Name a new solver constant for the constraints, as the element index of an array
     // 'inside'. It is not a variable: never sampled, pinned or read back.
     std::string fresh_const();
+    // Name, for a constraint, the read of 'var', of 'width' bits, now of the value 'value',
+    // through a non-rand class handle: the variable of the same storage the solve randomizes,
+    // registered by this randomizer or by an object merged into it (see merge_nested), unless
+    // its rand_mode is off; else the value (IEEE 1800-2023 18.4, 18.5.8)
+    template <typename T>
+    std::string candidate(const T& var, int width, const std::string& value) {
+        return addCandidate(&var, width, value);
+    }
     /// Make this randomize() fail without solving, for the reason 'msg' at filename:linenum,
     /// unless a reason is recorded already. 'warned' if the reason was reported already.
     void fail_pending(const std::string& msg, const char* filename, uint32_t linenum,
@@ -1690,9 +1716,11 @@ public:
             TableBuilder{"() (_ BitVec " + std::to_string(width) + ") ", 0, false, needs, {}, {}});
         return table_end(text);
     }
-    // Name the tables of an object merged into 'into' (see merge_nested) apart from the tables
-    // of 'into' and of the other objects merged into it
-    void table_prefix_from(VlRandomizerState& into);
+    // Set up the constraints of an object to be merged into 'into' at 'path' (see
+    // merge_nested): its tables named apart from those of the others merged into the same
+    // randomizer, and the objects it holds merged, until clearConstraints(), into that
+    // randomizer rather than into this, so each object of a solve is merged once
+    void nested_into(VlRandomizerState& into, const std::string& path);
     void clearConstraints();
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
@@ -1977,7 +2005,9 @@ public:
     void randc_history_from(VlRandomizer& other) { state().randc_history_from(other.state()); }
     void randc_static_from(VlRandomizer& other) { state().randc_static_from(other.state()); }
     void randc_static_to(VlRandomizer& other) { state().randc_static_to(other.state()); }
-    void table_prefix_from(VlRandomizer& into) { state().table_prefix_from(into.state()); }
+    void nested_into(VlRandomizer& into, const std::string& path) {
+        state().nested_into(into.state(), path);
+    }
     bool func_round_next(VlRandomizer& solvedr) {
         return state().func_round_next(solvedr.state());
     }
@@ -2027,6 +2057,7 @@ public:
         return state().name(std::forward<T_Args>(args)...); \
     }
     VL_RANDOMIZER_FORWARD(array_size_ok)
+    VL_RANDOMIZER_FORWARD(candidate)
     VL_RANDOMIZER_FORWARD(clearAll)
     VL_RANDOMIZER_FORWARD(clearConstraints)
     VL_RANDOMIZER_FORWARD(clear_arr_table)
