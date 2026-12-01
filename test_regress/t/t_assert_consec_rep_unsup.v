@@ -9,7 +9,8 @@ module t (
 );
   logic a, b;
 
-  // Unsupported: multi-cycle sequence expression inside unbounded repetition
-  assert property (@(posedge clk) (a ##1 b) [* 2:$] |-> a);
+  // Unsupported: multi-cycle sequence expression inside unbounded repetition, of a followed-by,
+  // which attempt groups do not take
+  assert property (@(posedge clk) (a ##1 b) [* 2:$] #-# a);
 
 endmodule
