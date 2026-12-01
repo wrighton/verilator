@@ -198,28 +198,6 @@ module t;
     tgt_rv = tgt_rifs[1];
   end
 
-  // The handle selecting the target is evaluated as the NBA executes, not when the timing control
-  // completes, for virtual interfaces and class handles
-  class HndCls;
-    int d, e, f;
-    HndCls nxt;
-  endclass
-  virtual tgt_if hnd_vif;
-  HndCls hnd_ca = new, hnd_cb = new, hnd_c, hnd_n0 = new, hnd_n1 = new;
-  initial begin
-    hnd_vif = tgt_ifs[0];
-    hnd_c = hnd_ca;
-    hnd_vif.hd <= #5 1;
-    hnd_vif.he <= @(cev) 2;
-    hnd_c.d <= #5 3;
-    hnd_c.e <= @(cev) 4;
-    hnd_ca.nxt = hnd_n0;
-    hnd_c.nxt.f <= #5 5;
-    hnd_ca.nxt = hnd_n1;
-    hnd_vif = tgt_ifs[1];
-    hnd_c = hnd_cb;
-  end
-
   // Likewise through a handle of a task that the task then assigns another handle: of a class or
   // a virtual interface, an argument, a local, a 'ref' argument, a class property or an element of
   // an array argument, with or without a delay, and with or without a timing control after the
@@ -386,6 +364,28 @@ module t;
     `checks(str, "24 0 25 0 0 0")
   end
 
+  // The handle selecting the target is evaluated as the NBA executes, not when the timing control
+  // completes, for virtual interfaces and class handles
+  class HndCls;
+    int d, e, f;
+    HndCls nxt;
+  endclass
+  virtual tgt_if hnd_vif;
+  HndCls hnd_ca = new, hnd_cb = new, hnd_c, hnd_n0 = new, hnd_n1 = new;
+  initial begin
+    hnd_vif = tgt_ifs[0];
+    hnd_c = hnd_ca;
+    hnd_vif.hd <= #5 1;
+    hnd_vif.he <= @(cev) 2;
+    hnd_c.d <= #5 3;
+    hnd_c.e <= @(cev) 4;
+    hnd_ca.nxt = hnd_n0;
+    hnd_c.nxt.f <= #5 5;
+    hnd_ca.nxt = hnd_n1;
+    hnd_vif = tgt_ifs[1];
+    hnd_c = hnd_cb;
+  end
+
   initial begin
     #20;
     `checks(cat_log, "11@3 11@5 11@7 ")
@@ -408,6 +408,10 @@ module t;
     `checks(tgt_str, "0 0 0 0")
     tgt_str = $sformatf("%0d %0d %0d %0d", tgt_ifs[1].x, tgt_ifs[1].y, tgt_ifs[1].z, tgt_ifs[1].w);
     `checks(tgt_str, "99 10 20 30")
+    tgt_str = $sformatf("%0d %0d %0d %0d", tgt_os[0].n, tgt_os[1].n, tgt_os[2].n, tgt_os[3].n);
+    `checks(tgt_str, "5 6 7 0")
+    tgt_str = $sformatf("%0d %0d", tgt_rifs[0].x, tgt_rifs[1].x);
+    `checks(tgt_str, "8 0")
     `checkd(tgt_ifs[0].hd, 1);
     `checkd(tgt_ifs[0].he, 2);
     `checkd(tgt_ifs[1].hd, 0);
@@ -418,10 +422,6 @@ module t;
     `checkd(hnd_cb.e, 0);
     `checkd(hnd_n0.f, 5);
     `checkd(hnd_n1.f, 0);
-    tgt_str = $sformatf("%0d %0d %0d %0d", tgt_os[0].n, tgt_os[1].n, tgt_os[2].n, tgt_os[3].n);
-    `checks(tgt_str, "5 6 7 0")
-    tgt_str = $sformatf("%0d %0d", tgt_rifs[0].x, tgt_rifs[1].x);
-    `checks(tgt_str, "8 0")
     // Last, as VCS evaluates the delay of an NBA to a concatenation for each part
     `checkd(dly_calls, 3)
   end

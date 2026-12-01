@@ -76,7 +76,7 @@ public:
         //
         ALWCOMBORDER,   // Always_comb with unordered statements
         ALWNEVER,       // Always will never execute
-        ALWNOWAIT,      // Always @* with a timing control never waits on its inputs
+        ALWNOWAIT,      // Always @* calling a task with a timing control never waits
         ASCRANGE,       // Ascending bit range vector
         ASSIGNDLY,      // Assignment delays
         ASSIGNEQEXPR,   // Assignment equal (=) in expression
