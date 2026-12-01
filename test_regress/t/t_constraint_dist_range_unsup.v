@@ -5,8 +5,6 @@
 // SPDX-License-Identifier: CC0-1.0
 
 class C;
-  rand bit [99:0] y;
-  constraint c_y {y dist {[5 : $] :/ 1};}
   rand bit [99:0] z;
   bit [99:0] lo = 5;
   constraint c_z {z dist {[lo : 20] :/ 1};}
