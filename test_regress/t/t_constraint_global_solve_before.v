@@ -53,10 +53,98 @@ class Holder3;
   endfunction
 endclass
 
+// A member of an object of an array of objects: of this object's array, also of an element's
+// own constraints, and a member of a member object of an object of a member object's array
+class ObjReg;
+  rand Leaf f;
+  rand bit w;
+  function new();
+    f = new;
+  endfunction
+endclass
+
+class ObjBlock;
+  rand ObjReg regs[4];
+  function new();
+    foreach (regs[i]) regs[i] = new;
+  endfunction
+endclass
+
+class HolderElem;
+  rand ObjReg o[2];
+  rand bit [7:0] v;
+  constraint c_v {
+    o[1].w -> v == 0;
+    solve o[1].w before v;
+  }
+  function new();
+    foreach (o[i]) o[i] = new;
+  endfunction
+endclass
+
+class HolderElemMember;
+  rand ObjBlock b;
+  rand bit s;
+  constraint c_s {
+    foreach (b.regs[i]) {
+      s -> b.regs[i].f.x == 0;
+      solve s before b.regs[i].f.x;
+    }
+  }
+  function new();
+    b = new;
+  endfunction
+endclass
+
+// Bits of members of member objects of objects of an array, each set by an element of a
+// two-dimensional array named by the ordering
+class HolderElemBits;
+  rand ObjBlock b;
+  rand bit [3:0] help[2][8];
+  constraint c_bits {
+    foreach (b.regs[i]) {
+      foreach (help[i/2][p]) {
+        solve help[i/2][p] before b.regs[i].f.x;
+        if (help[i/2][p] == 4'(i % 2)) {
+          b.regs[i].f.x[p] == 1'b1;
+        } else {
+          b.regs[i].f.x[p] == 1'b0;
+        }
+      }
+    }
+  }
+  function new();
+    b = new;
+  endfunction
+endclass
+
+// An element of an array of a member object, named by the ordering
+class ArrMid;
+  rand bit [7:0] arr[2];
+endclass
+
+class HolderMemberElem;
+  rand ArrMid m;
+  rand bit [7:0] v;
+  constraint c_v {
+    solve m.arr[1] before v;
+    v != m.arr[1];
+  }
+  function new();
+    m = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     automatic Holder2 h2 = new;
     automatic Holder3 h3 = new;
+    automatic HolderElem he = new;
+    automatic HolderElemMember hm = new;
+    automatic HolderElemBits hb = new;
+    automatic HolderMemberElem hme = new;
+    automatic int elem_ones = 0;
+    automatic int member_ones = 0;
     automatic int randomize_result;
     automatic int ones2 = 0;
     automatic int ones3 = 0;
@@ -76,6 +164,32 @@ module t;
     end
     `checkd(ones2 > 5, 1'b1);
     `checkd(ones3 > 5, 1'b1);
+    repeat (40) begin
+      randomize_result = he.randomize();
+      `checkd(randomize_result, 1);
+      if (he.o[1].w) begin
+        `checkd(he.v, 0);
+        ++elem_ones;
+      end
+      randomize_result = hm.randomize();
+      `checkd(randomize_result, 1);
+      if (hm.s) begin
+        foreach (hm.b.regs[i]) `checkd(hm.b.regs[i].f.x, 0);
+        ++member_ones;
+      end
+      randomize_result = hme.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(hme.v != hme.m.arr[1], 1'b1);
+      randomize_result = hb.randomize();
+      `checkd(randomize_result, 1);
+      foreach (hb.b.regs[i]) begin
+        for (int p = 0; p < 8; ++p) begin
+          `checkd(hb.b.regs[i].f.x[p], hb.help[i/2][p] == 4'(i % 2));
+        end
+      end
+    end
+    `checkd(elem_ones > 5, 1'b1);
+    `checkd(member_ones > 5, 1'b1);
     $write("*-* All Finished *-*\n");
     $finish;
   end

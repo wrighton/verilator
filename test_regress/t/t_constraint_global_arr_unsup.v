@@ -38,11 +38,9 @@ class Outer;
     end
   endfunction
 
-  // Case 1: Array elements member access in solve...before foreach loop
+  // Case 1: Array elements member access in foreach loop
   constraint c_foreach {
     foreach (m_mid_arr[i]) {
-      solve m_mid_arr[((i*2)/2)].m_obj.m_x before m_mid_arr[((i*2)/2) + 1].m_obj.m_x;
-
       m_mid_arr[((i*2)/2)].m_obj.m_x != m_mid_arr[((i*2)/2) + 1].m_obj.m_x;
     }
   }
