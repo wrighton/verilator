@@ -655,6 +655,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* renVarp = nullptr;  // Input __ren: enable of the net an input port connects to
         bool caseEnBeforeGraph = false;  // A comparison requested an enable before graphing
         bool hierCaseEn = false;  // A hierarchical case comparison needs the resolved enable
+        bool xrefCaseEn = false;  // A port compared through a hierarchical reference
         bool pulled = false;  // Has a pull, known once graphed
     };
 
@@ -925,9 +926,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     // input or inout port of a module instantiated by another module. Its __en is otherwise
     // only the enable of drivers in this module, such as a pull, not of what drives the port.
     bool readsConnectionEn(const AstNodeVarRef* refp) const {
-        const AstVar* const varp = refp->varp();
-        return VN_IS(refp, VarRef) && VN_IS(m_modp, Module) && m_modp->level() > 2
-               && !m_modp->hierBlock() && varp->isIO()
+        return VN_IS(refp, VarRef) && readsConnectionEn(refp->varp());
+    }
+    bool readsConnectionEn(const AstVar* varp) const {
+        return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
                && (!varp->declDirection().isWritable()
                    || varp->declDirection() == VDirection::INOUT);
     }
@@ -1002,6 +1004,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             // An input passed through, its __en not made, as it is not tristate here
             if (readsConnectionEn(refp)) return newReadEnp(refp, newAllZerosOrOnes(varp, false));
             if (!varp->isNet()) return newAllZerosOrOnes(varp, true);
+            // An assigned net that is not tristate, as getEnExprBasedOnOriginalp takes it
+            const AuxAstVar& aux = m_varAux(varp);
+            if (!varp->isIO() && !aux.cellOutput && aux.assigned) {
+                return newAllZerosOrOnes(varp, true);
+            }
         } else if (AstConst* const constp = VN_CAST(exprp, Const)) {
             return getNonZConstp(constp);
         } else if (AstSel* const selp = VN_CAST(exprp, Sel)) {
@@ -1076,6 +1083,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             return newReadEnp(varrefp, newEnVarRefp(varrefp));
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             AstVar* const varp = xrefp->varp();
+            // A port of another instance has the resolved enable of its connection, not just
+            // the enable of that module's own drivers
+            AstVar* const renVarp = m_varAux(varp).renVarp;
+            if (renVarp && varp->isIO()) {
+                return newReadEnp(xrefp, newVarXRef(xrefp->fileline(), renVarp, xrefp->dotted(),
+                                                    VAccess::READ, xrefp->inlinedDots()));
+            }
             // Match the local two-state value for non-tristate variables. A read
             // can reach a module whose graph has not yet established the variable's state.
             if (!varp->isNet() && !varp->isIO()) {
@@ -3750,6 +3764,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_renPins.erase(it);
                 AstNodeExpr* const exprp = VN_AS(nodep->exprp()->unlinkFrBack(), NodeExpr);
                 AstNodeExpr* enp = newConnectionEnp(exprp);
+                // Of a connection not of the port's width, e.g. a stream of a queue, only the
+                // port's width says whether driven
+                if (enp && enp->width() != nodep->modVarp()->width()) {
+                    const AstConst* const constp = VN_CAST(enp, Const);
+                    const bool driven = constp && constp->num().isEqAllOnes();
+                    VL_DO_DANGLING(pushDeletep(enp), enp);
+                    enp = driven ? newAllZerosOrOnes(nodep->modVarp(), true) : nullptr;
+                }
                 if (!enp && enVarp) enp = new AstVarRef{exprp->fileline(), enVarp, VAccess::READ};
                 nodep->exprp(enp ? enp : newAllZerosOrOnes(nodep->modVarp(), false));
                 VL_DO_DANGLING(pushDeletep(exprp), exprp);
@@ -3974,7 +3996,12 @@ class TristateVisitor final : public TristateBaseVisitor {
         m_logicp = nullptr;
         m_modp = nodep;
         for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
-            if (const AstVar* const varp = VN_CAST(stmtp, Var)) m_modVarps.emplace(varp);
+            if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                m_modVarps.emplace(varp);
+                // A port compared hierarchically reads its connection's enable, so make it now,
+                // for the instances to connect
+                if (m_varAux(varp).xrefCaseEn && readsConnectionEn(varp)) getCreateRenVarp(varp);
+            }
         }
         // Walk the graph, finding all variables and tristate constructs
         m_graphing = true;
@@ -4019,6 +4046,40 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->foreach([this](AstAssignForce* forcep) { queueForceEnable(forcep); });
         nodep->foreach([this](AstRelease* relp) { queueForceEnable(relp); });
         recordVifCaseEqs(nodep);
+        // A case equality with a constant compares enables too (IEEE 1800-2023 11.4.5), in a
+        // task or function as elsewhere; but not of an argument or local variable of a task or
+        // function, which holds no z, nor of a forced port of this module, whose enable a
+        // hierarchical force cannot yet reach (as in the module's own logic)
+        const auto keepsValueCompare = [](const AstNodeExpr* exprp) {
+            return exprp->exists([](const AstVarRef* refp) {
+                const AstVar* const varp = refp->varp();
+                return varp->isFuncLocal() || (varp->isIO() && varp->isForced());
+            });
+        };
+        // Only the outermost: visitCaseEq lowers those within, as in a module
+        std::vector<AstNodeBiop*> caseEqps;
+        std::unordered_set<const AstNodeBiop*> withinps;  // Within one collected
+        nodep->foreach([&](AstNodeBiop* cmpp) {
+            if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+            if (cmpp->user2() & U2_IFACE_CASE) return;
+            AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
+            if (!constp || keepsValueCompare(cmpp->rhsp())) return;
+            // The graph does not reach here; a z constant is lowered as it would mark it
+            if (constp->num().hasZ()) m_tgraph.setTristate(constp);
+            if (withinps.count(cmpp)) return;
+            cmpp->rhsp()->foreach([&](const AstNodeBiop* innerp) { withinps.emplace(innerp); });
+            caseEqps.push_back(cmpp);
+        });
+        for (AstNodeBiop* const cmpp : caseEqps) visitCaseEq(cmpp, VN_IS(cmpp, NeqCase));
+        // So does a case statement
+        std::vector<AstCase*> casesps;
+        nodep->foreach([&](AstCase* casep) {
+            if (!casep->caseInside() && !(casep->user2() & U2_IFACE_CASE)
+                && !keepsValueCompare(casep->exprp())) {
+                casesps.push_back(casep);
+            }
+        });
+        for (AstCase* const casep : casesps) compareCaseEnables(casep, false);
     }
     // Record for compareIfaceCaseEnables the case equalities and case statements under 'nodep',
     // a class or function this pass does not otherwise process, that compare an interface net
@@ -4150,14 +4211,21 @@ class TristateVisitor final : public TristateBaseVisitor {
         const AstNodeVarRef* const refp = VN_CAST(selectBasep(exprp), NodeVarRef);
         if (!refp) return false;
         AstVar* const varp = refp->varp();
-        if (VN_IS(refp, VarXRef)) return otherModule && !varp->isNet() && !varp->isIO();
+        // A port of another instance with the read enable of its connection, see
+        // getEnExprBasedOnOriginalp
+        if (VN_IS(refp, VarXRef)) {
+            return otherModule
+                   && ((!varp->isNet() && !varp->isIO())
+                       || (varp->isIO() && m_varAux(varp).renVarp));
+        }
         return m_tgraph.isTristate(varp) && !varp->isIO() && !m_varAux(varp).pulled
                && !m_varAux(varp).ifaceTristate;
     }
     // Make a case statement whose expression reads a tristate variable, or a variable of
     // another module, compare the expression's enable too, as 'case (1'b1)' with a condition
-    // for each item, and the same in the checks of 'unique' V3Assert made from the items
-    void compareCaseEnables(AstCase* nodep) {
+    // for each item, and the same in the checks of 'unique' V3Assert made from the items;
+    // 'graphed' as for compareCaseEnablesWith
+    void compareCaseEnables(AstCase* nodep, bool graphed = true) {
         AstNodeExpr* const exprp = nodep->exprp();
         if (!readsTristateVar(exprp, true)) {
             if (AstVar* const varp = ifaceCaseVarp(exprp)) {
@@ -4178,7 +4246,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return;
             }
         }
-        compareCaseEnablesWith(nodep, enp, true);
+        compareCaseEnablesWith(nodep, enp, graphed);
     }
     // Whether each item of a case statement has its expression's width
     static bool caseItemsMatchWidth(const AstCase* nodep) {
@@ -4623,7 +4691,7 @@ public:
         netlistp->foreach([this](AstNodeBiop* const cmpp) {
             if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
             const AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
-            if (!constp || !constp->num().hasZ()) return;
+            if (!constp) return;
             AstNodeExpr* basep = cmpp->rhsp();
             while (true) {
                 if (AstSel* const selp = VN_CAST(basep, Sel)) {
@@ -4636,7 +4704,11 @@ public:
             }
             if (const AstVarXRef* const refp = VN_CAST(basep, VarXRef)) {
                 AstVar* const varp = refp->varp();
-                if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierCaseEn = true;
+                if (!varp->isNet() && !varp->isIO() && constp->num().hasZ()) {
+                    m_varAux(varp).hierCaseEn = true;
+                }
+                // A port of another instance compares the enable of its connection
+                if (varp->isIO()) m_varAux(varp).xrefCaseEn = true;
             }
         });
         // So does a case statement, see compareCaseEnables
@@ -4657,6 +4729,7 @@ public:
             if (const AstVarXRef* const refp = VN_CAST(basep, VarXRef)) {
                 AstVar* const varp = refp->varp();
                 if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierCaseEn = true;
+                if (varp->isIO()) m_varAux(varp).xrefCaseEn = true;
             }
         });
         // Modules under an instance are processed before it, so first find the inputs its
