@@ -18,8 +18,12 @@ module t (
   // An implication in the consequent of an implication whose attempts attempt groups count
   // apart, after an antecedent of several matches, which they do not lower: the merged automaton
   // does not count its attempts apart either (IEEE 1800-2023 16.12.7)
-  assert property (@(posedge clk) !e ##[1:2] a |=> (a [= 2] ##1 a |-> e [-> 1]));
+  // With a pass action; with none, its innermost goto repetition never fails, so neither does
+  // the assertion (see t_property_nested_goto_fail)
+  assert property (@(posedge clk) !e ##[1:2] a |=> (a [= 2] ##1 a |-> e [-> 1])) $display("pass");
   assert property (@(posedge clk) f [-> 1] |=> ((!c) [* 1:3] ##1 c |-> (d) [* 2]));
+  // A followed-by into a goto repetition fails where its antecedent does not match
+  assert property (@(posedge clk) a ##[1:2] b |-> (c #-# d [-> 1]));
   cover property (@(posedge clk) b [= 1] ##1 !b |=> (c ##1 b |=> c));
   // Formerly in t_assert_nonconsec_rep_unsup as supported, but miscounted
   assert property (@(posedge clk) c |-> (a [= 2] ##1 b |-> d));
