@@ -4948,6 +4948,26 @@ private:
             memberRefp, newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true), exprp,
             arrVarp);
     }
+    // If varp is the size variable of a static array, the array's current size: its size where
+    // the array is not randomized, no object of its class being reached, rather than a value of
+    // the variable's own, which may be stale from an earlier solve; else nullptr
+    static AstNodeExpr* newFollowedSizep(const AstVar* varp) {
+        if (!varp->isRandSizeVar() || !varp->lifetime().isStatic()) return nullptr;
+        AstClass* const classp = VN_CAST(varp->user2p(), Class);
+        if (!classp) return nullptr;
+        for (AstNode* memberp = classp->membersp(); memberp; memberp = memberp->nextp()) {
+            AstVar* const arrVarp = VN_CAST(memberp, Var);
+            if (!arrVarp || arrVarp->user4p() != varp) continue;
+            AstVarRef* const arrRefp
+                = new AstVarRef{varp->fileline(), classp, arrVarp, VAccess::READ};
+            arrRefp->classOrPackagep(classp);
+            AstCMethodHard* const sizep
+                = new AstCMethodHard{varp->fileline(), arrRefp, VCMethod::DYN_SIZE};
+            sizep->dtypeFrom(varp);
+            return sizep;
+        }
+        return nullptr;
+    }
     AstNodeExpr* createVarExprp(AstNodeVarRef* nodep, const RandomizeMode randMode,
                                 const std::string& smtName, const bool isGlobalConstrained,
                                 AstMemberRef* memberRefp, AstVar* const varp) {
@@ -4971,10 +4991,15 @@ private:
                                                        : exprp;
         }
 
-        // Get const format, using memberRefp if available for correct width/value
-        AstNodeExpr* constFormatp = newStateFormatp(memberRefp ? memberRefp->cloneTree(false)
-                                                               : static_cast<AstNodeExpr*>(nodep),
-                                                    m_nestedAccessp ? std::string{} : smtName);
+        // Get const format, using memberRefp if available for correct width/value. The size
+        // variable of a static array not randomized follows the array (see newFollowedSizep).
+        AstNodeExpr* const followedSizep = memberRefp ? nullptr : newFollowedSizep(varp);
+        AstNodeExpr* constFormatp
+            = followedSizep ? getConstFormat(followedSizep)
+                            : newStateFormatp(memberRefp ? memberRefp->cloneTree(false)
+                                                         : static_cast<AstNodeExpr*>(nodep),
+                                              m_nestedAccessp ? std::string{} : smtName);
+        if (followedSizep && !isGlobalConstrained) pushDeletep(nodep);
         // Then nodep is not in the expression; a global constraint keeps it for write_var
         // processing
         if (memberRefp && !isGlobalConstrained) pushDeletep(nodep);
