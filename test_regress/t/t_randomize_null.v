@@ -212,6 +212,37 @@ class SizeOnlyHolder;
   endfunction
 endclass
 
+// randomize(null) with {...} checks the inline constraints too, also from a method of the
+// class, and changes nothing (IEEE 1800-2023 18.11.1)
+class WithNull;
+  rand int x;
+  rand bit [69:0] w;
+  rand bit [127:0] b;
+  int post_count;
+  constraint c_lt {x < 100;}
+  function void post_randomize;
+    post_count = post_count + 1;
+  endfunction
+  function int check(int lim);
+    return randomize(null) with {x < lim;};
+  endfunction
+endclass
+
+// The constraints of a rand member object are checked as well
+class WithNullInner;
+  rand int v;
+  constraint c_v {v < 10;}
+endclass
+class WithNullOuter;
+  rand WithNullInner o;
+  rand bit [3:0] fa[3];
+  rand int x;
+  constraint c_fa {foreach (fa[i]) fa[i] != 0;}
+  function new;
+    o = new;
+  endfunction
+endclass
+
 module t;
   A a;
   Multi m;
@@ -601,6 +632,49 @@ module t;
       sh.s.q = new[5];
       i = sh.randomize(null);
       `checkd(i, 0);
+    end
+
+    begin
+      automatic WithNull wn = new;
+      automatic WithNullOuter wo = new;
+      automatic int lim = 4;
+      wn.x = 3;
+      wn.w = 70'h3f_0000_0000_0000_0001;
+      wn.b = 128'hffff_0000_ffff_0000_ffff_0000_ffff_0000;
+      i = wn.randomize(null) with {x < lim;};
+      `checkd(i, 1);
+      `checkd(wn.post_count, 1);
+      i = wn.randomize(null) with {x != 3;};
+      `checkd(i, 0);
+      `checkd(wn.post_count, 1);
+      `checkd(wn.x, 3);
+      `checkh(wn.w, 70'h3f_0000_0000_0000_0001);
+      `checkh(wn.b, 128'hffff_0000_ffff_0000_ffff_0000_ffff_0000);
+      i = wn.randomize(null) with {x == 3; w[69] == 1'b1; b[127] == 1'b1;};
+      `checkd(i, 1);
+      `checkd(wn.check(10), 1);
+      `checkd(wn.check(2), 0);
+      `checkd(wn.x, 3);
+      // The class constraints are checked as well
+      wn.x = 200;
+      i = wn.randomize(null) with {x > 0;};
+      `checkd(i, 0);
+      `checkd(wn.x, 200);
+
+      wo.x = 1;
+      wo.fa = '{1, 2, 3};
+      wo.o.v = 50;
+      i = wo.randomize(null) with {x == 1;};
+      `checkd(i, 0);
+      `checkd(wo.o.v, 50);
+      wo.o.v = 5;
+      i = wo.randomize(null) with {x == 1; fa[1] == 2;};
+      `checkd(i, 1);
+      wo.fa[0] = 0;
+      i = wo.randomize(null) with {x == 1;};
+      `checkd(i, 0);
+      `checkd(wo.fa[0], 0);
+      `checkd(wo.x, 1);
     end
 
     $write("*-* All Finished *-*\n");
