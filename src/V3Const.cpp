@@ -2216,6 +2216,9 @@ class ConstVisitor final : public VNVisitor {
             return false;
         if (nodep->width() != lhsp->width()) return false;
         if (nodep->width() != lhsp->lhsp()->width()) return false;
+        // Opposite shifts become a shift and a mask, whose '&' gives x for a z bit the shifts
+        // keep (IEEE 1800-2023 11.4.8)
+        if (nodep->type() != lhsp->type() && !operandNeverZ(lhsp->lhsp())) return false;
         // An amount not below the width shifts all bits out by itself, and may be too wide for
         // an integer; such a shift of an operand that is not pure is left to do so
         return shiftBelowWidth(nodep) && shiftBelowWidth(lhsp);
