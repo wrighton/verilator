@@ -592,6 +592,420 @@ class Leaves;
   endfunction
 endclass
 
+// Fails when bad, also through a handle of its base class
+class ItemBad extends Item;
+  bit bad;
+  constraint c {bad -> v == 7'd1 && v == 7'd2;}
+endclass
+
+// Constrains the size of its array
+class SizedChild;
+  rand bit [6:0] values[];
+  constraint c {
+    values.size() == 4;
+    foreach (values[i]) values[i] > 7'd10;
+  }
+endclass
+
+typedef class LateBase;
+
+// Its constraint reads a variable of the object holding it
+class Reader;
+  rand bit [6:0] v;
+  rand bit [1:0] w;
+  LateBase holder;
+  constraint c {
+    v == holder.x;
+    w == holder.cyc;
+  }
+endclass
+
+class Nested;
+  rand Item item;
+  rand Bad member;
+  randc bit [1:0] cyc;
+  function new;
+    item = new;
+    member = new;
+  endfunction
+endclass
+
+// A later member object or array element fails
+class LateBase;
+  rand bit [6:0] x;
+  randc bit [1:0] cyc;
+  int post_count;
+  function void post_randomize();
+    ++post_count;
+  endfunction
+endclass
+
+class Late extends LateBase;
+  rand SizedChild sized;
+  rand Reader reader;
+  rand Item first;
+  rand Item based;
+  rand Item items[2];
+  rand Bad elems[2];
+  rand Nested nested;
+  function new;
+    ItemBad b;
+    sized = new;
+    reader = new;
+    reader.holder = this;
+    first = new;
+    b = new;
+    based = b;
+    foreach (items[i]) items[i] = new;
+    foreach (elems[i]) elems[i] = new;
+    nested = new;
+  endfunction
+endclass
+
+// The pre_randomize() of its member object of a cycle of rand handles, called when its own
+// solve fails, sets a variable whose rand_mode() is off
+typedef class ModeWriter;
+
+class ModeOff;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  rand ModeWriter writer;
+  bit bad;
+  constraint c {bad -> y == 7'd1 && y == 7'd2;}
+endclass
+
+class ModeWriter;
+  rand ModeOff back;
+  function void pre_randomize();
+    if (back != null) back.x = 7'd77;
+  endfunction
+endclass
+
+// A constraint of a member object of a global constraint owner reads, as state, variables of
+// another member object, which the owner solves only in part
+class SibLeaf;
+  rand bit [6:0] x;
+  rand bit [6:0] y;
+  rand bit [6:0] entries[];
+endclass
+
+class SibReader;
+  SibLeaf leaf;
+  rand bit [6:0] v;
+  rand bit [6:0] w;
+  constraint c {
+    v == leaf.x;
+    leaf.entries.size() > 0 -> w == leaf.entries[0];
+  }
+endclass
+
+class SibHolder;
+  rand SibLeaf leaf;
+  function new;
+    leaf = new;
+  endfunction
+endclass
+
+class SibSplitHolder;
+  rand SibLeaf leaf;
+  rand Item other;
+  function new;
+    leaf = new;
+    other = new;
+  endfunction
+endclass
+
+class SibOwner;
+  rand SibHolder holder;
+  rand SibReader reader;
+  constraint c {holder.leaf.y == 7'd1;}
+  function new;
+    holder = new;
+    reader = new;
+    reader.leaf = holder.leaf;
+  endfunction
+endclass
+
+class SibOwnerFirst;
+  rand SibReader reader;
+  rand SibSplitHolder holder;
+  constraint c {holder.leaf.y == 7'd1;}
+  function new;
+    holder = new;
+    reader = new;
+    reader.leaf = holder.leaf;
+  endfunction
+endclass
+
+// A configuration object, read through a handle that is not rand, which no member object is
+class SizeConfig;
+  int n = 3;
+endclass
+
+class SibCycle;
+  randc bit [1:0] c;
+endclass
+
+class SibSizedOwner;
+  rand SibHolder holder;
+  rand SibReader reader;
+  rand SibCycle cycle;
+  SizeConfig cfg;
+  constraint c {
+    holder.leaf.y == 7'd1;
+    holder.leaf.entries.size() == cfg.n;
+  }
+  function new;
+    cfg = new;
+    cycle = new;
+    holder = new;
+    reader = new;
+    reader.leaf = holder.leaf;
+  endfunction
+endclass
+
+// The size of its array is read from an object through a handle that is not rand
+class SizeProvider;
+  rand bit [6:0] x;
+  constraint c {x == 7'd2;}
+endclass
+
+class SizeReader;
+  rand SibLeaf leaf;
+  rand SizeProvider provider;
+  SizeProvider alias_provider;
+  rand bit [6:0] data[];
+  rand int n;
+  constraint c {
+    leaf.y == 7'd1;
+    data.size() == n;
+    foreach (data[i]) data[i] == 7'd3;
+  }
+  constraint c_n {n == 32'(alias_provider.x);}
+  function new;
+    leaf = new;
+    provider = new;
+    alias_provider = provider;
+  endfunction
+endclass
+
+// A global constraint owner whose solve, in function-call rounds, sets the size of an array of
+// a basic-only member object, which each round may change
+class ResizeRoundsOwner;
+  rand SibHolder holder;
+  rand SibCycle cycle;
+  rand bit [3:0] j;
+  rand bit [3:0] k;
+  function bit [3:0] next(bit [3:0] a);
+    bit [3:0] r = 0;
+    for (int i = 0; i < 1; ++i) r += a + 4'd1;
+    return r;
+  endfunction
+  constraint c {
+    holder.leaf.y == 7'd1;
+    j < 4'd9;
+    k == next(j);
+    holder.leaf.entries.size() == 32'(k);
+  }
+  function new;
+    holder = new;
+    cycle = new;
+  endfunction
+endclass
+
+// As SizeReader, the object read held through a handle of a base class
+class SizeBase;
+endclass
+
+class SizeDerived extends SizeBase;
+  rand SizeProvider provider;
+endclass
+
+class SizeBaseReader;
+  rand SibLeaf leaf;
+  rand SizeBase holder;
+  SizeProvider alias_provider;
+  rand bit [6:0] data[];
+  constraint c {
+    leaf.y == 7'd1;
+    data.size() == 32'(alias_provider.x);
+    foreach (data[i]) data[i] == 7'd3;
+  }
+  function new;
+    SizeDerived derived = new;
+    derived.provider = new;
+    leaf = new;
+    holder = derived;
+    alias_provider = derived.provider;
+  endfunction
+endclass
+
+// Fails when bad
+class PostCallee;
+  rand bit [15:0] v;
+  rand bit [6:0] w;
+  bit bad;
+  constraint c {bad -> w == 7'd1 && w == 7'd2;}
+endclass
+
+// A global constraint owner whose array is resized after its solve, its elements constrained by
+// nothing
+class SizeOnlyOwner;
+  rand SibLeaf leaf;
+  rand PostCallee tail;
+  rand bit [31:0] payload[];
+  rand bit [6:0] z;
+  bit bad;
+  constraint c {
+    leaf.y == 7'd1;
+    payload.size() == 4;
+    bad -> z == 7'd1 && z == 7'd2;
+  }
+  function new;
+    leaf = new;
+    tail = new;
+  endfunction
+endclass
+
+// Member objects fail their own solve, then the pre_randomize() of an object of a cycle a later
+// member object holds sets their variables
+typedef class LateHolder;
+typedef class LateCycB;
+
+class LateCycA;
+  rand LateCycB b;
+  LateHolder h;
+endclass
+
+class LateWrap;
+  rand LateCycA a;
+endclass
+
+class LateCycB;
+  rand LateCycA a;
+  function void pre_randomize();
+    if (a == null || a.h == null) return;
+    a.h.plain.v = 7'd55;
+    a.h.owner.z = 7'd66;
+  endfunction
+endclass
+
+class LateHolder;
+  rand Bad plain;
+  rand SizeOnlyOwner owner;
+  rand LateWrap wrap;
+  function new;
+    plain = new;
+    owner = new;
+    wrap = new;
+    wrap.a = new;
+    wrap.a.b = new;
+    wrap.a.b.a = wrap.a;
+    wrap.a.h = this;
+  endfunction
+endclass
+
+// The pre_randomize() of its member object of a cycle of rand handles, run when its own solve
+// fails, replaces another member object, or sets a variable of its solve
+typedef class FailHolder;
+
+class FailWriter;
+  rand FailHolder back;
+  function void pre_randomize();
+    if (back == null) return;
+    if (back.swap) back.leaf = new;
+    back.y = 7'd77;
+    back.sized.delete();
+  endfunction
+endclass
+
+class FailHolder;
+  rand PostCallee leaf;
+  rand FailWriter writer;
+  rand bit [6:0] y;
+  rand bit [6:0] sized[];
+  bit bad;
+  bit swap;
+  constraint c {
+    y > 7'd3;
+    sized.size() == 3;
+    bad -> y == 7'd1 && y == 7'd2;
+  }
+  function new;
+    leaf = new;
+    writer = new;
+    writer.back = this;
+  endfunction
+endclass
+
+// Its member object holds an object of a cycle of rand handles, whose pre_randomize() runs also
+// when its own solve fails
+typedef class NestHolder;
+typedef class NestCycB;
+
+class NestCycA;
+  rand NestCycB b;
+  NestHolder h;
+  int pres;
+  function void pre_randomize();
+    ++pres;
+  endfunction
+endclass
+
+class NestCycB;
+  rand NestCycA a;
+  int pres;
+  function void pre_randomize();
+    ++pres;
+    if (a != null && a.h != null) a.h.y = 7'd77;
+  endfunction
+endclass
+
+class NestWrap;
+  rand NestCycA a;
+endclass
+
+class NestHolder;
+  rand NestCycA a;
+  rand NestWrap ws[1];
+  rand bit [6:0] y;
+  bit bad;
+  constraint c {bad -> y == 7'd1 && y == 7'd2;}
+  function new;
+    a = new;
+    foreach (ws[i]) begin
+      ws[i] = new;
+      ws[i].a = new;
+      ws[i].a.b = new;
+      ws[i].a.b.a = ws[i].a;
+    end
+    a.b = new;
+    a.b.a = a;
+    a.h = this;
+  endfunction
+endclass
+
+// A constraint of its member object reads, as state, its own variable
+typedef class OwnHolder;
+
+class OwnReader;
+  OwnHolder up;
+  rand bit [6:0] v;
+  constraint c {v == up.z;}
+endclass
+
+class OwnHolder;
+  rand bit [6:0] z;
+  rand SibLeaf leaf;
+  rand OwnReader reader;
+  constraint c {leaf.y == 7'd1;}
+  function new;
+    leaf = new;
+    reader = new;
+    reader.up = this;
+  endfunction
+endclass
+
 module t;
   initial begin
     begin
@@ -1081,6 +1495,71 @@ module t;
         `checks(l.pair.s, "kept");
         foreach (l.dyn_values[k]) `checkd(l.dyn_values[k], 7'(k + i));
         foreach (l.queue_values[k]) `checkd(l.queue_values[k], 7'(k + 2 * i));
+      end
+    end
+
+    begin
+      // The sizes read, as state, a member object solved before
+      SizeReader r;
+      int result;
+      r = new;
+      for (int i = 0; i < 4; ++i) begin
+        r.provider.x = 7'd1;
+        result = r.randomize();
+        `checkd(result, 1);
+        `checkd(r.data.size(), 2);
+      end
+    end
+
+    begin
+      // The elements a resize after the solve adds are randomized
+      SizeOnlyOwner p;
+      int result;
+      p = new;
+      result = p.randomize();
+      `checkd(result, 1);
+      `checkd(p.payload.size(), 4);
+      foreach (p.payload[i]) `checkd(p.payload[i] == 0, 0);
+    end
+
+    begin
+      // The elements of an array the last round resized are randomized, and the member objects
+      // once per call
+      ResizeRoundsOwner o;
+      bit [1:0] cycles[$];
+      int result;
+      int zeros;
+      int total;
+      o = new;
+      zeros = 0;
+      total = 0;
+      for (int i = 0; i < 20; ++i) begin
+        result = o.randomize();
+        `checkd(result, 1);
+        `checkd(o.holder.leaf.entries.size(), 32'(o.k));
+        foreach (o.holder.leaf.entries[q]) begin
+          ++total;
+          if (o.holder.leaf.entries[q] == 0) ++zeros;
+        end
+        cycles.push_back(o.cycle.c);
+        if (i % 4 == 3) begin
+          `checkd(cycles.unique().size(), 4);
+          cycles.delete();
+        end
+      end
+      `checkd(zeros < total / 8, 1);
+    end
+
+    begin
+      // The sizes read, as state, an object a member object of a derived class holds
+      SizeBaseReader r;
+      int result;
+      r = new;
+      for (int i = 0; i < 4; ++i) begin
+        r.alias_provider.x = 7'd1;
+        result = r.randomize();
+        `checkd(result, 1);
+        `checkd(r.data.size(), 2);
       end
     end
 
