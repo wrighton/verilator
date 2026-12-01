@@ -10932,6 +10932,23 @@ class AssertNfaVisitor final : public VNVisitor {
     static bool isBoolean(const AstNodeExpr* nodep) {
         return !nodep->exists([](const AstNodeExpr* exprp) { return exprp->isMultiCycleSva(); });
     }
+    // True if implp and those nested in its consequent are implications, not followed-by, and
+    // the innermost consequent is a goto repetition of a boolean
+    static bool gotoConsequent(const AstImplication* implp) {
+        const AstNodeExpr* consequentp = implp;
+        while (true) {
+            if (const AstSClocked* const clockedp = VN_CAST(consequentp, SClocked)) {
+                consequentp = clockedp->exprp();
+            } else if (const AstImplication* const innerp = VN_CAST(consequentp, Implication)) {
+                if (innerp->isFollowedBy()) return false;
+                consequentp = innerp->rhsp();
+            } else {
+                break;
+            }
+        }
+        const AstSGotoRep* const repp = VN_CAST(consequentp, SGotoRep);
+        return repp && isBoolean(repp->exprp());
+    }
 
     // True if each attempt of a consequent has at most one thread at a time, as of a sequence
     // with one (see oneThreadPerAttempt), or an until or s_eventually of booleans, waiting in
@@ -11922,6 +11939,12 @@ class AssertNfaVisitor final : public VNVisitor {
                 consequentp = clockedp->exprp();
             }
             nestedp = VN_CAST(consequentp, Implication);
+        }
+        // An assertion with no pass action whose innermost consequent is a goto repetition of
+        // a boolean, which never fails, as it waits for its matches (IEEE 1800-2023 16.9.2), has
+        // no failure for the merged automaton to count apart
+        if (nestedp && assertAssertp && !assertAssertp->passsp() && gotoConsequent(nestedp)) {
+            nestedp = nullptr;
         }
         // Of a repetition range: the ring buffer of a ranged delay counts its passes by attempt
         const bool passOverLimit
