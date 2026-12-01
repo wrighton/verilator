@@ -7838,13 +7838,31 @@ private:
         return callp;
     }
 
+    // When one of abortp and the aborts it nests holds, or if accept, when the outermost of those
+    // holding is an accept_on, which decides (IEEE 1800-2023 16.12.14)
+    static AstNodeExpr* newAbortsFirep(FileLine* const flp, const AstAbortOn* const abortp,
+                                       const bool accept) {
+        const bool decides = !accept || abortp->kind().isAccept();
+        const AstAbortOn* const innerp = VN_CAST(abortp->propp(), AbortOn);
+        if (!innerp) {
+            return decides ? sampledClone(abortp->condp())
+                           : new AstConst{flp, AstConst::BitFalse{}};
+        }
+        AstNodeExpr* const condp = sampledClone(abortp->condp());
+        AstNodeExpr* const innerFirep = newAbortsFirep(flp, innerp, accept);
+        if (decides) return new AstLogOr{flp, condp, innerFirep};
+        return new AstLogAnd{flp, new AstLogNot{flp, condp}, innerFirep};
+    }
+
 public:
     // Lower an assertion to attempt groups of the automata of prop (see VlAssertAttempts):
     // each tick a combinational step from the groups of the last tick, which a clocked block
     // then takes. The step reads only the sampled atoms and the groups, written only by the
     // clocked block, and the assertion reads the outcome counts of the step.
+    // abortp: the aborts over the property, which end every attempt in flight, if any
     SignalSet lowerGroups(AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
-                          AstSenTree* const senTreep, AstNodeExpr* const disableExprp) {
+                          AstSenTree* const senTreep, AstNodeExpr* const disableExprp,
+                          const AstAbortOn* const abortp = nullptr) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
         AstVar* const killVarp = newKillVarp(flp, baseName);
@@ -7905,6 +7923,21 @@ public:
             atompr = nullptr;
         }
         if (!atomsp) atomsp = new AstConst{flp, AstConst::Unsized64{}, 0};
+        // An abort accepts or rejects every attempt it does not find disabled or killed, also
+        // the one starting (IEEE 1800-2023 16.12.14)
+        AstNodeStmt* abortStepp = nullptr;
+        AstNodeExpr* abortFirep = nullptr;
+        if (abortp) {
+            abortFirep = new AstLogAnd{flp, newAbortsFirep(flp, abortp, false),
+                                       keepp->cloneTreePure(false)};
+            AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
+            abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
+            abortArgsp->addNext(startp->cloneTreePure(false));
+            AstCMethodHard* const callp = newGroupMethodp(
+                flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP_ABORT, abortArgsp);
+            callp->dtypeSetVoid();
+            abortStepp = new AstStmtExpr{flp, callp};
+        }
         AstNodeExpr* const argsp = new AstVarRef{flp, groupsp, VAccess::READ};
         argsp->addNext(newGroupTablep(flp, prop));
         argsp->addNext(atomsp);
@@ -7916,7 +7949,9 @@ public:
         AstCMethodHard* const stepp
             = newGroupMethodp(flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
         stepp->dtypeSetVoid();
-        combsp = AstNode::addNextNull<AstNodeStmt>(combsp, new AstStmtExpr{flp, stepp});
+        AstNodeStmt* stepStmtp = new AstStmtExpr{flp, stepp};
+        if (abortFirep) stepStmtp = new AstIf{flp, abortFirep, abortStepp, stepStmtp};
+        combsp = AstNode::addNextNull<AstNodeStmt>(combsp, stepStmtp);
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, combsp));
         // Attempts over the limit of the groups are merged, which is reported once
         AstCMethodHard* const commitp
@@ -11945,9 +11980,10 @@ class AssertNfaVisitor final : public VNVisitor {
     // bodyp is the body of the property after the 'not's processAssertion took it to negate;
     // negated: the consequent is negated, which groups take for an implication (see
     // groupsNegate)
+    // abortp: the aborts over the property of parts, which end every attempt in flight, if any
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp,
-                            bool negated) {
+                            bool negated, const AstAbortOn* abortp = nullptr) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -11973,7 +12009,8 @@ class AssertNfaVisitor final : public VNVisitor {
             return false;
         }
         finishAttemptDirective(
-            assertp, m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp), senTreep);
+            assertp, m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp, abortp),
+            senTreep);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
         return true;
@@ -12960,6 +12997,27 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
+        }
+        // An abort over a property of a wait of no length bound, which the lowering per attempt
+        // does not take and the merged automaton merges the attempts of, ends the attempts in
+        // flight of the attempt groups of its operand (IEEE 1800-2023 16.12.14). Not an abort
+        // in the consequent of an implication, which starts at each match of the antecedent, nor
+        // one reading a sequence's triggered state.
+        if (const AstAbortOn* const abortp = !negated && !propertyControlp && !parts.hasImplication
+                                                 ? VN_CAST(seqBodyp, AbortOn)
+                                                 : nullptr) {
+            AstNodeExpr* operandp = abortp->propp();
+            while (const AstAbortOn* const innerp = VN_CAST(operandp, AbortOn)) {
+                operandp = innerp->propp();
+            }
+            if (hasUnboundedWait(operandp) && !propertyNotp(operandp) && !readsTriggered(abortp)) {
+                const PropertyParts operandParts = decomposeProperty(operandp);
+                if (!operandParts.isFollowedBy
+                    && lowerAttemptGroups(assertp, operandParts, operandParts.seqExprp, senTreep,
+                                          disableExprp, false, abortp)) {
+                    return;
+                }
+            }
         }
         // Attempt groups take each negated consequent other than a boolean, as the merged
         // automaton merges the obligations of its attempts, and a boolean one whose passes are
