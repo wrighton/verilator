@@ -60,9 +60,9 @@ module t (
     a_late_seq += int'(q == $sampled(q) + 1);
 
   // Attempts told apart: each nonvacuous attempt passes once, also when its antecedent matches
-  // more than once or after a wait
+  // more than once or after a wait, and each vacuous one, as the pass action of an assertion
   wire e = cyc[0] ^ cyc[2];
-  int n_range = 0, n_goto = 0;
+  int n_range = 0, n_goto = 0, a_range = 0, a_goto = 0;
   bit hist_c[64], hist_d[64], hist_e[64];
   always @(posedge clk) begin
     hist_c[cyc] = c;
@@ -72,6 +72,10 @@ module t (
   // Attempts start before cycle 30, so all have ended when the counts are checked
   cover property (@(posedge clk) (cyc < 30 && c ##[1:2] e) |=> d) n_range++;
   cover property (@(posedge clk) (cyc < 30 ##0 e [-> 1]) |=> d) n_goto++;
+  assert property (@(posedge clk) (cyc < 30 && c ##[1:2] e) |=> d) a_range++;
+  else;
+  assert property (@(posedge clk) (cyc < 30 ##0 e [-> 1]) |=> d) a_goto++;
+  else;
   function automatic int ref_range();
     int n = 0;
     for (int s = 0; s < 30; ++s) begin
@@ -111,10 +115,12 @@ module t (
       `checkd(n_marker, 40);
       `checkd(n_late, a_late);
       `checkd(n_late_seq, a_late_seq);
-      `checkd(n_range, ref_range());
-      `checkd(n_goto, ref_goto());
-      `checkd(n_range > 0, 1'b1);
-      `checkd(n_goto > 0, 1'b1);
+      `checkd(n_range, a_range);
+      `checkd(n_goto, a_goto);
+      `checkd(ref_range() > 0, 1'b1);
+      `checkd(ref_goto() > 0, 1'b1);
+      `checkd(n_range > ref_range(), 1'b1);
+      `checkd(n_goto > ref_goto(), 1'b1);
       `checkd(n_past, ref_bool);
       `checkd(ref_bool, 20);
       $write("*-* All Finished *-*\n");
