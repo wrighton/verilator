@@ -119,7 +119,8 @@ class UnknownVisitor final : public VNVisitor {
     //  AstNodeDType::user()    -> bool.  Set true if member initializers converted
     //  AstCond::user()         -> bool.  Set true if guarding a select
     //  AstNode::user2p()       -> AstIf* Inserted if assignment for conditional
-    //  AstArraySel::user3()    -> bool.  Set true if passed by reference
+    //  AstArraySel::user3()    -> bool.  Set true if passed by reference, or selected from
+    //                                    for an element passed by reference
     const VNUser1InUse m_inuser1;
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
@@ -1336,15 +1337,24 @@ class UnknownVisitor final : public VNVisitor {
     void visit(AstNodeFTaskRef* nodep) override {
         VL_RESTORER_CLEAR(m_outArgps);
         // An element passed by reference is an lvalue, even to a 'const ref' argument, which
-        // only reads it (IEEE 1800-2023 13.5.2).  Selects below it keep their form as reads.
+        // only reads it (IEEE 1800-2023 13.5.2), and so is each element of an outer dimension,
+        // of any array kind, or struct it is selected from, e.g. 'a[i][j]', 'q[i][k][j]' of
+        // 'q[3][$][2]', or 'a[i].m'. Index expressions keep their form as reads.
         for (const auto& tconnect :
              V3Task::taskConnects(nodep, nodep->taskp()->declsp(), nullptr, false)) {
             if (tconnect.first->isWritable() && !tconnect.first->isNonOutput()) {
                 m_outArgps.emplace(tconnect.second->exprp());
             }
             if (!tconnect.first->isRef() && !tconnect.first->isConstRef()) continue;
-            if (AstArraySel* const selp = VN_CAST(tconnect.second->exprp(), ArraySel)) {
-                selp->user3(true);
+            for (AstNodeExpr* exprp = tconnect.second->exprp(); exprp;) {
+                if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) selp->user3(true);
+                if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                    exprp = selp->fromp();
+                } else if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                    exprp = selp->fromp();
+                } else {
+                    break;
+                }
             }
         }
         iterateChildren(nodep);
