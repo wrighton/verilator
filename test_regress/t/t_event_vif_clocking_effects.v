@@ -916,6 +916,62 @@ module t;
     $finish;
   end
 
+`elsif T_XKILLF
+  // A DPI export function killing its own process, whose C++ caller then calls a public function
+  // firing an event that a clocking block event was assigned to (see the .cpp file): the export
+  // cannot suspend at a timing control, so the waits are listed, and both see the event
+  bus_if hot (1'b0);  // Never clocked
+  class Waiter;
+    virtual bus_if m_vif;
+    event m_alias;
+    int m_n[2];
+    function void bind_alias();
+      m_alias = m_vif.cb;
+    endfunction
+    task run(int f);
+      forever begin
+        if (f == 0) @(m_vif.cb);
+        else @(m_vif.cb or never);
+        ++m_n[f];
+      end
+    endtask
+  endclass
+  Waiter w;
+  int killed_at = -1;
+  import "DPI-C" context task dpii_call_export();
+  export "DPI-C" function dpix_selfkill;
+  function void dpix_selfkill();
+    killed_at = int'($time);
+    process::self().kill();
+  endfunction
+  // verilator lint_off UNOPTPUBLIC
+  function void fire_public();
+    /*verilator public*/
+    ->w.m_alias;
+  endfunction
+  // verilator lint_on UNOPTPUBLIC
+  initial begin
+    w = new;
+    w.m_vif = hot;
+    w.bind_alias();
+    for (int f = 0; f < 2; ++f) begin
+      fork
+        automatic int ff = f;
+        w.run(ff);
+      join_none
+    end
+    #2;
+    fork
+      dpii_call_export();
+    join_none
+    #5;
+    `checkd(killed_at, 2);
+    `checkd(w.m_n[0], 1);
+    `checkd(w.m_n[1], 1);
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+
 `elsif T_RAND
   // A qualifier drawing a random number: the random values each wait sees depend on how often
   // its trigger was evaluated, so the waits wake at the same times only if both are evaluated at
