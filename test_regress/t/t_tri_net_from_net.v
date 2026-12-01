@@ -26,6 +26,10 @@ module t;
   assign w_assign = tn;
   wire [3:0] w_ext = 4'(tn2);  // Zero extended
   wire [1:0] w_mix = {tv, tn};  // With a tristate variable
+  // Shifted, its bits moving and the bits shifted in driven (IEEE 1800-2023 11.4.10)
+  wire [3:0] w_shl = {2'b00, tn2} << 1;
+  wire [3:0] w_shr = {tn2, 2'b00} >> 2;
+  wire signed [3:0] w_sar = $signed({tn2, 2'b01}) >>> 1;
   wire c1, c2, c3;
   assign c3 = c2;  // A chain, assigned in reverse order
   assign c2 = c1;
@@ -42,6 +46,9 @@ module t;
     `checkh(w_assign, 1'bz);
     `checkh(w_ext, 4'b00z1);
     `checkh(w_mix, 2'bzz);
+    `checkh(w_shl, 4'b0z10);
+    `checkh(w_shr, 4'b00z1);
+    `checkh(w_sar, 4'bzz10);
     `checkh(c3, 1'bz);
     `checkh(w_pulled, 1'b1);
     en = 1'b1;
@@ -50,6 +57,9 @@ module t;
     `checkh(w_assign, 1'b0);
     `checkh(w_ext, 4'b0010);
     `checkh(w_mix, 2'b10);
+    `checkh(w_shl, 4'b0100);
+    `checkh(w_shr, 4'b0010);
+    `checkh(w_sar, 4'b1100);
     `checkh(c3, 1'b0);
     `checkh(w_pulled, 1'b0);
     $write("*-* All Finished *-*\n");
