@@ -1324,7 +1324,12 @@ class ConstraintExprVisitor final : public VNVisitor {
         // from reformatting the SMT variable name into a hex literal
         AstNodeExpr* exprp = new AstSFormatF{
             nodep->fileline(), m_nestedAccessp ? nodep->name() : smtName, false, nullptr};
-        if (!randMode.usesMode) {
+        // An unpacked static array with its rand_mode off keeps its values, to which the solve
+        // holds its elements (see VlRandomizer::emitDeclares), so it is read by name: it has no
+        // single constant to stand for it
+        const bool staticArray = !memberRefp && varp->lifetime().isStatic()
+                                 && varp->dtypep()->skipRefp()->isNonPackedArray();
+        if (!randMode.usesMode || staticArray) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return exprp;
