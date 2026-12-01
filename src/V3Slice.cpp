@@ -275,12 +275,14 @@ class SliceVisitor final : public VNVisitor {
         const bool hasSc
             = nodep->exists([&](const AstVarRef* refp) -> bool { return refp->varp()->isSc(); });
         const bool consLhs = VN_IS(nodep->lhsp(), ConsArray);
+        // V3Force forces the elements of an unpacked array, so a force is expanded too
+        const bool force = VN_IS(nodep, AssignForce);
         // Slicing would evaluate a side that is not repeatable once per element, or wait for an
         // intra-assignment timing control once per element, so copy the whole array, unless
         // writing a slice, which is only done element by element
         const bool impure = !nodep->lhsp()->isRepeatable() || !nodep->rhsp()->isRepeatable();
         if (!hasSc && !lhsSlice && !consLhs
-            && (!v3Global.opt.fSlice() || impure || nodep->timingControlp())) {
+            && (impure || (!force && (!v3Global.opt.fSlice() || nodep->timingControlp())))) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
         }
@@ -289,6 +291,10 @@ class SliceVisitor final : public VNVisitor {
         const int elements = arrayp->rangep()->elementsConst();
         const int elementLimit = v3Global.opt.fSliceElementLimit();
         if (!lhsSlice && !consLhs && elements > elementLimit && elementLimit > 0) {
+            if (force) {
+                forceLimitError(nodep);
+                return true;
+            }
             ++m_statSliceElementSkips;
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
             return false;
@@ -297,7 +303,8 @@ class SliceVisitor final : public VNVisitor {
         // Skip if this is a simple a = b assignment of identical arrays
         if (AstVarRef* const lhsp = VN_CAST(nodep->lhsp(), VarRef)) {
             if (AstVarRef* const rhsp = VN_CAST(nodep->rhsp(), VarRef)) {
-                if (!hasSc && lhsp->dtypep()->skipRefp()->sameTree(rhsp->dtypep()->skipRefp())) {
+                if (!hasSc && !force
+                    && lhsp->dtypep()->skipRefp()->sameTree(rhsp->dtypep()->skipRefp())) {
                     m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
                     return false;
                 }
@@ -375,6 +382,14 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);  // Set in assignOptimize
         m_assignError = false;
         m_assignp = nodep;
+        if (VN_IS(nodep->rhsp(), ConsArray)
+            && !VN_IS(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType)) {
+            // V3Task updates the value of a call in a force from the whole right-hand side
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
+                                         "with function calls.");
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
         if (assignOptimize(nodep) || assignConsStruct(nodep)) return;
         // Not sliced, so an array value below, e.g. formatted or the receiver of an array
         // method, is assigned or consumed whole
@@ -382,6 +397,34 @@ class SliceVisitor final : public VNVisitor {
         iterateChildren(nodep);
     }
 
+    // V3Force handles the elements of an unpacked array, so a force or release of the whole
+    // array is expanded per element, up to the element limit
+    void forceLimitError(AstNode* nodep) {
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: force or release of an unpacked array of "
+                                     "more elements than --fslice-element-limit.");
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+    }
+    void visit(AstRelease* nodep) override {
+        // V3Force releases the elements of an unpacked array, as it forces them
+        const AstUnpackArrayDType* const arrayp
+            = VN_CAST(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayp) return;
+        const uint64_t elements = arrayp->rangep()->elementsConst();
+        const int elementLimit = v3Global.opt.fSliceElementLimit();
+        if (elements > static_cast<uint64_t>(elementLimit) && elementLimit > 0) {
+            forceLimitError(nodep);
+            return;
+        }
+        AstRelease* newlistp = nullptr;
+        for (uint64_t elemIdx = 0; elemIdx < elements; ++elemIdx) {
+            newlistp = AstNode::addNext(
+                newlistp,
+                new AstRelease{nodep->fileline(), cloneAndSel(nodep->lhsp(), elements, elemIdx,
+                                                              elemIdx != 0, false)});
+        }
+        nodep->replaceWith(newlistp);
+        VL_DO_DANGLING(nodep->deleteTree(), nodep);
+    }
     void visit(AstNodeCons* nodep) override {
         VL_RESTORER(m_okConsArray);
         m_okConsArray = true;
