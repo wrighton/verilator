@@ -4707,9 +4707,10 @@ class RandomizeVisitor final : public VNVisitor {
 
     // Handle inline random variable control. After this, the randomize() call has no args
     // Lower the argument list of a randomize() call, and collect the variables it names
-    void handleRandomizeArgs(AstNodeFTaskRef* const nodep,
+    // Return whether randomize(null), whose variables are all state (IEEE 1800-2023 18.11.1)
+    bool handleRandomizeArgs(AstNodeFTaskRef* const nodep,
                              std::unordered_set<const AstVar*>& randomArgps) {
-        if (!nodep->argsp()) return;
+        if (!nodep->argsp()) return false;
         // Strip the null literal arg. V3Width already rejected mixed/non-null
         // AstConst args.
         bool hasNullArg = false;
@@ -4821,7 +4822,9 @@ class RandomizeVisitor final : public VNVisitor {
             // Deferred, as the saved objects above are in arguments
             VL_DO_DANGLING(pushDeletep(argp->unlinkFrBack()), argp);
         }
-        if (hasNullArg) {  // Re-point to the per-class __Vrandomize_null wrapper
+        // Re-point to the per-class __Vrandomize_null wrapper; with a 'with' clause, the
+        // inline function checks the constraints instead
+        if (hasNullArg && !nodep->withp()) {
             AstClass* targetClassp = nullptr;
             AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
             if (methodCallp) {
@@ -4859,6 +4862,7 @@ class RandomizeVisitor final : public VNVisitor {
             // After relinking, so the function body is complete
             addTempVarsp(tmpVarps);
         }
+        return hasNullArg;
     }
 
     // Get or create a randomize(null) method; its body is added by addRandomizeNullBody.
@@ -5380,7 +5384,7 @@ class RandomizeVisitor final : public VNVisitor {
         }
         // The variables the argument list names, for this call's with constraints only
         std::unordered_set<const AstVar*> randomArgps;
-        handleRandomizeArgs(nodep, randomArgps);
+        const bool checkOnly = handleRandomizeArgs(nodep, randomArgps);
 
         AstWith* const withp = nodep->withp();
         if (!withp) {
@@ -5438,8 +5442,8 @@ class RandomizeVisitor final : public VNVisitor {
         randomizeFuncp->addStmtsp(
             newThisTaskCall(classp, getCreatePhaseTask(classp, PRE_RANDOMIZE_TASK_NAME)));
         // As for randomize(), also through a base-class handle
-        const bool split = basicRandSplit(classp);
-        AstNodeStmt* const restoresp = restoresOnFailure(classp)
+        const bool split = !checkOnly && basicRandSplit(classp);
+        AstNodeStmt* const restoresp = !checkOnly && restoresOnFailure(classp)
                                            ? m_solverp->addFailureRestore(randomizeFuncp, classp)
                                            : nullptr;
 
@@ -5454,11 +5458,14 @@ class RandomizeVisitor final : public VNVisitor {
         // the array elements, with a solve of array sizes, before the final solve
         FileLine* const fl = nodep->fileline();
         AstVar* const fvarp = randomizeFuncp->fvarp();
-        AstNodeStmt* const basicp = new AstAssign{
-            fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
-            new AstFuncRef{fl, V3Randomize::newRandomizeFunc(m_memberMap, classp,
-                                                             split ? BASIC_RANDOMIZE_VARS_FUNC_NAME
-                                                                   : BASIC_RANDOMIZE_FUNC_NAME)}};
+        AstNodeStmt* const basicp
+            = checkOnly
+                  ? nullptr
+                  : new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                                  new AstFuncRef{fl, V3Randomize::newRandomizeFunc(
+                                                         m_memberMap, classp,
+                                                         split ? BASIC_RANDOMIZE_VARS_FUNC_NAME
+                                                               : BASIC_RANDOMIZE_FUNC_NAME)}};
         AstNodeExpr* const elemsp
             = split ? new AstFuncRef{fl, V3Randomize::newRandomizeFunc(
                                              m_memberMap, classp, BASIC_RANDOMIZE_ELEMS_FUNC_NAME)}
@@ -5474,6 +5481,14 @@ class RandomizeVisitor final : public VNVisitor {
             split ? newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME, fvarp)
                   : nullptr);
         if (restoresp) randomizeFuncp->addStmtsp(restoresp);
+        // The constraints of the member objects are checked as by randomize(null)
+        if (checkOnly) {
+            randomizeFuncp->addStmtsp(new AstIf{
+                fl, new AstVarRef{fl, fvarp, VAccess::READ},
+                new AstAssign{
+                    fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                    new AstFuncRef{fl, getCreateRandomizeNullFunc(classp, NullPhase::CHECK)}}});
+        }
 
         addPostRandomizeStmts(
             randomizeFuncp,
