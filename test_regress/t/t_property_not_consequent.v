@@ -12,13 +12,14 @@
 // An implication with a negated until consequent fails where the until holds (IEEE 1800-2023
 // 16.12.3), once for each attempt, also when several attempts fail on one tick: the failures
 // of each row are checked tick by tick against the attempts of the until, and the asserted
-// implication's passes too
+// implication's passes too. A negated boolean consequent after an antecedent of two ticks
+// passes once for each attempt, also vacuously (16.14.1).
 module t;
   bit clk = 0;
   always #5 clk = ~clk;
   localparam int END = 80;
   localparam int CYCLES = END + 20;
-  localparam int ROWS = 4;
+  localparam int ROWS = 6;
 
   int cyc = 0;
   reg [63:0] crc = 64'h5aef0c8d_d70a4497;
@@ -39,6 +40,11 @@ module t;
   `ROW(1, a |=> not (b until c))
   `ROW(2, a |-> not (b until_with c))
   `ROW(3, a |-> (b until c))
+  `ROW(4, a ##1 b |=> !c)
+  `ROW(5, !a ##1 c |-> not (c))
+  // A cover counts the attempts passing nonvacuously
+  int covers = 0;
+  cover property (@(posedge clk) disable iff (cyc > END) a ##1 b |=> !c) covers++;
 
   // The tick an attempt from s of 'b until c' (withp: until_with) is decided, and whether it
   // holds; -1 if it is not decided by END
@@ -58,6 +64,7 @@ module t;
   endfunction
 
   int expPasses[ROWS][CYCLES];
+  int expCovers;
   int expFails[ROWS][CYCLES];
   always @(posedge clk) begin
     if (cyc < CYCLES) begin
@@ -73,6 +80,17 @@ module t;
       for (int s = 0; s <= END; ++s) begin
         bit holds;
         int t;
+        // Attempts of rows 4 and 5, deciding by END
+        if (!ha[s]) ++expPasses[4][s];
+        else if (s + 1 <= END && !hb[s + 1]) ++expPasses[4][s + 1];
+        else if (s + 2 <= END && !hc[s + 2]) begin
+          ++expPasses[4][s + 2];
+          ++expCovers;
+        end
+        else if (s + 2 <= END) ++expFails[4][s + 2];
+        if (ha[s]) ++expPasses[5][s];
+        else if (s + 1 <= END && !hc[s + 1]) ++expPasses[5][s + 1];
+        else if (s + 1 <= END) ++expFails[5][s + 1];
         if (!ha[s]) begin
           ++expPasses[3][s];
           continue;
@@ -90,14 +108,15 @@ module t;
       end
       for (int r = 0; r < ROWS; ++r) begin
         for (int t = 0; t <= END; ++t) begin
-          if (fails[r][t] != expFails[r][t] || (r == 3 && passes[r][t] != expPasses[r][t]))
+          if (fails[r][t] != expFails[r][t] || (r >= 3 && passes[r][t] != expPasses[r][t]))
           begin
             $write("row %0d tick %0d\n", r, t);
             `checkd(fails[r][t], expFails[r][t]);
-            if (r == 3) `checkd(passes[r][t], expPasses[r][t]);
+            if (r >= 3) `checkd(passes[r][t], expPasses[r][t]);
           end
         end
       end
+      `checkd(covers, expCovers);
       $write("*-* All Finished *-*\n");
       $finish;
     end
