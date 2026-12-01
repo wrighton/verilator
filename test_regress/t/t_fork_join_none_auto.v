@@ -43,6 +43,70 @@ module t;
     end
   end
 
+  // Test: the same, when the process waits on forks nested deeper, or starts a process it does
+  // not wait for
+  int seen_depth2[N];
+  int seen_depth3[N];
+  int seen_join_none[N];
+  initial begin
+    for (int i = 0; i < N; i++) begin
+      fork
+        automatic int id = i;
+        begin
+          fork
+            begin
+              fork
+                #1 seen_depth2[id] = id + 1;
+              join
+            end
+          join
+        end
+        begin
+          fork
+            begin
+              fork
+                begin
+                  fork
+                    #1 seen_depth3[id] = id + 1;
+                  join
+                end
+              join_any
+            end
+          join
+        end
+        begin
+          fork
+            #1 seen_join_none[id] = id + 1;
+          join_none
+        end
+      join_none
+    end
+    #(N + 1);
+    for (int i = 0; i < N; i++) begin
+      `checkd(seen_depth2[i], i + 1);
+      `checkd(seen_depth3[i], i + 1);
+      `checkd(seen_join_none[i], i + 1);
+    end
+  end
+
+  // Test: processes started by a static task, called in a loop, waiting on a nested fork
+  int seen_static_task[N];
+  task spawn_nested(int v);
+    fork
+      automatic int id = v;
+      begin
+        fork
+          #1 seen_static_task[id] = id + 1;
+        join
+      end
+    join_none
+  endtask
+  initial begin
+    for (int i = 0; i < N; i++) spawn_nested(i);
+    #2;
+    for (int i = 0; i < N; i++) `checkd(seen_static_task[i], i + 1);
+  end
+
   // Test: each process calling a task has its own copy of the task's arguments
   int tick;
   int got[N];
