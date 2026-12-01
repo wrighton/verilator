@@ -2234,8 +2234,9 @@ class CaptureVisitor final : public VNVisitor {
             newVarp->funcReturn(false);
             newVarp->direction(VDirection::INPUT);
             newVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
-            // A captured value is state, so it has no rand_mode
+            // A captured value is state, so it has no rand_mode, nor a size the solve makes
             newVarp->user1(0);
+            newVarp->rand(VRandAttr{});
             m_varCloneMap.emplace(varrefp->varp(), newVarp);
             varp = newVarp;
             return true;
