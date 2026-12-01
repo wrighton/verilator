@@ -5812,6 +5812,7 @@ void AstVar::dump(std::ostream& str) const {
     if (isRandSizeVar()) str << " [RANDSIZE]";
     if (solverNative()) str << " [SOLVERNATIVE]";
     if (solverScalar()) str << " [SOLVERSCALAR]";
+    if (clockvarOutput()) str << " [CLKVAROUT]";
     if (!lifetime().isNone()) str << " [" << lifetime().ascii() << "] ";
     str << " " << varType();
     if (forceRdVarp()) str << " forceRdVarp=" << nodeAddr(forceRdVarp());
@@ -5866,6 +5867,7 @@ void AstVar::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isRandSizeVar);
     dumpJsonBoolFuncIf(str, solverNative);
     dumpJsonBoolFuncIf(str, solverScalar);
+    dumpJsonBoolFuncIf(str, clockvarOutput);
     dumpJsonStr(str, "lifetime", lifetime().ascii());
     dumpJsonStr(str, "varType", varType().ascii());
     if (dtypep()) dumpJsonStr(str, "dtypeName", dtypep()->name());

@@ -49,6 +49,13 @@
 // to an input and the __out port carries the output driver signal and
 // the __en port carried the output enable for that driver.
 //
+// Interface nets: a net of an interface that other modules drive across hierarchy is resolved in
+// its interface from the contributions, a value and an enable each, of the driving modules. Its
+// own drivers, the continuous assignments in the interface where it is not tristate itself and the
+// updates of the whole net from the clockvar of a clocking block output there, become
+// contributions too when their values cannot be 'z (TristateMayZVisitor); else the net
+// keeps the lowering in which the external contributions replace them.
+//
 // Note 1800-2012 adds user defined resolution functions. This suggests
 // long term this code should be scoped-based and resolve all nodes at once
 // rather than hierarchically. If/when that is done, make sure to avoid
@@ -436,6 +443,181 @@ public:
 };
 
 //######################################################################
+// Finds which of the given variables may be 'z after tristate lowering, i.e. are written from or
+// connected to a value that may be 'z. Writes of clockvars are also followed in tasks, functions,
+// classes and members.
+
+class TristateMayZVisitor final : public VNVisitorConst {
+    using WriteVars = std::vector<std::pair<uint32_t, uint32_t>>;  // (write, variable index)
+
+    const std::function<bool(AstVar*)> m_isSource;  // Whether a variable may be 'z
+    // Clockvars to track in all writes, and whether tristate lowering made each tristate
+    const std::unordered_map<AstVar*, bool>& m_clockvarps;
+    std::vector<AstVar*> m_varps;  // Variables in writes
+    std::unordered_map<const AstVar*, uint32_t> m_indexes;  // Index of each in m_varps
+    WriteVars m_writtenVars;  // Variables written by each write
+    WriteVars m_readVars;  // Variables read by each write
+    std::vector<uint32_t> m_seeds;  // Clockvars that may be 'z whatever they are written from
+    std::vector<AstVar*> m_writtenCvps;  // Clockvars written by the current write
+    std::vector<bool> m_mayZ;  // Per variable, whether written a value that may be 'z
+    uint32_t m_writes = 0;  // Number of writes
+    uint32_t m_write = 0;  // Current write
+    bool m_inLhs = false;  // In the written side of the current write
+    bool m_inWrite = false;  // In a write
+    bool m_inHidden = false;  // In a task, function or class
+    bool m_inInitial = false;  // In an initializer
+
+    uint32_t indexOf(AstVar* varp) {
+        const auto pair = m_indexes.emplace(varp, m_varps.size());
+        if (pair.second) m_varps.push_back(varp);
+        return pair.first->second;
+    }
+    void visitWrite(AstNode* lhsp, AstNode* rhsp) {
+        VL_RESTORER(m_inLhs);
+        VL_RESTORER(m_inWrite);
+        VL_RESTORER(m_write);
+        VL_RESTORER_CLEAR(m_writtenCvps);
+        m_write = m_writes++;
+        m_inWrite = true;
+        m_inLhs = true;
+        iterateAndNextConstNull(lhsp);
+        m_inLhs = false;
+        iterateAndNextConstNull(rhsp);
+    }
+    void visit(AstNodeAssign* nodep) override { visitWrite(nodep->lhsp(), nodep->rhsp()); }
+    void visit(AstPin* nodep) override {
+        if (nodep->modVarp()->isInput()) {
+            visitWrite(nullptr, nodep->exprp());
+            m_writtenVars.emplace_back(m_writes - 1, indexOf(nodep->modVarp()));
+        } else {
+            visitWrite(nodep->exprp(), nullptr);
+            m_readVars.emplace_back(m_writes - 1, indexOf(nodep->modVarp()));
+        }
+    }
+    void visitRef(AstVar* varp, VAccess access) {
+        if (!m_inWrite) return;
+        if (!m_inLhs) {
+            m_readVars.emplace_back(m_write, indexOf(varp));
+        } else if (access.isWriteOrRW()) {
+            const auto it = m_clockvarps.find(varp);
+            if (it == m_clockvarps.end() ? m_inHidden : m_inInitial) return;
+            m_writtenVars.emplace_back(m_write, indexOf(varp));
+            if (it == m_clockvarps.end()) return;
+            m_writtenCvps.push_back(varp);
+            if (it->second) m_seeds.push_back(indexOf(varp));
+        }
+    }
+    void visit(AstNodeVarRef* nodep) override { visitRef(nodep->varp(), nodep->access()); }
+    void visit(AstMemberRef* nodep) override {
+        if (m_clockvarps.count(nodep->varp())
+            || (m_inWrite && !m_inLhs && !m_writtenCvps.empty())) {
+            visitRef(nodep->varp(), nodep->access());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConst* nodep) override {
+        // A 'z constant left after lowering in a write of a clockvar has no enable
+        if (!m_inWrite || !nodep->num().hasZ()) return;
+        for (AstVar* const varp : m_writtenCvps) m_seeds.push_back(indexOf(varp));
+    }
+    void visitHidden(AstNode* nodep) {
+        VL_RESTORER(m_inHidden);
+        m_inHidden = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstClass* nodep) override { visitHidden(nodep); }
+    void visit(AstNodeFTask* nodep) override { visitHidden(nodep); }
+    void visit(AstInitialStatic* nodep) override {
+        VL_RESTORER(m_inInitial);
+        m_inInitial = true;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    // Group the pairs by write or by variable: the others of key k are at
+    // [startr[k], startr[k + 1]) in othersr
+    static void group(const WriteVars& pairs, size_t keys, bool byWrite,
+                      std::vector<uint32_t>& startr, std::vector<uint32_t>& othersr) {
+        startr.assign(keys + 1, 0);
+        for (const auto& pair : pairs) ++startr[(byWrite ? pair.first : pair.second) + 1];
+        for (size_t key = 0; key < keys; ++key) startr[key + 1] += startr[key];
+        std::vector<uint32_t> nexts{startr};
+        othersr.resize(pairs.size());
+        for (const auto& pair : pairs) {
+            othersr[nexts[byWrite ? pair.first : pair.second]++]
+                = byWrite ? pair.second : pair.first;
+        }
+    }
+
+public:
+    TristateMayZVisitor(AstNetlist* nodep, std::function<bool(AstVar*)> isSource,
+                        const std::unordered_map<AstVar*, bool>& clockvarps,
+                        const std::vector<AstVar*>& queryps)
+        : m_isSource{isSource}
+        , m_clockvarps{clockvarps} {
+        iterateConst(nodep);
+        const size_t vars = m_varps.size();
+        // The variables the given ones depend on: read by writes of them, transitively
+        std::vector<uint32_t> writesStart, writesOf;  // Writes of each variable
+        std::vector<uint32_t> readStart, readOf;  // Variables read by each write
+        group(m_writtenVars, vars, false, writesStart, writesOf);
+        group(m_readVars, m_writes, true, readStart, readOf);
+        std::vector<bool> needed(vars);
+        std::vector<uint32_t> work;
+        for (AstVar* const varp : queryps) {
+            const auto it = m_indexes.find(varp);
+            if (it == m_indexes.end() || needed[it->second]) continue;
+            needed[it->second] = true;
+            work.push_back(it->second);
+        }
+        while (!work.empty()) {
+            const uint32_t var = work.back();
+            work.pop_back();
+            for (uint32_t i = writesStart[var]; i < writesStart[var + 1]; ++i) {
+                const uint32_t write = writesOf[i];
+                for (uint32_t j = readStart[write]; j < readStart[write + 1]; ++j) {
+                    if (needed[readOf[j]]) continue;
+                    needed[readOf[j]] = true;
+                    work.push_back(readOf[j]);
+                }
+            }
+        }
+        // Propagate 'z from the sources among them through their writes
+        std::vector<uint32_t> readersStart, readersOf;  // Writes reading each variable
+        std::vector<uint32_t> writtenStart, writtenOf;  // Variables written by each write
+        group(m_readVars, vars, false, readersStart, readersOf);
+        group(m_writtenVars, m_writes, true, writtenStart, writtenOf);
+        m_mayZ.assign(vars, false);
+        for (const uint32_t var : m_seeds) {
+            if (!needed[var] || m_mayZ[var]) continue;
+            m_mayZ[var] = true;
+            work.push_back(var);
+        }
+        for (uint32_t var = 0; var < vars; ++var) {
+            if (needed[var] && m_isSource(m_varps[var])) work.push_back(var);
+        }
+        while (!work.empty()) {
+            const uint32_t var = work.back();
+            work.pop_back();
+            for (uint32_t i = readersStart[var]; i < readersStart[var + 1]; ++i) {
+                const uint32_t write = readersOf[i];
+                for (uint32_t j = writtenStart[write]; j < writtenStart[write + 1]; ++j) {
+                    const uint32_t written = writtenOf[j];
+                    if (!needed[written] || m_mayZ[written]) continue;
+                    m_mayZ[written] = true;
+                    work.push_back(written);
+                }
+            }
+        }
+    }
+    // Whether one of the given variables is written from or connected to a value that may be 'z
+    bool isWrittenMayZ(AstVar* varp) const {
+        const auto it = m_indexes.find(varp);
+        return it != m_indexes.end() && m_mayZ[it->second];
+    }
+};
+
+//######################################################################
 
 class TristateVisitor final : public TristateBaseVisitor {
     // NODE STATE
@@ -461,6 +643,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      // drives this var across hierarchy with a plain (non-Z)
                                      // assign be recognised as a tristate contributor even
                                      // though that module's own graph has no Z on the net.
+        // A source of 'z where read: tristate in its module, or a port connected to such a value
+        bool zSource = false;
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         std::vector<bool> selBits;  // Bits written by constant selects
@@ -531,7 +715,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         U2_GRAPHING = 1,  // bit[0] if did m_graphing visit
         U2_NONGRAPH = 2,  // bit[1] if did !m_graphing visit
         U2_BOTH = 3,  // Both visit bits set
-        U2_PULL_UNSUPPORTED = 4  // Pull propagation already diagnosed this node
+        U2_PULL_UNSUPPORTED = 4,  // Pull propagation already diagnosed this node
+        U2_PIN_ASSIGN = 8  // Assignment of a port connection's output
     };
 
     // MEMBERS
@@ -584,6 +769,15 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Retain first-discovery order instead of iterating the unordered lookup map.
     // No absolute address-independent traversal order is claimed here.
     std::vector<AstVar*> m_ifaceContribVarps;
+    // Drivers of an interface net that decide whether its own drivers become contributions
+    struct IfaceOwn final {
+        std::vector<AstNodeAssign*> driverps;  // Its own drivers (see file header)
+        bool otherDriver = false;  // A driver that is neither own nor a contribution
+        // A contribution an own driver of the whole net cannot disconnect: one that is no
+        // continuous assignment of the whole net without delay
+        bool fixedContrib = false;
+    };
+    std::unordered_map<const AstVar*, IfaceOwn> m_ifaceOwn;  // Per interface net
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
@@ -1496,39 +1690,49 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->addStmtsp(new AstAlways{enAssp});
     }
 
+    // Whether a procedural assignment samples data and enables into a temporary
+    static bool samplesEnables(const AstNodeAssign* assignp) {
+        return !VN_IS(assignp, AssignDly) && assignp->timingControlp();
+    }
+    // Merge enable updates into a procedural assignment; see samplesEnables for sampleName
+    void mergeProceduralEnables(AstNodeModule* nodep, AstNodeAssign* assignp,
+                                std::vector<ProceduralEnable>& enables, const string& sampleName) {
+        AstNodeExpr* combinedLhsp = assignp->lhsp()->unlinkFrBack();
+        AstNodeExpr* combinedRhsp = assignp->rhsp()->unlinkFrBack();
+        for (ProceduralEnable& enable : enables) {
+            combinedLhsp = new AstConcat{assignp->fileline(), enable.m_lhsp, combinedLhsp};
+            combinedRhsp = new AstConcat{assignp->fileline(), enable.m_rhsp, combinedRhsp};
+        }
+
+        if (samplesEnables(assignp)) {
+            // A blocking intra-assignment timing control must suspend only once. Sample data
+            // and enables together, then apply both after the timing control completes.
+            AstVar* const sampledp = new AstVar{assignp->fileline(), VVarType::MODULETEMP,
+                                                sampleName, combinedRhsp->dtypep()};
+            nodep->addStmtsp(sampledp);
+            assignp->lhsp(new AstVarRef{assignp->fileline(), sampledp, VAccess::WRITE});
+            assignp->rhsp(combinedRhsp);
+            assignp->dtypeFrom(combinedRhsp);
+            AstAssign* const applyp
+                = new AstAssign{assignp->fileline(), combinedLhsp,
+                                new AstVarRef{assignp->fileline(), sampledp, VAccess::READ}};
+            UINFO(9, "       new timed procedural tristate apply " << applyp);
+            assignp->addNextHere(applyp);
+        } else {
+            // Keeping data and enables in one assignment preserves NBA scheduling and makes
+            // every partial LHS update affect the identical enable footprint.
+            assignp->lhsp(combinedLhsp);
+            assignp->rhsp(combinedRhsp);
+            assignp->dtypeFrom(combinedRhsp);
+            UINFO(9, "       augmented procedural tristate assignment " << assignp);
+        }
+    }
     void insertProceduralEnableAssignments(AstNodeModule* nodep) {
         for (auto& assignEnables : m_proceduralEnables) {
             AstNodeAssign* const assignp = assignEnables.first;
-            AstNodeExpr* combinedLhsp = assignp->lhsp()->unlinkFrBack();
-            AstNodeExpr* combinedRhsp = assignp->rhsp()->unlinkFrBack();
-            for (ProceduralEnable& enable : assignEnables.second) {
-                combinedLhsp = new AstConcat{assignp->fileline(), enable.m_lhsp, combinedLhsp};
-                combinedRhsp = new AstConcat{assignp->fileline(), enable.m_rhsp, combinedRhsp};
-            }
-
-            if (!VN_IS(assignp, AssignDly) && assignp->timingControlp()) {
-                // A blocking intra-assignment timing control must suspend only once. Sample data
-                // and enables together, then apply both after the timing control completes.
-                AstVar* const sampledp
-                    = new AstVar{assignp->fileline(), VVarType::MODULETEMP,
-                                 "__VtriSample" + cvtToStr(m_unique++), combinedRhsp->dtypep()};
-                nodep->addStmtsp(sampledp);
-                assignp->lhsp(new AstVarRef{assignp->fileline(), sampledp, VAccess::WRITE});
-                assignp->rhsp(combinedRhsp);
-                assignp->dtypeFrom(combinedRhsp);
-                AstAssign* const applyp
-                    = new AstAssign{assignp->fileline(), combinedLhsp,
-                                    new AstVarRef{assignp->fileline(), sampledp, VAccess::READ}};
-                UINFO(9, "       new timed procedural tristate apply " << applyp);
-                assignp->addNextHere(applyp);
-            } else {
-                // Keeping data and enables in one assignment preserves NBA scheduling and makes
-                // every partial LHS update affect the identical enable footprint.
-                assignp->lhsp(combinedLhsp);
-                assignp->rhsp(combinedRhsp);
-                assignp->dtypeFrom(combinedRhsp);
-                UINFO(9, "       augmented procedural tristate assignment " << assignp);
-            }
+            const string sampleName
+                = samplesEnables(assignp) ? "__VtriSample" + cvtToStr(m_unique++) : "";
+            mergeProceduralEnables(nodep, assignp, assignEnables.second, sampleName);
         }
         m_proceduralEnables.clear();
     }
@@ -3405,7 +3609,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFOTREE(9, enpinp, "", "pin-ena");
 
             // Create new output pin
-            const AstAssignW* outAssignp = nullptr;  // If reconnected, the related assignment
+            AstAssignW* outAssignp = nullptr;  // If reconnected, the related assignment
             AstPin* outpinp = nullptr;
             if (!outModVarp) {
                 // The port has an enable, e.g. as its 'z' value is read, but no tristate
@@ -3440,6 +3644,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFOTREE(9, outpinp, "", "pin-opr");
                 outAssignp = V3Inst::pinReconnectSimple(outpinp, m_cellp,
                                                         true);  // Note may change outpinp->exprp()
+                // A port connection is no continuous assignment the own drivers of an
+                // interface net could disconnect (IfaceOwn::fixedContrib)
+                if (outAssignp) outAssignp->user2Or(U2_PIN_ASSIGN);
                 UINFOTREE(9, outpinp, "", "pin-out");
                 UINFOTREE(9, outAssignp, "", "pin-oas");
                 // Must still iterate the outAssignp, as need to build output equation
@@ -3523,10 +3730,37 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (nodep->user2() & U2_NONGRAPH) return;  // This pin is already expanded
             nodep->user2Or(U2_NONGRAPH);
             UINFO(9, " " << nodep);
+            if (nodep->exprp() && m_tgraph.isTristate(nodep->exprp())
+                && nodep->modVarp()->isInput()) {
+                m_varAux(nodep->modVarp()).zSource = true;
+            }
             iteratePinGuts(nodep);
         }
     }
 
+    // Record a driver of an interface net, see IfaceOwn
+    void recordPlainDriver(AstNodeVarRef* nodep) {
+        IfaceOwn& own = m_ifaceOwn[nodep->varp()];
+        // The update of the whole net from the clockvar of a clocking block output, which
+        // V3AssertPre generates and marks on the clockvar, drives the net from when it is done
+        const AstAssign* const updatep = VN_CAST(m_assignp, Assign);
+        const AstVarRef* const cvRefp = updatep ? VN_CAST(updatep->rhsp(), VarRef) : nullptr;
+        if (VN_IS(nodep, VarRef) && cvRefp && updatep->lhsp() == nodep
+            && cvRefp->varp()->clockvarOutput()) {
+            own.driverps.push_back(m_assignp);
+            return;
+        }
+        AstAssignW* const assignp = VN_CAST(m_assignp, AssignW);
+        // A delayed driver would need a delayed enable
+        if (VN_IS(nodep, VarRef) && assignp && !assignp->strengthSpecp()
+            && !assignp->timingControlp()) {
+            if (assignp->lhsp() == nodep || VN_IS(assignp->lhsp(), Sel)) {
+                own.driverps.push_back(assignp);
+                return;
+            }
+        }
+        own.otherDriver = true;
+    }
     void handleNodeVarRef(AstNodeVarRef* nodep) {
         UINFO(9, dbgState() << nodep);
         UASSERT_OBJ(nodep->varp(), nodep, "Unlinked");
@@ -3573,6 +3807,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         } else {
             if (nodep->user2() & U2_NONGRAPH) return;  // Processed
             nodep->user2Or(U2_NONGRAPH);
+            if (nodep->access().isWriteOrRW() && (VN_IS(m_modp, Iface) || VN_IS(nodep, VarXRef))) {
+                if (!m_tgraph.isTristate(nodep->varp())) {
+                    recordPlainDriver(nodep);
+                } else if (VN_IS(nodep, VarXRef)) {
+                    IfaceOwn& own = m_ifaceOwn[nodep->varp()];
+                    if (!VN_IS(m_assignp, AssignW) || !m_assignp->lhsp()->user1p()) {
+                        // A force, a procedural driver (of a net only with PROCASSWIRE off),
+                        // or a plain driver across hierarchy: a contribution if processed after
+                        // external drivers made the net tristate, else a plain write
+                        own.otherDriver = true;
+                    } else if (m_assignp->lhsp() != nodep || m_assignp->timingControlp()
+                               || (m_assignp->user2() & U2_PIN_ASSIGN)) {
+                        own.fixedContrib = true;
+                    }
+                }
+            }
             // Detect all var lhs drivers and adds them to the
             // VarMap so that after the walk through the module we can expand
             // any tristate logic on the driver.
@@ -3630,6 +3880,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     void visit(AstVar* nodep) override {
         iterateChildren(nodep);
         UINFO(9, dbgState() << nodep);
+        if (!m_graphing && m_tgraph.isTristate(nodep)) m_varAux(nodep).zSource = true;
         if (m_graphing) {
             // If tri0/1 force a pullup
             if (nodep->user2() & U2_GRAPHING) return;  // Already processed
@@ -3933,10 +4184,182 @@ class TristateVisitor final : public TristateBaseVisitor {
         checkUnhandled(nodep);
     }
 
+    // Whether a variable may be 'z where read, before writes are considered: a net, an
+    // interface tristate signal, or a variable marked AuxAstVar::zSource
+    bool isMayZSource(AstVar* varp) {
+        return (varp->user3p() && m_varAux(varp).zSource) || m_ifaceContribs.count(varp)
+               || varp->isNet();
+    }
+    // Whether the own drivers of an unwired interface net may become contributions, before the
+    // variables they read (queryps, needsMayZ) are known not to be 'z (TristateMayZVisitor)
+    bool isOwnCandidate(AstVar* invarp, bool& needsMayZ, std::vector<AstVar*>& queryps) {
+        const auto it = m_ifaceOwn.find(invarp);
+        if (it == m_ifaceOwn.end()) return false;
+        const IfaceOwn& own = it->second;
+        if (own.driverps.empty() || own.otherDriver || invarp->isWiredNet()) return false;
+        if (own.fixedContrib && hasWholeOwnDriver(own)) return false;
+        bool reads = false;
+        for (const AstNodeAssign* const assignp : own.driverps) {
+            if (!VN_IS(assignp, AssignW)) {
+                reads = true;
+                continue;
+            }
+            if (VN_AS(assignp, AssignW)->rhsp()->exists([&](const AstNodeVarRef* refp) {
+                    reads = true;
+                    queryps.push_back(refp->varp());
+                    return isMayZSource(refp->varp());
+                })) {
+                return false;
+            }
+        }
+        needsMayZ = reads;
+        return true;
+    }
+    // Whether the own drivers of a candidate (isOwnCandidate) read no variable written a value
+    // that may be 'z
+    bool isOwnContrib(const TristateMayZVisitor& mayZ, AstVar* invarp) {
+        for (const AstNodeAssign* const assignp : m_ifaceOwn.at(invarp).driverps) {
+            if (VN_IS(assignp, AssignW)) {
+                if (assignp->rhsp()->exists([&](const AstNodeVarRef* refp) {
+                        return mayZ.isWrittenMayZ(refp->varp());
+                    })) {
+                    return false;
+                }
+                continue;
+            }
+            // A procedural update: the variable, and, if external drivers made it tristate, its
+            // contributions
+            AstVar* const cvp = VN_AS(assignp->rhsp(), VarRef)->varp();
+            if (mayZ.isWrittenMayZ(cvp)) return false;
+            const auto it = m_ifaceContribs.find(cvp);
+            if (it == m_ifaceContribs.end()) continue;
+            for (const IfaceContribution& contrib : it->second) {
+                if (mayZ.isWrittenMayZ(contrib.outVarp)) return false;
+            }
+        }
+        return true;
+    }
+    // Whether an own driver writes the whole net. As in a module, where it already removed the
+    // other own drivers of the whole net (removeAssignmentsNotStrongerThanNonTristate), it
+    // disconnects the external contributions, which are not stronger.
+    static bool hasWholeOwnDriver(const IfaceOwn& own) {
+        return std::any_of(own.driverps.begin(), own.driverps.end(),
+                           [](const AstNodeAssign* assignp) {
+                               return VN_IS(assignp, AssignW) && !VN_IS(assignp->lhsp(), Sel);
+                           });
+    }
+    // Make each own driver of an interface net a contribution, enabled for the bits it drives
+    void addOwnContribs(AstNodeModule* ifaceModp, AstVar* invarp,
+                        std::vector<IfaceContribution>& contribs) {
+        FileLine* const fl = invarp->fileline();
+        size_t n = contribs.size();  // Names after those of the external contributions
+        const IfaceOwn& own = m_ifaceOwn.at(invarp);
+        // Own drivers have the default strong strength
+        if (hasWholeOwnDriver(own)) {
+            contribs.erase(std::remove_if(contribs.begin(), contribs.end(),
+                                          [](const IfaceContribution& contrib) {
+                                              return contrib.strength <= VStrength::STRONG;
+                                          }),
+                           contribs.end());
+        }
+        for (AstNodeAssign* const assignp : own.driverps) {
+            const string suffix = cvtToStr(n++);
+            AstVar* const outVarp
+                = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__out" + suffix, invarp};
+            outVarp->setDfgTriLowered();
+            ifaceModp->addStmtsp(outVarp);
+            AstVar* const enVarp
+                = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__en" + suffix,
+                             VFlagBitPacked{}, invarp->width()};
+            enVarp->setDfgTriLowered();
+            ifaceModp->addStmtsp(enVarp);
+            AstNodeExpr* enp;
+            if (!VN_IS(assignp, AssignW)) {
+                // A procedural update, enabled from when it is done, by the enable of the
+                // variable if tristate lowering made it tristate
+                AstVar* const cvp = VN_AS(assignp->rhsp(), VarRef)->varp();
+                VN_AS(assignp->lhsp(), VarRef)->varp(outVarp);
+                AstNodeExpr* enRhsp;
+                if (m_ifaceContribs.count(cvp)) {
+                    enRhsp
+                        = new AstVarRef{fl, getCreateIfaceEnVarp(ifaceModp, cvp), VAccess::READ};
+                } else {
+                    enRhsp = newAllZerosOrOnes(invarp, true);
+                }
+                std::vector<ProceduralEnable> enables{
+                    ProceduralEnable{new AstVarRef{fl, enVarp, VAccess::WRITE}, enRhsp}};
+                mergeProceduralEnables(ifaceModp, assignp, enables,
+                                       "__V" + invarp->name() + "Sample" + suffix);
+                contribs.push_back({VStrength::STRONG, enVarp, outVarp});
+                continue;
+            }
+            if (AstSel* const selp = VN_CAST(assignp->lhsp(), Sel)) {
+                VN_AS(selp->fromp(), VarRef)->varp(outVarp);
+                enp = newEnableDeposit(selp, newAllZerosOrOnes(selp, true));
+            } else {
+                VN_AS(assignp->lhsp(), VarRef)->varp(outVarp);
+                enp = newAllZerosOrOnes(invarp, true);
+            }
+            ifaceModp->addStmtsp(
+                new AstAlways{new AstAssignW{fl, new AstVarRef{fl, enVarp, VAccess::WRITE}, enp}});
+            contribs.push_back({VStrength::STRONG, enVarp, outVarp});
+        }
+    }
+
+    // Enable of an interface tristate signal, as combining its contributions always made it.
+    // getCreateEnVarp serves the module being processed, and adds the enable to the modports of
+    // the signal's interface; this runs after all modules, for an enable only the interface uses.
+    static AstVar* getCreateIfaceEnVarp(AstNodeModule* ifaceModp, AstVar* invarp) {
+        if (!invarp->user1p()) {
+            AstVar* const envarp = new AstVar{invarp->fileline(), VVarType::MODULETEMP,
+                                              invarp->name() + "__en", invarp};
+            envarp->setDfgTriLowered();
+            ifaceModp->addStmtsp(envarp);
+            invarp->user1p(envarp);
+        }
+        return VN_AS(invarp->user1p(), Var);
+    }
     void combineIfaceContribs() {
         // After all modules have been processed, combine per-module contributions
         // for each interface tristate signal into final resolution logic.
         // Key is the canonical AstVar in the interface module (shared across instances).
+        // External drivers made these nets tristate after their interfaces were processed: make
+        // their own drivers contributions where possible. Candidates, and whether only
+        // TristateMayZVisitor decides that.
+        std::vector<std::pair<AstVar*, bool>> candidates;
+        bool needsMayZ = false;
+        std::vector<AstVar*> queryps;  // The variables whose may-'z decides them
+        // The variables their procedural updates read, and whether tristate
+        std::unordered_map<AstVar*, bool> clockvarps;
+        for (AstVar* const invarp : m_ifaceContribVarps) {
+            bool needs = false;
+            if (!isOwnCandidate(invarp, needs, queryps)) continue;
+            candidates.emplace_back(invarp, needs);
+            needsMayZ |= needs;
+            for (const AstNodeAssign* const assignp : m_ifaceOwn.at(invarp).driverps) {
+                if (VN_IS(assignp, AssignW)) continue;
+                AstVar* const cvp = VN_AS(assignp->rhsp(), VarRef)->varp();
+                const auto it = m_ifaceContribs.find(cvp);
+                clockvarps.emplace(cvp, it != m_ifaceContribs.end());
+                queryps.push_back(cvp);
+                if (it == m_ifaceContribs.end()) continue;
+                for (const IfaceContribution& contrib : it->second) {
+                    queryps.push_back(contrib.outVarp);
+                }
+            }
+        }
+        std::unique_ptr<const TristateMayZVisitor> mayZp;
+        if (needsMayZ) {
+            mayZp = std::make_unique<const TristateMayZVisitor>(
+                v3Global.rootp(), [this](AstVar* varp) { return isMayZSource(varp); }, clockvarps,
+                queryps);
+        }
+        for (const std::pair<AstVar*, bool>& candidate : candidates) {
+            AstVar* const invarp = candidate.first;
+            if (!candidate.second || isOwnContrib(*mayZp, invarp)) {
+                addOwnContribs(findParentModule(invarp), invarp, m_ifaceContribs.at(invarp));
+            }
+        }
         for (AstVar* const invarp : m_ifaceContribVarps) {
             const std::vector<IfaceContribution>& contribs = m_ifaceContribs.at(invarp);
             AstNodeModule* const ifaceModp = findParentModule(invarp);
@@ -3983,14 +4406,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             AstNodeExpr* const enp = new AstVarRef{fl, seenVarp, VAccess::READ};
 
-            // Create or get __en var for this interface signal
-            AstVar* envarp = VN_CAST(invarp->user1p(), Var);
-            if (!envarp) {
-                envarp = new AstVar{fl, VVarType::MODULETEMP, invarp->name() + "__en", invarp};
-                envarp->setDfgTriLowered();
-                ifaceModp->addStmtsp(envarp);
-                invarp->user1p(envarp);
-            }
+            AstVar* const envarp = getCreateIfaceEnVarp(ifaceModp, invarp);
 
             // Pull resolution
             const AstPull* const pullp = m_varAux(invarp).pullp;
