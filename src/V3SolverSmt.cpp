@@ -4415,8 +4415,21 @@ public:
         // final (post-resize) length rather than their pre-solve (usually empty) one.
         FileLine* const fl = nodep->fileline();
         collectSizeConstrainedArrays(classp, allSizeArrays);
-        const bool needsSizePhase = !allSizeArrays.empty();
         AstVar* const retVarp = randomizeFuncp->fvarp();
+        if (!basicRandomizeFuncCallp) {
+            // randomize(null): every variable is state, so the constraints are only checked
+            VL_DO_DANGLING(capturedClonep->deleteTree(), capturedClonep);
+            if (resizeStmtsp) VL_DO_DANGLING(resizeStmtsp->deleteTree(), resizeStmtsp);
+            AstCExpr* const checkp = new AstCExpr{fl};
+            checkp->dtypeSetBit();
+            checkp->add(new AstVarRef{fl, localGenp, VAccess::READWRITE});
+            checkp->add(".next_check_only(__Vm_rng)");
+            classp->needRNG(true);
+            randomizeFuncp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE}, checkp});
+            return;
+        }
+        const bool needsSizePhase = !allSizeArrays.empty();
 
         if (needsSizePhase) {
             // Call __VBasicRand and stash its result FIRST, as its own statement,

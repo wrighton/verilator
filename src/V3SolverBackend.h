@@ -133,7 +133,8 @@ public:
     // randomize() with {...} called by nodep: lower the captured constraints
     // into randomizeFuncp, and assign its return value from the solver result
     // and basicRandomizeCallp (__VBasicRand()). thisVarp is the captured
-    // 'this' of the caller.
+    // 'this' of the caller. With a null basicRandomizeCallp, of randomize(null) with {...},
+    // the constraints are only checked against the current values (IEEE 1800-2023 18.11.1).
     virtual void lowerInlineRandomize(AstNodeFTaskRef* nodep, AstClass* classp,
                                       AstFunc* randomizeFuncp, AstNode* capturedTreep,
                                       const AstVar* thisVarp, AstNodeExpr* basicRandomizeCallp)

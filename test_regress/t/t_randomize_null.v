@@ -95,6 +95,22 @@ class Cb;
   endfunction
 endclass
 
+// randomize(null) with {...} checks the inline constraints too, also from a method of the
+// class, and changes nothing (IEEE 1800-2023 18.11.1)
+class WithNull;
+  rand int x;
+  rand bit [69:0] w;
+  rand bit [127:0] b;
+  int post_count;
+  constraint c_lt {x < 100;}
+  function void post_randomize;
+    post_count = post_count + 1;
+  endfunction
+  function int check(int lim);
+    return randomize(null) with {x < lim;};
+  endfunction
+endclass
+
 module t;
   A a;
   Multi m;
@@ -285,6 +301,33 @@ module t;
     `checkd(i, 0);
     `checkd(cb.pre_count, 2);
     `checkd(cb.post_count, 1);
+
+    begin
+      automatic WithNull wn = new;
+      automatic int lim = 4;
+      wn.x = 3;
+      wn.w = 70'h3f_0000_0000_0000_0001;
+      wn.b = 128'hffff_0000_ffff_0000_ffff_0000_ffff_0000;
+      i = wn.randomize(null) with {x < lim;};
+      `checkd(i, 1);
+      `checkd(wn.post_count, 1);
+      i = wn.randomize(null) with {x != 3;};
+      `checkd(i, 0);
+      `checkd(wn.post_count, 1);
+      `checkd(wn.x, 3);
+      `checkh(wn.w, 70'h3f_0000_0000_0000_0001);
+      `checkh(wn.b, 128'hffff_0000_ffff_0000_ffff_0000_ffff_0000);
+      i = wn.randomize(null) with {x == 3; w[69] == 1'b1; b[127] == 1'b1;};
+      `checkd(i, 1);
+      `checkd(wn.check(10), 1);
+      `checkd(wn.check(2), 0);
+      `checkd(wn.x, 3);
+      // The class constraints are checked as well
+      wn.x = 200;
+      i = wn.randomize(null) with {x > 0;};
+      `checkd(i, 0);
+      `checkd(wn.x, 200);
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;

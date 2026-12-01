@@ -2266,8 +2266,9 @@ class RandomizeVisitor final : public VNVisitor {
     }
 
     // Handle inline random variable control. After this, the randomize() call has no args
-    void handleRandomizeArgs(AstNodeFTaskRef* const nodep) {
-        if (!nodep->argsp()) return;
+    // Return whether randomize(null), whose variables are all state (IEEE 1800-2023 18.11.1)
+    bool handleRandomizeArgs(AstNodeFTaskRef* const nodep) {
+        if (!nodep->argsp()) return false;
         // Strip the null literal arg. V3Width already rejected mixed/non-null
         // AstConst args.
         bool hasNullArg = false;
@@ -2343,7 +2344,9 @@ class RandomizeVisitor final : public VNVisitor {
             }
             VL_DO_DANGLING(argp->unlinkFrBack()->deleteTree(), argp);
         }
-        if (hasNullArg) {  // Re-point to the per-class __Vrandomize_null wrapper
+        // Re-point to the per-class __Vrandomize_null wrapper; with a 'with' clause, the
+        // inline function checks the constraints instead
+        if (hasNullArg && !nodep->withp()) {
             AstClass* targetClassp = nullptr;
             AstMethodCall* const methodCallp = VN_CAST(nodep, MethodCall);
             if (methodCallp) {
@@ -2373,6 +2376,7 @@ class RandomizeVisitor final : public VNVisitor {
             // After relinking, so the function body is complete
             addTempVarsp(tmpVarps);
         }
+        return hasNullArg;
     }
 
     // Create a class method `__Vrandomize_null` that implements the IEEE
@@ -2743,7 +2747,7 @@ class RandomizeVisitor final : public VNVisitor {
             UINFOTREE(9, randomizeFuncp, "", "std::rnd-func");
             return;
         }
-        handleRandomizeArgs(nodep);
+        const bool checkOnly = handleRandomizeArgs(nodep);
 
         AstWith* const withp = nodep->withp();
         if (!withp) {
@@ -2807,10 +2811,12 @@ class RandomizeVisitor final : public VNVisitor {
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
 
-        AstFunc* const basicRandomizeFuncp
-            = V3Randomize::newRandomizeFunc(m_memberMap, classp, BASIC_RANDOMIZE_FUNC_NAME);
-        AstFuncRef* const basicRandomizeFuncCallp
-            = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
+        AstFuncRef* basicRandomizeFuncCallp = nullptr;
+        if (!checkOnly) {
+            AstFunc* const basicRandomizeFuncp
+                = V3Randomize::newRandomizeFunc(m_memberMap, classp, BASIC_RANDOMIZE_FUNC_NAME);
+            basicRandomizeFuncCallp = new AstFuncRef{nodep->fileline(), basicRandomizeFuncp};
+        }
 
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(nodep, classp, randomizeFuncp,
