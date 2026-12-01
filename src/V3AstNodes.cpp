@@ -4601,9 +4601,11 @@ void AstPropSpec::dumpJson(std::ostream& str) const {
 void AstPull::dump(std::ostream& str) const {
     Super::dump(str);
     if (direction()) str << " [UP]";
+    if (strength() != VStrength::PULL) str << " [" << strength().ascii() << "]";
 }
 void AstPull::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, direction);
+    dumpJsonStr(str, "strength", strength().ascii());
     dumpJsonGen(str);
 }
 void AstQueueDType::dumpSmall(std::ostream& str) const {
