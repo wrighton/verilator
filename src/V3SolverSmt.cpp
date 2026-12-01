@@ -31,6 +31,10 @@
 //        the phase flag is saved/restored, and final setup rebinds real members
 //      * numeric field defaults and frozen-mode reads keep the member datatype;
 //        reduction/function values keep preparation in their own evaluation scope
+// In the constraints of a class whose objects may be merged into another's randomizer
+// (see RandDispatch), a read of a rand member through a non-rand class handle is a
+// candidate: VlRandomizer::candidate() names it, and the solve reads the variable for the
+// same storage it randomizes, if any, else the value read.
 // Each randomize() with {...} and std::randomize() with {...}:
 //      * lowers its constraints into a local VlRandomizer, derived from the
 //        class one for randomize() with {...}
@@ -2781,6 +2785,10 @@ private:
     // Whether reads are compared only with the objects of the class's own rand class handles,
     // as in a constraint cloned from an object not coupled for its reads, see randHoldersp()
     const bool m_ownHolders;
+    // Whether reads through non-rand class handles are read as candidates (see
+    // isCandidateRead), as in a constraint of a class whose objects may be merged into another's
+    // randomizer (see RandDispatch)
+    const bool m_candidates;
     AstBegin* const m_inlineInitBlockp;  // Block to add write_var calls to
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Setup of the constraint, for memberref
@@ -2829,6 +2837,7 @@ private:
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     VDouble0 m_statUniqueTerms;  // Statistic tracking
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
+    VDouble0 m_statCandidateReads;  // Reads as candidates, see editCandidateRead()
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     // Array 'inside's of the current constraint it is monotone in (see markPositiveInsides)
     std::unordered_set<const AstCMethodHard*> m_positiveInsides;
@@ -9410,6 +9419,7 @@ private:
         if (holderElementReadp(nodep)) return true;
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             if (refp->user1()) return false;
+            if (isCandidateRead(refp)) return true;
             const RandHolders* const holdersp = randHoldersp(refp);
             return holdersp && !holdersp->pathps.empty();
         }
@@ -9434,6 +9444,7 @@ private:
         if (holderElementReadp(nodep)) return true;
         if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
             if (refp->user1()) return false;
+            if (isCandidateRead(refp)) return true;
             const RandHolders* const holdersp = randHoldersp(refp);
             return holdersp && !holdersp->pathps.empty();
         }
@@ -9507,11 +9518,70 @@ private:
     // the class's own rand class handles are warned about, any other holder is state.
     void editStateMemberRead(AstMemberRef* nodep) {
         const RandHolders* const holdersp = randHoldersp(nodep);
+        if (isCandidateRead(nodep) && (!holdersp || holdersp->pathps.empty())) {
+            editCandidateRead(nodep);
+            return;
+        }
         if (!holdersp || holdersp->pathps.empty()) {
             editFormat(nodep);
             return;
         }
         editHolderRead(nodep, nodep, holdersp);
+    }
+    // Whether nodep reads a rand integral member of at most VL_QUADSIZE bits through a non-rand
+    // class handle, in a constraint read as candidates (m_candidates)
+    bool isCandidateRead(const AstMemberRef* nodep) const {
+        return m_candidates && m_genp && nodep->varp()->rand().isRandomizable()
+               && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+               && nodep->width() <= VL_QUADSIZE
+               && RandomizeUtil::nonRandHandleClassp(nodep->fromp());
+    }
+    // Format nodep, isCandidateRead(), as the name VlRandomizer::candidate() gives the read, of
+    // the variable of the same storage the solve randomizes when its constraints are set up,
+    // also of an object merged into another's randomizer, or of its value; unless a handle it
+    // is read through is null, when it is the value read, as of editFormat
+    void editCandidateRead(AstMemberRef* nodep) {
+        FileLine* const fl = nodep->fileline();
+        AstMemberRef* const storagep = nodep->cloneTreePure(false);
+        AstNodeExpr* pathp = nullptr;
+        AstNodeExpr* const nonNullp = newReadHandlesNonNullp(nodep, pathp);
+        UASSERT_OBJ(nonNullp, nodep, "Member read through no class handle");
+        // The value, as a state read
+        AstSFormatF* const textp = new AstSFormatF{fl, "%s", false, nullptr};
+        textp->dtypeSetString();
+        nodep->replaceWith(textp);
+        textp->addExprsp(nodep);
+        editFormat(nodep);
+        AstNodeExpr* const valuep = textp->exprsp()->unlinkFrBack();
+        textp->addExprsp(newCandidatep(storagep, nonNullp, valuep));
+    }
+    // The text of the read of storagep, a candidate (see isCandidateRead) where nonNullp, the
+    // handles it is read through are not null, else valuep, its state text. That text is
+    // evaluated once, into a temporary, as it may declare the guards of its reads (see
+    // formatStateGuardValue), which a copy would declare again.
+    AstNodeExpr* newCandidatep(AstMemberRef* storagep, AstNodeExpr* nonNullp,
+                               AstNodeExpr* valuep) {
+        FileLine* const fl = storagep->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__VguardCandidate"), nullptr, true};
+        AstVar* const textVarp = newGuardVarp(fl, blockp, valuep->dtypep());
+        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(textVarp, VAccess::WRITE), valuep});
+        AstCMethodHard* const candp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_CANDIDATE, storagep};
+        candp->addPinsp(
+            new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(storagep->width())});
+        candp->addPinsp(newGuardRefp(textVarp));
+        candp->dtypeSetString();
+        candp->user1(true);  // Formatted
+        AstCond* const condp = new AstCond{fl, nonNullp, candp, newGuardRefp(textVarp)};
+        condp->dtypeSetString();
+        condp->user1(true);  // Formatted
+        AstExprStmt* const exprp = new AstExprStmt{fl, blockp, condp};
+        exprp->dtypeSetString();
+        exprp->user1(true);  // Formatted
+        ++m_statCandidateReads;
+        return exprp;
     }
     // As editStateMemberRead, of nodep, an element select at a state index of an array of a
     // rand member read through a non-rand class handle (holderElementReadp); false if not one
@@ -9525,7 +9595,9 @@ private:
     // of it, as the random variable of each holder of holdersp holding its object, else as a
     // value (see editStateMemberRead)
     void editHolderRead(AstNodeExpr* nodep, AstMemberRef* refp, const RandHolders* holdersp) {
-        if (holdersp->candidates > RandomizeUtil::RAND_HOLDERS_MAX) {
+        // Read of none of the holders compared, a candidate (see isCandidateRead), else state
+        const bool candidate = nodep == refp && isCandidateRead(refp);
+        if (holdersp->candidates > RandomizeUtil::RAND_HOLDERS_MAX && !candidate) {
             ++m_statHolderLimitReads;
             nodep->v3warn(CONSTRAINTIGN, "Constraint read of "
                                              << refp->prettyNameQ()
@@ -9550,8 +9622,10 @@ private:
         textp->dtypeSetString();
         nodep->replaceWith(textp);
         textp->addExprsp(nodep);
+        AstMemberRef* const storagep = candidate ? refp->cloneTreePure(false) : nullptr;
         editFormat(nodep);
         AstNodeExpr* exprp = textp->exprsp()->unlinkFrBack();
+        if (candidate) exprp = newCandidatep(storagep, nonNullp->cloneTreePure(false), exprp);
         for (auto it = holdersp->pathps.rbegin(); it != holdersp->pathps.rend(); ++it) {
             const RandomizeUtil::HolderPath& path = *it;
             // The random object, and the holder compared with the handle, not null where every
@@ -11307,18 +11381,22 @@ private:
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(
-        AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
-        const ElementBounds& elementBounds, const MemberSizeBindings& memberSizes, AstNode* nodep,
-        AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
-        std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
-        V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
-        VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-        AstNodeFTask* prepareConstrainedArraysp = nullptr,
-        std::set<const AstVar*>* newWrittenVarsp = nullptr,
-        StagedFieldGroup* stagedFieldsp = nullptr, bool ownHolders = false)
+    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
+                                   StaticReachFuncs& staticReaches,
+                                   const ElementBounds& elementBounds,
+                                   const MemberSizeBindings& memberSizes, AstNode* nodep,
+                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+                                   std::set<std::string>& writtenVars,
+                                   uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
+                                   AstNodeFTask* memberrefInitTaskp = nullptr,
+                                   VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   std::set<const AstVar*>* newWrittenVarsp = nullptr,
+                                   StagedFieldGroup* stagedFieldsp = nullptr,
+                                   bool ownHolders = false, bool candidates = false)
         : m_classp{classp}
         , m_ownHolders{ownHolders}
+        , m_candidates{candidates}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
         , m_genp{genp}
@@ -11343,6 +11421,8 @@ public:
         V3Stats::addStatSum("Randomize, Unique constraint term appends", m_statUniqueTerms);
         V3Stats::addStatSum("Randomize, State reads of more rand class handles than compared",
                             m_statHolderLimitReads);
+        V3Stats::addStatSum("Randomize, Reads through non-rand handles as candidates",
+                            m_statCandidateReads);
         V3Stats::addStatSum("Optimizations, Constraint inside over a fresh index",
                             m_statFreshInsides);
         V3Stats::addStatSum("Optimizations, Constraint guards named for all elements",
@@ -14421,12 +14501,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             = holderp->stmtsp() ? holderp->stmtsp()->unlinkFrBackWithNext() : nullptr;
         VL_DO_DANGLING(holderp->deleteTree(), holderp);
         AstNode* thensp = AstNode::addNextNull(stmtsp, implementConstraintsClear(fl, genp));
-        // Its tables are named apart from those of the randomizer it is merged into
-        thensp = AstNode::addNext(
-            thensp,
-            static_cast<AstNode*>(newGenMethodp(fl, genp, VCMethod::RANDOMIZER_TABLE_PREFIX_FROM,
-                                                new AstVarRef{fl, intop, VAccess::READWRITE})
-                                      ->makeStmt()));
+        // Its tables are named apart from those of the randomizer it is merged into, and the
+        // objects it holds are merged into that randomizer too
+        AstCMethodHard* const intoCallp
+            = newGenMethodp(fl, genp, VCMethod::RANDOMIZER_NESTED_INTO,
+                            new AstVarRef{fl, intop, VAccess::READWRITE});
+        intoCallp->addPinsp(new AstVarRef{fl, pathp, VAccess::READ});
+        thensp = AstNode::addNext(thensp, static_cast<AstNode*>(intoCallp->makeStmt()));
         AstTask* const setupTaskp = SmtUtil::getCreateConstraintSetupFunc(classp, m_memberMap);
         thensp = AstNode::addNext(thensp, (new AstTaskRef{fl, setupTaskp})->makeStmt());
         AstNodeExpr* const argsp
@@ -15709,7 +15790,8 @@ public:
                         prepareArraysTaskp,
                         &m_newWrittenVars,
                         &stagedFields(classp),
-                        ownHolders};
+                        ownHolders,
+                        m_dispatch.isMerged(classp)};
                     std::vector<ConstraintFuncCall>& calls = m_constraintFuncCalls[constrp];
                     const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
                     calls.insert(calls.end(), newCalls.begin(), newCalls.end());
