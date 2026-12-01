@@ -28,7 +28,7 @@ module t;
   int checks = 0;
 
   task automatic finish_if_done();
-    if (checks == 7) begin
+    if (checks == 8) begin
       $write("*-* All Finished *-*\n");
       $finish;
     end
@@ -69,6 +69,23 @@ module t;
   initial begin
     #1 e = new;
     #1 e.x = 1;
+  end
+
+  // Also through a handle not null to begin with
+  Cls f = new;
+
+  initial begin
+    wait (f.self().x == 1);
+    checks++;
+    finish_if_done();
+  end
+
+  initial #1 f.x = 1;
+
+  // Every wait is done by then
+  initial begin
+    #10;
+    `checkd(checks, 8);
   end
 
   // Two independent null handles in one wait.
