@@ -175,8 +175,9 @@ module t;
   initial begin
     for (int i = 0; i < N; i++) begin
       fork
-        add(i);
-        add(i + 10);
+        automatic int k = i;
+        add(k);
+        add(k + 10);
       join_none
       fork
         add(i + 100);
