@@ -42,6 +42,17 @@ class Calls;
   constraint c_ignored { soft q.unique()[0].y == 4'h5; }
 endclass
 
+// Sizes of elements of arrays of arrays the solve does not give
+class ElemSizes;
+  rand bit [6:0] d3[][][];
+  rand bit [6:0] fx[3][];
+  constraint c_deep {foreach (d3[i, j]) d3[i][j].size() < 4;}
+  constraint c_of_arrays {foreach (d3[i]) d3[i].size() < 4;}
+  constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
+  static rand bit [6:0] st[][];
+  constraint c_static {foreach (st[i]) st[i].size() < 4;}
+endclass
+
 // IEEE 1800-2023 18.5.12 example
 class SList;
   rand int n;
@@ -53,6 +64,7 @@ module t;
   Cls obj;
   SList head;
   Calls calls;
+  ElemSizes elemSizes;
   int res;
 
   initial begin
@@ -65,5 +77,7 @@ module t;
     res = head.randomize();
     calls = new;
     res = calls.randomize();
+    elemSizes = new;
+    res = elemSizes.randomize();
   end
 endmodule
