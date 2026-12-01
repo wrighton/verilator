@@ -13,7 +13,8 @@
 // against a model of each attempt. An attempt starts on every tick (IEEE 1800-2023 16.14.6).
 // An implication attempt fails once if the consequent fails for some match of the
 // antecedent, and passes once when no more matches can come and each consequent matched
-// (IEEE 1800-2023 16.12.7). A cover counts the attempts passing nonvacuously.
+// (IEEE 1800-2023 16.12.7). A cover counts the attempts passing nonvacuously, and its pass
+// statement runs on each attempt passing, as the pass action of an assertion (16.14.3).
 
 module t;
   logic clk = 0;
@@ -209,23 +210,23 @@ module t;
       `checkd(p_goto_delay, 69);
       `checkd(f_goto_delay, 10);
       `checkd(f_goto_delay_only, 10);
-      `checkd(c_goto_delay, 30);
+      `checkd(c_goto_delay, p_goto_delay);
       `checkd(p_goto_nonover, 70);
       `checkd(f_goto_nonover, 9);
       `checkd(f_goto_nonover_only, 9);
-      `checkd(c_goto_nonover, 31);
+      `checkd(c_goto_nonover, p_goto_nonover);
       `checkd(c_goto_range, 48);
       `checkd(c_noncons, 32);
-      `checkd(c_cons_fused, 17);
+      `checkd(c_cons_fused, p_cons_fused);
       `checkd(c_seq, 73);
-      `checkd(c_isect, 11);
+      `checkd(c_isect, p_isect);
       `checkd(p_rep_ante, 77);
       `checkd(f_rep_ante, 3);
       `checkd(f_rep_ante_only, 3);
-      `checkd(c_rep_ante, 10);
+      `checkd(c_rep_ante, p_rep_ante);
       `checkd(p_or_ante, 47);
       `checkd(f_or_ante, 32);
-      `checkd(c_or_ante, 10);
+      `checkd(c_or_ante, p_or_ante);
       `checkd(p_or_len, 75);
       `checkd(f_or_len, 4);
       `checkd(p_or_len_null, 75);
@@ -236,7 +237,7 @@ module t;
       `checkd(p_goto_one, 77);
       `checkd(f_goto_one, 3);
       `checkd(f_goto_one_only, 3);
-      `checkd(c_goto_one, 17);
+      `checkd(c_goto_one, p_goto_one);
       `checkd(p_not_seq, 60);
       `checkd(f_not_seq, 19);
       `checkd(p_nn_impl, 40);
@@ -252,13 +253,13 @@ module t;
       `checkd(p_range_cons, 70);
       `checkd(f_range_cons, 9);
       `checkd(f_range_cons_only, 9);
-      `checkd(c_range_cons, 10);
+      `checkd(c_range_cons, p_range_cons);
       `checkd(f_range_nonover, 10);
       `checkd(p_range_paren, 67);
       `checkd(f_range_paren, 12);
       `checkd(p_range_end, 74);
       `checkd(f_range_end, 6);
-      `checkd(c_range_end, 14);
+      `checkd(c_range_end, p_range_end);
     end
   end
 
