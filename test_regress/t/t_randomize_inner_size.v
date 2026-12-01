@@ -1,0 +1,573 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Wilson Snyder
+// SPDX-License-Identifier: CC0-1.0
+
+// The sizes of the elements of an array of arrays, which a foreach over it constrains, are
+// solved, and the elements resized to them (IEEE 1800-2023 18.4, 18.5.8.1)
+
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+typedef bit [6:0] row_t[];
+typedef row_t rows_t[$];
+
+class Sizes;
+  rand bit [6:0] dd[][];
+  constraint c {
+    dd.size() == 2;
+    foreach (dd[i]) dd[i].size() == 3;
+  }
+endclass
+
+class Elems;
+  rand bit [6:0] dd[][];
+  constraint c {
+    dd.size() == 2;
+    foreach (dd[i]) dd[i].size() == 3;
+    foreach (dd[i, j]) dd[i][j] > 5;
+  }
+endclass
+
+class Ports;
+  rand int unsigned m[][];
+  constraint cm {
+    m.size() == 4;
+    foreach (m[i]) {m[i].size() == 3;}
+  }
+endclass
+
+typedef enum {
+  RND,
+  ONE
+} kind_e;
+
+// Sizes and elements depending on variables solved before them
+class Cfg;
+  rand kind_e kind;
+  rand int unsigned one;
+  rand int unsigned m[][];
+  constraint ck {kind dist {RND := 80, ONE := 20};}
+  constraint co {one inside {[0 : 8]};}
+  constraint cm {
+    solve one before m;
+    solve kind before m;
+    m.size() == 4;
+    foreach (m[i]) {
+      m[i].size() == 3;
+      foreach (m[i][j]) {
+        if (kind == RND) {m[i][j] inside {[0 : 8]};}
+        if (kind == ONE) {m[i][j] == one;}
+      }
+    }
+  }
+endclass
+
+class Typed;
+  rand rows_t m;
+  constraint c {
+    m.size() == 2;
+    foreach (m[i]) {
+      m[i].size() == i + 1;
+      foreach (m[i][j]) m[i][j] == 7'(j);
+    }
+  }
+endclass
+
+class Rnd;
+  rand bit [6:0] m[][];
+  constraint c {
+    m.size() inside {[1 : 4]};
+    foreach (m[i]) {
+      m[i].size() inside {[1 : 4]};
+      foreach (m[i][j]) m[i][j] == 7'(j + 1);
+    }
+  }
+endclass
+
+class PerIndex;
+  rand bit [14:0] m[][];
+  constraint c {
+    m.size() == 4;
+    foreach (m[i]) {
+      m[i].size() == i;
+      foreach (m[i][j]) m[i][j] == 15'(i * 10 + j);
+    }
+  }
+endclass
+
+// Constrained only through the sizes of its elements
+class Procedural;
+  rand bit [6:0] m[][];
+  constraint c {foreach (m[i]) m[i].size() == i + 1;}
+  function new();
+    m = new[3];
+  endfunction
+endclass
+
+class Queues;
+  rand bit [6:0] q[$][$];
+  rand bit [2:0] n;
+  constraint c {
+    q.size() == 3;
+    n inside {[1 : 3]};
+    foreach (q[i]) {
+      q[i].size() == int'(n) + i;
+      foreach (q[i][j]) q[i][j] == 7'(i + j);
+    }
+  }
+endclass
+
+class Params;
+  int lanes = 3;
+endclass
+
+// Several arrays, each sized by a member and its elements by a member of a member object
+class Lanes;
+  Params p;
+  int ports = 2;
+  rand int unsigned a0[][];
+  rand int unsigned a1[][];
+  rand bit [6:0] a2[$][];
+  rand bit [2:0] n;
+  constraint c0 {
+    a0.size() == ports;
+    foreach (a0[i]) a0[i].size() == p.lanes;
+  }
+  constraint c1 {
+    a1.size() == int'(n);
+    n inside {[1 : 3]};
+    foreach (a1[i]) a1[i].size() == p.lanes;
+  }
+  constraint c2 {
+    a2.size() == ports + 1;
+    foreach (a2[i]) a2[i].size() == p.lanes - 1;
+  }
+  function new();
+    p = new;
+  endfunction
+endclass
+
+class Base;
+  rand bit [6:0] m[][];
+  constraint cb {
+    m.size() == 2;
+    foreach (m[i]) m[i].size() == 2;
+  }
+endclass
+
+class Derived extends Base;
+  rand bit [6:0] y;
+  constraint cd {foreach (m[i, j]) m[i][j] == y;}
+endclass
+
+// Element sizes some of which the elements cannot be solved with
+class Excluded;
+  rand bit [3:0] m[][];
+  rand bit [3:0] k;
+  constraint c {
+    m.size() == 2;
+    k inside {[1 : 3]};
+    foreach (m[i]) {
+      m[i].size() == int'(k);
+      foreach (m[i][j]) int'(m[i][j]) == 20 - int'(k) * 4;
+    }
+  }
+endclass
+
+class Guarded;
+  rand bit [6:0] m[][];
+  int mode;
+  rand bit g;
+  constraint c {
+    m.size() == 3;
+    foreach (m[i]) {
+      if (mode == 1) m[i].size() == 2;
+      if (g) m[i].size() == 1;
+    }
+  }
+endclass
+
+// Each element's size constrained under a condition of its own
+class PerElement;
+  rand int m[][];
+  bit sel[3] = '{1, 0, 1};
+  rand bit g[3];
+  int mode;
+  constraint c {
+    m.size() == 3;
+    foreach (m[i]) {
+      if (mode == 0 && i == 0) m[i].size() == 2;
+      if (mode == 1 && sel[i]) m[i].size() == 2;
+      if (mode == 2 && g[i]) m[i].size() == 1;
+      if (mode == 3) soft m[i].size() == 2;
+    }
+  }
+endclass
+
+// Sizes of elements bounded only from below
+class Unbounded;
+  rand int m[][];
+  int mode;
+  constraint c {
+    m.size() == 3;
+    foreach (m[i]) {
+      if (mode == 0) m[i].size() > 3;
+      if (mode == 1) m[i].size() > 0;
+      if (mode == 2) m[i].size() > 5;
+    }
+    foreach (m[i, j]) m[i][j] < 10;
+  }
+endclass
+
+// An element's size constrained under other forms of guard
+class Guards;
+  rand int m[][];
+  int mode;
+  int other[2] = '{1, 2};
+  constraint c {
+    m.size() == 3;
+    foreach (m[i]) {
+      if (mode == 0) {
+        if (i == 0) m[i].size() == 2;
+        else m[i].size() == 3;
+      }
+      if (mode == 1) (i == 1) -> m[i].size() == 2;
+      if (mode == 2) ((i == 2) ? (m[i].size() == 2) : 1'b1);
+      // Read under another foreach's index: in force for every element
+      if (mode == 3) foreach (other[j]) if (other[j] == i) m[i].size() == 2;
+    }
+  }
+endclass
+
+// The sizes of the elements of an array not randomized are state
+class State;
+  int s[][];
+  rand int x;
+  constraint c {foreach (s[i]) s[i].size() == x;}
+endclass
+
+class Modes;
+  rand bit [6:0] m[][];
+  constraint cm {foreach (m[i]) m[i].size() == 3;}
+  function new();
+    m = new[2];
+  endfunction
+endclass
+
+class Unsat;
+  rand bit [6:0] m[][];
+  rand bit [6:0] x;
+  int hard;
+  constraint c {
+    m.size() == 2;
+    x < 8;
+    foreach (m[i]) {
+      m[i].size() == 2;
+      foreach (m[i][j]) if (hard != 0) m[i][j] > 7'd127;
+    }
+  }
+endclass
+
+module t;
+  initial begin
+    automatic Sizes s = new;
+    automatic Elems e = new;
+    int ok;
+    ok = s.randomize();
+    `checkd(ok, 1);
+    `checkd(s.dd.size(), 2);
+    foreach (s.dd[i]) `checkd(s.dd[i].size(), 3);
+    ok = e.randomize();
+    `checkd(ok, 1);
+    `checkd(e.dd.size(), 2);
+    foreach (e.dd[i]) `checkd(e.dd[i].size(), 3);
+    foreach (e.dd[i, j]) if (e.dd[i][j] <= 5) `stop;
+  end
+
+  initial begin
+    automatic Ports p = new;
+    int ok;
+    ok = p.randomize();
+    `checkd(ok, 1);
+    `checkd(p.m.size(), 4);
+    foreach (p.m[i]) `checkd(p.m[i].size(), 3);
+  end
+
+  initial begin
+    automatic Cfg c = new;
+    int ok;
+    automatic int ones = 0;
+    repeat (40) begin
+      ok = c.randomize();
+      `checkd(ok, 1);
+      `checkd(c.m.size(), 4);
+      foreach (c.m[i]) `checkd(c.m[i].size(), 3);
+      foreach (c.m[i, j]) begin
+        if (c.kind == ONE) `checkd(c.m[i][j], c.one)
+        else if (c.m[i][j] > 8) `stop;
+      end
+      if (c.kind == ONE) ++ones;
+    end
+    // Test: both kinds occur
+    if (ones == 0 || ones == 40) `stop;
+  end
+
+  initial begin
+    automatic Typed ty = new;
+    int ok;
+    ok = ty.randomize();
+    `checkd(ok, 1);
+    `checkd(ty.m.size(), 2);
+    foreach (ty.m[i]) `checkd(ty.m[i].size(), i + 1);
+    foreach (ty.m[i, j]) `checkd(int'(ty.m[i][j]), j);
+  end
+
+  initial begin
+    automatic Rnd r = new;
+    int ok;
+    int seen[int];
+    // Test: the sizes vary, and shrink as well as grow, from call to call
+    repeat (40) begin
+      ok = r.randomize();
+      `checkd(ok, 1);
+      if (r.m.size() < 1 || r.m.size() > 4) `stop;
+      foreach (r.m[i]) begin
+        if (r.m[i].size() < 1 || r.m[i].size() > 4) `stop;
+        seen[r.m[i].size()] = 1;
+      end
+      foreach (r.m[i, j]) `checkd(int'(r.m[i][j]), j + 1);
+    end
+    `checkd(seen.num(), 4);
+  end
+
+  initial begin
+    automatic PerIndex p = new;
+    automatic Procedural pr = new;
+    int ok;
+    ok = p.randomize();
+    `checkd(ok, 1);
+    `checkd(p.m.size(), 4);
+    foreach (p.m[i]) `checkd(p.m[i].size(), i);
+    foreach (p.m[i, j]) `checkd(int'(p.m[i][j]), i * 10 + j);
+    ok = pr.randomize();
+    `checkd(ok, 1);
+    `checkd(pr.m.size(), 3);
+    foreach (pr.m[i]) `checkd(pr.m[i].size(), i + 1);
+  end
+
+  initial begin
+    automatic Queues q = new;
+    int ok;
+    repeat (10) begin
+      ok = q.randomize();
+      `checkd(ok, 1);
+      `checkd(q.q.size(), 3);
+      foreach (q.q[i]) `checkd(q.q[i].size(), int'(q.n) + i);
+      foreach (q.q[i, j]) `checkd(int'(q.q[i][j]), i + j);
+    end
+  end
+
+  initial begin
+    automatic Lanes l = new;
+    int ok;
+    repeat (5) begin
+      ok = l.randomize();
+      `checkd(ok, 1);
+      `checkd(l.a0.size(), 2);
+      `checkd(l.a1.size(), int'(l.n));
+      `checkd(l.a2.size(), 3);
+      foreach (l.a0[i]) `checkd(l.a0[i].size(), 3);
+      foreach (l.a1[i]) `checkd(l.a1[i].size(), 3);
+      foreach (l.a2[i]) `checkd(l.a2[i].size(), 2);
+    end
+    l.p.lanes = 5;
+    l.ports = 4;
+    ok = l.randomize();
+    `checkd(ok, 1);
+    `checkd(l.a0.size(), 4);
+    foreach (l.a0[i]) `checkd(l.a0[i].size(), 5);
+    foreach (l.a1[i]) `checkd(l.a1[i].size(), 5);
+    foreach (l.a2[i]) `checkd(l.a2[i].size(), 4);
+  end
+
+  initial begin
+    automatic Derived d = new;
+    int ok;
+    ok = d.randomize();
+    `checkd(ok, 1);
+    `checkd(d.m.size(), 2);
+    foreach (d.m[i]) `checkd(d.m[i].size(), 2);
+    foreach (d.m[i, j]) `checkd(d.m[i][j], d.y);
+  end
+
+  initial begin
+    automatic Excluded x = new;
+    int ok;
+    int seen[int];
+    // Test: sizes the elements cannot be solved with are not given
+    repeat (20) begin
+      ok = x.randomize();
+      `checkd(ok, 1);
+      if (x.k == 1) `stop;
+      seen[int'(x.k)] = 1;
+      foreach (x.m[i]) `checkd(x.m[i].size(), int'(x.k));
+      foreach (x.m[i, j]) `checkd(int'(x.m[i][j]), 20 - int'(x.k) * 4);
+    end
+    `checkd(seen.num(), 2);
+  end
+
+  initial begin
+    automatic Guarded g = new;
+    int ok;
+    automatic int ones = 0;
+    // Test: an element keeps its size where no constraint on it is in force
+    repeat (20) begin
+      g.m = new[3];
+      foreach (g.m[i]) g.m[i] = new[4];
+      ok = g.randomize();
+      `checkd(ok, 1);
+      foreach (g.m[i]) `checkd(g.m[i].size(), g.g ? 1 : 4);
+      if (g.g) ++ones;
+    end
+    if (ones == 0 || ones == 20) `stop;
+    g.mode = 1;
+    ok = g.randomize() with {g == 0;};
+    `checkd(ok, 1);
+    foreach (g.m[i]) `checkd(g.m[i].size(), 2);
+  end
+
+  initial begin
+    automatic PerElement p = new;
+    automatic int ones = 0;
+    int ok;
+    // Test: an element whose own condition is false keeps its size
+    for (int mode = 0; mode < 4; ++mode) begin
+      repeat (mode == 2 ? 10 : 1) begin
+        p.mode = mode;
+        p.m = new[3];
+        foreach (p.m[i]) p.m[i] = new[5];
+        ok = p.randomize();
+        `checkd(ok, 1);
+        foreach (p.m[i]) begin
+          case (mode)
+            0: `checkd(p.m[i].size(), i == 0 ? 2 : 5)
+            1: `checkd(p.m[i].size(), p.sel[i] ? 2 : 5)
+            2: `checkd(p.m[i].size(), p.g[i] ? 1 : 5)
+            default: `checkd(p.m[i].size(), 2)
+          endcase
+          if (mode == 2 && p.g[i]) ++ones;
+        end
+      end
+    end
+    if (ones == 0 || ones == 30) `stop;
+  end
+
+  initial begin
+    automatic Unbounded u = new;
+    int ok;
+    // Test: an element keeps the size it has if the constraints allow
+    u.mode = 0;
+    u.m = new[3];
+    foreach (u.m[i]) u.m[i] = new[5];
+    ok = u.randomize();
+    `checkd(ok, 1);
+    foreach (u.m[i]) `checkd(u.m[i].size(), 5);
+    u.mode = 1;
+    foreach (u.m[i]) u.m[i] = new[2];
+    ok = u.randomize();
+    `checkd(ok, 1);
+    foreach (u.m[i]) `checkd(u.m[i].size(), 2);
+    foreach (u.m[i, j]) if (u.m[i][j] >= 10) `stop;
+    // Test: else its size is bounded, small
+    u.mode = 2;
+    u.m.delete();
+    ok = u.randomize();
+    `checkd(ok, 1);
+    `checkd(u.m.size(), 3);
+    foreach (u.m[i]) if (u.m[i].size() <= 5 || u.m[i].size() > 8) `stop;
+  end
+
+  initial begin
+    automatic Guards g = new;
+    automatic State st = new;
+    int ok;
+    for (int mode = 0; mode < 4; ++mode) begin
+      g.mode = mode;
+      g.m = new[3];
+      foreach (g.m[i]) g.m[i] = new[5];
+      ok = g.randomize();
+      `checkd(ok, 1);
+      case (mode)
+        0: foreach (g.m[i]) `checkd(g.m[i].size(), i == 0 ? 2 : 3)
+        1: foreach (g.m[i]) `checkd(g.m[i].size(), i == 1 ? 2 : 5)
+        2: foreach (g.m[i]) `checkd(g.m[i].size(), i == 2 ? 2 : 5)
+        default: foreach (g.m[i]) if (i != 0) `checkd(g.m[i].size(), 2)
+      endcase
+    end
+    st.s = new[2];
+    foreach (st.s[i]) st.s[i] = new[3];
+    ok = st.randomize();
+    `checkd(ok, 1);
+    `checkd(st.x, 3);
+  end
+
+  initial begin
+    automatic Modes m = new;
+    int ok;
+    m.m[0] = new[5];
+    m.m[1] = new[1];
+    // Test: an array with rand_mode off keeps the sizes of its elements
+    m.m.rand_mode(0);
+    ok = m.randomize();
+    `checkd(ok, 0);
+    `checkd(m.m[0].size(), 5);
+    `checkd(m.m[1].size(), 1);
+    m.m.rand_mode(1);
+    m.cm.constraint_mode(0);
+    ok = m.randomize();
+    `checkd(ok, 1);
+    `checkd(m.m[0].size(), 5);
+    `checkd(m.m[1].size(), 1);
+    m.cm.constraint_mode(1);
+    ok = m.randomize();
+    `checkd(ok, 1);
+    foreach (m.m[i]) `checkd(m.m[i].size(), 3);
+  end
+
+  initial begin
+    automatic Unsat u = new;
+    int ok;
+    // Test: a failed randomize() leaves the arrays and the variables
+    u.m = new[1];
+    u.m[0] = '{7'd9, 7'd9, 7'd9};
+    u.x = 13;
+    u.hard = 1;
+    ok = u.randomize();
+    `checkd(ok, 0);
+    `checkd(u.m.size(), 1);
+    `checkd(u.m[0].size(), 3);
+    `checkd(u.m[0][2], 7'd9);
+    `checkd(u.x, 7'd13);
+    ok = u.randomize() with {x == 3;};
+    `checkd(ok, 0);
+    `checkd(u.m.size(), 1);
+    `checkd(u.m[0].size(), 3);
+    `checkd(u.x, 7'd13);
+    u.hard = 0;
+    ok = u.randomize() with {x == 3;};
+    `checkd(ok, 1);
+    `checkd(u.m.size(), 2);
+    foreach (u.m[i]) `checkd(u.m[i].size(), 2);
+    `checkd(u.x, 7'd3);
+  end
+
+  initial begin
+    #1;
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+endmodule
