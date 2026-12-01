@@ -523,6 +523,37 @@ module t;
     end
   endtask
 
+  task test9;
+    // Queues and dynamic arrays of queues or dynamic arrays stream their elements in order
+    bit [7:0] dd[][];
+    byte unsigned qq[$][$];
+    logic [3:0] q3[$][][$];
+    bit [7:0] data[];
+    bit [7:0] q[$];
+    bit [23:0] p24;
+    bit [11:0] p12;
+    dd = new[2];
+    dd[0] = '{8'h01, 8'h02};
+    dd[1] = '{8'h03};
+    data = {>>{dd}};
+    `checkp(data, "'{'h1, 'h2, 'h3}");
+    q = {<<8{dd}};
+    `checkp(q, "'{'h3, 'h2, 'h1}");
+    p24 = {>>{dd}};
+    `checkh(p24, 24'h010203);
+    qq.push_back('{8'haa});
+    qq.push_back('{});
+    qq.push_back('{8'hbb, 8'hcc});
+    data = {>>{qq}};
+    `checkp(data, "'{'haa, 'hbb, 'hcc}");
+    q3 = '{'{'{4'h1, 4'h2}}, '{'{4'h3}}};
+    p12 = {>>{q3}};
+    `checkh(p12, 12'h123);
+    dd.delete();
+    data = {>>{dd}};
+    `checkp(data, "'{}");
+  endtask
+
   initial begin
     test1();
     test2();
@@ -532,6 +563,7 @@ module t;
     test6();
     test7();
     test8();
+    test9();
     $write("*-* All Finished *-*\n");
     $finish;
   end
