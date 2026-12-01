@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 // An empty string is a key of an associative array like any other (IEEE 1800-2023 7.8.1), also
@@ -47,6 +48,11 @@ module t;
       `checkd(h.objs[""].w, 0);
       `checkd(h.objs["q"].w, 1);
       `checkd(h.objs[" a|\"b\\c#"].w, 8);
+    end
+    // As a number, an empty string is 0, which no other string is (IEEE 1800-2023 6.16)
+    foreach (h.vals[k]) begin
+      automatic string fmt = "%x";  // Run time format, as of a string not only literals
+      if (k == "") `checks($sformatf(fmt, k), "00");
     end
     $write("*-* All Finished *-*\n");
     $finish;
