@@ -2616,6 +2616,7 @@ void AstNodeBlock::dumpJson(std::ostream& str) const {
 void AstNodeCCall::dump(std::ostream& str) const {
     Super::dump(str);
     if (superReference()) str << " [SUPERREF]";
+    if (inCallerProcess()) str << " [CALLERPROC]";
     if (mayEnqueueGlobalNBA()) str << " [MAYENQUEUEGLOBALNBA]";
     if (funcp()) {
         str << " " << funcp()->name() << " => ";
@@ -2626,6 +2627,7 @@ void AstNodeCCall::dump(std::ostream& str) const {
 }
 void AstNodeCCall::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, superReference);
+    dumpJsonBoolFuncIf(str, inCallerProcess);
     dumpJsonBoolFuncIf(str, mayEnqueueGlobalNBA);
     if (funcp()) dumpJsonStr(str, "funcName", funcp()->name());
     dumpJsonStr(str, "argTypes", argTypes());
