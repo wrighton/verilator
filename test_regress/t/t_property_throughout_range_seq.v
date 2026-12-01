@@ -40,8 +40,8 @@ module t (
   // 14 failures, as attempts fail
   assert property (@(posedge clk) disable iff (cyc > END) b |=> ##[1:2] (g throughout (d ##1 c)))
   else ++fails[4];
-  // Known limit: 236 failures, where 145 attempts fail, as
-  // a sequence of more than 32 ticks is not folded
+  // 145 failures, as attempts fail, of a sequence of more than 32 ticks, which attempt groups
+  // tell apart
   assert property (@(posedge clk) disable iff (cyc > END) ##[1:2] (g throughout (c ##40 d)))
   else ++fails[5];
 
@@ -54,7 +54,7 @@ module t (
       `checkd(fails[2], 18);
       `checkd(fails[3], 59);
       `checkd(fails[4], 14);
-      `checkd(fails[5], 236);
+      `checkd(fails[5], 145);
       $write("*-* All Finished *-*\n");
       $finish;
     end
