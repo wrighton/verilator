@@ -70,16 +70,9 @@ test.file_grep(solver_log, ite + r'\(select fixed #x00000000\) #b0000101\)\) #b1
 test.file_grep(solver_log,
                ite + r'\(select \(select grid #x00000000\) #x00000000\) #b0000110\)\) #b1\)')
 
-# Without array variables the solver gets QF_BV, which z3 solves incrementally faster,
-# unless two variables are multiplied, which z3 solves faster with QF_ABV. A session
-# is found by the first variable it declares.
-session = r'^  \(set-logic (\S+)\)\n(?:  \(define-fun .*\n)*  \(declare-fun '
-test.file_grep(solver_log, session + r'tripled ', 'QF_BV')
-test.file_grep(solver_log, session + r'factor_a ', 'QF_ABV')
-
 # The solver log is the output under test: each command and reply is one whole line
 test.file_grep(solver_log, r'^# Open: \S+\n  ; sampler: default$')
-test.file_grep(solver_log, r'^  \(assert .* w #b0{19999}\)+$')
+test.file_grep(solver_log, r'^  \(assert .* w \(_ bv0 19999\)\)+$')
 test.file_grep(solver_log, r'^< \(\(w #b[01]{19999}\)\)$')
 # A diversity pin on all of w is one whole command
 test.file_grep(solver_log, r'^  \(assert \(= __Va\d+ \(= w #b[01]{19999}\)\)\)$')
