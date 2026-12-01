@@ -17,8 +17,9 @@ class C;
       unique {q};
     }
   }
-  // A scalar cannot be made distinct from the elements of an array
-  constraint scalar_vs_array {unique {x, arr};}
+  rand bit [3:0] md[2][2];
+  // A singular member with an array of arrays
+  constraint scalar_vs_multidim {unique {x, md};}
 endclass
 
 module t;

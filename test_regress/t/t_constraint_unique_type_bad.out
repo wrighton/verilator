@@ -1,0 +1,6 @@
+%Error: t/t_constraint_unique_type_bad.v:11:39: Unique constraint member is of another width than the elements of 'arr', so not of an equivalent type (IEEE 1800-2023 18.5.4).
+                                              : ... note: In instance 't'
+   11 |   constraint scalar_vs_width {unique {wide, arr};}
+      |                                       ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
