@@ -1032,6 +1032,17 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
             }
             return nullptr;
+        } else if (AstExtend* const extendp = VN_CAST(exprp, Extend)) {
+            // The bits a zero extension adds are driven
+            if (AstNodeExpr* const lhsEnp = newConnectionEnp(extendp->lhsp())) {
+                FileLine* const fl = extendp->fileline();
+                return new AstNot{fl, new AstExtend{fl, new AstNot{fl, lhsEnp}, extendp->width()}};
+            }
+        } else if (AstExtendS* const extendp = VN_CAST(exprp, ExtendS)) {
+            // Those a sign extension adds copy the sign bit
+            if (AstNodeExpr* const lhsEnp = newConnectionEnp(extendp->lhsp())) {
+                return new AstExtendS{extendp->fileline(), lhsEnp, extendp->width()};
+            }
         }
         // Driven if it reads no net, which may have a z, nor constant z
         const bool canBeZ = exprp->exists([](const AstNode* nodep) {
