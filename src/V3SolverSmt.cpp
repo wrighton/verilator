@@ -1153,6 +1153,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Get const format, using memberRefp if available for correct width/value
         AstNodeExpr* constFormatp
             = memberRefp ? getConstFormat(memberRefp->cloneTree(false)) : getConstFormat(nodep);
+        // Read through memberRefp, nodep is not used; a global constraint's is deleted later
+        if (memberRefp && !isGlobalConstrained) pushDeletep(nodep);
 
         // Static rand vars route through the var's owning class's static array
         // (may differ from m_classp when the rand var lives in a sub-object).
