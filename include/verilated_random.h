@@ -91,6 +91,10 @@ public:
     // Emit the current runtime value as an SMT bit-vector literal (#b...).
     // Used by randomize(null) to pin a var to its existing value.
     virtual void emitConcreteValue(std::ostream& s) const;
+    // Emit the current runtime value of element j as such a literal
+    virtual void emitElementValue(std::ostream& s, int j) const;
+    // Emit the value of width w at dp as such a literal
+    static void emitValue(std::ostream& s, const void* dp, int w);
     virtual int totalWidth() const;
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
@@ -231,6 +235,17 @@ public:
         }
         s << ' ';
         emitSelect(s, it->second->m_indices, it->second->m_idxWidths);
+    }  // LCOV_EXCL_BR_LINE
+    void emitElementValue(std::ostream& s, int j) const override {
+        const auto it = m_arrVarsRefp->find(name() + std::to_string(j));
+        // Callers take j from totalWidth(), as for emitElement
+        if (VL_UNCOVERABLE(it == m_arrVarsRefp->end())) {
+            // LCOV_EXCL_START
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "indexed_name not found in m_arr_vars");
+            return;
+            // LCOV_EXCL_STOP
+        }
+        emitValue(s, it->second->m_datap, width());
     }  // LCOV_EXCL_BR_LINE
     void emitExtract(std::ostream& s, int i) const override {
         const int j = i / width();
