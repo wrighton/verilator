@@ -23,7 +23,10 @@
 class AstClass;
 class AstFunc;
 class AstNetlist;
+class AstNodeDType;
+class AstNodeExpr;
 class AstNodeModule;
+class AstStructSel;
 
 class VMemberMap;
 
@@ -38,6 +41,16 @@ public:
     static AstFunc* newRandomizeStdFunc(AstNodeModule* nodep,
                                         const std::string& name) VL_MT_DISABLED;
     static AstFunc* newSRandomFunc(VMemberMap& memberMap, AstClass* nodep) VL_MT_DISABLED;
+    // Whether dtypep holds class handles, as one, or in an array or an unpacked struct
+    static bool holdsClassHandles(const AstNodeDType* dtypep) VL_MT_DISABLED;
+    // The class handle in an unpacked struct that exprp, a chain of member selects, reads
+    // through, which selects of struct members reach from a member variable, as 's.o' of
+    // 's.o.v', if its object can be solved with the object holding the struct: its class holds
+    // no rand class handles. Else nullptr.
+    static const AstStructSel* solvedStructHandlep(const AstNodeExpr* exprp) VL_MT_DISABLED;
+    // Name of the handle selp of solvedStructHandlep, the same for each reference to it. It
+    // holds the address of the variable, so it only tests membership: nothing is ordered by it.
+    static std::string structHandleKey(const AstStructSel* selp) VL_MT_DISABLED;
 };
 
 #endif  // Guard
