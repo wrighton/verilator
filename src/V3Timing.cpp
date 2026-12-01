@@ -197,6 +197,9 @@ class TimingSuspendableVisitor final : public VNVisitor {
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
     uint8_t m_underFork = F_NONE;  // F_NONE or flags of a fork we are under
+    bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
+    // Calls in a 'with' clause, not awaited, see visit(AstWith)
+    std::vector<AstNodeCCall*> m_withCallps;
     V3Graph m_suspGraph;  // Dependency graph where a node is a dependency of another if it being
                           // suspendable makes the other node suspendable
     V3Graph m_procGraph;  // Dependency graph where a node is a dependency of another if it being
@@ -379,11 +382,26 @@ class TimingSuspendableVisitor final : public VNVisitor {
         UASSERT_OBJ(m_procp, nodep, "AstNodeCCall must be inside a procedure/CFunc/ForkItem");
 
         UINFO(9, "V3Timing: Processing CCall to " << funcp->name() << " in dependency graph\n");
-        new V3GraphEdge{&m_suspGraph, getSuspendDepVtx(funcp), getSuspendDepVtx(m_procp), P_CALL};
+        if (m_underWith) {
+            // Not awaited, so does not make the caller suspendable, see visit(AstWith)
+            m_withCallps.push_back(nodep);
+        } else {
+            new V3GraphEdge{&m_suspGraph, getSuspendDepVtx(funcp), getSuspendDepVtx(m_procp),
+                            P_CALL};
+        }
 
         new V3GraphEdge{&m_procGraph, getNeedsProcDepVtx(funcp), getNeedsProcDepVtx(m_procp),
                         P_CALL};
 
+        iterateChildren(nodep);
+    }
+    void visit(AstWith* nodep) override {
+        // The 'with' clause of an array method is a C++ lambda its method calls, which cannot
+        // await. A function suspends only through kill(), which returns at once unless it kills
+        // the calling process; that one then ends at its next suspension, in the same time step
+        // (IEEE 1800-2023 9.7). So such a function called here runs without being awaited.
+        VL_RESTORER(m_underWith);
+        m_underWith = true;
         iterateChildren(nodep);
     }
     void visit(AstForkItem* nodep) override {
@@ -465,6 +483,12 @@ public:
             if (hasFlags(depVtx.nodep(), T_SUSPENDER)) propagateFlags(&depVtx, T_SUSPENDER);
         }
 
+        // A 'with' clause, an expression, cannot run a timing control (IEEE 1800-2023 13.4.4)
+        for (AstNodeCCall* const callp : m_withCallps) {
+            UASSERT_OBJ(!hasFlags(callp->funcp(), T_SUSPENDER), callp,
+                        "'with' clause calling a function that may wait on a timing control");
+        }
+
         for (AstCFunc* const dpiExportp : m_dpiExports) {
             if (hasFlags(dpiExportp, T_SUSPENDEE) || hasFlags(dpiExportp, T_SUSPENDER)) {
                 ++m_suspendableExports;
@@ -541,6 +565,7 @@ class TimingControlVisitor final : public VNVisitor {
     AstScope* m_scopep = nullptr;  // Current scope
     AstActive* m_activep = nullptr;  // Current active
     AstNode* m_procp = nullptr;  // NodeProcedure/CFunc/ForkItem we're under
+    bool m_underWith = false;  // Under the 'with' clause of an array method, a C++ lambda
     bool m_hasProcess = false;  // True if current scope has a VlProcess handle available
     int m_forkCnt = 0;  // Number of forks inside a module
     bool m_underProcedure = false;  // True if we are under an always or initial
@@ -1049,6 +1074,11 @@ class TimingControlVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(stmtExprp), stmtExprp);
         }
     }
+    void visit(AstWith* nodep) override {
+        VL_RESTORER(m_underWith);
+        m_underWith = true;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeCCall* nodep) override {
         AstCFunc* const funcp = nodep->funcp();
 
@@ -1059,7 +1089,10 @@ class TimingControlVisitor final : public VNVisitor {
         }
 
         if (funcp->needsVlProcess()) m_hasProcess = true;
-        if (hasFlags(funcp, T_SUSPENDEE) && !nodep->user1SetOnce()) {  // If suspendable
+        // Not awaited in a 'with' clause, see TimingSuspendableVisitor::visit(AstWith)
+        if (hasFlags(funcp, T_SUSPENDEE) && m_underWith) nodep->inCallerProcess(true);
+        if (hasFlags(funcp, T_SUSPENDEE) && !m_underWith
+            && !nodep->user1SetOnce()) {  // If suspendable
             if (VN_IS(nodep, CNew)) {
                 if (VN_IS(nodep->dtypep(), VoidDType)) {
                     iterateChildren(nodep);
