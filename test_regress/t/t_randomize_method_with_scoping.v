@@ -123,13 +123,63 @@ class LocalExt extends LocalBase;
   endfunction
 endclass
 
+// A name qualified by a class or package scope is that scope's, not the randomized
+// object's member of the same name (IEEE 1800-2023 18.7)
+package scope_pkg;
+  int s = 11;
+endpackage
+class ScopeStatic;
+  static int s = 4;
+endclass
+class ScopeOwn;
+  rand int r;
+  int s = 100;
+  static int t = 3;
+endclass
+class ScopeCaller;
+  int s = 7;
+  function int doit(ScopeOwn o);
+    int ok = 1;
+    ok &= o.randomize() with { ScopeStatic::s == 4; r == ScopeStatic::s + 1; };
+    if (o.r != 5) $stop;
+    ok &= o.randomize() with { r == ScopeOwn::t; };
+    if (o.r != 3) $stop;
+    ok &= o.randomize() with { r == local::s; };
+    if (o.r != 7) $stop;
+    ok &= o.randomize() with { r == s; };
+    if (o.r != 100) $stop;
+    return ok;
+  endfunction
+endclass
+
+// A name qualified by the scope of the randomized object's class or a base is its member
+class ScopeBase;
+  rand int x;
+  constraint c_x {x inside {[0 : 100]};}
+endclass
+class ScopeDerived extends ScopeBase;
+  function int doit();
+    if (this.randomize() with { ScopeBase::x == 5; } != 1) $stop;
+    if (x != 5) $stop;
+    if (randomize() with { ScopeDerived::x == 6; } != 1) $stop;
+    return x;
+  endfunction
+endclass
+
 module t;
   SubC obj = new;
   LocalExt lext = new;
+  ScopeCaller scaller = new;
+  ScopeOwn sown = new;
+  ScopeDerived sderived = new;
 
   initial begin
     if (obj.doit != 1) $stop;
     if (lext.doit() != 2) $stop;
+    if (scaller.doit(sown) != 1) $stop;
+    if (sown.randomize() with { r == scope_pkg::s; } != 1) $stop;
+    if (sown.r != 11) $stop;
+    if (sderived.doit() != 6) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end
