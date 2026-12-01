@@ -5271,7 +5271,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
         // Recurse..., backward as must do packages before using packages
         iterateChildrenBackwardsConst(nodep);
     }
-    void visit(AstTypeTable*) override {}
+    void visit(AstTypeTable* nodep) override {
+        // A type parameter's value V3Param moved here still has a modport to link
+        for (AstNode* typep = nodep->typesp(); typep; typep = typep->nextp()) {
+            if (AstIfaceRefDType* const irefp = VN_CAST(typep, IfaceRefDType)) iterate(irefp);
+        }
+    }
     // True if nodep is declared directly in the current module or in a package
     bool isModuleScope(AstNode* nodep) const {
         // The symbol of a module below the top is that of its instance, as is the parent symbol
