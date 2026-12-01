@@ -93,6 +93,43 @@ class UniqueElemPacked;
   endfunction
 endclass
 
+// Arrays of member objects are members too, whole or beside singular members
+class UniqueElemLeaf;
+  rand bit [2:0] arr[3];
+endclass
+class UniqueElemMid;
+  rand UniqueElemLeaf l;
+  function new();
+    l = new;
+  endfunction
+endclass
+class UniqueElemMember;
+  rand UniqueElemLeaf a;
+  rand UniqueElemLeaf b;
+  rand UniqueElemMid m;
+  rand bit [2:0] own[2];
+  rand bit [2:0] s;
+  constraint objs_con {unique {a.arr, b.arr};}
+  constraint mixed_con {unique {m.l.arr, own, s};}
+
+  function new();
+    a = new;
+    b = new;
+    m = new;
+  endfunction
+  function bit check_unique();
+    foreach (a.arr[i]) begin
+      foreach (b.arr[j]) if (a.arr[i] == b.arr[j]) return 0;
+      foreach (a.arr[j]) if (i < j && a.arr[i] == a.arr[j]) return 0;
+    end
+    foreach (m.l.arr[i]) begin
+      if (m.l.arr[i] == s) return 0;
+      foreach (own[j]) if (m.l.arr[i] == own[j]) return 0;
+    end
+    return 1;
+  endfunction
+endclass
+
 // An element is also a member as an element of its array, so is never distinct from itself
 class UniqueElemOfArray;
   rand bit [3:0] d[];
@@ -142,6 +179,15 @@ module t;
         randomize_result = uep.randomize();
         `checkd(randomize_result, 1);
         `checkd(uep.check_unique(), 1);
+      end
+    end
+
+    begin
+      automatic UniqueElemMember uemb = new;
+      repeat (20) begin
+        randomize_result = uemb.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(uemb.check_unique(), 1);
       end
     end
 

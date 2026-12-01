@@ -126,6 +126,14 @@ public:
     }
     // Constraint items are lowered in place, so while lowered they are held in the declarations
     // of a temporary block. When lowered to statements, the block stands where these go.
+    // Whether 'dtypep' is an unpacked array of any kind, whose elements are members of a
+    // uniqueness constraint naming it
+    static bool isUniqueArrayDType(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        return VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+               || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
+               || VN_IS(dtypep, WildcardArrayDType);
+    }
     static AstBegin* newItemsHolderp(FileLine* fl, AstNode* itemsp) {
         AstBegin* const holderp = new AstBegin{fl, "[EditWrapper]", nullptr, false};
         holderp->addDeclsp(itemsp);
@@ -185,6 +193,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     // visit(AstConstraintExpr*), the only visit reaching a variable reference: the other
     // constraint items either move their expressions into one or never iterate them.
     std::set<std::string>* m_constraintVarsp = nullptr;
+    // Names recorded by a registration outside of any constraint that lists them
+    std::set<std::string> m_unlistedVars;
 
     class NestedAccessPath final {
         AstMemberRef* m_topNestedArrayMemberRefp
@@ -354,6 +364,17 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
     }
 
+    // Whether the member selected by 'memberRefp', and each handle selected on the way, is rand,
+    // so the member is solved, not state (IEEE 1800-2023 18.4)
+    static bool isRandomMemberPath(const AstMemberRef* memberRefp) {
+        const AstNode* nodep = memberRefp;
+        while (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
+            if (!refp->varp()->rand().isRandomizable()) return false;
+            nodep = refp->fromp();
+        }
+        const AstVarRef* const rootp = VN_CAST(nodep, VarRef);
+        return rootp && rootp->varp()->rand().isRandomizable();
+    }
     // Build full path for a MemberRef chain (e.g., "obj.l2.l3.l4")
     std::string buildMemberPath(const AstMemberRef* const memberRefp) {
         const AstNode* fromp = memberRefp->fromp();
@@ -2374,6 +2395,31 @@ class ConstraintExprVisitor final : public VNVisitor {
         // constraint expression, which needs an element count known at verilation time
         std::vector<std::string> smtExprs;
         for (AstNodeExpr* const itemp : nodep->rangespList()) {
+            if (AstMemberRef* const memberRefp = VN_CAST(itemp, MemberRef)) {
+                // An array of a member object, registered as by a member select in any other
+                // constraint, under the name of its path
+                if (m_wantSingle || !isRandomMemberPath(memberRefp)
+                    || SmtUtil::isUniqueArrayDType(
+                        memberRefp->varp()->dtypep()->skipRefp()->subDTypep())) {
+                    memberRefp->v3warn(E_UNSUPPORTED,
+                                       "Unsupported: Unique constraint on an array of a member "
+                                       "object that is not random, multidimensional or under "
+                                       "a condition.");
+                    continue;
+                }
+                const std::string name = buildMemberPath(memberRefp);
+                // Only a hard() constraint lists names
+                VL_RESTORER(m_constraintVarsp);
+                m_constraintVarsp = &m_unlistedVars;
+                iterate(memberRefp);
+                AstCMethodHard* const randUniqueCallp = new AstCMethodHard{
+                    fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE,
+                    new AstConst{fl, AstConst::String{}, name}};
+                randUniqueCallp->dtypep(nodep->findVoidDType());
+                randUniqueCallp->addPinsp(new AstConst{fl, *m_uniqueConstraintIdp});
+                setupStmtsp = AstNode::addNext(setupStmtsp, new AstStmtExpr{fl, randUniqueCallp});
+                continue;
+            }
             if (AstVarRef* const varRefp = VN_CAST(itemp, VarRef)) {
                 AstVar* const varp = varRefp->varp();
                 AstNodeModule* const varModp = VN_AS(varp->user2p(), NodeModule);
@@ -3142,12 +3188,11 @@ class SolverSmtLowering final : public V3SolverLowering {
             std::vector<AstNodeExpr*> exprItems;
             std::vector<AstNodeExpr*> arrayItems;
             for (AstNodeExpr* const rp : uniquep->rangespList()) {
-                if (const AstVarRef* const vrp = VN_CAST(rp, VarRef)) {
-                    // A container's elements are made distinct by rand_unique, not pairwise
-                    if (isUniqueArrayDType(vrp->varp()->dtypep())) {
-                        arrayItems.push_back(rp);
-                        continue;
-                    }
+                // A container's elements are made distinct by rand_unique, not pairwise
+                if ((VN_IS(rp, VarRef) || VN_IS(rp, MemberRef))
+                    && SmtUtil::isUniqueArrayDType(rp->dtypep())) {
+                    arrayItems.push_back(rp);
+                    continue;
                 }
                 exprItems.push_back(rp);
             }
@@ -3180,7 +3225,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             for (AstNodeExpr* const scalarp : exprItems) {
                 for (AstNodeExpr* const arrayp : arrayItems) {
                     const AstNodeDType* const elemDtp = arrayp->dtypep()->skipRefp()->subDTypep();
-                    if (isUniqueArrayDType(elemDtp)) {
+                    if (SmtUtil::isUniqueArrayDType(elemDtp)) {
                         scalarp->v3warn(E_UNSUPPORTED,
                                         "Unsupported: Unique constraint of a singular member "
                                         "with a multidimensional array.");
@@ -3206,14 +3251,6 @@ class SolverSmtLowering final : public V3SolverLowering {
                 VL_DO_DANGLING(scalarp->unlinkFrBack()->deleteTree(), scalarp);
             }
         }
-    }
-    // Whether 'dtypep' is an unpacked array of any kind, whose elements are members of a
-    // uniqueness constraint naming it
-    static bool isUniqueArrayDType(const AstNodeDType* dtypep) {
-        dtypep = dtypep->skipRefp();
-        return VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
-               || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
-               || VN_IS(dtypep, WildcardArrayDType);
     }
     void createRandomGenerator(AstClass* const classp) {
         if (classp->user3p()) return;
