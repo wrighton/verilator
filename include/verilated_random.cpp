@@ -754,30 +754,42 @@ void VlRandomVar::emitExtract(std::ostream& s, int i) const {
 void VlRandomVar::emitType(std::ostream& s) const { s << "(_ BitVec " << width() << ')'; }
 // A scalar var IS its only element, so "element j" is just the whole var.
 void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_name; }
-// Serialize the current runtime value as an SMT-LIB binary literal. Used by
-// randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
-// rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
+static uint64_t readVarValueU64(const void* datap, int width) {
+    if (width <= VL_BYTESIZE) return *static_cast<const CData*>(datap);
+    if (width <= VL_SHORTSIZE) return *static_cast<const SData*>(datap);
+    if (width <= VL_IDATASIZE) return *static_cast<const IData*>(datap);
+    if (width <= VL_QUADSIZE) return *static_cast<const QData*>(datap);
+    return 0;
+}
+
+// Serialize the current runtime value as an SMT-LIB literal. Used by randomize(null) to pin a
+// var via `(assert (= var #b...))`, and for the values of a frozen array in a unique
+// constraint. Binary (#b) rather than hex (#x) for a value of up to 64 bits sidesteps
+// SMT-LIB's hex-width-multiple-of-4 rule; a wider one is a concat of its words, whole words
+// in hex.
+static void emitBinaryLiteral(std::ostream& s, uint64_t value, int width) {
+    s << "#b";
+    for (int i = width - 1; i >= 0; --i) s << (((value >> i) & 1) ? '1' : '0');
+}
 void VlRandomVar::emitConcreteValue(std::ostream& s) const { emitConcreteElement(s, 0); }
 void VlRandomVar::emitConcreteElement(std::ostream& s, int j) const {
     const int w = width();
     const void* const dp = datap(j);
-    s << "#b";
-    for (int i = w - 1; i >= 0; --i) {
-        int bit = 0;
-        if (w <= VL_BYTESIZE) {
-            bit = (*static_cast<const CData*>(dp) >> i) & 1;
-        } else if (w <= VL_SHORTSIZE) {
-            bit = (*static_cast<const SData*>(dp) >> i) & 1;
-        } else if (w <= VL_IDATASIZE) {
-            bit = (*static_cast<const IData*>(dp) >> i) & 1;
-        } else if (w <= VL_QUADSIZE) {
-            bit = (*static_cast<const QData*>(dp) >> i) & 1;
-        } else {
-            const WDataInP wp = WDataInP::external(static_cast<const EData*>(dp));
-            bit = (wp[VL_BITWORD_E(i)] >> VL_BITBIT_E(i)) & 1;
-        }
-        s << (bit ? '1' : '0');
+    if (w <= VL_QUADSIZE) {
+        emitBinaryLiteral(s, readVarValueU64(dp, w), w);
+        return;
     }
+    const WDataInP wp = WDataInP::external(static_cast<const EData*>(dp));
+    const int words = VL_WORDS_I(w);
+    s << "(concat ";
+    emitBinaryLiteral(s, wp[words - 1], w - (words - 1) * VL_EDATASIZE);
+    for (int i = words - 2; i >= 0; --i) {
+        s << " #x";
+        for (int shift = VL_EDATASIZE - 4; shift >= 0; shift -= 4) {
+            s << "0123456789abcdef"[(wp[i] >> shift) & 0xf];
+        }
+    }
+    s << ')';
 }
 int VlRandomVar::totalWidth() const { return m_width; }
 // True if val is "#b/#o/#x/#h" followed by digits legal for that base
@@ -935,14 +947,6 @@ void VlRandomizer::emitRandcExclusions(std::ostream& os) const {
             }
         }
     }
-}
-
-static uint64_t readVarValueU64(const void* datap, int width) {
-    if (width <= VL_BYTESIZE) return *static_cast<const CData*>(datap);
-    if (width <= VL_SHORTSIZE) return *static_cast<const SData*>(datap);
-    if (width <= VL_IDATASIZE) return *static_cast<const IData*>(datap);
-    if (width <= VL_QUADSIZE) return *static_cast<const QData*>(datap);
-    return 0;
 }
 
 void VlRandomizer::recordRandcValues() {
