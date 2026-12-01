@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 // A property of more states than the attempts of an assertion are told apart by is still
-// lowered, with a note
+// lowered, with a note, also a sequence of a cover sequence
 
 module t (
     input clk
@@ -25,4 +25,5 @@ module t (
 
   assert property (@(posedge clk) a [= 1:40] ##1 b [= 1:40] |-> c)
   else $display("fail");
+  cover sequence (@(posedge clk) b [+] ##1 (a ##1 c) [* 40]);
 endmodule
