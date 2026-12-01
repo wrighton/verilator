@@ -69,6 +69,16 @@ class IndexOnly;
   }
 endclass
 
+// Reading only the index and the size of a row, which is not an element of the array, for the
+// rows a shrinking array drops
+class RowSize;
+  rand bit [6:0] d[][];
+  constraint c {
+    d.size() == 1;
+    foreach (d[i]) d[i].size() == 2 - i;
+  }
+endclass
+
 // Reading only the index in a conjunct of an integral type, holding where it is not zero: wider
 // than one bit, so left as it is (a guard on the width, holding also without the gating)
 class IndexValue;
@@ -124,6 +134,7 @@ module t;
     automatic Rows rw = new;
     automatic Nested ns = new;
     automatic IndexOnly io = new;
+    automatic RowSize rs = new;
     automatic IndexValue iv = new;
     automatic bit [30:0] sq[$];
     automatic bit [6:0] blank[$];
@@ -162,6 +173,11 @@ module t;
       `checkd(ok, 1);
       `checkd(io.q.size(), 1);
       `checkd(io.d.size(), 1);
+      rs.d = new[4];
+      ok = rs.randomize();
+      `checkd(ok, 1);
+      `checkd(rs.d.size(), 1);
+      `checkd(rs.d[0].size(), 2);
       iv.q = '{42};
       ok = iv.randomize();
       `checkd(ok, 1);
