@@ -11,8 +11,9 @@
 
 // An implication into 'b throughout s' passes where its antecedent does not hold, vacuously
 // (IEEE 1800-2023 16.12.7), or where b holds on every tick of a match of s (16.9.9), also the
-// last, once per attempt (16.14.1); a cover counts the nonvacuous passes (16.14.3). Each check is
-// the number of attempts passing or failing, with VACUOUS_OFF under $assertvacuousoff.
+// last, once per attempt (16.14.1); the pass statement of a cover runs as the pass action, and its
+// coverage counts the nonvacuous passes (16.14.3). Each check is the number of attempts passing
+// or failing, with VACUOUS_OFF under $assertvacuousoff.
 module t (
     input clk
 );
@@ -59,8 +60,8 @@ module t (
       `checkd(fails[0], 68);
       `checkd(fails[1], 65);
       `checkd(fails[2], 85);
-      `checkd(covers[0], 27);
-      `checkd(covers[1], 29);
+      `checkd(covers[0], passes[0]);
+      `checkd(covers[1], passes[1]);
       $write("*-* All Finished *-*\n");
       $finish;
     end
