@@ -4492,6 +4492,10 @@ class AssertVisitor final : public VNVisitor {
 
         bool selfDestruct = false;
         bool passspGated = false;
+        // The coverage of a cover of no pass statement, which can add the count of its matches
+        AstCoverInc* countedCovincp = nullptr;
+        // The coverage of a cover with a pass statement, which counts its matches one at a time
+        AstCoverInc* matchCovincp = nullptr;
         // The pass statement of a cover for its vacuous successes, with no coverage credit
         AstNodeStmt* coverVacuousPasssp = nullptr;
         const AstCover* const coverp = VN_CAST(nodep, Cover);
@@ -4552,8 +4556,13 @@ class AssertVisitor final : public VNVisitor {
                     }
                     passspGated = true;
                     passsp = AstNode::addNext(creditsp, passsp);
+                    // Counted once for each match, staying at its maximum, see below
+                    if (!deferred) matchCovincp = covincp;
                 } else {
                     passsp = creditsp;
+                    // A cover sequence of no pass statement adds its matches of a tick at once,
+                    // see below; not one traced, whose trace counts them one at a time
+                    if (!deferred && !covincp->nextp()) countedCovincp = covincp;
                 }
             }
         } else if (VN_IS(nodep, Assert) || VN_IS(nodep, AssertIntrinsic)) {
@@ -4669,9 +4678,16 @@ class AssertVisitor final : public VNVisitor {
             if (passsp) passsp = V3AssertCommon::newSpawnedAction(passsp);
             if (failsp) failsp = V3AssertCommon::newSpawnedAction(failsp);
         }
-        if (coverp && matchCountp && passsp) {
+        if (coverp && matchCountp && passsp && countedCovincp) {
+            // Without a pass statement, the coverage adds the matches of the tick, as one
+            countedCovincp->countp(matchCountp->unlinkFrBack());
+        } else if (coverp && matchCountp && passsp) {
             // Convert the match count into a loop that decrements a temporary variable until it
-            // reaches zero.
+            // reaches zero, so the pass statement runs once for each match. Its coverage adds
+            // one each time, staying at its maximum as the count of the matches at once does.
+            if (matchCovincp) {
+                matchCovincp->countp(new AstConst{flp, AstConst::WidthedValue{}, 32, 1});
+            }
             matchCountp->unlinkFrBack();
             AstVar* const remainingp = new AstVar{
                 flp, VVarType::MODULETEMP, m_matchCountNames.get(""), matchCountp->dtypep()};
