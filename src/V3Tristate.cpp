@@ -2275,7 +2275,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
         AstVar* outVarp = nullptr;  // output __out var
-        bool ifaceTristate = false;  // Interface var known to be tristate (set when the
+        bool ifaceTristate = false;  // Interface var, or net of a module resolved as one
+                                     // (netContrib), known to be tristate (set when the
                                      // interface module is processed). Lets a module that
                                      // drives this var across hierarchy with a plain (non-Z)
                                      // assign be recognised as a tristate contributor even
@@ -2285,6 +2286,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool portContrib = false;  // Input port of a module driven across hierarchy: its
                                    // connection is one more driver, resolved with the others
                                    // as an interface net's (combineIfaceContribs)
+        bool netContrib = false;  // Net of a module, driven there and across hierarchy: its
+                                  // drivers resolve as an interface net's do
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
         VStrength pullStrength = VStrength::PULL;  // Weakest strength of the pulls
         VStrength outStrength = VStrength::STRONG;  // Strength of a port's drivers, for the
@@ -2528,6 +2531,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Retain first-discovery order instead of iterating the unordered lookup map.
     // No absolute address-independent traversal order is claimed here.
     std::vector<AstVar*> m_ifaceContribVarps;
+    // Slot (enable, value) of a net of a module for each module driving it and strength
+    std::map<std::tuple<const AstVar*, const AstNodeModule*, int>, std::pair<AstVar*, AstVar*>>
+        m_netContribSlots;
     // Drivers of an interface net that decide whether its own drivers become contributions
     struct IfaceOwn final {
         std::vector<AstNodeAssign*> driverps;  // Its own drivers (see file header)
@@ -4238,12 +4244,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             // Figure out if this var needs tristate expanded.
             if (m_tgraph.isTristate(invarp)) {
                 // Check if the var is owned by a different module (cross-module reference).
-                // For interface vars and input ports driven across hierarchy (portContrib)
-                // this is expected; for other vars of regular modules it's unsupported.
+                // For interface vars, input ports driven across hierarchy (portContrib) and nets
+                // driven in their module and across hierarchy (netContrib) this is expected; for
+                // other vars of regular modules it's unsupported.
                 AstNodeModule* const ownerModp = varModulep(invarp);
                 const bool isCrossModule = ownerModp && ownerModp != nodep;
-                const bool isIfaceTri
-                    = isCrossModule && (VN_IS(ownerModp, Iface) || m_varAux(invarp).portContrib);
+                const bool isIfaceTri = isCrossModule
+                                        && (VN_IS(ownerModp, Iface) || m_varAux(invarp).portContrib
+                                            || m_varAux(invarp).netContrib);
 
                 if (isCrossModule && !isIfaceTri) {
                     // Hierarchical writes to non-interface module tri wires are unsupported
@@ -4277,16 +4285,21 @@ class TristateVisitor final : public TristateBaseVisitor {
                                     "Interface driver without a resolved scope path");
                         partitions[xrefp->resolvedDotted()].push_back(rs);
                     }
+                    // A net of a module (netContrib) is reached through no modport
+                    const bool netContrib = m_varAux(invarp).netContrib;
                     for (auto& kv : partitions) {
                         insertTristatesSignal(nodep, invarp, &kv.second, true, kv.first,
-                                              findModportForDotted(nodep, kv.first));
+                                              netContrib ? nullptr
+                                                         : findModportForDotted(nodep, kv.first));
                     }
-                } else if (VN_IS(nodep, Iface) && !invarp->isIO()) {
-                    // Local driver in an interface module - use contribution mechanism
-                    // so it can be combined with any external drivers later. Record that
-                    // this interface net is tristate, so a module that drives it across
-                    // hierarchy with a plain (non-Z) assign is also routed through the
-                    // contribution mechanism (its own graph has no Z to mark it tristate).
+                } else if ((VN_IS(nodep, Iface) || m_varAux(invarp).netContrib)
+                           && !invarp->isIO()) {
+                    // Local driver in an interface module, or of a net driven across hierarchy
+                    // too (netContrib) - use contribution mechanism so it can be combined with
+                    // any external drivers later. Record that this net is tristate, so a module
+                    // that drives it across hierarchy with a plain (non-Z) assign is also routed
+                    // through the contribution mechanism (its own graph has no Z to mark it
+                    // tristate).
                     m_varAux(invarp).ifaceTristate = true;
                     insertTristatesSignal(nodep, invarp, refsp, true, "", nullptr);
                 } else {
@@ -4632,8 +4645,19 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         AstNodeModule* const ifaceModp = varModulep(invarp);
         UASSERT_OBJ(ifaceModp, invarp, "Interface contribution without owning module");
-        ++m_statIfacePairs;
         FileLine* const fl = invarp->fileline();
+        // A net of a module (netContrib) has one slot per module driving it and strength,
+        // which that module's drivers of its instances write, so slots grow linearly, not
+        // with the instances times their drivers
+        std::pair<AstVar*, AstVar*>* netSlotp = nullptr;
+        if (m_varAux(invarp).netContrib) {
+            netSlotp = &m_netContribSlots[std::make_tuple(invarp, nodep, strength.m_e)];
+        }
+        if (netSlotp && netSlotp->first) {
+            addNetContribWrites(fl, nodep, dotted, *netSlotp, outVarp, enVarp);
+            return;
+        }
+        ++m_statIfacePairs;
         const string name = invarp->name() + "__VtriContrib" + cvtToStr(contribs.size());
         // These slots exist in every instance of the template, including idle siblings.
         // Bit-packed enables reset explicitly to zero even under randomized X initialization.
@@ -4660,6 +4684,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         nodep->addStmtsp(new AstAlways{outp});
         nodep->addStmtsp(new AstAlways{enp});
         contribs.push_back({strength, contribEnp, contribOutp});
+        if (netSlotp) *netSlotp = std::make_pair(contribEnp, contribOutp);
+    }
+    // Write a slot (enable, value) of a net of a module through dotted from module modp
+    static void addNetContribWrites(FileLine* fl, AstNodeModule* modp, const string& dotted,
+                                    const std::pair<AstVar*, AstVar*>& slot, AstVar* outVarp,
+                                    AstVar* enVarp) {
+        AstAssignW* const outp
+            = new AstAssignW{fl, new AstVarXRef{fl, slot.second, dotted, VAccess::WRITE},
+                             new AstVarRef{fl, outVarp, VAccess::READ}};
+        AstAssignW* const enp
+            = new AstAssignW{fl, new AstVarXRef{fl, slot.first, dotted, VAccess::WRITE},
+                             new AstVarRef{fl, enVarp, VAccess::READ}};
+        outp->user2Or(U2_BOTH);
+        enp->user2Or(U2_BOTH);
+        modp->addStmtsp(new AstAlways{outp});
+        modp->addStmtsp(new AstAlways{enp});
     }
 
     static void addIfaceRank(IfaceExportContext& ctx, const VStrength strength,
@@ -8415,6 +8455,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             // created its __en) tristate here. Interface nets and input ports driven across
             // hierarchy collect the driver as a contribution; another non-interface
             // cross-module tri driver is rejected (E_UNSUPPORTED) later in insertTristates.
+            // A net driven in its module and across hierarchy (netContrib) is tristate wherever
+            // it is written, as all its drivers are contributions
+            if (nodep->access().isWriteOrRW() && m_varAux(nodep->varp()).netContrib) {
+                m_tgraph.setTristate(nodep->varp());
+            }
             if (nodep->access().isWriteOrRW() && VN_IS(nodep, VarXRef)
                 && (m_varAux(nodep->varp()).ifaceTristate || m_varAux(nodep->varp()).portContrib
                     || (nodep->varp()->user1p()
@@ -9556,10 +9601,25 @@ public:
                 }
             });
         });
+        // A net of a module driven both there and across hierarchy resolves its drivers as an
+        // interface net does, each a contribution (IEEE 1800-2023 28.12). Not an unpacked array,
+        // whose drivers stay as they are.
+        std::unordered_set<AstVar*> localWrittenps;
+        std::unordered_set<AstVar*> xrefWrittenps;
         // A z written across hierarchy to an interface net makes it tristate for every module
         // driving it, so record those nets before any module is processed; a module driving
         // the net with a plain assign may come before the one writing the z
         nodes.foreach([&](const AstNodeAssign* assp) {
+            if (VN_IS(assp, AssignW)) {
+                assp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (!refp->access().isWriteOrRW()) return;
+                    if (VN_IS(refp, VarXRef)) {
+                        xrefWrittenps.emplace(refp->varp());
+                    } else {
+                        localWrittenps.emplace(refp->varp());
+                    }
+                });
+            }
             // A force is no driver: its value is paired with the read state by the force
             if (VN_IS(assp, AssignForce) || !zReachesValue(assp->rhsp())) return;
             assp->lhsp()->foreach([&](const AstVarXRef* xrefp) {
@@ -9573,6 +9633,83 @@ public:
                 }
             });
         });
+        // A net that a module of several instances writes across hierarchy, other than through
+        // a cell of its own, is written by all of them through the one driver of that module, so
+        // keeps its drivers as they are. The instances of a module are those of the modules
+        // instantiating it, each level after the ones above it.
+        std::vector<const AstNodeModule*> modps;
+        for (const AstNode* nodep = netlistp->modulesp(); nodep; nodep = nodep->nextp()) {
+            modps.push_back(VN_AS(nodep, NodeModule));
+        }
+        std::stable_sort(modps.begin(), modps.end(),
+                         [](const AstNodeModule* ap, const AstNodeModule* bp) {
+                             return ap->level() < bp->level();
+                         });
+        std::unordered_map<const AstNodeModule*, uint64_t> instanceCounts;
+        instanceCounts[netlistp->topModulep()] = 1;
+        for (const AstNodeModule* const modp : modps) {
+            const uint64_t count = instanceCounts[modp];
+            modp->foreach([&](const AstCell* cellp) { instanceCounts[cellp->modp()] += count; });
+        }
+        std::unordered_set<const AstVar*> sharedWrittenps;
+        // Each net written across hierarchy: the modules writing it, and the paths they do
+        std::unordered_map<const AstVar*, std::unordered_set<const AstNodeModule*>> writerModps;
+        std::unordered_map<const AstVar*, std::unordered_set<std::string>> writerPaths;
+        std::unordered_set<std::string> topNames;  // Instances of the top level
+        netlistp->topModulep()->foreach(
+            [&](const AstCell* cellp) { topNames.emplace(cellp->name()); });
+        for (const AstNodeModule* const modp : modps) {
+            const bool several = instanceCounts[modp] > 1;
+            // An instance in a generate block is named by the path to it
+            std::unordered_set<std::string> cellNames;
+            if (several) {
+                modp->foreach([&](const AstCell* cellp) { cellNames.emplace(cellp->name()); });
+            }
+            const auto ownCell = [&](const std::string& dotted) {
+                std::string name;
+                size_t pos = 0;
+                while (true) {
+                    const size_t dot = dotted.find('.', pos);
+                    if (!name.empty()) name += "__DOT__";
+                    name += dotted.substr(pos, dot - pos);
+                    if (cellNames.count(name)) return true;
+                    if (dot == std::string::npos) return false;
+                    pos = dot + 1;
+                }
+            };
+            modp->foreach([&](const AstAssignW* assp) {
+                assp->lhsp()->foreach([&](const AstVarXRef* xrefp) {
+                    const std::string& dotted = xrefp->dotted();
+                    if (several && !ownCell(dotted)) sharedWrittenps.emplace(xrefp->varp());
+                    writerModps[xrefp->varp()].emplace(modp);
+                    writerPaths[xrefp->varp()].emplace(
+                        topNames.count(dotted.substr(0, dotted.find('.'))) ? dotted : "");
+                });
+            });
+        }
+        // So does one that several modules write, each with a slot in every instance of it,
+        // unless through one path from the top, all writing the one instance
+        for (const auto& it : writerModps) {
+            if (it.second.size() < 2) continue;
+            const std::unordered_set<std::string>& paths = writerPaths.at(it.first);
+            if (paths.size() > 1 || paths.count("")) sharedWrittenps.emplace(it.first);
+        }
+        // A net connected to a port of an instance, which would take its value but not its
+        // enable, keeps its drivers as they are too
+        std::unordered_set<const AstVar*> pinNetps;
+        nodes.foreach([&](const AstPin* pinp) {
+            if (!pinp->exprp()) return;
+            pinp->exprp()->foreach(
+                [&](const AstNodeVarRef* refp) { pinNetps.emplace(refp->varp()); });
+        });
+        for (AstVar* const varp : xrefWrittenps) {
+            if (localWrittenps.count(varp) && !sharedWrittenps.count(varp) && !pinNetps.count(varp)
+                && varp->isNet() && !varp->isIO() && !varp->isWiredNet()
+                && varp->dtypep()->skipRefp()->isIntegralOrPacked()
+                && !VN_IS(findParentModule(varp), Iface)) {
+                m_varAux(varp).netContrib = true;
+            }
+        }
         // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
         for (AstNode* const nodep : netlistp->modulespList()) {

@@ -1,18 +1,86 @@
-%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:43:16: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'bus'
-                                                  : ... note: In instance 't'
-   43 |   assign u_sub.bus = hier_we ? 8'hBB : 8'hzz;
-      |                ^~~
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:102:18: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                   : ... note: In instance 't.u_ifw2'
+  102 |   assign t.u_ifl.q = we ? 1'b1 : 1'bz;
+      |                  ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:49:18: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'io'
-                                                  : ... note: In instance 't'
-   49 |   assign u_inout.io = 1'b1;
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:95:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                 : ... note: In instance 't.u_ifl'
+   95 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:83:19: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                  : ... note: In instance 't.u_ip2.w'
+   83 |   assign t.u_inst.q = we ? 1'b1 : 1'bz;
+      |                   ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:76:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                 : ... note: In instance 't.u_inst'
+   76 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:68:25: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                  : ... note: In instance 't.g_param[1].w'
+   68 |   assign t.g_param[I].u.q = we ? 1'b1 : 1'bz;
+      |                         ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:59:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                 : ... note: In instance 't.g_param[1].u'
+   59 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:141:12: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                   : ... note: In instance 't.u_rel_b'
+  141 |   assign u.q = we ? 1'b1 : 1'bz;
+      |            ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:126:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                  : ... note: In instance 't.u_rel_b.u'
+  126 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:134:12: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                   : ... note: In instance 't.u_rel_a'
+  134 |   assign u.q = we ? 1'b1 : 1'bz;
+      |            ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:38:21: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                  : ... note: In instance 't.u_sw2'
+   38 |   assign t.u_shared.q = we ? 1'b1 : 1'bz;
+      |                     ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:31:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                 : ... note: In instance 't.u_shared'
+   31 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:161:17: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'p'
+                                                   : ... note: In instance 't'
+  161 |   assign u_port.p = port_e ? 1'b1 : 1'bz;
+      |                 ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:164:16: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'v'
+                                                   : ... note: In instance 't'
+  164 |   assign u_var.v = var_e ? 1'b1 : 1'bz;
+      |                ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:170:18: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                   : ... note: In instance 't'
+  170 |   assign u_xonly.q = xonly_a ? 1'b1 : 1'bz;
+      |                  ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:178:16: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'q'
+                                                   : ... note: In instance 't'
+  178 |   assign u_pin.q = pin_e ? 1'b1 : 1'bz;
+      |                ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:185:18: Unsupported tristate construct: hierarchical driver of non-interface tri signal: 'io'
+                                                   : ... note: In instance 't'
+  185 |   assign u_inout.io = 1'b1;
       |                  ^~
-%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:23:13: Unsupported tristate construct (in graph; not converted): VAR 'bus'
-                                                  : ... note: In instance 't.u_sub'
-   23 |   tri [7:0] bus;
-      |             ^~~
-%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:29:16: Unsupported tristate construct (in graph; not converted): VAR 'io'
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:109:16: Unsupported tristate construct (in graph; not converted): VAR 'p'
+                                                   : ... note: In instance 't.u_port'
+  109 |     inout wire p
+      |                ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:118:9: Unsupported tristate construct (in graph; not converted): VAR 'v'
+                                                  : ... note: In instance 't.u_var'
+  118 |   logic v;
+      |         ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:145:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                  : ... note: In instance 't.u_xonly'
+  145 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:50:8: Unsupported tristate construct (in graph; not converted): VAR 'q'
+                                                 : ... note: In instance 't.u_pin'
+   50 |   wire q;
+      |        ^
+%Error-UNSUPPORTED: t/t_tri_hier_ref_unsup.v:19:16: Unsupported tristate construct (in graph; not converted): VAR 'io'
                                                   : ... note: In instance 't.u_inout'
-   29 |     inout wire io
+   19 |     inout wire io
       |                ^~
 %Error: Exiting due to
