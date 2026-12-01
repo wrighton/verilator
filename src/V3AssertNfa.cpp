@@ -3044,7 +3044,10 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
     // The live values reach a node from which their cycle is unknown; a later read is reported
     void untimeValues(AstNode* const nodep, const char* const whatp) {
         bool fromAntecedent = false;
-        for (const auto& itr : m_values) fromAntecedent |= itr.second.inAntecedent;
+        for (const auto& itr : m_values) {
+            const Value& value = itr.second;
+            if (value.inAntecedent) fromAntecedent = true;
+        }
         for (const auto& itr : m_values) {
             setState(itr.first,
                      State{State::UNTIMED, m_operand, Untimed{nodep, whatp, fromAntecedent}});
@@ -3351,9 +3354,11 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
             }
             AstAssign* const assignp = VN_AS(itemp, Assign);
             std::vector<AstRand*> randps;
-            VL_RESTORER(m_randpsp);
-            m_randpsp = &randps;
-            iterateAndNextNull(assignp->rhsp());
+            {
+                VL_RESTORER(m_randpsp);
+                m_randpsp = &randps;
+                iterateAndNextNull(assignp->rhsp());
+            }
             if (m_failed) return;
             AstNodeExpr* const valuep = assignp->rhsp();
             VIsCached::clearCacheTree();  // Reads lowered above change its purity
