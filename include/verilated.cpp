@@ -1054,8 +1054,8 @@ std::string _vl_vsformat_time(std::string& tmp, T ld, int timeunit, bool left,
         // A real time carries its own fraction, so every requested digit comes from it.
         // Powers of ten up to 10**17 are exact doubles, so scaling by one rounds only once.
         const int shift = timeunit - userUnits;  // -17..17
-        const double scaled
-            = shift < 0 ? ld / vl_time_multiplier(-shift) : ld * vl_time_multiplier(shift);
+        const double multiplier = vl_time_multiplier(std::abs(shift));
+        const double scaled = shift < 0 ? ld / multiplier : ld * multiplier;
         digits = _vl_snprintf_string(tmp, "%.*f%s", precision, scaled, suffix.c_str());
     }
 
