@@ -845,7 +845,12 @@ class DelayedAnalysis final : public DelayedBase {
                                   AstNodeExpr* refp) {
         if (!targetInfop) return;  // Not a target of an NBA
         targetInfop->m_mixed = true;
-        // Only blocking writes in combinational logic are racy with respect to NBAs
+        // Only blocking writes in combinational logic are racy with respect to NBAs. A release
+        // or deassign keeping the value is of a procedural continuous assignment, which ends
+        // there, not a blocking assignment (IEEE 1800-2023 10.6), so an NBA after it updates
+        // the variable.
+        const AstNodeVarRef* const vrefp = VN_CAST(refp, NodeVarRef);
+        if (vrefp && vrefp->releaseWrite()) return;
         if (vtxp->m_comb) targetInfop->m_combBlkRefps.push_back(refp);
     }
 
