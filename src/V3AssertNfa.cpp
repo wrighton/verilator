@@ -2540,6 +2540,16 @@ private:
         if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
             return alternative(build(orp->lhsp()), build(orp->rhsp()));
         }
+        if (const AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
+            if (!isBooleanLeaf(throughp->lhsp())) {
+                m_failed = true;
+                return {};
+            }
+            // b throughout s is b[*0:$] intersect s (IEEE 1800-2023 16.9.9), so also matches
+            // where s matches empty
+            return product(repeat(boolean(throughp->lhsp(), false), 0, 0, true),
+                           build(throughp->rhsp()), false);
+        }
         if (const AstSIntersect* const isectp = VN_CAST(nodep, SIntersect)) {
             Nfa nfa = product(build(isectp->lhsp()), build(isectp->rhsp()), false);
             // Of operands with no common length, a product with no match (IEEE 1800-2023 16.9.6)
@@ -6254,6 +6264,17 @@ class AssertNfaVisitor final : public VNVisitor {
         return foundp;
     }
     static bool needsAttemptGroups(const PropertyParts& parts, bool hasPassAction, bool isCover) {
+        // A throughout over a multi-cycle sequence after a ranged delay, whose candidates the
+        // merged automaton fails apart (IEEE 1800-2023 16.9.9), which the lowering per attempt
+        // did not take folded
+        if (!parts.isFollowedBy && parts.seqExprp->exists([](const AstSExpr* sexprp) {
+                const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+                const AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+                return delayp && delayp->isRangeDelay() && throughp
+                       && hasMultiCycleExpr(throughp->rhsp());
+            })) {
+            return true;
+        }
         // A property if/else of an until branch, whose wait the merged automaton shares between
         // the attempts (IEEE 1800-2023 16.12.8, 16.12.12)
         if (!parts.isFollowedBy && ifUntilp(parts.seqExprp)) return true;
@@ -6477,10 +6498,14 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool abortWaits = groupAbortp && groupAbortp->propp()->exists([](const AstNode* np) {
             return unboundedWait(np);
         });
+        // An abort over a throughout, whose candidates of an attempt are threads apart that the
+        // automaton fails each of
+        const bool abortThroughout
+            = groupAbortp && abortedp->exists([](const AstSThroughout*) { return true; });
         const bool abortGroups
             = groupAbortp && !negated
               && (VN_IS(assertp, Assert)
-                      ? nestedAborts || !countsAbortAttempts(groupAbortp)
+                      ? nestedAborts || abortThroughout || !countsAbortAttempts(groupAbortp)
                       : coversProperty(assertp)
                             && (nestedAborts || !countsAbortAttempts(groupAbortp)
                                 || abortMatchesApart(groupAbortp)));
@@ -6505,7 +6530,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // for the vacuous successes of its attempts, which run its pass statement too.
         if (!propertyControlp
             && (negated ? negatedGroups(groupParts)
-                        : (abortGroups && (nestedAborts || abortWaits))
+                        : (abortGroups && (nestedAborts || abortWaits || abortThroughout))
                               || needsAttemptGroups(groupParts, assertp->passsp() != nullptr,
                                                     coverp != nullptr))
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
