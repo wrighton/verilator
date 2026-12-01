@@ -3196,6 +3196,9 @@ private:
         uint32_t m_first;  // First obligation, in the threads of the obligations
         uint32_t m_obligations;  // Number of obligations, of ascending threads
         bool m_matched;  // The antecedent matched
+        // Of the attempts, those started with the fail action off, which an action control
+        // applies to from their start (IEEE 1800-2023 20.11)
+        QData m_failOffCount;
     };
     // The transitions of the automata on one tick
     struct Tick final {
@@ -3222,13 +3225,14 @@ private:
     QData m_stepAtoms = 0;
     bool m_stepStart = false;
     bool m_stepKeep = false;
+    bool m_stepFailOn = false;
     Tick m_tick{};  // Transitions on the atoms of the last step
     QData m_tickAtoms = 0;  // Atoms of m_tick
     const QData* m_tickTablep = nullptr;  // Table of m_tick, if any
 
     // METHODS
     void stepTable(const VlAssertAttempts& cur, const QData* tablep, QData atoms, bool start,
-                   bool keep);
+                   bool keep, bool failOn);
     void stepGroup(const Tick& tick, const Group& from, const QData* obligationsp);
     void stepMerged(const Tick& tick, const VlAssertAttempts& cur, QData antecedentStart,
                     bool start, bool keep);
@@ -3244,11 +3248,11 @@ private:
 public:
     // Set this to the attempts of cur after one tick, where the atom bits of the guards hold as
     // in atoms. The table holds the automata, see V3AssertNfa. A new attempt starts if start,
-    // the attempts of cur continue if keep.
+    // with the fail action on if failOn, the attempts of cur continue if keep.
     template <std::size_t N_Depth>
     void step(const VlAssertAttempts& cur, const VlUnpacked<QData, N_Depth>& table, QData atoms,
-              bool start, bool keep) {
-        stepTable(cur, table.data(), atoms, start, keep);
+              bool start, bool keep, bool failOn) {
+        stepTable(cur, table.data(), atoms, start, keep, failOn);
     }
     // Take the attempts of next; true the first time they merge different states
     bool commit(const VlAssertAttempts& next) {
@@ -3264,6 +3268,9 @@ public:
     IData fails() const { return m_fails; }
     IData passes() const { return m_passes; }
     IData nonvacuousPasses() const { return m_nonvacuousPasses; }
+    // Attempts with an obligation pending, of those started with the fail action on, which fail
+    // at the end of simulation if strong
+    IData pendingObligationAttempts() const;
 };
 
 //===================================================================
