@@ -385,7 +385,6 @@ class SvaNfaBuilder final {
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
-    bool m_afterRangeDelay = false;  // Building the sequence after a ranged delay
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
     // A cover only records matches, so a pending obligation at $finish is not a failure
     bool m_noEosFailure = false;
@@ -793,8 +792,6 @@ class SvaNfaBuilder final {
 
         // Multi-cycle RHS: recurse (only plain boolean is returned as finalCondp).
         if (exprp->isMultiCycleSva()) {
-            VL_RESTORER(m_afterRangeDelay);
-            m_afterRangeDelay = m_afterRangeDelay || delayp->isRangeDelay();
             const BuildResult result = buildExpr(exprp, currentp, isTopLevelStep);
             if (result.valid()) addFiniteRangeReject(rangeRejectInfo, result, flp);
             return result;
@@ -1293,6 +1290,86 @@ class SvaNfaBuilder final {
         return true;
     }
 
+public:
+    // Most ticks of a sequence that a throughout over it after a ranged delay is folded into
+    static constexpr int MAX_THROUGHOUT_FOLD_TICKS = 32;
+    // Fold each `g throughout s` after a ranged delay under nodep, with g a plain boolean, into
+    // a sequence matching on the same ticks (IEEE 1800-2023 16.9.9), as without the delay, the
+    // matches of the candidates of an attempt telling it apart: `x && g` of a boolean x,
+    // `(x && g)[*m:n]` of a consecutive repetition of one, and of a fixed-length sequence of
+    // plain booleans of fewer than MAX_THROUGHOUT_FOLD_TICKS ticks, with no repetition, the
+    // sequence with g conjoined into the checks of each of its ticks
+    static void foldRangeThroughouts(AstNode* nodep) {
+        std::vector<AstSThroughout*> throughps;
+        nodep->foreach([&](AstSExpr* sexprp) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (!delayp || !delayp->isRangeDelay()) return;
+            AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+            if (throughp && isPlainBoolean(throughp->lhsp())) throughps.push_back(throughp);
+        });
+        for (AstSThroughout* const throughp : throughps) foldRangeThroughout(throughp);
+    }
+
+private:
+    // Fold one `g throughout s`, see foldRangeThroughouts, unless s does not fit
+    static void foldRangeThroughout(AstSThroughout* throughp) {
+        FileLine* const flp = throughp->fileline();
+        AstNodeExpr* const guardp = throughp->lhsp();
+        AstNodeExpr* const seqp = throughp->rhsp();
+        const auto newAndp = [&](AstNodeExpr* condp) {
+            AstNodeExpr* const andp
+                = new AstLogAnd{flp, condp->cloneTreePure(false), guardp->cloneTreePure(false)};
+            andp->dtypeSetBit();
+            return andp;
+        };
+        AstNodeExpr* foldedp = nullptr;
+        if (isPlainBoolean(seqp)) {
+            foldedp = newAndp(seqp);
+        } else if (AstSConsRep* const repp = VN_CAST(seqp, SConsRep)) {
+            if (!isPlainBoolean(repp->exprp())) return;
+            AstSConsRep* const newRepp = repp->cloneTree(false);
+            AstNodeExpr* const exprp = newRepp->exprp();
+            exprp->replaceWith(newAndp(exprp));
+            VL_DO_DANGLING(exprp->deleteTree(), exprp);
+            foldedp = newRepp;
+        } else {
+            if (!VN_IS(seqp, SExpr) || seqp->exists([](const AstNode* np) {
+                    return VN_IS(np, SConsRep) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep);
+                })) {
+                return;
+            }
+            std::map<int, std::vector<AstNodeExpr*>> checks;
+            if (!flattenFixedSeq(seqp, 0, checks)) return;
+            for (const auto& offsetChecks : checks) {
+                for (const AstNodeExpr* const leafp : offsetChecks.second) {
+                    if (!isPlainBoolean(leafp)) return;
+                }
+            }
+            const int length = fixedLength(seqp);
+            if (length < 0 || length >= MAX_THROUGHOUT_FOLD_TICKS) return;
+            for (int offset = 0; offset <= length; ++offset) {
+                AstNodeExpr* condp = guardp->cloneTreePure(false);
+                const auto it = checks.find(offset);
+                if (it != checks.end()) {
+                    for (AstNodeExpr* const leafp : it->second) {
+                        condp = new AstLogAnd{flp, leafp->cloneTreePure(false), condp};
+                        condp->dtypeSetBit();
+                    }
+                }
+                if (!foldedp) {
+                    foldedp = condp;
+                    continue;
+                }
+                AstDelay* const delayp
+                    = new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true};
+                foldedp = new AstSExpr{flp, foldedp, delayp, condp};
+                foldedp->dtypeSetBit();
+            }
+        }
+        throughp->replaceWith(foldedp);
+        VL_DO_DANGLING(throughp->deleteTree(), throughp);
+    }
+
     // Conjoin two equal-length fixed sequences into one: at each clock offset
     // AND the boolean checks of both operands (IEEE 1800-2023 16.9.6 -- both
     // operands match the same window). Returns null if either operand is not a
@@ -1460,9 +1537,7 @@ class SvaNfaBuilder final {
         m_temporalGuardStack.push_back(nodep->lhsp());
         BuildResult result = buildExpr(nodep->rhsp(), entryVtxp, isTopLevelStep);
         m_temporalGuardStack.pop_back();
-        // After a ranged delay, the threads the guard drops on the tick of the final check are
-        // also counted as failing it there, so it is left out of that check
-        if (AstNodeExpr* finalCondp = m_afterRangeDelay ? nullptr : result.finalCondp) {
+        if (AstNodeExpr* finalCondp = result.finalCondp) {
             // The guard must also hold on the tick of the final check
             if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
             result.finalCondp = new AstLogAnd{nodep->fileline(), finalCondp,
@@ -6190,6 +6265,8 @@ class AssertNfaVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(outerp), outerp);
         }
 
+        // A throughout after a ranged delay is lowered as the sequence it matches as
+        SvaNfaBuilder::foldRangeThroughouts(propp);
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
         // The coverage of a cover property of an implication into an accept_on is counted only
