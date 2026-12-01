@@ -5212,6 +5212,9 @@ struct SvaGroupProperty final {
     // The consequent is negated: an obligation fails on its first match, and succeeds when no
     // thread of it is left (IEEE 1800-2023 16.12.3)
     bool m_negated = false;
+    // Of a cover sequence: an obligation passes on each tick it matches, and ends without an
+    // outcome, so each match of each attempt counts (IEEE 1800-2023 16.14.3)
+    bool m_matches = false;
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -7822,10 +7825,14 @@ private:
             for (const int init : nfa.m_init) mask |= 1ULL << init;
             return mask;
         };
+        // Flags of the first header word, as VL_ATTEMPTS_NEGATED and VL_ATTEMPTS_MATCHES of
+        // VlAssertAttempts
+        constexpr uint64_t negatedFlag = 1ULL << 63;
+        constexpr uint64_t matchesFlag = 1ULL << 62;
         std::vector<uint64_t> words;
         words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
                         | (static_cast<uint64_t>(targets.size()) << 16)
-                        | (prop.m_negated ? 1ULL << 63 : 0));
+                        | (prop.m_negated ? negatedFlag : 0) | (prop.m_matches ? matchesFlag : 0));
         words.push_back(initMask(prop.m_antecedent));
         words.push_back(initMask(prop.m_consequent));
         for (const auto& it : targets) {
@@ -12003,27 +12010,40 @@ class AssertNfaVisitor final : public VNVisitor {
     // groupsNegate)
     // abortp: the aborts over the property of parts, which end every attempt in flight, if any
     // rejectCondp: the condition of a reject_on over the consequent, if any
+    // matches: of a cover sequence, counting each match of each attempt (see
+    // SvaGroupProperty::m_matches)
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             AstNodeExpr* bodyp, AstSenTree* senTreep, AstNodeExpr* disableExprp,
                             bool negated, const AstAbortOn* abortp = nullptr,
-                            AstNodeExpr* rejectCondp = nullptr) {
+                            AstNodeExpr* rejectCondp = nullptr, bool matches = false) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
-        if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
+        UASSERT_OBJ(!matches || countsMatches(assertp), assertp, "Matches of no cover sequence");
+        if (coverp ? (coverp->isCoverSeq() && !matches) || coverp->isSeqEvent()
+                   : !VN_IS(assertp, Assert)) {
             return false;
         }
         if (parts.isFollowedBy) return false;
-        if (effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
-            != VPropStrength::WEAK) {
+        // Of a cover sequence, a match counts as it ends, whatever the strength
+        if (!matches
+            && effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
+                   != VPropStrength::WEAK) {
             return false;
         }
         SvaGroupProperty prop;
         prop.m_negated = negated;
+        prop.m_matches = matches;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp, rejectCondp)) {
             // The merged automaton lowers it instead, which may not count it per attempt
             V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
             m_groupsRefused = !prop.m_overLimit;
-            if (prop.m_overLimit) {
+            if (prop.m_overLimit && matches) {
+                assertp->v3warn(EC_INFO, "Matches of the attempts of this cover sequence are not"
+                                         " told apart, as its sequence exceeds the limits of"
+                                         " their states; its pass statement and coverage may"
+                                         " count once per tick rather than once per match"
+                                         " (IEEE 1800-2023 16.14.3).");
+            } else if (prop.m_overLimit) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
                                          " property exceeds the limits of their states; its"
                                          " actions may run once per tick rather than once per"
@@ -13068,6 +13088,18 @@ class AssertNfaVisitor final : public VNVisitor {
         if (reportAttemptLocals(propp)) {
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
+            return;
+        }
+        // A cover sequence of a consecutive repetition of no upper bound, whose matches of
+        // several attempts the merged automaton merges in the state of the repetition: attempt
+        // groups count each match of each attempt (IEEE 1800-2023 16.14.3); not reading a
+        // sequence's triggered state
+        if (countsMatches(assertp)
+            && parts.seqExprp->exists([](const AstSConsRep* repp) { return repp->unbounded(); })
+            && !readsTriggered(parts.seqExprp)
+            && lowerAttemptGroups(assertp, parts, seqBodyp, senTreep, disableExprp,
+                                  /*negated=*/false, /*abortp=*/nullptr,
+                                  /*rejectCondp=*/nullptr, /*matches=*/true)) {
             return;
         }
         // An abort over a property of a wait of no length bound, which the lowering per attempt
