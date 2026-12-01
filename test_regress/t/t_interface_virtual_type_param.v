@@ -139,6 +139,7 @@ module t;
     `checks(Db#(virtual ifc)::typedefName(), "virtual interface ifc#(7)");
     `checks(Db#(virtual ifc #(33))::name(), "virtual interface ifc#(33)");
     `checks(Db#(virtual ifc #(15))::name(), "virtual interface ifc#(15)");
+    `checks(Db#(virtual ifc.mp)::name(), "virtual interface ifc#(7).mp");
     `checks(Res#(vif_arr_t)::name(), "virtual interface ifc#(7)$[3:1]");
     `checks(Db#(vif_arr_t)::name(), "virtual interface ifc#(7)$[3:1]");
     `checks(Db#(vif_q_t)::name(), "virtual interface ifc#(7)$[$]");
