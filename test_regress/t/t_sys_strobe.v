@@ -21,6 +21,12 @@ module t (
     dout = di + 8'd3;
     $strobe("[%0t] task2 di=%0h dout=%0h", $time, di, dout);
   endtask
+  task static strobe_task3();
+    logic [7:0] late;
+    late = 8'd1;
+    $strobe("[%0t] task3 late=%0d", $time, late);
+    late = 8'd2;
+  endtask
   function automatic int strobe_func(input int di);
     int twice = di * 2;
     $strobe("[%0t] func di=%0d twice=%0d", $time, di, twice);
@@ -40,6 +46,9 @@ module t (
     end
     else if (cyc == 14) begin
       if (strobe_func(cyc) != 28) $stop;
+    end
+    else if (cyc == 15) begin
+      strobe_task3();
     end
     else if (cyc == 17) begin
       $strobeb(cyc, "b");
