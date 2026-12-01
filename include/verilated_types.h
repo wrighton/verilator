@@ -4385,6 +4385,7 @@ private:
         QData m_finals[2];  // States ending a match, of the antecedent and the consequent
         QData m_consequentStart;  // Threads of a new obligation
         bool m_negated;  // The consequent is negated
+        bool m_matches;  // Each match counts, of a cover sequence, see VL_ATTEMPTS_MATCHES
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
