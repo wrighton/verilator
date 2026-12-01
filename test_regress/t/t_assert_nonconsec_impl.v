@@ -53,6 +53,23 @@ module t;
   assert property (@(posedge clk) x2 [= 2] |-> y2) passes2++;
   else fails2++;
 
+  // Case 3: the only failing match of the attempt of tick 0 is at tick 2, where the disable
+  // condition holds, so the attempt is disabled (IEEE 1800-2023 16.12); the others are pending
+  localparam bit X3[T] = '{1, 0, 0, 0, 0, 0, 1, 0, 0, 0};
+  localparam bit Y3[T] = '{1, 1, 0, 0, 1, 1, 1, 1, 1, 1};
+  localparam bit G3[T] = '{0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+  bit x3 = X3[0];
+  bit y3 = Y3[0];
+  bit g3 = G3[0];
+  int passes3 = 0;
+  int fails3 = 0;
+  assert property (@(posedge clk) disable iff (g3) x3 [= 1] |-> y3) passes3++;
+  else fails3++;
+  int passes4 = 0;
+  int fails4 = 0;
+  assert property (@(posedge clk) disable iff (g3) x3 [= 1] |=> y3) passes4++;
+  else fails4++;
+
   always #5 clk = ~clk;
 
   always @(posedge clk) tick++;
@@ -68,7 +85,14 @@ module t;
     $display("tick=%0d case2 passes=%0d fails=%0d", tick - 1, passes2, fails2);
     `checkd(passes2, EXP_PASS2[tick-1]);
     `checkd(fails2, EXP_FAIL2[tick-1]);
+    `checkd(passes3, 0);
+    `checkd(fails3, 0);
+    `checkd(passes4, 0);
+    `checkd(fails4, 0);
     if (tick < T) begin
+      x3 = X3[tick];
+      y3 = Y3[tick];
+      g3 = G3[tick];
       x0 = X0[tick];
       y0 = Y0[tick];
       x1 = X1[tick];
