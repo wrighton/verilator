@@ -2712,7 +2712,29 @@ class TristateVisitor final : public TristateBaseVisitor {
         // don't deal with classes
     }
     void visit(AstNodeFTask* nodep) override {
-        // don't deal with functions
+        // Functions are not otherwise processed, but a case equality with a constant there
+        // compares enables too (IEEE 1800-2023 11.4.5), of nets only: a variable holds no z,
+        // and the module's own logic does not compare a port of this module so either
+        if (m_graphing) return;
+        // Only the outermost: visitCaseEq lowers those within, as in a module
+        std::vector<AstNodeBiop*> caseEqps;
+        std::unordered_set<const AstNodeBiop*> withinps;  // Within one collected
+        nodep->foreach([&](AstNodeBiop* cmpp) {
+            if (!VN_IS(cmpp, EqCase) && !VN_IS(cmpp, NeqCase)) return;
+            AstConst* const constp = VN_CAST(cmpp->lhsp(), Const);
+            if (!constp) return;
+            if (cmpp->rhsp()->exists([](const AstNodeVarRef* refp) {
+                    return !refp->varp()->isNet() || (VN_IS(refp, VarRef) && refp->varp()->isIO());
+                })) {
+                return;
+            }
+            // The graph does not reach here; a z constant is lowered as it would mark it
+            if (constp->num().hasZ()) m_tgraph.setTristate(constp);
+            if (withinps.count(cmpp)) return;
+            cmpp->rhsp()->foreach([&](const AstNodeBiop* innerp) { withinps.emplace(innerp); });
+            caseEqps.push_back(cmpp);
+        });
+        for (AstNodeBiop* const cmpp : caseEqps) visitCaseEq(cmpp, VN_IS(cmpp, NeqCase));
     }
 
     void visit(AstCaseItem* nodep) override {
