@@ -58,6 +58,12 @@ class SizedHolder;
   constraint c {SizedElem::q.size() == 3;}
 endclass
 
+// Read by the inline constraints of a class holding no handle to its class: its size
+class SizeReader;
+  rand bit [3:0] b;
+  constraint c {b < 4'd5;}
+endclass
+
 module t;
   initial begin
     // Of a member object
@@ -132,6 +138,19 @@ module t;
       randomize_result = h.randomize();
       `checkd(randomize_result, 1);
       `checkd(SizedElem::q.size(), 3);
+    end
+    // Read as the size it has by the inline constraints of another class
+    begin
+      automatic SizeReader r = new;
+      int randomize_result;
+      QueueElem::q = '{8'd1, 8'd2, 8'd3};
+      randomize_result = r.randomize() with {b == 4'(QueueElem::q.size());};
+      `checkd(randomize_result, 1);
+      `checkd(r.b, 3);
+      `checkd(QueueElem::q.size(), 3);
+      randomize_result = r.randomize() with {QueueElem::q.size() == 5;};
+      `checkd(randomize_result, 0);
+      `checkd(QueueElem::q.size(), 3);
     end
 
     $write("*-* All Finished *-*\n");
