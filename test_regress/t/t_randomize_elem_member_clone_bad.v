@@ -10,15 +10,16 @@
 
 class Sub;
   rand bit [4:0] x;
+  rand bit [4:0] arr[2];
   constraint c_x {x inside {[5'd1 : 5'd2]};}
 endclass
 
 class Item;
   rand bit [6:0] v;
   rand Sub s;
-  // Reads the member, so the class has the member's constraints cloned; ignored where the
-  // containing class solves the objects, and reported
-  constraint c_sub {s.x < 5'd4;}
+  // Reads the member, so the class has the member's constraints cloned; an array of the member
+  // is ignored where the containing class solves the objects, and reported
+  constraint c_sub {s.arr[0] < 5'd4;}
   function new();
     s = new;
   endfunction
