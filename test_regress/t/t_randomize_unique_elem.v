@@ -58,6 +58,48 @@ class UniqueElemSingle;
   endfunction
 endclass
 
+// Singular members are distinct from the elements of the arrays named with them
+class UniqueElemMixed;
+  rand bit [2:0] v;
+  rand bit [2:0] w;
+  rand bit [2:0] f[5];
+  rand bit [2:0] d[];
+  rand bit [2:0] q[$];
+
+  constraint sizes_con {d.size() == 3; q.size() == 2;}
+  constraint mixed_con {
+    unique {v, w, f};
+    unique {v, d};
+    unique {w, q};
+  }
+
+  function bit check_unique();
+    foreach (f[i]) if (f[i] == v || f[i] == w) return 0;
+    foreach (d[i]) if (d[i] == v) return 0;
+    foreach (q[i]) if (q[i] == w) return 0;
+    return v != w;
+  endfunction
+endclass
+
+// A packed array is a singular member, distinct from the elements of an unpacked array
+class UniqueElemPacked;
+  rand bit [1:0][1:0] pk;
+  rand bit [3:0] arr[6];
+  constraint uniq_con {unique {pk, arr};}
+
+  function bit check_unique();
+    foreach (arr[i]) if (arr[i] == pk) return 0;
+    return 1;
+  endfunction
+endclass
+
+// An element is also a member as an element of its array, so is never distinct from itself
+class UniqueElemOfArray;
+  rand bit [3:0] d[];
+  constraint sizes_con {d.size() == 3;}
+  constraint self_con {unique {d[1], d};}
+endclass
+
 module t;
   UniqueElemSubset ues;
   UniqueElemFour uef;
@@ -83,6 +125,30 @@ module t;
     repeat (5) begin
       randomize_result = uesgl.randomize();
       `checkd(randomize_result, 1);
+    end
+
+    begin
+      automatic UniqueElemMixed uem = new;
+      repeat (20) begin
+        randomize_result = uem.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(uem.check_unique(), 1);
+      end
+    end
+
+    begin
+      automatic UniqueElemPacked uep = new;
+      repeat (20) begin
+        randomize_result = uep.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(uep.check_unique(), 1);
+      end
+    end
+
+    begin
+      automatic UniqueElemOfArray ueoa = new;
+      randomize_result = ueoa.randomize();
+      `checkd(randomize_result, 0);
     end
 
     $write("*-* All Finished *-*\n");
