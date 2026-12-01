@@ -152,9 +152,11 @@ class ScopeCaller;
   endfunction
 endclass
 
-// A name qualified by the scope of the randomized object's class or a base is its member
+// A name qualified by a class scope is the caller's member, also the object's when the caller
+// randomizes itself
 class ScopeBase;
   rand int x;
+  rand int y;
   constraint c_x {x inside {[0 : 100]};}
 endclass
 class ScopeDerived extends ScopeBase;
@@ -164,6 +166,12 @@ class ScopeDerived extends ScopeBase;
     if (randomize() with { ScopeDerived::x == 6; } != 1) $stop;
     return x;
   endfunction
+  // The caller's member, when it is not the object randomized
+  function int other(ScopeBase o);
+    x = 33;
+    if (o.randomize() with { y == ScopeBase::x; } != 1) $stop;
+    return o.y;
+  endfunction
 endclass
 
 module t;
@@ -172,6 +180,7 @@ module t;
   ScopeCaller scaller = new;
   ScopeOwn sown = new;
   ScopeDerived sderived = new;
+  ScopeBase sown_base = new;
 
   initial begin
     if (obj.doit != 1) $stop;
@@ -180,6 +189,7 @@ module t;
     if (sown.randomize() with { r == scope_pkg::s; } != 1) $stop;
     if (sown.r != 11) $stop;
     if (sderived.doit() != 6) $stop;
+    if (sderived.other(sown_base) != 33) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end
