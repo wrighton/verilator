@@ -57,8 +57,12 @@ private:
 
     V3UniqueNames m_prevNames;  // For generating unique temporary names
 
-    // METHODS
+public:
+    // Whether changes of a value of the given type can be detected
     static bool isSupportedDType(AstNodeDType* dtypep) VL_MT_DISABLED;
+
+private:
+    // METHODS
     static bool isSimpleExpr(const AstNode* exprp) VL_MT_DISABLED;
     // Whether a reference may be null: a class reference or a virtual interface
     static bool isNullableRef(const AstNodeExpr* refp) VL_MT_DISABLED;
