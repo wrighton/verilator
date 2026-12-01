@@ -113,6 +113,9 @@ using ReadRangesList = std::vector<std::pair<AstVarScope*, std::vector<BitRange>
 // unpacked array in order. '*exactp' is set to whether it accesses all those bits, as at
 // constant positions.
 BitRange accessedBits(const AstVarRef* refp, bool* exactp = nullptr);
+// Whether a write through the reference hides later reads of the bits accessedBits gave it:
+// not if it writes some of a value without a flat bit layout, such as an unpacked structure
+bool writeCoversReads(const AstVarRef* refp, bool exact);
 // The number of sensitivities changeSenTree makes of the bits 'ranges' of a variable, counted
 // only up to just over 'limit'
 size_t bitsSenItemCount(const AstVarScope* vscp, const std::vector<BitRange>& ranges,
