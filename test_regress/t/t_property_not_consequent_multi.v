@@ -12,9 +12,9 @@
 // antecedent (IEEE 1800-2023 16.12.7), also after an antecedent of several matches, with a
 // consequent headed by a '!' or a property 'not' (16.12.3): no more failures than attempts fail
 // in a model of each attempt.
-// Known limits: after an antecedent of several matches, the failures of one tick are reported
-// once: where the '!' heading the consequent is taken as a property 'not', 69 where 76 attempts
-// fail; the negated consequents, 32 where 75 fail, and 9 where 42 fail.
+// Known limit: after an antecedent of several matches, where the '!' heading the consequent is
+// taken as a property 'not', the failures of one tick are reported once, 69 where 76 attempts
+// fail. Attempt groups count the negated consequents exactly.
 
 module t (
     input clk
@@ -86,9 +86,9 @@ module t (
       `checkd(total[0], 76);
       `checkd(total[1], 75);
       if (reported[0] != 69) `checkd(reported[0], 76);
-      `checkd(reported[1], 32);
+      `checkd(reported[1], 75);
       `checkd(total[2], 42);
-      `checkd(reported[2], 9);
+      `checkd(reported[2], 42);
       $write("*-* All Finished *-*\n");
       $finish;
     end
