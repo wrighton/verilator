@@ -3130,20 +3130,18 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (!uniquep) continue;
 
             std::vector<AstNodeExpr*> exprItems;
-            bool hasArrayVarRef = false;
+            std::vector<AstNodeExpr*> arrayItems;
             for (AstNodeExpr* const rp : uniquep->rangespList()) {
                 if (const AstVarRef* const vrp = VN_CAST(rp, VarRef)) {
                     // A container's elements are made distinct by rand_unique, not pairwise
-                    const AstNodeDType* const dtypep = vrp->varp()->dtypep()->skipRefp();
-                    if (VN_IS(dtypep, NodeArrayDType) || VN_IS(dtypep, QueueDType)
-                        || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
-                        || VN_IS(dtypep, WildcardArrayDType)) {
-                        hasArrayVarRef = true;
+                    if (isUniqueArrayDType(vrp->varp()->dtypep())) {
+                        arrayItems.push_back(rp);
                         continue;
                     }
                 }
                 exprItems.push_back(rp);
             }
+            const bool hasArrayVarRef = !arrayItems.empty();
 
             if (exprItems.size() >= 2) {
                 FileLine* const fl = uniquep->fileline();
@@ -3166,7 +3164,46 @@ class SolverSmtLowering final : public V3SolverLowering {
                 uniquep->unlinkFrBack();
                 VL_DO_DANGLING(uniquep->deleteTree(), uniquep);
             }
+            if (!hasArrayVarRef) continue;
+            // A singular member is distinct from the elements of the arrays, so is not inside
+            // any of them (IEEE 1800-2023 18.5.4); rand_unique keeps only the arrays distinct
+            for (AstNodeExpr* const scalarp : exprItems) {
+                for (AstNodeExpr* const arrayp : arrayItems) {
+                    const AstNodeDType* const elemDtp = arrayp->dtypep()->skipRefp()->subDTypep();
+                    if (isUniqueArrayDType(elemDtp)) {
+                        scalarp->v3warn(E_UNSUPPORTED,
+                                        "Unsupported: Unique constraint of a singular member "
+                                        "with a multidimensional array.");
+                        continue;
+                    }
+                    if (scalarp->width() != elemDtp->width()) {
+                        scalarp->v3error(
+                            "Unique constraint member is of another width than the elements of "
+                            << arrayp->prettyNameQ() << ", so not of an equivalent type "
+                            << "(IEEE 1800-2023 18.5.4).");
+                        continue;
+                    }
+                    FileLine* const fl = scalarp->fileline();
+                    AstCMethodHard* const insidep
+                        = new AstCMethodHard{fl, arrayp->cloneTree(false), VCMethod::ARRAY_INSIDE,
+                                             scalarp->cloneTree(false)};
+                    insidep->dtypeSetBit();
+                    insidep->user1(true);
+                    AstLogNot* const notp = new AstLogNot{fl, insidep};
+                    notp->user1(true);
+                    uniquep->addNextHere(new AstConstraintExpr{fl, notp});
+                }
+                VL_DO_DANGLING(scalarp->unlinkFrBack()->deleteTree(), scalarp);
+            }
         }
+    }
+    // Whether 'dtypep' is an unpacked array of any kind, whose elements are members of a
+    // uniqueness constraint naming it
+    static bool isUniqueArrayDType(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        return VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, QueueDType)
+               || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
+               || VN_IS(dtypep, WildcardArrayDType);
     }
     void createRandomGenerator(AstClass* const classp) {
         if (classp->user3p()) return;
