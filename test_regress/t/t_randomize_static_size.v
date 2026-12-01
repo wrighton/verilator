@@ -48,6 +48,16 @@ class DynHolder;
   endfunction
 endclass
 
+// Constrained by a class holding a handle to no object of the array's class: the size is held
+class SizedElem;
+  static rand bit [7:0] q[$];
+endclass
+
+class SizedHolder;
+  rand SizedElem m;
+  constraint c {SizedElem::q.size() == 3;}
+endclass
+
 // Read by the inline constraints of a class holding no handle to its class: its size
 class SizeReader;
   rand bit [3:0] b;
@@ -111,6 +121,23 @@ module t;
         sizes[DynElem::d.size()] = 1;
       end
       `checkd(sizes, 8'b11100);
+    end
+    // Held while no object is reached
+    begin
+      automatic SizedHolder h = new;
+      int randomize_result;
+      SizedElem::q = '{8'd1, 8'd2, 8'd3};
+      randomize_result = h.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(SizedElem::q.size(), 3);
+      SizedElem::q = '{8'd1, 8'd2, 8'd3, 8'd4};
+      randomize_result = h.randomize();
+      `checkd(randomize_result, 0);
+      `checkd(SizedElem::q.size(), 4);
+      h.m = new;
+      randomize_result = h.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(SizedElem::q.size(), 3);
     end
     // Read as the size it has by the inline constraints of another class
     begin
