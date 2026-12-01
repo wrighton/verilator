@@ -53,6 +53,9 @@ module t (
   assert property (@(posedge clk) val s_until_with val s_until_with val) $display("[%0t] nested s_until_with, fileline:%d", $time, `__LINE__);
 
   assert property (@(posedge clk) val s_until_with (val ##1 val)) $display("[%0t] sequence in until_with, fileline:%d", $time, `__LINE__);
+  // After an antecedent of several matches, whose attempt groups take only booleans
+  assert property (@(posedge clk) val [-> 1:2] |-> (val ##1 val) until val) $display("[%0t] sequence in until after a goto range, fileline:%d", $time, `__LINE__);
+  assert property (@(posedge clk) val [-> 1:2] |-> val until (val ##1 val)) $display("[%0t] until of a sequence after a goto range, fileline:%d", $time, `__LINE__);
 
   property prop_implication;
     ##1 cyc == 4 |-> 1;
