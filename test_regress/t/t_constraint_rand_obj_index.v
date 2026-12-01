@@ -136,6 +136,25 @@ class Frozen;
   endfunction
 endclass
 
+// unique with a member of the object at a random index, its members distinct pairwise, each
+// comparison requiring the index to select an object (IEEE 1800-2023 18.5.4)
+class UniqueHolder;
+  rand Item items[4];
+  rand bit [1:0] k;
+  rand bit [6:0] y;
+  rand bit [6:0] z;
+  bit g;
+  constraint c {
+    items[k].v == 7'd5;
+    unique {items[k].v, y, z};
+  }
+  constraint guard_c {if (g) unique {items[k].w, y};}
+  function new();
+    foreach (items[i]) items[i] = new;
+    items[1] = null;
+  endfunction
+endclass
+
 class SoftHolder;
   rand Item items[4:1];
   rand bit [2:0] r;
@@ -276,6 +295,28 @@ module t;
         end
         `checkd(held < 20, 1'b1);
       end
+    end
+    begin
+      automatic UniqueHolder uh = new;
+      automatic int seen[4];
+      repeat (40) begin
+        ok = uh.randomize();
+        `checkd(ok, 1);
+        `checkd(uh.k != 1, 1'b1);
+        `checkd(uh.items[uh.k].v, 5);
+        `checkd(uh.y != 5 && uh.z != 5 && uh.y != uh.z, 1'b1);
+        ++seen[uh.k];
+      end
+      `checkd(seen[0] > 0 && seen[2] > 0 && seen[3] > 0, 1'b1);
+      uh.g = 1'b1;
+      repeat (10) begin
+        ok = uh.randomize();
+        `checkd(ok, 1);
+        `checkd(uh.items[uh.k].w != uh.y, 1'b1);
+      end
+      foreach (uh.items[i]) uh.items[i] = null;
+      ok = uh.randomize();
+      `checkd(ok, 0);
     end
     $write("*-* All Finished *-*\n");
     $finish;
