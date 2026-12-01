@@ -82,6 +82,25 @@ endclass
 
 typedef ParamGrandchild param_alias_t;
 
+// A parameterized class named by its scope in 'randomize() with' of a class extending it
+class ScopeParam #(
+    int N = 1
+);
+  localparam int K = N - 1;
+  rand int x;
+endclass
+class ScopeParamDerived extends ScopeParam #(8);
+  function void check();
+    int randomize_result;
+    randomize_result = randomize() with {x == ScopeParam#(8)::K + 4;};
+    `checkd(randomize_result, 1)
+    `checkd(x, 11)
+    randomize_result = this.randomize() with {ScopeParam#(8)::x == 9;};
+    `checkd(randomize_result, 1)
+    `checkd(x, 9)
+  endfunction
+endclass
+
 // Members of parameters in 'randomize() with' that is linked after V3Param, as the
 // target class is parameterized or the call is in a class extending a parameterized class
 package pkg;
@@ -185,6 +204,10 @@ module t;
     int randomize_result;
 
     check_member_select();
+    begin
+      automatic ScopeParamDerived scope_param = new;
+      scope_param.check();
+    end
 
     `check_rand(cd, cd.x, x > 0, cd.x > 0 && cd.x <= 3);
     `check_rand(cd, cd.x, x > y, cd.x > -100 && cd.x <= 3);
