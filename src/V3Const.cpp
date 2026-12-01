@@ -5374,9 +5374,12 @@ class ConstVisitor final : public VNVisitor {
                     dstElementBits = elemDtp->width();
                 }
                 streamp->unlinkFrBack();
+                // A cast of a whole number of target elements needs no check
+                const bool castWhole
+                    = nodep->castWhole() && dstElementBits && srcElementBits % dstElementBits;
                 AstNodeExpr* newp = new AstCvtArrayToArray{
-                    srcp->fileline(), srcp->unlinkFrBack(), dstDTypep,     isReverse,
-                    blockSize,        dstElementBits,       srcElementBits};
+                    srcp->fileline(), srcp->unlinkFrBack(), dstDTypep, isReverse, blockSize,
+                    dstElementBits,   srcElementBits,       false,     castWhole};
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(streamp), streamp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);

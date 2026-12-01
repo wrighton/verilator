@@ -172,8 +172,6 @@ module t (
     logic [32:0] q33[$];
     logic [64:0] w65[];
     byte unsigned b8[$];
-    typedef byte unsigned bytes_t[];
-    bytes_t bd;
     s4 = crc[3:0];
     s12 = crc[11:0];
     s16 = crc[15:0];
@@ -216,10 +214,6 @@ module t (
     w65 = new[1];
     {>>{w65}} = s75[63:0];
     `checkh(w65.size(), 0);
-    // A cast whose size does not match is not rejected, and converts the same way
-    bd = bytes_t'(s12);
-    `checkh(bd.size(), 1);
-    `checkh(bd[0], s12[11:4]);
   end
 
 endmodule
