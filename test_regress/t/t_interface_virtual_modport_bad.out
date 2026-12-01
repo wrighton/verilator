@@ -20,4 +20,7 @@
 %Error: t/t_interface_virtual_modport_bad.v:54:10: Member 'b' found in interface 'Ifc' but not in modport 'mp' (IEEE 1800-2023 25.5)
    54 |     tvif.b = 1;   
       |          ^
+%Error: t/t_interface_virtual_modport_bad.v:69:9: Member 'b' found in interface 'Ifc' but not in modport 'mp' (IEEE 1800-2023 25.5)
+   69 |     vif.b = 1;   
+      |         ^
 %Error: Exiting due to
