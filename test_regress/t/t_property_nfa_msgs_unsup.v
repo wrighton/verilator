@@ -19,7 +19,7 @@ module t (
   endfunction
 
   // An unsupported body under an abort reports itself, not an internal error
-  assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:2]));
+  assert property (@(posedge clk) sync_accept_on (a) ((b ##1 c) [* 1:$] #-# d));
 
   // A named sequence instance is inlined, not rejected
   assert property (@(posedge clk) s_nested or e);

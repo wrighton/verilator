@@ -11432,11 +11432,13 @@ class AssertNfaVisitor final : public VNVisitor {
     // Whether the merged automaton may miscount the attempts of a cover, counting two
     // succeeding on one tick once, or an accepted one as covered: of an 'or', of a repetition of
     // a range of counts, of an antecedent of several lengths, of a property operator over an
-    // implication, of an acceptance, or of a property if/case, which it does not support
+    // implication, of an acceptance, of a reject of a sequence of several lengths, or of a
+    // property if/case, which it does not support
     static bool coverMiscounted(const SvaAttemptNode& tree, const AstNodeExpr* bodyp,
                                 int implications, bool other, bool lengthsSplit) {
         return lengthsSplit || (other && implications)
                || hasAttemptKind(tree, SvaAttemptNode::Kind::ACCEPT)
+               || (hasAttemptKind(tree, SvaAttemptNode::Kind::REJECT) && isVarLenSequence(tree))
                || bodyp->exists([](const AstNode* np) {
                       const AstSConsRep* const repp = VN_CAST(np, SConsRep);
                       const AstSAnd* const andp = VN_CAST(np, SAnd);
@@ -11502,10 +11504,14 @@ class AssertNfaVisitor final : public VNVisitor {
     // True if the tree is a sequence of variable length or a sequence 'or' of operands not all
     // of one length, or a negation of one, whose matches the NFA lowering counts by tick or by
     // match end rather than by attempt
-    static bool isVarLenSequence(const SvaAttemptNode& node) {
+    static bool isVarLenSequence(const SvaAttemptNode& node, bool underAborts = true) {
         using Kind = SvaAttemptNode::Kind;
         const SvaAttemptNode* nodep = &node;
-        while (nodep->kind == Kind::NOT) nodep = nodep->lhsp.get();
+        // Also under aborts, which end the attempts in flight but do not tell them apart
+        while (nodep->kind == Kind::NOT
+               || (underAborts && (nodep->kind == Kind::ACCEPT || nodep->kind == Kind::REJECT))) {
+            nodep = nodep->lhsp.get();
+        }
         std::set<int> lengths;
         return (nodep->kind == Kind::OR || nodep->kind == Kind::SEQUENCE)
                && sequenceOrLengths(*nodep, lengths) && lengths.size() > 1;
@@ -11590,11 +11596,14 @@ class AssertNfaVisitor final : public VNVisitor {
                                   && !bodyp->exists([](const AstCMethodHard* methodp) {
                                          return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
                                      });
+        // Of several lengths, also under an abort, unless the property reads a sequence's
+        // triggered state
+        const bool varLen = isVarLenSequence(*treep, !readsTriggered(bodyp));
         const bool mergedTakes = !coverAttempts && !readsAttemptLocal(bodyp)
                                  && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (countsOnly || !implications || (!other && implications < 2))
-                                 && (countsOnly || (!isVarLenSequence(*treep) && !lengthsSplit));
+                                 && (countsOnly || (!varLen && !lengthsSplit));
         if (mergedTakes && !passAttempts && !acceptPasses) return nullptr;
         if (const SvaAttemptNode* const limitp = findOverLimit(*treep)) {
             // The NFA lowering of an implication with an antecedent of variable length gives
