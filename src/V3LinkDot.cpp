@@ -4883,6 +4883,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     UASSERT_OBJ(classOrPackagep, m_ds.m_dotp->lhsp(), "Bad package link");
                     m_ds.m_dotSymp = m_statep->getNodeSym(classOrPackagep);
                 }
+                // A name the scope qualifies is that scope's, not first looked up in the object
+                // of a 'randomize() with' (IEEE 1800-2023 18.7), unless the scope is the object's
+                // class or a base of it
+                const AstClass* const targetp
+                    = m_randSymp ? VN_CAST(m_randSymp->nodep(), Class) : nullptr;
+                if (!AstClass::isClassExtendedFrom(targetp, VN_CAST(classOrPackagep, Class))) {
+                    m_randSymp = nullptr;
+                }
                 m_ds.m_dotPos = DP_SCOPE;
             } else if (m_ds.m_dotPos == DP_SCOPE || m_ds.m_dotPos == DP_FIRST) {
                 // {a}.{b}, where {a} maybe a module name
