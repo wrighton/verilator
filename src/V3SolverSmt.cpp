@@ -3466,7 +3466,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Bits of the number of values in the range: of the exact size of constant bounds, which
-    // may hold more than 2**64 values, else of up to 2**64 values
+    // may hold more than 2**64 values, else of up to 2**64 values, or more for bounds wider
+    // than 64 bits
     static int distRangeSizeBits(const AstInsideRange* irp) {
         const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
         const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
@@ -3474,13 +3475,15 @@ class SolverSmtLowering final : public V3SolverLowering {
             return std::max(VL_QUADSIZE + 1,
                             static_cast<int>(constRangeSize(lopCp, hipCp).mostSetBitP1()));
         }
-        return VL_QUADSIZE + 1;
+        return std::max({VL_QUADSIZE, irp->lhsp()->width(), irp->rhsp()->width()}) + 1;
     }
 
     // Number of values in the range at 'width' bits (64 or wider, and at least
     // distRangeSizeBits); a reversed range is empty. A constant size is computed
-    // without wraparound by constRangeSize.
-    static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, int width) {
+    // without wraparound by constRangeSize. The range is on a dist expression of
+    // 'exprWidth' bits.
+    static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, int width,
+                                         int exprWidth) {
         const bool isSigned = irp->lhsp()->isSigned();
         const AstConst* const lopCp = VN_CAST(irp->lhsp(), Const);
         const AstConst* const hipCp = VN_CAST(irp->rhsp(), Const);
@@ -3493,11 +3496,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             num.opAssign(size);
             return new AstConst{fl, num};
         }
-        if (irp->lhsp()->width() > 64 || irp->rhsp()->width() > 64) {
-            // A non-constant bound wider than 64 bits is not handled
-            irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range bound wider than 64 bits.");
-            return newWidthConst(fl, width, 1);
-        }
+        // V3Width extends the dist expression to the width of a bound wider than 64 bits
+        const int boundWidth = std::max(irp->lhsp()->width(), irp->rhsp()->width());
+        UASSERT_OBJ(boundWidth <= VL_QUADSIZE || exprWidth >= boundWidth, irp,
+                    "Dist expression narrower than its range bound");
         const auto extend = [&](AstNodeExpr* exprp) -> AstNodeExpr* {
             AstNodeExpr* const clonep = exprp->cloneTreePure(false);
             return isSigned ? static_cast<AstNodeExpr*>(new AstExtendS{fl, clonep, width})
@@ -3575,7 +3577,9 @@ class SolverSmtLowering final : public V3SolverLowering {
             // := on a range weights every element, so scale by the range size.
             if (!ditemp->isWhole()) {
                 if (const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange)) {
-                    weightExprp = new AstMul{fl, weightExprp, newDistRangeSize(fl, irp, width)};
+                    weightExprp
+                        = new AstMul{fl, weightExprp,
+                                     newDistRangeSize(fl, irp, width, distp->exprp()->width())};
                 }
             }
             buckets.push_back({ditemp->rangep(), weightExprp});
@@ -3825,11 +3829,16 @@ class SolverSmtLowering final : public V3SolverLowering {
             sizeBits = size.mostSetBitP1();
             hugeRange = sizeBits > VL_QUADSIZE + 1
                         || (sizeBits == VL_QUADSIZE + 1 && size.countOnes() > 1);
+        } else if (irp->lhsp()->width() > VL_QUADSIZE || irp->rhsp()->width() > VL_QUADSIZE) {
+            // Bounds wider than 64 bits that are not constant may hold more than 2**64 values
+            sizeBits = distRangeSizeBits(irp);
+            hugeRange = true;
         }
         const int drawWidth = hugeRange ? sizeBits + VL_QUADSIZE : isWideRange(irp) ? 128 : 64;
         AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
         dtypeSetWidth(randp, drawWidth);
-        AstNodeExpr* offsetp = new AstModDiv{fl, randp, newDistRangeSize(fl, irp, drawWidth)};
+        AstNodeExpr* offsetp
+            = new AstModDiv{fl, randp, newDistRangeSize(fl, irp, drawWidth, distWidth)};
         if (hugeRange) {
             offsetp = new AstSel{fl, offsetp, 0, distWidth};
         } else if (drawWidth != 64) {
