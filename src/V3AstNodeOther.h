@@ -2061,6 +2061,7 @@ class AstPull final : public AstNode {
     // @astgen op1 := lhsp : AstNodeExpr
 
     const bool m_direction;  // Direction of the pull
+    VStrength m_strength = VStrength::PULL;  // Strength of the pulled value
 
 public:
     AstPull(FileLine* fl, AstNodeExpr* lhsp, bool direction)
@@ -2070,9 +2071,12 @@ public:
     }
     ASTGEN_MEMBERS_AstPull;
     bool sameNode(const AstNode* samep) const override {
-        return direction() == VN_DBG_AS(samep, Pull)->direction();
+        return direction() == VN_DBG_AS(samep, Pull)->direction()
+               && strength() == VN_DBG_AS(samep, Pull)->strength();
     }
     bool direction() const { return m_direction; }
+    VStrength strength() const { return m_strength; }
+    void strength(VStrength strength) { m_strength = strength; }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
 };
