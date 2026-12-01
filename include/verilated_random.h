@@ -91,6 +91,9 @@ public:
     // Emit the current runtime value as an SMT bit-vector literal (#b...).
     // Used by randomize(null) to pin a var to its existing value.
     virtual void emitConcreteValue(std::ostream& s) const;
+    // Emit the current runtime value of element j (the var itself for a scalar) as an SMT
+    // bit-vector literal, for a var whose value the solver must keep (see isFrozenVar)
+    void emitConcreteElement(std::ostream& s, int j) const;
     virtual int totalWidth() const;
     mutable std::shared_ptr<const ArrayInfoMap> m_arrVarsRefp;
     void setArrayInfo(const std::shared_ptr<const ArrayInfoMap>& arrVarsRefp) const {
