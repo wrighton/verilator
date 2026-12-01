@@ -651,6 +651,8 @@ class ParamProcessor final {
             } else {
                 nodep->v3fatalSrc("Can't parameterize interface without module name");
             }
+            // A modport is part of the type (IEEE 1800-2023 25.9)
+            if (!ifrtp->modportName().empty()) key += "." + ifrtp->modportName();
         } else if (const AstNodeUOrStructDType* const dtypep
                    = VN_CAST(nodep, NodeUOrStructDType)) {
             if (!key.empty()) key = scopedName(dtypep, key);  // As for classes
