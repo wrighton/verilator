@@ -1,15 +1,9 @@
-%Error-UNSUPPORTED: t/t_constraint_global_arr_unsup.v:44:34: Unsupported: Nested array element access in global constraint
-   44 |       solve m_mid_arr[((i*2)/2)].m_obj.m_x before m_mid_arr[((i*2)/2) + 1].m_obj.m_x;
-      |                                  ^~~~~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_constraint_global_arr_unsup.v:44:76: Unsupported: Nested array element access in global constraint
-   44 |       solve m_mid_arr[((i*2)/2)].m_obj.m_x before m_mid_arr[((i*2)/2) + 1].m_obj.m_x;
-      |                                                                            ^~~~~
-%Error-UNSUPPORTED: t/t_constraint_global_arr_unsup.v:50:14: Unsupported: Randomized index in complex expression
-   50 |     m_mid_arr[m_idx].m_obj.m_x == 123;
+%Error-UNSUPPORTED: t/t_constraint_global_arr_unsup.v:43:14: Unsupported: Randomized index in complex expression
+   43 |     m_mid_arr[m_idx].m_obj.m_x == 123;
       |              ^
-%Error: t/t_constraint_global_arr_unsup.v:56:21: Illegal non-integral expression or subexpression in random constraint. (IEEE 1800-2023 18.3)
-   56 |       m_mid.m_assoc[i].m_x == 1;
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: t/t_constraint_global_arr_unsup.v:49:21: Illegal non-integral expression or subexpression in random constraint. (IEEE 1800-2023 18.3)
+   49 |       m_mid.m_assoc[i].m_x == 1;
       |                     ^
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
 %Error: Exiting due to
