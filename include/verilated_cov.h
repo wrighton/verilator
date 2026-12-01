@@ -104,6 +104,15 @@ using VerilatedCovWeightFunc = int32_t (*)(const void*);
         ccontextp->_insertp("hier", name, __VA_ARGS__); \
     } while (false)
 
+// Add count to a coverage count, which stays at its maximum rather than wrapping
+inline void VL_COV_ADD_ST(uint32_t& covr, const IData count) VL_MT_UNSAFE {
+    covr = count > ~covr ? ~0U : covr + count;
+}
+inline void VL_COV_ADD_MT(std::atomic<uint32_t>& covr, const IData count) VL_MT_SAFE {
+    uint32_t cov = covr.load(std::memory_order_relaxed);
+    while (!covr.compare_exchange_weak(cov, count > ~cov ? ~0U : cov + count,
+                                       std::memory_order_relaxed)) {}
+}
 inline void VL_COV_TOGGLE_CHG_ST_I(const int width, uint32_t* covp, const IData newData,
                                    const IData oldData) {
     const IData chgData = newData ^ oldData;
