@@ -15855,6 +15855,28 @@ public:
         const bool needsSizePhase = !pinnedArrays.empty() || !memberArrays.empty()
                                     || !inlineSizedArrays.empty() || !elemSizeArrays.empty();
         AstVar* const retVarp = randomizeFuncp->fvarp();
+        if (!basicp) {
+            // randomize(null): every variable is state, so the constraints are only checked
+            // against the current values (IEEE 1800-2023 18.11.1)
+            if (needsSizePhase || classStaged.phasep || inlineStaged.phasep) {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported: 'randomize(null) with' of an object "
+                                             "whose constraints size arrays.");
+            }
+            if (fastCopyp) VL_DO_DANGLING(fastCopyp->deleteTree(), fastCopyp);
+            if (resizeStmtsp) VL_DO_DANGLING(resizeStmtsp->deleteTree(), resizeStmtsp);
+            if (checkStmtsp) VL_DO_DANGLING(checkStmtsp->deleteTree(), checkStmtsp);
+            // Preambles held in user3p are off-tree, so are not freed with the copy
+            deleteDistPreambles(capturedClonep);
+            VL_DO_DANGLING(capturedClonep->deleteTree(), capturedClonep);
+            AstCExpr* const checkp = new AstCExpr{fl};
+            checkp->dtypeSetBit();
+            checkp->add(new AstVarRef{fl, localGenp, VAccess::READWRITE});
+            checkp->add(".next_check_only(__Vm_rng)");
+            classp->needRNG(true);
+            randomizeFuncp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, retVarp, VAccess::WRITE}, checkp});
+            return;
+        }
         // Arrays whose size this call solves; each is pinned when frozen and for the final solve
         VInsertionSet<AstVar*> sizedArrays = pinnedArrays;
         sizedArrays.insert(inlineSizedArrays.begin(), inlineSizedArrays.end());
