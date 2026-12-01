@@ -26,7 +26,16 @@
 
 static VM_PREFIX* s_topp = nullptr;
 
-#ifdef T_XKILL
+#if defined(T_XKILLF)
+// Calls a DPI export function killing its own process, then a public function of the model,
+// which fires an event
+extern "C" void dpix_selfkill();
+extern "C" int dpii_call_export() {
+    dpix_selfkill();
+    s_topp->rootp->t->fire_public();
+    return svIsDisabledState();
+}
+#elif defined(T_XKILL)
 // Calls a DPI export task, then a public function of the model, which fires an event
 extern "C" void dpix_wait();
 extern "C" int dpii_call_export() {
