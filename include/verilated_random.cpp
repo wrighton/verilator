@@ -485,9 +485,8 @@ static void finishErrorReply(std::istream& is, std::string& liner) {
 }
 
 static void warnSolverReply(const std::string& reply) {
-    static bool s_warned = false;
-    if (s_warned) return;
-    s_warned = true;
+    static std::atomic<bool> s_warned{false};
+    if (s_warned.exchange(true)) return;
     const std::string msg
         = "Solver did not answer with a status, so randomize() returns 0; warned once: " + reply;
     VL_WARN_MT(__FILE__, __LINE__, "randomize", msg.c_str());
@@ -501,9 +500,8 @@ static VlSolverStatus readStatus(std::istream& is) {
         if (line == "sat") return VlSolverStatus::SAT;
         if (line == "unsat") return VlSolverStatus::UNSAT;
         if (line == "unknown") {
-            static bool s_warnedUnknown = false;
-            if (!s_warnedUnknown) {
-                s_warnedUnknown = true;
+            static std::atomic<bool> s_warnedUnknown{false};
+            if (!s_warnedUnknown.exchange(true)) {
                 VL_WARN_MT(__FILE__, __LINE__, "randomize",
                            "Solver returned unknown (timed out or incomplete), so randomize() "
                            "may return 0; warned once");
