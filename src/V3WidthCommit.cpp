@@ -30,6 +30,7 @@
 #include "V3Class.h"
 #include "V3Const.h"
 #include "V3MemberMap.h"
+#include "V3SenExprBuilder.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -645,6 +646,23 @@ private:
             }
         }
     }
+    // Whether an 'always @*' body without a timing control of its own should wait on what it
+    // reads, now, as V3Const may later fold some reads away, e.g. in '$time + 64'(y) * 0': one
+    // reading the time, which V3Active keeps clocked, so it runs when a variable of its event
+    // control changes; for another body a combinational process, which runs when what is left of
+    // its reads changes, gives the same values. Not if it reads a value whose changes an event
+    // control can't detect, e.g. a queue, which a combinational process reads (IEEE 1800-2023
+    // 9.4.2.2)
+    static bool waitsOnReads(AstAlways* nodep) {
+        if (!nodep->exists([](const AstTime*) { return true; })
+            && !nodep->exists([](const AstTimeD*) { return true; })) {
+            return false;
+        }
+        for (const AstNodeExpr* const readp : WidthCommitReadsVisitor::apply(nodep->stmtsp())) {
+            if (!SenExprBuilder::isSupportedDType(readp->dtypep())) return false;
+        }
+        return true;
+    }
     // Replace an '@*' by change events on what the statements read; false if they read nothing.
     bool makeImplicitSenses(AstSenTree* sentreep, AstNode* stmtsp) {
         AstSenItem* sensesp = nullptr;
@@ -673,8 +691,9 @@ private:
             // Combinational without a timing control, else waiting on what it reads
             const bool timing
                 = nodep->exists([](const AstNode* np) { return np->isTimingControl(); });
+            const bool waits = timing || waitsOnReads(nodep);
             bool noReads;
-            if (timing) {
+            if (waits) {
                 noReads = !makeImplicitSenses(nodep->sentreep(), nodep->stmtsp());
             } else {
                 noReads = nodep->forall(
@@ -690,8 +709,10 @@ private:
                 VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
                 return;
             }
-            // Defer the timing-control check until all task bodies have been visited
-            m_starAlwaysps.push_back(nodep);
+            // One reading the time without a timing control of its own waits on what it reads
+            // (see above), so is not checked. Defer the timing-control check until all task
+            // bodies have been visited.
+            if (timing || !waits) m_starAlwaysps.push_back(nodep);
         }
         VL_RESTORER(m_underAlwaysEdged);
         m_underAlwaysEdged
