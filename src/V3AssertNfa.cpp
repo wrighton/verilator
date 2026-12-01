@@ -3644,8 +3644,24 @@ public:
         // vacuous or not, whose pass statement runs, see finishGroupsDirective, or nullptr
         AstNodeExpr* passOnCountp;
     };
+    // When one of abortp and the aborts it nests holds, or if accept, when the outermost of those
+    // holding is an accept_on, which decides (IEEE 1800-2023 16.12.14)
+    static AstNodeExpr* newAbortsFirep(FileLine* const flp, const AstAbortOn* const abortp,
+                                       const bool accept) {
+        const bool decides = !accept || abortp->kind().isAccept();
+        const AstAbortOn* const innerp = VN_CAST(abortp->propp(), AbortOn);
+        if (!innerp) {
+            return decides ? sampledClone(abortp->condp())
+                           : new AstConst{flp, AstConst::BitFalse{}};
+        }
+        AstNodeExpr* const condp = sampledClone(abortp->condp());
+        AstNodeExpr* const innerFirep = newAbortsFirep(flp, innerp, accept);
+        if (decides) return new AstLogOr{flp, condp, innerFirep};
+        return new AstLogAnd{flp, new AstLogNot{flp, condp}, innerFirep};
+    }
+
     // evalProcp: the process evaluating the assertion on each tick, if any
-    // abortp: the abort over the property, which ends every attempt in flight, if any
+    // abortp: the aborts over the property, which end every attempt in flight, if any
     GroupCounts lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
                             AstSenTree* const senTreep, AstNodeExpr* const disableExprp,
                             AstAlways* const evalProcp, const AstAbortOn* const abortp) {
@@ -3687,9 +3703,10 @@ public:
         }
         // An abort accepts or rejects every attempt it does not find disabled or killed
         // (IEEE 1800-2023 16.12.14)
-        AstNodeExpr* const abortFirep = abortp ? new AstLogAnd{flp, sampledClone(abortp->condp()),
-                                                               keepp->cloneTreePure(false)}
-                                               : nullptr;
+        AstNodeExpr* const abortFirep
+            = abortp ? new AstLogAnd{flp, newAbortsFirep(flp, abortp, false),
+                                     keepp->cloneTreePure(false)}
+                     : nullptr;
         // The atom bits, the last the most significant
         AstNodeExpr* atomsp = nullptr;
         for (AstNodeExpr*& atompr : prop.m_atomps) {
@@ -3720,7 +3737,7 @@ public:
             AstNodeStmt* const stepStmtp = new AstStmtExpr{flp, stepp};
             if (!abortFirep) return stepStmtp;
             AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
-            abortArgsp->addNext(new AstConst{flp, AstConst::BitTrue{}, abortp->kind().isAccept()});
+            abortArgsp->addNext(newAbortsFirep(flp, abortp, true));
             abortArgsp->addNext(startp->cloneTreePure(false));
             abortArgsp->addNext(assertFailOnCond(flp, c.assertType, c.directiveType));
             abortArgsp->addNext(assertPassOnCond(flp, c.assertType, c.directiveType, true));
@@ -5869,23 +5886,29 @@ class AssertNfaVisitor final : public VNVisitor {
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
         }
-        // An abort of an assertion over a property whose attempts in flight the automaton does
-        // not count, which attempt groups lower, ending them on the abort; not one in the
-        // consequent of an implication, which starts with the consequent
+        // Aborts of an assertion over a property whose attempts in flight the automaton does not
+        // count, which attempt groups lower, ending them on an abort; it counts none of nested
+        // aborts. Not of one in the consequent of an implication, which starts with the
+        // consequent.
         AstAbortOn* const groupAbortp
             = parts.hasImplication ? nullptr : VN_CAST(parts.seqExprp, AbortOn);
+        AstNodeExpr* abortedp = groupAbortp;
+        while (const AstAbortOn* const abortp = VN_CAST(abortedp, AbortOn)) {
+            abortedp = abortp->propp();
+        }
+        const bool nestedAborts = groupAbortp && VN_IS(groupAbortp->propp(), AbortOn);
         const bool abortGroups = groupAbortp && VN_IS(assertp, Assert) && !negated
-                                 && !VN_IS(groupAbortp->propp(), AbortOn)
-                                 && !countsAbortAttempts(groupAbortp);
-        if (abortGroups) groupParts = decomposeProperty(groupAbortp->propp());
+                                 && (nestedAborts || !countsAbortAttempts(groupAbortp));
+        if (abortGroups) groupParts = decomposeProperty(abortedp);
         // An assertion that had first_match may take attempt groups: its first_match is lowered
         // to a sequence ending only at its first match, or removed where that decides as well.
         // A cover with a pass statement takes them where an assertion with a pass action does,
         // for the vacuous successes of its attempts, which run its pass statement too.
         if (!propertyControlp
             && (negated ? negatedGroups(groupParts)
-                        : needsAttemptGroups(groupParts, assertp->passsp() != nullptr,
-                                             coverp != nullptr))
+                        : (abortGroups && nestedAborts)
+                              || needsAttemptGroups(groupParts, assertp->passsp() != nullptr,
+                                                    coverp != nullptr))
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
                                   groupsOverLimit, abortGroups ? groupAbortp : nullptr)) {
             if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
