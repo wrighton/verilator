@@ -1030,6 +1030,116 @@ public:
 };
 
 // ######################################################################
+//  Find the variables a dynamic trigger reads, if it only reads them, so its evaluation may be
+//  skipped while they keep their values (see VlDynamicTriggerScheduler::evaluationSkippable)
+
+class TimingSkippableTriggerVisitor final : public VNVisitorConst {
+    // CONSTANTS
+    // Most variables a trigger skipping evaluation reads, the handles on the way included
+    static constexpr size_t MAX_LINKS = 8;
+    // Largest variable whose value a skipping wait copies and compares: comparing a larger one,
+    // such as an array each of many waiters reads one element of, may cost more than evaluating
+    // the trigger
+    static constexpr int MAX_LINK_BYTES = 8;
+
+    // STATE
+    std::vector<AstNodeExpr*> m_handleps;  // Handles on the way to the others, outermost first
+    std::vector<AstNodeExpr*> m_leafps;  // The other variables read
+    bool m_skippable = true;  // Whether the trigger only reads such variables
+
+    // METHODS
+    // Whether a variable of the type keeps its storage, and copying and comparing its value is
+    // cheap: a scalar or packed value of at most MAX_LINK_BYTES
+    static bool isValueType(const AstNodeDType* const dtypep) {
+        const AstNodeDType* const skipp = dtypep->skipRefp();
+        if (skipp->widthTotalBytes() > MAX_LINK_BYTES) return false;
+        if (const AstBasicDType* const basicp = VN_CAST(skipp, BasicDType)) {
+            return !basicp->isString() && !basicp->isEvent() && !basicp->isOpaque();
+        }
+        return VN_IS(skipp, PackArrayDType) || VN_IS(skipp, EnumDType)
+               || (VN_IS(skipp, StructDType) && VN_AS(skipp, StructDType)->packed());
+    }
+    static bool isHandleType(const AstNodeDType* const dtypep) {
+        const AstNodeDType* const skipp = dtypep->skipRefp();
+        return VN_IS(skipp, ClassRefDType) || VN_IS(skipp, IfaceRefDType);
+    }
+    // Add a variable unless already added, giving up past MAX_LINKS, so the scan is bounded
+    void addOnce(std::vector<AstNodeExpr*>& linkps, AstNodeExpr* const exprp) {
+        for (const AstNodeExpr* const linkp : linkps) {
+            if (linkp->sameTree(exprp)) return;
+        }
+        linkps.push_back(exprp);
+        if (m_handleps.size() + m_leafps.size() > MAX_LINKS) m_skippable = false;
+    }
+    // Add the handles a member is read through, each a variable or member holding a handle,
+    // outermost first
+    void addHandles(AstNodeExpr* const fromp) {
+        UASSERT_OBJ(isHandleType(fromp->dtypep()), fromp,
+                    "Member selected from a value other than a handle");
+        if (const AstMemberRef* const memberp = VN_CAST(fromp, MemberRef)) {
+            if (!memberp->access().isReadOnly()) m_skippable = false;
+            addHandles(memberp->fromp());
+        } else if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) {
+            // A sentree from a cycle delay of a synchronous drive may write it
+            if (!refp->access().isReadOnly()) m_skippable = false;
+        } else {
+            m_skippable = false;
+        }
+        if (m_skippable) addOnce(m_handleps, fromp);
+    }
+
+    // VISITORS
+    // Whether a variable is only read as a value, which may be a handle compared rather than
+    // read through
+    bool isLeaf(const VAccess access, const AstNodeDType* const dtypep) {
+        if (access.isReadOnly() && (isValueType(dtypep) || isHandleType(dtypep))) return true;
+        m_skippable = false;
+        return false;
+    }
+    void visit(AstVarRef* nodep) override {
+        if (isLeaf(nodep->access(), nodep->dtypep())) addOnce(m_leafps, nodep);
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (!isLeaf(nodep->access(), nodep->dtypep())) return;
+        addHandles(nodep->fromp());
+        addOnce(m_leafps, nodep);
+    }
+    void visit(AstConst*) override {}
+    void visit(AstNodeUniop* nodep) override { visitOperator(nodep); }
+    void visit(AstNodeBiop* nodep) override { visitOperator(nodep); }
+    void visit(AstNodeTriop* nodep) override { visitOperator(nodep); }
+    void visit(AstNode*) override { m_skippable = false; }
+    void visitOperator(AstNodeExpr* nodep) {
+        if (!nodep->isPure()) m_skippable = false;
+        if (m_skippable) iterateChildrenConst(nodep);
+    }
+
+public:
+    // CONSTRUCTORS
+    explicit TimingSkippableTriggerVisitor(const AstSenTree* const sentreep) {
+        for (const AstSenItem* itemp = sentreep->sensesp(); itemp && m_skippable;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (itemp->edgeType() == VEdgeType::ET_EVENT || !itemp->sensp()) {
+                m_skippable = false;
+                break;
+            }
+            iterateConst(itemp->sensp());
+            if (itemp->condp() && m_skippable) iterateConst(itemp->condp());
+        }
+    }
+    // The variables read, or empty if the trigger does not only read variables: first the
+    // handles read through, outermost first, then the variables read as values
+    std::vector<AstNodeExpr*> linkps() const {
+        if (!m_skippable) return {};
+        std::vector<AstNodeExpr*> linkps{m_handleps};
+        linkps.insert(linkps.end(), m_leafps.begin(), m_leafps.end());
+        return linkps;
+    }
+    // How many of the variables are handles read through
+    size_t handles() const { return m_handleps.size(); }
+};
+
+// ######################################################################
 //  Transform nodes affected by timing
 
 class TimingControlVisitor final : public VNVisitor {
@@ -1116,6 +1226,7 @@ class TimingControlVisitor final : public VNVisitor {
     size_t m_statQueueWaits = 0;  // Number of event controls on a wait queue
     size_t m_statForkWaits = 0;  // Number of 'wait fork' on the fork-done event of the process
     size_t m_statHandleEventWaits = 0;  // Number of event controls on an interface event's list
+    size_t m_statSkippableWaits = 0;  // Number of event controls that may skip trigger evaluation
     size_t m_statHandleWrites = 0;  // Number of writes of tracked handles notifying the scheduler
     size_t m_statHandleChangedWrites = 0;  // Number of those notifying only if the value changed
     size_t m_statHandleEffectWaits = 0;  // Number of those event controls whose 'iff' has effects
@@ -1305,6 +1416,35 @@ class TimingControlVisitor final : public VNVisitor {
     // without effects if any, else nullptr. Then the trigger can only be set at a trigger
     // evaluation after the event fired or a tracked handle was written, so only these evaluate
     // it, in the same order as all triggers (see VlDynamicTriggerScheduler::evaluate).
+    // Create the await of the trigger evaluation of an event control whose trigger only reads the
+    // variables 'linkps' (see TimingSkippableTriggerVisitor): once the trigger was evaluated, and
+    // while the handles among them are set, await an evaluation the scheduler may skip while the
+    // variables keep their values, else 'evalAwaitp'
+    AstIf* createSkippableWait(AstSenTree* const sentreep, const std::vector<AstNodeExpr*>& linkps,
+                               size_t handles, AstVarScope* const evaluatedVscp,
+                               AstCAwait* const evalAwaitp) {
+        FileLine* const flp = sentreep->fileline();
+        ++m_statSkippableWaits;
+        AstCMethodHard* const methodp = new AstCMethodHard{
+            flp, new AstVarRef{flp, getCreateDynamicTriggerScheduler(), VAccess::WRITE},
+            VCMethod::SCHED_EVALUATION_SKIPPABLE};
+        methodp->dtypeSetVoid();
+        addProcessInfo(methodp);
+        addEventDebugInfo(methodp, sentreep);
+        AstNodeExpr* setp = new AstVarRef{flp, evaluatedVscp, VAccess::READ};
+        for (AstNodeExpr* const linkp : linkps) {
+            methodp->addPinsp(linkp->cloneTreePure(false));
+            // The handles read through come first, outermost first, so each is read only if set
+            if (handles) {
+                --handles;
+                setp = new AstLogAnd{flp, setp,
+                                     new AstNeq{flp, linkp->cloneTreePure(false),
+                                                new AstConst{flp, AstConst::Null{}}}};
+            }
+        }
+        return new AstIf{flp, setp, new AstCAwait{flp, methodp, getCreateDynamicTriggerSenTree()},
+                         evalAwaitp};
+    }
     AstMemberRef* handleEventp(const AstSenTree* const sentreep) {
         if (!m_handlesp) return nullptr;
         bool onClocking = false;
@@ -2010,9 +2150,26 @@ class TimingControlVisitor final : public VNVisitor {
             AstLoop* const loopp = new AstLoop{flp};
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             AstMemberRef* const handleEventRefp = handleEventp(sentreep);
-            loopp->addStmtsp(handleEventRefp
-                                 ? createHandleEventWait(sentreep, handleEventRefp, awaitEvalp)
-                                 : static_cast<AstNodeStmt*>(awaitEvalp));
+            // A trigger only reading variables may skip its evaluation while they keep the values
+            // they had when it was last evaluated, but a 'wait fork' or an edge emulated from X
+            // at the first evaluation also depends on other state
+            const bool mayBeSkippable = !handleEventRefp && !hasDestructivePostUpdates
+                                        && !v3Global.opt.xInitialEdge()
+                                        && !m_forkWaitSenTreeps.count(sentreep);
+            const TimingSkippableTriggerVisitor skippable{sentreep};
+            const std::vector<AstNodeExpr*> linkps
+                = mayBeSkippable ? skippable.linkps() : std::vector<AstNodeExpr*>{};
+            AstVarScope* evaluatedVscp = nullptr;  // Set once the trigger was evaluated
+            if (handleEventRefp) {
+                loopp->addStmtsp(createHandleEventWait(sentreep, handleEventRefp, awaitEvalp));
+            } else if (!linkps.empty()) {
+                evaluatedVscp = createTemp(flp, m_dynTrigNames.get(nodep), nodep->findBitDType());
+                localizeVars(m_procp, {evaluatedVscp->varp()});
+                loopp->addStmtsp(createSkippableWait(sentreep, linkps, skippable.handles(),
+                                                     evaluatedVscp, awaitEvalp->cloneTree(false)));
+            } else {
+                loopp->addStmtsp(awaitEvalp);
+            }
             // Put pre updates before the trigger check and assignment
             for (AstNodeStmt* const stmtp : senResults.m_preUpdates) loopp->addStmtsp(stmtp);
             // Then the trigger check and assignment
@@ -2024,6 +2181,11 @@ class TimingControlVisitor final : public VNVisitor {
                 VCMethod::SCHED_ANY_TRIGGERED, new AstVarRef{flp, trigvscp, VAccess::READ}};
             anyTriggeredMethodp->dtypeSetVoid();
             loopp->addStmtsp(anyTriggeredMethodp->makeStmt());
+            if (evaluatedVscp) {
+                loopp->addStmtsp(new AstAssign{flp,
+                                               new AstVarRef{flp, evaluatedVscp, VAccess::WRITE},
+                                               new AstConst{flp, AstConst::BitTrue{}}});
+            }
             // If the post update is destructive (e.g. event vars are cleared), create an await for
             // the post update step
             if (hasDestructivePostUpdates) {
@@ -2037,6 +2199,7 @@ class TimingControlVisitor final : public VNVisitor {
             AstCAwait* const awaitResumep = awaitEvalp->cloneTree(false);
             VN_AS(awaitResumep->exprp(), CMethodHard)->method(VCMethod::SCHED_RESUMPTION);
             AstNode::addNext<AstNodeStmt, AstNodeStmt>(loopp, awaitResumep);
+            if (!awaitEvalp->backp()) VL_DO_DANGLING(pushDeletep(awaitEvalp), awaitEvalp);
             // A 'wait fork' only evaluates its trigger after a child of its process completes
             if (m_forkWaitSenTreeps.erase(sentreep)) {
                 evalMethodp->method(VCMethod::SCHED_FORK_EVALUATION);
@@ -2047,6 +2210,11 @@ class TimingControlVisitor final : public VNVisitor {
             //   init -> [inits] -> [optional destructive pre-clears] -> loop -> awaitResumption
             AstNodeStmt* chainp = nullptr;
             chainp = AstNode::addNextNull(chainp, initp);
+            if (evaluatedVscp) {
+                chainp = AstNode::addNextNull(
+                    chainp, new AstAssign{flp, new AstVarRef{flp, evaluatedVscp, VAccess::WRITE},
+                                          new AstConst{flp, AstConst::BitFalse{}}});
+            }
             for (AstNodeStmt* const stmtp : senResults.m_inits) {
                 chainp = AstNode::addNextNull(chainp, stmtp);
             }
@@ -2433,6 +2601,8 @@ public:
         V3Stats::addStat("Timing, event controls on wait queues", m_statQueueWaits);
         V3Stats::addStat("Timing, wait fork without polling", m_statForkWaits);
         UASSERT(m_forkWaitSenTreeps.empty(), "'wait fork' control not lowered");
+        V3Stats::addStat("Timing, event controls skipping unchanged trigger evaluations",
+                         m_statSkippableWaits);
         V3Stats::addStat("Timing, event controls on interface events through handles",
                          m_statHandleEventWaits);
         V3Stats::addStat("Timing, writes of handles notifying event controls", m_statHandleWrites);
