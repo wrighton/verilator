@@ -1,5 +1,5 @@
-%Error-UNSUPPORTED: t/t_constraint_dist_range_unsup.v:10:27: Unsupported: dist range bound wider than 64 bits
-   10 |   constraint c_z {z dist {[lo : 20] :/ 1};}
+%Error-UNSUPPORTED: t/t_constraint_dist_range_unsup.v:11:27: Unsupported: dist range bound wider than 64 bits and than the dist expression.
+   11 |   constraint c_n {n dist {[lo : 20] :/ 1};}
       |                           ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to
