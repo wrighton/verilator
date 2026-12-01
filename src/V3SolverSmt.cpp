@@ -682,6 +682,13 @@ static bool isForeachIndex(const AstNodeExpr* indexp, const AstVar* idxVarp) {
     return refp && refp->varp() == idxVarp;
 }
 
+// Of arrays whose elements hard constraints keep at or below a constant, unconditionally, as
+// 'foreach (a[i]) a[i] inside {[0:1]}', that bound (see FastConstraintBuilder::elementBound).
+// Only looked up, never iterated, so its pointer keys order nothing. Should a variable be
+// deleted and its address reused, the new variable could get a wrong bound, which only costs
+// the solver time: a sum is narrowed under a test that its values are within the bound.
+using ElementBounds = std::unordered_map<const AstVar*, uint64_t>;
+
 class FastConstraintBuilder final {
     struct Range final {
         uint64_t lo;
@@ -1561,6 +1568,48 @@ class FastConstraintBuilder final {
 public:
     ~FastConstraintBuilder() {
         for (AstNodeExpr* const exprp : m_constants) VL_DO_DANGLING(exprp->deleteTree(), exprp);
+    }
+    // Record in boundsr the bound the hard items of foreach 'foreachp', an item of a
+    // constraint, keep the elements of an array of the class at or below, if they keep them
+    // within non-negative constants
+    static void elementBound(AstConstraintForeach* foreachp, V3UniqueNames& names,
+                             ElementBounds& boundsr) {
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        const AstVarRef* const arrayRefp = VN_CAST(arrayp, VarRef);
+        const AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
+        if (!arrayRefp || !idxVarp || idxVarp->nextp()) return;
+        const AstNodeDType* const arrayDtp = arrayp->dtypep()->skipRefp();
+        if (!VN_IS(arrayDtp, UnpackArrayDType)) return;
+        const AstNodeDType* const elemDtp = arrayDtp->subDTypep()->skipRefToEnump();
+        if (!VN_IS(elemDtp, BasicDType) || !elemDtp->isIntegralOrPacked() || elemDtp->width() > 64)
+            return;
+        for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
+            AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+            if (!exprp || exprp->isSoft() || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist))
+                continue;
+            FastConstraintBuilder builder{nullptr, names};
+            builder.m_viewWidth = elemDtp->width();
+            builder.m_viewSigned = elemDtp->isSigned();
+            // The element of each iteration, the only value the item reads
+            exprp->exprp()->foreach([&](AstNodeExpr* const nodep) {
+                const AstArraySel* const selp = VN_CAST(nodep, ArraySel);
+                if (!selp) return;
+                if (!selp->fromp()->sameTree(arrayp) || !isForeachIndex(selp->bitp(), idxVarp)
+                    || (builder.m_viewp && !builder.m_viewp->sameTree(nodep))) {
+                    builder.m_supported = false;
+                }
+                builder.m_viewp = nodep;
+            });
+            if (!builder.m_viewp || !builder.m_supported) continue;
+            const Ranges ranges = builder.parse(exprp->exprp());
+            if (!builder.m_supported || ranges.empty()) continue;
+            // Keys of signed values are offset by the sign bit, see key()
+            const uint64_t sign = builder.m_viewSigned ? builder.key(0) : 0;
+            if (ranges.front().lo < sign) continue;
+            const uint64_t bound = ranges.back().hi ^ sign;
+            const auto pair = boundsr.emplace(arrayRefp->varp(), bound);
+            if (!pair.second) pair.first->second = std::min(pair.first->second, bound);
+        }
     }
     // Whether the constraints of the elements of an array, each the item of a foreach over it
     // with its index, are described by constants, with the hard ones together satisfiable and
@@ -2584,6 +2633,7 @@ private:
     AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     StaticReachFuncs& m_staticReaches;  // Methods telling whether the object reaches statics
+    const ElementBounds& m_elementBounds;  // Bounds of the elements of arrays
     const std::map<const AstVar*, AstVar*>& m_memberSizeVars;  // Existing member SIZE proxies
     const std::set<std::string>& m_sizedMemberPaths;  // Paths resized by this solve
     std::map<std::string, AstMemberRef*>* const m_gatedMemberPathsp;  // Gated, see bindings
@@ -2643,6 +2693,7 @@ private:
     GuardItem* m_guardItemp = nullptr;  // Shared by nested formatting within one item
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
+    bool m_inSum = false;  // Within a sum whether to narrow was decided for, see editNarrowSum
     // Blocks formatGuardPredicateLevel made in the current formatGuardPredicate, whose
     // declarations are moved to the outermost one
     std::unordered_set<const AstBegin*> m_guardPredicateBlocks;
@@ -6343,6 +6394,120 @@ private:
     }
     void visit(AstEq* nodep) override { handleEq(nodep); }
     void visit(AstNeq* nodep) override { handleEq(nodep); }
+    static int bitsFor(uint64_t value) {
+        int bits = 1;
+        while (bits < 64 && (value >> bits)) ++bits;
+        return bits;
+    }
+    // The operands of the sum nodep, through the additions of its width, in order
+    static void sumTerms(AstNodeExpr* nodep, int width, std::vector<AstNodeExpr*>& termsr) {
+        AstAdd* const addp = VN_CAST(nodep, Add);
+        if (!addp || addp->width() != width) {
+            termsr.push_back(nodep);
+            return;
+        }
+        sumTerms(addp->lhsp(), width, termsr);
+        sumTerms(addp->rhsp(), width, termsr);
+    }
+    // The operation T_Op of two operands applied to termps[begin, end) in a balanced tree,
+    // so that its depth is logarithmic
+    template <typename T_Op>
+    static AstNodeExpr* newBalancedp(FileLine* fl, const std::vector<AstNodeExpr*>& termps,
+                                     size_t begin, size_t end) {
+        if (end - begin == 1) return termps[begin];
+        const size_t mid = begin + (end - begin) / 2;
+        return new T_Op{fl, newBalancedp<T_Op>(fl, termps, begin, mid),
+                        newBalancedp<T_Op>(fl, termps, mid, end)};
+    }
+    // A sum of many elements of one array, as V3Width expands 'a.sum()' to, each at most a
+    // bound, made also of the elements' low bits at the width the largest total needs, which
+    // solvers find far easier than the full width. It is that sum alone if the summed values
+    // are zero extensions of the elements, else that sum if all values are at most the bound
+    // hard constraints keep the elements at or below (see FastConstraintBuilder::elementBound),
+    // and the full sum if not, so the same for any values, as a constraint may be turned off.
+    bool editNarrowSum(AstAdd* nodep) {
+        // Short of so many terms, solvers handle the full sum as fast
+        static constexpr size_t minTerms = 32;
+        if (m_inGuardPredicate || !nodep->user1()) return false;
+        const int width = nodep->width();
+        std::vector<AstNodeExpr*> valueps;
+        sumTerms(nodep, width, valueps);
+        if (valueps.size() < minTerms) return false;
+        const AstNodeExpr* fromp = nullptr;
+        int elemWidth = 0;
+        for (const AstNodeExpr* const valuep : valueps) {
+            const AstNodeExpr* elemp = valuep;
+            while (const AstExtend* const extendp = VN_CAST(elemp, Extend)) {
+                elemp = extendp->lhsp();
+            }
+            const AstArraySel* const selp = VN_CAST(elemp, ArraySel);
+            if (!selp || !VN_IS(selp->bitp(), Const)) return false;
+            if (!fromp) {
+                fromp = selp->fromp();
+                elemWidth = selp->width();
+            } else if (!fromp->sameTree(selp->fromp())) {
+                return false;
+            }
+        }
+        if (elemWidth > 64) return false;
+        uint64_t bound = elemWidth < 64 ? (uint64_t{1} << elemWidth) - 1
+                                        : std::numeric_limits<uint64_t>::max();
+        bool checked = false;
+        const AstVar* arrayVarp = nullptr;
+        if (const AstVarRef* const refp = VN_CAST(fromp, VarRef)) {
+            arrayVarp = refp->varp();
+        } else if (const AstMemberRef* const refp = VN_CAST(fromp, MemberRef)) {
+            arrayVarp = refp->varp();
+        }
+        const auto it = m_elementBounds.find(arrayVarp);
+        if (it != m_elementBounds.end() && it->second < bound) {
+            bound = it->second;
+            checked = true;
+        }
+        if (bound > std::numeric_limits<uint64_t>::max() / valueps.size()) return false;
+        const int valueBits = bitsFor(bound);
+        const int sumBits = bitsFor(bound * valueps.size());
+        if (sumBits >= width) return false;
+        FileLine* const fl = nodep->fileline();
+        AstNodeDType* const dtypep = nodep->dtypep();
+        V3Number boundNum{fl, width, 0};
+        boundNum.setQuad(bound);
+        std::vector<AstNodeExpr*> narrowps;
+        std::vector<AstNodeExpr*> testps;
+        for (AstNodeExpr* const valuep : valueps) {
+            AstNodeExpr* termp = new AstSel{fl, valuep->cloneTreePure(false), 0, valueBits};
+            if (sumBits > valueBits) termp = new AstExtend{fl, termp, sumBits};
+            narrowps.push_back(termp);
+            if (checked) {
+                testps.push_back(
+                    new AstLte{fl, valuep->cloneTreePure(false), new AstConst{fl, boundNum}});
+            }
+        }
+        AstNodeExpr* newp
+            = new AstExtend{fl, newBalancedp<AstAdd>(fl, narrowps, 0, narrowps.size()), width};
+        VNRelinker relinker;
+        nodep->unlinkFrBack(&relinker);
+        if (checked) {
+            newp = new AstCond{fl, newBalancedp<AstLogAnd>(fl, testps, 0, testps.size()), newp,
+                               nodep};
+        } else {
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        }
+        newp->dtypep(dtypep);
+        relinker.relink(newp);
+        markRandDependent(newp);
+        V3Stats::addStatSum("Optimizations, Constraint sums of narrower values", 1);
+        VL_RESTORER(m_inSum);
+        m_inSum = true;
+        iterate(newp);
+        return true;
+    }
+    void visit(AstAdd* nodep) override {
+        if (!m_inSum && editNarrowSum(nodep)) return;
+        VL_RESTORER(m_inSum);
+        m_inSum = true;
+        visit(static_cast<AstNodeBiop*>(nodep));
+    }
     void visit(AstNodeBiop* nodep) override {
         if (editOneHotCount(nodep)) return;
         if (editFormat(nodep)) return;
@@ -10913,8 +11078,9 @@ public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(
         AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
-        const MemberSizeBindings& memberSizes, AstNode* nodep, AstBegin* inlineInitp, AstVar* genp,
-        AstVar* randModeVarp, std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        const ElementBounds& elementBounds, const MemberSizeBindings& memberSizes, AstNode* nodep,
+        AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+        std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
         V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
         VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
         AstNodeFTask* prepareConstrainedArraysp = nullptr,
@@ -10928,6 +11094,7 @@ public:
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
         , m_staticReaches{staticReaches}
+        , m_elementBounds{elementBounds}
         , m_memberSizeVars{memberSizes.vars}
         , m_sizedMemberPaths{memberSizes.paths}
         , m_gatedMemberPathsp{memberSizes.gatedp}
@@ -11341,6 +11508,7 @@ public:
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     StaticReachFuncs m_staticReaches{m_memberMap, m_uniqueNames};
+    ElementBounds m_elementBounds;  // Found before any constraint is lowered
     FastDistGens m_fastDistGens;  // Original eligible dist -> generator recording its draw
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
@@ -12269,6 +12437,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         ConstraintExprVisitor{classp,
                               m_memberMap,
                               m_staticReaches,
+                              m_elementBounds,
                               {m_memberSizeVars, paths},
                               holderp->declsp(),
                               nullptr,
@@ -14822,6 +14991,15 @@ public:
             if (classp->extendsp())
                 m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
         });
+        // The bounds a sum reads are of the constraints of any class, which are unlinked as
+        // they are lowered, so all are found first, in one walk
+        v3Global.rootp()->foreach([&](AstConstraint* const constrp) {
+            for (AstNode* const itemp : VNList<AstNode>{constrp->itemsp()}) {
+                if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                    FastConstraintBuilder::elementBound(foreachp, m_uniqueNames, m_elementBounds);
+                }
+            }
+        });
     }
     ~SolverSmtLowering() override {
         for (auto& sites : m_elemSizeSites) {
@@ -15267,6 +15445,7 @@ public:
                         classp,
                         m_memberMap,
                         m_staticReaches,
+                        m_elementBounds,
                         {m_memberSizeVars, paths, &m_gatedMemberPaths[classp], &m_elemSizesVars},
                         holderp->declsp(),
                         nullptr,
@@ -15822,6 +16001,7 @@ public:
             classp,
             m_memberMap,
             m_staticReaches,
+            m_elementBounds,
             {m_memberSizeVars, memberSizePaths, nullptr, &m_elemSizesVars},
             holderp->declsp(),
             setupBlockp,
@@ -16121,6 +16301,7 @@ public:
             ConstraintExprVisitor{classp,
                                   m_memberMap,
                                   m_staticReaches,
+                                  m_elementBounds,
                                   {m_memberSizeVars, memberSizePaths, nullptr, &m_elemSizesVars},
                                   capturedClonep->declsp(),
                                   elementSetupBlockp,
@@ -16331,14 +16512,20 @@ public:
                     : nullptr;
         const std::set<std::string> memberSizePaths;
         VInsertionSet<AstVar*> elemArgs;  // Sized arguments whose elements are constrained
-        const ConstraintExprVisitor exprVisitor{
-            nullptr,           m_memberMap,
-            m_staticReaches,   {m_memberSizeVars, memberSizePaths},
-            holderp->declsp(), setupBlockp,
-            stdrandp,          nullptr,
-            m_writtenVars,     &m_uniqueConstraintId,
-            m_uniqueNames,     nullptr,
-            &elemArgs};
+        const ConstraintExprVisitor exprVisitor{nullptr,
+                                                m_memberMap,
+                                                m_staticReaches,
+                                                m_elementBounds,
+                                                {m_memberSizeVars, memberSizePaths},
+                                                holderp->declsp(),
+                                                setupBlockp,
+                                                stdrandp,
+                                                nullptr,
+                                                m_writtenVars,
+                                                &m_uniqueConstraintId,
+                                                m_uniqueNames,
+                                                nullptr,
+                                                &elemArgs};
         SmtUtil::replaceWithLowered(holderp);
         m_stdFuncRounds[randomizeFuncp] = StdFuncRounds{roundsFirstp, exprVisitor.funcCalls()};
         if (sized) {
@@ -16434,6 +16621,7 @@ public:
         ConstraintExprVisitor{nullptr,
                               m_memberMap,
                               m_staticReaches,
+                              m_elementBounds,
                               {m_memberSizeVars, memberSizePaths},
                               finalHolderp->declsp(),
                               setupBlockp,
