@@ -12,9 +12,8 @@
 // The pass action and the cover of a first_match of matches of several lengths, at the end of a
 // consequent or of a sequence property, or of an antecedent, run and count once for each
 // attempt, at its first match (IEEE 1800-2023 16.9.8, 16.14.1, 16.14.3), as without the
-// first_match; the pass statement of a cover of an implication of a single-match consequent also
-// on a vacuous success, as the pass action. The counts are those of a per-attempt reference; the
-// last rows are without it.
+// first_match; the pass statement of a cover of an implication also on a vacuous success, as the
+// pass action. The counts are those of a per-attempt reference; the last rows are without it.
 
 module t (
     input clk
@@ -147,31 +146,31 @@ module t (
     if (cyc == END + 8) begin
       `checkd(passes[0], 68);
       `checkd(fails[0], 83);
-      `checkd(covers[0], 28);
+      `checkd(covers[0], passes[0]);
       `checkd(passes[1], 116);
       `checkd(fails[1], 35);
-      `checkd(covers[1], 73);
+      `checkd(covers[1], passes[1]);
       `checkd(passes[2], 150);
       `checkd(fails[2], 0);
-      `checkd(covers[2], 107);
+      `checkd(covers[2], passes[2]);
       `checkd(passes[3], 98);
       `checkd(fails[3], 53);
-      `checkd(covers[3], 55);
+      `checkd(covers[3], passes[3]);
       `checkd(passes[4], 81);
       `checkd(fails[4], 70);
       `checkd(covers[4], 81);
       `checkd(passes[5], 109);
       `checkd(fails[5], 41);
-      `checkd(covers[5], 63);
+      `checkd(covers[5], passes[5]);
       `checkd(passes[6], 122);
       `checkd(fails[6], 28);
       `checkd(covers[6], passes[6]);
       `checkd(passes[7], 68);
       `checkd(fails[7], 83);
-      `checkd(covers[7], 28);
+      `checkd(covers[7], passes[7]);
       `checkd(passes[8], 116);
       `checkd(fails[8], 35);
-      `checkd(covers[8], 73);
+      `checkd(covers[8], passes[8]);
       `checkd(passes[9], 122);
       `checkd(fails[9], 28);
       `checkd(covers[9], passes[9]);
