@@ -31,6 +31,14 @@ module dut (
   assign data = oe ? val : 8'hzz;
 endmodule
 
+// Compares the interface net connected to the inout port with z
+module dutz (
+    inout wire [7:0] data,
+    output wire isz
+);
+  assign isz = data === 8'hzz;
+endmodule
+
 module t;
   ifc ifc0 ();
   bit oe, top_oe;
@@ -45,6 +53,16 @@ module t;
       .val(val)
   );
 
+  // An interface net driven from a tristate net, not from an expression with z
+  ifc ifc1 ();
+  wire [7:0] src = top_oe ? topval : 8'hzz;
+  assign ifc1.data = src;
+  wire isz1;
+  dutz uz (
+      .data(ifc1.data),
+      .isz(isz1)
+  );
+
   initial begin
     // dut drives the interface net through the inout port.
     oe = `no_optimize(1'b1);
@@ -53,17 +71,28 @@ module t;
     topval = `no_optimize(8'h00);
     #1;
     `checkh(ifc0.data, 8'hA5);
+    `checkh(ifc1.data, 8'hzz);
+    `checkh(isz1, 1'b1);
     // top drives, dut releases.
     oe = `no_optimize(1'b0);
     top_oe = `no_optimize(1'b1);
     topval = `no_optimize(8'h3C);
     #1;
     `checkh(ifc0.data, 8'h3C);
+    `checkh(ifc1.data, 8'h3C);
+    `checkh(isz1, 1'b0);
     // Neither drives: net floats to Z.
     oe = `no_optimize(1'b0);
     top_oe = `no_optimize(1'b0);
     #1;
     `checkh(ifc0.data, 8'hzz);
+    `checkh(ifc1.data, 8'hzz);
+    `checkh(isz1, 1'b1);
+    top_oe = `no_optimize(1'b1);
+    topval = `no_optimize(8'h00);
+    #1;
+    `checkh(ifc1.data, 8'h00);
+    `checkh(isz1, 1'b0);
     $write("*-* All Finished *-*\n");
     $finish;
   end
