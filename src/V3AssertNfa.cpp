@@ -11290,11 +11290,23 @@ class AssertNfaVisitor final : public VNVisitor {
                 [](const AstSGotoRep* repp) { return repp->maxCountp() != nullptr; })) {
             return true;
         }
-        // The passes of a cover of a sequence waiting in a goto repetition, whose attempts
-        // waiting together succeed together, once each (IEEE 1800-2023 16.14.3), which the merged
-        // automaton counts once a tick
-        if (isCover && !parts.hasImplication
-            && parts.seqExprp->exists([](const AstSGotoRep*) { return true; })) {
+        // The passes of a cover once each attempt, at its first match (IEEE 1800-2023 16.14.3):
+        // of a sequence waiting in a goto repetition, whose attempts waiting together succeed
+        // together, which the merged automaton counts once a tick; and of a sequence or a
+        // consequent with an 'or' of a multi-cycle operand, whose operands match an attempt on
+        // several ticks, which the merged automaton counts at each of them, or not before the end
+        // of a ranged delay
+        const auto multiCycleOrp = [](const AstSOr* orp) {
+            return hasMultiCycleExpr(orp->lhsp()) || hasMultiCycleExpr(orp->rhsp());
+        };
+        if (isCover && !parts.hasImplication && parts.seqExprp->exists([&](const AstNode* np) {
+                const AstSOr* const orp = VN_CAST(np, SOr);
+                return VN_IS(np, SGotoRep) || (orp && multiCycleOrp(orp));
+            })) {
+            return true;
+        }
+        if (isCover && parts.hasImplication && !parts.isFollowedBy
+            && bodyp->exists([&](const AstSOr* orp) { return multiCycleOrp(orp); })) {
             return true;
         }
         const auto unboundedp = [](const AstNode* np) {
