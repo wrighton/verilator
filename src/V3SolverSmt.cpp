@@ -12031,10 +12031,12 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Number of values from lop to hip, as a 64-bit expression (0 for all 2^64 values), or a
-    // constant of the bits it needs if constant bounds select more than 2^64 values, or nullptr
-    // for constant bounds selecting none
+    // constant of the bits it needs if constant bounds select more than 2^64 values, or an
+    // expression at a width holding each bound if a bound is wider than 64 bits and not
+    // constant, or nullptr for constant bounds selecting none. The range is on a dist expression
+    // of exprWidth bits.
     static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, bool loSigned,
-                                         bool hiSigned) {
+                                         bool hiSigned, int exprWidth) {
         AstNodeExpr* const lop = irp->lhsp();
         AstNodeExpr* const hip = irp->rhsp();
         const AstConst* const lopCp = VN_CAST(lop, Const);
@@ -12068,9 +12070,24 @@ class SolverSmtLowering final : public V3SolverLowering {
             count.opAssign(size);
             return new AstConst{fl, count};
         }
-        if (lop->width() > 64 || hip->width() > 64) {
-            irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range bound wider than 64 bits");
-            return new AstConst{fl, AstConst::Unsized64{}, 1};
+        if (lop->width() > VL_QUADSIZE || hip->width() > VL_QUADSIZE) {
+            if (exprWidth < std::max(lop->width(), hip->width())) {
+                // Its values from the lower bound are not the expression's values
+                irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range bound wider than 64 bits"
+                                           " and than the dist expression.");
+                return new AstConst{fl, AstConst::Unsized64{}, 1};
+            }
+            // At a width holding each bound with its sign; none if reversed, as for constant
+            // bounds
+            const int width = std::max(lop->width(), hip->width()) + 1;
+            AstNodeExpr* const lo = newResized(fl, lop->cloneTreePure(false), width, loSigned);
+            AstNodeExpr* const hi = newResized(fl, hip->cloneTreePure(false), width, hiSigned);
+            const V3Number zero{fl, width, 0};
+            const V3Number one{fl, width, 1};
+            return new AstCond{fl,
+                               new AstLtS{fl, hi->cloneTreePure(false), lo->cloneTreePure(false)},
+                               new AstConst{fl, zero},
+                               new AstAdd{fl, new AstConst{fl, one}, new AstSub{fl, hi, lo}}};
         }
         return new AstAdd{fl, new AstConst{fl, AstConst::Unsized64{}, 1ULL},
                           new AstSub{fl, newResized(fl, hip->cloneTreePure(false), 64, hiSigned),
@@ -12111,8 +12128,9 @@ class SolverSmtLowering final : public V3SolverLowering {
             || (!(loConstp && hiConstp)
                 && (lop->width() > VL_QUADSIZE || hip->width() > VL_QUADSIZE))) {
             // 64-bit weights: the lower bound at the expression width, count unclamped
-            AstNodeExpr* const countp = !irp ? new AstConst{fl, AstConst::Unsized64{}, 1}
-                                             : newDistRangeSize(fl, irp, loSigned, hiSigned);
+            AstNodeExpr* const countp = !irp
+                                            ? new AstConst{fl, AstConst::Unsized64{}, 1}
+                                            : newDistRangeSize(fl, irp, loSigned, hiSigned, width);
             if (countp) {
                 pieces.push_back(
                     {newResized(fl, lop->cloneTreePure(false), width, loSigned), countp});
@@ -12222,10 +12240,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             int bits = weightp ? weightp->num().mostSetBitP1()
                                : std::min(ditemp->weightp()->width(), VL_QUADSIZE);
             if (pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE) {
-                // A constant range of more than 2^64 values, its count of the bits it needs:
-                // the weights and their sum hold it, also for a weight of the whole range, to
-                // which it is added only to be tested for zero
-                const int sizeBits = VN_AS(pieces[0].countp, Const)->num().mostSetBitP1();
+                // A count wider than 64 bits, of a constant range of more than 2^64 values, of
+                // the bits it needs, or of bounds wider than 64 bits that are not constant: the
+                // weights and their sum hold it, also for a weight of the whole range, to which
+                // it is added only to be tested for zero
+                const AstConst* const countConstp = VN_CAST(pieces[0].countp, Const);
+                const int sizeBits
+                    = countConstp ? countConstp->num().mostSetBitP1() : pieces[0].countp->width();
                 bits = ditemp->isWhole() ? std::max(bits, sizeBits) : bits + sizeBits;
             } else if (!ditemp->isWhole() && VN_IS(ditemp->rangep(), InsideRange)
                        && !pieces.empty()) {
