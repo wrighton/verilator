@@ -11,8 +11,9 @@
 
 // A cover of an implication whose consequent has matches of several lengths, as of a repetition
 // range, also of an empty match, counts an attempt once, at its first match (IEEE 1800-2023
-// 16.14.3), and runs its pass statement for it. The counts are those of a per-attempt reference.
-// Without --coverage-user, the pass statements run as with it.
+// 16.14.3), and runs its pass statement for it, and for a vacuous success, as the pass action of
+// an assertion of it runs. The counts are those of a per-attempt reference. Without
+// --coverage-user, the pass statements run as with it.
 
 module t (
     input clk
@@ -34,6 +35,20 @@ module t (
   cover property (@(posedge clk) c |-> a ##1 b [*0:3]) ++runs[4];
   cover property (@(posedge clk) c |-> a ##0 (b [*0:1] ##1 d)) ++runs[5];
   cover property (@(posedge clk) b ##1 a [*0:1]) ++runs[6];
+  // Assertions of the implications, whose pass actions run as the pass statements
+  int passes[N - 1];
+  assert property (@(posedge clk) c |-> a ##1 b [*0:1]) ++passes[0];
+  else;
+  assert property (@(posedge clk) c |-> b ##1 a [*0:1]) ++passes[1];
+  else;
+  assert property (@(posedge clk) c |=> a ##1 b [*0:1]) ++passes[2];
+  else;
+  assert property (@(posedge clk) c |-> a ##1 b [*1:2]) ++passes[3];
+  else;
+  assert property (@(posedge clk) c |-> a ##1 b [*0:3]) ++passes[4];
+  else;
+  assert property (@(posedge clk) c |-> a ##0 (b [*0:1] ##1 d)) ++passes[5];
+  else;
   // A cover sequence counts every match
   cover sequence (@(posedge clk) b ##1 a [*0:1]) ++seqRuns;
 
@@ -41,12 +56,13 @@ module t (
     cyc <= cyc + 1;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
     if (cyc == 210) begin
-      `checkd(runs[0], 96);
-      `checkd(runs[1], 92);
-      `checkd(runs[2], 96);
-      `checkd(runs[3], 63);
-      `checkd(runs[4], 96);
-      `checkd(runs[5], 79);
+      for (int k = 0; k < N - 1; ++k) `checkd(runs[k], passes[k]);
+      `checkd(runs[0], 171);
+      `checkd(runs[1], 167);
+      `checkd(runs[2], 171);
+      `checkd(runs[3], 138);
+      `checkd(runs[4], 171);
+      `checkd(runs[5], 154);
       `checkd(runs[6], 135);
       `checkd(seqRuns, 231);
       $write("*-* All Finished *-*\n");
