@@ -23,4 +23,10 @@ module t (
   // operand matching on no tick before the end, are pending there
   assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |-> not (1'b1 ##[1:20] (cyc == 100)))
   else $display("EOS_NEGATED_GOTO");
+  // So does a negated weak until, but not a negated strong one, whose operand fails there
+  assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |-> not ((cyc < 200) until (cyc == 100)))
+  else $display("EOS_NEGATED_UNTIL");
+  assert property (@(posedge clk) (cyc >= 3) [-> 1:2] |->
+                   not ((cyc < 200) s_until (cyc == 100)))
+  else $display("EOS_NEGATED_S_UNTIL");
 endmodule
