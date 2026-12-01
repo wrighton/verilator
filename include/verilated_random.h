@@ -558,7 +558,7 @@ class VlRandomizer VL_NOT_FINAL {
         bool hasProposal = false;
     };
     struct FastDomain final {
-        const VlRandomVar* varp;
+        const VlRandomVar* varp = nullptr;
         int viewLsb = 0;
         int viewWidth = 0;
         bool isSigned = false;
