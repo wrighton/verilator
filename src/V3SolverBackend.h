@@ -307,7 +307,9 @@ public:
     // if any, then afterp, if any; if the solve failed, failp, and elemsFailp, the pre_randomize
     // of what elemsp randomizes, unless elemsp ran. With a solve of array sizes, elemsp runs after
     // the arrays are resized, in the final function-call round; its failure skips the final solve.
-    // thisVarp is the captured 'this' of the caller.
+    // thisVarp is the captured 'this' of the caller. With no basicp, of randomize(null) with
+    // {...}, the constraints are only checked against the current values (IEEE 1800-2023
+    // 18.11.1).
     virtual void lowerInlineRandomize(AstNodeFTaskRef* nodep, AstClass* classp,
                                       AstFunc* randomizeFuncp, AstNode* capturedTreep,
                                       const AstVar* thisVarp, AstNodeStmt* basicp,
