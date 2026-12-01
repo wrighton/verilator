@@ -10811,8 +10811,11 @@ class AssertNfaVisitor final : public VNVisitor {
     // matches the NFA lowering pairs across attempts
     static bool hasVarLenAnd(const SvaAttemptNode& node) {
         if (node.seqp) return node.seqp->varLenAnd;
+        // Also of an 'or' of sequences of different lengths, as the alternatives of an empty
+        // match next to a cycle delay are (IEEE 1800-2023 16.9.2.1)
         const auto varLen = [](const SvaAttemptNode& opNode) {
-            return opNode.seqp && opNode.seqp->minLen != opNode.seqp->maxLen;
+            return opNode.seqp ? opNode.seqp->minLen != opNode.seqp->maxLen
+                               : isVarLenSequence(opNode);
         };
         if (node.kind == SvaAttemptNode::Kind::AND && (varLen(*node.lhsp) || varLen(*node.rhsp))) {
             return true;
