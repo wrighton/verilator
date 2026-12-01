@@ -150,7 +150,7 @@ class HF;
 endclass
 
 // An object of a handle in a struct whose own randomize() fails fails randomize(), after the
-// values of the object holding the struct are solved, which keeps them
+// values of the object holding the struct are solved, which are assigned back (18.6.3)
 class Bad;
   rand bit [6:0] x;
   constraint c_bad {
@@ -248,13 +248,13 @@ module t;
       ok = hb.randomize();
       `checkd(ok, 0);
       `checkd(hb.s.h.x, 7'd99);
-      `checkd(hb.s.k, 4'd3);
+      `checkd(hb.s.k, 4'd9);
       hb2.y = 4'd9;
       hb2.s.h.x = 7'd99;
       ok = hb2.randomize();
       `checkd(ok, 0);
       `checkd(hb2.s.h.x, 7'd99);
-      `checkd(hb2.y, 4'd3);
+      `checkd(hb2.y, 4'd9);
     end
     `checkd(seen.size() > 1, 1'b1);
     `checkd(h.s.plain.pre_count, 0);
