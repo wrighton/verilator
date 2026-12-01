@@ -3282,6 +3282,7 @@ void AstNodeBlock::dumpJson(std::ostream& str) const {
 void AstNodeCCall::dump(std::ostream& str) const {
     Super::dump(str);
     if (superReference()) str << " [SUPERREF]";
+    if (inCallerProcess()) str << " [CALLERPROC]";
     if (mayEnqueueGlobalNBA()) str << " [MAYENQUEUEGLOBALNBA]";
     if (inAssertAction()) str << " [ASSERTACTION]";
     if (funcp()) {
@@ -3293,6 +3294,7 @@ void AstNodeCCall::dump(std::ostream& str) const {
 }
 void AstNodeCCall::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, superReference);
+    dumpJsonBoolFuncIf(str, inCallerProcess);
     dumpJsonBoolFuncIf(str, mayEnqueueGlobalNBA);
     dumpJsonBoolFuncIf(str, inAssertAction);
     if (funcp()) dumpJsonStr(str, "funcName", funcp()->name());
@@ -3302,7 +3304,8 @@ void AstNodeCCall::dumpJson(std::ostream& str) const {
 bool AstNodeCCall::isPure() { return funcp()->dpiPure(); }
 bool AstNodeCCall::passesVlProcess() const {
     // A coroutine called without co_await, such as a forked process, gets a new process
-    return funcp()->needsVlProcess() && funcp()->isCoroutine() == VN_IS(backp(), CAwait);
+    return funcp()->needsVlProcess()
+           && (funcp()->isCoroutine() == VN_IS(backp(), CAwait) || inCallerProcess());
 }
 void AstNodeCons::dump(std::ostream& str) const {
     Super::dump(str);
