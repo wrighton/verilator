@@ -216,6 +216,8 @@ AstVarRef::AstVarRef(FileLine* fl, AstVarScope* varscp, const VAccess& access)
 string AstVarRef::name() const { return varp() ? varp()->name() : nameThis(); }
 
 bool AstVarRef::sameNode(const AstVarRef* samep) const {
+    // A release write is not a blocking assignment, see V3Delayed
+    if (releaseWrite() != samep->releaseWrite()) return false;
     if (varScopep()) return (varScopep() == samep->varScopep() && access() == samep->access());
     return (selfPointer() == samep->selfPointer() && classOrPackagep() == samep->classOrPackagep()
             && access() == samep->access()
