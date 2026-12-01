@@ -1617,11 +1617,6 @@ class SvaNfaBuilder final {
 
     BuildResult buildAbortOn(AstNodeExpr* condp, AstNodeExpr* bodyp, SvaStateVertex* entryVtxp,
                              VAbortKind kind, FileLine* flp, bool isTopLevelStep) {
-        // An implication after a range of cycle delays in the body
-        const bool rangedAntecedent = bodyp->exists([](const AstImplication* implp) {
-            return implp->lhsp()->exists(
-                [](const AstDelay* delayp) { return delayp->isRangeDelay(); });
-        });
         // Snapshot pre-body vertices/edges so post-build diff yields the body's sub-NFA.
         std::unordered_set<const V3GraphVertex*> preExisting;
         std::unordered_set<const V3GraphEdge*> preEdges;
@@ -1688,15 +1683,12 @@ class SvaNfaBuilder final {
         // states of one property under the abort, each visiting their edges once: quadratic
         // in those few states only, as a graph that may loop has no order to take instead. Not
         // over a throughout on a delay ring, whose guard drops the attempts on the ring before
-        // it starts, nor over an implication after a range of cycle delays, whose consequents
-        // of one attempt start on several ticks; the second rejection of the starting attempt
-        // stands for those it misses there (known limit).
+        // it starts; the second rejection of the starting attempt stands for those it misses
+        // there (known limit).
         const bool throughoutRing
-            = std::any_of(abortSources.begin(), abortSources.end(),
-                          [](const SvaStateVertex* vp) {
-                              return vp->m_delayRingSize && !vp->m_throughoutConds.empty();
-                          })
-              || rangedAntecedent;
+            = std::any_of(abortSources.begin(), abortSources.end(), [](const SvaStateVertex* vp) {
+                  return vp->m_delayRingSize && !vp->m_throughoutConds.empty();
+              });
         std::unordered_set<const SvaStateVertex*> covered;
         std::unordered_set<const SvaStateVertex*> starting{entryVtxp};
         std::unordered_set<const SvaStateVertex*> unresolved{abortSources.begin(),
@@ -3638,9 +3630,10 @@ public:
         AstNodeExpr* nonvacuousPassOnCountp;
     };
     // evalProcp: the process evaluating the assertion on each tick, if any
+    // abortp: the abort over the property, which ends every attempt in flight, if any
     GroupCounts lowerGroups(const AstNodeCoverOrAssert* const assertp, SvaGroupProperty& prop,
                             AstSenTree* const senTreep, AstNodeExpr* const disableExprp,
-                            AstAlways* const evalProcp) {
+                            AstAlways* const evalProcp, const AstAbortOn* const abortp) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
         AstVar* const killVarp
@@ -3677,6 +3670,11 @@ public:
             keepp = new AstLogAnd{flp, keepp,
                                   new AstLogNot{flp, new AstVarRef{flp, abortedp, VAccess::READ}}};
         }
+        // An abort accepts or rejects every attempt it does not find disabled or killed
+        // (IEEE 1800-2023 16.12.14)
+        AstNodeExpr* const abortFirep = abortp ? new AstLogAnd{flp, sampledClone(abortp->condp()),
+                                                               keepp->cloneTreePure(false)}
+                                               : nullptr;
         // The atom bits, the last the most significant
         AstNodeExpr* atomsp = nullptr;
         for (AstNodeExpr*& atompr : prop.m_atomps) {
@@ -3704,7 +3702,19 @@ public:
             AstCMethodHard* const stepp = newGroupMethodp(flp, nextp, VAccess::WRITE,
                                                           VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
             stepp->dtypeSetVoid();
-            return new AstStmtExpr{flp, stepp};
+            AstNodeStmt* const stepStmtp = new AstStmtExpr{flp, stepp};
+            if (!abortFirep) return stepStmtp;
+            AstNodeExpr* const abortArgsp = new AstVarRef{flp, groupsp, VAccess::READ};
+            abortArgsp->addNext(new AstConst{flp, AstConst::BitTrue{}, abortp->kind().isAccept()});
+            abortArgsp->addNext(startp->cloneTreePure(false));
+            abortArgsp->addNext(assertFailOnCond(flp, c.assertType, c.directiveType));
+            abortArgsp->addNext(assertPassOnCond(flp, c.assertType, c.directiveType, true));
+            AstCMethodHard* const abortStepp = newGroupMethodp(
+                flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP_ABORT, abortArgsp);
+            abortStepp->dtypeSetVoid();
+            return static_cast<AstNodeStmt*>(new AstIf{flp, abortFirep->cloneTreePure(false),
+                                                       new AstStmtExpr{flp, abortStepp},
+                                                       stepStmtp});
         };
         combp->addNext(newStepp());
         // Attempts over the limit of the groups are merged, which is reported once
@@ -3760,6 +3770,7 @@ public:
                   : nullptr;
         VL_DO_DANGLING(startp->deleteTree(), startp);
         VL_DO_DANGLING(keepp->deleteTree(), keepp);
+        if (abortFirep) VL_DO_DANGLING(abortFirep->deleteTree(), abortFirep);
         V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
         V3Stats::addStatSum("Assertions, NFA attempt group states",
                             prop.m_antecedent.m_states + prop.m_consequent.m_states);
@@ -4603,14 +4614,19 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool runsAction = abortp->kind().isAccept()
                                     ? assertAssertp->passsp() != nullptr
                                     : assertAssertp->failsp() || !assertAssertp->passsp();
-        if (!runsAction) return nullptr;
+        return runsAction && countsAbortAttempts(abortp) ? abortp : nullptr;
+    }
+    // True if the attempts in flight of the property under abortp are each one thread of the
+    // automaton, as of a fixed delay chain or an implication of two, the last of which may end
+    // in a range
+    static bool countsAbortAttempts(AstAbortOn* abortp) {
         AstNodeExpr* bodyp = abortp->propp();
         if (AstImplication* const implp = VN_CAST(bodyp, Implication)) {
-            if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return nullptr;
+            if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return false;
             bodyp = implp->rhsp();
         }
         // A ring of a last range holds one thread of each attempt, of its start
-        return fixedDelayChain(bodyp, true) ? abortp : nullptr;
+        return fixedDelayChain(bodyp, true);
     }
 
     // Run the action bodyp countp times
@@ -5254,9 +5270,10 @@ class AssertNfaVisitor final : public VNVisitor {
     }
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not, with overLimitr set if over the limits of the attempt groups
+    // abortp: the abort over the property of parts, if any
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                             bool negated, AstSenTree* senTreep, AstNodeExpr* disableExprp,
-                            bool& overLimitr) {
+                            bool& overLimitr, const AstAbortOn* abortp = nullptr) {
         const AstCover* const coverp = VN_CAST(assertp, Cover);
         if (coverp ? coverp->isCoverSeq() || coverp->isSeqEvent() : !VN_IS(assertp, Assert)) {
             return false;
@@ -5285,7 +5302,8 @@ class AssertNfaVisitor final : public VNVisitor {
                                        " have no common length.");
         }
         finishGroupsDirective(
-            assertp, m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp, m_evalProcp),
+            assertp,
+            m_loweringp->lowerGroups(assertp, prop, senTreep, disableExprp, m_evalProcp, abortp),
             senTreep);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
         UINFO(4, "Attempt group converted assertion at " << assertp->fileline() << endl);
@@ -5607,6 +5625,15 @@ class AssertNfaVisitor final : public VNVisitor {
             replaceBodyOnBuildError(flp, propp, /*errorEmitted=*/true);
             return;
         }
+        // An abort of an assertion over a property whose attempts in flight the automaton does
+        // not count, which attempt groups lower, ending them on the abort; not one in the
+        // consequent of an implication, which starts with the consequent
+        AstAbortOn* const groupAbortp
+            = parts.hasImplication ? nullptr : VN_CAST(parts.seqExprp, AbortOn);
+        const bool abortGroups = groupAbortp && VN_IS(assertp, Assert) && !negated
+                                 && !VN_IS(groupAbortp->propp(), AbortOn)
+                                 && !countsAbortAttempts(groupAbortp);
+        if (abortGroups) groupParts = decomposeProperty(groupAbortp->propp());
         // An assertion that had first_match may take attempt groups: its first_match is lowered
         // to a sequence ending only at its first match, or removed where that decides as well
         if (!propertyControlp
@@ -5615,7 +5642,7 @@ class AssertNfaVisitor final : public VNVisitor {
                     : needsAttemptGroups(groupParts, VN_IS(assertp, Assert) && assertp->passsp(),
                                          coverp != nullptr))
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
-                                  groupsOverLimit)) {
+                                  groupsOverLimit, abortGroups ? groupAbortp : nullptr)) {
             if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
             return;
         }
