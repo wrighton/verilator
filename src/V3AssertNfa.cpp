@@ -11244,7 +11244,8 @@ class AssertNfaVisitor final : public VNVisitor {
         prop.m_negated = negated;
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp)) {
-            // The merged automaton lowers it instead
+            // The merged automaton lowers it instead, which may not count it per attempt
+            V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
             if (prop.m_overLimit) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
                                          " property exceeds the limits of their states; its"
@@ -11334,6 +11335,18 @@ class AssertNfaVisitor final : public VNVisitor {
         if (hasPassAction && parts.hasImplication && !parts.isFollowedBy
             && bodyp->exists(
                 [](const AstSConsRep* repp) { return repp->maxCountp() || repp->unbounded(); })) {
+            return true;
+        }
+        // The cover of a sequence or a consequent of a repetition range of an empty match, which
+        // matches an attempt on several ticks (IEEE 1800-2023 16.9.2.1), and the merged automaton
+        // covers at each of them, not once, at its first match (16.14.3)
+        if (isCover && !parts.isFollowedBy
+            && (parts.hasImplication ? bodyp : parts.seqExprp)
+                   ->exists([](const AstSConsRep* repp) {
+                       const AstConst* const countp = VN_CAST(repp->countp(), Const);
+                       return (repp->maxCountp() || repp->unbounded()) && countp
+                              && countp->isZero();
+                   })) {
             return true;
         }
         // The passes of a consequent waiting in a goto repetition range, of several threads an
