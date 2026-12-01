@@ -479,6 +479,7 @@ module t;
         `checkd(result, 1);
         `checkd(holder.r.w, holder.leaf.x);
       end
+      self.r.up = null;
     end
 
     begin
