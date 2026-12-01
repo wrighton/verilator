@@ -18,7 +18,7 @@ test.compile(verilator_flags2=['--assert', '--coverage-user'])
 test.execute()
 
 # The hits of each cover count every attempt once
-HITS = ((30, 96), (31, 92), (32, 96), (33, 63), (34, 96), (35, 79), (36, 135))
+HITS = ((31, 96), (32, 92), (33, 96), (34, 63), (35, 96), (36, 79), (37, 135))
 with open(test.coverage_filename, 'r', encoding="latin-1") as fh:
     lines = fh.readlines()
 for line, count in HITS:
