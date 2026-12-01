@@ -13379,6 +13379,18 @@ class AssertNfaVisitor final : public VNVisitor {
     // simulation the merged automaton holds as one
     static bool needsAttemptGroups(const PropertyParts& parts, AstNodeExpr* bodyp,
                                    bool hasPassAction, bool isCover, bool failsAtEnd) {
+        // A throughout over a multi-cycle sequence after a ranged delay, whose candidates the
+        // merged automaton fails apart (IEEE 1800-2023 16.9.9), which the lowering per attempt
+        // did not take folded
+        if (!parts.isFollowedBy
+            && (parts.hasImplication ? bodyp : parts.seqExprp)->exists([](const AstSExpr* sexprp) {
+                   const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+                   const AstSThroughout* const throughp = VN_CAST(sexprp->exprp(), SThroughout);
+                   return delayp && delayp->isRangeDelay() && throughp
+                          && hasMultiCycleExpr(throughp->rhsp());
+               })) {
+            return true;
+        }
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
             return true;
         }
@@ -14439,7 +14451,11 @@ class AssertNfaVisitor final : public VNVisitor {
             while (const AstAbortOn* const innerp = VN_CAST(operandp, AbortOn)) {
                 operandp = innerp->propp();
             }
-            if ((hasUnboundedWait(operandp) || hasBooleanLiveness(operandp))
+            // So of a throughout, whose candidates of an attempt failing on one tick the merged
+            // automaton fails once
+            const bool hasThroughout
+                = operandp->exists([](const AstSThroughout*) { return true; });
+            if ((hasUnboundedWait(operandp) || hasBooleanLiveness(operandp) || hasThroughout)
                 && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;
