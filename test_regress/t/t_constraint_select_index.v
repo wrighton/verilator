@@ -82,6 +82,32 @@ class StateIndex;
   }
 endclass
 
+// Part-selects of values wider than an int from positions known when randomize() is called:
+// in range, partly above or below the value, whose bits there read zero, and outside it
+class StateIndexWide;
+  rand bit [63:0] x;
+  rand bit [99:0] y;
+  int k;
+  int m;
+  bit [7:0] vx;
+  bit [11:0] vy;
+  constraint c {
+    x[k+:8] == vx;
+    y[m+:12] == vy;
+  }
+endclass
+
+// A part-select from a position given by a function with side effects, called once
+class StateIndexCall;
+  rand bit [99:0] x;
+  int calls;
+  function int nexti();
+    ++calls;
+    return calls % 90;
+  endfunction
+  constraint c {x[nexti()+:8] == 8'hc3;}
+endclass
+
 class ConstIndex;
   rand bit [7:0] x;
   rand bit [5:0] x6;
@@ -290,6 +316,55 @@ module t;
       `checkd(randomize_result, 1);
       o.y = 1'b1;
       randomize_result = o.randomize(null);
+      `checkd(randomize_result, 0);
+    end
+
+    begin
+      automatic StateIndexCall o = new;
+      for (int i = 1; i <= 3; ++i) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(o.calls, i);
+        `checkh(o.x[i+:8], 8'hc3);
+      end
+    end
+
+    begin
+      automatic StateIndexWide o = new;
+      o.k = 8;
+      o.m = 40;
+      o.vx = 8'h0f;
+      o.vy = 12'h3c5;
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 1);
+      `checkh(o.x[15:8], 8'h0f);
+      `checkh(o.y[51:40], 12'h3c5);
+      o.k = 60;
+      o.m = 94;
+      o.vy = 12'h03f;
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 1);
+      `checkh(o.x[63:60], 4'hf);
+      `checkh(o.y[99:94], 6'h3f);
+      o.m = 95;
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 0);
+      o.k = -4;
+      o.m = -2;
+      o.vx = 8'hf0;
+      o.vy = 12'hff0;
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 1);
+      `checkh(o.x[3:0], 4'hf);
+      `checkh(o.y[9:0], 10'h3fc);
+      o.k = 64;
+      o.m = 100;
+      o.vx = 8'h00;
+      o.vy = 12'h000;
+      randomize_result = o.randomize();
+      `checkd(randomize_result, 1);
+      o.vx = 8'h01;
+      randomize_result = o.randomize();
       `checkd(randomize_result, 0);
     end
 
