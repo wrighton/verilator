@@ -585,10 +585,23 @@ bool VlRandomizerState::array_size_ok(IData size, const char* name, const char* 
     return false;
 }
 
+// Locations warned of, each once, as randomizers of every thread can warn
+class VlWarnedAt final {
+    VerilatedMutex m_mutex;
+    std::set<std::pair<std::string, uint32_t>> m_locations VL_GUARDED_BY(m_mutex);
+
+public:
+    // Whether the location was not warned of yet, recording it
+    bool add(const char* filename, uint32_t linenum) VL_MT_SAFE_EXCLUDES(m_mutex) {
+        const VerilatedLockGuard lock{m_mutex};
+        return m_locations.emplace(filename, linenum).second;
+    }
+};
+static VlWarnedAt s_warnedAt;
+
 static void warnSolverReply(const std::string& reply) {
-    static bool s_warned = false;
-    if (s_warned) return;
-    s_warned = true;
+    static std::atomic<bool> s_warned{false};
+    if (s_warned.exchange(true)) return;
     const std::string msg
         = "Solver did not answer with a status, so randomize() returns 0; warned once: " + reply;
     VL_WARN_MT(__FILE__, __LINE__, "randomize", msg.c_str());
@@ -618,9 +631,8 @@ static VlSolverStatus readStatus(std::istream& is, bool limited, std::string& re
         if (line == "unsat") return VlSolverStatus::UNSAT;
         // cvc5 gives its reason too: unknown (RESOURCEOUT), under a resource limit
         if (line == "unknown" || isUnknownReason(line)) {
-            static bool s_warnedUnknown = false;
-            if (!limited && !s_warnedUnknown) {
-                s_warnedUnknown = true;
+            static std::atomic<bool> s_warnedUnknown{false};
+            if (!limited && !s_warnedUnknown.exchange(true)) {
                 VL_WARN_MT(__FILE__, __LINE__, "randomize",
                            "Solver returned unknown (timed out or incomplete), so randomize() "
                            "may return 0; warned once");
@@ -2583,9 +2595,8 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     // The final solve after a solve of sizes, which pins them
     const bool sizesSolved = m_sizeSolved;
     if (VL_UNLIKELY(failed())) {
-        static bool s_warned = false;
-        if (!m_failWarned && !s_warned) {
-            s_warned = true;
+        // Each constraint failing so is warned of once
+        if (!m_failWarned && s_warnedAt.add(m_failFilename, m_failLinenum)) {
             VL_WARN_MT(m_failFilename, m_failLinenum, "", m_failPending.c_str());
         }
         return false;
