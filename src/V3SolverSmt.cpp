@@ -2461,6 +2461,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                     }
                     writeVarCallp->dtypeSetVoid();
                     initp->addStmtsp(new AstStmtExpr{fl, writeVarCallp});
+                    // A state array is a member with the values it holds, which randomize()
+                    // must not change (IEEE 1800-2023 18.4)
+                    if (!varp->rand().isRandomizable() && !varp->isStdRandomizeArg()) {
+                        AstCMethodHard* const disablep = new AstCMethodHard{
+                            fl, genVarRefp(VAccess::READWRITE),
+                            VCMethod::RANDOMIZER_SET_VAR_DISABLED,
+                            new AstConst{fl, AstConst::String{}, varp->name()}};
+                        disablep->dtypeSetVoid();
+                        initp->addStmtsp(disablep->makeStmt());
+                    }
                 }
 
                 // A solver-sized container is resized between solve passes; joining the

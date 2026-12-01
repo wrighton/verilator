@@ -21,6 +21,33 @@ class C;
   constraint uniq {unique {arr};}
 endclass
 
+// A state array, or one whose rand_mode is off, keeps its elements, which the others are
+// distinct from
+class StateMembers;
+  rand bit [2:0] d[3];
+  rand bit [2:0] r[1];
+  bit [2:0] s[] = '{1, 2};
+  bit [2:0] f[1] = '{3};
+
+  constraint uniq {unique {s, d, f};}
+  constraint uniq_mode {unique {r, d};}
+endclass
+
+// A singular member is distinct from the values of a state array too
+class StateScalar;
+  rand bit [3:0] v;
+  bit [3:0] s[] = '{3, 4, 5};
+
+  constraint uniq {unique {s, v}; v inside {[3 : 6]};}
+endclass
+
+class StateDuplicates;
+  rand bit [2:0] d[2];
+  bit [2:0] s[] = '{1, 1};
+
+  constraint uniq {unique {s, d};}
+endclass
+
 module t;
   initial begin
     automatic C c = new;
@@ -48,6 +75,38 @@ module t;
       ok = c.randomize();
       `checkd(ok, 1);
       foreach (c.arr[j]) foreach (c.arr[k]) if (j != k) `checkh(c.arr[j] == c.arr[k], 1'b0);
+    end
+
+    begin
+      automatic StateMembers m = new;
+      automatic StateDuplicates u = new;
+      m.r[0] = 4;
+      m.r.rand_mode(0);
+      for (int i = 0; i < 10; ++i) begin
+        ok = m.randomize();
+        `checkd(ok, 1);
+        `checkd(m.s[0], 1);
+        `checkd(m.s[1], 2);
+        `checkd(m.f[0], 3);
+        `checkd(m.r[0], 4);
+        foreach (m.d[j]) begin
+          `checkh(m.d[j] inside {1, 2, 3, 4}, 1'b0);
+          foreach (m.d[k]) if (j != k) `checkh(m.d[j] == m.d[k], 1'b0);
+        end
+      end
+      begin
+        automatic StateScalar sc = new;
+        for (int i = 0; i < 10; ++i) begin
+          ok = sc.randomize();
+          `checkd(ok, 1);
+          `checkd(sc.v, 6);
+          `checkd(sc.s[2], 5);
+        end
+      end
+      ok = u.randomize();
+      `checkd(ok, 0);
+      `checkd(u.s[0], 1);
+      `checkd(u.s[1], 1);
     end
 
     $write("*-* All Finished *-*\n");
