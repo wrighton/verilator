@@ -11531,13 +11531,15 @@ class AssertNfaVisitor final : public VNVisitor {
     // Whether the merged automaton may miscount the attempts of a cover, counting two
     // succeeding on one tick once, or an accepted one as covered: of an 'or', of a repetition of
     // a range of counts, of an antecedent of several lengths, of a property operator over an
-    // implication, of an acceptance, of a reject of a sequence of several lengths, or of a
-    // property if/case, which it does not support
+    // implication, of an acceptance, of a reject of a sequence of several lengths, of a negation
+    // of a multi-cycle operand, whose attempts may succeed together as it can no longer match,
+    // or of a property if/case, which it does not support
     static bool coverMiscounted(const SvaAttemptNode& tree, const AstNodeExpr* bodyp,
                                 int implications, bool other, bool lengthsSplit) {
         return lengthsSplit || (other && implications)
                || hasAttemptKind(tree, SvaAttemptNode::Kind::ACCEPT)
                || (hasAttemptKind(tree, SvaAttemptNode::Kind::REJECT) && isVarLenSequence(tree))
+               || (hasAttemptKind(tree, SvaAttemptNode::Kind::NOT) && hasMultiCycleExpr(bodyp))
                || bodyp->exists([](const AstNode* np) {
                       const AstSConsRep* const repp = VN_CAST(np, SConsRep);
                       const AstSAnd* const andp = VN_CAST(np, SAnd);
