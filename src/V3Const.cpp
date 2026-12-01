@@ -2910,8 +2910,14 @@ class ConstVisitor final : public VNVisitor {
                 srcp = packedp;
             } else if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType)
                         || VN_IS(srcDTypep, UnpackArrayDType))) {
-                if (VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType)
-                    || VN_IS(dstDTypep, UnpackArrayDType)) {
+                const bool dynamicDst
+                    = VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType);
+                // A dynamically sized source streams into a fixed-size unpacked target as into
+                // a queue
+                const bool arrayDst = dynamicDst
+                                      || (VN_IS(dstDTypep, UnpackArrayDType)
+                                          && !VN_IS(srcDTypep, UnpackArrayDType));
+                if (dynamicDst || !VN_IS(srcDTypep, UnpackArrayDType)) {
                     int blockSize = 1;
                     if (const AstConst* const constp = VN_CAST(streamp->rhsp(), Const)) {
                         blockSize = constp->toSInt();
@@ -2937,7 +2943,7 @@ class ConstVisitor final : public VNVisitor {
                     // A dynamically sized source is reversed before packing it left-justified,
                     // as its width is not known
                     AstNodeDType* const arrayDTypep
-                        = dynamicDst ? dstDTypep : srcp->dtypep()->skipRefp();
+                        = arrayDst ? dstDTypep : srcp->dtypep()->skipRefp();
                     int dstElementBits = 0;
                     if (const AstNodeDType* const elemDtp = arrayDTypep->subDTypep()) {
                         dstElementBits = elemDtp->width();
@@ -2946,7 +2952,7 @@ class ConstVisitor final : public VNVisitor {
                     srcp = new AstCvtArrayToArray{
                         srcp->fileline(), srcp->unlinkFrBack(), arrayDTypep,   true,
                         blockSize,        dstElementBits,       srcElementBits};
-                    if (!dynamicDst) {
+                    if (!arrayDst) {
                         srcp = new AstCvtArrayToPacked{srcp->fileline(), srcp, dstDTypep};
                     }
                     nodep->rhsp(srcp);

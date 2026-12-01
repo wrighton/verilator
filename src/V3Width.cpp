@@ -12532,10 +12532,11 @@ public:
                               "Unsupported: Stream of a dynamically sized array into "
                                   << lhsDTypeSkippedRefp->prettyDTypeNameQ());
             }
-            const bool packedToDynamic = (VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
-                                          || VN_IS(lhsDTypeSkippedRefp, QueueDType))
-                                         && lhsDTypeSkippedRefp->subDTypep()->isIntegralOrPacked()
-                                         && !VN_IS(streamp->dtypep(), StreamDType);
+            const bool packedToDynamic
+                = (VN_IS(lhsDTypeSkippedRefp, DynArrayDType)
+                   || VN_IS(lhsDTypeSkippedRefp, QueueDType))
+                  && lhsDTypeSkippedRefp->subDTypep()->skipRefp()->isIntegralOrPacked()
+                  && !VN_IS(streamp->dtypep(), StreamDType);
             if ((packedToDynamic || fixedTarget) && !asQueue) {
                 FileLine* const flp = streamp->fileline();
                 AstNodeExpr* srcp = streamp->unlinkFrBack();
