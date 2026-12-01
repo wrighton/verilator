@@ -385,6 +385,7 @@ class SvaNfaBuilder final {
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
     bool m_inUnboundedScope = false;  // Sticky: nodes created after inherit liveness
+    bool m_afterRangeDelay = false;  // Building the sequence after a ranged delay
     bool m_markStrongPending = false;  // Mark new vertices as strong s_always in-window
     // A cover only records matches, so a pending obligation at $finish is not a failure
     bool m_noEosFailure = false;
@@ -792,6 +793,8 @@ class SvaNfaBuilder final {
 
         // Multi-cycle RHS: recurse (only plain boolean is returned as finalCondp).
         if (exprp->isMultiCycleSva()) {
+            VL_RESTORER(m_afterRangeDelay);
+            m_afterRangeDelay = m_afterRangeDelay || delayp->isRangeDelay();
             const BuildResult result = buildExpr(exprp, currentp, isTopLevelStep);
             if (result.valid()) addFiniteRangeReject(rangeRejectInfo, result, flp);
             return result;
@@ -1455,8 +1458,16 @@ class SvaNfaBuilder final {
         // Mark entryVtxp so "cond false at tick 0" is detected as throughout-drop.
         entryVtxp->m_throughoutConds.push_back(nodep->lhsp()->cloneTreePure(false));
         m_temporalGuardStack.push_back(nodep->lhsp());
-        const BuildResult result = buildExpr(nodep->rhsp(), entryVtxp, isTopLevelStep);
+        BuildResult result = buildExpr(nodep->rhsp(), entryVtxp, isTopLevelStep);
         m_temporalGuardStack.pop_back();
+        // After a ranged delay, the threads the guard drops on the tick of the final check are
+        // also counted as failing it there, so it is left out of that check
+        if (AstNodeExpr* finalCondp = m_afterRangeDelay ? nullptr : result.finalCondp) {
+            // The guard must also hold on the tick of the final check
+            if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
+            result.finalCondp = new AstLogAnd{nodep->fileline(), finalCondp,
+                                              sampled(nodep->lhsp()->cloneTreePure(false))};
+        }
         return result;
     }
 
