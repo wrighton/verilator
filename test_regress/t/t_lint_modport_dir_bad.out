@@ -7,4 +7,8 @@
                                         : ... note: In instance 't.sub'
    31 |   initial dummy_in.h = new;
       |                    ^
+%Error: t/t_lint_modport_dir_bad.v:36:25: Attempt to drive input-only modport: 'signal'
+                                        : ... note: In instance 't.sub'
+   36 |     output w = dummy_in.signal;
+      |                         ^~~~~~
 %Error: Exiting due to
