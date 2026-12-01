@@ -590,6 +590,8 @@ class AstNodeVarRef VL_NOT_FINAL : public AstNodeExpr {
 private:
     VAccess m_access;  // Left hand side assignment
     bool m_inAssertAction = false;  // In the action block of an immediate assertion
+    // Written by a release or deassign keeping the value, of a procedural continuous assignment
+    bool m_releaseWrite = false;
     VSelfPointerText m_selfPointer
         = VSelfPointerText{VSelfPointerText::Empty()};  // Output code object
                                                         // pointer (e.g.: 'this')
@@ -609,6 +611,8 @@ public:
     void access(const VAccess& flag) { m_access = flag; }  // Avoid using this; Set in constructor
     bool inAssertAction() const { return m_inAssertAction; }
     void inAssertAction(bool flag) { m_inAssertAction = flag; }
+    bool releaseWrite() const { return m_releaseWrite; }
+    void releaseWrite(bool flag) { m_releaseWrite = flag; }
     AstVar* varp() const VL_MT_STABLE { return m_varp; }  // [After Link] Pointer to variable
     void varp(AstVar* varp) {
         m_varp = varp;
