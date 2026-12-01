@@ -8717,9 +8717,10 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
     }
     // A sequence that is not a single thread of fixed cycle delays: a composite operator, or a
     // sequence in an operand of a non-sequential operator, walked as a single operand
-    void visitComposite(AstNodeExpr* const nodep) {
+    void visitComposite(AstNodeExpr* const nodep,
+                        const char* const whatp = "composite sequence operator") {
         if (m_failed) return;
-        untimeValues(nodep, "composite sequence operator");
+        untimeValues(nodep, whatp);
         if (m_inOperand) {
             iterateSequentialOperand(nodep);
             return;
@@ -9462,6 +9463,12 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
         }
         if (nodep->isMultiCycleSva()) {
             visitComposite(nodep);
+            return;
+        }
+        // Its operand holds on some tick from its start on, an unknown number of cycles after it
+        // (IEEE 1800-2023 16.12.13)
+        if (VN_IS(nodep, Eventually)) {
+            visitComposite(nodep, "s_eventually");
             return;
         }
         markCondition(nodep);
@@ -10761,8 +10768,10 @@ class AssertNfaVisitor final : public VNVisitor {
         if (hasMultiCycleExpr(propp)) lowerSingleTickProp(assertp);
         // A single-cycle property stays with V3AssertPre, which computes the values continuously,
         // unless its values feed back on themselves, or read the time where they are lowered
-        // here, so as they are sampled; one feeding back is lowered or reported unsupported here
-        if (!hasMultiCycleExpr(propp)
+        // here, so as they are sampled; one feeding back is lowered or reported unsupported here.
+        // A local variable read in an s_eventually needs the value of its attempt, kept until the
+        // operand holds, so is not computed continuously (IEEE 1800-2023 16.10, 16.12.13).
+        if (!hasMultiCycleExpr(propp) && !readsLocalInEventually(propp)
             && (!AssertNfaMatchItemVisitor::valueNeedsLowering(m_modp, m_localValueNames,
                                                                m_ftaskInfo, propp)
                 || (!AssertNfaMatchItemVisitor::valueFeedsBack(m_modp, m_localValueNames,
@@ -11619,6 +11628,13 @@ class AssertNfaVisitor final : public VNVisitor {
                    : nullptr;
     }
 
+    // Whether nodep has an s_eventually whose operand reads a local variable
+    static bool readsLocalInEventually(const AstNode* nodep) {
+        return nodep->exists([](const AstEventually* eventuallyp) {
+            return eventuallyp->exprp()->exists(
+                [](const AstVarRef* refp) { return refp->varp()->isAssertLocal(); });
+        });
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
