@@ -559,6 +559,16 @@ public:
             m_vars[name]->clearCountCache();
         }
     }
+    // Register a constant unpacked array, as a localparam named in a unique constraint. It is
+    // registered disabled (see set_var_disabled), and every write-back of solved values skips
+    // a disabled variable, so its storage, which may be read-only, is never written
+    template <typename T, std::size_t N_Depth>
+    typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
+    write_var(const VlUnpacked<T, N_Depth>& var, uint32_t width, const std::string& name,
+              uint32_t dimension,
+              std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        write_var(const_cast<VlUnpacked<T, N_Depth>&>(var), width, name, dimension, randmodeIdx);
+    }
     // Register unpacked array of structs
     template <typename T, std::size_t N_Depth>
     typename std::enable_if<VlContainsCustomStruct<T>::value, void>::type

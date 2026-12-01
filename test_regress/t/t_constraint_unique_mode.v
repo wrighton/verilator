@@ -33,6 +33,22 @@ class StateMembers;
   constraint uniq_mode {unique {r, d};}
 endclass
 
+// A localparam array is a member with its values too
+class ParamMembers;
+  localparam bit [2:0] LP[3] = '{1, 2, 3};
+  rand bit [2:0] d[2];
+  rand bit [2:0] s;
+
+  constraint uniq {unique {LP, d}; unique {LP, s};}
+endclass
+
+class ParamDuplicates;
+  localparam bit [2:0] DUP[2] = '{4, 4};
+  rand bit [2:0] d[1];
+
+  constraint uniq {unique {DUP, d};}
+endclass
+
 // A singular member is distinct from the values of a state array too
 class StateScalar;
   rand bit [3:0] v;
@@ -49,6 +65,22 @@ class StateDuplicates;
 endclass
 
 module t;
+  localparam bit [1:0] MP[2] = '{0, 1};
+
+  // Of std::randomize(), singular members are distinct from a localparam array's values
+  initial begin
+    automatic bit [1:0] a;
+    automatic bit [1:0] b;
+    automatic int ok;
+    for (int i = 0; i < 10; ++i) begin
+      ok = std::randomize(a, b) with {unique {a, b, MP};};
+      `checkd(ok, 1);
+      `checkh(a inside {2, 3}, 1'b1);
+      `checkh(b inside {2, 3}, 1'b1);
+      `checkh(a == b, 1'b0);
+    end
+  end
+
   initial begin
     automatic C c = new;
     int ok;
@@ -102,6 +134,19 @@ module t;
           `checkd(sc.v, 6);
           `checkd(sc.s[2], 5);
         end
+      end
+      begin
+        automatic ParamMembers pm = new;
+        automatic ParamDuplicates pd = new;
+        for (int i = 0; i < 10; ++i) begin
+          ok = pm.randomize();
+          `checkd(ok, 1);
+          `checkh(pm.s inside {1, 2, 3}, 1'b0);
+          foreach (pm.d[j]) `checkh(pm.d[j] inside {1, 2, 3}, 1'b0);
+          `checkh(pm.d[0] == pm.d[1], 1'b0);
+        end
+        ok = pd.randomize();
+        `checkd(ok, 0);
       end
       ok = u.randomize();
       `checkd(ok, 0);
