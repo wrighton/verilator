@@ -240,7 +240,9 @@ private:
     template <typename T>
     static typename std::enable_if<!VlForceTypeInfo<T>::bitwise, T>::type
     applyEntry(T result, const Entry& entry) {
-        static_cast<void>(result);
+        // A value that is not bitwise is forced as a whole at index 0; an entry at a later index
+        // forces a member, of another type, read by readIndex()
+        if (entry.m_lsb != 0) return result;
         return *static_cast<const VlForceBaseType<T>*>(entry.m_rhsDatap);
     }
 
