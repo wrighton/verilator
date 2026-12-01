@@ -1242,7 +1242,15 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (own || !randClassp->user1()) continue;
             const size_t most = m_uncoupledObjects[randClassp] + RAND_COUPLED_OBJECTS;
             if (coupledObjects(randClassp, most) <= most) continue;
+            // A class over the bound before, by couplings not bounded, is over it by this
+            // coupling only if this adds objects to it
+            const size_t after = coupledObjects(randClassp, RAND_UNCOUPLED_OBJECTS);
             for (AstVar* const varp : newps) varp->globalConstrained(false);
+            const size_t before = coupledObjects(randClassp, RAND_UNCOUPLED_OBJECTS);
+            if (before > most && after <= before) {
+                for (AstVar* const varp : newps) varp->globalConstrained(true);
+                continue;
+            }
             ++m_statCoupledLimit;
             return false;
         }
