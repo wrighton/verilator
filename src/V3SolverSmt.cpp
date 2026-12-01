@@ -2449,9 +2449,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                     // Only a hard() constraint lists names, and a fold gets the name below only
                     // when its text constrains the array
                     std::set<std::string> names;
-                    VL_RESTORER(m_constraintVarsp);
-                    m_constraintVarsp = &names;
-                    iterate(itemp);
+                    {
+                        VL_RESTORER(m_constraintVarsp);
+                        m_constraintVarsp = &names;
+                        iterate(itemp);
+                    }
                 } else if (!alreadyWritten) {
                     varp->user3(true);  // Solver owns it; __VBasicRand must not overwrite
                     if (m_inlineInitBlockp) m_inlineWrittenVars.insert(varp->name());
