@@ -1664,6 +1664,10 @@ class ForceConvertVisitor final : public VNVisitor {
                            : m_state.createForceReadExpression(*varInfop, lhsVarRefp);
             }
             AstAssign* const assignp = new AstAssign{flp, lhsp->cloneTreePure(false), forceReadp};
+            // Not a blocking assignment of the variable, see V3Delayed
+            assignp->lhsp()->foreach([](AstNodeVarRef* refp) {
+                if (refp->access().isWriteOrRW()) refp->releaseWrite(true);
+            });
             assignp->addNextHere(stmtListp);
             stmtListp = assignp;
         }
