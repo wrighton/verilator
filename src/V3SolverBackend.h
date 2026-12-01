@@ -198,7 +198,7 @@ class RandDispatch final {
     // Classes whose objects may be merged by their own class: those and their derived
     // classes, and the classes of their rand class handles, and so on
     std::unordered_set<const AstClass*> m_mergedps;
-    // While constructing
+    // The directly derived classes of each class
     std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_derivedps;
     std::vector<const AstClass*> m_pending;  // Merged classes whose relations to merge
     // Classes solving the objects of their arrays of class handles of dispatching classes, and
@@ -217,6 +217,10 @@ class RandDispatch final {
 
 public:
     explicit RandDispatch(AstNetlist* netlistp) VL_MT_DISABLED;
+    // Merge the objects of the rand class handles of classps too, each where it and the
+    // classes merged with it can be merged; return the classes so made to dispatch
+    std::vector<const AstClass*>
+    addDispatch(const std::vector<const AstClass*>& classps) VL_MT_DISABLED;
     // Whether objects of classp may be merged by their own class (has __Vnested_merge)
     bool isMerged(const AstClass* classp) const { return m_mergedps.count(classp); }
     // Whether the object of a rand class handle of handleClassp, held by an object of
