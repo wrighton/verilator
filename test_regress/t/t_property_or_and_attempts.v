@@ -11,20 +11,23 @@
 
 // An attempt of a property 'or' or 'and' of implications or sequences of more than one tick
 // passes or fails once, when its operands decide it (IEEE 1800-2023 16.12.5, 16.12.6,
-// 16.14.1), also with an operand that had first_match or is a negated sequence. The counts are
-// those of a per-attempt reference.
+// 16.14.1), also with an operand that had first_match or is a negated sequence, and under
+// aborts, the outermost holding deciding (16.12.14). The counts are those of a per-attempt
+// reference.
 
 module t (
     input clk
 );
   localparam int TICKS = 300;
-  localparam int N = 6;
+  localparam int N = 9;
   bit [63:0] crc = 64'h5aef0c8dd70a4497;
   wire a = crc[0] | crc[1];
   wire b = crc[4] ^ crc[6];
   wire c = crc[8] | crc[9];
   wire d = crc[12] & crc[13];
   wire e = crc[16] ^ crc[19];
+  wire r = crc[22] & crc[23];
+  wire q = crc[26] & crc[29];
 
   always @(posedge clk) crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
 
@@ -42,9 +45,22 @@ module t (
   else ++fails[4];
   assert property (@(posedge clk) c or (not (a ##1 b))) ++passes[5];
   else ++fails[5];
+  assert property (@(posedge clk) accept_on (r) ((a |=> b) or (c |-> b))) ++passes[6];
+  else ++fails[6];
+  assert property (@(posedge clk) sync_reject_on (r) ((a |-> b) and (c |=> d))) ++passes[7];
+  else ++fails[7];
+  assert property (@(posedge clk) reject_on (q) accept_on (r) ((a ##1 b) or (c |-> d)))
+    ++passes[8];
+  else ++fails[8];
+  // Over the operands attempt groups take, counted as before, so not checked
+  assert property (@(posedge clk) accept_on (r) ((a |-> ##1 b) or (b |-> ##2 c) or (c |-> ##3 d)
+      or (d |-> ##4 e) or (e |-> ##5 a) or (a |-> ##6 c) or (b |-> ##7 d) or (c |-> ##8 e)
+      or (d |-> ##1 a)))
+  else;
 
   // Sampled values of each tick
   bit ah[TICKS + 4], bh[TICKS + 4], ch[TICKS + 4], dh[TICKS + 4], eh[TICKS + 4];
+  bit rh[TICKS + 4], qh[TICKS + 4];
   int ticks = 0;
   always @(posedge clk) begin
     if (ticks <= TICKS) begin
@@ -53,6 +69,8 @@ module t (
       ch[ticks] = c;
       dh[ticks] = d;
       eh[ticks] = e;
+      rh[ticks] = r;
+      qh[ticks] = q;
     end
     ++ticks;
   end
@@ -100,8 +118,26 @@ module t (
   endfunction
 
   // Outcome of property p started on tick s: an 'or' passes on the first operand passing and
-  // fails once both fail, an 'and' the other way
+  // fails once both fail, an 'and' the other way; under aborts, the outermost holding on a tick
+  // before decides
   function automatic int outcome(int p, int s, output int t);
+    int t0, t1;
+    const int o = operands(p >= 6 ? p - 6 : p, s, t);
+    for (int u = s; u <= t && p >= 6; ++u) begin
+      if (p == 8 && qh[u]) begin
+        t = u;
+        return 0;
+      end
+      if (rh[u]) begin
+        t = u;
+        return p == 7 ? 0 : 1;
+      end
+    end
+    return o;
+  endfunction
+
+  // Of the operands of property p
+  function automatic int operands(int p, int s, output int t);
     int t0, t1;
     const bit isAnd = p == 1 || p == 4;
     const int o0 = operand(p, 0, s, t0);
