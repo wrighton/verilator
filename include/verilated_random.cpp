@@ -757,9 +757,10 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
+void VlRandomVar::emitConcreteValue(std::ostream& s) const { emitConcreteElement(s, 0); }
+void VlRandomVar::emitConcreteElement(std::ostream& s, int j) const {
     const int w = width();
-    const void* const dp = datap(0);
+    const void* const dp = datap(j);
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -1033,8 +1034,17 @@ std::vector<std::string> VlRandomizer::buildUniqueExprs() const {
             // or key, rather than by ordinal position
             var.setArrayInfo(arrVarsp);
             // 'distinct' needs at least two operands; fewer elements are trivially unique
-            matchingElementsCount += var.countMatchingElements(*arrVarsp, baseName);
-            var.emitGetValue(varsString);
+            const int elementCount = var.countMatchingElements(*arrVarsp, baseName);
+            matchingElementsCount += elementCount;
+            if (!isFrozenVar(baseName, var)) {
+                var.emitGetValue(varsString);
+                continue;
+            }
+            // Its elements keep their values, as members the others are distinct from
+            for (int i = 0; i < elementCount; ++i) {
+                varsString << ' ';
+                var.emitConcreteElement(varsString, i);
+            }
         }
 
         if (matchingElementsCount < 2) continue;
