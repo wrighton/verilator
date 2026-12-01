@@ -1031,7 +1031,8 @@ class CaptureVisitor final : public VNVisitor {
         if (callerIsClass && varClassp && !varIsFieldOfCaller
             && varRefp->varp()->lifetime().isStatic())
             return CaptureMode::CAP_VALUE;
-        UASSERT_OBJ(!callerIsClass, varRefp, "Invalid reference?");
+        // A variable of a package or module is read as from a caller that is not a class
+        UASSERT_OBJ(!callerIsClass || !varClassp, varRefp, "Invalid reference?");
         return CaptureMode::CAP_VALUE;
     }
 
