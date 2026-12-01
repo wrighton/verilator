@@ -466,6 +466,10 @@ class ActiveCanBeCombVisitor final : public VNVisitorConst {
     void visit(AstAssignCont*) override { m_canBeComb = false; }
     void visit(AstDeassign*) override { m_canBeComb = false; }
     void visit(AstFork*) override { m_canBeComb = false; }
+    // A body reading the time is not combinational (IEEE 1800-2023 9.4.2): it runs whenever its
+    // event control triggers, though what it reads may not, e.g. 'always @(x) a = x + $time;'
+    void visit(AstTime*) override { m_canBeComb = false; }
+    void visit(AstTimeD*) override { m_canBeComb = false; }
     void visit(AstNode* nodep) override {
         if (!m_canBeComb) return;  // Accelerate, nothing left to find
         if (!nodep->isPure() || nodep->isTimingControl()) {
@@ -582,6 +586,8 @@ class ActiveVisitor final : public VNVisitor {
         // list, unless the grains read never change. Only then does a combinational process run
         // on every change that matters.
         const std::unique_ptr<CfgGraph> cfgp = CfgGraph::build(nodep->stmtsp());
+        // A process that may never finish is not combinational
+        if (cfgp->infiniteLoop()) return false;
         size_t nLiveSenVscps = 0;
         for (const auto& pair : V3Cfg::liveVarScopes(*cfgp)) {
             if (pair.first->user1()) {
