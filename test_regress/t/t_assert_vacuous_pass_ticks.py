@@ -13,7 +13,7 @@ test.scenarios('simulator')
 
 test.sim_time = 10000
 
-test.compile(verilator_flags2=['--assert', '--timing'])
+test.compile(verilator_flags2=['--assert', '--timing', '-Wno-UNOPTTHREADS'])
 
 test.execute()
 
