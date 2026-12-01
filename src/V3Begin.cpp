@@ -606,6 +606,9 @@ class BeginXRefScopeVisitor final : public VNVisitor {
     // STATE - for current visit position (use VL_RESTORER)
     std::string m_scope;  // Named blocks above, as flattened by V3Begin
     bool m_inSubroutine = false;  // Under function/task/class, which V3Begin does not flatten
+    // The label block of the concurrent assertion visited. It declares nothing, and the
+    // assertion passes remove it, so it is not part of the scope.
+    const AstNode* m_assertLabelp = nullptr;
 
     // VISITORS
     void visit(AstNodeModule* nodep) override {
@@ -623,9 +626,16 @@ class BeginXRefScopeVisitor final : public VNVisitor {
         m_scope = VString::dot(m_scope, "__DOT__", nodep->name());
         iterateChildren(nodep);
     }
+    void visit(AstAlways* nodep) override {
+        VL_RESTORER(m_assertLabelp);
+        m_assertLabelp = nodep->keyword() == VAlwaysKwd::ASSERT_COVER ? nodep->stmtsp() : nullptr;
+        iterateChildren(nodep);
+    }
     void visit(AstNodeBlock* nodep) override {
         VL_RESTORER_COPY(m_scope);
-        if (!m_inSubroutine) m_scope = VString::dot(m_scope, "__DOT__", nodep->name());
+        if (!m_inSubroutine && nodep != m_assertLabelp) {
+            m_scope = VString::dot(m_scope, "__DOT__", nodep->name());
+        }
         iterateChildren(nodep);
     }
     void visit(AstVarXRef* nodep) override { nodep->inlinedDots(m_scope); }
