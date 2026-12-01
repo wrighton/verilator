@@ -30,6 +30,8 @@ module t;
   wire [3:0] w_shl = {2'b00, tn2} << 1;
   wire [3:0] w_shr = {tn2, 2'b00} >> 2;
   wire signed [3:0] w_sar = $signed({tn2, 2'b01}) >>> 1;
+  wire [3:0] w_shlr = ({2'b00, tn2} << 2) >> 1;  // Shifted back
+  wire [3:0] w_shrl = ({tn2, 2'b00} >> 1) << 1;
   wire c1, c2, c3;
   assign c3 = c2;  // A chain, assigned in reverse order
   assign c2 = c1;
@@ -49,6 +51,8 @@ module t;
     `checkh(w_shl, 4'b0z10);
     `checkh(w_shr, 4'b00z1);
     `checkh(w_sar, 4'bzz10);
+    `checkh(w_shlr, 4'b0z10);
+    `checkh(w_shrl, 4'bz100);
     `checkh(c3, 1'bz);
     `checkh(w_pulled, 1'b1);
     en = 1'b1;
@@ -60,6 +64,8 @@ module t;
     `checkh(w_shl, 4'b0100);
     `checkh(w_shr, 4'b0010);
     `checkh(w_sar, 4'b1100);
+    `checkh(w_shlr, 4'b0100);
+    `checkh(w_shrl, 4'b1000);
     `checkh(c3, 1'b0);
     `checkh(w_pulled, 1'b0);
     $write("*-* All Finished *-*\n");
