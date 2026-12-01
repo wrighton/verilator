@@ -573,6 +573,8 @@ class AstNodeVarRef VL_NOT_FINAL : public AstNodeExpr {
     ASTGEN_MEMBERS_AstNodeVarRef;  // Gen pointers before other members for performance
 private:
     VAccess m_access;  // Left hand side assignment
+    // Written by a release or deassign keeping the value, of a procedural continuous assignment
+    bool m_releaseWrite = false;
     VSelfPointerText m_selfPointer
         = VSelfPointerText{VSelfPointerText::Empty()};  // Output code object
                                                         // pointer (e.g.: 'this')
@@ -590,6 +592,8 @@ public:
     int instrCount() const override { return widthInstrs(); }
     VAccess access() const { return m_access; }
     void access(const VAccess& flag) { m_access = flag; }  // Avoid using this; Set in constructor
+    bool releaseWrite() const { return m_releaseWrite; }
+    void releaseWrite(bool flag) { m_releaseWrite = flag; }
     AstVar* varp() const VL_MT_STABLE { return m_varp; }  // [After Link] Pointer to variable
     void varp(AstVar* varp) {
         m_varp = varp;

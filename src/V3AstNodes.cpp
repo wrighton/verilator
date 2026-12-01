@@ -3896,10 +3896,12 @@ bool AstNodeUniop::isPure() {
 void AstNodeVarRef::dump(std::ostream& str) const {
     Super::dump(str);
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
+    if (releaseWrite()) str << " [RELEASE]";
     str << " " << access().arrow() << " ";
 }
 void AstNodeVarRef::dumpJson(std::ostream& str) const {
     dumpJsonStr(str, "access", access().ascii());
+    dumpJsonBoolFuncIf(str, releaseWrite);
     dumpJsonGen(str);
 }
 const char* AstNot::widthMismatch() const VL_MT_STABLE {
