@@ -1202,7 +1202,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
 
 class VCMethod final {
 public:
-    enum en : uint8_t {
+    enum en : uint16_t {
 #define VL_CMETHOD_ID(id, method, pure, clean, awaitable, args) id,
         FOR_EACH_CMETHOD(VL_CMETHOD_ID)
 #undef VL_CMETHOD_ID
