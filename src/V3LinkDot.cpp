@@ -7101,8 +7101,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                             "Bad package link");
                 AstClassOrPackageRef* const cpackagerefp
                     = VN_AS(m_ds.m_dotp->lhsp(), ClassOrPackageRef);
+                // A name the scope qualifies is not first looked up in the object of a
+                // 'randomize() with' (IEEE 1800-2023 18.7)
+                m_randSymp = nullptr;
                 if (cpackagerefp->name() == "local::") {
-                    m_randSymp = nullptr;
                     first = true;
                 } else if (!cpackagerefp->classOrPackageSkipp()) {
                     VSymEnt* const foundp = m_statep->resolveClassOrPackage(
