@@ -646,6 +646,10 @@ class ActiveVisitor final : public VNVisitor {
         }
         // Do not iterate children, technically not part of this process
     }
+    // A body reading the time is not combinational: it runs whenever its event control triggers,
+    // though what it reads may not change, e.g. 'always @(x) a = $time;' (IEEE 1800-2023 9.4.2)
+    void visit(AstTime*) override { m_canBeComb = false; }
+    void visit(AstTimeD*) override { m_canBeComb = false; }
 
     //--------------------
     void visit(AstVar*) override {}  // Accelerate
