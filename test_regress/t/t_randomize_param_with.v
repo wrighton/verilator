@@ -88,7 +88,10 @@ package pkg;
   typedef struct packed {int W;} s_t;
   localparam s_t P = '{W: 4};
   localparam s_t PA[2] = '{'{W: 1}, '{W: 3}};
+  int V = 6;
 endpackage
+
+int unit_v = 5;
 
 class Item;
   rand bit [3:0] strb;
@@ -131,6 +134,13 @@ class HolderDerived extends Holder #(2);
     randomize_result = trs[pkg::P.W-3].randomize() with {trs[pkg::P.W-3].strb == 4'd9;};
     `checkd(randomize_result, 1)
     `checkh(trs[1].strb, 4'd9)
+    // Variables of a package and of the compilation unit, from a class method
+    randomize_result = tr.randomize() with {other == 4'(pkg::V);};
+    `checkd(randomize_result, 1)
+    `checkh(tr.other, 4'd6)
+    randomize_result = tr.randomize() with {other == 4'(unit_v);};
+    `checkd(randomize_result, 1)
+    `checkh(tr.other, 4'd5)
   endfunction
 endclass
 
