@@ -55,6 +55,21 @@ class Cls;
   endtask
 endclass
 
+class Holder #(
+    type T = int
+);
+endclass
+
+class IdCls #(
+    type VIF = int
+);
+  typedef Holder#(IdCls#(VIF)) type_id;
+  VIF vif;
+  task run();
+    vif.b = 1;  // Bad
+  endtask
+endclass
+
 module impl_m (
     Ifc.mp ie_listed,
     Ifc.impl ie_unlisted
@@ -72,9 +87,13 @@ module t;
       .ie_unlisted(ifc.impl)
   );
   Cls c;
+  IdCls #(virtual Ifc.mp) ic;
   initial begin
     c = new;
     c.vif = ifc.mp;
     c.run();
+    ic = new;
+    ic.vif = ifc.mp;
+    ic.run();
   end
 endmodule
