@@ -33,6 +33,20 @@ class StateMembers;
   constraint uniq_mode {unique {r, d};}
 endclass
 
+// State arrays wider than 64 bits, of whole words and not
+class StateWide;
+  rand bit [69:0] d[2];
+  rand bit [95:0] e[1];
+  bit [69:0] s[] = '{70'h2_0000_0000_dead_beef, 70'h3f_ffff_ffff_ffff_fffe};
+  bit [95:0] t[1] = '{96'h1234_5678_9abc_def0_1357_9bdf};
+
+  constraint uniq {unique {s, d}; unique {t, e};}
+  constraint pick {
+    foreach (d[i]) d[i] inside {s[0], s[1], 70'h1, 70'h5};
+    e[0] inside {t[0], 96'h7};
+  }
+endclass
+
 // A localparam array is a member with its values too
 class ParamMembers;
   localparam bit [2:0] LP[3] = '{1, 2, 3};
@@ -133,6 +147,16 @@ module t;
           `checkd(ok, 1);
           `checkd(sc.v, 6);
           `checkd(sc.s[2], 5);
+        end
+      end
+      begin
+        automatic StateWide sw = new;
+        for (int i = 0; i < 10; ++i) begin
+          ok = sw.randomize();
+          `checkd(ok, 1);
+          `checkh(sw.d[0] inside {70'h1, 70'h5}, 1'b1);
+          `checkh(sw.d[1] inside {70'h1, 70'h5}, 1'b1);
+          `checkh(sw.e[0], 96'h7);
         end
       end
       begin
