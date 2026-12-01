@@ -522,12 +522,24 @@ class ConstraintExprVisitor final : public VNVisitor {
         return "";
     }
 
+    // An object of a one-dimensional array of objects of a variable or member, selected by an
+    // index from the front, whose members the solver has as variables of their own
+    static bool isObjectElementSel(const AstNode* nodep) {
+        if (!VN_IS(nodep, ArraySel) && !isFrontElementSel(nodep)) return false;
+        const AstNodeExpr* const fromp = VN_AS(nodep, NodeSel)->fromp();
+        return VN_IS(VN_AS(nodep, NodeExpr)->dtypep()->skipRefp(), ClassRefDType)
+               && (VN_IS(fromp, VarRef) || VN_IS(fromp, MemberRef));
+    }
+
     // Solver name of the element at index 'idxp' of the array named 'namep'. The index is
-    // formatted as 32 bits, so as 8 hex digits.
-    static AstNodeExpr* newElementNamep(FileLine* fl, AstNodeExpr* namep, AstNodeExpr* idxp) {
+    // formatted as 32 bits, so as 8 hex digits, or as hexFormat. An object of an array of
+    // fixed size is registered with an index of hex digits without padding, of other arrays
+    // with 8 (createWriteVarForClassFields).
+    static AstNodeExpr* newElementNamep(FileLine* fl, AstNodeExpr* namep, AstNodeExpr* idxp,
+                                        const char* const hexFormat = "%x") {
         AstNodeExpr* const idx32p
             = adjustWidth(fl, idxp->cloneTreePure(false), 32, VSigning::UNSIGNED);
-        AstSFormatF* const hexp = new AstSFormatF{fl, "%x", false, idx32p};
+        AstSFormatF* const hexp = new AstSFormatF{fl, hexFormat, false, idx32p};
         AstNodeExpr* const prefixp
             = new AstConcatN{fl, namep, new AstConst{fl, AstConst::String{}, "."}};
         return new AstConcatN{fl, prefixp, hexp};
@@ -539,6 +551,12 @@ class ConstraintExprVisitor final : public VNVisitor {
             return new AstConst{fl, AstConst::String{}, refp->name()};
         }
 
+        // An object of an array of fixed size of objects
+        if (VN_IS(nodep, ArraySel) && isObjectElementSel(nodep)) {
+            const AstArraySel* const selp = VN_AS(nodep, ArraySel);
+            return newElementNamep(fl, buildNamePrefix(fl, selp->fromp()), selp->bitp(), "%0x");
+        }
+
         // Empty if not rooted in a variable
         const AstNodeExpr* const fromp = getFromp(nodep);
         AstNodeExpr* const namep
@@ -548,9 +566,11 @@ class ConstraintExprVisitor final : public VNVisitor {
             return new AstConcatN{fl, namep,
                                   new AstConst{fl, AstConst::String{}, "." + selp->name()}};
         } else if (const AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) {
-            // A rand member object of rand member objects, named by its path; one of an
-            // array element is not supported (reported once, for the object of the element)
-            if (VN_IS(refp->fromp(), VarRef) || VN_IS(refp->fromp(), MemberRef)) {
+            // A rand member object of rand member objects, also of an object of an array of
+            // them, named by its path; one of another array element is not supported
+            // (reported once, for the object of the element)
+            if (VN_IS(refp->fromp(), VarRef) || VN_IS(refp->fromp(), MemberRef)
+                || isObjectElementSel(refp->fromp())) {
                 return new AstConcatN{fl, namep,
                                       new AstConst{fl, AstConst::String{}, "." + refp->name()}};
             }
@@ -584,6 +604,21 @@ class ConstraintExprVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // Solver name of element select selp of an array of a variable or member, also of an
+    // element of a multi-dimensional array, nullptr if unsupported
+    AstNodeExpr* buildArraySelNameExpr(FileLine* fl, const AstNodeSel* selp) {
+        AstNodeExpr* prefixp = nullptr;  // Name of the array
+        if (const AstNodeSel* const fromSelp = VN_CAST(selp->fromp(), NodeSel)) {
+            prefixp = buildArraySelNameExpr(fl, fromSelp);
+        } else if (const AstVarRef* const vp = VN_CAST(selp->fromp(), VarRef)) {
+            prefixp = new AstConst{fl, AstConst::String{}, vp->name()};
+        } else if (const AstMemberRef* const memberRefp = VN_CAST(selp->fromp(), MemberRef)) {
+            prefixp = new AstConst{fl, AstConst::String{}, buildMemberPath(memberRefp)};
+        }
+        if (!prefixp) return nullptr;
+        return newElementNamep(fl, prefixp, selp->bitp());
+    }
+
     // Solver name of a solve-before variable reference, as a string expression.
     // Returns nullptr for unsupported expression types.
     AstNodeExpr* buildSolveBeforeNameExpr(FileLine* fl, AstNodeExpr* exprp) {
@@ -593,18 +628,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Handle MemberRef or StructSel (V3Width converts MemberRef -> StructSel for structs)
         if (AstNodeExpr* const selFromp = getSelFromp(exprp)) {
             const std::string selName = exprp->name();
-            // Check if fromp chain contains ArraySel (e.g., cfg[i].w)
+            // A member of an object of an array of them has a variable of its own (e.g.
+            // objs[i].w); another member of an element (e.g. structs[i].w) is in the element
+            if (isObjectElementSel(selFromp)) return buildPathExpr(fl, selFromp, selName);
             if (const AstArraySel* const arrSelp = VN_CAST(selFromp, ArraySel)) {
-                std::string baseName;
-                if (const AstVarRef* const vp = VN_CAST(arrSelp->fromp(), VarRef)) {
-                    baseName = vp->name();
-                } else if (const AstMemberRef* const memberRefp
-                           = VN_CAST(arrSelp->fromp(), MemberRef)) {
-                    baseName = buildMemberPath(memberRefp);
-                }
-                if (baseName.empty()) return nullptr;
-                return newElementNamep(fl, new AstConst{fl, AstConst::String{}, baseName},
-                                       arrSelp->bitp());
+                return buildArraySelNameExpr(fl, arrSelp);
             }
             // Static member path (obj.field)
             if (const AstVarRef* const vp = VN_CAST(selFromp, VarRef)) {
@@ -640,18 +668,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         const AstNodeSel* selp = VN_CAST(exprp, ArraySel);
         if (!selp) selp = VN_CAST(exprp, AssocSel);
-        if (selp) {
-            // arr[i] -> dynamic name
-            std::string baseName;
-            if (const AstVarRef* const vp = VN_CAST(selp->fromp(), VarRef)) {
-                baseName = vp->name();
-            } else if (const AstMemberRef* const memberRefp = VN_CAST(selp->fromp(), MemberRef)) {
-                baseName = buildMemberPath(memberRefp);
-            }
-            if (baseName.empty()) return nullptr;
-            return newElementNamep(fl, new AstConst{fl, AstConst::String{}, baseName},
-                                   selp->bitp());
-        }
+        if (selp) return buildArraySelNameExpr(fl, selp);  // arr[i] -> dynamic name
         // Packed struct member: SEL(ARRAYSEL(...)) -- bit select on array element.
         // Solver registers the whole element, so promote to array element level.
         if (const AstSel* const bitSelp = VN_CAST(exprp, Sel)) {
