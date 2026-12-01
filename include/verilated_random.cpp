@@ -814,9 +814,9 @@ void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
-void VlRandomVar::emitConcreteValue(std::ostream& s) const {
-    const int w = width();
-    const void* const dp = datap(0);
+void VlRandomVar::emitConcreteValue(std::ostream& s) const { emitValue(s, datap(0), width()); }
+void VlRandomVar::emitElementValue(std::ostream& s, int /*j*/) const { emitConcreteValue(s); }
+void VlRandomVar::emitValue(std::ostream& s, const void* dp, int w) {
     s << "#b";
     for (int i = w - 1; i >= 0; --i) {
         int bit = 0;
@@ -1143,6 +1143,17 @@ void VlRandomizer::emitDeclares(std::ostream& os, bool pinCurrent) const {
             os << "(assert (= " << var.first << ' ';
             var.second->emitConcreteValue(os);
             os << "))\n";
+        } else if (var.second->dimension() && isFrozenVar(var.first, *var.second)) {
+            // The elements of an array not randomized, which keeps its values (a scalar is read
+            // as its value where not randomized, see V3SolverSmt)
+            const int elements = var.second->totalWidth() / var.second->width();
+            for (int j = 0; j < elements; ++j) {
+                os << "(assert (=";
+                var.second->emitElement(os, j);
+                os << ' ';
+                var.second->emitElementValue(os, j);
+                os << "))\n";
+            }
         }
     }
 }
