@@ -329,7 +329,7 @@ inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertAtte
     os << groups;
     for (const VlAssertAttempts::Group& group : rhs.m_groups) {
         os << group.m_count << group.m_antecedent << group.m_first << group.m_obligations
-           << group.m_matched;
+           << group.m_matched << group.m_failOffCount;
     }
     const uint32_t threads = static_cast<uint32_t>(rhs.m_threads.size());
     os << threads;
@@ -343,7 +343,7 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertAttemp
     rhs.m_groups.resize(groups);
     for (VlAssertAttempts::Group& group : rhs.m_groups) {
         os >> group.m_count >> group.m_antecedent >> group.m_first >> group.m_obligations
-            >> group.m_matched;
+            >> group.m_matched >> group.m_failOffCount;
     }
     uint32_t threads = 0;
     os >> threads;
