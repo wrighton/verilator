@@ -1,0 +1,4 @@
+%Error: t/t_stream_cast_size.v:24: Bit-stream cast of 12 bits to a queue of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+-Info: t/t_stream_cast_size.v:24: Verilog $stop, ignored due to +verilator+error+limit
+%Error: t/t_stream_cast_size.v:28: Bit-stream cast of 12 bits to a queue of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+*-* All Finished *-*

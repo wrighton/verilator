@@ -3267,6 +3267,18 @@ inline void VL_STREAM_CHECK(size_t elems, int elemBits, uint64_t minBits, uint64
     }
 }
 
+// Queue 'from' as is, with an error if its 'elemBits'-bit elements are not a whole number of
+// 'unitBits' bits, as the source of a bit-stream cast to a queue of such elements must be
+// (IEEE 1800-2023 6.24.3)
+template <typename T>
+inline const T& VL_STREAM_WHOLE_Q(const T& from, int elemBits, int unitBits, const char* filename,
+                                  int linenum) VL_MT_SAFE {
+    const uint64_t bits = static_cast<uint64_t>(from.size()) * elemBits;
+    if (VL_UNLIKELY(bits % unitBits))
+        Verilated::streamCastError(filename, linenum, bits, unitBits);
+    return from;
+}
+
 //======================================================================
 // Expressions needing insert/select
 
