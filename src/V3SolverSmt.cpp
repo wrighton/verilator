@@ -2584,12 +2584,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Add source text parameter (empty if --protect-ids to avoid source leakage)
         std::string prettyText;
         if (!v3Global.opt.protectIds()) {
-            prettyText = nodep->fileline()->prettySource();
-            size_t pos = 0;
-            while ((pos = prettyText.find('"', pos)) != std::string::npos) {
-                prettyText.insert(pos, "\\");
-                pos += std::strlen("\\\"");
-            }
+            // Escape each quote and backslash, as of a constant string key, for the C++ literal
+            prettyText = V3OutFormatter::quoteNameControls(nodep->fileline()->prettySource());
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
