@@ -19,7 +19,7 @@ module t;
   always #5 clk = ~clk;
   localparam int END = 80;
   localparam int CYCLES = END + 20;
-  localparam int ROWS = 6;
+  localparam int ROWS = 8;
 
   int cyc = 0;
   reg [63:0] crc = 64'h5aef0c8d_d70a4497;
@@ -42,6 +42,9 @@ module t;
   `ROW(3, a |-> (b until c))
   `ROW(4, a ##1 b |=> !c)
   `ROW(5, !a ##1 c |-> not (c))
+  // After an antecedent of two matches, each starting an until whose holding fails the attempt
+  `ROW(6, a [-> 1:2] |-> not (b until c))
+  `ROW(7, a [-> 1:2] |-> not (s_eventually c))
   // A cover counts the attempts passing nonvacuously
   int covers = 0;
   cover property (@(posedge clk) disable iff (cyc > END) a ##1 b |=> !c) covers++;
@@ -91,6 +94,41 @@ module t;
         if (ha[s]) ++expPasses[5][s];
         else if (s + 1 <= END && !hc[s + 1]) ++expPasses[5][s + 1];
         else if (s + 1 <= END) ++expFails[5][s + 1];
+        begin
+          // Rows 6 and 7: the first two a from s, and their consequents
+          int m[2];
+          int nm;
+          int failt;
+          int failev;
+          int passt;
+          bit decided;
+          nm = 0;
+          for (int u = s; u <= END && nm < 2; ++u) begin
+            if (ha[u]) begin
+              m[nm] = u;
+              ++nm;
+            end
+          end
+          failt = -1;
+          failev = -1;
+          passt = nm == 2 ? m[1] : -1;
+          decided = 1;
+          for (int i = 0; i < nm; ++i) begin
+            t = untilEnd(m[i], 0, holds);
+            if (t >= 0 && holds && (failt < 0 || t < failt)) failt = t;
+            if (t < 0) decided = 0;
+            else if (!holds && t > passt) passt = t;
+            for (int u = m[i]; u <= END; ++u) begin
+              if (hc[u]) begin
+                if (failev < 0 || u < failev) failev = u;
+                break;
+              end
+            end
+          end
+          if (failt >= 0) ++expFails[6][failt];
+          else if (decided && passt >= 0) ++expPasses[6][passt];
+          if (failev >= 0) ++expFails[7][failev];
+        end
         if (!ha[s]) begin
           ++expPasses[3][s];
           continue;
@@ -108,11 +146,12 @@ module t;
       end
       for (int r = 0; r < ROWS; ++r) begin
         for (int t = 0; t <= END; ++t) begin
-          if (fails[r][t] != expFails[r][t] || (r >= 3 && passes[r][t] != expPasses[r][t]))
-          begin
+          // Row 7, a negated s_eventually, passes on no tick before the end of simulation
+          if (fails[r][t] != expFails[r][t]
+              || (r >= 3 && r != 7 && passes[r][t] != expPasses[r][t])) begin
             $write("row %0d tick %0d\n", r, t);
             `checkd(fails[r][t], expFails[r][t]);
-            if (r >= 3) `checkd(passes[r][t], expPasses[r][t]);
+            if (r >= 3 && r != 7) `checkd(passes[r][t], expPasses[r][t]);
           end
         end
       end
