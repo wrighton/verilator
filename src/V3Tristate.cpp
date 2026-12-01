@@ -1960,7 +1960,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         AstVar* envarp = nullptr;
         AstVar* outvarp = nullptr;  // __out
         AstVar* lhsp = invarp;  // Variable to assign drive-value to (<in> or __out)
-        bool enFromParent = false;  // __en is driven by the instantiating module
         const bool isTopInout = !isIfaceTri && (invarp->direction() == VDirection::INOUT)
                                 && invarp->isIO() && nodep->isTop();
         if (!isIfaceTri) {
@@ -1977,7 +1976,6 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // Create an output enable port (__en)
                 // May already be created if have foo === 1'bz somewhere
                 envarp = getCreateEnVarp(invarp, isTopInout);  // dir set in visit(AstPin*)
-                enFromParent = !invarp->declDirection().isWritable();
                 outvarp->user1p(envarp);
                 m_varAux(outvarp).pullp = m_varAux(invarp).pullp;  // AstPull* propagation
                 m_varAux(outvarp).bitPulls
@@ -2085,16 +2083,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             orp = orp ? new AstOr{invarp->fileline(), orp, undrivenp} : undrivenp;
         }
 
-        if (enFromParent) {
-            // Only pullup/pulldown drivers exist, so the local enable is unused
-            VL_DO_DANGLING(enp->deleteTree(), enp);
-        } else if (envarp && !enp) {
-            // Ensure enp is valid (pullup/pulldown only = no active driver)
-            enp = newAllZerosOrOnes(invarp, false);
-        }
+        // Ensure enp is valid when envarp exists (pullup/pulldown only = no active driver)
+        if (envarp && !enp) enp = newAllZerosOrOnes(invarp, false);
 
         // __out (child) or <in> (parent) = drive-value expression
-        addResolvedAssigns(nodep, invarp, enFromParent ? nullptr : envarp, enp, lhsp, orp);
+        addResolvedAssigns(nodep, invarp, envarp, enp, lhsp, orp);
 
         // If this is a top-level inout, make sure that the INOUT pins get __en and __out
         if ((v3Global.opt.pinsInoutEnables() || !v3Global.opt.libCreate().empty()) && isTopInout) {

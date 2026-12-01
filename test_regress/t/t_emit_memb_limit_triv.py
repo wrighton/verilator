@@ -30,7 +30,7 @@ test.file_grep(prefix + "__Syms__Slow.cpp",
                r'offsetof\(Vt_emit_memb_limit_triv___024root, t__DOT__pub\)')
 # At most 3*3 members (sub__N9 at the boundary with 9 registers, sub__N8, sub__N7), and class
 # members: anonymous structs
-for name in ["_sub__N9", "_sub__N8", "_sub__N7", "___024unit__03A__03ABase__Vclpkg"]:
+for name in ["_sub__N9", "_sub__N8", "_sub__N7", "___024unit__03A__03ABase"]:
     test.file_grep_not(prefix + name + ".h", r'\} __Vg')
     test.file_grep(prefix + name + ".h", r'struct \{')
 
