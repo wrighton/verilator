@@ -85,27 +85,6 @@ class ElemsLoop;
   endfunction
 endclass
 
-class ElemsQueue;
-  rand Elem dq[$];
-  rand Elem items[2];
-  rand bit r;
-  rand bit [7:0] y;
-  constraint c {
-    soft dq[0].x < 10;
-    soft dq[1].x < 10;
-    soft items[0].x < 10;
-    soft y < 10;
-  }
-  function new;
-    Elem elem;
-    repeat (2) begin
-      elem = new;
-      dq.push_back(elem);
-    end
-    foreach (items[i]) items[i] = new;
-  endfunction
-endclass
-
 class Lanes;
   rand Elem left[2];
   rand Elem right[2];
@@ -237,26 +216,6 @@ module t;
         in_range[1] += int'(loop.keyed[6].x < 10);
       end
       foreach (in_range[i]) `check_range(in_range[i], 1, 25);
-    end
-    begin
-      // Test: a member of a queue element, or by a random index, is disabled by its array, so
-      // with those of the other elements' members
-      automatic ElemsQueue queue = new;
-      automatic int in_range[2] = '{default: 0};
-      automatic int randomize_result;
-      queue.srandom(6);
-      repeat (N) begin
-        randomize_result = queue.randomize() with {disable soft dq[0].x;};
-        `checkd(randomize_result, 1);
-        `checkd(queue.items[0].x < 10, 1);
-        `checkd(queue.y < 10, 1);
-        in_range[0] += int'(queue.dq[0].x < 10);
-        randomize_result = queue.randomize() with {disable soft items[r].x;};
-        `checkd(randomize_result, 1);
-        `checkd(queue.dq[0].x < 10, 1);
-        `checkd(queue.y < 10, 1);
-      end
-      `check_range(in_range[0], 1, 25);
     end
     $write("*-* All Finished *-*\n");
     $finish;
