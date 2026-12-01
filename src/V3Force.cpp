@@ -172,6 +172,13 @@ public:
                 out += "|T" + selp->name();
                 return;
             }
+            if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+                buildForcePathKeyRecurse(selp->fromp(), out);
+                const AstConst* const indexp = VN_CAST(selp->bitp(), Const);
+                UASSERT_OBJ(indexp, selp, "Unsupported: force on non-constant array select");
+                out += "|A" + cvtToStr(indexp->toSInt());
+                return;
+            }
             nodep->v3fatalSrc("Unsupported: opaque force path selector "
                               << nodep->prettyTypeNameQ());
         }
@@ -486,7 +493,8 @@ public:
     ForceRangeInfo getForceRangeInfo(AstNodeExpr* lhsp, AstVar* varp,
                                      bool requireConstRangeSelect) {
         ForceRangeInfo info;
-        info.m_arrayInfo = getArraySelInfo(lhsp);
+        // Elements of an array member of a variable that is not an array are on its path
+        if (isUnpackedArrayDType(varp->dtypep())) info.m_arrayInfo = getArraySelInfo(lhsp);
         info.m_hasArraySel = !info.m_arrayInfo.m_sels.empty();
 
         info.m_padMsb = isBitwiseDType(varp) ? (varp->width() - 1) : 0;
