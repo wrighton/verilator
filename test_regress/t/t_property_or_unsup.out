@@ -15,12 +15,6 @@
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:23:84: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
    23 |   assert property (@(posedge clk) (a |-> ((##1 b) or (##2 c) or (##3 a) or (##4 b) or (##5 c)))
       |                                                                                    ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:26:50: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   26 |   assert property (@(posedge clk) not ((a ##1 b) or (a ##[2:$] c)));
-      |                                                  ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:27:51: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   27 |   assert property (@(posedge clk) not (((a ##1 b) or c) ##[1:$] a));
-      |                                                   ^~
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:28:57: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
    28 |   assert property (@(posedge clk) not ((always [0:1] a) or (b ##[2:3] c)));
       |                                                         ^~
@@ -38,9 +32,6 @@
                                                  : ... note: In instance 't'
    32 |   assert property (@(posedge clk) not (((a ##1 b) or (c ##[2:$] a)) |-> b));
       |                                                   ^~
-%Error-UNSUPPORTED: t/t_property_or_unsup.v:33:81: Unsupported: 'or' with operands of different or variable lengths in a negated property (IEEE 1800-2023 16.12.3)
-   33 |   assert property (@(posedge clk) not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)));
-      |                                                                                 ^~
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:35:69: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
    35 |   assert property (@(posedge clk) (a |-> ((b ##2 !b) or (a ##2 a))) or (always [0:2] c));
       |                                                                     ^~
