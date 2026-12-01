@@ -47,4 +47,9 @@ if test.verbose:
 # A tolerance range, as parsed, before it is made a range
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_linkparse.tree.v"),
                    r"\['sh14 \+/- 'sh2\]")
+# The write keeping the forced value on a release
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_force.tree"),
+                   r'VARREF .* \[RELEASE\]')
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_force.tree.json"),
+                   r'"type":"VARREF"[^}]*"releaseWrite":true')
 test.passes()
