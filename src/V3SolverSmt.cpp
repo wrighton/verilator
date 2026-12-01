@@ -12069,21 +12069,38 @@ class SolverSmtLowering final : public V3SolverLowering {
         return andp;
     }
 
-    // Number of values from lop to hip, as a 64-bit expression (0 for all 2^64 values)
+    // Number of values from lop to hip, as a 64-bit expression (0 for all 2^64 values), or
+    // nullptr for constant bounds selecting none
     static AstNodeExpr* newDistRangeSize(FileLine* fl, const AstInsideRange* irp, bool loSigned,
                                          bool hiSigned) {
         AstNodeExpr* const lop = irp->lhsp();
         AstNodeExpr* const hip = irp->rhsp();
         const AstConst* const lopCp = VN_CAST(lop, Const);
         const AstConst* const hipCp = VN_CAST(hip, Const);
-        if (lopCp && hipCp && lopCp->num().mostSetBitP1() <= 64
-            && hipCp->num().mostSetBitP1() <= 64) {
-            // Bounds wider than 64 bits are non-negative here
-            const uint64_t lo
-                = loSigned && lopCp->width() <= 64 ? lopCp->num().toSQuad() : lopCp->toUQuad();
-            const uint64_t hi
-                = hiSigned && hipCp->width() <= 64 ? hipCp->num().toSQuad() : hipCp->toUQuad();
-            return new AstConst{fl, AstConst::Unsized64{}, hi - lo + 1};
+        if (lopCp && hipCp) {
+            // Exactly, at a width holding each bound with its sign
+            const int width = std::max(lopCp->width(), hipCp->width()) + 1;
+            const auto extended = [&](const AstConst* constp, bool isSigned) {
+                V3Number num{fl, width, 0};
+                if (isSigned) {
+                    num.opExtendS(constp->num(), constp->width());
+                } else {
+                    num.opAssign(constp->num());
+                }
+                return num;
+            };
+            const V3Number lo = extended(lopCp, loSigned);
+            const V3Number hi = extended(hipCp, hiSigned);
+            V3Number reversed{fl, 1, 0};
+            reversed.opLtS(hi, lo);
+            if (reversed.isNeqZero()) return nullptr;
+            V3Number sizeLess1{fl, width, 0};
+            sizeLess1.opSub(hi, lo);
+            if (sizeLess1.mostSetBitP1() > 64) {
+                irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range size wider than 64 bits.");
+                return new AstConst{fl, AstConst::Unsized64{}, 1};
+            }
+            return new AstConst{fl, AstConst::Unsized64{}, sizeLess1.toUQuad() + 1};
         }
         if (lop->width() > 64 || hip->width() > 64) {
             irp->v3warn(E_UNSUPPORTED, "Unsupported: dist range bound wider than 64 bits");
@@ -12130,7 +12147,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             // 64-bit weights: the lower bound at the expression width, count unclamped
             AstNodeExpr* const countp = !irp ? new AstConst{fl, AstConst::Unsized64{}, 1}
                                              : newDistRangeSize(fl, irp, loSigned, hiSigned);
-            pieces.push_back({newResized(fl, lop->cloneTreePure(false), width, loSigned), countp});
+            if (countp) {
+                pieces.push_back(
+                    {newResized(fl, lop->cloneTreePure(false), width, loSigned), countp});
+            }
             return pieces;
         }
         // The expression has at most 64 bits from here
