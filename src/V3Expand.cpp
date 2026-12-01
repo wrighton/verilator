@@ -107,23 +107,32 @@ public:
 class ExpandOkVisitor final : public VNVisitorConst {
     // NODE STATE
     //  AstNode::user2()        -> bool.  Is pure (along with all children)
+    //  AstNode::user3()        -> bool.  Reads a class member through a handle (or a child does)
     const VNUser2InUse m_inuser2;
+    const VNUser3InUse m_inuser3;
 
     // STATE - for current visit position (use VL_RESTORER)
     // Tracks similar to AstNode::isTreePureRecurse(), but avoid O(n^2)
     // False = pure, as nodes that ExpandVisitor inserts preserve pureness
     bool m_isImpure = true;  // Currently pure
+    bool m_hasMemberRef = false;  // Currently reads a class member through a handle
 
     void visit(AstNode* nodep) override {
         bool selfImpure = !nodep->isPure();
+        bool selfMemberRef = VN_IS(nodep, MemberRef);
         {
             VL_RESTORER(m_isImpure);
+            VL_RESTORER(m_hasMemberRef);
             m_isImpure = false;
+            m_hasMemberRef = false;
             iterateChildrenConst(nodep);
             selfImpure |= m_isImpure;
+            selfMemberRef |= m_hasMemberRef;
             nodep->user2(selfImpure);
+            nodep->user3(selfMemberRef);
         }
         m_isImpure |= selfImpure;
+        m_hasMemberRef |= selfMemberRef;
     }
 
 public:
@@ -139,6 +148,7 @@ class ExpandVisitor final : public VNVisitor {
     // NODE STATE
     //  AstNode::user1()        -> bool.  Processed
     //  AstNode::user2()        -> See ExpandOkVisitor
+    //  AstNode::user3()        -> See ExpandOkVisitor
     const VNUser1InUse m_inuser1;
 
     // STATE - for current visit position (use VL_RESTORER)
@@ -147,6 +157,7 @@ class ExpandVisitor final : public VNVisitor {
     // STATE - across all visitors
     AstCFunc* m_funcp = nullptr;  // Current function
     VDouble0 m_statImpure;  // Statistic tracking
+    VDouble0 m_statMemberRef;  // Statistic tracking
     VDouble0 m_statWides;  // Statistic tracking
     VDouble0 m_statWideWords;  // Statistic tracking
     VDouble0 m_statWideLimited;  // Statistic tracking
@@ -174,6 +185,12 @@ class ExpandVisitor final : public VNVisitor {
     bool doExpandWide(AstNode* nodep) {
         if (isImpure(nodep)) {
             ++m_statImpure;
+            return false;
+        }
+        // Each word would read the member again, through each handle with its null check, so
+        // the operation is done on the whole value, which reads it once
+        if (nodep->user3()) {
+            ++m_statMemberRef;
             return false;
         }
         if (nodep->widthWords() <= v3Global.opt.expandLimit()) {
@@ -1279,6 +1296,7 @@ public:
         V3Stats::addStat("Optimizations, Expand, expanded wides", m_statWides);
         V3Stats::addStat("Optimizations, Expand, expanded wide words", m_statWideWords);
         V3Stats::addStat("Optimizations, Expand, not expanded impure", m_statImpure);
+        V3Stats::addStat("Optimizations, Expand, not expanded member access", m_statMemberRef);
         V3Stats::addStat("Optimizations, Expand, not expanded limit", m_statWideLimited);
         V3Stats::addStat("Optimizations, Expand, temporaries created", m_statTemps);
         const auto emitStat = [this](VExpandPattern pattern) {
