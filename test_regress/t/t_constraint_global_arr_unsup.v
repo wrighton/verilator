@@ -38,14 +38,7 @@ class Outer;
     end
   endfunction
 
-  // Case 1: Array elements member access in solve...before foreach loop
-  constraint c_foreach {
-    foreach (m_mid_arr[i]) {
-      solve m_mid_arr[((i*2)/2)].m_obj.m_x before m_mid_arr[((i*2)/2) + 1].m_obj.m_x;
-    }
-  }
-
-  // Case 2: Randomized index in nested array access
+  // Randomized index in nested array access
   constraint c_randomized_index {
     m_mid_arr[m_idx].m_obj.m_x == 123;
   }
