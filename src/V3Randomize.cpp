@@ -5075,6 +5075,48 @@ class RandomizeVisitor final : public VNVisitor {
         const AstClass* const memberClassp = RandDispatch::randHandleClassp(memberVarp);
         return memberClassp && !memberClassp->isInterfaceClass();
     }
+    // Statements randomizing, in a solve of all the objects an object's handles reach (see
+    // newJointRandp), the object of the rand class handle memberVarp, of ownerClassp, taken
+    // for the solve: its members randomized by its own randomize() as such, then merging it
+    // into the randomizer newIntop() at the path newPathp() if its class has constraints, then
+    // the objects of its handles; clearing fvarp if a randomization fails
+    AstNodeStmt* newJointTakenp(FileLine* const fl, AstClass* const ownerClassp,
+                                AstVar* const memberVarp, AstVar* const fvarp,
+                                const std::function<AstNodeExpr*()>& newIntop,
+                                const std::function<AstNodeExpr*()>& newPathp) {
+        AstClass* const memberClassp = RandDispatch::randHandleClassp(memberVarp);
+        const auto newRefp
+            = [&]() { return new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}; };
+        const auto newCallp = [&](AstNodeFTask* const ftaskp, AstArg* const argsp) {
+            AstMethodCall* const callp = new AstMethodCall{fl, newRefp(), ftaskp->name(), argsp};
+            callp->taskp(ftaskp);
+            callp->dtypeFrom(ftaskp);
+            return callp;
+        };
+        AstNodeStmt* takenp = nullptr;
+        const std::vector<const char*> parts
+            = basicRandSplit(memberClassp)
+                  ? std::vector<const char*>{BASIC_RANDOMIZE_VARS_FUNC_NAME,
+                                             BASIC_RANDOMIZE_ELEMS_FUNC_NAME}
+                  : std::vector<const char*>{BASIC_RANDOMIZE_FUNC_NAME};
+        for (const char* const name : parts) {
+            takenp = AstNode::addNext(
+                takenp, newBasicAndAssignp(fl, fvarp,
+                                           newCallp(V3Randomize::newRandomizeFunc(
+                                                        m_memberMap, memberClassp, name),
+                                                    nullptr)));
+        }
+        if (m_dispatch.jointMerges(memberClassp)) {
+            takenp
+                = AstNode::addNext(takenp, m_solverp->newJointMergep(fl, newRefp(), memberClassp,
+                                                                     newIntop(), newPathp()));
+        }
+        AstArg* const argsp = new AstArg{fl, "", newIntop()};
+        argsp->addNext(new AstArg{fl, "", newPathp()});
+        return AstNode::addNext(
+            takenp,
+            newBasicAndAssignp(fl, fvarp, newCallp(getCreateJointObjsFunc(memberClassp), argsp)));
+    }
     // Statement of classp walking, in a solve of all the objects an object's handles reach
     // (see newJointRandp), the object of its rand class handle memberVarp, of ownerClassp,
     // once: randomizing the members of the object randomized by its own randomize() as such,
@@ -5111,29 +5153,8 @@ class RandomizeVisitor final : public VNVisitor {
         if (!memberVarp->globalConstrained()) {
             // Randomized by its own randomize() otherwise, but for the objects of its handles
             // walked here
-            AstNodeStmt* takenp = nullptr;
-            const std::vector<const char*> parts
-                = basicRandSplit(memberClassp)
-                      ? std::vector<const char*>{BASIC_RANDOMIZE_VARS_FUNC_NAME,
-                                                 BASIC_RANDOMIZE_ELEMS_FUNC_NAME}
-                      : std::vector<const char*>{BASIC_RANDOMIZE_FUNC_NAME};
-            for (const char* const name : parts) {
-                takenp = AstNode::addNext(
-                    takenp, newBasicAndAssignp(fl, fvarp,
-                                               newCallp(V3Randomize::newRandomizeFunc(
-                                                            m_memberMap, memberClassp, name),
-                                                        nullptr)));
-            }
-            if (m_dispatch.jointMerges(memberClassp)) {
-                takenp = AstNode::addNext(takenp,
-                                          m_solverp->newJointMergep(fl, newRefp(), memberClassp,
-                                                                    newIntop(), newPathp()));
-            }
-            AstArg* const argsp = new AstArg{fl, "", newIntop()};
-            argsp->addNext(new AstArg{fl, "", newPathp()});
-            takenp = AstNode::addNext(
-                takenp, newBasicAndAssignp(fl, fvarp,
-                                           newCallp(getCreateJointObjsFunc(memberClassp), argsp)));
+            AstNodeStmt* const takenp
+                = newJointTakenp(fl, ownerClassp, memberVarp, fvarp, newIntop, newPathp);
             // Not again if randomized in the call already
             AstNodeExpr* const takep = newStampp("jointTake");
             thensp = takep ? new AstIf{fl, takep, takenp} : takenp;
@@ -5203,6 +5224,147 @@ class RandomizeVisitor final : public VNVisitor {
         twicep->dtypeSetBit();
         walkp->addNext(new AstIf{fl, twicep, jointp, separatep});
         return walkp;
+    }
+    // A rand class handle of an OwnJoin, see addOwnJoin
+    struct OwnTaken final {
+        AstVar* memberVarp;  // The handle
+        AstClass* ownerClassp;  // Its class
+        AstVar* takenVarp;  // Whether its object is taken for the solve in the call
+    };
+    // A new local flag of a randomize() function of classp, named from name
+    AstVar* newOwnFlagp(FileLine* const fl, AstClass* const classp, const char* const name) {
+        AstVar* const varp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get(name), classp->findBitDType()};
+        varp->funcLocal(true);
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        return varp;
+    }
+    // Statement setting the flag varp to value
+    static AstNodeStmt* newOwnFlagSetp(FileLine* const fl, AstVar* const varp, bool value) {
+        return new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE},
+                             new AstConst{fl, AstConst::BitTrue{}, value}};
+    }
+    // Statements merging into the randomizer genp the objects of takens taken (see addOwnJoin),
+    // clearing fvarp if a randomization fails
+    AstNodeStmt* newOwnMergesp(FileLine* const fl, const std::vector<OwnTaken>& takens,
+                               AstVar* const fvarp, AstVar* const genp) {
+        AstNodeStmt* stmtsp = nullptr;
+        for (const OwnTaken& taken : takens) {
+            AstNodeStmt* const mergep = newJointTakenp(
+                fl, taken.ownerClassp, taken.memberVarp, fvarp,
+                [&]() {
+                    return new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp,
+                                         VAccess::READWRITE};
+                },
+                [&]() { return new AstConst{fl, AstConst::String{}, taken.memberVarp->name()}; });
+            stmtsp = AstNode::addNext(
+                stmtsp, new AstIf{fl, new AstVarRef{fl, taken.takenVarp, VAccess::READ}, mergep});
+        }
+        return stmtsp;
+    }
+    // Statements of nodep walking the objects of its handles globalps and takens, then, if an
+    // object is reached twice, setting ownVarp, beginning a joint solve and taking the
+    // objects of takens not randomized in the call already (see addOwnJoin)
+    AstNodeStmt* newOwnTakesp(FileLine* const fl, AstClass* const nodep,
+                              const std::vector<std::pair<AstClass*, AstVar*>>& globalps,
+                              const std::vector<OwnTaken>& takens, AstVar* const ownVarp) {
+        AstNodeStmt* const stmtsp = newOwnFlagSetp(fl, ownVarp, false);
+        for (const OwnTaken& taken : takens) {
+            stmtsp->addNext(newOwnFlagSetp(fl, taken.takenVarp, false));
+        }
+        stmtsp->addNext(new AstCStmt{fl, "VlRandomizeCall::reachBegin();"});
+        for (const auto& pair : globalps) {
+            stmtsp->addNext(newReachMemberp(fl, nodep, pair.first, pair.second));
+        }
+        for (const OwnTaken& taken : takens) {
+            stmtsp->addNext(newReachMemberp(fl, nodep, taken.ownerClassp, taken.memberVarp));
+        }
+        AstNodeStmt* const takesp = newOwnFlagSetp(fl, ownVarp, true);
+        takesp->addNext(new AstCStmt{fl, "VlRandomizeCall::jointBegin();"});
+        for (const OwnTaken& taken : takens) {
+            const auto newRefp = [&]() {
+                return new AstVarRef{fl, taken.ownerClassp, taken.memberVarp, VAccess::READ};
+            };
+            AstNodeExpr* const nonNullp
+                = new AstNeq{fl, newRefp(), new AstConst{fl, AstConst::Null{}}};
+            nonNullp->dtypeSetBit();
+            AstMemberRef* const stampRefp = new AstMemberRef{
+                fl, newRefp(),
+                getCreateStampVar(RandDispatch::randHandleClassp(taken.memberVarp), "rand")};
+            stampRefp->access(VAccess::READWRITE);
+            AstCExpr* const takep = new AstCExpr{fl};
+            takep->dtypeSetBit();
+            takep->add("VlRandomizeCall::jointVisit(&*");
+            takep->add(newRefp());
+            takep->add(") && VlRandomizeCall::jointTake(");
+            takep->add(stampRefp);
+            takep->add(")");
+            AstNodeExpr* const condp = new AstLogAnd{fl, nonNullp, takep};
+            condp->dtypeSetBit();
+            takesp->addNext(
+                wrapIfRandMode(nodep, taken.memberVarp,
+                               new AstIf{fl, condp, newOwnFlagSetp(fl, taken.takenVarp, true)}));
+        }
+        AstCExpr* const twicep = new AstCExpr{fl, "VlRandomizeCall::reachEnd()", 1};
+        twicep->dtypeSetBit();
+        stmtsp->addNext(new AstIf{fl, twicep, takesp});
+        return stmtsp;
+    }
+    // Solve in the solve of nodep, by its randomize() randomizep, the objects of its rand class
+    // handles ownJoin.memberps, each randomized by its own randomize() otherwise, when the
+    // objects of those and of the handles its constraints read, ownJoin.globalps, reach an
+    // object twice: as the solve solves the objects it reads, an object they share would be
+    // solved again after it, or the other way round (IEEE 1800-2023 18.4). They are taken in
+    // beginp, before the objects of its handles are randomized, so are not randomized there,
+    // then merged after the setup of its constraints, and so are the objects of their handles
+    // not randomized in the call already, as by newJointRandp.
+    void addOwnJoin(FileLine* const fl, AstClass* const nodep, AstFunc* const randomizep,
+                    const RandDispatch::OwnJoin& ownJoin, AstBegin* const beginp) {
+        makeJointTasks();
+        std::unordered_map<const AstVar*, AstClass*> ownerps;
+        nodep->foreachMember(
+            [&](AstClass* const classp, AstVar* const varp) { ownerps.emplace(varp, classp); });
+        const auto ownerOf = [&](AstVar* const memberVarp) {
+            const auto it = ownerps.find(memberVarp);
+            UASSERT_OBJ(it != ownerps.end(), memberVarp,
+                        "Joined handle not a member of the class");
+            return it->second;
+        };
+        AstVar* const fvarp = randomizep->fvarp();
+        AstVar* const ownVarp = newOwnFlagp(fl, nodep, "__VownJoined");
+        // Those of classes keeping stamps
+        std::vector<OwnTaken> takens;
+        for (AstVar* const memberVarp : ownJoin.memberps) {
+            if (!isRandTarget(RandDispatch::randHandleClassp(memberVarp))) continue;
+            takens.push_back(
+                OwnTaken{memberVarp, ownerOf(memberVarp), newOwnFlagp(fl, nodep, "__VownTaken")});
+        }
+        const bool added
+            = !takens.empty()
+              && m_solverp->addSetupMerges(
+                  nodep, randomizep, new AstVarRef{fl, ownVarp, VAccess::READ},
+                  [&](AstVar* const genp) { return newOwnMergesp(fl, takens, fvarp, genp); });
+        if (!added) {
+            VL_DO_DANGLING(ownVarp->deleteTree(), ownVarp);
+            for (const OwnTaken& taken : takens) taken.takenVarp->deleteTree();
+            VL_DO_DANGLING(beginp->unlinkFrBack()->deleteTree(), beginp);
+            return;
+        }
+        randomizep->addDeclsp(ownVarp);
+        for (const OwnTaken& taken : takens) randomizep->addDeclsp(taken.takenVarp);
+        std::vector<std::pair<AstClass*, AstVar*>> globalps;
+        for (AstVar* const memberVarp : ownJoin.globalps) {
+            globalps.emplace_back(ownerOf(memberVarp), memberVarp);
+        }
+        beginp->addStmtsp(newOwnTakesp(fl, nodep, globalps, takens, ownVarp));
+        // After the basic randomization, whose parts of the objects it solves run once
+        AstCExpr* const endCallp = new AstCExpr{fl};
+        endCallp->dtypeSetVoid();
+        endCallp->add("VlRandomizeCall::jointEnd(");
+        endCallp->add(new AstVarRef{fl, fvarp, VAccess::READ});
+        endCallp->add(")");
+        randomizep->addStmtsp(new AstIf{fl, new AstVarRef{fl, ownVarp, VAccess::READ},
+                                        new AstStmtExpr{fl, endCallp}});
     }
     // Create the tasks walking the objects of rand class handles of all the classes whose
     // objects such a solve reaches, as of a derived class's objects too
@@ -6189,6 +6351,13 @@ class RandomizeVisitor final : public VNVisitor {
         // over their basic randomization. Other classes randomize them after a successful solve.
         const bool globalOwner = m_globalOwnerClassps.count(nodep);
         const bool objsBeforeSolve = split && globalOwner;
+        // Its rand class handles whose objects its own solve may solve, see addOwnJoin
+        const RandDispatch::OwnJoin* const ownJoinp
+            = objsBeforeSolve ? m_dispatch.ownJoin(nodep) : nullptr;
+        AstBegin* const ownBeginp
+            = ownJoinp ? new AstBegin{fl, m_uniqueNames.get("__VownJoin"), nullptr, false}
+                       : nullptr;
+        if (ownBeginp) randomizep->addStmtsp(ownBeginp);
         if (objsBeforeSolve) {
             randomizep->addStmtsp(new AstAssign{
                 fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
@@ -6229,6 +6398,7 @@ class RandomizeVisitor final : public VNVisitor {
                 ? V3Randomize::newRandomizeFunc(m_memberMap, nodep, BASIC_RANDOMIZE_VARS_FUNC_NAME)
                 : basicRandomizep,
             afterp, failp);
+        if (ownBeginp) addOwnJoin(fl, nodep, randomizep, *ownJoinp, ownBeginp);
         if (restoresp) randomizep->addStmtsp(restoresp);
 
         addPostRandomizeStmts(userRandp,
@@ -6645,6 +6815,12 @@ class RandomizeVisitor final : public VNVisitor {
                                              m_memberMap, classp, BASIC_RANDOMIZE_ELEMS_FUNC_NAME)}
                     : nullptr;
 
+        // Its rand class handles whose objects its solve may solve, see addOwnJoin
+        const RandDispatch::OwnJoin* const ownJoinp = split ? m_dispatch.ownJoin(classp) : nullptr;
+        AstBegin* const ownBeginp
+            = ownJoinp ? new AstBegin{fl, m_uniqueNames.get("__VownJoin"), nullptr, false}
+                       : nullptr;
+        if (ownBeginp) randomizeFuncp->addStmtsp(ownBeginp);
         // Constraint setup and solver calls, which also set the return value
         m_solverp->lowerInlineRandomize(
             nodep, classp, randomizeFuncp, withp->exprp()->unlinkFrBackWithNext(),
@@ -6654,6 +6830,7 @@ class RandomizeVisitor final : public VNVisitor {
             split ? newSolvedObjsp(fl, classp, fvarp) : nullptr,
             split ? newBasicPartCallp(fl, classp, BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME, fvarp)
                   : nullptr);
+        if (ownBeginp) addOwnJoin(fl, classp, randomizeFuncp, *ownJoinp, ownBeginp);
         if (restoresp) randomizeFuncp->addStmtsp(restoresp);
         // The constraints of the member objects are checked as by randomize(null)
         if (checkOnly) {
