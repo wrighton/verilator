@@ -11501,9 +11501,13 @@ class AssertNfaVisitor final : public VNVisitor {
                                          return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
                                      });
         // The pass action of an accept_on, which the merged automaton runs once on a tick where
-        // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1)
+        // the abort accepts attempts, not once for each (IEEE 1800-2023 16.12.14, 16.14.1); as
+        // above, not of a property reading a sequence's triggered state
         const bool acceptPasses = assertAssertp && assertAssertp->passsp()
-                                  && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT);
+                                  && hasAttemptKind(*treep, SvaAttemptNode::Kind::ACCEPT)
+                                  && !bodyp->exists([](const AstCMethodHard* methodp) {
+                                         return methodp->method() == VCMethod::EVENT_IS_TRIGGERED;
+                                     });
         const bool mergedTakes = !readsAttemptLocal(bodyp) && !hasVarLenAnd(*treep)
                                  && !SvaNfaBuilder::rangeOperandNeedsEngine(bodyp) && !innerOr
                                  && (cover || !implications || (!other && implications < 2))
