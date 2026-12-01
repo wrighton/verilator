@@ -34,7 +34,8 @@ module t (
   always @(posedge clk) begin
     ref_bool += int'(c);
     ref_seq += int'(c1 && d);
-    ref_imp += int'(c1 && d);
+    // Also of its vacuous successes, of the attempts starting without c
+    ref_imp += int'(c1 && d) + int'(!c);
     ref_covseq += int'(c && d) + int'(c1 && d);
     // The attempts of this tick and, if c did not hold then, of the previous one
     ref_ev += int'(c) * (1 + int'(!c1));
