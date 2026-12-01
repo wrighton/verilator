@@ -971,6 +971,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSERT_ATTEMPTS_PASSES_ON,          "passesOn",               PURE,   CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_PENDING,            "pendingObligationAttempts", PURE, CLEAN,  false,      "") \
     macro(ASSERT_ATTEMPTS_STEP,               "step",                   false,  CLEAN,  false,      "rrrrrrrr") \
+    macro(ASSERT_ATTEMPTS_STEP_ABORT,         "stepAbort",              false,  CLEAN,  false,      "rrrrr") \
     macro(ASSOC_CLEAR,                        "clear",                  false,  CLEAN,  false,      "") \
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r") \
