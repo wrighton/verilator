@@ -3205,6 +3205,7 @@ private:
         QData m_succps[2][MAX_STATES];  // Threads each state reaches, of each automaton
         QData m_finals[2];  // States ending a match, of the antecedent and the consequent
         QData m_consequentStart;  // Threads of a new obligation
+        bool m_negated;  // The consequent is negated
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
