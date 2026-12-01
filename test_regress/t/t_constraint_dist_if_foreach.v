@@ -224,6 +224,20 @@ class ClsIfForeachIf;
   }
 endclass
 
+// if / else if over a rand selector, each arm a dist over every element, one
+// arm's condition also reading state
+class ClsElseIfChain;
+  rand bit [2:0] sel;
+  rand bit [3:0] a[6];
+  bit [2:0] mid;
+  constraint c {
+    if (sel == 3'd0) foreach (a[i]) a[i] dist {4'd0 := 1, 4'd1 := 3};
+    else if (sel == mid) foreach (a[i]) a[i] dist {[4'd4 : 4'd5] :/ 1};
+    else if (sel < 3'd5) foreach (a[i]) a[i] dist {4'd8 := 1, 4'd9 := 1};
+    else foreach (a[i]) a[i] dist {4'd12 := 1, 4'd13 := 1};
+  }
+endclass
+
 module t;
   initial begin
     int randomize_result;
@@ -501,6 +515,30 @@ module t;
       `checkgt(seen_low, seen_high);
     end
 
+    // Each element takes the dist of the arm the selector takes, which a state
+    // change in an arm's condition moves
+    begin
+      static ClsElseIfChain obj = new();
+      int seen_arm[4];
+      foreach (seen_arm[k]) seen_arm[k] = 0;
+      repeat (200) begin
+        int arm;
+        obj.mid = obj.mid == 3'd1 ? 3'd6 : 3'd1;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        arm = obj.sel == 3'd0 ? 0 : obj.sel == obj.mid ? 1 : obj.sel < 3'd5 ? 2 : 3;
+        ++seen_arm[arm];
+        foreach (obj.a[i]) begin
+          case (arm)
+            0: `checkd((obj.a[i] inside {4'd0, 4'd1}), 1'b1);
+            1: `checkd((obj.a[i] inside {[4'd4 : 4'd5]}), 1'b1);
+            2: `checkd((obj.a[i] inside {4'd8, 4'd9}), 1'b1);
+            default: `checkd((obj.a[i] inside {4'd12, 4'd13}), 1'b1);
+          endcase
+        end
+      end
+      foreach (seen_arm[k]) `checkgt(seen_arm[k], 0);
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
