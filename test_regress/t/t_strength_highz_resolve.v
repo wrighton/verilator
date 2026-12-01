@@ -34,9 +34,12 @@ module t;
   assign (weak0, weak1) hi = b;
 
   // Gates and net declaration assignment
-  wire bh;
+  wire bh;  // pull0 beats weak1 (IEEE 1800-2023 28.11)
   buf (highz0, weak1) (bh, d);
   pulldown (bh);
+  wire bs;  // strong1 beats pull0
+  buf (highz0, strong1) (bs, d);
+  pulldown (bs);
   wire n;
   nor (highz1, strong0) (n, d, en);
   pullup (n);
@@ -61,7 +64,8 @@ module t;
       #1;
       `checkh(od, a & b);
       `checkh(hi, a | b);
-      `checkh(bh, d);
+      `checkh(bh, 1'b0);
+      `checkh(bs, d);
       `checkh(n, ~(d | en));
       `checkh(bt, en ? d : 1'b1);
       `checkh(nd, d);
