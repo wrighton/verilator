@@ -1,16 +1,16 @@
-%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:72:14: Logical operator IMPLICATION expects 1 bit on the RHS, but RHS's QUEUESEL generates 8 bits.
+%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:75:14: Logical operator IMPLICATION expects 1 bit on the RHS, but RHS's QUEUESEL generates 8 bits.
                                                      : ... note: In instance 't.ieee'
-   72 |     $rose(a) |-> q[0];
+   75 |     $rose(a) |-> q[0];
       |              ^~~
                      ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
                      ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
-%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:77:29: Logical operator SEXPR expects 1 bit on the exprp, but exprp's QUEUESEL generates 8 bits.
+%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:80:29: Logical operator SEXPR expects 1 bit on the exprp, but exprp's QUEUESEL generates 8 bits.
                                                      : ... note: In instance 't.ieee'
-   77 |     ($rose(a), l_b = b) |-> ##[3:10] q[l_b];
+   80 |     ($rose(a), l_b = b) |-> ##[3:10] q[l_b];
       |                             ^~
-%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:98:31: Logical operator SEXPR expects 1 bit on the exprp, but exprp's VARREF 'b' generates 32 bits.
-                                                     : ... note: In instance 't.ieee'
-   98 |   assert property (@clk not a ##1 b);
+%Warning-WIDTHTRUNC: t/t_property_sexpr_unsup.v:101:31: Logical operator SEXPR expects 1 bit on the exprp, but exprp's VARREF 'b' generates 32 bits.
+                                                      : ... note: In instance 't.ieee'
+  101 |   assert property (@clk not a ##1 b);
       |                               ^~
 %Error-UNSUPPORTED: t/t_property_sexpr_unsup.v:45:39: Unsupported: 'until' in complex property expression
                                                     : ... note: In instance 't'
@@ -37,4 +37,12 @@
                                                     : ... note: In instance 't'
    55 |   assert property (@(posedge clk) val s_until_with (val ##1 val)) $display("[%0t] sequence in until_with, fileline:%d", $time, 55);
       |                                       ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_sexpr_unsup.v:57:66: Unsupported: 'until' in complex property expression
+                                                    : ... note: In instance 't'
+   57 |   assert property (@(posedge clk) val [-> 1:2] |-> (val ##1 val) until val) $display("[%0t] sequence in until after a goto range, fileline:%d", $time, 57);
+      |                                                                  ^~~~~
+%Error-UNSUPPORTED: t/t_property_sexpr_unsup.v:58:56: Unsupported: 'until' in complex property expression
+                                                    : ... note: In instance 't'
+   58 |   assert property (@(posedge clk) val [-> 1:2] |-> val until (val ##1 val)) $display("[%0t] until of a sequence after a goto range, fileline:%d", $time, 58);
+      |                                                        ^~~~~
 %Error: Exiting due to
