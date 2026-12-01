@@ -13331,8 +13331,12 @@ class AssertNfaVisitor final : public VNVisitor {
             }
         }
         m_groupsRefused = false;
+        // A negation of a sequence of a wait of no length bound, whose attempts the merged
+        // automaton merges in the wait, so fail together once (IEEE 1800-2023 16.12.3)
+        const bool negatedWait = negated && !parts.hasImplication && !parts.isFollowedBy
+                                 && hasUnboundedWait(seqBodyp) && !readsTriggered(seqBodyp);
         const bool groupsPicked
-            = (!negated || groupsNegate(parts)) && !propertyControlp
+            = (!negated || groupsNegate(parts) || negatedWait) && !propertyControlp
               && (negatedGroups
                   || needsAttemptGroups(groupParts, groupBodyp,
                                         assertAssertp && assertAssertp->passsp(),
