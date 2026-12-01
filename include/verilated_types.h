@@ -733,7 +733,10 @@ public:
     VlEvent(const VlEvent& other)
         : m_state{other.m_state} {}
     VlEvent& operator=(const VlEvent& other) {
+        // The wait list stays the event's own, as in a copy
+        VlEventWaitLink* const ownWaitp = m_waitp;
         m_state = other.m_state;
+        m_waitp = ownWaitp;
         return *this;
     }
     ~VlEvent() override {
