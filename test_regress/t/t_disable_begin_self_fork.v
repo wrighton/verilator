@@ -65,12 +65,12 @@ module t;
   // Self-disable of a loop body containing a fork, with a break out of the loop
   int loop_cnt = 0;
   initial begin
-    while (1) begin : loop_blk
+    while (1) begin : while_blk
       fork
         #1 loop_cnt++;
       join
       if (loop_cnt > 2) break;
-      disable loop_blk;
+      disable while_blk;
       loop_cnt += 10;
     end
     `checkd(loop_cnt, 3);
