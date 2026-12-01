@@ -1,8 +1,6 @@
 // DESCRIPTION: Verilator: Verilog Test module
 //
-// Test case #1: Hierarchical write to a non-interface submodule's tri wire.
-// A parent module drives a child module's internal tri wire via hierarchical
-// reference, in addition to the child's own internal driver.
+// A hierarchical write to an unconnected inout port of a submodule (issue #5318)
 //
 // This program is free software; you can redistribute it and/or modify it
 // under the terms of either the GNU Lesser General Public License Version 3
@@ -17,14 +15,6 @@
 
 // verilator lint_off MULTIDRIVEN
 
-module sub_with_tri (
-    input we_internal
-);
-  tri [7:0] bus;
-  // Internal driver: drives 8'hAA when we_internal is high
-  assign bus = we_internal ? 8'hAA : 8'hzz;
-endmodule
-
 module sub_inout (
     inout wire io
 );
@@ -34,50 +24,48 @@ module sub_inout (
   end
 endmodule
 
+// A net of a module also written through one path by two instances of another module
+module shared_leaf (
+    input le
+);
+  wire q;
+  assign q = le ? 1'b0 : 1'bz;
+endmodule
+
+module shared_writer (
+    input we
+);
+  assign t.u_shared.q = we ? 1'b1 : 1'bz;
+endmodule
+
+// A net of a module driven there and across hierarchy, also connected to a port of an instance
+module pin_reader (
+    input wire i
+);
+endmodule
+
+module pin_leaf (
+    input le
+);
+  wire q;
+  assign q = le ? 1'b0 : 1'bz;
+  pin_reader r (q);
+endmodule
+
 module t;
-  logic sub_we_internal;
-  sub_with_tri u_sub (.we_internal(sub_we_internal));
-
-  logic hier_we;
-  // Drive u_sub.bus hierarchically from this module
-  assign u_sub.bus = hier_we ? 8'hBB : 8'hzz;
-
-  // Unconnected inout driven hierarchically (issue #5318)
+  pin_leaf u_pin (1'b0);
+  logic pin_e = 1'b0;
+  assign u_pin.q = pin_e ? 1'b1 : 1'bz;
+  shared_leaf u_shared (1'b0);
+  shared_writer u_sw1 (1'b0);
+  shared_writer u_sw2 (1'b0);
   // verilator lint_off PINMISSING
   sub_inout u_inout ();
   // verilator lint_on PINMISSING
   assign u_inout.io = 1'b1;
 
   initial begin
-    // All drivers off -> high-Z
-    #1;
-    hier_we = 1'b0;
-    sub_we_internal = 1'b0;
-    #1;
-    `checkh(u_sub.bus, 8'hzz);
-
-    // External hierarchical driver on
-    #1;
-    hier_we = 1'b1;
-    sub_we_internal = 1'b0;
-    #1;
-    `checkh(u_sub.bus, 8'hBB);
-
-    // Internal driver on, external off
-    #1;
-    hier_we = 1'b0;
-    sub_we_internal = 1'b1;
-    #1;
-    `checkh(u_sub.bus, 8'hAA);
-
-    // Both off again
-    #1;
-    hier_we = 1'b0;
-    sub_we_internal = 1'b0;
-    #1;
-    `checkh(u_sub.bus, 8'hzz);
-
-    #1;
+    #2;
     $write("*-* All Finished *-*\n");
     $finish;
   end
