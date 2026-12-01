@@ -649,6 +649,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                    // connection is one more driver, resolved with the others
                                    // as an interface net's (combineIfaceContribs)
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
+        VStrength pullStrength = VStrength::PULL;  // Weakest strength of the pulls
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         std::vector<bool> selBits;  // Bits written by constant selects
         int selBitCount = 0;  // Number of bits set in selBits
@@ -1249,6 +1250,13 @@ class TristateVisitor final : public TristateBaseVisitor {
         return newp;
     }
 
+    // Record the strength of a pull of varp; the weakest of its pulls is used for all of them,
+    // also for bits pulled with different strengths
+    void notePullStrength(AstVar* varp, VStrength strength) {
+        AuxAstVar& aux = m_varAux(varp);
+        if (strength < aux.pullStrength) aux.pullStrength = strength;
+    }
+
     void setPullDirection(AstVar* varp, AstPull* pullp) {
         const AstPull* const oldpullp = m_varAux(varp).pullp;
         if (!oldpullp) {
@@ -1314,6 +1322,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
                 AuxAstVar reordered;
                 reordered.pullp = source.pullp;
+                reordered.pullStrength = source.pullStrength;
                 for (auto it = source.bitPulls.lower_bound(sourceOffset);
                      it != source.bitPulls.end() && it->first < sourceOffset + width; ++it) {
                     reordered.bitPulls.emplace(targetBits[it->first - sourceOffset], it->second);
@@ -1348,6 +1357,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         AstVarRef* const refp = VN_AS(basep, VarRef);
         const int bits = targetp->width();
+        notePullStrength(refp->varp(), source.pullStrength);
         if (AstPull* const pullp = source.pullp) {
             if (basep == targetp) {
                 setPullDirection(refp->varp(), pullp);
@@ -1374,6 +1384,14 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (const auto& pair : bitPulls) {
             num.setBit(pair.first, pair.second);
         }  // LCOV_EXCL_LINE
+        return new AstConst{varp->fileline(), num};
+    }
+
+    // A constant with the pulled bits set
+    AstConst* createPullMaskConst(AstVar* const varp) {
+        V3Number num{varp, varp->width(), 0};
+        if (m_varAux(varp).pullp) num.setAllBits1();
+        for (const auto& pair : m_varAux(varp).bitPulls) num.setBit(pair.first, 1);
         return new AstConst{varp->fileline(), num};
     }
 
@@ -1980,6 +1998,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_varAux(outvarp).pullp = m_varAux(invarp).pullp;  // AstPull* propagation
                 m_varAux(outvarp).bitPulls
                     = m_varAux(invarp).bitPulls;  // Per-bit pull propagation
+                m_varAux(outvarp).pullStrength = m_varAux(invarp).pullStrength;
                 if (m_varAux(invarp).pullp) UINFO(9, "propagate pull to " << outvarp);
                 if (!m_varAux(invarp).bitPulls.empty()) {
                     UINFO(9, "propagate per-bit pulls to " << outvarp);
@@ -1999,6 +2018,18 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Keep actual-rank accumulation across every nominal source-strength group in this
         // target/path partition. Only the interface route uses these scratch roots.
         IfaceExportContext ctx{nodep, invarp, ifaceDottedPath, ifaceModportp};
+        // A pull drives with its strength, by default pull strength (IEEE 1800-2023 28.11), so
+        // it overrides the drivers weaker than it: apply it before the first of them, and mask
+        // their values with it.
+        const bool hasPull = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
+        const VStrength pullStrength = m_varAux(lhsp).pullStrength;
+        // The first driver weaker than the pull, the drivers being sorted strongest first
+        RefStrengthVec::iterator pullBeforep = hasPull ? refsp->begin() : refsp->end();
+        while (pullBeforep != refsp->end() && !(pullBeforep->m_strength < pullStrength)) {
+            ++pullBeforep;
+        }
+        const bool pullApplied = pullBeforep != refsp->end();
+        AstNodeExpr* maskEnp = nullptr;  // Enable of the stronger drivers and the pull, if any
         RefStrengthVec::iterator beginStrength = refsp->begin();
         while (beginStrength != refsp->end()) {
             RefStrengthVec::iterator endStrength = beginStrength + 1;
@@ -2012,6 +2043,17 @@ class TristateVisitor final : public TristateBaseVisitor {
                 continue;
             }
             FileLine* const fl = beginStrength->m_varrefp->fileline();
+            if (beginStrength == pullBeforep) {
+                AstNodeExpr* pullValuep = createPerBitPullConst(lhsp);
+                if (enp) {
+                    pullValuep
+                        = new AstAnd{fl, pullValuep, new AstNot{fl, enp->cloneTreePure(false)}};
+                }
+                orp = orp ? new AstOr{fl, orp, pullValuep} : pullValuep;
+                AstConst* const pullMaskp = createPullMaskConst(lhsp);
+                maskEnp = pullMaskp;
+                if (enp) maskEnp = new AstOr{fl, enp->cloneTreePure(false), maskEnp};
+            }
             const string strengthVarName = lhsp->name() + "__" + beginStrength->m_strength.ascii();
 
             // var__strength variable
@@ -2032,11 +2074,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                                      endStrength);
 
             AstNodeExpr* exprCurrentStrengthp;
-            if (enp) {
+            if (AstNodeExpr* const strongerEnp = maskEnp ? maskEnp : enp) {
                 // If weaker driver should be overwritten by a stronger, replace its value with z
                 exprCurrentStrengthp
                     = new AstAnd{fl, new AstVarRef{fl, varStrengthp, VAccess::READ},
-                                 new AstNot{fl, enp->cloneTreePure(false)}};
+                                 new AstNot{fl, strongerEnp->cloneTreePure(false)}};
             } else {
                 exprCurrentStrengthp = new AstVarRef{fl, varStrengthp, VAccess::READ};
             }
@@ -2045,10 +2087,14 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeExpr* const enVarStrengthRefp
                 = new AstVarRef{fl, enVarStrengthp, VAccess::READ};
 
+            if (maskEnp) {
+                maskEnp = new AstOr{fl, maskEnp, enVarStrengthRefp->cloneTreePure(false)};
+            }
             enp = (!enp) ? enVarStrengthRefp : new AstOr{fl, enp, enVarStrengthRefp};
 
             beginStrength = endStrength;
         }
+        if (maskEnp) VL_DO_DANGLING(pushDeletep(maskEnp), maskEnp);
 
         if (isIfaceTri) {
             flushIfaceRanks(ctx);  // Export at most one pair per actual rank in this partition.
@@ -2061,7 +2107,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         // so this is semantically a no-op but it links enp into the tree.
         // Also run at intermediate levels when there's a pull, so the pull is baked into
         // the contribution flowing up the hierarchy.
-        const bool hasPull = m_varAux(lhsp).pullp || hasPerBitPulls(lhsp);
         if (!outvarp || hasPull) {
             AstNodeExpr* undrivenp;
             if (envarp && enp) {
@@ -2077,7 +2122,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 undrivenp = newAllZerosOrOnes(invarp, true);  // LCOV_EXCL_LINE
             }
 
-            AstConst* const pullConstp = createPerBitPullConst(lhsp);
+            // A pull applied before weaker drivers is already in orp
+            AstConst* const pullConstp
+                = pullApplied ? newAllZerosOrOnes(invarp, false) : createPerBitPullConst(lhsp);
 
             undrivenp = new AstAnd{invarp->fileline(), undrivenp, pullConstp};
             orp = orp ? new AstOr{invarp->fileline(), orp, undrivenp} : undrivenp;
@@ -3569,6 +3616,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 varrefp->access(VAccess::WRITE);
                 m_tgraph.didProcess(nodep);
                 m_tgraph.didProcess(varrefp->varp());
+                notePullStrength(varrefp->varp(), nodep->strength());
                 const AstSel* const selp = VN_CAST(nodep->lhsp(), Sel);
                 const AstConst* const lsbp = selp ? VN_CAST(selp->lsbp(), Const) : nullptr;
                 if (lsbp) {

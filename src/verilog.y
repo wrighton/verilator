@@ -56,13 +56,23 @@ static void DELAY_LIST(AstNode* listp, AstDelay* delayp) {
         assignp->timingControlp(delayp->backp() ? delayp->cloneTree(false) : delayp);
     }
 }
-// Check the strength of a pull source
-static void PULL_STRENGTH(FileLine* fl, VStrength strength, const char* gatenamep) {
-    // Pulls are modeled as the weakest driver of their net, the same as a pull without strength,
-    // so stronger pulls are not supported. Only the strength of the pulled value is passed in,
-    // as the other is ignored (IEEE 1800-2023 28.10).
+// Check the strength of a pull source, returning it to apply to the pulls of the gate
+static AstNode* PULL_STRENGTH(FileLine* fl, VStrength strength, const char* gatenamep) {
+    // Pulls are resolved against drivers weaker than them, so stronger pulls are not
+    // supported. Only the strength of the pulled value is passed in, as the other is ignored
+    // (IEEE 1800-2023 28.10).
     if (strength > VStrength::PULL)
         BBUNSUP(fl, "Unsupported: " << gatenamep << " strength stronger than pull");
+    return new AstStrengthSpec{fl, strength, strength};
+}
+// Apply the strength of a pull gate to its pulls
+static void PULL_STRENGTH_LIST(AstNode* listp, AstNode* specp) {
+    if (!specp) return;
+    const VStrength strength = VN_AS(specp, StrengthSpec)->strength0();
+    for (AstNode* nodep = listp; nodep; nodep = nodep->nextp()) {
+        VN_AS(nodep, Pull)->strength(strength);
+    }
+    VL_DO_DANGLING(specp->deleteTree(), specp);
 }
 // Apply a strength to all continuous assignments under listp
 static void STRENGTH_LIST(AstNode* listp, AstStrengthSpec* specp) {
@@ -5829,8 +5839,8 @@ gateDecl<nodep>:
         |       yNOR    driveStrengthE delay_controlE gateNorList ';'     { $$ = $4; STRENGTH_LIST($4, $2); DELAY_LIST($4, $3); }
         |       yXOR    driveStrengthE delay_controlE gateXorList ';'     { $$ = $4; STRENGTH_LIST($4, $2); DELAY_LIST($4, $3); }
         |       yXNOR   driveStrengthE delay_controlE gateXnorList ';'    { $$ = $4; STRENGTH_LIST($4, $2); DELAY_LIST($4, $3); }
-        |       yPULLDOWN pulldown_strengthE gatePulldownList ';'   { $$ = $3; }
-        |       yPULLUP   pullup_strengthE   gatePullupList ';'     { $$ = $3; }
+        |       yPULLDOWN pulldown_strengthE gatePulldownList ';'   { $$ = $3; PULL_STRENGTH_LIST($3, $2); }
+        |       yPULLUP   pullup_strengthE   gatePullupList ';'     { $$ = $3; PULL_STRENGTH_LIST($3, $2); }
         |       yNMOS     delay_controlE gateBufif1List ';'     { $$ = $3; DELAY_LIST($3, $2); }
         |       yPMOS     delay_controlE gateBufif0List ';'     { $$ = $3; DELAY_LIST($3, $2); }
         |       yCMOS     delay_controlE gateCmosList ';'       { $$ = $3; DELAY_LIST($3, $2); }
@@ -6113,9 +6123,9 @@ pulldown_strengthE<nodep>:  // IEEE: [ pulldown_strength ]
         ;
 
 pulldown_strength<nodep>:  // IEEE: pulldown_strength
-                yP_PAR__STRENGTH strength0 ',' strength1 ')'  { $$ = nullptr; PULL_STRENGTH($<fl>2, $2, "pulldown"); }
-        |       yP_PAR__STRENGTH strength1 ',' strength0 ')'  { $$ = nullptr; PULL_STRENGTH($<fl>4, $4, "pulldown"); }
-        |       yP_PAR__STRENGTH strength0 ')'                { $$ = nullptr; PULL_STRENGTH($<fl>2, $2, "pulldown"); }
+                yP_PAR__STRENGTH strength0 ',' strength1 ')'  { $$ = PULL_STRENGTH($<fl>2, $2, "pulldown"); }
+        |       yP_PAR__STRENGTH strength1 ',' strength0 ')'  { $$ = PULL_STRENGTH($<fl>4, $4, "pulldown"); }
+        |       yP_PAR__STRENGTH strength0 ')'                { $$ = PULL_STRENGTH($<fl>2, $2, "pulldown"); }
         ;
 
 pullup_strengthE<nodep>:  // IEEE: [ pullup_strength ]
@@ -6124,9 +6134,9 @@ pullup_strengthE<nodep>:  // IEEE: [ pullup_strength ]
         ;
 
 pullup_strength<nodep>:  // IEEE: pullup_strength
-                yP_PAR__STRENGTH strength0 ',' strength1 ')'  { $$ = nullptr; PULL_STRENGTH($<fl>4, $4, "pullup"); }
-        |       yP_PAR__STRENGTH strength1 ',' strength0 ')'  { $$ = nullptr; PULL_STRENGTH($<fl>2, $2, "pullup"); }
-        |       yP_PAR__STRENGTH strength1 ')'                { $$ = nullptr; PULL_STRENGTH($<fl>2, $2, "pullup"); }
+                yP_PAR__STRENGTH strength0 ',' strength1 ')'  { $$ = PULL_STRENGTH($<fl>4, $4, "pullup"); }
+        |       yP_PAR__STRENGTH strength1 ',' strength0 ')'  { $$ = PULL_STRENGTH($<fl>2, $2, "pullup"); }
+        |       yP_PAR__STRENGTH strength1 ')'                { $$ = PULL_STRENGTH($<fl>2, $2, "pullup"); }
         ;
 
 //************************************************
