@@ -8,11 +8,13 @@ module t;
 
   logic [7:0] a;
   logic [15:0] b;
+  byte q8[$];
   int n;
 
-  sub_q u_q (.p({>>{a, b}}), .n(n));
-  sub_dyn u_dyn (.p({<<8{a, b}}));
-  sub_out u_out (.p({>>{a, b}}));
+  // Streams of a dynamically sized operand, and a '<<' stream from an output
+  sub_q u_q (.p({>>{q8}}), .n(n));
+  sub_dyn u_dyn (.p({<<8{q8, a}}));
+  sub_out u_out (.p({<<8{a, b}}));
 
 endmodule
 
