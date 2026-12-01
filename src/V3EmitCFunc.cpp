@@ -400,7 +400,8 @@ void EmitCFunc::emitCCallArgs(const AstNodeCCall* nodep, const string& selfPoint
     }
     if (nodep->funcp()->needsVlProcess()) {
         if (comma) puts(", ");
-        if (VN_IS(nodep->backp(), CAwait) || !nodep->funcp()->isCoroutine()) {
+        if (VN_IS(nodep->backp(), CAwait) || !nodep->funcp()->isCoroutine()
+            || nodep->inCallerProcess()) {
             puts("vlProcess");
         } else if (inProcess) {
             puts("std::make_shared<VlProcess>(vlProcess)");
