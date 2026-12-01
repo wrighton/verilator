@@ -2773,6 +2773,12 @@ static bool countsMatches(const AstNodeCoverOrAssert* assertp) {
     const AstCover* const coverp = VN_CAST(assertp, Cover);
     return coverp && coverp->isCoverSeq() && !coverp->isSeqEvent();
 }
+// True of a cover property, whose coverage counts its nonvacuous successes (IEEE 1800-2023
+// 16.14.3)
+static bool coversProperty(const AstNodeCoverOrAssert* assertp) {
+    const AstCover* const coverp = VN_CAST(assertp, Cover);
+    return coverp && !coverp->isCoverSeq() && !coverp->isSeqEvent();
+}
 
 //######################################################################
 // NFA Lowering (converts NFA graph to synthesizable AstAlways blocks)
@@ -4719,34 +4725,50 @@ class AssertNfaVisitor final : public VNVisitor {
     // attempt whose antecedent does not match succeeds vacuously however it holds (IEEE
     // 1800-2023 16.12.7, 16.12.14). Their counts are still nearer those of the attempts, which
     // keep them, for an abort over an implication, and for an accept in an overlapped
-    // implication, after a multi-cycle antecedent, or before a ranged delay (known limit).
+    // implication after a boolean antecedent, or before a ranged delay after a nonoverlapped
+    // one, and of an assertion also after a multi-cycle antecedent (known limit).
     static bool countsConsequentAbort(const PropertyParts& parts, const ShapeFacts& facts,
-                                      const AstAbortOn* const abortp) {
+                                      const AstAbortOn* const abortp, bool assertion) {
         if (VN_IS(abortp->propp(), Implication)) return true;
         if (!abortp->kind().isAccept()) return false;
-        return parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp) || facts.rangeDelay;
+        if (assertion && hasMultiCycleExpr(parts.triggerExprp)) return true;
+        return parts.isOverlapped ? !hasMultiCycleExpr(parts.triggerExprp) : facts.rangeDelay;
     }
 
-    // The abort of an assertion, of no other abort, over a fixed delay chain or an
-    // implication of two, the last of which may end in a range, or nullptr; an accept of one
-    // with a pass action, a reject of one with a fail action, also the default one. Each
-    // attempt in flight is then one thread of the automaton, so the attempts it accepts or
-    // rejects on a tick are counted.
+    // The abort of an assertion or a cover property, of no other abort, over a fixed delay chain
+    // or an implication of two, the last of which may end in a range, or nullptr; an accept of
+    // one with a pass action or statement, a reject of an assertion with a fail action, also the
+    // default one. Each attempt in flight is then one thread of the automaton, so the attempts
+    // it accepts or rejects on a tick are counted.
     static const AstAbortOn* abortCountingAttempts(const AstNodeCoverOrAssert* assertp,
                                                    const PropertyParts& parts,
                                                    const ShapeFacts& facts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
-        if (!assertAssertp || !abortp) return nullptr;
+        if (!abortp || !(assertAssertp || coversProperty(assertp))) return nullptr;
+        const bool runsAction
+            = abortp->kind().isAccept()
+                  ? assertp->passsp() != nullptr
+                  : assertAssertp && (assertAssertp->failsp() || !assertAssertp->passsp());
+        return runsAction && countsAttemptsOf(parts, facts, abortp, assertAssertp != nullptr)
+                   ? abortp
+                   : nullptr;
+    }
+    // True if the attempts of the property of parts under abortp, over it or in the consequent
+    // of its implication, are counted, see abortCountingAttempts; assertion: of an assertion
+    static bool countsAttemptsOf(const PropertyParts& parts, const ShapeFacts& facts,
+                                 AstAbortOn* abortp, bool assertion) {
         if (parts.hasImplication
             && (rejectsMergedAttempts(parts, facts)
-                || !countsConsequentAbort(parts, facts, abortp))) {
-            return nullptr;
+                || !countsConsequentAbort(parts, facts, abortp, assertion))) {
+            return false;
         }
-        const bool runsAction = abortp->kind().isAccept()
-                                    ? assertAssertp->passsp() != nullptr
-                                    : assertAssertp->failsp() || !assertAssertp->passsp();
-        return runsAction && countsAbortAttempts(abortp) ? abortp : nullptr;
+        return countsAbortAttempts(abortp);
+    }
+    // True if nodep is an implication into an implication
+    static bool nestedImplication(const AstNodeExpr* nodep) {
+        const AstImplication* const implp = VN_CAST(nodep, Implication);
+        return implp && VN_IS(implp->rhsp(), Implication);
     }
     // True if the attempts in flight of the property under abortp are each one thread of the
     // automaton, as of a fixed delay chain or an implication of two, the last of which may end
@@ -4759,6 +4781,28 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         // A ring of a last range holds one thread of each attempt, of its start
         return fixedDelayChain(bodyp, true);
+    }
+
+    // True if attempts in flight of the property under abortp may match on one tick, of a last
+    // range, see countsAbortAttempts
+    static bool abortMatchesApart(const AstAbortOn* abortp) {
+        const AstNodeExpr* bodyp = abortp->propp();
+        if (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
+            bodyp = implp->rhsp();
+        }
+        return severalMatchLengths(bodyp);
+    }
+
+    // The count countp less one where startp holds, of an attempt starting in it, or nothing
+    static AstNodeExpr* newCountButStartp(FileLine* flp, AstNodeExpr* countp,
+                                          AstNodeExpr* startp) {
+        AstNodeExpr* const zerop = newTypedConstp(flp, countp->dtypep(), 0);
+        AstNodeExpr* const lessp
+            = new AstCond{flp, new AstNeq{flp, countp->cloneTreePure(false), zerop},
+                          new AstSub{flp, countp->cloneTreePure(false),
+                                     newTypedConstp(flp, countp->dtypep(), 1)},
+                          zerop->cloneTreePure(false)};
+        return new AstCond{flp, startp, lessp, countp};
     }
 
     // Run the action bodyp countp times
@@ -4951,6 +4995,23 @@ class AssertNfaVisitor final : public VNVisitor {
         coverp->addPasssp(
             newVacuousSplitPassActions(coverp, vacuousp, vacuousCountp, matchp, passes));
         return outcomep;
+    }
+
+    // Credit the coverage of coverp only when condp holds too; takes condp
+    static void andCoverCredit(AstCover* coverp, AstNodeExpr* condp) {
+        AstNodeStmt* const incsp = coverp->coverincsp();
+        if (!incsp) {
+            VL_DO_DANGLING(condp->deleteTree(), condp);
+            return;
+        }
+        FileLine* const flp = coverp->fileline();
+        if (AstIf* const ifp = VN_CAST(incsp, If)) {
+            AstNodeExpr* const gatep = ifp->condp()->unlinkFrBack();
+            ifp->condp(new AstLogAnd{flp, gatep, condp});
+            return;
+        }
+        incsp->unlinkFrBackWithNext();
+        coverp->addCoverincsp(new AstIf{flp, condp, incsp});
     }
 
     // On a PropSpec-wrapped assertion whose NFA build failed with a semantic
@@ -5147,16 +5208,44 @@ class AssertNfaVisitor final : public VNVisitor {
 
         bool passesTaken = false;
         AstCover* const coverp = VN_CAST(assertp, Cover);
-        if (coverp && !countsMatches(assertp) && !coverp->isSeqEvent() && coverp->passsp()
-            && splitsVacuousPasses(assertp, parts)) {
-            AstNodeExpr* vacuousCountp;
-            if (AstNodeExpr* const vacuousp
-                = newVacuousCondp(flp, parts, senTreep, vacuousCountp)) {
-                // Takes the match, which the split pass statement tests
-                outputExprp = splitCoverPassStatements(coverp, vacuousp, vacuousCountp,
-                                                       outputExprp, passes);
-                passesTaken = true;
+        if (coversProperty(assertp)) {
+            // Credited on no tick an accept_on accepts the attempts (IEEE 1800-2023 16.14.8),
+            // but over an implication into an implication, whose vacuous successes of the inner
+            // one the automaton counts as matches, as before (known limit)
+            const AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
+            AstNodeExpr* const creditp
+                = passes.acceptFirep && !(abortp && nestedImplication(abortp->propp()))
+                      ? new AstLogNot{flp, passes.acceptFirep->cloneTreePure(false)}
+                      : nullptr;
+            bool splitPasssp = false;
+            if (coverp->passsp() && splitsVacuousPasses(assertp, parts)) {
+                AstNodeExpr* vacuousCountp;
+                if (AstNodeExpr* const vacuousp
+                    = newVacuousCondp(flp, parts, senTreep, vacuousCountp)) {
+                    // The attempts an accept accepts on a tick are those in flight but the
+                    // one starting on it, whose vacuous success runs on its own
+                    MatchPasses splitPasses = passes;
+                    if (splitPasses.acceptCountp && !vacuousCountp) {
+                        splitPasses.acceptCountp = newCountButStartp(
+                            flp, splitPasses.acceptCountp, vacuousp->cloneTreePure(false));
+                    }
+                    // Takes the match, which the split pass statement tests
+                    outputExprp = splitCoverPassStatements(coverp, vacuousp, vacuousCountp,
+                                                           outputExprp, splitPasses);
+                    splitPasssp = true;
+                    passesTaken = true;
+                }
             }
+            if (coverp->passsp() && passes.acceptFirep && !splitPasssp) {
+                // The attempts it accepts run the pass statement as vacuous successes
+                AstNodeStmt* const passsp = coverp->passsp()->unlinkFrBackWithNext();
+                coverp->addPasssp(
+                    newMatchPassesp(coverp, outputExprp->cloneTreePure(false), passsp, passes));
+                passesTaken = true;
+            } else if (!coverp->passsp() && passes.acceptFirep) {
+                pushDeletep(passes.acceptFirep);
+            }
+            if (creditp) andCoverCredit(coverp, creditp);
         }
         const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
         if (assertAssertp && (splitPasssp || matchp)) passesTaken = true;
@@ -5406,8 +5495,7 @@ class AssertNfaVisitor final : public VNVisitor {
         // A cover property runs its pass statement on a vacuous success too, but counts
         // only its nonvacuous successes (IEEE 1800-2023 16.14.3, 20.11)
         AstCover* const coverp = VN_CAST(assertp, Cover);
-        const bool cover = coverp && !coverp->isCoverSeq() && !coverp->isSeqEvent()
-                           && (coverp->passsp() || coverp->coverincsp());
+        const bool cover = coversProperty(assertp) && (coverp->passsp() || coverp->coverincsp());
         if (!assertAssertp && !cover) return;
         AstNodeExpr* const bodyp = VN_AS(assertp->propp(), PropSpec)->propp();
         if (!bodyp->exists(
@@ -5635,7 +5723,7 @@ class AssertNfaVisitor final : public VNVisitor {
         innerPropp->replaceWith(outputp);
         VL_DO_DANGLING(pushDeletep(innerPropp), innerPropp);
     }
-    // Lower a weak assertion or cover property to attempt groups, if they support it, taking
+    // Lower a weak assertion, or a cover property, to attempt groups, if they support it, taking
     // senTreep; false if not, with overLimitr set if over the limits of the attempt groups
     // abortp: the abort over the property of parts, if any
     bool lowerAttemptGroups(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
@@ -5650,8 +5738,12 @@ class AssertNfaVisitor final : public VNVisitor {
         // assertion in a class would run outside the class
         if (coverp && !v3Global.opt.coverageUser() && !assertp->passsp()) return false;
         if (parts.isFollowedBy || VN_IS(m_modp, Class)) return false;
-        if (effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
-            != VPropStrength::WEAK) {
+        // A strong property fails the attempts pending at the end of simulation, which a cover
+        // neither counts nor runs its pass statement for, so it differs from a weak one only of
+        // an assertion (IEEE 1800-2023 16.12.2)
+        if (!coverp
+            && effectiveAssertPropStrength(VN_AS(assertp->propp(), PropSpec))
+                   != VPropStrength::WEAK) {
             return false;
         }
         SvaGroupProperty prop;
@@ -5970,6 +6062,34 @@ class AssertNfaVisitor final : public VNVisitor {
 
         PropertyParts parts = decomposeProperty(propp);
         UASSERT_OBJ(parts.seqExprp, propp, "Property body must be an expression");
+        // The coverage of a cover property of an implication into an accept_on is counted only
+        // where the automaton counts the attempts the accept_on accepts apart, and of one over
+        // an implication only after a boolean antecedent of an overlapped implication, as the
+        // vacuous successes of its consequent otherwise share threads with other attempts
+        if (AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn)) {
+            if (coversProperty(assertp) && parts.hasImplication && abortp->kind().isAccept()) {
+                const char* reasonp = nullptr;
+                const ShapeFacts facts{parts};
+                if (!(countsAttemptsOf(parts, facts, abortp, false)
+                      && !abortMatchesApart(abortp))) {
+                    reasonp = "Unsupported: 'accept_on' in the consequent of an implication in a"
+                              " cover property, other than of '|->' after a single-cycle"
+                              " antecedent over a sequence of one length.";
+                } else if (VN_IS(abortp->propp(), Implication)
+                           && !(parts.isOverlapped && !hasMultiCycleExpr(parts.triggerExprp))) {
+                    reasonp = "Unsupported: 'accept_on' over an implication in the consequent of"
+                              " an implication in a cover property, of '|=>' or after a"
+                              " multi-cycle antecedent.";
+                }
+                if (reasonp) {
+                    abortp->v3warn(E_UNSUPPORTED, reasonp);
+                    AstPropSpec* const psp = VN_CAST(assertp->propp(), PropSpec);
+                    UASSERT_OBJ(psp, assertp, "Concurrent assertion must have PropSpec");
+                    replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
+                    return;
+                }
+            }
+        }
 
         // Unwrap `not` (IEEE 1800-2023 16.12.1); odd count -> negated semantics.
         AstNodeExpr* seqBodyp = parts.seqExprp;
@@ -6082,8 +6202,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         // Aborts of an assertion over a property whose attempts in flight the automaton does not
         // count, which attempt groups lower, ending them on an abort; it counts none of nested
-        // aborts. Not of one in the consequent of an implication, which starts with the
-        // consequent.
+        // aborts. So of a cover property, also where the attempts may match on one tick, which
+        // its coverage counts apart. Not of one in the consequent of an implication, which
+        // starts with the consequent.
         AstAbortOn* const groupAbortp
             = parts.hasImplication ? nullptr : VN_CAST(parts.seqExprp, AbortOn);
         AstNodeExpr* abortedp = groupAbortp;
@@ -6091,8 +6212,13 @@ class AssertNfaVisitor final : public VNVisitor {
             abortedp = abortp->propp();
         }
         const bool nestedAborts = groupAbortp && VN_IS(groupAbortp->propp(), AbortOn);
-        const bool abortGroups = groupAbortp && VN_IS(assertp, Assert) && !negated
-                                 && (nestedAborts || !countsAbortAttempts(groupAbortp));
+        const bool abortGroups
+            = groupAbortp && !negated
+              && (VN_IS(assertp, Assert)
+                      ? nestedAborts || !countsAbortAttempts(groupAbortp)
+                      : coversProperty(assertp)
+                            && (nestedAborts || !countsAbortAttempts(groupAbortp)
+                                || abortMatchesApart(groupAbortp)));
         if (abortGroups) groupParts = decomposeProperty(abortedp);
         // An assertion that had first_match may take attempt groups: its first_match is lowered
         // to a sequence ending only at its first match, or removed where that decides as well.
@@ -6110,9 +6236,11 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
         // A property 'or' or 'and' of operands, its obligations ending when their operands decide,
-        // of an assertion also under aborts, which end them as of another property
+        // of an assertion or a cover property also under aborts, which end them as of another
+        // property
         if (!propertyControlp) {
-            const bool operandAborts = groupAbortp && VN_IS(assertp, Assert) && !negated;
+            const bool operandAborts
+                = groupAbortp && (VN_IS(assertp, Assert) || coversProperty(assertp)) && !negated;
             SvaGroupOperands operands;
             if (collectOperands(operandAborts ? abortedp : seqBodyp, negated, operands)
                 && (operandAborts
@@ -6207,8 +6335,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // An accept after a multi-cycle antecedent runs the pass action once for each attempt in
         // flight on a tick it accepts, and otherwise once, as its matches are not those of one
         // attempt each (known limit)
-        const bool acceptAllPasses = countedAbortp && countedAbortp->kind().isAccept()
-                                     && parts.hasImplication
+        const bool acceptAllPasses = assertAssertp && countedAbortp
+                                     && countedAbortp->kind().isAccept() && parts.hasImplication
                                      && hasMultiCycleExpr(parts.triggerExprp);
         if (countedAbortp && countedAbortp->kind().isAccept() && assertAssertp && !needMatch
             && !acceptAllPasses) {
@@ -6240,7 +6368,11 @@ class AssertNfaVisitor final : public VNVisitor {
         // for each attempt completing, as several in the range of a consequent
         AstNodeExpr* acceptedCountp = nullptr;
         MatchPasses passes{};
-        if (needMatch && !negated) passes.acceptFirep = newAcceptFirep(flp, parts.seqExprp);
+        // Of a cover property, also to credit no attempt it accepts, which succeeds vacuously
+        // (IEEE 1800-2023 16.14.8)
+        if ((needMatch || coversProperty(assertp)) && !negated) {
+            passes.acceptFirep = newAcceptFirep(flp, parts.seqExprp);
+        }
         if (acceptAllPasses) {
             assertAssertp->addPasssp(newCountedActionp(
                 flp,

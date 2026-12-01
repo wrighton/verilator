@@ -1,0 +1,42 @@
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:20:40: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   20 |   cover property (@(posedge clk) a |-> accept_on (r) (d [-> 2])) n++;
+      |                                        ^~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:21:50: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   21 |   cover property (@(posedge clk) a ##[1:2] b |-> accept_on (r) (d [-> 2])) n++;
+      |                                                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:22:40: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   22 |   cover property (@(posedge clk) a |=> accept_on (r) (c ##1 d)) n++;
+      |                                        ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:23:46: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   23 |   cover property (@(posedge clk) a ##1 b |-> accept_on (r) (c ##1 d)) n++;
+      |                                              ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:24:40: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   24 |   cover property (@(posedge clk) a |=> accept_on (r) (c ##[1:2] d)) n++;
+      |                                        ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:25:50: Unsupported: 'accept_on' in the consequent of an implication in a cover property, other than of '|->' after a single-cycle antecedent over a sequence of one length.
+                                                                     : ... note: In instance 't'
+   25 |   cover property (@(posedge clk) a ##[1:2] b |-> accept_on (r) (c ##1 d));
+      |                                                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:28:40: Unsupported: 'accept_on' over an implication in the consequent of an implication in a cover property, of '|=>' or after a multi-cycle antecedent.
+                                                                     : ... note: In instance 't'
+   28 |   cover property (@(posedge clk) a |=> accept_on (r) (c |-> d)) n++;
+      |                                        ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:29:46: Unsupported: 'accept_on' over an implication in the consequent of an implication in a cover property, of '|=>' or after a multi-cycle antecedent.
+                                                                     : ... note: In instance 't'
+   29 |   cover property (@(posedge clk) a ##1 b |-> sync_accept_on (r) (c |=> d)) n++;
+      |                                              ^~~~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:30:50: Unsupported: 'accept_on' over an implication in the consequent of an implication in a cover property, of '|=>' or after a multi-cycle antecedent.
+                                                                     : ... note: In instance 't'
+   30 |   cover property (@(posedge clk) a ##[1:2] b |-> accept_on (r) (c |-> d)) n++;
+      |                                                  ^~~~~~~~~
+%Error-UNSUPPORTED: t/t_cover_property_abort_consequent_unsup.v:31:53: Unsupported: 'accept_on' over an implication in the consequent of an implication in a cover property, of '|=>' or after a multi-cycle antecedent.
+                                                                     : ... note: In instance 't'
+   31 |   cover property (@(posedge clk) (a ##1 b or c) |=> accept_on (r) (c |=> d)) n++;
+      |                                                     ^~~~~~~~~
+%Error: Exiting due to
