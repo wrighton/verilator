@@ -12,14 +12,14 @@
 // An abort over an implication of an antecedent of several matches ends each attempt in
 // flight, accepting or rejecting it, and each attempt otherwise passes, vacuously too, or
 // fails once (IEEE 1800-2023 16.12.7, 16.12.14, 16.14.1), running the action if on when it
-// started (20.11). An accepted attempt succeeds vacuously (16.14.8). The counts are those of a
-// per-attempt reference.
+// started (20.11). An accepted attempt succeeds vacuously (16.14.8). Of nested aborts, the
+// outermost holding decides. The counts are those of a per-attempt reference.
 
 module t (
     input clk
 );
   localparam int TICKS = 220;
-  localparam int N = 5;
+  localparam int N = 10;
   localparam int PASS_OFF = 40;
   localparam int PASS_ON = 80;
   localparam int FAIL_OFF = 90;
@@ -32,6 +32,12 @@ module t (
   wire d = crc[21] | crc[25];
   wire e = crc[29] | crc[33];
   wire r = crc[41] & crc[47];
+  wire q = crc[51] & crc[57];
+  // Of nested aborts over another stimulus
+  wire pa = crc[0] | crc[1];
+  wire pb = crc[4] ^ crc[6];
+  wire pe = crc[16] & crc[19] & crc[20];
+  wire pr = crc[22] & crc[23];
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
@@ -58,9 +64,21 @@ module t (
   else ++fails[3];
   assume property (@(posedge clk) sync_reject_on (r) (e ##[1:2] d |=> a)) ++passes[4];
   else ++fails[4];
+  assert property (@(posedge clk) reject_on (r) (accept_on (q) (e ##1 d |=> a))) ++passes[5];
+  else ++fails[5];
+  assert property (@(posedge clk) accept_on (r) (sync_reject_on (q) (d |-> a))) ++passes[6];
+  else ++fails[6];
+  assume property (@(posedge clk) reject_on (r) (accept_on (q) (e ##[1:2] d |-> a)))
+    ++passes[7];
+  else ++fails[7];
+  assert property (@(posedge clk) accept_on (pr) reject_on (pe) (pa |=> pb)) ++passes[8];
+  else ++fails[8];
+  assert property (@(posedge clk) reject_on (pe) accept_on (pr) (pa ##1 pb)) ++passes[9];
+  else ++fails[9];
 
   // Sampled values of each tick
-  bit ah[TICKS + 4], dh[TICKS + 4], eh[TICKS + 4], rh[TICKS + 4];
+  bit ah[TICKS + 4], dh[TICKS + 4], eh[TICKS + 4], rh[TICKS + 4], qh[TICKS + 4];
+  bit pah[TICKS + 4], pbh[TICKS + 4], peh[TICKS + 4], prh[TICKS + 4];
   int ticks = 0;
   always @(posedge clk) begin
     if (ticks <= TICKS) begin
@@ -68,6 +86,11 @@ module t (
       dh[ticks] = d;
       eh[ticks] = e;
       rh[ticks] = r;
+      qh[ticks] = q;
+      pah[ticks] = pa;
+      pbh[ticks] = pb;
+      peh[ticks] = pe;
+      prh[ticks] = pr;
     end
     ++ticks;
   end
@@ -79,8 +102,40 @@ module t (
     const int delay = p == 1 || p == 4 ? 1 : 0;
     bit pending[TICKS + 4];
     bit matched = 0;
+    if (p == 5) begin
+      for (t = s; t <= s + 2; ++t) begin
+        if (t >= n) return -1;
+        if (rh[t]) return 0;
+        if (qh[t]) return 2;
+        if (t == s && !eh[t]) return 2;
+        if (t == s + 1 && !dh[t]) return 2;
+      end
+      t = s + 2;
+      return int'(ah[t]);
+    end
+    if (p == 8 || p == 9) begin
+      for (t = s; t <= s + 1; ++t) begin
+        if (t >= n) return -1;
+        // The outer abort decides first
+        if (p == 8 && prh[t]) return 2;
+        if (peh[t]) return 0;
+        if (p == 9 && prh[t]) return 2;
+        if (t == s && !pah[t]) return p == 8 ? 2 : 0;
+      end
+      t = s + 1;
+      return int'(pbh[t]);
+    end
+    if (p == 6) begin
+      t = s;
+      if (rh[t]) return 2;
+      if (qh[t]) return 0;
+      if (!dh[t]) return 2;
+      return int'(ah[t]);
+    end
     for (t = s; t <= s + 2 + delay; ++t) begin
       if (t >= n) return -1;
+      if (p == 7 && rh[t]) return 0;
+      if (p == 7 && qh[t]) return 2;
       if (rh[t]) return p == 0 || p == 3 ? 2 : 0;
       if (t == s && !eh[t]) return 2;
       if (t >= s + 1 && t <= s + 2 && dh[t]) begin
@@ -96,7 +151,7 @@ module t (
 
   // True if the action of property p of the outcome is on for the attempt started on tick s
   function automatic bit actionOn(int p, int s, int outc);
-    if (p < 3) return 1;
+    if (p != 3 && p != 4 && p != 7) return 1;
     if (outc == 2 && s >= VACUOUS_OFF && s < VACUOUS_ON) return 0;
     if (outc != 0) return s < PASS_OFF || s >= PASS_ON;
     return s < FAIL_OFF || s >= FAIL_ON;
