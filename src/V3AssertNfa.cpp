@@ -8830,16 +8830,18 @@ class AssertNfaMatchItemVisitor final : public VNVisitor {
             }
             AstAssign* const assignp = VN_AS(itemp, Assign);
             std::vector<AstRand*> randps;
-            VL_RESTORER(m_randpsp);
             VL_RESTORER(m_readsImpure);
-            m_randpsp = &randps;
             m_readsImpure = false;
             // Its own side effects and uses, before its reads of impure values are lowered to
             // them, as the walk lowering them also walks the impure values they evaluate
             VIsCached::clearCacheTree();
             const uint8_t uses = valueUses(assignp->rhsp());
             const bool ownImpure = !assignp->rhsp()->isPure() || (uses & FTASK_IMPURE);
-            iterateAndNextNull(assignp->rhsp());
+            {
+                VL_RESTORER(m_randpsp);
+                m_randpsp = &randps;
+                iterateAndNextNull(assignp->rhsp());
+            }
             if (m_failed) return;
             AstNodeExpr* const valuep = assignp->rhsp();
             VIsCached::clearCacheTree();  // Reads lowered above change its purity
