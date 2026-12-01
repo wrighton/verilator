@@ -5,7 +5,7 @@
 // SPDX-License-Identifier: CC0-1.0
 
 class Cls;
-  int m;
+  static int m;
   function int twice();
     return m * 2;
   endfunction
