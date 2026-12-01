@@ -3640,9 +3640,9 @@ public:
         AstNodeExpr* pendingFailCountp;
         // The groups are stepped and committed by the process evaluating the assertion
         bool inEvalProc;
-        // Of those passing nonvacuously, of a cover, the attempts started with the pass action
-        // on, whose pass statement runs, see finishGroupsDirective, or nullptr
-        AstNodeExpr* nonvacuousPassOnCountp;
+        // Of a cover, the attempts passing started with the pass control of their success on,
+        // vacuous or not, whose pass statement runs, see finishGroupsDirective, or nullptr
+        AstNodeExpr* passOnCountp;
     };
     // evalProcp: the process evaluating the assertion on each tick, if any
     // abortp: the abort over the property, which ends every attempt in flight, if any
@@ -3805,8 +3805,7 @@ public:
                                          : VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES),
                 pendingFailCountp,
                 inEvalProc,
-                actionsAtStart ? nullptr
-                               : newCountp(VCMethod::ASSERT_ATTEMPTS_NONVACUOUS_PASSES_ON)};
+                actionsAtStart ? nullptr : newCountp(VCMethod::ASSERT_ATTEMPTS_PASSES_ON)};
     }
 
     // Combine terminal/reject signals into final output expression.
@@ -5492,9 +5491,10 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(!counts.pendingFailCountp, assertp, "Pending fails of a cover");
             VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
             VL_DO_DANGLING(passCountp->deleteTree(), passCountp);
-            // Its pass statement runs for the attempts started with the pass action on (IEEE
-            // 1800-2023 20.11), not gated again, while its hits count all
-            AstNodeExpr* const onCountp = counts.nonvacuousPassOnCountp;
+            // Its pass statement runs for the attempts succeeding, vacuously too, started with
+            // the pass control of their success on (IEEE 1800-2023 16.14.3, 20.11), not gated
+            // again, while its hits count all the nonvacuous ones
+            AstNodeExpr* const onCountp = counts.passOnCountp;
             if (assertp->passsp()) {
                 AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
                 // What V3Assert gates in its place, its hits counted, as of a pass statement
@@ -5879,12 +5879,13 @@ class AssertNfaVisitor final : public VNVisitor {
                                  && !countsAbortAttempts(groupAbortp);
         if (abortGroups) groupParts = decomposeProperty(groupAbortp->propp());
         // An assertion that had first_match may take attempt groups: its first_match is lowered
-        // to a sequence ending only at its first match, or removed where that decides as well
+        // to a sequence ending only at its first match, or removed where that decides as well.
+        // A cover with a pass statement takes them where an assertion with a pass action does,
+        // for the vacuous successes of its attempts, which run its pass statement too.
         if (!propertyControlp
-            && (negated
-                    ? negatedGroups(groupParts)
-                    : needsAttemptGroups(groupParts, VN_IS(assertp, Assert) && assertp->passsp(),
-                                         coverp != nullptr))
+            && (negated ? negatedGroups(groupParts)
+                        : needsAttemptGroups(groupParts, assertp->passsp() != nullptr,
+                                             coverp != nullptr))
             && lowerAttemptGroups(assertp, groupParts, negated, senTreep, disableExprp,
                                   groupsOverLimit, abortGroups ? groupAbortp : nullptr)) {
             if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
