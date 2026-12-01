@@ -3184,18 +3184,18 @@ private:
             handle.relink(formatStateGuardValue(nodep));
             return true;
         }
-        // Nothing is read through a null class handle
+        // Nothing is read through a null class handle. Before the value is formatted, which
+        // may fold nodep, deleting it and its reads
         AstNodeExpr* pathp = nullptr;
         AstNodeExpr* const handlesp = nodep->dtypep()->skipRefp()->isIntegralOrPacked()
                                           ? newReadHandlesNonNullp(nodep, pathp)
                                           : nullptr;
+        const int width = nodep->width();
+        AstNodeExpr* const nullTextp
+            = handlesp ? newNullReadTextp(handlesp->cloneTreePure(false), pathp, width) : nullptr;
         AstSFormatF* const valuep = getConstFormat(nodep);
         handle.relink(valuep);
-        if (handlesp) {
-            editStateInRange(
-                valuep, handlesp, nodep->width(),
-                newNullReadTextp(handlesp->cloneTreePure(false), pathp, nodep->width()));
-        }
+        if (handlesp) editStateInRange(valuep, handlesp, width, nullTextp);
         return true;
     }
     // The size proxy of 'memberRefp', an array of a member object, if this solve resizes it
