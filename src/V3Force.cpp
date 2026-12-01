@@ -109,6 +109,7 @@ public:
         AstScope* m_scopep = nullptr;  // Scope containing the forced variable
         std::unordered_map<AstAssignForce*, ForceInfo> m_forces;
         std::unordered_map<string, int> m_forcePathToIndex;
+        std::vector<AstNodeExpr*> m_forcePathps;  // Path of each path index from 1, owned
         int m_nextForcePathIndex = 1;  // Start at 1 so 0 can be the base path (whole signal)
         // Index of the forces of this variable, to find those a read selects. Built when the
         // number of forces last changed.
@@ -185,8 +186,25 @@ public:
         int getOrCreateForcePathIndex(AstNodeExpr* nodep) {
             const auto pair
                 = m_forcePathToIndex.emplace(forcePathKey(nodep), m_nextForcePathIndex);
-            if (pair.second) ++m_nextForcePathIndex;
+            if (pair.second) {
+                ++m_nextForcePathIndex;
+                m_forcePathps.push_back(nodep->cloneTreePure(false));
+            }
             return pair.first->second;
+        }
+        // The path indices of the paths within the path at 'index', all if 0, the whole
+        // variable, in ascending order
+        std::vector<int> enclosedPathIndices(int index) const {
+            std::vector<int> indices;
+            const string key = index ? forcePathKey(m_forcePathps[index - 1]) : "";
+            for (const auto& it : m_forcePathToIndex) {
+                if (it.first.size() > key.size() && it.first[key.size()] == '|'
+                    && it.first.compare(0, key.size(), key) == 0) {
+                    indices.push_back(it.second);
+                }
+            }
+            std::sort(indices.begin(), indices.end());
+            return indices;
         }
 
         // The forces whose range can supply bits or elements 'lsb' to 'msb', in force order
@@ -271,14 +289,29 @@ public:
         , m_permanentlyProtected{permanentlyProtected}
         , m_forceRdUpdateBuilt{forceRdUpdateBuilt} {}
     ~ForceState() {
+        for (VarForceInfo& info : m_varInfos) {
+            for (AstNodeExpr*& pathp : info.m_forcePathps) {
+                VL_DO_DANGLING(pathp->deleteTree(), pathp);
+            }
+        }
         if (!m_doingAssign) {
             V3Stats::addStat("Force, public values synced with forces in code",
                              m_statSyncedForceVars);
         }
     }
     VL_UNCOPYABLE(ForceState);
+    mutable int m_composedCount = 0;  // Number of composed reads made, to name their variables
 
     // STATIC METHODS
+    // forceVec.release(index, index) of the path at 'index' of a variable that is not bitwise
+    static AstNodeStmt* newPathReleasep(const VarForceInfo& varInfo, FileLine* flp, int index) {
+        AstCMethodHard* const callp
+            = new AstCMethodHard{flp, new AstVarRef{flp, varInfo.m_forceVecVscp, VAccess::WRITE},
+                                 VCMethod::FORCE_RELEASE, makeConst32(flp, index)};
+        callp->addPinsp(makeConst32(flp, index));
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
     static AstConst* makeZeroConst(AstNode* nodep, int width) {
         V3Number zero{nodep, width};
         zero.setAllBits0();
@@ -392,10 +425,19 @@ public:
         return VN_IS(nodep, Sel) || VN_IS(nodep, NodeSel) || VN_IS(nodep, StructSel);
     }
 
+    // The expression an opaque path selector selects from
+    static AstNodeExpr* selectFromp(const AstNode* nodep) {
+        if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) return selp->fromp();
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) return selp->fromp();
+        return VN_AS(nodep, NodeSel)->fromp();
+    }
+
     static bool isOutermostOpaquePathSelector(const AstNode* nodep) {
         if (!isOpaquePathSelector(nodep)) return false;
-        const AstNode* const backp = nodep->backp();
-        return !backp || !isOpaquePathSelector(backp);
+        // Above it, not before it in a list, as of the arguments of a call; the index of a
+        // select above is a path of its own
+        const AstNode* const abovep = nodep->firstAbovep();
+        return !abovep || !isOpaquePathSelector(abovep) || selectFromp(abovep) != nodep;
     }
 
     static AstVarRef* getOneVarRef(AstNodeExpr* forceStmtp) {
@@ -1133,6 +1175,64 @@ public:
         return false;
     }
 
+    // The path pathp with the variable it selects from replaced by basep
+    static AstNodeExpr* newRebasedPathp(AstNodeExpr* pathp, AstNodeExpr* basep) {
+        AstNodeExpr* const clonep = pathp->cloneTreePure(false);
+        AstNodeExpr* fromp = clonep;
+        while (!VN_IS(selectFromp(fromp), VarRef)) fromp = selectFromp(fromp);
+        AstNodeExpr* const refp = selectFromp(fromp);
+        refp->replaceWith(basep);
+        VL_DO_DANGLING(refp->deleteTree(), refp);
+        return clonep;
+    }
+    // A read of the forced value of a variable that is not bitwise: of the force of the whole,
+    // index 0, with the forces of members over it, those enclosing others first. A force of the
+    // whole or of a member ends the forces of the members within it (enclosedPathIndices), so
+    // the latest force of each part applies.
+    AstNodeExpr* createForceComposedReadExpression(const VarForceInfo& varInfo,
+                                                   AstVarRef* originalRefp,
+                                                   const RhsReadDeps& deps = {}) const {
+        AstNodeExpr* const wholep = createForceReadExpression(varInfo, originalRefp, deps);
+        AstVar* const varp = varInfo.m_varp;
+        if (isBitwiseDType(varp) || isUnpackedArrayDType(varp->dtypep())
+            || varInfo.m_forcePathps.empty()) {
+            return wholep;
+        }
+        FileLine* const flp = originalRefp->fileline();
+        AstVar* const tmpVarp
+            = new AstVar{flp, VVarType::MODULETEMP,
+                         varp->name() + (doingAssign() ? "__VassignComposed" : "__VforceComposed")
+                             + cvtToStr(m_composedCount++),
+                         varp->dtypep()};
+        varp->addNextHere(tmpVarp);
+        AstVarScope* const tmpVscp = new AstVarScope{flp, varInfo.m_scopep, tmpVarp};
+        varInfo.m_scopep->addVarsp(tmpVscp);
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, tmpVscp, VAccess::WRITE}, wholep};
+        std::vector<std::pair<int, int>> paths;  // Depth and index of each path
+        for (size_t i = 0; i < varInfo.m_forcePathps.size(); ++i) {
+            int depth = 0;
+            for (const AstNodeExpr* np = varInfo.m_forcePathps[i]; !VN_IS(np, VarRef);
+                 np = selectFromp(np)) {
+                ++depth;
+            }
+            paths.emplace_back(depth, static_cast<int>(i) + 1);
+        }
+        std::sort(paths.begin(), paths.end());
+        for (const std::pair<int, int>& path : paths) {
+            AstNodeExpr* const pathp = varInfo.m_forcePathps[path.second - 1];
+            // tmp.path = forceVec.readIndex(tmp.path, index);
+            AstCMethodHard* const callp = new AstCMethodHard{
+                flp, new AstVarRef{flp, varInfo.m_forceVecVscp, VAccess::READ},
+                VCMethod::FORCE_READ_INDEX,
+                newRebasedPathp(pathp, new AstVarRef{flp, tmpVscp, VAccess::READ})};
+            callp->addPinsp(makeConst32(flp, path.second));
+            callp->dtypeFrom(pathp);
+            stmtsp->addNext(new AstAssign{
+                flp, newRebasedPathp(pathp, new AstVarRef{flp, tmpVscp, VAccess::WRITE}), callp});
+        }
+        return new AstExprStmt{flp, stmtsp, new AstVarRef{flp, tmpVscp, VAccess::READ}};
+    }
     AstNodeExpr* createForceReadExpression(const VarForceInfo& varInfo, AstVarRef* originalRefp,
                                            const RhsReadDeps& deps = {}) const {
         FileLine* const flp = originalRefp->fileline();
@@ -1521,6 +1621,16 @@ class ForceConvertVisitor final : public VNVisitor {
                 tailp = tailp->nextp();
             }
         }
+        if (!bitwiseForcedVar && !info.m_hasArraySel) {
+            // A force of the whole of a variable that is not bitwise, at index 0, or of a
+            // member, at its path index, overrides the forces of the members within it
+            for (const int index : varInfop->enclosedPathIndices(info.m_rangeLsb)) {
+                AstNodeStmt* const releaseStmtp
+                    = ForceState::newPathReleasep(*varInfop, flp, index);
+                tailp->addNextHere(releaseStmtp);
+                tailp = releaseStmtp;
+            }
+        }
         tailp->addNextHere(stmtp);
         if (varInfop->m_forceRdVscp && !info.m_skipRdRefresh) {
             stmtp->addNextHere(m_state.createForceRdUpdateStmt(*varInfop));
@@ -1581,6 +1691,13 @@ class ForceConvertVisitor final : public VNVisitor {
         releaseCallp->dtypeSetVoid();
         // forceVec.release(range_lsb, range_msb [, bit_lsb, bit_msb]);
         AstNodeStmt* const releasep = releaseCallp->makeStmt();
+        if (!ForceState::isBitwiseDType(releasedVarp) && !rangeInfo.m_hasArraySel) {
+            // Releasing the whole of a variable that is not bitwise, or a member, releases the
+            // members within it too
+            for (const int index : varInfop->enclosedPathIndices(rangeInfo.m_rangeLsb)) {
+                releasep->addNext(ForceState::newPathReleasep(*varInfop, flp, index));
+            }
+        }
 
         AstAssign* clearEnp = nullptr;
         // Releases must also clear the external/public force-enable, but only for
@@ -1641,8 +1758,9 @@ class ForceConvertVisitor final : public VNVisitor {
             const RhsReadDeps deps = releaseDeps(lhsp, rangeInfo);
             AstNodeExpr* forceReadp = nullptr;
             if (hasOpaquePath) {
-                forceReadp = m_state.createForceReadIndexExpression(
-                    *varInfop, lhsp, ForceState::makeConst32(flp, rangeInfo.m_rangeLsb), deps);
+                // The path in the forced value of the variable
+                forceReadp = ForceState::newRebasedPathp(
+                    lhsp, m_state.createForceComposedReadExpression(*varInfop, lhsVarRefp, deps));
             } else if (rangeInfo.m_hasArraySel) {
                 forceReadp = m_state.createForceReadIndexExpression(
                     *varInfop, basep,
@@ -1661,7 +1779,7 @@ class ForceConvertVisitor final : public VNVisitor {
                 forceReadp
                     = selp ? ForceState::rebuildSelPath(lhsp, m_state.createForceReadExpression(
                                                                   *varInfop, lhsVarRefp, deps))
-                           : m_state.createForceReadExpression(*varInfop, lhsVarRefp);
+                           : m_state.createForceComposedReadExpression(*varInfop, lhsVarRefp);
             }
             AstAssign* const assignp = new AstAssign{flp, lhsp->cloneTreePure(false), forceReadp};
             // Not a blocking assignment of the variable, see V3Delayed
@@ -1886,6 +2004,10 @@ class ForceReplaceVisitor final : public VNVisitor {
                 return;
             }
         }
+        // An element of an array member of a variable that is not bitwise
+        if (ForceState::isOutermostOpaquePathSelector(nodep) && replaceOpaquePathRead(nodep)) {
+            return;
+        }
 
         AstNode* const basep = nodep->baseFromp(true);
         AstVarRef* const baseRefp = VN_CAST(basep, VarRef);
@@ -2012,41 +2134,38 @@ class ForceReplaceVisitor final : public VNVisitor {
         } else if (nodep->access().isReadOnly()) {
             ForceState::markNonReplaceable(nodep);
             AstNodeExpr* const readExprp
-                = m_state.createForceReadExpression(*varInfop, nodep, varRefDeps(nodep));
+                = m_state.createForceComposedReadExpression(*varInfop, nodep, varRefDeps(nodep));
             nodep->replaceWith(readExprp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
     }
     void visit(AstNode* nodep) override {
-        if (ForceState::isOutermostOpaquePathSelector(nodep)) {
-            // Handle the whole opaque path at its outermost node so we can assign one stable
-            // synthetic force-path index to the full selection/member chain.
-            AstNodeExpr* const exprp = VN_AS(nodep, NodeExpr);
-            AstNode* const basep = exprp->baseFromp(true);
-            AstVarRef* const baseRefp = VN_CAST(basep, VarRef);
-            if (baseRefp) {
-                AstVar* const varp = baseRefp->varp();
-                if (!ForceState::isBitwiseDType(varp)
-                    && !ForceState::isUnpackedArrayDType(varp->dtypep())) {
-                    const ForceState::VarForceInfo* const varInfop
-                        = m_state.getVarInfo(baseRefp->varScopep());
-                    if (!m_state.isNotReplaceable(baseRefp) && varInfop) {
-                        const int forcePathIndex = varInfop->findForcePathIndex(exprp);
-                        if (forcePathIndex >= 0) {
-                            if (!baseRefp->access().isReadOnly()) return;
-                            AstNodeExpr* const readExprp = m_state.createForceReadIndexExpression(
-                                *varInfop, exprp,
-                                ForceState::makeConst32(nodep->fileline(), forcePathIndex),
-                                RhsReadDeps{m_writtenVscp});
-                            nodep->replaceWith(readExprp);
-                            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-                            return;
-                        }
-                    }
-                }
-            }
+        if (ForceState::isOutermostOpaquePathSelector(nodep)
+            && replaceOpaquePathRead(VN_AS(nodep, NodeExpr))) {
+            return;
         }
         iterateChildren(nodep);
+    }
+
+    // Replace a read of the opaque path exprp, the outermost of its selects, from a forced
+    // variable that is not bitwise by a read of the path in the forced value of the variable.
+    // False if exprp is not such a read.
+    bool replaceOpaquePathRead(AstNodeExpr* exprp) {
+        AstVarRef* const baseRefp = VN_CAST(exprp->baseFromp(true), VarRef);
+        if (!baseRefp || !baseRefp->access().isReadOnly() || m_state.isNotReplaceable(baseRefp)) {
+            return false;
+        }
+        const AstVar* const varp = baseRefp->varp();
+        if (ForceState::isBitwiseDType(varp) || ForceState::isUnpackedArrayDType(varp->dtypep())) {
+            return false;
+        }
+        const ForceState::VarForceInfo* const varInfop = m_state.getVarInfo(baseRefp->varScopep());
+        if (!varInfop) return false;
+        ForceState::markNonReplaceable(baseRefp);
+        baseRefp->replaceWith(m_state.createForceComposedReadExpression(
+            *varInfop, baseRefp, RhsReadDeps{m_writtenVscp}));
+        VL_DO_DANGLING(pushDeletep(baseRefp), baseRefp);
+        return true;
     }
 
 public:
