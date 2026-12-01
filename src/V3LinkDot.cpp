@@ -9232,7 +9232,18 @@ class LinkDotResolveVisitor final : public VNVisitor {
         LINKDOT_VISIT_START();
         UINFO(5, indent() << "visit " << nodep);
         checkNoDot(nodep);
-        if (m_ds.m_unresolvedClass) return;
+        if (m_ds.m_unresolvedClass) {
+            // Linked after V3Param, except the references to classes it specializes
+            VL_RESTORER(m_curSymp);
+            m_curSymp = m_statep->getNodeSym(nodep);
+            nodep->foreach([this](AstClassOrPackageRef* refp) {
+                if (!refp->paramsp() || refp->classOrPackageNodep()) return;
+                VL_RESTORER_COPY(m_ds);
+                m_ds.init(m_curSymp);
+                iterate(refp);
+            });
+            return;
+        }
         VL_RESTORER(m_curSymp);
         VL_RESTORER(m_currentWithp);
         VL_RESTORER_COPY(m_restrictedNamesUsed);
