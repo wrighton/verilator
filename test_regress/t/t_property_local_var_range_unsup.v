@@ -629,5 +629,32 @@ module t (
     @(posedge clk) valid |=> ##1 (valid, t = cyc) |=> ((cyc > t) throughout (valid ##1 valid));
   endproperty
   assert property (p_throughout_sequence);
+  // A read per attempt in an s_eventually, which holds an unknown number of cycles later
+  property p_eventually;
+    int t;
+    @(posedge clk) (valid, t = cyc) |-> s_eventually (valid && cyc > t);
+  endproperty
+  assert property (p_eventually);
+  property p_eventually_next;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> s_eventually (valid && cyc > t);
+  endproperty
+  assert property (p_eventually_next);
+  // As are reads in the other property operators holding over later cycles
+  property p_until;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> (!valid until (valid && cyc > t));
+  endproperty
+  assert property (p_until);
+  property p_s_until;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> (!valid s_until (valid && cyc > t));
+  endproperty
+  assert property (p_s_until);
+  property p_always;
+    int t;
+    @(posedge clk) (valid, t = cyc) |=> always (cyc != t);
+  endproperty
+  assert property (p_always);
 
 endmodule
