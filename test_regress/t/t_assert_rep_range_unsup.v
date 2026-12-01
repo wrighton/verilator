@@ -18,6 +18,9 @@ module t;
   property p_goto_range_seq;
     @(posedge clk) not (b [-> 1: 2] ##1 a);
   endproperty
+  property p_goto_range_fb;
+    @(posedge clk) a #-# (b [-> 1: 2] ##1 a);
+  endproperty
   property p_cons_range_nested;
     @(posedge clk) a |-> (b ##1 a [* 1: 2]) ##1 b;
   endproperty
@@ -40,6 +43,8 @@ module t;
   assert property (p_nc_lhs_range);
   a_goto_range_seq :
   assert property (p_goto_range_seq);
+  // A goto repetition range followed by a later element, in the consequent of a followed-by
+  assert property (p_goto_range_fb);
   // A cover never rejects, so a later element after the range is supported
   c_goto_range_seq :
   cover property (@(posedge clk) b [-> 1: 2] ##1 a);
