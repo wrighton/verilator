@@ -650,6 +650,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                                    // as an interface net's (combineIfaceContribs)
         std::map<int, int> bitPulls;  // Per-bit pull: bit_index -> direction (1=up, 0=down)
         VStrength pullStrength = VStrength::PULL;  // Weakest strength of the pulls
+        VStrength outStrength = VStrength::STRONG;  // Strength of a port's drivers, for the
+                                                    // connection driving the outside net
+        VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
+        bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
         bool assigned = false;  // Written as a whole other than by a cell's port connection
         std::vector<bool> selBits;  // Bits written by constant selects
         int selBitCount = 0;  // Number of bits set in selBits
@@ -1948,6 +1952,24 @@ class TristateVisitor final : public TristateBaseVisitor {
         modp->addStmtsp(new AstAlways{assp});
     }
 
+    // The strength all the drivers drive both values with, or strong if they differ
+    static VStrength commonStrength(const RefStrengthVec& refs) {
+        if (refs.empty()) return VStrength::STRONG;
+        const VStrength strength = refs.front().m_strength;
+        for (const RefStrength& ref : refs) {
+            if (ref.m_strength != strength || ref.m_strength0 != strength
+                || ref.m_strength1 != strength) {
+                return VStrength::STRONG;
+            }
+        }
+        return strength;
+    }
+    // Drive the net a port connects to with the strength of the port's drivers
+    static void addPortStrength(AstAssignW* reconnectp, VStrength strength) {
+        if (!reconnectp || !VN_IS(reconnectp->lhsp(), VarRef) || strength == VStrength::STRONG)
+            return;
+        reconnectp->strengthSpecp(new AstStrengthSpec{reconnectp->fileline(), strength, strength});
+    }
     // isIfaceTri: true when the var is a tristate in an interface module (local or external).
     // ifaceDottedPath/ifaceModportp are non-empty only for external (cross-module) drivers;
     // empty for local drivers within the interface itself. ifaceDottedPath is the interface
@@ -1999,6 +2021,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_varAux(outvarp).bitPulls
                     = m_varAux(invarp).bitPulls;  // Per-bit pull propagation
                 m_varAux(outvarp).pullStrength = m_varAux(invarp).pullStrength;
+                m_varAux(invarp).outStrength = commonStrength(*refsp);
                 if (m_varAux(invarp).pullp) UINFO(9, "propagate pull to " << outvarp);
                 if (!m_varAux(invarp).bitPulls.empty()) {
                     UINFO(9, "propagate per-bit pulls to " << outvarp);
@@ -2667,6 +2690,32 @@ class TristateVisitor final : public TristateBaseVisitor {
                 removeNotStrongerAssignments(assigns, strongestp, greatestKnownStrength,
                                              strongestMayBeZ);
             }
+        }
+    }
+
+    void notePortStrengths(AstNodeModule* nodep) {
+        // The strength an output port's drivers all drive both values with, which its
+        // connections drive the outside net with (IEEE 1800-2023 28.11); strong if they differ
+        for (AstNode* stmtp = nodep->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+            AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!varp || !varp->isIO() || !varp->direction().isWritable()) continue;
+            AuxAstVar& aux = m_varAux(varp);
+            if (aux.selBitCount || aux.cellStrengthMixed) continue;
+            VStrength strength = aux.cellOutput ? aux.cellStrength : VStrength{VStrength::HIGHZ};
+            const auto it = m_assigns.find(varp);
+            if (it != m_assigns.end()) {
+                for (const AstAssignW* const assignp : it->second) {
+                    const VStrength strength0{getStrength(assignp, 0)};
+                    const VStrength strength1{getStrength(assignp, 1)};
+                    if (strength0 != strength1
+                        || (strength != VStrength::HIGHZ && strength0 != strength)) {
+                        strength = VStrength::STRONG;
+                        break;
+                    }
+                    strength = strength0;
+                }
+            }
+            if (strength != VStrength::HIGHZ) aux.outStrength = strength;
         }
     }
 
@@ -3692,7 +3741,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 int width;
                 const bool toWiredNet
                     = nodep->modVarp()->isWritable() && wiredElemp(nodep->exprp(), lsb, width);
-                V3Inst::pinReconnectSimple(nodep, m_cellp, false, toWiredNet);
+                const VStrength outStrength = m_varAux(nodep->modVarp()).outStrength;
+                addPortStrength(V3Inst::pinReconnectSimple(nodep, m_cellp, false, toWiredNet),
+                                outStrength);
                 addRenPin(nodep, origExprp, nullptr);
                 iteratePinGuts(nodep);
                 return;  // No __en signals on this pin
@@ -3741,6 +3792,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // then pinReconnectSimple all
             // Create the output enable pin, connect to new signal
             AstVar* const outModVarp = m_varAux(nodep->modVarp()).outVarp;
+            const VStrength outStrength = m_varAux(nodep->modVarp()).outStrength;
             // Below the top, an input that is only read below (e.g. compared with z) takes the
             // enable of its connection. At the top the enable is driven externally.
             const bool inOnly = inVarp && !outModVarp && !m_modp->isTop();
@@ -3803,8 +3855,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                     TristatePinVisitor{outexprp, m_tgraph, true};
                 }
                 UINFOTREE(9, outpinp, "", "pin-opr");
-                outAssignp = V3Inst::pinReconnectSimple(outpinp, m_cellp,
-                                                        true);  // Note may change outpinp->exprp()
+                AstAssignW* const reconnectp = V3Inst::pinReconnectSimple(
+                    outpinp, m_cellp, true);  // Note may change outpinp->exprp()
+                addPortStrength(reconnectp, outStrength);
+                outAssignp = reconnectp;
                 // A port connection is no continuous assignment the own drivers of an
                 // interface net could disconnect (IfaceOwn::fixedContrib)
                 if (outAssignp) outAssignp->user2Or(U2_PIN_ASSIGN);
@@ -3858,6 +3912,8 @@ class TristateVisitor final : public TristateBaseVisitor {
                 // Mark as now tristated; iteration will pick it up from there
                 exprrefp->user1p(new AstVarRef{nodep->fileline(), enVarp, VAccess::READ});
                 if (!outAssignp) {
+                    VL_RESTORER(m_currentStrength);
+                    m_currentStrength = outStrength;
                     mapInsertLhsVarRef(exprrefp);  // insertTristates will convert
                     //                     // to a varref to the __out# variable
                 }  // else the assignment deals with the connection
@@ -3903,6 +3959,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 && nodep->modVarp()->isInput()) {
                 m_varAux(nodep->modVarp()).zSource = true;
             }
+            // An output drives the connected net with the strength of its drivers
+            VL_RESTORER(m_currentStrength);
+            m_currentStrength = m_varAux(nodep->modVarp()).outStrength;
             iteratePinGuts(nodep);
         }
     }
@@ -3943,6 +4002,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                 AuxAstVar& aux = m_varAux(nodep->varp());
                 if (m_cellp) {
                     aux.cellOutput = true;
+                    // The strength the port drives the variable with; strong for a part of it
+                    const AstPin* const pinp = VN_CAST(m_logicp, Pin);
+                    const VStrength strength = pinp && nodep->backp() == pinp
+                                                   ? m_varAux(pinp->modVarp()).outStrength
+                                                   : VStrength{VStrength::STRONG};
+                    if (aux.cellStrength == VStrength::HIGHZ) {
+                        aux.cellStrength = strength;
+                    } else if (aux.cellStrength != strength) {
+                        aux.cellStrengthMixed = true;
+                    }
                 } else if (const AstSel* const selp = VN_CAST(nodep->backp(), Sel)) {
                     // Bits a select does not write stay undriven; constant selects writing
                     // every bit write the whole variable
@@ -4139,6 +4208,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         // Remove all assignments not stronger than the strongest non-tristate RHS
         removeAssignmentsNotStrongerThanNonTristate();
+        notePortStrengths(nodep);
 
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
