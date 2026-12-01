@@ -1,15 +1,19 @@
-%Warning-CONSTRAINTIGN: t/t_constraint_unique_unsup.v:17:7: Unsupported: Unique constraint on dynamically sized array inside conditional constraint
-   17 |       unique {q};
+%Warning-CONSTRAINTIGN: t/t_constraint_unique_unsup.v:21:7: Unsupported: Unique constraint on dynamically sized array inside conditional constraint
+   21 |       unique {q};
       |       ^~~~~~
                         ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
                         ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
-%Error-UNSUPPORTED: t/t_constraint_unique_unsup.v:22:42: Unsupported: Unique constraint of a singular member with a multidimensional array.
+%Error-UNSUPPORTED: t/t_constraint_unique_unsup.v:27:39: Unsupported: Unique constraint on an array of a member object that is not random, multidimensional or under a condition.
                                                        : ... note: In instance 't'
-   22 |   constraint scalar_vs_multidim {unique {x, md};}
-      |                                          ^
+   27 |   constraint member_state {unique {mo.arr};}
+      |                                       ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Warning-CONSTRAINTIGN: t/t_constraint_unique_unsup.v:22:34: Unsupported: Unique constraint on multidimensional arrays
+%Error-UNSUPPORTED: t/t_constraint_unique_unsup.v:29:42: Unsupported: Unique constraint of a singular member with a multidimensional array.
+                                                       : ... note: In instance 't'
+   29 |   constraint scalar_vs_multidim {unique {x, md};}
+      |                                          ^
+%Warning-CONSTRAINTIGN: t/t_constraint_unique_unsup.v:29:34: Unsupported: Unique constraint on multidimensional arrays
                                                            : ... note: In instance 't'
-   22 |   constraint scalar_vs_multidim {unique {x, md};}
+   29 |   constraint scalar_vs_multidim {unique {x, md};}
       |                                  ^~~~~~
 %Error: Exiting due to
