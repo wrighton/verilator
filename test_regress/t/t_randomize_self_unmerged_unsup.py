@@ -9,7 +9,7 @@
 
 import vltest_bootstrap
 
-test.scenarios('linter')
+test.scenarios('vlt')
 
 test.lint(fails=True, expect_filename=test.golden_filename)
 

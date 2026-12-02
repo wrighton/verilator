@@ -1185,6 +1185,8 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_MERGE_NESTED,            "merge_nested",           false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_NESTED_BUSY,             "nested_busy",            false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_NESTED_INTO,             "nested_into",            false,  CLEAN,  false,      "mr") \
+    macro(RANDOMIZER_NESTED_INTO_KEYED,       "nested_into_keyed",      false,  CLEAN,  false,      "mr") \
+    macro(RANDOMIZER_NESTED_SEEN,             "nested_seen",            false,  CLEAN,  false,      "m") \
     macro(RANDOMIZER_SET_NESTED_BUSY,         "set_nested_busy",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_FROM,       "randc_static_from",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_STATIC_TO,         "randc_static_to",        false,  CLEAN,  false,      "m") \
