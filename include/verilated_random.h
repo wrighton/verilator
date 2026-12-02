@@ -445,6 +445,51 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<std::string> m_distPickVarNames;
     std::vector<size_t> m_distPickVarEnds;
     uint64_t m_softNamings = 0;  // Relaxations that named their softs (relaxSoftConstraints)
+    // Per number of a soft constraint (m_softIds), whether the last relaxation kept it
+    std::vector<bool> m_softKept;
+    // A dist whose value is drawn by weight against the solver (see solveDist), as dist_add()
+    // and dist_bucket() registered it. Its numbers are words, least significant first.
+    using DistWords = std::vector<EData>;
+    struct DistPiece final {
+        DistWords first;  // First value, of the dist expression's width
+        DistWords count;  // Number of consecutive values, wrapping at that width
+    };
+    struct DistBucket final {
+        DistWords mass;  // Weight, times the number of values for ':=' on a range
+        std::vector<DistPiece> pieces;  // Its values, nonempty
+    };
+    struct DistSite final {
+        std::string target;  // Solver term of the dist expression
+        int width = 0;  // Of the dist expression
+        bool soft = false;  // Of a soft constraint, drawn while relaxation keeps that
+        bool rangeMass = false;  // Items weigh as a whole (IEEE 1800-2023), else each value
+        uint32_t softId = 0;  // Of its soft constraint, see m_softIds
+        const char* filename = "";  // Of the constraint, for the debug output
+        uint32_t linenum = 0;  // Of the constraint, for the debug output
+        std::vector<DistBucket> buckets;  // Of nonzero mass, in item order
+    };
+    std::vector<DistSite> m_dists;  // In setup order
+    // The words of a value, see dist_bucket()
+    template <typename T>
+    static void distWords(const T& value, DistWords& wordsr) {
+        const uint64_t bits = value;
+        wordsr = {static_cast<EData>(bits), static_cast<EData>(bits >> VL_EDATASIZE)};
+    }
+    template <std::size_t N_Words>
+    static void distWords(const VlWide<N_Words>& value, DistWords& wordsr) {
+        wordsr.assign(value.data(), value.data() + N_Words);
+    }
+    // Add a piece of count values from first, unless it has none
+    template <typename T_First, typename T_Count>
+    static void distAddPiece(DistBucket& bucketr, const T_First& first, const T_Count& count) {
+        DistPiece piece;
+        distWords(count, piece.count);
+        if (!VL_MOSTSETBITP1_W(piece.count.size(), WDataInP::external(piece.count.data()))) {
+            return;
+        }
+        distWords(first, piece.first);
+        bucketr.pieces.push_back(std::move(piece));
+    }
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
@@ -955,6 +1000,38 @@ class VlRandomizerState VL_NOT_FINAL {
     void solveDiversity(VlRNG& rngr, VlSolverSession& sess,
                         const std::set<std::string>* fixedp = nullptr,
                         const std::vector<std::string>* uniqueExprsp = nullptr);
+    // Whether this solve draws a dist by weight, see solveDist
+    bool distDraws() const;
+    // Whether the dist is drawn after the last relaxation of the soft constraints
+    bool distKept(const DistSite& site) const;
+    // Draw the dists by weight against the solver (see solveDist)
+    VlSolverStatus solveDist(VlRNG& rngr, VlSolverSession& sess,
+                             std::vector<std::string>& assertedr);
+    // The solver checks a solveDist() may still take, and the literals it declared
+    struct DistChecks final {
+        int left;
+        int lits;
+    };
+    // A first trial of a dist: a bucket and a value of it, of its words
+    struct DistPick final {
+        size_t bucket = 0;
+        DistWords value;
+    };
+    // Why a dist was drawn less than by its weights: out of checks, or no trial of a value
+    // in the bucket kept held a solution
+    enum class DistCut : uint8_t { NONE, CHECKS, POINT };
+    // Check pred with the dist draws kept, which it joins if it holds, see solveDist
+    static VlSolverStatus distProbe(VlSolverSession& sess, const std::string& pred,
+                                    DistChecks& checksr);
+    // The first trial of each dist, checked together, see solveDist
+    static VlSolverStatus distBatch(VlRNG& rngr, VlSolverSession& sess,
+                                    const std::vector<const DistSite*>& sites, DistChecks& checksr,
+                                    std::vector<DistPick>& picksr,
+                                    std::vector<std::string>& assertedr);
+    // Draw one dist, first trying replayp if given, see solveDist
+    static VlSolverStatus distSample(VlRNG& rngr, VlSolverSession& sess, const DistSite& site,
+                                     const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
+                                     std::vector<std::string>& assertedr);
     // Moves the current model's values of terms towards random ones (see solveDiversity);
     // true if the model current after it holds them, still to be read
     bool spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
@@ -1794,6 +1871,28 @@ public:
     // being decided as without the directive (IEEE 1800-2023 18.5.13.2, see nextGuarded)
     void disable_soft_guarded(const std::string& varName, const std::string& keep);
 
+    // Register a dist, of the next constraint added, whose value is drawn by weight against
+    // the solver (see solveDist): of solver term 'target' and 'width' bits, its items weighed
+    // as a whole if 'rangeMass', else each value. Its buckets follow, see dist_bucket().
+    void dist_add(bool isSoft, std::string target, const char* filename, uint32_t linenum,
+                  int width, bool rangeMass);
+    // Add a bucket of the last dist: its mass, by which it is drawn, and its values, the
+    // count of each piece from its first value, a second piece of none if it has one
+    template <typename T_Mass, typename T_First0, typename T_Count0, typename T_First1,
+              typename T_Count1>
+    void dist_bucket(const T_Mass& mass, const T_First0& first0, const T_Count0& count0,
+                     const T_First1& first1, const T_Count1& count1) {
+        DistBucket bucket;
+        distWords(mass, bucket.mass);
+        distAddPiece(bucket, first0, count0);
+        distAddPiece(bucket, first1, count1);
+        // A runtime weight of zero, or a bucket of no value, is never drawn
+        if (!VL_MOSTSETBITP1_W(bucket.mass.size(), WDataInP::external(bucket.mass.data()))
+            || bucket.pieces.empty()) {
+            return;
+        }
+        m_dists.back().buckets.push_back(std::move(bucket));
+    }
     // Add a hard constraint that applies only while variable varName is registered
     void pin_frozen(const std::string& varName, std::string&& constraint) {
         m_frozenPins.emplace_back(varName, std::move(constraint));
@@ -2173,6 +2272,8 @@ public:
     VL_RANDOMIZER_FORWARD(clear_var_disabled)
     VL_RANDOMIZER_FORWARD(disable_soft)
     VL_RANDOMIZER_FORWARD(disable_soft_guarded)
+    VL_RANDOMIZER_FORWARD(dist_add)
+    VL_RANDOMIZER_FORWARD(dist_bucket)
     VL_RANDOMIZER_FORWARD(elemChain)
     VL_RANDOMIZER_FORWARD(elemTerm)
     VL_RANDOMIZER_FORWARD(end_prior)
