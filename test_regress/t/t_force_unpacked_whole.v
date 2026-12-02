@@ -56,6 +56,31 @@ module t;
     `checkh({mg[0], mg[1]}, {7'h11, 7'h12});
   end
 
+  // A pattern with random draws, evaluated again only when an operand changes
+  logic [7:0] mr[3];
+  logic [7:0] mra = 8'h3;
+  logic [7:0] mr0;
+  logic [7:0] mr2;
+  integer mrseed = 5;
+  initial begin
+    force mr = '{mra + 8'($urandom % 200), mra, 8'($random(mrseed))};
+    #1;
+    mr0 = mr[0];
+    mr2 = mr[2];
+    #1;
+    `checkh({mr[0], mr[1], mr[2]}, {mr0, 8'h3, mr2});
+    mra = 8'h10;
+    #1;
+    `checkh(mr[1], 8'h10);
+    mr0 = mr[0];
+    mr2 = mr[2];
+    #1;
+    `checkh({mr[0], mr[2]}, {mr0, mr2});
+    release mr;
+    #1;
+    `checkh({mr[0], mr[1], mr[2]}, {mr0, 8'h10, mr2});
+  end
+
   // Continuously driven
   logic [14:0] src[2:4];
   logic [14:0] fsrc[2:4];
