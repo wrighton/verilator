@@ -503,6 +503,7 @@ class SliceVisitor final : public VNVisitor {
         m_forkItemp = nodep;
         iterateChildren(nodep);
     }
+
     void visit(AstNodeAssign* nodep) override {
         // Called recursively on newly created assignments
         if (nodep->user1SetOnce()) return;  // Process once
@@ -512,14 +513,6 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);  // Set in assignOptimize
         m_assignError = false;
         m_assignp = nodep;
-        if (VN_IS(nodep->rhsp(), ConsArray)
-            && !VN_IS(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType)) {
-            // V3Task updates the value of a call in a force from the whole right-hand side
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
-                                         "with function calls.");
-            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-            return;
-        }
         if (assignOptimize(nodep) || assignConsStruct(nodep)) return;
         // Not sliced, so an array value below, e.g. formatted or the receiver of an array
         // method, is assigned or consumed whole
