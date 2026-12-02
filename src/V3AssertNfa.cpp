@@ -4352,22 +4352,35 @@ class AssertNfaVisitor final : public VNVisitor {
         // cycle, whose guard the automaton applies to the threads on the delay ring, before it
         // starts, so its failures are not those of the attempts (known limit)
         bool throughoutInRing = false;
+        bool nonAcceptAbort = false;  // A reject_on or sync_reject_on in the consequent
+        bool gotoRep = false;  // A goto repetition in the consequent
+        bool triggerOr = false;  // An 'or' in the antecedent
+        // A throughout over a range of cycle delays or of a repetition
+        bool throughoutOverRange = false;
+        // A wait without a bound in the consequent, whose threads stay after they pass, see
+        // needsThreadFailReplay
+        bool unboundedWait = false;
         explicit ShapeFacts(const PropertyParts& parts) { ShapeFactsVisitor{*this, parts}; }
     };
     class ShapeFactsVisitor final : public VNVisitorConst {
         ShapeFacts& m_facts;  // The facts found
         bool m_inConsequent = false;  // Under the consequent, not the antecedent
+        bool m_inThroughout = false;  // Under the sequence of a throughout
 
         // A repetition of a range, a goto or nonconsecutive repetition, or an 'or' matches with
         // several lengths
         void visit(AstSConsRep* nodep) override {
             // unbounded() is set by the constructor
             // cppcheck-suppress knownConditionTrueFalse
-            if (nodep->maxCountp() || nodep->unbounded()) m_facts.severalLengths = true;
+            if (nodep->maxCountp() || nodep->unbounded()) {
+                m_facts.severalLengths = true;
+                if (m_inConsequent && m_inThroughout) m_facts.throughoutOverRange = true;
+            }
             iterateChildrenConst(nodep);
         }
         void visit(AstSGotoRep* nodep) override {
             m_facts.severalLengths = true;
+            if (m_inConsequent) m_facts.gotoRep = true;
             iterateChildrenConst(nodep);
         }
         void visit(AstSNonConsRep* nodep) override {
@@ -4376,7 +4389,25 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         void visit(AstSOr* nodep) override {
             m_facts.severalLengths = true;
+            if (!m_inConsequent) m_facts.triggerOr = true;
             iterateChildrenConst(nodep);
+        }
+        void visit(AstAbortOn* nodep) override {
+            if (m_inConsequent && !nodep->kind().isAccept()) m_facts.nonAcceptAbort = true;
+            iterateChildrenConst(nodep);
+        }
+        void visit(AstDelay* nodep) override {
+            if (m_inConsequent && m_inThroughout && nodep->isRangeDelay()) {
+                m_facts.throughoutOverRange = true;
+            }
+            if (m_inConsequent && nodep->isUnbounded()) m_facts.unboundedWait = true;
+            iterateChildrenConst(nodep);
+        }
+        void visit(AstSThroughout* nodep) override {
+            iterateConst(nodep->lhsp());
+            VL_RESTORER(m_inThroughout);
+            m_inThroughout = true;
+            iterateConst(nodep->rhsp());
         }
         void visit(AstImplication* nodep) override {
             if (m_inConsequent && matchLength(nodep->lhsp()) < 0) m_facts.severalLengths = true;
@@ -4405,6 +4436,31 @@ class AssertNfaVisitor final : public VNVisitor {
             iterateConst(parts.seqExprp);
         }
     };
+
+    // Whether the threads of the attempts of the implication of parts that a reject_on in its
+    // consequent ends are not those of one attempt each: over an implication, whose threads
+    // also hold the vacuous successes of its consequent, over a goto repetition, whose threads
+    // wait for each occurrence, or after an antecedent with an 'or', which starts a consequent
+    // for each of its matches; or of a reject_on nested deeper in its consequent, as in an
+    // operand of a property 'or' or 'and', or under another implication. Their failures are
+    // neither replayed for each thread nor counted as those of the attempts in flight (IEEE
+    // 1800-2023 16.12.14).
+    static bool rejectsMergedAttempts(const PropertyParts& parts, const ShapeFacts& facts) {
+        if (!parts.hasImplication) return false;
+        const AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
+        if (!abortp) return facts.nonAcceptAbort;
+        if (abortp->kind().isAccept()) return false;
+        return VN_IS(abortp->propp(), Implication) || facts.gotoRep || facts.triggerOr;
+    }
+    // Whether a throughout in the consequent of the implication of parts, whose drop rejects
+    // every thread of an attempt, holds an attempt in several threads, or several attempts in
+    // one: over a range of cycle delays or of a repetition, each a thread of a length of the
+    // attempt, or after a range of cycle delays or a delay of more than one cycle, on the ring
+    // holding attempts not started yet. Their failures are not replayed for each thread (IEEE
+    // 1800-2023 16.9.9, 16.14.1).
+    static bool dropsMergedAttempts(const PropertyParts& parts, const ShapeFacts& facts) {
+        return parts.hasImplication && (facts.throughoutInRing || facts.throughoutOverRange);
+    }
 
     // The accept_on or sync_accept_on of an assertion with a pass action, of no other abort,
     // over a fixed delay chain or an implication of two, the last of which may end in a range,
@@ -5346,9 +5402,16 @@ class AssertNfaVisitor final : public VNVisitor {
 
         const ShapeFacts facts{parts};
         // The rejected threads of a negated operand are passes, replayed of a negated property,
-        // except of a throughout after a multi-cycle delay, see ShapeFacts
+        // except of a throughout after a multi-cycle delay, see ShapeFacts. Not of an
+        // implication into a reject_on over a wait without a bound, whose threads stay on the
+        // wait after they pass, so the reject would fail them again (known limit).
         const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !negated && !parts.hasImplication;
+            = assertAssertp && assertAssertp->failsp() && !negated
+              && !rejectsMergedAttempts(parts, facts) && !dropsMergedAttempts(parts, facts)
+              && !(parts.hasImplication && facts.unboundedWait && facts.nonAcceptAbort);
+        if (needsThreadFailReplay && parts.hasImplication) {
+            V3Stats::addStatSum("Assertions, NFA implication fail replays", 1);
+        }
         const bool replayPasses = assertAssertp && assertAssertp->passsp() && negated
                                   && !parts.hasImplication && !facts.throughoutInRing;
         if (replayPasses) V3Stats::addStatSum("Assertions, NFA negated pass replays", 1);
