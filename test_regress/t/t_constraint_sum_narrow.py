@@ -14,10 +14,16 @@ test.scenarios('vlt')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
+# A guard against a hang; the many sums held at 0 are solved in seconds
+test.timeout(120 if not test.have_dev_asan else 240)
+
 test.compile(verilator_flags2=['--stats', '-Wno-UNSATCONSTR'])
 
 # The sums are also made of the elements' low bits
-test.file_grep(test.stats, r'Optimizations, Constraint sums of narrower values\s+(\d+)', 3)
+test.file_grep(test.stats, r'Optimizations, Constraint sums of narrower values\s+(\d+)', 9)
+# Each addition of a sum is only as wide as the largest total it can reach
+test.file_grep(test.stats,
+               r'Optimizations, Constraint sum additions narrower than the sum\s+(\d+)', 526)
 
 test.execute()
 
