@@ -19,7 +19,7 @@ module t (
   int cyc = 0;
   bit [31:0] crc = 32'h1;
   bit a, b, c, d;
-  localparam int N = 7;  // Properties
+  localparam int N = 8;  // Properties
   localparam int CYCLES = 100;
   int fails[N], passes[N], expFails[N], expPasses[N];
   always @(posedge clk) begin
@@ -52,15 +52,17 @@ module t (
   else ++fails[5];
   assert property (@(posedge clk) a |-> (c |=> b [-> 1])) ++passes[6];
   else ++fails[6];
+  assert property (@(posedge clk) a |-> (c [*2] |-> b [-> 1])) ++passes[7];
+  else ++fails[7];
 
   // The model: of each property, whether its inner antecedent starts a tick after a, its
   // ticks first and last (a 1 for none at the first), and whether the consequent starts a tick
   // after the inner antecedent
-  bit outerNext[N] = '{0, 1, 0, 0, 0, 1, 0};
-  bit firstIsC[N] = '{1, 1, 1, 0, 1, 1, 1};
-  bit lastIsC[N] = '{1, 0, 0, 1, 1, 1, 1};
-  int lastAt[N] = '{1, 2, 1, 1, 0, 0, 0};
-  bit next[N] = '{0, 0, 1, 0, 0, 0, 1};
+  bit outerNext[N] = '{0, 1, 0, 0, 0, 1, 0, 0};
+  bit firstIsC[N] = '{1, 1, 1, 0, 1, 1, 1, 1};
+  bit lastIsC[N] = '{1, 0, 0, 1, 1, 1, 1, 1};
+  int lastAt[N] = '{1, 2, 1, 1, 0, 0, 0, 1};
+  bit next[N] = '{0, 0, 1, 0, 0, 0, 1, 0};
   // Of each attempt started with a, the tick its inner antecedent starts, if in flight
   int startOf[N][CYCLES + 1];
   bit inFlight[N][CYCLES + 1];

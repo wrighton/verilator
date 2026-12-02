@@ -18,7 +18,7 @@ module t (
   int cyc = 0;
   bit [31:0] crc = 32'h1;
   bit a, b, c, d, r;
-  localparam int N = 6;  // Properties
+  localparam int N = 8;  // Properties
   localparam int CYCLES = 100;
   int fails[N], passes[N], expFails[N], expPasses[N];
   always @(posedge clk) begin
@@ -50,14 +50,18 @@ module t (
   else ++fails[4];
   assert property (@(posedge clk) a |-> sync_reject_on (r) (c ##0 d |-> b [-> 1])) ++passes[5];
   else ++fails[5];
+  assert property (@(posedge clk) a |-> sync_reject_on (r) (c [*2] |-> b [-> 1])) ++passes[6];
+  else ++fails[6];
+  assert property (@(posedge clk) a |-> sync_accept_on (r) (c [*2] |=> b [-> 1])) ++passes[7];
+  else ++fails[7];
 
   // The model: of each property, its antecedent's ticks second and last (a 1 for none at the
   // start), whether the consequent starts a tick after it, and whether the abort accepts
-  bit firstIsC[N] = '{1, 1, 1, 1, 0, 1};
-  bit lastIsC[N] = '{1, 1, 0, 0, 1, 0};
-  int lastAt[N] = '{1, 1, 2, 1, 1, 0};
-  bit next[N] = '{0, 0, 0, 1, 0, 0};
-  bit accepts[N] = '{0, 1, 0, 0, 0, 0};
+  bit firstIsC[N] = '{1, 1, 1, 1, 0, 1, 1, 1};
+  bit lastIsC[N] = '{1, 1, 0, 0, 1, 0, 1, 1};
+  int lastAt[N] = '{1, 1, 2, 1, 1, 0, 1, 1};
+  bit next[N] = '{0, 0, 0, 1, 0, 0, 0, 1};
+  bit accepts[N] = '{0, 1, 0, 0, 0, 0, 0, 1};
   // Of each attempt started with a, its start tick, if in flight
   int startOf[N][CYCLES];
   bit inFlight[N][CYCLES];
