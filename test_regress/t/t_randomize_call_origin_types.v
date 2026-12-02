@@ -255,11 +255,11 @@ module t;
     `checkd(th.b[0].post, 2);
     `checkd(sh.s.in.l.pre, 2);
     `checkd(sh.s.in.l.post, 2);
-    // Reached by two elements of a struct, each a call of its own
-    `checkd(sh.s.arr[0].pre, 4);
-    `checkd(sh.s.arr[0].post, 4);
-    `checkd(sh.sa[0].l.pre, 4);
-    `checkd(sh.sa[0].l.post, 4);
+    // Reached by two elements of a struct: once per call, as through any two handles
+    `checkd(sh.s.arr[0].pre, 2);
+    `checkd(sh.s.arr[0].post, 2);
+    `checkd(sh.sa[0].l.pre, 2);
+    `checkd(sh.sa[0].l.post, 2);
     `checkd(sd.s.l.pre, 2);
     `checkd(sd.s.l.post, 2);
     `checkd(dh.s.d.s.l.pre, 2);
