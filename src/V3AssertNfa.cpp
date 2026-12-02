@@ -2751,6 +2751,7 @@ class SvaNfaLowering final {
                           newTypedConstp(flp, liveCountVarp->dtypep(), 0)};
     }
 
+public:
     // Phase 3 output signals
     struct SignalSet final {
         AstNodeExpr* terminalActivep = nullptr;  // OR of all successful terminal matches
@@ -2763,6 +2764,7 @@ class SvaNfaLowering final {
         AstNodeExpr* liveCountp = nullptr;  // Threads in flight or starting on this tick
     };
 
+private:
     // Disable condition also aborts attempts between clock events. A constant disable
     // never rises, and $sampled is unsupported in a sensitivity list.
     static bool isAsyncDisable(const AstNodeExpr* const disableExprp) {
@@ -4354,6 +4356,7 @@ class AssertNfaVisitor final : public VNVisitor {
         bool throughoutInRing = false;
         bool nonAcceptAbort = false;  // A reject_on or sync_reject_on in the consequent
         bool gotoRep = false;  // A goto repetition in the consequent
+        bool rangeDelay = false;  // A range of cycle delays in the consequent
         bool triggerOr = false;  // An 'or' in the antecedent
         // A throughout over a range of cycle delays or of a repetition
         bool throughoutOverRange = false;
@@ -4401,6 +4404,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 m_facts.throughoutOverRange = true;
             }
             if (m_inConsequent && nodep->isUnbounded()) m_facts.unboundedWait = true;
+            if (m_inConsequent && nodep->isRangeDelay()) m_facts.rangeDelay = true;
             iterateChildrenConst(nodep);
         }
         void visit(AstSThroughout* nodep) override {
@@ -4462,17 +4466,40 @@ class AssertNfaVisitor final : public VNVisitor {
         return parts.hasImplication && (facts.throughoutInRing || facts.throughoutOverRange);
     }
 
-    // The accept_on or sync_accept_on of an assertion with a pass action, of no other abort,
-    // over a fixed delay chain or an implication of two, the last of which may end in a range,
-    // or nullptr. Each attempt in flight is then one thread of the automaton, so the attempts
-    // it accepts on a tick are counted.
-    static const AstAbortOn* acceptCountingAttempts(const AstNodeCoverOrAssert* assertp,
-                                                    const PropertyParts& parts) {
+    // Whether the attempts that an abort in the consequent of the implication of parts ends are
+    // counted as those of an abort of the property, see abortCountingAttempts. They are not
+    // those: the abort starts with the consequent, on each match of the antecedent, and an
+    // attempt whose antecedent does not match succeeds vacuously however it holds (IEEE
+    // 1800-2023 16.12.7, 16.12.14). Their counts are still nearer those of the attempts, which
+    // keep them, for an abort over an implication, and for an accept in an overlapped
+    // implication, after a multi-cycle antecedent, or before a ranged delay (known limit).
+    static bool countsConsequentAbort(const PropertyParts& parts, const ShapeFacts& facts,
+                                      const AstAbortOn* const abortp) {
+        if (VN_IS(abortp->propp(), Implication)) return true;
+        if (!abortp->kind().isAccept()) return false;
+        return parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp) || facts.rangeDelay;
+    }
+
+    // The abort of an assertion, of no other abort, over a fixed delay chain or an
+    // implication of two, the last of which may end in a range, or nullptr; an accept of one
+    // with a pass action, a reject of one with a fail action, also the default one. Each
+    // attempt in flight is then one thread of the automaton, so the attempts it accepts or
+    // rejects on a tick are counted.
+    static const AstAbortOn* abortCountingAttempts(const AstNodeCoverOrAssert* assertp,
+                                                   const PropertyParts& parts,
+                                                   const ShapeFacts& facts) {
         const AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         AstAbortOn* const abortp = VN_CAST(parts.seqExprp, AbortOn);
-        if (!assertAssertp || !assertAssertp->passsp() || !abortp || !abortp->kind().isAccept()) {
+        if (!assertAssertp || !abortp) return nullptr;
+        if (parts.hasImplication
+            && (rejectsMergedAttempts(parts, facts)
+                || !countsConsequentAbort(parts, facts, abortp))) {
             return nullptr;
         }
+        const bool runsAction = abortp->kind().isAccept()
+                                    ? assertAssertp->passsp() != nullptr
+                                    : assertAssertp->failsp() || !assertAssertp->passsp();
+        if (!runsAction) return nullptr;
         AstNodeExpr* bodyp = abortp->propp();
         if (AstImplication* const implp = VN_CAST(bodyp, Implication)) {
             if (implp->isFollowedBy() || !fixedDelayChain(implp->lhsp())) return nullptr;
@@ -5415,15 +5442,25 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool replayPasses = assertAssertp && assertAssertp->passsp() && negated
                                   && !parts.hasImplication && !facts.throughoutInRing;
         if (replayPasses) V3Stats::addStatSum("Assertions, NFA negated pass replays", 1);
-        const AstAbortOn* const countedAcceptp = acceptCountingAttempts(assertp, parts);
+        const AstAbortOn* countedAbortp = abortCountingAttempts(assertp, parts, facts);
+        // A reject is counted in the replays of the failures
+        if (countedAbortp && !countedAbortp->kind().isAccept() && !needsThreadFailReplay) {
+            countedAbortp = nullptr;
+        }
         // Every rejected thread of the operand of a negated property passes it. The final checks
         // of the threads of matches of several lengths are not those of the attempts
-        const auto signals = m_loweringp->lower(
+        SvaNfaLowering::SignalSet signals = m_loweringp->lower(
             assertp, graph, senTreep, result.finalCondp, disableExprp,
             needsThreadFailReplay || replayPasses, needsThreadFailReplay || replayPasses,
-            countedAcceptp != nullptr, !facts.severalLengths, facts.throughoutInRing);
-        if (countedAcceptp) {
-            addAcceptedPassActions(assertAssertp, countedAcceptp, signals.liveCountp);
+            countedAbortp != nullptr, !facts.severalLengths, facts.throughoutInRing);
+        if (countedAbortp && countedAbortp->kind().isAccept()) {
+            addAcceptedPassActions(assertAssertp, countedAbortp, signals.liveCountp);
+        } else if (countedAbortp) {
+            V3Stats::addStatSum("Assertions, NFA counted reject attempts", 1);
+            // A reject fails every attempt in flight (IEEE 1800-2023 16.12.14)
+            UASSERT_OBJ(signals.threadFailCountp, assertp, "Reject without a thread fail count");
+            signals.threadFailCountp = new AstCond{flp, sampledClone(countedAbortp->condp()),
+                                                   signals.liveCountp, signals.threadFailCountp};
         }
         AstNodeExpr* matchExprp = nullptr;
         AstNodeExpr* const outputExprp = m_loweringp->assembleResult(

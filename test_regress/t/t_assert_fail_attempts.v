@@ -17,7 +17,7 @@ module t (
     input clk
 );
   localparam int TICKS = 150;
-  localparam int N = 5;
+  localparam int N = 9;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8dd70a4497;
   wire a = crc[0] | crc[3];
@@ -46,6 +46,16 @@ module t (
   // Each attempt of an implication failing on a tick runs the fail action
   assert property (@(posedge clk) e |-> (d ##1 a)) ++passes[4];
   else ++fails[4];
+  // A reject ends each attempt in flight once, also one failing on its tick
+  assert property (@(posedge clk) sync_reject_on (r) (d |-> a)) ++passes[5];
+  else ++fails[5];
+  assert property (@(posedge clk) reject_on (r) (e |-> (a ##1 b))) ++passes[6];
+  else ++fails[6];
+  // A reject ends an attempt once, as its first step after the start is on the same tick
+  assert property (@(posedge clk) reject_on (r) (a |=> d)) ++passes[7];
+  else ++fails[7];
+  assert property (@(posedge clk) reject_on (r) (e |=> a ##1 b)) ++passes[8];
+  else ++fails[8];
   // A reject in the consequent over an implication fails each attempt once
   int consFails = 0;
   assert property (@(posedge clk) e |=> reject_on (r) (d |-> a))
@@ -103,6 +113,32 @@ module t (
         t = s + 1;
         if (t >= n) return -1;
         return int'(ah[t]);
+      end
+      5: return int'(!rh[s] && (!dh[s] || ah[s]));
+      6: begin
+        if (rh[s]) return 0;
+        if (!eh[s]) return 1;
+        if (!ah[s]) return 0;
+        t = s + 1;
+        if (t >= n) return -1;
+        return int'(!rh[t] && bh[t]);
+      end
+      7: begin
+        if (rh[s]) return 0;
+        if (!ah[s]) return 1;
+        t = s + 1;
+        if (t >= n) return -1;
+        return int'(!rh[t] && dh[t]);
+      end
+      8: begin
+        if (rh[s]) return 0;
+        if (!eh[s]) return 1;
+        t = s + 1;
+        if (t >= n) return -1;
+        if (rh[t] || !ah[t]) return 0;
+        t = s + 2;
+        if (t >= n) return -1;
+        return int'(!rh[t] && bh[t]);
       end
       default: begin
         `stop;
