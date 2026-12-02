@@ -1,0 +1,15 @@
+%Warning-ASSIGNIN: t/t_port_coerce_drive_shared.v:21:12: Assigning to input/const variable: 'vld'
+                                                       : ... note: In instance 't'
+   21 |     output vld;
+      |            ^~~
+                   ... For warning description see https://verilator.org/warn/ASSIGNIN?v=latest
+                   ... Use "/* verilator lint_off ASSIGNIN */" and lint_on around source to disable this message.
+%Warning-ASSIGNIN: t/t_port_coerce_drive_shared.v:80:8: Input ports written in their modules share net 'req', which takes the last write of any of them: 'harness3b.i.vld', 'harness3a.i.vld'.
+                                                      : ... note: In instance 't.d3.h3b'
+   80 |       .vld(dut3.req)
+      |        ^~~
+%Warning-ASSIGNIN: t/t_port_coerce_drive_shared.v:66:8: Input ports written in their modules share net 'req', which takes the last write of any of them: 'harness2b.i.vld', 'harness2a.i.vld'.
+                                                      : ... note: In instance 't.d2.h2b'
+   66 |       .vld(dut2.req)
+      |        ^~~
+%Error: Exiting due to
