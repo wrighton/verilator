@@ -700,6 +700,268 @@ static V3Number distRangeSize(const AstConst* lop, const AstConst* hip, bool loS
 }
 
 //######################################################################
+
+// The objects on the paths of class handles to member objects, each read once by a function
+// reading them: a trie of the prefixes of the paths, each with a temporary holding its object,
+// read from the temporary of the prefix before it, and a flag of whether it and the handles
+// before it are not null. A path costs a constant for each prefix no path read before, not for
+// each of its handles, and finding the levels of a path walks its selects once.
+class NullPathTrie final {
+public:
+    struct Level final {
+        AstVar* objVarp = nullptr;  // The object of the prefix
+        AstVar* okVarp = nullptr;  // Whether it and the objects before it are not null
+    };
+
+private:
+    struct Func final {
+        AstNode* declsp = nullptr;  // AstBegin or AstNodeFTask declaring the temporaries
+        AstBegin* checksp = nullptr;  // Block reading the prefixes, each after its parent
+        AstBegin* usersp = nullptr;  // Block of statements reading the levels, if any
+        std::unordered_map<uint64_t, Level> levels;  // By pathId
+        // In usersp, the block run while the handles of a level are not null, by pathId
+        std::unordered_map<uint64_t, AstBegin*> guardedps;
+    };
+    std::unordered_map<const AstNodeFTask*, Func> m_funcs;  // Of the functions reading paths
+    // The id of each path, by the id of the path before its last select and that select
+    std::unordered_map<std::string, uint64_t> m_ids;
+    V3UniqueNames& m_uniqueNames;  // Names of the temporaries
+    size_t m_levels = 0;  // Statistic: prefixes read
+    size_t m_nodes = 0;  // Statistic: nodes reading them
+    size_t m_guarded = 0;  // Statistic: blocks run while the handles of a level are not null
+    size_t m_steps = 0;  // Statistic: selects of paths walked to find their ids
+
+    // The expression the select exprp selects from, nullptr if exprp starts a path
+    static AstNodeExpr* fromOf(AstNodeExpr* exprp) {
+        if (AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) return selp->fromp();
+        if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) return selp->fromp();
+        if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) return selp->fromp();
+        return nullptr;
+    }
+    // The id of the path of the select exprp from the path of id fromId: interned, so each path
+    // has one id whatever its length
+    uint64_t selectId(uint64_t fromId, const AstNodeExpr* exprp) {
+        ++m_steps;
+        std::string key = std::to_string(fromId);
+        if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+            key += "v" + cvtToHex(refp->varp());
+        } else if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            key += "m" + cvtToHex(selp->varp());
+        } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            key += "s" + selp->name();
+        } else {
+            key += "[" + VN_AS(VN_AS(exprp, ArraySel)->bitp(), Const)->num().ascii(false) + "]";
+        }
+        return m_ids.emplace(key, m_ids.size() + 1).first->second;
+    }
+    // The selects of exprp, a path, from its variable, and the id of each prefix
+    void pathIds(AstNodeExpr* exprp, std::vector<AstNodeExpr*>& selpsr,
+                 std::vector<uint64_t>& idsr) {
+        for (AstNodeExpr* selp = exprp; selp; selp = fromOf(selp)) selpsr.push_back(selp);
+        std::reverse(selpsr.begin(), selpsr.end());
+        uint64_t id = 0;
+        for (const AstNodeExpr* const selp : selpsr) {
+            id = selectId(id, selp);
+            idsr.push_back(id);
+        }
+    }
+    // The id of exprp, a path
+    uint64_t pathId(AstNodeExpr* exprp) {
+        std::vector<AstNodeExpr*> selps;
+        std::vector<uint64_t> ids;
+        pathIds(exprp, selps, ids);
+        return ids.back();
+    }
+    // A new level of objp, read by func from the level of parentp, the handle before it, if any
+    Level newLevel(Func& func, AstNodeExpr* objp, AstNodeExpr* parentp, const Level& parent) {
+        FileLine* const fl = objp->fileline();
+        Level result;
+        const auto newTempp = [&](const std::string& name, AstNodeDType* dtypep) {
+            AstVar* const varp
+                = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get(name), dtypep};
+            varp->funcLocal(true);
+            varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            if (AstBegin* const blockp = VN_CAST(func.declsp, Begin)) {
+                blockp->addDeclsp(varp);
+            } else {
+                VN_AS(func.declsp, NodeFTask)->addDeclsp(varp);
+            }
+            return varp;
+        };
+        result.objVarp = newTempp("__VpathObj", objp->dtypep());
+        result.okVarp = newTempp("__VpathOk", objp->findBitDType());
+        // The handle, selected from the parent's temporary: the parent is replaced while it is
+        // copied, so the copy has the selects between them only
+        AstNodeExpr* valuep;
+        if (parentp) {
+            AstVarRef* const placep = new AstVarRef{fl, parent.objVarp, VAccess::READ};
+            VNRelinker relinker;
+            parentp->unlinkFrBack(&relinker);
+            relinker.relink(placep);
+            valuep = objp->cloneTree(false);
+            placep->replaceWith(parentp);
+            VL_DO_DANGLING(placep->deleteTree(), placep);
+        } else {
+            valuep = objp->cloneTree(false);
+        }
+        AstNodeStmt* stmtsp
+            = new AstAssign{fl, new AstVarRef{fl, result.objVarp, VAccess::WRITE}, valuep};
+        stmtsp->addNext(
+            new AstAssign{fl, new AstVarRef{fl, result.okVarp, VAccess::WRITE},
+                          new AstNeq{fl, new AstVarRef{fl, result.objVarp, VAccess::READ},
+                                     new AstConst{fl, AstConst::Null{}}}});
+        if (parentp) {
+            AstNodeStmt* const clearp = new AstAssign{
+                fl, new AstVarRef{fl, result.okVarp, VAccess::WRITE}, new AstConst{fl, 0}};
+            clearp->addNext(
+                new AstIf{fl, new AstVarRef{fl, parent.okVarp, VAccess::READ}, stmtsp});
+            stmtsp = clearp;
+        }
+        for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) m_nodes += nodep->nodeCount();
+        func.checksp->addStmtsp(stmtsp);
+        ++m_levels;
+        return result;
+    }
+
+public:
+    explicit NullPathTrie(V3UniqueNames& uniqueNames)
+        : m_uniqueNames{uniqueNames} {}
+    ~NullPathTrie() {
+        if (m_levels) V3Stats::addStatSum("Randomize, Null check path levels", m_levels);
+        if (m_nodes) V3Stats::addStatSum("Randomize, Null check nodes of member paths", m_nodes);
+        if (m_guarded) V3Stats::addStatSum("Randomize, Null check guarded blocks", m_guarded);
+        if (m_steps) V3Stats::addStatSum("Randomize, Null check path steps", m_steps);
+    }
+    // Whether exprp is a path from a variable through member selects and selects of constant
+    // indices
+    static bool isPath(const AstNodeExpr* exprp) {
+        while (true) {
+            if (VN_IS(exprp, VarRef)) return true;
+            if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+                exprp = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                exprp = selp->fromp();
+            } else if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                if (!VN_IS(selp->bitp(), Const)) return false;
+                exprp = selp->fromp();
+            } else {
+                return false;
+            }
+        }
+    }
+    // Whether funcp reads paths, by addFunc
+    bool hasFunc(const AstNodeFTask* funcp) const { return m_funcs.count(funcp); }
+    // Let funcp read paths: declsp declares the temporaries, checksp reads the prefixes, and
+    // usersp, if any, holds what reads them, after checksp
+    void addFunc(const AstNodeFTask* funcp, AstNode* declsp, AstBegin* checksp, AstBegin* usersp) {
+        Func& func = m_funcs[funcp];
+        func.declsp = declsp;
+        func.checksp = checksp;
+        func.usersp = usersp;
+    }
+    // The block of the users block of funcp run while the handles of the level of objp, a
+    // handle on a path, are not null, made once, so the statements of a level are guarded once
+    AstBegin* guardedp(const AstNodeFTask* funcp, AstNodeExpr* objp) {
+        Func& func = m_funcs.at(funcp);
+        const uint64_t id = pathId(objp);
+        const auto it = func.guardedps.find(id);
+        if (it != func.guardedps.end()) return it->second;
+        const Level lvl = level(funcp, objp);
+        FileLine* const fl = objp->fileline();
+        AstBegin* const blockp = new AstBegin{fl, "", nullptr, true};
+        func.usersp->addStmtsp(
+            new AstIf{fl, new AstVarRef{fl, lvl.okVarp, VAccess::READ}, blockp});
+        ++m_guarded;
+        func.guardedps.emplace(id, blockp);
+        return blockp;
+    }
+    // The level of objp, a handle on a path, read by funcp, read with the levels of the
+    // handles before it as needed. A call walks the selects of the path once, each found by
+    // its id from the one before it, so its cost is linear in the length of the path.
+    Level level(const AstNodeFTask* funcp, AstNodeExpr* objp) {
+        Func& func = m_funcs.at(funcp);
+        std::vector<AstNodeExpr*> selps;
+        std::vector<uint64_t> ids;
+        pathIds(objp, selps, ids);
+        // The handles of the path, each level made after that of the handle before it
+        AstNodeExpr* parentp = nullptr;
+        Level parent;
+        for (size_t i = 0; i < selps.size(); ++i) {
+            AstNodeExpr* const handlep = selps[i];
+            if (!VN_IS(handlep->dtypep()->skipRefp(), ClassRefDType)) continue;
+            auto it = func.levels.find(ids[i]);
+            if (it == func.levels.end()) {
+                it = func.levels.emplace(ids[i], newLevel(func, handlep, parentp, parent)).first;
+            }
+            parent = it->second;
+            parentp = handlep;
+        }
+        return parent;
+    }
+};
+
+// Whether exprp is a class handle reached from a class handle member of the object through
+// member selects of class handles only, with depthr the count of its handles
+static bool isNullPathHandle(const AstNodeExpr* exprp, int& depthr) {
+    depthr = 0;
+    while (true) {
+        if (!VN_IS(exprp->dtypep()->skipRefp(), ClassRefDType)) return false;
+        ++depthr;
+        const AstMemberRef* const selp = VN_CAST(exprp, MemberRef);
+        if (!selp) break;
+        exprp = selp->fromp();
+    }
+    const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+    return refp && refp->varp()->isClassMember() && !refp->varp()->lifetime().isStatic();
+}
+
+// The levels of the paths read by the constraint setup tasks (NullPathTrie), each task's read by
+// a block made at its start the first time it reads one, before the constraints reading them
+class NullPathSetups final {
+    NullPathTrie m_trie;  // The levels
+    std::unordered_map<const AstNodeFTask*, AstBegin*> m_checksps;  // Block reading them, by task
+
+public:
+    explicit NullPathSetups(V3UniqueNames& uniqueNames)
+        : m_trie{uniqueNames} {}
+    NullPathTrie& trie() { return m_trie; }
+    // The block reading the levels read by taskp, nullptr if none
+    AstBegin* checksp(const AstNodeFTask* taskp) const {
+        const auto it = m_checksps.find(taskp);
+        return it == m_checksps.end() ? nullptr : it->second;
+    }
+    // The flag of the level of objp, a handle on a path, read by taskp, a constraint setup task
+    AstNodeExpr* newOkp(AstNodeFTask* taskp, AstNodeExpr* objp) {
+        const auto pair = m_checksps.emplace(taskp, nullptr);
+        if (pair.second) {
+            AstBegin* const blockp = new AstBegin{taskp->fileline(), "", nullptr, true};
+            if (taskp->stmtsp()) {
+                taskp->stmtsp()->addHereThisAsNext(blockp);
+            } else {
+                taskp->addStmtsp(blockp);
+            }
+            m_trie.addFunc(taskp, taskp, blockp, nullptr);
+            pair.first->second = blockp;
+        }
+        return new AstVarRef{objp->fileline(), m_trie.level(taskp, objp).okVarp, VAccess::READ};
+    }
+    // As newHandlesActivep, for a statement of setup task taskp, if any: through two or more
+    // handles, by the flag of the level of objp in taskp, so each handle is read once
+    AstNodeExpr* newActivep(VMemberMap& memberMap, AstNodeFTask* taskp, AstNodeExpr* objp,
+                            bool modes, bool nonNull) {
+        int depth = 0;
+        if (!nonNull || !taskp || !objp || !isNullPathHandle(objp, depth) || depth < 2) {
+            return newHandlesActivep(memberMap, objp, modes, nonNull);
+        }
+        AstNodeExpr* const okp = newOkp(taskp, objp);
+        // The modes are read only through handles that are not null
+        AstNodeExpr* const modesp
+            = modes ? newHandlesActivep(memberMap, objp, true, false) : nullptr;
+        return modesp ? new AstLogAnd{objp->fileline(), okp, modesp} : okp;
+    }
+};
+
+//######################################################################
 // Structured fast-domain lowering, before dist is rewritten to a procedural
 // bucket draw plus SMT membership/soft choices. Unsupported original items
 // explicitly disable the optimization for the whole invocation. The runtime
@@ -892,6 +1154,8 @@ class FastConstraintBuilder final {
     // array (see buildSpreadArray)
     AstNodeExpr* m_spreadArrayp = nullptr;
     bool m_guarded = false;  // Spreading under the last guard described (see newGuardp)
+    NullPathSetups* m_nullPathsp = nullptr;  // Levels of the paths read by m_setupTaskp, if any
+    AstNodeFTask* m_setupTaskp = nullptr;  // Setup task the descriptions are made in, if known
     std::vector<AstNodeExpr*> m_constants;  // Detached bound references and constified copies
     // In element mode, describing a constraint of each element of a native array (see
     // SolverScalarArrayVisitor) the foreach over it iterates: its reference in the header
@@ -1754,14 +2018,26 @@ private:
         if (!m_supported || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) return disablep;
         const Ranges ranges = parse(exprp->exprp());
         if (!m_supported) return disablep;
-        disablep->addNext(
-            newIfNonNullp(m_targetp, newDomainp(fl, ranges, exprp->isSoft(), nullptr)));
+        disablep->addNext(newIfNonNullp(m_targetp,
+                                        newDomainp(fl, ranges, exprp->isSoft(), nullptr),
+                                        m_nullPathsp, m_setupTaskp));
         V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
         return disablep;
     }
-    // 'stmtp' run when no class handle on the path to 'refp' is null
-    static AstNodeStmt* newIfNonNullp(AstNodeExpr* refp, AstNodeStmt* stmtp) {
+    // 'stmtp' run when no class handle on the path to 'refp' is null: through two or more handles
+    // in setup task setupTaskp, the flag of the level of the last handle (NullPathSetups)
+    static AstNodeStmt* newIfNonNullp(AstNodeExpr* refp, AstNodeStmt* stmtp,
+                                      NullPathSetups* nullPathsp = nullptr,
+                                      AstNodeFTask* setupTaskp = nullptr) {
         FileLine* const fl = stmtp->fileline();
+        if (nullPathsp && setupTaskp) {
+            if (AstMemberRef* const selp = VN_CAST(refp, MemberRef)) {
+                int depth = 0;
+                if (isNullPathHandle(selp->fromp(), depth) && depth >= 2) {
+                    return new AstIf{fl, nullPathsp->newOkp(setupTaskp, selp->fromp()), stmtp};
+                }
+            }
+        }
         AstNodeExpr* nonNullp = nullptr;
         for (AstNodeExpr* pathp = refp; VN_IS(pathp, MemberRef);) {
             AstNodeExpr* const fromp = VN_AS(pathp, MemberRef)->fromp();
@@ -1838,7 +2114,9 @@ private:
     // against constants: targets of spreading only, as a non-native array is solved
     static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
                                          V3UniqueNames& names, bool guarded = false,
-                                         bool* allp = nullptr, bool dists = false) {
+                                         bool* allp = nullptr, bool dists = false,
+                                         NullPathSetups* nullPathsp = nullptr,
+                                         AstNodeFTask* setupTaskp = nullptr) {
         // Whether every item is described, which an early return leaves false
         if (allp) *allp = false;
         AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
@@ -1871,7 +2149,8 @@ private:
                     builder.newCallp(exprp->fileline(), VCMethod::RANDOMIZER_SPREAD_HELD)
                         ->makeStmt());
             }
-            stmtsp = AstNode::addNext(stmtsp, newIfNonNullp(arrayp, domainp));
+            stmtsp
+                = AstNode::addNext(stmtsp, newIfNonNullp(arrayp, domainp, nullPathsp, setupTaskp));
             V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
         }
         if (allp) *allp = all;
@@ -1916,7 +2195,8 @@ private:
     static AstNodeStmt* branchTargets(AstNode* itemsp, AstVar* genp, V3UniqueNames& names,
                                       const AstVar* selp, bool selDist,
                                       std::unordered_set<const AstVar*>& varpsr, bool& countabler,
-                                      bool& describedr) {
+                                      bool& describedr, NullPathSetups* nullPathsp,
+                                      AstNodeFTask* setupTaskp) {
         AstNodeStmt* stmtsp = nullptr;
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             const std::unordered_set<const AstVar*> varps = SpreadCoupling::randVars(itemp);
@@ -1926,12 +2206,14 @@ private:
             // takes are described, so only those count
             AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
             if (ifp && stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())) {
-                AstNodeStmt* const thensp = branchTargets(ifp->thensp(), genp, names, selp,
-                                                          selDist, varpsr, countabler, describedr);
+                AstNodeStmt* const thensp
+                    = branchTargets(ifp->thensp(), genp, names, selp, selDist, varpsr, countabler,
+                                    describedr, nullPathsp, setupTaskp);
                 AstNodeStmt* const elsesp
-                    = ifp->elsesp() ? branchTargets(ifp->elsesp(), genp, names, selp, selDist,
-                                                    varpsr, countabler, describedr)
-                                    : nullptr;
+                    = ifp->elsesp()
+                          ? branchTargets(ifp->elsesp(), genp, names, selp, selDist, varpsr,
+                                          countabler, describedr, nullPathsp, setupTaskp)
+                          : nullptr;
                 if (thensp || elsesp) {
                     stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
                         stmtsp, new AstIf{ifp->fileline(), ifp->condp()->cloneTreePure(false),
@@ -1941,8 +2223,9 @@ private:
             }
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 bool all = false;
-                stmtsp = AstNode::addNext(
-                    stmtsp, buildSpreadArray(foreachp, genp, names, true, &all, selDist));
+                stmtsp
+                    = AstNode::addNext(stmtsp, buildSpreadArray(foreachp, genp, names, true, &all,
+                                                                selDist, nullPathsp, setupTaskp));
                 if (!all) describedr = false;
                 if (!all && !selDist) countabler = false;
                 continue;
@@ -1969,7 +2252,8 @@ private:
             stmtsp = AstNode::addNext(
                 stmtsp,
                 newIfNonNullp(builder.m_targetp,
-                              builder.newDomainp(exprp->fileline(), ranges, false, nullptr)));
+                              builder.newDomainp(exprp->fileline(), ranges, false, nullptr),
+                              nullPathsp, setupTaskp));
         }
         return stmtsp;
     }
@@ -1982,7 +2266,9 @@ private:
     // SpreadCoupling), save the selector by one dist of its own, which then draws the branch;
     // else nullptr, and spreading is as before.
     static AstNodeStmt* buildGuardedSpread(AstConstraintIf* ifp, AstVar* genp,
-                                           V3UniqueNames& names, const SpreadCoupling& coupling) {
+                                           V3UniqueNames& names, const SpreadCoupling& coupling,
+                                           NullPathSetups* nullPathsp = nullptr,
+                                           AstNodeFTask* setupTaskp = nullptr) {
         AstNodeStmt* stmtsp = nullptr;
         bool countable = true;
         std::unordered_set<const AstVar*> varps;  // Read by the chain
@@ -2008,14 +2294,16 @@ private:
             stmtsp = AstNode::addNext(
                 stmtsp, guard.newGuardp(fl, ranges, branchp == ifp, false, selDist, &drawns));
             stmtsp = AstNode::addNext(stmtsp, branchTargets(branchp->thensp(), genp, names, selp,
-                                                            selDist, varps, countable, described));
+                                                            selDist, varps, countable, described,
+                                                            nullPathsp, setupTaskp));
             AstNode* const elsesp = branchp->elsesp();
             AstConstraintIf* const nextp = SpreadCoupling::nextBranch(branchp);
             if (elsesp && !nextp) {
                 stmtsp = AstNode::addNext(stmtsp,
                                           guard.newGuardp(fl, {}, false, true, selDist, &drawns));
                 stmtsp = AstNode::addNext(stmtsp, branchTargets(elsesp, genp, names, selp, selDist,
-                                                                varps, countable, described));
+                                                                varps, countable, described,
+                                                                nullPathsp, setupTaskp));
             }
             branchp = nextp;
         }
@@ -2549,9 +2837,13 @@ public:
         V3Stats::addStat("Optimizations, Randomize native array domains", 1);
         return stmtsp;
     }
+    // Descriptions of the constraint items itemsp; nullPathsp and setupTaskp, if any, give the
+    // setup task they are made in, see newIfNonNullp
     static AstNodeStmt* apply(AstNode* itemsp, AstVar* genp, bool allow = true,
                               FastDistGens* distGensp = nullptr, V3UniqueNames* namesp = nullptr,
-                              const SpreadCoupling* couplingp = nullptr) {
+                              const SpreadCoupling* couplingp = nullptr,
+                              NullPathSetups* nullPathsp = nullptr,
+                              AstNodeFTask* setupTaskp = nullptr) {
         // Without any description the runtime keeps the solver (nextFast needs metadata)
         if (!allow || !v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()) return nullptr;
         V3UniqueNames names;
@@ -2559,6 +2851,8 @@ public:
         AstNodeStmt* stmtsp = nullptr;
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             FastConstraintBuilder builder{genp, *namesp};
+            builder.m_nullPathsp = nullPathsp;
+            builder.m_setupTaskp = setupTaskp;
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 const AstNodeVarRef* const refp
                     = VN_CAST(foreachp->headerp()->fromp(), NodeVarRef);
@@ -2569,10 +2863,12 @@ public:
             }
             if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
                 if (stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())) {
-                    AstNodeStmt* const thenp = apply(ifp->thensp(), genp, true, distGensp, namesp);
-                    AstNodeStmt* const elsep
-                        = ifp->elsesp() ? apply(ifp->elsesp(), genp, true, distGensp, namesp)
-                                        : nullptr;
+                    AstNodeStmt* const thenp = apply(ifp->thensp(), genp, true, distGensp, namesp,
+                                                     nullptr, nullPathsp, setupTaskp);
+                    AstNodeStmt* const elsep = ifp->elsesp()
+                                                   ? apply(ifp->elsesp(), genp, true, distGensp,
+                                                           namesp, nullptr, nullPathsp, setupTaskp)
+                                                   : nullptr;
                     stmtsp = AstNode::addNext(stmtsp, new AstIf{ifp->fileline(),
                                                                 ifp->condp()->cloneTreePure(false),
                                                                 thenp, elsep});
@@ -2585,7 +2881,8 @@ public:
                       : builder.newCallp(itemp->fileline(), VCMethod::RANDOMIZER_FAST_DISABLE)
                             ->makeStmt();
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
-                if (AstNodeStmt* const spreadp = buildSpreadArray(foreachp, genp, *namesp)) {
+                if (AstNodeStmt* const spreadp = buildSpreadArray(
+                        foreachp, genp, *namesp, false, nullptr, false, nullPathsp, setupTaskp)) {
                     stmtp->addNext(spreadp);
                 }
                 if (couplingp) {
@@ -2598,7 +2895,7 @@ public:
             AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
             if (ifp && couplingp) {
                 if (AstNodeStmt* const guardedp
-                    = buildGuardedSpread(ifp, genp, *namesp, *couplingp)) {
+                    = buildGuardedSpread(ifp, genp, *namesp, *couplingp, nullPathsp, setupTaskp)) {
                     stmtp->addNext(guardedp);
                 }
             }
@@ -3557,6 +3854,8 @@ private:
                                          // (may be null, then new() is used)
     AstNodeFTask* const m_memberrefInitTaskp;  // Setup of the constraint, for memberref
                                                // write_var
+    // Levels of the paths read by the setup task m_memberrefInitTaskp, if reading them once
+    NullPathSetups* const m_nullPathsp;
     AstVar* const m_genp;  // VlRandomizer variable of the class
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
@@ -3603,6 +3902,7 @@ private:
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     VDouble0 m_statUniqueTerms;  // Statistic tracking
+    VDouble0 m_statNameCloneNodes;  // Statistic tracking: nodes of member reads cloned to name
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
     VDouble0 m_statCandidateReads;  // Reads as candidates, see editCandidateRead()
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
@@ -4321,7 +4621,7 @@ private:
             sizeVarp = memberSizeVarp(memberRefp);
             if (!sizeVarp) return;
             sizeRefp = newMemberSizeRefp(memberRefp, sizeVarp);
-            ownersActivep = newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true);
+            ownersActivep = newActivep(memberRefp->fromp(), false, true);
         } else if (AstNodeSel* const elemSelp = VN_CAST(arrayp, NodeSel)) {
             // An element of an array of arrays the solve gives the sizes of the elements of,
             // first while they still have their sizes (see addElemSizeStage)
@@ -5608,9 +5908,8 @@ private:
             callp->addPinsp(namep);
             return callp->makeStmt();
         };
-        AstNodeExpr* activep
-            = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), true, false)
-                         : newStaticReachp(varp, memberRefp);
+        AstNodeExpr* activep = memberRefp ? newActivep(memberRefp->fromp(), true, false)
+                                          : newStaticReachp(varp, memberRefp);
         AstNodeExpr* randModeArrayp = randMode.usesMode ? newStaticRandModeRefp(varp) : nullptr;
         if (randMode.usesMode && !randModeArrayp) {
             UASSERT_OBJ(!varp->lifetime().isStatic(), varp, "No static rand_mode array");
@@ -5636,8 +5935,7 @@ private:
                                     newGenCallp(VCMethod::RANDOMIZER_SET_VAR_DISABLED)});
         }
         if (AstNodeExpr* const nonNullp
-            = memberRefp ? newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true)
-                         : nullptr) {
+            = memberRefp ? newActivep(memberRefp->fromp(), false, true) : nullptr) {
             regp = new AstIf{fl, nonNullp, regp, newGenCallp(VCMethod::RANDOMIZER_CLEAR_VAR)};
         }
         if (AstNodeExpr* const inRangep = memberRefp ? newIndicesInRangep(memberRefp) : nullptr) {
@@ -6012,7 +6310,7 @@ private:
             = new AstIf{fl, new AstNeq{fl, atReadp, new AstConst{fl, AstConst::Null{}}}, nullptr};
         loopp->addStmtsp(ifNonNullp);
 
-        AstNodeExpr* const activep = newHandlesActivep(m_memberMap, arrayReadRefp, true, false);
+        AstNodeExpr* const activep = newActivep(arrayReadRefp, true, false);
         createWriteVarForClassFields(elemClassp, smtName, idxVarp, isUnpackedClassRefArray,
                                      arrayRefp, ifNonNullp, elemClassRefDtp, activep, atReadp);
         if (activep) VL_DO_DANGLING(activep->deleteTree(), activep);
@@ -6025,7 +6323,7 @@ private:
         // randomized on its own
         if (solved && VN_IS(arrayRefp, VarRef)) varp->user3(true);
         // Not through a null member object
-        AstNodeExpr* const nonNullp = newHandlesActivep(m_memberMap, arrayRefp, false, true);
+        AstNodeExpr* const nonNullp = newActivep(arrayRefp, false, true);
         VL_DO_DANGLING(arrayRefp->deleteTree(), arrayRefp);
         AstBegin* initp = m_inlineInitBlockp;
         if (!initp) {
@@ -6162,9 +6460,8 @@ private:
         const AstVar* arrVarp = nullptr;  // Named by the read, if found
         for (const auto& arrSize : m_memberSizeVars)
             if (arrSize.second == memberRefp->varp()) arrVarp = arrSize.first;
-        return newNullCheckedReadp(
-            memberRefp, newHandlesActivep(m_memberMap, memberRefp->fromp(), false, true), exprp,
-            arrVarp);
+        return newNullCheckedReadp(memberRefp, newActivep(memberRefp->fromp(), false, true), exprp,
+                                   arrVarp);
     }
     // If varp is the size variable of a static array, the array's current size: its size where
     // the array is not randomized, no object of its class being reached, rather than a value of
@@ -6200,7 +6497,7 @@ private:
         const bool classHandleArray = RandomizeUtil::isClassHandleArray(varp);
         AstNodeExpr* const handlesActivep
             = memberRefp && !classHandleArray && varp->rand().isRandomizable()
-                  ? newHandlesActivep(m_memberMap, memberRefp->fromp(), true, false)
+                  ? newActivep(memberRefp->fromp(), true, false)
                   : newStaticReachp(varp, memberRefp);
         if ((!randMode.usesMode || classHandleArray) && !handlesActivep) {
             // Global constraints keep nodep alive for write_var processing
@@ -9928,6 +10225,13 @@ private:
             fmtr += "[]";
         }
     }
+    // Whether newNullCheckedReadp checks the handles of a read of member nodep. An object handle
+    // is read by the read of its member, which checks it. Guards sift their reads themselves,
+    // and an array of a null object reads as empty.
+    bool checksNullRead(const AstMemberRef* nodep) const {
+        return nodep->dtypep()->skipRefp()->isIntegralOrPacked() && m_valuePreparationp
+               && !m_inGuardCondition && !m_inRandIndexElems;
+    }
     // Text of a read of member nodep, whose text is textp, through handles that are null unless
     // nonNullp: recorded where the value region prepares the read, so the text stays a pure
     // expression, as an evaluation error that fails randomize() if a constraint has the read,
@@ -9935,10 +10239,7 @@ private:
     AstNodeExpr* newNullCheckedReadp(AstMemberRef* nodep, AstNodeExpr* nonNullp,
                                      AstNodeExpr* textp, const AstVar* sizeOfp = nullptr) {
         if (!nonNullp) return textp;
-        // An object handle is read by the read of its member, which checks it. Guards sift
-        // their reads themselves, and an array of a null object reads as empty.
-        if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked() || !m_valuePreparationp
-            || m_inGuardCondition || m_inRandIndexElems) {
+        if (!checksNullRead(nodep)) {
             VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
             return textp;
         }
@@ -10111,11 +10412,9 @@ private:
                     AstNodeExpr* const origp = nodep->cloneTree(false);
                     // The fields of the objects of an inactive array are state variables
                     AstNodeExpr* const activep
-                        = isSimple ? newHandlesActivep(m_memberMap, selArrayp, true, false)
-                                   : nullptr;
+                        = isSimple ? newActivep(selArrayp, true, false) : nullptr;
                     const bool stateField = isStateElemField(nodep);  // Before formatting
-                    AstNodeExpr* const nonNullp
-                        = newHandlesActivep(m_memberMap, nodep->fromp(), false, true);
+                    AstNodeExpr* const nonNullp = newActivep(nodep->fromp(), false, true);
                     AstMemberRef* const namep = nodep->cloneTree(false);
                     iterateChildren(nodep);
                     AstSFormatF* const newp = new AstSFormatF{fl, "%s." + nodep->name(), false,
@@ -10142,9 +10441,14 @@ private:
                 AstVar* const constrainedVarp = varRefp->varp();
                 if (constrainedVarp->globalConstrained()) {
                     bool const beforeIterate = m_nestedAccessp;
-                    AstNodeExpr* const nonNullp
-                        = newHandlesActivep(m_memberMap, nodep->fromp(), false, true);
-                    AstMemberRef* const namep = nodep->cloneTree(false);
+                    // Only for a read newNullCheckedReadp checks, not each handle on its path
+                    AstNodeExpr* const nonNullp = checksNullRead(nodep)
+                                                      ? newActivep(nodep->fromp(), false, true)
+                                                      : nullptr;
+                    // Only a checked read is named, so a select of a handle on a path, whose
+                    // selects below are visited before it is replaced, holds no clone of them
+                    AstMemberRef* const namep = nonNullp ? nodep->cloneTree(false) : nullptr;
+                    if (namep) m_statNameCloneNodes += namep->nodeCount();
                     // Global constraint - unwrap the MemberRef
                     iterateChildren(nodep);
                     if (beforeIterate) {
@@ -10156,7 +10460,7 @@ private:
                         nodep->replaceWith(
                             newNullCheckedReadp(namep, nonNullp, nodep->fromp()->unlinkFrBack()));
                     }
-                    VL_DO_DANGLING(namep->deleteTree(), namep);
+                    if (namep) VL_DO_DANGLING(namep->deleteTree(), namep);
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                     return;
                 }
@@ -10184,11 +10488,9 @@ private:
                 VL_RESTORER(m_structSel);
                 m_structSel = true;
                 // The fields of the objects of an inactive array are state variables
-                AstNodeExpr* const activep
-                    = newHandlesActivep(m_memberMap, selp->fromp(), true, false);
+                AstNodeExpr* const activep = newActivep(selp->fromp(), true, false);
                 const bool stateField = isStateElemField(nodep);  // Before formatting
-                AstNodeExpr* const nonNullp
-                    = newHandlesActivep(m_memberMap, nodep->fromp(), false, true);
+                AstNodeExpr* const nonNullp = newActivep(nodep->fromp(), false, true);
                 AstMemberRef* const namep = nodep->cloneTree(false);
                 {
                     VL_RESTORER(m_deferRandModeHoist);
@@ -12352,6 +12654,15 @@ private:
                    : stmtsp;
     }
 
+    // Whether the handles on the path objp have rand_mode on (if modes) and are not null (if
+    // nonNull), nullptr if nothing to check, as newHandlesActivep. Through two or more handles of
+    // a constraint of the class set up by its own task, the handles are checked by the flag of
+    // the level of objp in that task (NullPathSetups), so each is read once.
+    AstNodeExpr* newActivep(AstNodeExpr* objp, bool modes, bool nonNull) {
+        if (!m_nullPathsp) return newHandlesActivep(m_memberMap, objp, modes, nonNull);
+        return m_nullPathsp->newActivep(m_memberMap, m_memberrefInitTaskp, objp, modes, nonNull);
+    }
+
 public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(
@@ -12365,12 +12676,14 @@ public:
         std::set<const AstVar*>* newWrittenVarsp = nullptr,
         StagedFieldGroup* stagedFieldsp = nullptr, bool ownHolders = false,
         bool candidates = false,
-        const std::unordered_set<const AstVar*>* constraintReadps = nullptr)
+        const std::unordered_set<const AstVar*>* constraintReadps = nullptr,
+        NullPathSetups* nullPathsp = nullptr)
         : m_classp{classp}
         , m_ownHolders{ownHolders}
         , m_candidates{candidates}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
+        , m_nullPathsp{nullPathsp}
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
@@ -12392,6 +12705,7 @@ public:
         iterateAndNextNull(nodep);
     }
     ~ConstraintExprVisitor() override {
+        V3Stats::addStatSum("Randomize, Null read name nodes cloned", m_statNameCloneNodes);
         V3Stats::addStatSum("Randomize, Unique constraint term appends", m_statUniqueTerms);
         V3Stats::addStatSum("Randomize, State reads of more rand class handles than compared",
                             m_statHolderLimitReads);
@@ -13142,6 +13456,261 @@ public:
     ~SolverFreeBitsVisitor() override = default;
 };
 
+//######################################################################
+// Find whether a constraint setup task reads a path of two or more class handles, and writes no
+// class handle, so that NullPathReadVisitor reads its paths once
+
+class NullPathDepthVisitor final : public VNVisitorConst {
+    bool m_deep = false;  // Reads a path of two or more handles
+    bool m_writes = false;  // Writes a class handle
+
+    void checkWrite(const AstNodeExpr* nodep, const VAccess& access) {
+        if (access.isWriteOrRW() && VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType)) {
+            m_writes = true;
+        }
+    }
+
+    // VISITORS
+    void visit(AstMemberRef* nodep) override {
+        checkWrite(nodep, nodep->access());
+        int depth;
+        if (isNullPathHandle(nodep, depth)) {
+            // The outermost select of the path: the others are on it
+            if (depth >= 2) m_deep = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override { checkWrite(nodep, nodep->access()); }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    explicit NullPathDepthVisitor(AstNodeFTask* funcp) { iterateChildrenConst(funcp); }
+
+public:
+    static bool readsDeepPaths(AstNodeFTask* funcp) {
+        const NullPathDepthVisitor visitor{funcp};
+        return visitor.m_deep && !visitor.m_writes;
+    }
+    ~NullPathDepthVisitor() override = default;
+};
+
+//######################################################################
+// Find whether statements declare anything, or a named block, which moving them from their
+// block to another could make clash with the declarations there
+
+class NullPathDeclVisitor final : public VNVisitorConst {
+    bool m_declares = false;  // Declares a variable or a named block
+
+    // VISITORS
+    void visit(AstVar*) override { m_declares = true; }
+    void visit(AstBegin* nodep) override {
+        if (!nodep->name().empty()) m_declares = true;
+        if (!m_declares) iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeExpr*) override {}  // Declare nothing for this
+    void visit(AstNode* nodep) override {
+        if (!m_declares) iterateChildrenConst(nodep);
+    }
+
+    explicit NullPathDeclVisitor(AstNode* stmtsp) { iterateAndNextConstNull(stmtsp); }
+
+public:
+    static bool declares(AstNode* stmtsp) {
+        const NullPathDeclVisitor visitor{stmtsp};
+        return visitor.m_declares;
+    }
+    ~NullPathDeclVisitor() override = default;
+};
+
+//######################################################################
+// Find the ifs, without an else, on a flag of a level not being set
+
+class NullPathUnsetVisitor final : public VNVisitor {
+    const AstVar* const m_flagp;  // The flag
+    std::vector<AstIf*>& m_ifpsr;  // The ifs found
+
+    // VISITORS
+    void visit(AstIf* nodep) override {
+        const AstLogNot* const notp = VN_CAST(nodep->condp(), LogNot);
+        const AstVarRef* const refp = notp ? VN_CAST(notp->lhsp(), VarRef) : nullptr;
+        if (!nodep->elsesp() && refp && refp->varp() == m_flagp) m_ifpsr.push_back(nodep);
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+public:
+    NullPathUnsetVisitor(AstNode* stmtsp, const AstVar* flagp, std::vector<AstIf*>& ifpsr)
+        : m_flagp{flagp}
+        , m_ifpsr{ifpsr} {
+        iterateAndNextNull(stmtsp);
+    }
+    ~NullPathUnsetVisitor() override = default;
+};
+
+//######################################################################
+// Rewrite a constraint setup task reading paths of two or more class handles, as the clones of
+// the constraints of member objects read them, so that it reads each prefix of the paths once
+// (NullPathTrie): a member read through a path reads it from the temporary of the path, a
+// comparison of a path with null reads the flag of its level, and the ifs on one flag in a row
+// are one, so that the statements reading through a path are checked by one run whatever its
+// length
+
+class NullPathReadVisitor final : public VNVisitor {
+    NullPathTrie& m_trie;  // Levels of the paths
+    AstNodeFTask* const m_funcp;  // Function rewritten
+    std::unordered_set<const AstVar*> m_flagps;  // The flags of the levels read
+    size_t& m_runsr;  // Statistic: ifs on a flag of a level, after merging
+
+    static bool isPathHandle(const AstNodeExpr* exprp) {
+        int depth;
+        return isNullPathHandle(exprp, depth);
+    }
+    static bool isNull(const AstNodeExpr* exprp) {
+        const AstConst* const constp = VN_CAST(exprp, Const);
+        return constp && constp->num().isNull();
+    }
+    bool nullCompare(AstNodeBiop* nodep, bool eq) {
+        AstNodeExpr* pathp = nullptr;
+        if (isNull(nodep->rhsp()) && isPathHandle(nodep->lhsp())) pathp = nodep->lhsp();
+        if (isNull(nodep->lhsp()) && isPathHandle(nodep->rhsp())) pathp = nodep->rhsp();
+        if (!pathp) return false;
+        const NullPathTrie::Level lvl = m_trie.level(m_funcp, pathp);
+        m_flagps.emplace(lvl.okVarp);
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* newp = new AstVarRef{fl, lvl.okVarp, VAccess::READ};
+        if (eq) {
+            newp = new AstLogNot{fl, newp};
+            newp->dtypeSetBit();
+        }
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        return true;
+    }
+    // VISITORS
+    void visit(AstNeq* nodep) override {
+        if (!nullCompare(nodep, false)) iterateChildren(nodep);
+    }
+    void visit(AstEq* nodep) override {
+        if (!nullCompare(nodep, true)) iterateChildren(nodep);
+    }
+    void visit(AstMemberRef* nodep) override {
+        AstNodeExpr* const fromp = nodep->fromp();
+        if (!isPathHandle(fromp)) {
+            iterateChildren(nodep);
+            return;
+        }
+        const NullPathTrie::Level lvl = m_trie.level(m_funcp, fromp);
+        m_flagps.emplace(lvl.okVarp);
+        fromp->replaceWith(new AstVarRef{fromp->fileline(), lvl.objVarp, VAccess::READ});
+        VL_DO_DANGLING(pushDeletep(fromp), fromp);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+    // The flag an if checks alone, if any
+    const AstVar* flagOf(const AstNode* nodep) const {
+        const AstIf* const ifp = VN_CAST(nodep, If);
+        const AstVarRef* const refp = ifp ? VN_CAST(ifp->condp(), VarRef) : nullptr;
+        return refp && m_flagps.count(refp->varp()) ? refp->varp() : nullptr;
+    }
+    // The if on a flag that nodep is, or holds alone in a block declaring nothing, if any
+    AstIf* soleIfOf(AstNode* nodep) const {
+        if (AstBegin* const blockp = VN_CAST(nodep, Begin)) {
+            if (blockp->declsp() || !blockp->stmtsp() || blockp->stmtsp()->nextp()) return nullptr;
+            nodep = blockp->stmtsp();
+        }
+        return flagOf(nodep) ? VN_AS(nodep, If) : nullptr;
+    }
+    // Merge the ifs on one flag in a row, their thens and their elses, so that the statements
+    // checking a path check its flag in one run. The flags are set before the statements, which
+    // do not set them.
+    void mergeRuns(AstNode* stmtsp) {
+        for (AstNode* nodep = stmtsp; nodep; nodep = nodep->nextp()) {
+            if (AstIf* const ifp = soleIfOf(nodep)) {
+                const AstVar* const flagp = flagOf(ifp);
+                // Not of statements declaring something, which another block might too
+                while (nodep->nextp() && soleIfOf(nodep->nextp())
+                       && flagOf(soleIfOf(nodep->nextp())) == flagp
+                       && !NullPathDeclVisitor::declares(soleIfOf(nodep->nextp()))) {
+                    AstNode* const nextp = nodep->nextp()->unlinkFrBack();
+                    AstIf* const nextIfp = soleIfOf(nextp);
+                    if (AstNodeStmt* const thensp = nextIfp->thensp()) {
+                        ifp->addThensp(thensp->unlinkFrBackWithNext());
+                    }
+                    if (AstNodeStmt* const elsesp = nextIfp->elsesp()) {
+                        ifp->addElsesp(elsesp->unlinkFrBackWithNext());
+                    }
+                    VL_DO_DANGLING(pushDeletep(nextp), nextp);
+                }
+                knownFlag(ifp->thensp(), flagp, true);
+                knownFlag(ifp->elsesp(), flagp, false);
+                ++m_runsr;
+                mergeRuns(ifp->thensp());
+                mergeRuns(ifp->elsesp());
+            } else if (AstIf* const otherp = VN_CAST(nodep, If)) {
+                mergeRuns(otherp->thensp());
+                mergeRuns(otherp->elsesp());
+            } else if (AstBegin* const blockp = VN_CAST(nodep, Begin)) {
+                mergeRuns(blockp->stmtsp());
+            }
+        }
+    }
+    // In the statements stmtsp, run only where flagp is set, or not if !set: an if on it runs
+    // its thens, or its elses; and an if on its not being set, also one preparing a value read
+    // in them, runs its thens or nothing
+    void knownFlag(AstNode* stmtsp, const AstVar* flagp, bool set) {
+        for (AstNode* nodep = stmtsp; nodep;) {
+            AstNode* const nextp = nodep->nextp();
+            AstIf* const ifp = VN_CAST(nodep, If);
+            if (ifp && flagOf(ifp) == flagp) {
+                if (AstNodeStmt* const keptp = set ? ifp->thensp() : ifp->elsesp()) {
+                    ifp->addHereThisAsNext(keptp->unlinkFrBackWithNext());
+                }
+                VL_DO_DANGLING(pushDeletep(ifp->unlinkFrBack()), ifp);
+            }
+            nodep = nextp;
+        }
+        std::vector<AstIf*> unsetps;
+        { const NullPathUnsetVisitor unsetVisitor{stmtsp, flagp, unsetps}; }
+        for (AstIf* const ifp : unsetps) {
+            if (!set) {
+                if (AstNodeStmt* const keptp = ifp->thensp()) {
+                    ifp->addHereThisAsNext(keptp->unlinkFrBackWithNext());
+                }
+            }
+            VL_DO_DANGLING(pushDeletep(ifp->unlinkFrBack()), ifp);
+        }
+    }
+
+    NullPathReadVisitor(NullPathTrie& trie, AstNodeFTask* funcp, AstBegin* checksp, size_t& runsr)
+        : m_trie{trie}
+        , m_funcp{funcp}
+        , m_runsr{runsr} {
+        // The block reading the levels, at the start of the function: that the lowering made, if
+        // any, else a new one
+        if (!checksp) {
+            checksp = new AstBegin{funcp->fileline(), "", nullptr, true};
+            m_trie.addFunc(funcp, funcp, checksp, nullptr);
+            if (funcp->stmtsp()) {
+                funcp->stmtsp()->addHereThisAsNext(checksp);
+            } else {
+                funcp->addStmtsp(checksp);
+            }
+        }
+        iterateAndNextNull(checksp->nextp());
+        mergeRuns(checksp->nextp());
+    }
+
+public:
+    // Read the paths of funcp once, if it reads a path of two or more handles; checksp is the
+    // block reading the levels the lowering made at its start, if any
+    static void apply(NullPathTrie& trie, AstNodeFTask* funcp, AstBegin* checksp, size_t& runsr) {
+        if (checksp || NullPathDepthVisitor::readsDeepPaths(funcp)) {
+            const NullPathReadVisitor visitor{trie, funcp, checksp, runsr};
+        }
+    }
+    ~NullPathReadVisitor() override = default;
+};
+
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     StaticReachFuncs m_staticReaches{m_memberMap, m_uniqueNames};
@@ -13152,6 +13721,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::unordered_set<AstClass*> m_phasedDistClasses;  // See SolverSmtDistSetupVisitor
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
+    std::vector<AstTask*> m_setupTaskps;  // The constraint setup tasks made, see readPathsOnce
+    NullPathSetups m_nullPathSetups{m_uniqueNames};  // Levels of the paths read by the setups
     bool m_scalarsDecided = false;  // SolverScalarArrayVisitor ran, see prepareClass
     bool m_freeBitsDecided = false;  // SolverFreeBitsVisitor ran, see decideScalars
     // m_writtenVars of each class, with those of its base classes
@@ -13588,8 +14159,10 @@ class SolverSmtLowering final : public V3SolverLowering {
         atp->dtypeSetUInt32();
         return atp;
     }
+    // Statement stmtp, run only where constrp is on; setupTaskp is the setup task stmtp is in,
+    // if any, see newSetupActivep
     AstNodeStmt* wrapIfConstraintMode(AstClass* classp, AstConstraint* const constrp,
-                                      AstNodeStmt* stmtp) {
+                                      AstNodeStmt* stmtp, AstNodeFTask* setupTaskp = nullptr) {
         const auto it = m_cloneObjps.find(constrp);
         if (it != m_cloneObjps.end()) {
             // The constraint of an object can be off in that object (IEEE 1800-2023 18.9), but
@@ -13602,7 +14175,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstNodeStmt* const resultp = new AstIf{stmtp->fileline(), modep, stmtp};
             // The mode is stored in the object, so it is read only where the constraint
             // applies, as checked around the constraint's setup
-            AstNodeExpr* const activep = newHandlesActivep(m_memberMap, objp, true, true);
+            AstNodeExpr* const activep = newSetupActivep(setupTaskp, objp, true, true);
             return activep ? new AstIf{stmtp->fileline(), activep, resultp} : resultp;
         }
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};
@@ -13619,6 +14192,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
         taskp->classMethod(true);
         nodep->addMembersp(taskp);
+        m_setupTaskps.push_back(taskp);
         return taskp;
     }
     AstTask* newResizeConstrainedArrayTask(AstClass* const nodep, const std::string& name) {
@@ -17049,7 +17623,26 @@ public:
         decideScalars();
         createRandomGenerator(classp);
     }
-    void finish() override { m_staticReaches.makeBodies(); }
+    void finish() override {
+        m_staticReaches.makeBodies();
+        readPathsOnce();
+    }
+    // The constraint setups reading paths of two or more class handles, as the clones of the
+    // constraints of member objects do, read each prefix of the paths once
+    void readPathsOnce() {
+        size_t runs = 0;
+        for (AstTask* const taskp : m_setupTaskps) {
+            NullPathReadVisitor::apply(m_nullPathSetups.trie(), taskp,
+                                       m_nullPathSetups.checksp(taskp), runs);
+        }
+        if (runs) V3Stats::addStatSum("Randomize, Null checked constraint runs", runs);
+    }
+    // As newHandlesActivep, but for statements of setup task taskp, through the flag of the level
+    // of objp there for a path of two or more handles (see ConstraintExprVisitor::newActivep)
+    AstNodeExpr* newSetupActivep(AstNodeFTask* taskp, AstNodeExpr* objp, bool modes,
+                                 bool nonNull) {
+        return m_nullPathSetups.newActivep(m_memberMap, taskp, objp, modes, nonNull);
+    }
     void startClass(AstClass*) override {
         m_writtenVars.clear();  // Each class has its own set of written variables
     }
@@ -17418,14 +18011,14 @@ public:
                     // SMT setup. Inherited setup tasks retain their own metadata.
                     if (AstNodeStmt* fastp = FastConstraintBuilder::apply(
                             constrp->itemsp(), genp, true, &m_fastDistGens, &m_uniqueNames,
-                            &m_spreadCoupling)) {
-                        fastp = wrapIfConstraintMode(nodep, constrp, fastp);
+                            &m_spreadCoupling, &m_nullPathSetups, taskp)) {
+                        fastp = wrapIfConstraintMode(nodep, constrp, fastp, taskp);
                         // Test cloned owners before reading their modes or storage,
                         // exactly as the SMT setup below does.
                         const auto it = m_cloneObjps.find(constrp);
                         if (it != m_cloneObjps.end()) {
                             if (AstNodeExpr* const activep
-                                = newHandlesActivep(m_memberMap, it->second.objp, true, true)) {
+                                = newSetupActivep(taskp, it->second.objp, true, true)) {
                                 fastp = new AstIf{constrp->fileline(), activep, fastp};
                             }
                         }
@@ -17477,7 +18070,8 @@ public:
                         &stagedFields(classp),
                         ownHolders,
                         m_dispatch.isMerged(classp),
-                        &m_constraintReadps};
+                        &m_constraintReadps,
+                        &m_nullPathSetups};
                     std::vector<ConstraintFuncCall>& calls = m_constraintFuncCalls[constrp];
                     const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
                     calls.insert(calls.end(), newCalls.begin(), newCalls.end());
@@ -17487,12 +18081,12 @@ public:
                         return;
                     }
                     skipInactiveElems(constrp, holderp);
-                    AstNodeStmt* stmtsp = wrapIfConstraintMode(nodep, constrp, holderp);
+                    AstNodeStmt* stmtsp = wrapIfConstraintMode(nodep, constrp, holderp, taskp);
                     // The constraints of objects of inactive handles are not solved
                     const auto it = m_cloneObjps.find(constrp);
                     if (it != m_cloneObjps.end()) {
                         if (AstNodeExpr* const activep
-                            = newHandlesActivep(m_memberMap, it->second.objp, true, true)) {
+                            = newSetupActivep(taskp, it->second.objp, true, true)) {
                             stmtsp = new AstIf{constrp->fileline(), activep, stmtsp};
                         }
                     }
@@ -17505,33 +18099,38 @@ public:
             // Ensures outer-scope soft constraints override inner-scope (IEEE 18.5.13)
             {
                 // Count nesting depth by GLOBAL_CONSTRAINT_SEPARATOR occurrences
-                const auto constraintDepth = [](const AstConstraint* constrp) {
-                    int depth = 0;
-                    size_t pos = 0;
-                    while ((pos = constrp->name().find(GLOBAL_CONSTRAINT_SEPARATOR, pos))
-                           != std::string::npos) {
-                        ++depth;
-                        pos += std::strlen(GLOBAL_CONSTRAINT_SEPARATOR);
-                    }
-                    return depth;
-                };
-                int maxDepth = 0;
-                nodep->foreachMember([&](AstClass* const, AstConstraint* const constrp) {
-                    maxDepth = std::max(maxDepth, constraintDepth(constrp));
-                });
                 AstTask* const setupAllTaskp
                     = SmtUtil::getCreateConstraintSetupFunc(nodep, m_memberMap);
                 addNestedMerges(nodep, setupAllTaskp, genp);
-                for (int d = maxDepth; d >= 0; --d) {
-                    nodep->foreachMember(
-                        [&](AstClass* const classp, AstConstraint* const constrp) {
-                            if (constraintDepth(constrp) != d) return;
-                            AstTask* const taskp = VN_AS(constrp->user2p(), Task);
-                            AstTaskRef* const setupTaskRefp
-                                = new AstTaskRef{constrp->fileline(), taskp};
-                            setupTaskRefp->classOrPackagep(classp);
-                            setupAllTaskp->addStmtsp(setupTaskRefp->makeStmt());
-                        });
+                // The constraints, deepest clone first, each by the count of the separators in
+                // its name, found once; in member order at each depth
+                struct DepthConstraint final {
+                    int depth;
+                    AstClass* classp;
+                    AstConstraint* constrp;
+                };
+                std::vector<DepthConstraint> depthConstraints;
+                nodep->foreachMember([&](AstClass* const classp, AstConstraint* const constrp) {
+                    const std::string name = constrp->name();
+                    int depth = 0;
+                    for (size_t pos = name.find(GLOBAL_CONSTRAINT_SEPARATOR);
+                         pos != std::string::npos;
+                         pos = name.find(GLOBAL_CONSTRAINT_SEPARATOR,
+                                         pos + std::strlen(GLOBAL_CONSTRAINT_SEPARATOR))) {
+                        ++depth;
+                    }
+                    depthConstraints.push_back({depth, classp, constrp});
+                });
+                std::stable_sort(depthConstraints.begin(), depthConstraints.end(),
+                                 [](const DepthConstraint& a, const DepthConstraint& b) {
+                                     return a.depth > b.depth;
+                                 });
+                for (const DepthConstraint& item : depthConstraints) {
+                    AstTask* const taskp = VN_AS(item.constrp->user2p(), Task);
+                    AstTaskRef* const setupTaskRefp
+                        = new AstTaskRef{item.constrp->fileline(), taskp};
+                    setupTaskRefp->classOrPackagep(item.classp);
+                    setupAllTaskp->addStmtsp(setupTaskRefp->makeStmt());
                 }
                 // After the constraints' registrations of the objects of the arrays, which
                 // clear the names under the arrays' before registering theirs
