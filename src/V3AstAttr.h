@@ -987,6 +987,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r") \
     macro(ASSOC_FIRST,                        "first",                  false,  CLEAN,  false,      "m") \
+    macro(ASSOC_HAS_EXPLICIT_DEFAULT,         "hasExplicitDefault",     PURE,   CLEAN,  false,      "") \
     macro(ASSOC_NEXT,                         "next",                   false,  CLEAN,  false,      "m") \
     macro(ASSOC_SIZE,                         "size",                   PURE,   CLEAN,  false,      "") \
     macro(CLASS_SET_RANDMODE,                 "set_randmode",           false,  CLEAN,  false,      "r") \
