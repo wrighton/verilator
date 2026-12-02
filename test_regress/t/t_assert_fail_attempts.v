@@ -9,15 +9,15 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// Each failing attempt runs the fail action, also several on one tick, and one failing several
-// checks on a tick runs it once (IEEE 1800-2023 16.14.1). The counts are those of a per-attempt
-// reference.
+// Each failing attempt runs the fail action, and each passing attempt of a negation the pass
+// action, also several on one tick, and one failing several checks on a tick runs it once
+// (IEEE 1800-2023 16.14.1). The counts are those of a per-attempt reference.
 
 module t (
     input clk
 );
   localparam int TICKS = 150;
-  localparam int N = 2;
+  localparam int N = 4;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8dd70a4497;
   wire a = crc[0] | crc[3];
@@ -38,6 +38,11 @@ module t (
   // A reject on the tick a step fails fails the attempt once
   assert property (@(posedge clk) reject_on (r) (a ##1 b)) ++passes[1];
   else ++fails[1];
+  // The rejected attempts of the operand of a negation pass it (16.12.3)
+  assert property (@(posedge clk) not (e ##1 d ##1 a)) ++passes[2];
+  else ++fails[2];
+  assert property (@(posedge clk) not (a ##1 b)) ++passes[3];
+  else ++fails[3];
 
   // Sampled values of each tick
   bit ah[TICKS + 2], bh[TICKS + 2], dh[TICKS + 2], eh[TICKS + 2], rh[TICKS + 2];
@@ -69,6 +74,21 @@ module t (
         t = s + 1;
         if (t >= n) return -1;
         return int'(!rh[t] && bh[t]);
+      end
+      2: begin
+        if (!eh[s]) return 1;
+        t = s + 1;
+        if (t >= n) return -1;
+        if (!dh[t]) return 1;
+        t = s + 2;
+        if (t >= n) return -1;
+        return int'(!ah[t]);
+      end
+      3: begin
+        if (!ah[s]) return 1;
+        t = s + 1;
+        if (t >= n) return -1;
+        return int'(!bh[t]);
       end
       default: begin
         `stop;
