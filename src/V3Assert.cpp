@@ -2689,6 +2689,8 @@ class AssertVisitor final : public VNVisitor {
     VDouble0 m_statViolationsDeferred;  // Statistic tracking
     VDouble0 m_statTaskMature;  // Statistic tracking
     bool m_inSampled = false;  // True inside a sampled expression
+    bool m_inMatchItem = false;  // In the statements of a sequence match item
+    bool m_queuedMatchItem = false;  // Those queued to the Reactive region
     bool m_inPast = false;  // True below a $past split for its automatic variables
     bool m_inRestrict = false;  // True inside restrict assertion
     AstNodeStmt* m_passsp = nullptr;  // Current pass statement
@@ -5363,6 +5365,100 @@ class AssertVisitor final : public VNVisitor {
             nodep->unlinkFrBack();
         }
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
+    // The subroutine calls of the statements stmtsp of a sequence match item, in list order, or
+    // false if they have another statement. An if gating them holds them in its then branch.
+    static bool matchItemCalls(AstNode* stmtsp, std::vector<AstStmtExpr*>& callsr) {
+        for (AstNode* stmtp = stmtsp; stmtp; stmtp = stmtp->nextp()) {
+            if (AstIf* const ifp = VN_CAST(stmtp, If)) {
+                if (ifp->elsesp() || !matchItemCalls(ifp->thensp(), callsr)) return false;
+            } else if (AstStmtExpr* const callp = VN_CAST(stmtp, StmtExpr)) {
+                if (!VN_IS(callp->exprp(), NodeFTaskRef)) return false;
+                callsr.push_back(callp);
+            } else {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Whether a subroutine call passes a ref or const ref argument
+    static bool passesByRef(AstNodeFTaskRef* callp) {
+        if (!callp->taskp()) return false;
+        for (const V3TaskConnect& portArg :
+             V3Task::taskConnects(callp, callp->taskp()->declsp(), nullptr, false)) {
+            if (portArg.second && portArg.second->exprp()
+                && portArg.first->direction().isInoutOrRef()
+                && !portArg.first->direction().isInout()) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // The statements of a sequence match item, its subroutine calls. They run in the Reactive
+    // region, like an action block, in list order (IEEE 1800-2023 16.11). Where one passes a
+    // ref or const ref argument, which reads the variable there, all the calls of the item are
+    // queued there in list order, as the action of a PExpr clause is, keeping the values of the
+    // automatic variables they read; their input arguments keep their sampled values. Otherwise
+    // they stay where the property is evaluated, and a ref argument as before: sampled, so
+    // reported as written, if they have another statement, or without timing. (The local
+    // variables match items assign (16.10) are lowered before, or unsupported, where a call
+    // reads them.)
+    void visit(AstExprStmt* nodep) override {
+        if (!nodep->matchItems()) {
+            iterateChildren(nodep);
+            return;
+        }
+        std::vector<AstStmtExpr*> callps;
+        bool queued = matchItemCalls(nodep->stmtsp(), callps)
+                      && std::any_of(callps.begin(), callps.end(), [](AstStmtExpr* callp) {
+                             return passesByRef(VN_AS(callp->exprp(), NodeFTaskRef));
+                         });
+        if (queued) {
+            const AstCover* const coverp = VN_CAST(m_assertp, Cover);
+            queued = v3Global.opt.timing().isSetTrue() && !(coverp && coverp->isSeqEvent());
+            for (AstStmtExpr* const callp : callps) queued = queued && !actionStaysInline(callp);
+        }
+        {
+            VL_RESTORER(m_inMatchItem);
+            VL_RESTORER(m_queuedMatchItem);
+            m_inMatchItem = true;
+            m_queuedMatchItem = queued;
+            iterateAndNextNull(nodep->stmtsp());
+        }
+        iterateAndNextNull(nodep->resultp());
+        if (!queued) return;
+        // Each under its own gate, queued in list order, so run in that order
+        for (AstStmtExpr* const callp : callps) {
+            VNRelinker relinker;
+            callp->unlinkFrBack(&relinker);
+            relinker.relink(newQueuedAction(callp->fileline(), callp));
+        }
+    }
+    // A subroutine call of a sequence match item passes its ref and const ref arguments by
+    // reference where it is queued, see visit(AstExprStmt), and cannot have an output or inout
+    // argument (IEEE 1800-2023 16.11)
+    void visit(AstStmtExpr* nodep) override {
+        AstNodeFTaskRef* const callp = VN_CAST(nodep->exprp(), NodeFTaskRef);
+        if (!m_inMatchItem || !callp || !callp->taskp()) {
+            iterateChildren(nodep);
+            return;
+        }
+        for (const V3TaskConnect& portArg :
+             V3Task::taskConnects(callp, callp->taskp()->declsp(), nullptr, false)) {
+            AstArg* const argp = portArg.second;
+            if (!argp || !argp->exprp()) continue;
+            const VDirection dir = portArg.first->direction();
+            if (dir.isOutput() || dir.isInout()) {
+                // V3Error reports it once for the copies of the call
+                argp->v3error("Subroutine call in a sequence match item cannot have an "
+                              << dir.verilogKwd() << " argument (IEEE 1800-2023 16.11).");
+            } else if (!dir.isInoutOrRef() || !m_queuedMatchItem) {
+                continue;
+            }
+            // Not sampled, so not also reported as a write to it
+            argp->exprp()->foreach([](AstNodeVarRef* refp) { refp->user2(true); });
+        }
+        iterateChildren(nodep);
     }
     void visit(AstNodeVarRef* nodep) override {
         // Sampled values of automatic variables are their current values (IEEE 1800-2023 16.5.1)
