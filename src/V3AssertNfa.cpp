@@ -4547,14 +4547,40 @@ class AssertNfaVisitor final : public VNVisitor {
                                              parts.triggerExprp, flp);
     }
 
-    // Install pass-action gating and replay simultaneous per-thread failures.
-    // evalProcp: the process evaluating the assertion, to replay the fail action in, if any
-    // actionsAtStart: threadFailCountp counts the attempts started with the fail action on
-    // (IEEE 1800-2023 20.11), so the replays are not gated again
+    // Run the action stmtsp, of the assertion, once more for each count of countp above one
+    AstNodeStmt* newActionReplayp(FileLine* flp, AstNodeExpr* countp, AstNodeStmt* stmtsp) {
+        AstVar* const remainingCountVarp
+            = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
+                         m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
+        remainingCountVarp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(remainingCountVarp);
+        AstNodeStmt* const replayStmtsp
+            = new AstAssign{flp, new AstVarRef{flp, remainingCountVarp, VAccess::WRITE}, countp};
+        replayStmtsp->addNext(newCountedLoopp(flp, remainingCountVarp, stmtsp, 1));
+        return replayStmtsp;
+    }
+
+    // Install pass-action gating and replay simultaneous per-thread failures, or, of a
+    // negated property, whose rejected threads of its operand are passes (IEEE 1800-2023
+    // 16.12.3), the passes. actionsAtStart: threadFailCountp counts the attempts started with
+    // the fail action on (IEEE 1800-2023 20.11), so the replays are not gated again
     void attachActionHandlers(AstAssert* const assertp, AstNodeExpr* matchExprp,
-                              AstSenTree* const threadFailReplaySenTreep,
-                              AstNodeExpr* const threadFailCountp,
-                              AstAlways* const evalProcp = nullptr, bool actionsAtStart = false) {
+                              AstNodeExpr* threadFailCountp, bool actionsAtStart = false,
+                              bool replayPasses = false) {
+        // IEEE 1800-2023 16.12 requires one action-block evaluation per failed thread. AstAssert
+        // handles the first, so replay the rest after it, in the action, which reports the
+        // assertion as its own
+        AstNodeExpr* passCountp = nullptr;
+        if (replayPasses) std::swap(passCountp, threadFailCountp);
+        if (threadFailCountp) {
+            AstNodeStmt* const replayFailsp = assertp->failsp()->cloneTree(true);
+            assertp->addFailsp(newActionReplayp(
+                assertp->fileline(), threadFailCountp,
+                actionsAtStart
+                    ? replayFailsp
+                    : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType())));
+        }
+
         // Gate pass handler on match to prevent vacuous-pass firings.
         if (matchExprp) {
             // needMatch implies passsp() was non-null when evaluated above;
@@ -4564,6 +4590,9 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(passsp, assertp, "needMatch set but passsp is null");
             passsp->unlinkFrBackWithNext();
             FileLine* const flp = assertp->fileline();
+            if (passCountp) {
+                passsp->addNext(newActionReplayp(flp, passCountp, passsp->cloneTree(true)));
+            }
             // Gated by the pass control here, as V3Assert leaves an if it takes as gated
             AstIf* const ifp = newPassOnIf(flp, matchExprp, passsp, assertp->userType(),
                                            assertp->directive(), /*vacuous=*/false);
@@ -4571,40 +4600,6 @@ class AssertNfaVisitor final : public VNVisitor {
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
             prependFailAction(assertp, ifp->cloneTree(false));
-        }
-
-        if (threadFailCountp) {
-            UASSERT_OBJ(threadFailReplaySenTreep, assertp,
-                        "Thread fail count missing sensitivity tree");
-            AstNodeStmt* const failsp = assertp->failsp();
-            FileLine* const flp = assertp->fileline();
-            // IEEE 1800-2023 16.12 requires one action-block evaluation per failed
-            // thread. AstAssert handles the first, so replay the rest here.
-            AstVar* const remainingFailCountVarp
-                = new AstVar{flp, VVarType::MODULETEMP, m_failCountNames.get(""),
-                             m_modp->findBasicDType(VBasicDTypeKwd::UINT32)};
-            remainingFailCountVarp->lifetime(VLifetime::STATIC_EXPLICIT);
-            m_modp->addStmtsp(remainingFailCountVarp);
-            AstNodeStmt* const replayStmtsp = new AstAssign{
-                flp, new AstVarRef{flp, remainingFailCountVarp, VAccess::WRITE}, threadFailCountp};
-            AstNodeStmt* const replayFailsp = failsp->cloneTree(true);
-            replayStmtsp->addNext(newCountedLoopp(
-                flp, remainingFailCountVarp,
-                actionsAtStart
-                    ? replayFailsp
-                    : newIfAssertFailOn(replayFailsp, assertp->directive(), assertp->userType()),
-                1));
-            if (evalProcp) {
-                // With the evaluation, as it reads what the evaluation steps
-                replayStmtsp->foreachAndNext([](AstNodeVarRef* refp) {
-                    refp->fileline()->modifyWarnOff(V3ErrorCode::SYNCASYNCNET, true);
-                });
-                evalProcp->addStmtsp(replayStmtsp);
-                VL_DO_DANGLING(threadFailReplaySenTreep->deleteTree(), threadFailReplaySenTreep);
-            } else {
-                m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS,
-                                                  threadFailReplaySenTreep, replayStmtsp));
-            }
         }
     }
 
@@ -4619,7 +4614,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // Takes ownership of outputp, and of matchp, matchCountp and threadFailCountp if non-null
     void finishDirective(AstNodeCoverOrAssert* assertp, const PropertyParts& parts,
                          AstSenTree* senTreep, AstNodeExpr* outputp, AstNodeExpr* matchp,
-                         AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp) {
+                         AstNodeExpr* matchCountp, AstNodeExpr* threadFailCountp,
+                         bool replayPasses) {
         AstNodeExpr* outputExprp = outputp;
         FileLine* const flp = assertp->fileline();
         AstPropSpec* const propp = VN_AS(assertp->propp(), PropSpec);
@@ -4633,9 +4629,8 @@ class AssertNfaVisitor final : public VNVisitor {
         }
 
         const bool splitPasssp = splitsImplicationPasssp(assertp, parts);
-        attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp,
-                             threadFailCountp ? senTreep->cloneTree(false) : nullptr,
-                             threadFailCountp);
+        attachActionHandlers(assertAssertp, splitPasssp ? nullptr : matchp, threadFailCountp,
+                             false, replayPasses);
         // After the replays, which clone the fail action without the pass actions
         if (splitPasssp) {
             splitImplicationPassActions(assertAssertp, newVacuousCondp(flp, parts), matchp);
@@ -4898,11 +4893,11 @@ class AssertNfaVisitor final : public VNVisitor {
             // The counts are of the attempts started with the actions on (IEEE 1800-2023
             // 20.11), so the actions are not gated again by the controls on the tick
             assertAssertp->failsGated(true);
-            attachActionHandlers(assertAssertp, nullptr, senTreep->cloneTree(false), failCountp,
-                                 counts.inEvalProc ? m_evalProcp : nullptr, true);
+            // Before the replays, which the fail action holds
             if (counts.pendingFailCountp) {
                 addPendingFailActions(assertAssertp, counts.pendingFailCountp);
             }
+            attachActionHandlers(assertAssertp, nullptr, failCountp, true);
             // After the replays, which clone the fail action without the pass actions
             VL_DO_DANGLING(nonvacuousPassCountp->deleteTree(), nonvacuousPassCountp);
             if (assertAssertp->passsp()) {
@@ -5349,16 +5344,21 @@ class AssertNfaVisitor final : public VNVisitor {
         const bool needMatch = assertAssertp && assertAssertp->passsp()
                                && (!parts.hasImplication || splitImplicationPasssp);
 
-        const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !parts.hasImplication;
         const ShapeFacts facts{parts};
+        // The rejected threads of a negated operand are passes, replayed of a negated property,
+        // except of a throughout after a multi-cycle delay, see ShapeFacts
+        const bool needsThreadFailReplay
+            = assertAssertp && assertAssertp->failsp() && !negated && !parts.hasImplication;
+        const bool replayPasses = assertAssertp && assertAssertp->passsp() && negated
+                                  && !parts.hasImplication && !facts.throughoutInRing;
+        if (replayPasses) V3Stats::addStatSum("Assertions, NFA negated pass replays", 1);
         const AstAbortOn* const countedAcceptp = acceptCountingAttempts(assertp, parts);
-        // The final checks of the threads of matches of several lengths are not those of the
-        // attempts
+        // Every rejected thread of the operand of a negated property passes it. The final checks
+        // of the threads of matches of several lengths are not those of the attempts
         const auto signals = m_loweringp->lower(
-            assertp, graph, senTreep, result.finalCondp, disableExprp, needsThreadFailReplay,
-            needsThreadFailReplay && !negated, countedAcceptp != nullptr, !facts.severalLengths,
-            facts.throughoutInRing);
+            assertp, graph, senTreep, result.finalCondp, disableExprp,
+            needsThreadFailReplay || replayPasses, needsThreadFailReplay || replayPasses,
+            countedAcceptp != nullptr, !facts.severalLengths, facts.throughoutInRing);
         if (countedAcceptp) {
             addAcceptedPassActions(assertAssertp, countedAcceptp, signals.liveCountp);
         }
@@ -5367,7 +5367,7 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp, negated, result.finalCondp, signals, needMatch ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
         finishDirective(assertp, parts, senTreep, outputExprp, matchExprp, signals.matchCountp,
-                        signals.threadFailCountp);
+                        signals.threadFailCountp, replayPasses);
         VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
 
         UINFO(4, "NFA converted assertion at " << flp << endl);
