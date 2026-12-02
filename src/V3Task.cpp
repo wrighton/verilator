@@ -2925,9 +2925,39 @@ class TaskVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
     }
+    // Give each call in nodep's value, which V3LiftExpr did not lift, a temporary that a
+    // continuous assignment of the value keeps, as a force cannot become an always block
+    void makeForceCallTmps(AstAssignForce* nodep) {
+        std::vector<AstNodeFTaskRef*> refs;
+        nodep->rhsp()->foreach([&refs](AstNodeFTaskRef* refp) { refs.push_back(refp); });
+        for (AstNodeFTaskRef* const refp : refs) {
+            // Every call gets its own variable in each scope, which is shared with the same call
+            // in other instances
+            AstVarScope* const interVscp
+                = m_forceTmps.make(refp->fileline(), m_scopep, refp->dtypep(), refp->name());
+            // Recompute the helper in a combo block so any inlined function body stays
+            // inside schedulable logic rather than spilling statements at module scope.
+            AstAssign* const assignp = new AstAssign{
+                nodep->fileline(), new AstVarRef{nodep->fileline(), interVscp, VAccess::WRITE},
+                nodep->rhsp()->cloneTreePure(false)};
+            AstSenTree* const senTreep = new AstSenTree{
+                nodep->fileline(), new AstSenItem{nodep->fileline(), AstSenItem::Combo{}}};
+            AstActive* const activep
+                = new AstActive{nodep->fileline(), "force-func-update", senTreep};
+            activep->senTreeStorep(activep->sentreep());
+            activep->addProcsp(
+                new AstAlways{nodep->fileline(), VAlwaysKwd::ALWAYS, nullptr, assignp});
+            m_scopep->addBlocksp(activep);
+            refp->replaceWith(new AstVarRef{nodep->fileline(), interVscp, VAccess::READ});
+            VL_DO_DANGLING(refp->deleteTree(), refp);
+        }
+    }
     void visit(AstAssignForce* nodep) override {
         AstExprStmt* const rhsp = VN_CAST(nodep->rhsp(), ExprStmt);
-        if (!rhsp) return;
+        if (!rhsp) {
+            makeForceCallTmps(nodep);
+            return;
+        }
 
         FileLine* const flp = nodep->fileline();
         AstVarScope* const vscp = m_forceTmps.make(flp, m_scopep, rhsp->dtypep());
