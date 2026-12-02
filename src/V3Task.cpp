@@ -734,6 +734,8 @@ class TaskVisitor final : public VNVisitor {
     V3SharedTmps m_taskTmps{"__Vtask", VVarType::BLOCKTEMP};  // For task calls
     V3SharedTmps m_consArrayTmps{"__VconsArrayTemp", VVarType::BLOCKTEMP};  // For ConsArray args
     V3SharedTmps m_forceTmps{"__Vforcefuncout", VVarType::VAR};  // For calls in force statements
+    // Whether each function draws a random value, itself or in a function it calls
+    std::unordered_map<const AstNodeFTask*, bool> m_drawsRandom;
     int m_unconVarNum = 0;  // Unique bad connection variable
     size_t m_autoVarNum = 0;  // Unique automatic variable local to m_cfuncp
     size_t m_forkVarNum = 0;  // Unique variable of a fork item in m_modp
@@ -2925,21 +2927,51 @@ class TaskVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
         }
     }
+    // Whether nodep draws a random value, itself or in a function it calls: a draw is pure, but
+    // has another value at each evaluation
+    bool drawsRandom(const AstNode* nodep) {
+        return nodep->exists([this](const AstNode* np) {
+            if (VN_IS(np, Rand) || VN_IS(np, RandRNG)) return true;
+            const AstNodeFTaskRef* const refp = VN_CAST(np, NodeFTaskRef);
+            if (!refp || !refp->taskp()) return false;
+            // A recursive function may already be moved out of its body, so counts as drawing.
+            // Each cycle of calls has one (see V3Width), so the search ends without one.
+            if (refp->taskp()->recursive()) return true;
+            const auto pair = m_drawsRandom.emplace(refp->taskp(), false);
+            if (!pair.second) return pair.first->second;
+            const bool draws = drawsRandom(refp->taskp());
+            m_drawsRandom[refp->taskp()] = draws;
+            return draws;
+        });
+    }
     // Give each call in nodep's value, which V3LiftExpr did not lift, a temporary that a
-    // continuous assignment of the value keeps, as a force cannot become an always block
+    // continuous assignment of the call keeps, as a force cannot become an always block
     void makeForceCallTmps(AstAssignForce* nodep) {
         std::vector<AstNodeFTaskRef*> refs;
         nodep->rhsp()->foreach([&refs](AstNodeFTaskRef* refp) { refs.push_back(refp); });
+        // The temporaries are updated whether or not the force is in effect, and not only when
+        // an operand changes, so only a call with neither side effects nor random draws may
+        // have one
         for (AstNodeFTaskRef* const refp : refs) {
+            if (refp->isPure() && !drawsRandom(refp)) continue;
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
+                                         "with function calls.");
+            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+            return;
+        }
+        // Calls in the arguments of another first, which then reads their temporaries
+        for (auto it = refs.rbegin(); it != refs.rend(); ++it) {
+            AstNodeFTaskRef* const refp = *it;
             // Every call gets its own variable in each scope, which is shared with the same call
             // in other instances
             AstVarScope* const interVscp
                 = m_forceTmps.make(refp->fileline(), m_scopep, refp->dtypep(), refp->name());
             // Recompute the helper in a combo block so any inlined function body stays
             // inside schedulable logic rather than spilling statements at module scope.
-            AstAssign* const assignp = new AstAssign{
-                nodep->fileline(), new AstVarRef{nodep->fileline(), interVscp, VAccess::WRITE},
-                nodep->rhsp()->cloneTreePure(false)};
+            refp->replaceWith(new AstVarRef{nodep->fileline(), interVscp, VAccess::READ});
+            AstAssign* const assignp
+                = new AstAssign{nodep->fileline(),
+                                new AstVarRef{nodep->fileline(), interVscp, VAccess::WRITE}, refp};
             AstSenTree* const senTreep = new AstSenTree{
                 nodep->fileline(), new AstSenItem{nodep->fileline(), AstSenItem::Combo{}}};
             AstActive* const activep
@@ -2948,8 +2980,6 @@ class TaskVisitor final : public VNVisitor {
             activep->addProcsp(
                 new AstAlways{nodep->fileline(), VAlwaysKwd::ALWAYS, nullptr, assignp});
             m_scopep->addBlocksp(activep);
-            refp->replaceWith(new AstVarRef{nodep->fileline(), interVscp, VAccess::READ});
-            VL_DO_DANGLING(refp->deleteTree(), refp);
         }
     }
     void visit(AstAssignForce* nodep) override {
