@@ -254,14 +254,15 @@ module t;
       end
     end
 
-    // Test: random positions, in and out of range, read as the select does
+    // Test: random positions, in and out of range, read as the select does: one of each, as
+    // the solver may pick either rarely
     begin
       automatic RandIndex o = new;
-      automatic int outOfRange = 0;
-      repeat (40) begin
-        randomize_result = o.randomize();
+      for (int n = 0; n < 42; ++n) begin
+        if (n == 40) randomize_result = o.randomize() with {i < 8;};
+        else if (n == 41) randomize_result = o.randomize() with {i > 7;};
+        else randomize_result = o.randomize();
         `checkd(randomize_result, 1);
-        if (o.i > 7) ++outOfRange;
         `checkrd(o.ab, o.a, 8, o.i, 1);
         `checkrd(o.bb, o.b, 8, 7 - longint'(o.i), 1);
         `checkrd(o.cb, o.c, 8, longint'(o.j) - 8, 1);
@@ -276,7 +277,6 @@ module t;
         `checkrd(o.cm, o.c, 8, longint'(o.j) - 11, 4);
         `checkrd(o.sp, o.a, 8, o.s, 4);
       end
-      if (outOfRange == 0 || outOfRange == 40) `stop;
     end
 
     // Test: state positions, including negative ones, read zero out of range
