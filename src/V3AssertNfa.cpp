@@ -5125,6 +5125,26 @@ public:
         nfar.m_trans.push_back({0, stayGuard, 0});
         return true;
     }
+    // The automaton of an always[m:n] or s_always[m:n] of a boolean b, of bounds m and n, as
+    // the sequence ##m b[*n-m+1], or false if nodep is not one. strongr: the attempts it leaves
+    // pending at the end of simulation fail, as the ticks of its range must exist (IEEE
+    // 1800-2023 16.12.11).
+    bool buildBoundedAlwaysNfa(AstNodeExpr* nodep, Nfa& nfar, bool& strongr) {
+        AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways);
+        if (!alwaysp || !isBooleanLeaf(alwaysp->propp())) return false;
+        uint32_t lo = 0;
+        uint32_t hi = 0;
+        if (!VN_IS(alwaysp->loBoundp(), Const) || !VN_IS(alwaysp->hiBoundp(), Const)
+            || !count(alwaysp->loBoundp(), lo) || !count(alwaysp->hiBoundp(), hi) || hi < lo) {
+            return false;
+        }
+        Nfa nfa = repeat(boolean(alwaysp->propp(), false), hi - lo + 1, hi - lo + 1, false);
+        if (lo) nfa = concat(repeat(trueNfa(), lo, lo, false), nfa);
+        if (m_failed) return false;
+        nfar = nfa;
+        strongr = alwaysp->isStrong();
+        return true;
+    }
     // The automaton of a sequence, or false if it is not supported or too large
     bool buildNfa(AstNodeExpr* nodep, Nfa& nfar) {
         Nfa nfa = build(nodep);
@@ -5250,6 +5270,7 @@ struct SvaGroupProperty final {
                const std::vector<std::pair<AstNodeExpr*, bool>>* abortsp = nullptr) {
         SvaGroupNfaBuilder builder;
         const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
+                           || builder.buildBoundedAlwaysNfa(consequentp, m_consequent, m_strong)
                            || builder.buildNfa(consequentp, m_consequent);
         m_overLimit = builder.isOverLimit();
         if (!built || m_consequent.m_nullable) return false;
