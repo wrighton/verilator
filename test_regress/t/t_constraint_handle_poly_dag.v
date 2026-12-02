@@ -213,6 +213,48 @@ class Node extends Base;
   }
 endclass
 
+// A failed call runs no post_randomize() of an object held by a handle only a derived class
+// declares (IEEE 1800-2023 18.6.3)
+class PostBase;
+  rand bit [6:0] v;
+  int pre;
+  int post;
+  function void pre_randomize();
+    ++pre;
+  endfunction
+  function void post_randomize();
+    ++post;
+  endfunction
+endclass
+
+class PostLeaf;
+  rand bit [6:0] v;
+endclass
+
+class PostNode extends PostBase;
+  rand PostBase next;
+  rand PostLeaf leaf;
+  bit fail;
+  constraint c {
+    if (leaf != null) leaf.v == v;
+    if (fail) {
+      v == 1;
+      v == 2;
+    }
+  }
+endclass
+
+// A chain of 512 objects of a derived class, each holding the one before by a handle of the
+// base class that only the derived class declares: each object is solved once, in one solve
+class ChainItem;
+  rand bit [15:0] n;
+endclass
+
+class ChainLink extends ChainItem;
+  rand ChainItem back;
+  constraint c {if (back != null) back.n <= n;}
+endclass
+
 module t;
   initial begin
     automatic Node root = new;
@@ -286,6 +328,32 @@ module t;
       `checkd(l13.v < l14.v, 1'b1);
       `checkd(l14.v < l15.v, 1'b1);
       `checkd(l15.v < l16.v, 1'b1);
+    end
+    begin
+      automatic PostNode top = new;
+      automatic PostNode child = new;
+      top.next = child;
+      top.leaf = new;
+      top.fail = 1;
+      child.v = 7'd123;
+      res = top.randomize();
+      `checkd(res, 0);
+      `checkd(child.pre, 1);
+      `checkd(child.post, 0);
+      `checkd(child.v, 7'd123);
+      top.fail = 0;
+      res = top.randomize();
+      `checkd(res, 1);
+      `checkd(child.pre, 2);
+      `checkd(child.post, 1);
+    end
+    begin
+      automatic ChainLink links[512];
+      foreach (links[i]) links[i] = new;
+      for (int i = 1; i < 512; ++i) links[i].back = links[i-1];
+      res = links[511].randomize();
+      `checkd(res, 1);
+      for (int i = 1; i < 512; ++i) `checkd(links[i-1].n <= links[i].n, 1'b1);
     end
     $write("*-* All Finished *-*\n");
     $finish;
