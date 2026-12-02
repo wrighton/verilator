@@ -338,6 +338,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Path of the object of the cloned constraint being lowered, whose handles are not null
     // when it is set up, see SolverSmtLowering; nullptr if not such a constraint
     const AstNodeExpr* const m_guardedPathp;
+    AstNodeFTask* const m_setupTaskp;  // Task setting up the constraint being lowered, if known
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
@@ -2422,6 +2423,26 @@ class ConstraintExprVisitor final : public VNVisitor {
     // Expression of whether the handles on the path objp are not null, see newNonNull,
     // nullptr if it has none
     AstNodeExpr* newNonNullp(AstNodeExpr* objp) {
+        // Of a constraint of the object randomized, read from the trie of the task setting it
+        // up, so the reads through one path have the same check, which newNullCheckedStmtp
+        // lifts and mergeNullCheckedStmts merges
+        if (m_nullPathsp && m_setupTaskp && !m_guardedPathp
+            && VN_IS(objp->dtypep()->skipRefp(), ClassRefDType)
+            && !NullPathTrie::pathKey(objp).empty()) {
+            if (!m_nullPathsp->hasFunc(m_setupTaskp)) {
+                AstBegin* const checksp
+                    = new AstBegin{m_setupTaskp->fileline(), "", nullptr, true};
+                // Before the constraints of the task, which read the levels
+                if (m_setupTaskp->stmtsp()) {
+                    m_setupTaskp->stmtsp()->addHereThisAsNext(checksp);
+                } else {
+                    m_setupTaskp->addStmtsp(checksp);
+                }
+                m_nullPathsp->addFunc(m_setupTaskp, m_setupTaskp, checksp, nullptr);
+            }
+            return new AstVarRef{objp->fileline(), m_nullPathsp->level(m_setupTaskp, objp).okVarp,
+                                 VAccess::READ};
+        }
         const NonNull nonNull = newNonNull(objp);
         if (!nonNull.blockp) return nonNull.exprp;
         FileLine* const fl = nonNull.blockp->fileline();
@@ -3504,7 +3525,8 @@ public:
                                    VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
                                    AstNodeFTask* prepareConstrainedArraysp = nullptr,
                                    NullPathTrie* nullPathsp = nullptr,
-                                   const AstNodeExpr* guardedPathp = nullptr)
+                                   const AstNodeExpr* guardedPathp = nullptr,
+                                   AstNodeFTask* setupTaskp = nullptr)
         : m_classp{classp}
         , m_inlineInitBlockp{inlineInitp}
         , m_memberrefInitTaskp{memberrefInitTaskp}
@@ -3515,6 +3537,7 @@ public:
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_nullPathsp{nullPathsp}
         , m_guardedPathp{guardedPathp}
+        , m_setupTaskp{setupTaskp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
         , m_uniqueConstraintIdp{uniqueConstraintIdp}
         , m_uniqueNames{uniqueNames} {
@@ -4655,7 +4678,8 @@ public:
                                           &sizeArrays,
                                           prepareArraysTaskp,
                                           &m_nullPaths,
-                                          constrp->objPathp()};
+                                          constrp->objPathp(),
+                                          taskp};
                     SmtUtil::replaceWithLowered(holderp);
                 }
             });
