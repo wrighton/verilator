@@ -2784,6 +2784,12 @@ static constexpr QData VL_ATTEMPTS_ACCEPTS = 1ULL << 61;
 // Of a transition of the consequent: accepts an obligation, ending it as a vacuous success, has
 // no target (accept_on, IEEE 1800-2023 16.12.14)
 static constexpr QData VL_ATTEMPTS_ACCEPT = 1ULL << 10;
+// In the first header word, an attempt succeeds nonvacuously only where an obligation of it takes
+// a transition of VL_ATTEMPTS_MARK, not where its antecedent matches (IEEE 1800-2023 16.14.8)
+static constexpr QData VL_ATTEMPTS_MARKS = 1ULL << 60;
+// Of a transition of the consequent, of VL_ATTEMPTS_MARKS: taken, makes the attempt nonvacuous,
+// as the match of the antecedent of an implication in the consequent
+static constexpr QData VL_ATTEMPTS_MARK = 1ULL << 11;
 
 // The threads after one tick of the threads, where succps[s] are those that state s reaches
 static QData vlAttemptsAdvance(QData threads, const QData* succps) VL_PURE {
@@ -2933,6 +2939,7 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     const auto stepObligation = [&](QData threads) {
         // Accepted, a vacuous success of the obligation, also where it would match
         if (threads & tick.m_accepts) return;
+        if (threads & tick.m_marks) to.m_matched = true;
         if (threads & tick.m_finals[1]) {
             if (!tick.m_matches) {
                 failed = failed || tick.m_negated;
@@ -2952,7 +2959,7 @@ void VlAssertAttempts::stepGroup(const Tick& tick, const Group& from, const QDat
     for (uint32_t i = 0; i < from.m_obligations && !failed; ++i) stepObligation(obligationsp[i]);
     // The consequent of an antecedent match starts on the tick of the match
     if (!failed && (from.m_antecedent & tick.m_finals[0])) {
-        if (!tick.m_accepting) to.m_matched = true;
+        if (!tick.m_accepting && !tick.m_marking) to.m_matched = true;
         stepObligation(tick.m_consequentStart);
     }
     const auto saturatedAdd = [](IData& sumr, QData count) {
@@ -3079,15 +3086,19 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
         tick.m_finals[0] = 0;
         tick.m_finals[1] = 0;
         tick.m_accepts = 0;
-        const size_t transitions = static_cast<size_t>(
-            (tablep[0] & ~(VL_ATTEMPTS_NEGATED | VL_ATTEMPTS_MATCHES | VL_ATTEMPTS_ACCEPTS))
-            >> 16);
+        tick.m_marks = 0;
+        const size_t transitions
+            = static_cast<size_t>((tablep[0]
+                                   & ~(VL_ATTEMPTS_NEGATED | VL_ATTEMPTS_MATCHES
+                                       | VL_ATTEMPTS_ACCEPTS | VL_ATTEMPTS_MARKS))
+                                  >> 16);
         for (size_t i = 0; i < transitions; ++i) {
             const QData* const transp
                 = tablep + VL_ATTEMPTS_HEADER_WORDS + i * VL_ATTEMPTS_TRANSITION_WORDS;
             if ((atoms & transp[1]) != transp[1]) continue;
             const size_t automaton = (transp[0] & VL_ATTEMPTS_CONSEQUENT) ? 1 : 0;
             const size_t state = static_cast<size_t>(transp[0] & 0xff);
+            if (transp[0] & VL_ATTEMPTS_MARK) tick.m_marks |= 1ULL << state;
             if (transp[0] & VL_ATTEMPTS_ACCEPT) {
                 tick.m_accepts |= 1ULL << state;
             } else if (transp[0] & VL_ATTEMPTS_FINAL) {
@@ -3100,6 +3111,7 @@ void VlAssertAttempts::stepTable(const VlAssertAttempts& cur, const QData* table
         tick.m_negated = (tablep[0] & VL_ATTEMPTS_NEGATED) != 0;
         tick.m_matches = (tablep[0] & VL_ATTEMPTS_MATCHES) != 0;
         tick.m_accepting = (tablep[0] & VL_ATTEMPTS_ACCEPTS) != 0;
+        tick.m_marking = (tablep[0] & VL_ATTEMPTS_MARKS) != 0;
     }
     if (cur.m_warned) {
         stepMerged(tick, cur, tablep[1], start, keep);
