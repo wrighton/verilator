@@ -23,6 +23,8 @@
 #include "V3Ast.h"
 #include "V3UniqueNames.h"
 
+#include <unordered_set>
+
 //######################################################################
 // SenExprBuilder constructs the expressions used to compute if an
 // AstSenTree have triggered
@@ -84,6 +86,12 @@ private:
     // Bases of member accesses and method calls through nullable references, in traversal
     // order. makeNullGuard walks this backwards so an outer base is checked before a nested one.
     static std::vector<const AstNodeExpr*> nullableBases(const AstNodeExpr* exprp) {
+        // A variable the expression itself writes, e.g. the handle a method call it makes
+        // returns, has its value only once the expression is evaluated, so is not checked before
+        std::unordered_set<const AstVar*> writtenps;
+        exprp->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->access().isWriteOrRW()) writtenps.emplace(refp->varp());
+        });
         std::vector<const AstNodeExpr*> bases;
         exprp->foreach([&](const AstNode* nodep) {
             const AstNodeExpr* fromp = nullptr;
@@ -92,7 +100,10 @@ private:
             } else if (const AstCMethodCall* const cMethodCallp = VN_CAST(nodep, CMethodCall)) {
                 fromp = cMethodCallp->fromp();
             }
-            if (fromp && isNullableRef(fromp)) bases.push_back(fromp);
+            if (!fromp || !isNullableRef(fromp)) return;
+            const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
+            if (refp && writtenps.count(refp->varp())) return;
+            bases.push_back(fromp);
         });
         return bases;
     }
