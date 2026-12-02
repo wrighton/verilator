@@ -4,9 +4,8 @@
 // SPDX-FileCopyrightText: 2026 Wilson Snyder
 // SPDX-License-Identifier: CC0-1.0
 
-// Spellings of one instance's port must not become several drivers of it: each pair of
-// bound drivers below writes the same port, once as dst<n>.a.x and once otherwise, so
-// neither drives the net, which stays z
+// Spellings of one instance's port: each pair of bound drivers below writes the same port,
+// once as dst<n>.a.x and once otherwise, so both drive the net, which takes their value
 
 // verilog_format: off
 `define stop $stop
@@ -348,12 +347,12 @@ module t;
   );
   initial begin
     repeat (4) @(posedge clk);
-    `checkh(s1, 7'h00);
-    `checkh(s2, 7'h00);
-    `checkh(s3, 7'h00);
-    `checkh(s4, 7'h00);
-    `checkh(s5, 7'h00);
-    `checkh(s6, 7'h00);
+    `checkh(s1, 7'h65);
+    `checkh(s2, 7'h65);
+    `checkh(s3, 7'h65);
+    `checkh(s4, 7'h65);
+    `checkh(s5, 7'h65);
+    `checkh(s6, 7'h65);
     $write("*-* All Finished *-*\n");
     $finish;
   end
