@@ -3422,6 +3422,13 @@ class RandomizeVisitor final : public VNVisitor {
     // Interface classes whose handles read the being-randomized flag of their object
     std::vector<AstClass*> m_randomizingIfaces;
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
+    // The functions solving an object of the class with its randomizer's registrations, see
+    // addRandSetupGuards: randomize() (__VrandNoCb), those of 'with', and randomize(null)'s check
+    std::vector<std::pair<AstClass*, AstNodeFTask*>> m_randEntryps;
+    // Per hierarchy root, its flag of an object's registrations made, see addRandSetupGuards
+    std::unordered_map<const AstClass*, AstVar*> m_randSetupDoneVarps;
+    // Per function, its call of pre_randomize(), see addPrePostCall
+    std::unordered_map<const AstNodeFTask*, AstNodeStmt*> m_preRandomizeCallps;
 
     // METHODS
     AstVar* createStdRandomGenerator(AstNodeModule* const modp) {
@@ -3938,6 +3945,141 @@ class RandomizeVisitor final : public VNVisitor {
             if (declaresObjectModes(derivedp)) getCreateObjectModesTask(derivedp);
             createObjectModesTasksBelow(derivedp);
         }
+    }
+    static void prependStmt(AstNodeFTask* const ftaskp, AstNodeStmt* const stmtp) {
+        if (AstNode* const firstp = ftaskp->stmtsp()) {
+            firstp->addHereThisAsNext(stmtp);
+        } else {
+            ftaskp->addStmtsp(stmtp);
+        }
+    }
+    // The registrations of an object's variables with its randomizer are in tasks (see
+    // RandSetupTasks), which a virtual task of each class with one runs after those of the
+    // classes it extends, once per object, from the first of its randomize() calls, after
+    // its pre_randomize(), or of the methods another object calls to read its registrations, so
+    // also from a randomize() before the end of new(), as from new() itself, from a method it
+    // calls or from an initializer of a property (IEEE 1800-2023 18.6 makes randomize() available
+    // to any object, and 8.20 dispatches it to the object's class during new()). An object
+    // randomized before the end of new() of a class registers the variables the class declares
+    // again there, so with what new() put in its arrays, as randomize() registers an array with
+    // the elements it has then: a registration of a variable a solve already knows replaces it.
+    void addRandSetupGuards() {
+        if (m_solverp->randSetups().all().empty()) return;
+        FileLine* const fl = v3Global.rootp()->fileline();
+        // The class whose task is the nearest of classp's, or nullptr
+        std::unordered_map<const AstClass*, AstClass*> nearestOwnerps;
+        const std::function<AstClass*(AstClass*)> nearestOwnerp
+            = [&](AstClass* const cp) -> AstClass* {
+            if (!cp) return nullptr;
+            const auto it = nearestOwnerps.find(cp);
+            if (it != nearestOwnerps.end()) return it->second;
+            AstClass* const ownerp
+                = m_solverp->randSetupTaskp(cp) ? cp : nearestOwnerp(baseClassOf(cp));
+            nearestOwnerps.emplace(cp, ownerp);
+            return ownerp;
+        };
+        // Each class with a task, and each root, has a virtual task running the tasks of the class
+        // and of the classes it extends, from the root down
+        std::unordered_map<const AstClass*, AstTask*> chainTaskps;
+        const auto getCreateChainTaskp = [&](AstClass* const classp) {
+            AstTask*& taskpr = chainTaskps[classp];
+            if (!taskpr) {
+                taskpr = new AstTask{classp->fileline(), "__Vrand_setup_chain"};
+                taskpr->classMethod(true);
+                taskpr->isVirtual(true);
+                classp->addMembersp(taskpr);
+                m_memberMap.insert(classp, taskpr);
+            }
+            return taskpr;
+        };
+        for (const auto& pair : m_solverp->randSetups().all()) {
+            AstTask* const chainp = getCreateChainTaskp(pair.first);
+            if (AstClass* const basep = nearestOwnerp(baseClassOf(pair.first))) {
+                AstTaskRef* const superp = new AstTaskRef{fl, getCreateChainTaskp(basep)};
+                superp->classOrPackagep(basep);
+                superp->superReference(true);
+                chainp->addStmtsp(superp->makeStmt());
+            }
+            chainp->addStmtsp((new AstTaskRef{fl, pair.second})->makeStmt());
+        }
+        // Each hierarchy's root holds whether the object ran its tasks, and the task running them
+        // once, through its chain task, so from the class of the object
+        std::unordered_map<const AstClass*, AstTask*> onceTaskps;
+        std::vector<AstClass*> rootps;
+        for (const auto& pair : m_solverp->randSetups().all()) {
+            AstClass* const rootp = baseMostClassOf(pair.first);
+            if (onceTaskps.emplace(rootp, nullptr).second) rootps.push_back(rootp);
+        }
+        size_t statements = 0;
+        for (const auto& pair : m_solverp->randSetups().all()) {
+            for (AstNode* stmtp = pair.second->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                ++statements;
+            }
+        }
+        for (AstClass* const rootp : rootps) {
+            AstTask* const setupp = getCreateChainTaskp(rootp);
+            // Whether the object ran its tasks registering its variables with its randomizer
+            AstVar* const doneVarp = new AstVar{rootp->fileline(), VVarType::MEMBER,
+                                                "__Vrand_setup_done", rootp->findBitDType()};
+            rootp->addMembersp(doneVarp);
+            AstTask* const oncep = new AstTask{rootp->fileline(), "__Vrand_setup_once"};
+            oncep->classMethod(true);
+            rootp->addMembersp(oncep);
+            m_memberMap.insert(rootp, oncep);
+            AstNodeStmt* const thensp
+                = new AstAssign{fl, new AstVarRef{fl, rootp, doneVarp, VAccess::WRITE},
+                                new AstConst{fl, AstConst::BitTrue{}}};
+            thensp->addNext((new AstTaskRef{fl, setupp})->makeStmt());
+            oncep->addStmtsp(new AstIf{
+                fl, new AstLogNot{fl, new AstVarRef{fl, rootp, doneVarp, VAccess::READ}}, thensp});
+            onceTaskps[rootp] = oncep;
+            m_randSetupDoneVarps.emplace(rootp, doneVarp);
+        }
+        size_t guards = 0;
+        const auto guard = [&](AstClass* const classp, AstNodeFTask* const ftaskp) {
+            const auto it = onceTaskps.find(baseMostClassOf(classp));
+            if (it == onceTaskps.end()) return;
+            AstNodeStmt* const callp = (new AstTaskRef{fl, it->second})->makeStmt();
+            const auto preIt = m_preRandomizeCallps.find(ftaskp);
+            if (preIt != m_preRandomizeCallps.end()) {
+                preIt->second->addNextHere(callp);
+            } else {
+                prependStmt(ftaskp, callp);
+            }
+            ++guards;
+        };
+        for (const auto& pair : m_randEntryps) guard(pair.first, pair.second);
+        for (const auto& pair : m_solverp->registrationReaders()) guard(pair.first, pair.second);
+        // At the end of new() of each class with a task, its own again, if the object ran them
+        size_t again = 0;
+        for (const auto& pair : m_solverp->randSetups().all()) {
+            AstClass* const rootp = baseMostClassOf(pair.first);
+            AstNodeFTask* const newp
+                = VN_CAST(m_memberMap.findMember(pair.first, "new"), NodeFTask);
+            if (!newp) continue;
+            newp->addStmtsp(new AstIf{
+                fl, new AstVarRef{fl, rootp, m_randSetupDoneVarps.at(rootp), VAccess::READ},
+                (new AstTaskRef{fl, pair.second})->makeStmt()});
+            ++again;
+        }
+        // A copy registers its variables instead only if the original ran its tasks, which copying
+        // the object copied the result of; else it runs them itself, for its own variables
+        for (const auto& pair : m_solverp->updateRandVarsFuncs()) {
+            AstClass* const rootp = baseMostClassOf(pair.first);
+            const auto it = m_randSetupDoneVarps.find(rootp);
+            AstFunc* const funcp = pair.second;
+            if (it == m_randSetupDoneVarps.end() || !funcp->stmtsp()) continue;
+            AstNode* const bodyp = funcp->stmtsp()->unlinkFrBackWithNext();
+            UASSERT_OBJ(!bodyp->exists([](const AstVar*) { return true; }), funcp,
+                        "Declaration in __VupdateRandVars");
+            funcp->addStmtsp(new AstIf{fl, new AstVarRef{fl, rootp, it->second, VAccess::READ},
+                                       VN_AS(bodyp, NodeStmt)});
+        }
+        V3Stats::addStat("Randomize, Variable registration tasks",
+                         m_solverp->randSetups().all().size());
+        V3Stats::addStat("Randomize, Variable registration statements", statements);
+        V3Stats::addStat("Randomize, Variable registration guards", guards);
+        V3Stats::addStat("Randomize, Variable registrations again by new()", again);
     }
     // Size the static rand_mode array of classp with all modes on, if a randomize() of an object
     // of classp, funcp, runs before the constructor of its root class did, as from an
@@ -4791,7 +4933,10 @@ class RandomizeVisitor final : public VNVisitor {
         return nullptr;
     }
     void addPrePostCall(AstClass* const classp, AstNodeFTask* const funcp, const string& name) {
-        funcp->addStmtsp(newPrePostCall(classp, name));
+        AstNodeStmt* const callp = newPrePostCall(classp, name);
+        // The registrations of the object follow it, see addRandSetupGuards
+        if (callp && name == "pre_randomize") m_preRandomizeCallps[funcp] = callp;
+        funcp->addStmtsp(callp);
     }
     // Add post_randomize statements, run only when randomize() succeeded
     void addPostRandomizeStmts(AstFunc* const randomizeFuncp, AstNodeStmt* const stmtsp) {
@@ -7068,6 +7213,7 @@ class RandomizeVisitor final : public VNVisitor {
         };
         if (randomizingVarp) setRandomizing(true);
         if (phase == NullPhase::PRE) addPrePostCall(classp, funcp, "pre_randomize");
+        if (phase == NullPhase::CHECK) m_randEntryps.emplace_back(classp, funcp);
         setResult(phase == NullPhase::CHECK ? m_solverp->lowerCheckOnly(classp, funcp)
                                             : new AstConst{fl, AstConst::WidthedValue{}, 32, 1});
         {
@@ -7139,6 +7285,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const randomizep
             = V3Randomize::newRandomizeFunc(m_memberMap, nodep, NOCB_RANDOMIZE_FUNC_NAME);
         addStaticModeInit(randomizep, nodep);
+        m_randEntryps.emplace_back(nodep, randomizep);
         AstVar* const fvarp = randomizep->fvarp();
         AstVar* const randModeVarp = RandModeVars::randModeVarp(nodep);
         // An object of a cycle of rand handles is flagged while randomized, so it is not
@@ -7650,6 +7797,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstFunc* const randomizeFuncp = V3Randomize::newRandomizeFunc(
             m_memberMap, classp, m_inlineUniqueNames.get(nodep), false);
         addStaticModeInit(randomizeFuncp, classp);
+        m_randEntryps.emplace_back(classp, randomizeFuncp);
         // As for randomize(), always called by user code
         addOnceGuard(randomizeFuncp, classp, OncePhase::RAND, false, true, true, true);
         if (m_hasStaticRandc) {
@@ -7666,8 +7814,11 @@ class RandomizeVisitor final : public VNVisitor {
 
         // The phases of the object's class, also through a base-class handle (IEEE 1800-2023
         // 18.6)
-        randomizeFuncp->addStmtsp(
-            newThisTaskCall(classp, getCreatePhaseTask(classp, PRE_RANDOMIZE_TASK_NAME)));
+        AstNodeStmt* const preCallp
+            = newThisTaskCall(classp, getCreatePhaseTask(classp, PRE_RANDOMIZE_TASK_NAME));
+        // The registrations of the object follow it, see addRandSetupGuards
+        m_preRandomizeCallps[randomizeFuncp] = preCallp;
+        randomizeFuncp->addStmtsp(preCallp);
         // As for randomize(), also through a base-class handle
         const bool split = !checkOnly && basicRandSplit(classp);
         AstNodeStmt* const restoresp = !checkOnly && restoresOnFailure(classp)
@@ -7878,6 +8029,7 @@ public:
         for (const OncePerCall& once : m_oncePerCallFuncps) applyOncePerCall(once);
         addBasicOnceGuards(nodep);
         m_solverp->finish();
+        addRandSetupGuards();
         nodep->foreach([&](AstConstraint* constrp) {
             VL_DO_DANGLING(pushDeletep(constrp->unlinkFrBack()), constrp);
         });
