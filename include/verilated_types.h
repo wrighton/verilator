@@ -2715,14 +2715,14 @@ public:
     // cppcheck-suppress noExplicitConstructor
     VlClassRef(VlClassRef&& moved)
         : m_objp{std::exchange(moved.m_objp, nullptr)} {}
-    // cppcheck-suppress noExplicitConstructor
     template <typename T_OtherClass>
+    // cppcheck-suppress noExplicitConstructor
     VlClassRef(const VlClassRef<T_OtherClass>& copied)
         : m_objp{copied.m_objp} {
         refCountInc();
     }
-    // cppcheck-suppress noExplicitConstructor
     template <typename T_OtherClass>
+    // cppcheck-suppress noExplicitConstructor
     VlClassRef(VlClassRef<T_OtherClass>&& moved)
         : m_objp{std::exchange(moved.m_objp, nullptr)} {}
     ~VlClassRef() { refCountDec(); }
