@@ -10,8 +10,9 @@
 // verilog_format: on
 
 // A match item of the first step of an attempt runs once for the attempt (IEEE 1800-2023 16.10),
-// also when the step is checked more than once, e.g. to advance and to reject. A match item does
-// not change the matching, so each property passes and fails as its twin without it.
+// also when the step is checked more than once, e.g. to advance and to reject, as does one of the
+// first step of a consequent, for an attempt whose antecedent matches. A match item does not
+// change the matching, so each property passes and fails as its twin without it.
 
 /* verilator lint_off SIDEEFFECT */
 /* verilator lint_off IGNOREDRETURN */
@@ -29,15 +30,17 @@ module t;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
   end
 
-  int calls[6];
-  int passes[3];
-  int fails[3];
-  int twin_passes[3];
-  int twin_fails[3];
+  int calls[9];
+  int passes[4];
+  int fails[4];
+  int twin_passes[4];
+  int twin_fails[4];
   int attempts = 0;
   int attempts_b = 0;
   int attempts_en = 0;
   int attempts_ena = 0;
+  int attempts_a = 0;
+  int attempts_bc = 0;
   function automatic bit fin(int k);
     ++calls[k];
     return 1;
@@ -59,6 +62,8 @@ module t;
       if (b) ++attempts_b;
       if (en) ++attempts_en;
       if (en && a) ++attempts_ena;
+      if (a) ++attempts_a;
+      if (b && c) ++attempts_bc;
     end
   end
 
@@ -77,6 +82,12 @@ module t;
   assert property (@(posedge clk iff en) disable iff (cyc > 200) (a, fin(5)) ##1 b) ++passes[2];
   else ++fails[2];
 
+  assert property (@(posedge clk) disable iff (cyc > 200) b |-> (1, fin(6)) ##1 c)
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) b |-> (c, fin(7)) ##1 1)
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) a |-> (1, fin(8)) ##1 b) ++passes[3];
+  else ++fails[3];
   // Each operand runs its match item, also when both are of one sequence
   assert property (@(posedge clk) disable iff (cyc > 200) s_or or s_or)
   else;
@@ -88,6 +99,8 @@ module t;
   else ++twin_fails[1];
   assert property (@(posedge clk iff en) disable iff (cyc > 200) a ##1 b) ++twin_passes[2];
   else ++twin_fails[2];
+  assert property (@(posedge clk) disable iff (cyc > 200) a |-> 1 ##1 b) ++twin_passes[3];
+  else ++twin_fails[3];
 
   initial begin
     repeat (203) @(negedge clk);
@@ -98,8 +111,11 @@ module t;
     `checkd(calls[3], attempts_b);
     `checkd(calls[4], attempts_en);
     `checkd(calls[5], attempts_ena);
+    `checkd(calls[6], attempts_b);
+    `checkd(calls[7], attempts_bc);
+    `checkd(calls[8], attempts_a);
     `checkd(calls_or, 2 * attempts);
-    for (int i = 0; i < 3; ++i) begin
+    for (int i = 0; i < 4; ++i) begin
       `checkd(passes[i], twin_passes[i]);
       `checkd(fails[i], twin_fails[i]);
     end
