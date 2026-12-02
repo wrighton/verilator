@@ -2264,6 +2264,13 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visit(AstConstraintForeach* nodep) override {
         // Convert to plain foreach
         FileLine* const fl = nodep->fileline();
+        // Its constraints are as many as the elements of a solver-sized array, which therefore
+        // has its size solved first (IEEE 1800-2023 18.5.7.1)
+        if (const AstNodeVarRef* const arrRefp = VN_CAST(nodep->headerp()->fromp(), NodeVarRef)) {
+            if (arrRefp->varp()->user4p() && m_sizeConstrainedArraysp) {
+                m_sizeConstrainedArraysp->insert(arrRefp->varp());
+            }
+        }
 
         if (!nodep->bodyp()) {
             nodep->unlinkFrBack();
