@@ -5020,8 +5020,26 @@ private:
         }
         AstSAnd* const andp = VN_CAST(nodep, SAnd);
         if (andp && !andp->propertyControl()) {
+            // `p and (a |-> q)` of a boolean a is `a ##0 (p and q)` where a holds on the first
+            // tick, and p where it does not, which the implication then succeeds vacuously on:
+            // neither is vacuous, as p is not (IEEE 1800-2023 16.12.5, 16.12.7, 16.14.8)
+            const AstImplication* const lImplp = VN_CAST(andp->lhsp(), Implication);
+            const AstImplication* const rImplp = VN_CAST(andp->rhsp(), Implication);
+            if (const AstImplication* const implp = lImplp ? lImplp : rImplp) {
+                AstNodeExpr* const otherp = lImplp ? andp->rhsp() : andp->lhsp();
+                if ((lImplp && rImplp) || implp->isFollowedBy() || !isBooleanLeaf(implp->lhsp())) {
+                    m_failed = true;
+                    return {};
+                }
+                Nfa consequent = build(implp->rhsp());
+                if (!implp->isOverlapped()) consequent = concat(trueNfa(), consequent);
+                return alternative(fuse(boolean(implp->lhsp(), false),
+                                        product(buildAndOperand(otherp), consequent, true)),
+                                   fuse(boolean(implp->lhsp(), true), buildAndOperand(otherp)));
+            }
             return product(build(andp->lhsp()), build(andp->rhsp()), true);
         }
+
         // An operand of a property operator: an until, which passes as it matches, and a
         // property if/else, of a branch taken as its condition holds on the first tick
         if (VN_IS(nodep, Until)) {
@@ -5039,6 +5057,19 @@ private:
         }
         m_failed = true;
         return {};
+    }
+    // The automaton of the operand of a property 'and' beside an implication. Under a reject_on
+    // of a boolean: on a tick it holds, no thread of the operand goes on, so the 'and' fails
+    // (IEEE 1800-2023 16.12.14).
+    Nfa buildAndOperand(AstNodeExpr* nodep) {
+        AstAbortOn* const abortp = VN_CAST(nodep, AbortOn);
+        if (!abortp) return build(nodep);
+        Nfa operand = build(abortp->propp());
+        if (abortp->kind().isAccept() || m_failed || !rejectOn(abortp->condp(), operand)) {
+            m_failed = true;
+            return {};
+        }
+        return operand;
     }
     // The condition of a property if/else, `(b |-> p) and (!b |-> q)` as the parser makes it,
     // whose branches are not themselves implications, so the branch taken decides whether the
@@ -12553,6 +12584,20 @@ class AssertNfaVisitor final : public VNVisitor {
             return hasUnboundedWait(orp->lhsp()) || hasUnboundedWait(orp->rhsp());
         });
     }
+    // The operand of no fixed length of a property 'and' at the root of nodep, whose other
+    // operand is an implication of a boolean antecedent, or nullptr
+    static AstNodeExpr* implicationAndOperandp(AstNodeExpr* nodep) {
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if (!andp || andp->propertyControl()) return nullptr;
+        const AstImplication* const lImplp = VN_CAST(andp->lhsp(), Implication);
+        const AstImplication* const rImplp = VN_CAST(andp->rhsp(), Implication);
+        const AstImplication* const implp = lImplp ? lImplp : rImplp;
+        if (!implp || (lImplp && rImplp) || implp->isFollowedBy() || !isBoolean(implp->lhsp())) {
+            return nullptr;
+        }
+        AstNodeExpr* const otherp = lImplp ? andp->rhsp() : andp->lhsp();
+        return SvaNfaBuilder::isVariableLength(otherp) ? otherp : nullptr;
+    }
     // The first until under a property 'and', 'or' or if/else at the root of nodep, a
     // consequent or a property, or nullptr
     static const AstUntil* untilOperandp(const AstNodeExpr* nodep) {
@@ -12572,7 +12617,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // repetition, or an intersect of an operand without a length bound; or of a strong until or
     // s_eventually consequent of booleans of an assertion, whose attempts pending at the end of
     // simulation the merged automaton holds as one
-    static bool needsAttemptGroups(const PropertyParts& parts, const AstNodeExpr* bodyp,
+    static bool needsAttemptGroups(const PropertyParts& parts, AstNodeExpr* bodyp,
                                    bool hasPassAction, bool isCover, bool failsAtEnd) {
         if (waitingAntecedent(parts) && (hasPassAction || !countsWaitingFailures(parts, bodyp))) {
             return true;
@@ -12584,6 +12629,10 @@ class AssertNfaVisitor final : public VNVisitor {
         // A property 'and', 'or' or if/else of an until operand, whose wait the merged
         // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
         if (!parts.isFollowedBy && untilOperandp(bodyp)) return true;
+        // A property 'and' of an implication of a boolean and an operand of no fixed length,
+        // whose done-latch the merged automaton shares between the attempts, and which does not
+        // complete the implication on its vacuous success (IEEE 1800-2023 16.12.5)
+        if (!parts.isFollowedBy && implicationAndOperandp(bodyp)) return true;
         // An until consequent after an antecedent that is not a boolean, whose wait the merged
         // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
         if (parts.hasImplication && !parts.isFollowedBy && VN_IS(bodyp, Until)
