@@ -68,6 +68,21 @@ AstVar* RandModeVars::randModeVarp(AstNodeModule* classp) {
     return nullptr;
 }
 
+AstNodeExpr* RandModeVars::newStaticModeReadp(FileLine* const fl, AstVar* const modeVarp,
+                                              const uint32_t index) {
+    AstNodeModule* const modp = VN_AS(modeVarp->user2p(), NodeModule);
+    AstCMethodHard* const sizep = new AstCMethodHard{
+        fl, new AstVarRef{fl, modp, modeVarp, VAccess::READ}, VCMethod::DYN_SIZE, nullptr};
+    sizep->dtypeSetUInt32();
+    AstDynArraySel* const atp = new AstDynArraySel{
+        fl, new AstVarRef{fl, modp, modeVarp, VAccess::READ}, new AstConst{fl, index}};
+    atp->dtypeSetUInt32();
+    AstCond* const condp = new AstCond{fl, new AstEq{fl, sizep, new AstConst{fl, 0}},
+                                       new AstConst{fl, AstConst::WidthedValue{}, 32, 1}, atp};
+    condp->dtypeSetUInt32();
+    return condp;
+}
+
 AstNodeStmt* RandModeVars::wrapIfMode(const RandomizeMode mode, AstVar* modeVarp,
                                       AstNodeStmt* stmtp) {
     FileLine* const fl = stmtp->fileline();
@@ -82,13 +97,9 @@ AstNodeStmt* RandModeVars::wrapIfMode(const RandomizeMode mode, AstVar* modeVarp
     return stmtp;
 }
 
-AstVar* RandModeVars::staticConstraintModeVarp(AstClass* classp) const {
-    const auto it = m_staticConstraintModeVars.find(classp);
-    if (it != m_staticConstraintModeVars.end()) return it->second;
-    if (AstClassExtends* const extendsp = classp->extendsp()) {
-        return staticConstraintModeVarp(extendsp->classp());
-    }
-    return nullptr;
+AstVar* RandModeVars::staticConstraintModeVarp(const AstConstraint* constrp) const {
+    const auto it = m_staticConstraintModeOf.find(constrp);
+    return it != m_staticConstraintModeOf.end() ? it->second : nullptr;
 }
 
 AstVar* RandModeVars::staticRandModeVarp(AstClass* classp) const {
