@@ -1660,9 +1660,10 @@ class ForceConvertVisitor final : public VNVisitor {
         const bool bitwiseForcedVar = ForceState::isBitwiseDType(forcedVarp);
         // When an externally forceable signal is also forced in (System)Verilog code
         // keep the public __VforceEn/__VforceVal signals in sync with the procedural force too.
-        // Don't do this for array selections; those are represented only in VlForceVec.
+        // Don't do this for array selections, nor for parts of a variable that is not bitwise,
+        // whose public enable is for the whole variable; those are only in VlForceVec.
         if (!nodep->user2() && varInfop->m_forceEnVscp && varInfop->m_forceValVscp
-            && !info.m_hasArraySel) {
+            && !info.m_hasArraySel && (bitwiseForcedVar || VN_IS(lhsp, VarRef))) {
             // The force-aware RHS value, which the shadow just took
             AstVarRef* const shadowRefp = new AstVarRef{flp, info.m_rhsVarVscp, VAccess::READ};
             ForceState::markNonReplaceable(shadowRefp);
@@ -1758,9 +1759,10 @@ class ForceConvertVisitor final : public VNVisitor {
                 tailp = tailp->nextp();
             }
         }
-        if (!bitwiseForcedVar && !info.m_hasArraySel) {
+        if (!bitwiseForcedVar && !info.m_hasArraySel && !nodep->user2()) {
             // A force of the whole of a variable that is not bitwise, at index 0, or of a
-            // member, at its path index, overrides the forces of the members within it
+            // member, at its path index, overrides the forces of the members within it. The
+            // force mirroring the public force stays under the forces in code.
             for (const int index : varInfop->enclosedPathIndices(info.m_rangeLsb)) {
                 AstNodeStmt* const releaseStmtp
                     = ForceState::newPathReleasep(*varInfop, flp, index);
@@ -1838,9 +1840,9 @@ class ForceConvertVisitor final : public VNVisitor {
 
         AstAssign* clearEnp = nullptr;
         // Releases must also clear the external/public force-enable, but only for
-        // directly forceable variables and only for non-array-select cases that use that external
-        // force.
-        if (releasedVarp->isForceable() && varInfop->m_forceEnVscp && !rangeInfo.m_hasArraySel) {
+        // directly forceable variables and only for the cases that use that external force.
+        if (releasedVarp->isForceable() && varInfop->m_forceEnVscp && !rangeInfo.m_hasArraySel
+            && (ForceState::isBitwiseDType(releasedVarp) || VN_IS(lhsp, VarRef))) {
             AstNodeExpr* const enWritep
                 = new AstVarRef{flp, varInfop->m_forceEnVscp, VAccess::WRITE};
             if (ForceState::isBitwiseDType(releasedVarp)) {
@@ -2243,8 +2245,15 @@ class ForceReplaceVisitor final : public VNVisitor {
             if (nodep->access().isReadOnly()) {
                 // Inline the effective value so a blocking update to a continuous driver is
                 // visible immediately. The __VforceRd shadow is updated only on the next event.
-                AstNodeExpr* const readp = m_state.createForceRdExpression(
-                    *varInfop, nodep->fileline(), RhsReadDeps{m_writtenVscp});
+                // Parts of a variable that is not bitwise forced in code are only in VlForceVec,
+                // over its public force there.
+                const bool partsForced = !ForceState::isBitwiseDType(nodep->varp())
+                                         && !varInfop->m_forcePathps.empty();
+                AstNodeExpr* const readp
+                    = partsForced ? m_state.createForceComposedReadExpression(
+                                        *varInfop, nodep, RhsReadDeps{m_writtenVscp})
+                                  : m_state.createForceRdExpression(*varInfop, nodep->fileline(),
+                                                                    RhsReadDeps{m_writtenVscp});
                 nodep->replaceWith(readp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
