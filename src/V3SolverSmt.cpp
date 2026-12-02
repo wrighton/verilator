@@ -3113,7 +3113,7 @@ private:
             } else if (const AstStructSel* const structSelp = VN_CAST(exprp, StructSel)) {
                 exprp = structSelp->fromp();
             } else if (const AstNodeSel* const nodeSelp = VN_CAST(exprp, NodeSel)) {
-                randIndex |= isRandIndex(nodeSelp->bitp());
+                randIndex |= isRandIndexOf(nodeSelp->bitp(), nodeSelp->fromp());
                 exprp = nodeSelp->fromp();
             } else if (const AstCMethodHard* const callp = VN_CAST(exprp, CMethodHard)) {
                 return callp;
