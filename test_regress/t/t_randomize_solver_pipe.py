@@ -22,6 +22,11 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=['-fno-constraint-fast'])
 
+# The tamper wrapper runs under this interpreter, not by its '#!/usr/bin/env python3' line,
+# which on some hosts starts a launcher that keeps the solver's reply pipe open after the
+# wrapper stops answering
+tamper = sys.executable + ' ' + test.t_dir + '/randomize_solver_tamper.py'
+
 # Every scenario acts on the first reply of its kind, so the counts do not
 # depend on how many replies a particular solver sends per randomize() call.
 # once=True acts one time in the whole run; the restarted solver then serves
@@ -42,8 +47,7 @@ for mode, once, npass in runs:
     if os.path.exists(latch):
         os.unlink(latch)
     test.execute(logfile=logfile,
-                 run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-                 'TAMPER=' + mode + ' TAMPER_AT=1 ' +
+                 run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=' + mode + ' TAMPER_AT=1 ' +
                  ('TAMPER_ONCE="' + latch + '" ' if once else ''))
     test.file_grep(logfile, r'NPASS=(\d+)', npass)
     test.file_grep(logfile, r'Solver died or replied unreadably')
@@ -60,9 +64,8 @@ if os.name == 'posix' and hasattr(signal, 'SIGPIPE'):
               ' -c "import os, signal, sys; signal.signal(signal.SIGPIPE, signal.SIG_DFL);'
               ' os.execv(sys.argv[1], sys.argv[1:])"')
     test.execute(logfile=logfile,
-                 run_env='VERILATOR_SOLVER="' + sys.executable + ' ' + test.t_dir +
-                 '/randomize_solver_tamper.py" TAMPER=close_stdin_at TAMPER_AT=1 TAMPER_ONCE="' +
-                 latch + '" ' + prefix)
+                 run_env='VERILATOR_SOLVER="' + tamper +
+                 '" TAMPER=close_stdin_at TAMPER_AT=1 TAMPER_ONCE="' + latch + '" ' + prefix)
     test.file_grep(logfile, r'NPASS=(\d+)', 11)
     test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -80,8 +83,8 @@ latch = test.obj_dir + '/err_once.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_once TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
+             run_env='VERILATOR_SOLVER="' + tamper +
+             '" TAMPER=err_once TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep_not(logfile, r'Solver failed repeatedly')
 test.file_grep_not(logfile, r'Solver died')
@@ -92,8 +95,8 @@ latch = test.obj_dir + '/err_extra.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_extra TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
+             run_env='VERILATOR_SOLVER="' + tamper +
+             '" TAMPER=err_extra TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep_not(logfile, r'Solver died')
 
@@ -103,8 +106,8 @@ latch = test.obj_dir + '/err_mute.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_mute TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
+             run_env='VERILATOR_SOLVER="' + tamper +
+             '" TAMPER=err_mute TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -115,8 +118,8 @@ latch = test.obj_dir + '/phase_mute.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_mute TAMPER_AT=47 TAMPER_ONCE="' + latch + '" ')
+             run_env='VERILATOR_SOLVER="' + tamper +
+             '" TAMPER=err_mute TAMPER_AT=47 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 test.file_grep(logfile, r'Solver died or replied unreadably')
 
@@ -148,23 +151,21 @@ for at in cell:
     if os.path.exists(latch):
         os.unlink(latch)
     test.execute(logfile=logfile,
-                 run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-                 'TAMPER=model_trunc TAMPER_AT=' + str(at) + ' TAMPER_ONCE="' + latch + '" ')
+                 run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=model_trunc TAMPER_AT=' +
+                 str(at) + ' TAMPER_ONCE="' + latch + '" ')
     test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A value the sampler can't parse while it measures the solution space.
 # Falls back to the plain solve, so every randomize still succeeds
 logfile = test.obj_dir + '/sim_ug2_value.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=bad_base TAMPER_AT=11 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=bad_base TAMPER_AT=11 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A status the sampler can't use while it measures the solution space, likewise
 logfile = test.obj_dir + '/sim_ug2_status.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_once TAMPER_AT=51 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=err_once TAMPER_AT=51 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A command rejected at the first status of the sampler's cell enumeration fails it.
@@ -174,8 +175,8 @@ latch = test.obj_dir + '/ug2_error.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=err_cell TAMPER_AT=1 TAMPER_ONCE="' + latch + '" ')
+             run_env='VERILATOR_SOLVER="' + tamper +
+             '" TAMPER=err_cell TAMPER_AT=1 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 test.file_grep(logfile, r'Solver did not answer with a status')
 test.file_grep_not(logfile, r'Solver died')
@@ -183,15 +184,13 @@ test.file_grep_not(logfile, r'Solver died')
 # A malformed phase value reply fails that one call; later calls still pass
 logfile = test.obj_dir + '/sim_phase_value.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=bad_base TAMPER_AT=7 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=bad_base TAMPER_AT=7 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 11)
 
 # A reply naming a variable the sampler didn't ask for.
 logfile = test.obj_dir + '/sim_ug2_var.log'
 test.execute(logfile=logfile,
-             run_env='VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' +
-             'TAMPER=unknown_var TAMPER_AT=10 ')
+             run_env='VERILATOR_SOLVER="' + tamper + '" TAMPER=unknown_var TAMPER_AT=10 ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 test.passes()
