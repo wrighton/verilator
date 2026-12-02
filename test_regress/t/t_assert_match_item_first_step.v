@@ -1,0 +1,109 @@
+// DESCRIPTION: Verilator: Verilog Test module
+//
+// This file ONLY is placed under the Creative Commons Public Domain.
+// SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
+// SPDX-License-Identifier: CC0-1.0
+
+// verilog_format: off
+`define stop $stop
+`define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+// verilog_format: on
+
+// A match item of the first step of an attempt runs once for the attempt (IEEE 1800-2023 16.10),
+// also when the step is checked more than once, e.g. to advance and to reject. A match item does
+// not change the matching, so each property passes and fails as its twin without it.
+
+/* verilator lint_off SIDEEFFECT */
+/* verilator lint_off IGNOREDRETURN */
+module t;
+  bit clk = 0;
+  always #5 clk = ~clk;
+  int cyc = 0;
+  bit [63:0] crc = 64'h5aef0c8d_d70a4497;
+  wire a = crc[1] | crc[9];
+  wire b = crc[3] | crc[7];
+  wire c = crc[11];
+  wire en = crc[11] | crc[5];
+  always @(posedge clk) begin
+    cyc <= cyc + 1;
+    crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
+  end
+
+  int calls[6];
+  int passes[3];
+  int fails[3];
+  int twin_passes[3];
+  int twin_fails[3];
+  int attempts = 0;
+  int attempts_b = 0;
+  int attempts_en = 0;
+  int attempts_ena = 0;
+  function automatic bit fin(int k);
+    ++calls[k];
+    return 1;
+  endfunction
+  sequence s_first(int k);
+    (1, fin(k)) ##1 b;
+  endsequence
+  int calls_or = 0;
+  function automatic bit fin_or();
+    ++calls_or;
+    return 1;
+  endfunction
+  sequence s_or;
+    (1, fin_or()) ##1 b;
+  endsequence
+  always @(posedge clk) begin
+    if (!(cyc > 200)) begin
+      ++attempts;
+      if (b) ++attempts_b;
+      if (en) ++attempts_en;
+      if (en && a) ++attempts_ena;
+    end
+  end
+
+  assert property (@(posedge clk) disable iff (cyc > 200) s_first(0))
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) s_first(1)) ++passes[0];
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) s_first(2))
+  else ++fails[0];
+  // Only an attempt whose first step matches reaches the match item
+  assert property (@(posedge clk) disable iff (cyc > 200) (b, fin(3)) ##1 1)
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200 || !en) (1, fin(4)) ##[1:2] b)
+    ++passes[1];
+  else ++fails[1];
+  assert property (@(posedge clk iff en) disable iff (cyc > 200) (a, fin(5)) ##1 b) ++passes[2];
+  else ++fails[2];
+
+  // Each operand runs its match item, also when both are of one sequence
+  assert property (@(posedge clk) disable iff (cyc > 200) s_or or s_or)
+  else;
+
+  // The twins without the match items
+  assert property (@(posedge clk) disable iff (cyc > 200) 1 ##1 b) ++twin_passes[0];
+  else ++twin_fails[0];
+  assert property (@(posedge clk) disable iff (cyc > 200 || !en) 1 ##[1:2] b) ++twin_passes[1];
+  else ++twin_fails[1];
+  assert property (@(posedge clk iff en) disable iff (cyc > 200) a ##1 b) ++twin_passes[2];
+  else ++twin_fails[2];
+
+  initial begin
+    repeat (203) @(negedge clk);
+    `checkd(attempts, 201);
+    `checkd(calls[0], attempts);
+    `checkd(calls[1], attempts);
+    `checkd(calls[2], attempts);
+    `checkd(calls[3], attempts_b);
+    `checkd(calls[4], attempts_en);
+    `checkd(calls[5], attempts_ena);
+    `checkd(calls_or, 2 * attempts);
+    for (int i = 0; i < 3; ++i) begin
+      `checkd(passes[i], twin_passes[i]);
+      `checkd(fails[i], twin_fails[i]);
+    end
+    $write("*-* All Finished *-*\n");
+    $finish;
+  end
+endmodule
