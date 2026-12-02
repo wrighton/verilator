@@ -2959,6 +2959,14 @@ class SvaNfaLowering final {
             clearCountp->addNext(new AstAssignDly{c.flp,
                                                   new AstVarRef{c.flp, idxp, VAccess::WRITE},
                                                   newTypedConstp(c.flp, idxp->dtypep(), 0)});
+            if (size == 1) {
+                // A one-slot ring outputs its slot on every tick and counts it out of the live
+                // count, so a slot left by the clear would take that count below zero next tick
+                AstVar* const headp = vtxp->datap()->delayRingHeadVarp;
+                clearCountp->addNext(new AstAssignDly{c.flp,
+                                                      new AstVarRef{c.flp, headp, VAccess::WRITE},
+                                                      newTypedConstp(c.flp, headp->dtypep(), 0)});
+            }
             updateBodyp = new AstIf{c.flp, clearCondp, clearCountp, updateBodyp};
 
             addStateAlways(c, updateBodyp, asyncDisable ? clearCountp->cloneTree(true) : nullptr);
