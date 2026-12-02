@@ -35,6 +35,7 @@ class V3TristateForcePorts final {
 public:
     std::unordered_set<const AstVar*> inputps;
     std::unordered_set<const AstVar*> inoutps;
+    std::unordered_set<const AstVar*> sideps;  // Of those, kept off by a side effect select
 };
 
 //============================================================================
