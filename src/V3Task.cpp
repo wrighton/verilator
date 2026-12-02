@@ -2945,8 +2945,9 @@ class TaskVisitor final : public VNVisitor {
         });
     }
     // Give each call in nodep's value, which V3LiftExpr did not lift, a temporary that a
-    // continuous assignment of the call keeps, as a force cannot become an always block
-    void makeForceCallTmps(AstAssignForce* nodep) {
+    // continuous assignment of the call keeps, as a force cannot become an always block. Return
+    // false if the force is unsupported, so deleted.
+    bool makeForceCallTmps(AstAssignForce* nodep) {
         std::vector<AstNodeFTaskRef*> refs;
         nodep->rhsp()->foreach([&refs](AstNodeFTaskRef* refp) { refs.push_back(refp); });
         // The temporaries are updated whether or not the force is in effect, and not only when
@@ -2957,7 +2958,7 @@ class TaskVisitor final : public VNVisitor {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
                                          "with function calls.");
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-            return;
+            return false;
         }
         // Calls in the arguments of another first, which then reads their temporaries
         for (auto it = refs.rbegin(); it != refs.rend(); ++it) {
@@ -2981,13 +2982,37 @@ class TaskVisitor final : public VNVisitor {
                 new AstAlways{nodep->fileline(), VAlwaysKwd::ALWAYS, nullptr, assignp});
             m_scopep->addBlocksp(activep);
         }
+        return true;
+    }
+    // Evaluate each random draw in nodep's value, which V3LiftExpr did not lift, into a
+    // temporary first, as V3LiftExpr does, so the value is reevaluated only when what it reads
+    // changes. Return whether there was a draw.
+    bool liftForceDraws(AstAssignForce* nodep) {
+        std::vector<AstNodeExpr*> draws;
+        nodep->rhsp()->foreach([&draws](AstNodeExpr* np) {
+            if (VN_IS(np, Rand) || VN_IS(np, RandRNG)) draws.push_back(np);
+        });
+        if (draws.empty()) return false;
+        FileLine* const flp = nodep->fileline();
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNodeExpr* const drawp : draws) {
+            AstVarScope* const vscp = m_forceTmps.make(flp, m_scopep, drawp->dtypep(), "draw");
+            drawp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                stmtsp, new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, drawp});
+        }
+        AstNodeExpr* const valuep = nodep->rhsp()->unlinkFrBack();
+        AstExprStmt* const exprStmtp = new AstExprStmt{flp, stmtsp, valuep};
+        exprStmtp->dtypeFrom(valuep);
+        nodep->rhsp(exprStmtp);
+        return true;
     }
     void visit(AstAssignForce* nodep) override {
-        AstExprStmt* const rhsp = VN_CAST(nodep->rhsp(), ExprStmt);
-        if (!rhsp) {
-            makeForceCallTmps(nodep);
+        if (!VN_IS(nodep->rhsp(), ExprStmt)
+            && (!makeForceCallTmps(nodep) || !liftForceDraws(nodep))) {
             return;
         }
+        AstExprStmt* const rhsp = VN_AS(nodep->rhsp(), ExprStmt);
 
         FileLine* const flp = nodep->fileline();
         AstVarScope* const vscp = m_forceTmps.make(flp, m_scopep, rhsp->dtypep());
