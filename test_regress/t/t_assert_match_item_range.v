@@ -52,7 +52,7 @@ module t;
 
   // verilator lint_off SIDEEFFECT
   int calls[11];
-  int passes[22], fails[22];  // Of the rows other than 5
+  int passes[22], fails[22];
   function automatic void fin(int k);
     ++calls[k];
   endfunction
@@ -67,9 +67,8 @@ module t;
   `ROW(2, done, ra |=> rc ##[0:2] (rb, fin(2)), ra |=> rc ##[0:2] rb)
   `ROW(3, done, (ra, fin(3)) ##[1:2] rb, ra ##[1:2] rb)
   `ROW(4, done, ra |-> (rb ##[1:2] (rc, fin(4))), ra |-> (rb ##[1:2] rc))
-  // The item at the vertices of the antecedent's ranged delay, run once a thread, the passes of
-  // which are those of the merged automaton the item takes it to, not of the attempts
-  assert property (@(posedge clk) disable iff (done) (ra ##[0:1] (rb, fin(5))) |-> rc) else;
+  // The item at the vertices of the antecedent's ranged delay, run once a thread
+  `ROW(5, done, (ra ##[0:1] (rb, fin(5))) |-> rc, (ra ##[0:1] rb) |-> rc)
   // A disable ends the threads of the ranged delay
   `ROW(6, done || dis, ra |-> ##[1:3] (rb, fin(6)), ra |-> ##[1:3] rb)
   // The items of two operands of an 'or', which its automaton enters on one tick
