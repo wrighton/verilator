@@ -1,5 +1,20 @@
-%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:16:5: Unsupported: force of an unpacked array by a pattern with function calls.
-   16 |     force arr = '{f(a), 8'h2, f(8'h5)};
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:40:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   40 |     force arr = '{counted(a), 8'h2, 8'h3};
       |     ^~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:41:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   41 |     force arr = '{8'h1, shown(a), 8'h3};
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:42:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   42 |     force arr = '{8'h1, 8'h2, drawn(a)};
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:43:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   43 |     force arr = '{drawn_in(a), 8'h2, 8'h3};
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:44:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   44 |     force arr = '{rec_a(a, 2), 8'h2, 8'h3};
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_force_unpacked_call_unsup.v:45:5: Unsupported: force of an unpacked array by a pattern with function calls.
+   45 |     force arr = '{8'h1, rec_b(a, 2), 8'h3};
+      |     ^~~~~
 %Error: Exiting due to
