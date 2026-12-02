@@ -70,6 +70,20 @@ module loop;
   lin u_lin (.i(b));
 endmodule
 
+// Passes its inout port through a net to an input compared with z through a hierarchical
+// reference
+module bit_leaf (
+    input p
+);
+endmodule
+
+module bit_hop (
+    inout src
+);
+  wire first = src;
+  bit_leaf leaf (first);
+endmodule
+
 module t (
     input clk
 );
@@ -126,6 +140,12 @@ module t (
     // verilator lint_on CASEWITHX
   endfunction
 
+  // Instances on single bits of a net
+  wire [1:0] b = en ? v[1:0] : 2'bzz;
+  bit_hop u_b0 (b[0]);
+  bit_hop u_b1 (b[1]);
+  bit_hop u_ba[1:0] (b);
+
   always @(posedge clk) begin
     cyc <= cyc + 1;
     `checkh(var_z, 1'b0);
@@ -159,6 +179,9 @@ module t (
     check_pad_bit();
     `checkh(pad_bit_z, !en);
     `checkh(pad_case(), en ? 2 : 1);
+    `checkh({u_b1.leaf.p === 1'bz, u_b0.leaf.p === 1'bz}, {!en, !en});
+    `checkh({u_ba[1].leaf.p === 1'bz, u_ba[0].leaf.p === 1'bz}, {!en, !en});
+    if (en) `checkh({u_b1.leaf.p, u_b0.leaf.p, u_ba[1].leaf.p, u_ba[0].leaf.p}, {v[1:0], v[1:0]});
     if (cyc == 9) begin
       $write("*-* All Finished *-*\n");
       $finish;
