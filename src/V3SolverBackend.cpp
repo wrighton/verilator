@@ -56,9 +56,9 @@
 // merged once in a setup, into the randomizer of the call (see
 // VlRandomizer::nested_into). The merge of an object of a class whose objects
 // may reach objects of its class, also through objects of derived classes, or
-// of a class a self-reaching class merges, is keyed: the objects it reaches are
-// named by keys in reach order, as such merges are as deep as the objects are
-// many (see keysMerges).
+// of a class that such a dispatching class merges, is keyed: the objects it
+// reaches are named by keys in reach order, as such merges are as deep as the
+// objects are many (see keysMerges).
 //
 //*************************************************************************
 
@@ -559,12 +559,11 @@ RandDispatch::addDispatch(const std::vector<const AstClass*>& classps) {
 }
 
 void RandDispatch::findKeyed() {
-    // Those a dispatching class whose objects reach objects of it by its handles' classes
-    // merges, and the merged classes whose objects may reach objects of them, also through
-    // objects of derived classes
+    // Those a dispatching class whose objects may reach objects of it, also through objects of
+    // derived classes, merges, and the merged classes whose objects may
     std::unordered_set<const AstClass*> seedps;
     for (const AstClass* const classp : m_dispatchps) {
-        if (m_selfReachingps.count(classp)) seedps.insert(classp);
+        if (m_selfReachingps.count(classp) || m_reachingps.count(classp)) seedps.insert(classp);
     }
     std::unordered_set<const AstClass*> mergedps = std::move(m_mergedps);
     m_keyedps = mergedClosure(seedps);
