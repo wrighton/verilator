@@ -4921,6 +4921,8 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     for (const auto& pair : from.m_vars) {
         const VlRandomVar& var = *pair.second;
         const std::string name = mergeVar(from, pair.first, path, nested.first);
+        const auto domainIt = from.m_enumDomains.find(pair.first);
+        if (domainIt != from.m_enumDomains.end()) m_enumDomains.emplace(name, domainIt->second);
         if (from.isFrozenVar(pair.first, var) && m_disabledVars.insert(name).second) {
             nested.second.push_back(name);
         }
@@ -5049,6 +5051,7 @@ void VlRandomizerState::clear_nested(const std::string& path) {
         clear_arr_table(name);
         m_vars.erase(name);
         m_randcVarNames.erase(name);
+        m_enumDomains.erase(name);
     }
     for (const std::string& name : it->second.second) m_disabledVars.erase(name);
     // Before the erase, as 'path' may be the key erased (see clearConstraints)
