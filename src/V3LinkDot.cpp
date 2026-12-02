@@ -2285,11 +2285,7 @@ class LinkDotFindVisitor final : public VNVisitor {
     void visit(AstCell* nodep) override {  // FindVisitor::
         UINFO(5, "   CELL under " << m_scope << " is " << nodep);
         // Process XREFs/etc inside pins
-        if (nodep->recursive() && m_inRecursion) {
-            // Do not expand again, resolve the name to the existing expansion of the clone
-            m_curSymp->reinsert(nodep->origName(), m_statep->getNodeSym(nodep->modp()));
-            return;
-        }
+        if (nodep->recursive() && m_inRecursion) return;
         // An instance from a bind to an instance path is only in the instances on the path,
         // which, as generate loops are not unrolled yet, are all their iterations
         if (nodep->pathBind() && m_statep->forPrimary() && !isBindTarget(nodep)) return;
