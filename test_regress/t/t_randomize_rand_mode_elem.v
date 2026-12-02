@@ -120,7 +120,30 @@ class Outer;
   endfunction
 endclass
 
+// An array of a derived class, its element's mode set through rand_mode() of the object through
+// a handle of the base class
+class ElemBase;
+  rand bit [6:0] r;
+endclass
+
+class ElemDerived extends ElemBase;
+  rand bit [6:0] a[3:1];
+endclass
+
 module t;
+
+  task automatic test_derived();
+    ElemDerived d = new;
+    ElemBase h = d;
+    d.a[1].rand_mode(0);
+    `checkd(d.a[1].rand_mode(), 0);
+    h.rand_mode(1);
+    `checkd(d.a[1].rand_mode(), 1);
+    d.a[2].rand_mode(0);
+    h.rand_mode(0);
+    `checkd(d.a[2].rand_mode(), 0);
+    `checkd(d.a[3].rand_mode(), 0);
+  endtask
 
   task automatic test_basic();
     int randomize_result;
@@ -310,6 +333,7 @@ module t;
     test_unsized();
     test_trans();
     test_outer();
+    test_derived();
     $write("*-* All Finished *-*\n");
     $finish;
   end
