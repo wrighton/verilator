@@ -5977,15 +5977,17 @@ private:
         return resultp;
     }
     // True if vtxp is the ring of a ranged delay of a boolean, of no other condition than the
-    // clear on a match and those of a throughout over it, whose threads runMatchItemsOnce follows
+    // clear on a match, those of a throughout over it and that of an abort over it, whose
+    // threads runMatchItemsOnce follows
     static bool isItemRangeRing(const SvaStateVertex* vtxp) {
         return vtxp->m_delayRingSize && !vtxp->m_isFixedDelayRing && !vtxp->m_delayRingAdvanceCondp
-               && !vtxp->m_abortClearp && !vtxp->m_unboundedWaitCondp && !vtxp->m_isAndCombiner;
+               && !vtxp->m_unboundedWaitCondp && !vtxp->m_isAndCombiner;
     }
     // Whether a thread of the ring of a ranged delay vtxp is on a tick of its range, for the
     // entryp of a thread on this tick: one entering now, or on one of the m_delayRingSize - 1
     // ticks before, not disabled since, nor a condition of a throughout over the ring failing,
-    // as a register counts the ticks left
+    // nor an abort over it ending them (IEEE 1800-2023 16.12.14), as a register counts the ticks
+    // left
     AstNodeExpr* rangeThreadsp(LowerCtx& c, const SvaStateVertex* vtxp, AstNodeExpr* entryp) {
         AstVar* const leftp
             = new AstVar{c.flp, VVarType::MODULETEMP, m_names.get("ItemRangeLeft"), m_u32DTypep};
@@ -6022,15 +6024,24 @@ private:
             entryp = new AstLogAnd{c.flp, entryp, holdp->cloneTreePure(false)};
             nonzerop = new AstLogAnd{c.flp, nonzerop, holdp};
         }
-        if (c.disableExprp) {
-            stmtp = new AstIf{c.flp, c.disableExprp->cloneTreePure(false),
+        AstNodeExpr* endp = c.disableExprp ? c.disableExprp->cloneTreePure(false) : nullptr;
+        if (vtxp->m_abortClearp) endp = orExprs(c.flp, endp, sampledClone(vtxp->m_abortClearp));
+        AstNodeExpr* threadsp = new AstLogOr{c.flp, entryp, nonzerop};
+        if (endp) {
+            stmtp = new AstIf{c.flp, endp->cloneTreePure(false),
                               new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE},
                                                newTypedConstp(c.flp, m_u32DTypep, 0)},
                               stmtp};
+            // An abort ends the threads also on the tick its condition holds
+            if (vtxp->m_abortClearp) {
+                threadsp = new AstLogAnd{
+                    c.flp, new AstLogNot{c.flp, sampledClone(vtxp->m_abortClearp)}, threadsp};
+            }
+            VL_DO_DANGLING(endp->deleteTree(), endp);
         }
         m_modp->addStmtsp(
             newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), stmtp));
-        return new AstLogOr{c.flp, entryp, nonzerop};
+        return threadsp;
     }
     // The vertex of a step and its match items, see runMatchItemsOnce
     using StepKey = std::pair<const SvaStateVertex*, std::vector<const AstNode*>>;
@@ -6050,6 +6061,24 @@ private:
     };
     // Each vertex reached, with the condition of an attempt reaching it, owned
     using Reaches = std::vector<std::pair<SvaStateVertex*, AstNodeExpr*>>;
+    // Of a Link from fromVtxp to toVtxp beside the ring of a ranged delay under an abort, as of
+    // its lower bound of 0, the conditions of the abort, which end the thread entering the ring
+    // on this tick too (IEEE 1800-2023 16.12.14), see rangeThreadsp; owned, or nullptr
+    static AstNodeExpr* bypassAbortp(const SvaStateVertex* fromVtxp,
+                                     const SvaStateVertex* toVtxp) {
+        AstNodeExpr* resultp = nullptr;
+        for (const V3GraphEdge& edger : fromVtxp->outEdges()) {
+            const SvaStateVertex* const ringp = static_cast<const SvaTransEdge&>(edger).toVtxp();
+            if (ringp == toVtxp || !ringp->m_abortClearp || !isItemRangeRing(ringp)) continue;
+            for (const V3GraphEdge& ringEdger : ringp->outEdges()) {
+                if (static_cast<const SvaTransEdge&>(ringEdger).toVtxp() != toVtxp) continue;
+                AstNodeExpr* const abortp = sampledClone(ringp->m_abortClearp);
+                resultp = resultp ? new AstLogOr{abortp->fileline(), resultp, abortp} : abortp;
+                break;
+            }
+        }
+        return resultp;
+    }
     // The condition of an attempt entering vtxp on this tick, from each of its sources, or
     // nullptr if one is not reached yet, or vtxp is also entered from a register. Asked once
     // for each Link walked to vtxp, so as many times as it has, which are few
@@ -6071,6 +6100,9 @@ private:
             // The edge's guards, as of a throughout, fold into its condition only later
             if (AstNodeExpr* const guardp = sampledConjunction(c.flp, tedger.m_guardps)) {
                 reachp = new AstLogAnd{c.flp, reachp, guardp};
+            }
+            if (AstNodeExpr* const abortp = bypassAbortp(tedger.fromVtxp(), vtxp)) {
+                reachp = new AstLogAnd{c.flp, reachp, new AstLogNot{c.flp, abortp}};
             }
             resultp = orExprs(c.flp, resultp, reachp);
         }
@@ -6176,6 +6208,9 @@ private:
                 if (isItemRangeRing(fromVtxp)) afterRing = true;
                 AstNodeExpr* reachp = reachps[it->second].second->cloneTreePure(false);
                 if (tedger.m_condp) reachp = andCond(c.flp, reachp, tedger.m_condp);
+                if (AstNodeExpr* const abortp = bypassAbortp(fromVtxp, c.graph.m_matchVertexp)) {
+                    reachp = new AstLogAnd{c.flp, reachp, new AstLogNot{c.flp, abortp}};
+                }
                 finalReachp = orExprs(c.flp, finalReachp, reachp);
             }
             if (reached && afterRing && finalReachp) {
@@ -6201,9 +6236,10 @@ private:
             AstNodeExpr*& clearCondpr = vtxp->m_delayRingClearCondp;
             if (!clearCondpr || !hasMatchItems(clearCondpr)) continue;
             if (!reachIndex.count(vtxp) || !isItemRangeRing(vtxp)) {
-                if (!finalItems || c.ownedMatchCondp || !clearCondpr->sameTree(c.matchCondp)) {
-                    continue;
-                }
+                // Of a ring the walk does not follow, the clear is of the final condition
+                UASSERT_OBJ(finalItems && !c.ownedMatchCondp
+                                && clearCondpr->sameTree(c.matchCondp),
+                            vtxp, "Clear of match items of a ring the walk does not follow");
                 finalClearItems = true;
             }
             AstNodeExpr* const withoutp = withoutMatchItemsp(clearCondpr);
