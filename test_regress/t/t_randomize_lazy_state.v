@@ -93,9 +93,9 @@ module t;
       comps.push_back(comp);
     end
     memEnd = $c64("[]{ uint64_t peak, current; VlOs::memUsageBytes(peak, current); return current; }()");
-    // None creates a randomizer state, and each records its rand_mode state once
+    // None creates a randomizer state, nor records a registration before its first randomize()
     `checkd($c64("VlRandomizer::statesCreated()") - statesStart, 0);
-    `checkd($c64("VlRandomizer::pendingAdded()") - pendingStart, 20000);
+    `checkd($c64("VlRandomizer::pendingAdded()") - pendingStart, 0);
     `checkd((memEnd - memStart) / longint'(comps.size()) < 4096, 1'b1);
     // Objects randomized create a state each
     repeat (10) begin
