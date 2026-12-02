@@ -214,8 +214,9 @@ module t;
       ++nmd;
     end
 
-  // A combinational block starts processes that wait on a member event. It runs alone, as it
-  // starts them through a class task; the block firing the event does not run alone.
+  // A block waiting on a change starts processes that wait on a member event, first when acyc
+  // becomes 1. It runs alone, as it starts them through a class task; the block firing the event
+  // does not run alone.
   class Fired;
     event e;
     int n;
@@ -301,7 +302,7 @@ module t;
     `checkd(kpp.status(), process::KILLED);
     `checkd(w.n1 != 0 && w.n1 != 90, 1);
     `checkd(w.n2 != 0 && w.n2 != 90, 1);
-    `checkd(f.n, 50);
+    `checkd(f.n, 49);
     `checkd(hcyc, acyc);
     $write("*-* All Finished *-*\n");
   end
