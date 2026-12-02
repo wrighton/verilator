@@ -4104,6 +4104,7 @@ private:
     bool m_inSoftItem = false;  // Keep soft payload/name grouping when deferring array layouts
     AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
+    RandSetupTasks& m_randSetups;  // Tasks registering objects' variables, see getInitp
     StaticReachFuncs& m_staticReaches;  // Methods telling whether the object reaches statics
     const ElementBounds& m_elementBounds;  // Bounds of the elements of arrays
     // Variables constraints read (V3Randomize::constraintReadVars), or nullptr
@@ -6544,9 +6545,7 @@ private:
             UASSERT_OBJ(m_memberrefInitTaskp, varp, "No setup task for the constraint");
             return newInitBlockp(m_memberrefInitTaskp);
         } else {
-            AstNodeFTask* const taskp = VN_AS(m_memberMap.findMember(classp, "new"), NodeFTask);
-            UASSERT_OBJ(taskp, classp, "No new() in class");
-            return newInitBlockp(taskp);
+            return newInitBlockp(m_randSetups.getCreate(VN_AS(classp, Class)));
         }
         return nullptr;
     }
@@ -7519,9 +7518,13 @@ private:
             }
             return false;
         });
+        const bool resizable = SmtUtil::holdsResizableArray(varp->dtypep());
         // A select, handle array or foreign static is registered in the setup of each constraint
-        // naming it, as a derived class overriding one of them does not run its setup
-        const bool inSetup = memberRefp || structSelOrCMeth || isClassRefArray || foreignStatic;
+        // naming it, as a derived class overriding one of them does not run its setup. An array
+        // whose elements can be added or removed is registered, for its current elements, in the
+        // setup of each constraint naming it (see addRandSetupGuards)
+        const bool inSetup
+            = memberRefp || structSelOrCMeth || isClassRefArray || foreignStatic || resizable;
         const bool alreadyWritten = m_inlineInitBlockp ? m_inlineWrittenVars.count(smtName) > 0
                                     : inSetup          ? m_setupWrittenVars.count(smtName) > 0
                                     : perClass         ? m_writtenVars.count(smtName) > 0
@@ -7556,7 +7559,7 @@ private:
             // held by its own class, is applied on each call
             AstNodeModule* const classp
                 = foreignStatic ? m_classp : getLeftmostVarModulep(memberRefp, varp);
-            const bool inRandomize = memberRefp || structSelOrCMeth || foreignStatic;
+            const bool inRandomize = memberRefp || structSelOrCMeth || foreignStatic || resizable;
             AstBegin* const initp = getInitp(varp, inRandomize, classp);
             if (m_nestedAccessp && holdsDynamicArray(varp->dtypep())) {
                 // Freed with the path
@@ -7579,22 +7582,6 @@ private:
                 createSolverVarHandle(varp, structSelOrCMeth, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
                                       initp);
-                AstNodeDType* dtp = varp->dtypep()->skipRefp();
-                const bool fixedArray = VN_IS(dtp, UnpackArrayDType);
-                while (VN_IS(dtp, UnpackArrayDType)) dtp = dtp->subDTypep()->skipRefp();
-                if ((VN_IS(dtp, AssocArrayDType)
-                     || (fixedArray && SmtUtil::holdsResizableArray(dtp)))
-                    && !inRandomize && !m_inlineInitBlockp) {
-                    // Keys can be added to an associative array (also one in a fixed-size array),
-                    // and the arrays of a fixed-size array, also those that are members of its
-                    // structs, resized, after new(), so randomize() registers it again for its
-                    // current elements.
-                    // new() still registers it for a randomize() of a base class, which does not
-                    // run this one.
-                    createSolverVarHandle(varp, false, isGlobalConstrained, false, randMode,
-                                          nullptr, smtName, classOrPackagep, classp,
-                                          getInitp(varp, true, classp));
-                }
             }
             // Its bits no constraint reads, which a path formatted at runtime cannot name
             if (!m_nestedAccessp && !runtimeIndexPath) addFreeBits(varp, smtName, initp);
@@ -12549,7 +12536,7 @@ private:
             initp = m_inlineInitBlockp;
             genVarp = m_genp;
         } else {
-            initp = newInitBlockp(VN_AS(m_memberMap.findMember(m_classp, "new"), NodeFTask));
+            initp = newInitBlockp(m_randSetups.getCreate(m_classp));
             genVarp = SmtUtil::getRandomGenerator(m_classp);
             UASSERT_OBJ(genVarp, nodep, "No generator variable");
             genModp = VN_AS(genVarp->user2p(), NodeModule);
@@ -13490,12 +13477,8 @@ private:
                 }
                 writeVarCallp->dtypeSetVoid();
                 AstBegin* initp = m_inlineInitBlockp;
-                if (!initp) {
-                    AstNodeFTask* const taskp
-                        = VN_AS(m_memberMap.findMember(arrModulep, "new"), NodeFTask);
-                    UASSERT_OBJ(taskp, arrModulep, "No new() in class");
-                    initp = newInitBlockp(taskp);
-                }
+                if (!initp)
+                    initp = newInitBlockp(m_randSetups.getCreate(VN_AS(arrModulep, Class)));
                 initp->addStmtsp(writeVarCallp->makeStmt());
 
                 // Create solver constraints
@@ -13796,19 +13779,22 @@ private:
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(
-        AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
-        const ElementBounds& elementBounds, const FreeBits& freeBits,
-        const MemberSizeBindings& memberSizes, AstNode* nodep, AstBegin* inlineInitp, AstVar* genp,
-        AstVar* randModeVarp, std::set<std::string>& writtenVars, SolverUniqueIds* uniqueIdsp,
-        V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
-        VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-        AstNodeFTask* prepareConstrainedArraysp = nullptr,
-        std::set<const AstVar*>* newWrittenVarsp = nullptr,
-        StagedFieldGroup* stagedFieldsp = nullptr, bool ownHolders = false,
-        bool candidates = false,
-        const std::unordered_set<const AstVar*>* constraintReadps = nullptr,
-        NullPathSetups* nullPathsp = nullptr)
+    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
+                                   RandSetupTasks& randSetups, StaticReachFuncs& staticReaches,
+                                   const ElementBounds& elementBounds, const FreeBits& freeBits,
+                                   const MemberSizeBindings& memberSizes, AstNode* nodep,
+                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+                                   std::set<std::string>& writtenVars, SolverUniqueIds* uniqueIdsp,
+                                   V3UniqueNames& uniqueNames,
+                                   AstNodeFTask* memberrefInitTaskp = nullptr,
+                                   VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
+                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
+                                   std::set<const AstVar*>* newWrittenVarsp = nullptr,
+                                   StagedFieldGroup* stagedFieldsp = nullptr,
+                                   bool ownHolders = false, bool candidates = false,
+                                   const std::unordered_set<const AstVar*>* constraintReadps
+                                   = nullptr,
+                                   NullPathSetups* nullPathsp = nullptr)
         : m_classp{classp}
         , m_ownHolders{ownHolders}
         , m_candidates{candidates}
@@ -13818,6 +13804,7 @@ public:
         , m_genp{genp}
         , m_randModeVarp{randModeVarp}
         , m_memberMap{memberMap}
+        , m_randSetups{randSetups}
         , m_staticReaches{staticReaches}
         , m_elementBounds{elementBounds}
         , m_constraintReadps{constraintReadps}
@@ -15936,6 +15923,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         const std::set<std::string> paths = sizedMemberPaths(classp);
         ConstraintExprVisitor{classp,
                               m_memberMap,
+                              m_randSetups,
                               m_staticReaches,
                               m_elementBounds,
                               m_freeBits,
@@ -16010,9 +15998,11 @@ class SolverSmtLowering final : public V3SolverLowering {
         nodep->hasRandVarsUpdate(true);
 
         for (AstClass* classp = nodep; classp; classp = classp->baseClassp()) {
-            AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(classp, "new"), NodeFTask);
-            addUpdateRandVarsStmts(updatep, newp->stmtsp());
+            if (AstTask* const setupp = randSetupTaskp(classp)) {
+                addUpdateRandVarsStmts(updatep, setupp->stmtsp());
+            }
         }
+        m_updateRandVarsFuncps.emplace_back(nodep, updatep);
         return updatep;
     }
 
@@ -17790,6 +17780,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         for (AstVar* const varp : {merge.intop, merge.pathp}) addTaskPort(merge.taskp, varp);
         classp->addMembersp(merge.taskp);
         m_memberMap.insert(classp, merge.taskp);
+        // It reads the registrations of the object, which may not have run its randomize()
+        m_registrationReaderps.emplace_back(classp, merge.taskp);
         return merge;
     }
     static void addTaskPort(AstTask* taskp, AstVar* varp) {
@@ -19623,6 +19615,7 @@ public:
                     const ConstraintExprVisitor exprVisitor{
                         classp,
                         m_memberMap,
+                        m_randSetups,
                         m_staticReaches,
                         m_elementBounds,
                         m_freeBits,
@@ -19868,17 +19861,12 @@ public:
                 beginValp = newSolverCallp(genp);
             }
             if (randModeVarp) {
-                AstNodeModule* const randModeClassp = VN_AS(randModeVarp->user2p(), Class);
-                AstNodeFTask* const newp
-                    = VN_AS(m_memberMap.findMember(randModeClassp, "new"), NodeFTask);
-                UASSERT_OBJ(newp, randModeClassp, "No new() in class");
-                addSetRandMode(newp, genp, randModeVarp);
+                addSetRandMode(getCreateRandSetupTask(VN_AS(randModeVarp->user2p(), Class)), genp,
+                               randModeVarp);
             }
             if (AstVar* const staticRandModeVarp = getStaticRandModeVar(nodep)) {
                 // Wire the shared static rand_mode queue into the class generator.
-                AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(nodep, "new"), NodeFTask);
-                UASSERT_OBJ(newp, nodep, "No new() in class");
-                addSetStaticRandMode(newp, genp, staticRandModeVarp);
+                addSetStaticRandMode(getCreateRandSetupTask(nodep), genp, staticRandModeVarp);
             }
         } else {
             beginValp = new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
@@ -20234,6 +20222,7 @@ public:
         const ConstraintExprVisitor exprVisitor{
             classp,
             m_memberMap,
+            m_randSetups,
             m_staticReaches,
             m_elementBounds,
             m_freeBits,
@@ -20541,6 +20530,7 @@ public:
             randomizeFuncp->addStmtsp(elementSetupBlockp);
             ConstraintExprVisitor{classp,
                                   m_memberMap,
+                                  m_randSetups,
                                   m_staticReaches,
                                   m_elementBounds,
                                   m_freeBits,
@@ -20773,6 +20763,7 @@ public:
         VInsertionSet<AstVar*> elemArgs;  // Sized arguments whose elements are constrained
         const ConstraintExprVisitor exprVisitor{nullptr,
                                                 m_memberMap,
+                                                m_randSetups,
                                                 m_staticReaches,
                                                 m_elementBounds,
                                                 m_freeBits,
@@ -20886,6 +20877,7 @@ public:
         const std::set<std::string> memberSizePaths;
         ConstraintExprVisitor{nullptr,
                               m_memberMap,
+                              m_randSetups,
                               m_staticReaches,
                               m_elementBounds,
                               m_freeBits,
@@ -20945,11 +20937,13 @@ public:
         FileLine* const fl = classp->fileline();
         AstVar* const classGenp = SmtUtil::getRandomGenerator(classp);
         if (!classGenp) return new AstConst{fl, AstConst::WidthedValue{}, 32, 1};
-        // Register the variables as new() and randomize() do, so arrays have their current
-        // elements, and set the size variables the solver checks array sizes with
+        // Register the variables as the setup of the object and randomize() do, so arrays have
+        // their current elements, and set the size variables the solver checks array sizes with
         VInsertionSet<AstVar*> sizedArrays;
         for (AstClass* cp = classp; cp; cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
-            copyVariableRegistrations(VN_AS(m_memberMap.findMember(cp, "new"), Func), funcp);
+            if (AstTask* const setupp = randSetupTaskp(cp)) {
+                copyVariableRegistrations(setupp, funcp);
+            }
             for (AstVar* const arrVarp : m_sizeConstrainedArrays[cp]) sizedArrays.insert(arrVarp);
         }
         // Arrays with only a size constraint, and arrays of member objects, also have one

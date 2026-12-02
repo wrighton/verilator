@@ -235,6 +235,19 @@ class AssocKeysAfterNewSub extends AssocKeysAfterNew;
   endfunction
 endclass
 
+// Keys added after new() to an array constrained by a base class constraint a derived class
+// keeps, while it overrides another one naming the array
+class AssocKeysOverBase;
+  rand bit [6:0] arr[int];
+  rand bit [6:0] x;
+  constraint c1 {arr[1] < 50;}
+  constraint c2 {arr[2] inside {[60 : 70]};}
+endclass
+
+class AssocKeysOverDerived extends AssocKeysOverBase;
+  constraint c1 {x < 5;}
+endclass
+
 // Keys of a member object's array, already registered by each randomize()
 class AssocKeysOwner;
   rand AssocKeysAfterNew obj;
@@ -408,6 +421,15 @@ module t_constraint_assoc_arr_basic;
       if (keys_obj.arr.size() != 3 || keys_obj.sarr.size() != 6 || sub_obj.arr.size() != 3
           || sub_obj.sub_arr.size() != 3)
         $stop;
+    end
+    begin
+      automatic AssocKeysOverDerived over_obj = new;
+      over_obj.arr[1] = 99;
+      over_obj.arr[2] = 0;
+      success = over_obj.randomize();
+      `checkd(success, 1);
+      `checkd(over_obj.arr[2] inside {[60 : 70]}, 1'b1);
+      `checkd(over_obj.x < 5, 1'b1);
     end
     begin
       automatic AssocKeysInNew new_obj = new;
