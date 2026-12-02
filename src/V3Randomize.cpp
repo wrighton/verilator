@@ -3430,6 +3430,10 @@ class RandomizeVisitor final : public VNVisitor {
         m_implementsIface;
     VDouble0 m_statIfaceSteps;  // Statistic tracking: extends entries looked at by implementsIface
     VDouble0 m_statSolvedStamps;  // Statistic tracking: stamps of solved objects made
+    // Statistic tracking: declared rand class handles eligible to be merged into the solve of the
+    // object holding them as of a class whose merges are keyed but which does not reach itself
+    // by its handles' own classes (a static count of declarations, see mergedReachingHandle)
+    VDouble0 m_statDerivedMerged;
     const ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
     // Number of modes of each static constraint_mode array, and of each static rand_mode array
     std::unordered_map<const AstVar*, uint32_t> m_staticModeCounts;
@@ -5145,7 +5149,8 @@ class RandomizeVisitor final : public VNVisitor {
             = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
         return classRefp && varp->rand().isRandomizable()
                && m_dispatch.mergesHandle(holderp, classRefp->classp())
-               && m_dispatch.reachesItself(classRefp->classp());
+               && (m_dispatch.reachesItself(classRefp->classp())
+                   || m_dispatch.keysMerges(classRefp->classp()));
     }
     // The being-randomized flag of the objects of classp if on a cycle of rand handles
     bool classInRandHandleCycle(AstClass* classp) {
@@ -6267,6 +6272,9 @@ class RandomizeVisitor final : public VNVisitor {
                 // The object of a handle merged into this solve by its own class (see
                 // RandDispatch), also through a cycle of handles, is solved with this object
                 const bool merged = mergedReachingHandle(memberVarp, nodep);
+                if (merged && !m_dispatch.reachesItself(classRefp->classp())) {
+                    ++m_statDerivedMerged;
+                }
                 if (classRefp->classp() == nodep && !merged) {
                     const std::string why = m_dispatch.unmergedWhy(nodep);
                     memberVarp->v3warn(E_UNSUPPORTED,
@@ -7757,6 +7765,8 @@ public:
         V3Stats::addStatSum("Randomize, Interface class search steps", m_statIfaceSteps);
         V3Stats::addStatSum("Randomize, Solved object stamps", m_statSolvedStamps);
         V3Stats::addStat("Randomize, Per-instance mode array sizing tasks", m_statModeInits);
+        V3Stats::addStat("Randomize, Rand class handles eligible to merge through derived classes",
+                         m_statDerivedMerged);
     }
 };
 
