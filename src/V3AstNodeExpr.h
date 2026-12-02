@@ -1594,8 +1594,13 @@ public:
     bool isPure() override { return fromp()->isPure(); }
 };
 class AstDist final : public AstNodeExpr {
+    // Distribution constraint 'expr dist {items}'
     // @astgen op1 := exprp : AstNodeExpr
     // @astgen op2 := itemsp : List[AstDistItem]
+    // Of one the solver back-end weighs at runtime: the registration of its buckets and
+    // pieces, and the hard or soft constraint on the values of its nonzero-weight items
+    // @astgen op3 := drawsp : List[AstNodeStmt]
+    // @astgen op4 := membershipp : Optional[AstNodeExpr]
 public:
     AstDist(FileLine* fl, AstNodeExpr* exprp, AstDistItem* itemsp)
         : ASTGEN_SUPER_Dist(fl) {
