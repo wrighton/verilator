@@ -330,22 +330,59 @@ class VlSolverSession;
 // memberCall() first, and the called method takes the flag with takeMemberCall()), or a user
 // call: the outermost call, or one by a callback or other user code during a call. Every call
 // begins with enter() or enterMember() and ends with exit():
-//  * The outermost call takes a fresh stamp(), kept by all the calls within it.
-//  * A user call takes a fresh userStamp(); a member call keeps the userStamp() of the call it
-//    is in. exit() restores the userStamp() of the call it returns to.
-//  * The callback and randomization guards of the objects compare stamp(); the parts of the
-//    basic randomization of an object of a class merged by its own class compare
-//    userStamp(), so each runs once per user call, whichever handle or route reaches the object,
-//    and again for each user call, as a callback's.
+//  * A user call takes a fresh stamp(); a member call keeps the stamp() of the call it is in.
+//    exit() restores the stamp() of the call it returns to. So the guards of an object comparing
+//    stamp() run its callbacks and randomization once per user call, whichever handle or route
+//    reaches it, and again for a user call by a callback.
+//  * An object whose randomization is in progress, from its pre-randomize phase to its
+//    post-randomize phase, is marked with the stamp() of its call; a member call of a call by a
+//    callback reaching it again while that call is in progress joins it (joins()): skips its
+//    callbacks and its own solve, which the call in progress runs; a call that merged the object
+//    into its own solve may still choose its values. A call by user code, as the object's own
+//    pre_randomize() calling its randomize(), does not join, and leaves the object's once-per-call
+//    stamps of the calls it is in as they were (keep()). An object whose post-randomize phase
+//    did not run in the call that marked it, as when a holder's pre_randomize() nulls its handle,
+//    stays marked until that call returns. This is implementation-defined (IEEE 1800-2023 18.6
+//    does not define it). Randomizing one object by two threads at once is not supported.
+//  * A solve of the objects several rand class handles of an object reach, in one solve
+//    (jointBegin()), randomizes and merges each once, by its own frame, and puts back the
+//    stamps it took (jointTake()) if it fails, so a failed call leaves them to be randomized
+//    again; the frame ends before the call does, so those are put back before the stamps a
+//    call by user code kept (keep()).
 //  * Whether a call is a member call is passed from the called method's own taken flag
 //    (enterMember()), never kept between methods.
 class VlRandomizeCall final {
-    static std::atomic<uint64_t> s_calls;  // Outermost calls begun, on any thread
-    static thread_local uint32_t s_depth;  // Calls in progress
-    // Stamp of this thread's outermost call, unique over threads, so another thread's call
-    // does not take an object as randomized
-    static thread_local uint64_t s_stamp;
-    static thread_local bool s_memberCall;  // The next call is by an object holding the object
+    static std::atomic<uint64_t> s_calls;  // Calls begun, on any thread
+    // This thread's state read on each call, together so it is reached once
+    struct State final {
+        // Stamp of this thread's innermost call not made by an object holding the object,
+        // unique over threads, so another thread's call does not take an object as randomized
+        uint64_t m_stamp = 0;
+        // Stamp of this thread's outermost call in progress: the stamps of the calls in
+        // progress are from it to m_stamp, as stamps increase
+        uint64_t m_outer = 0;
+        size_t m_keptCount = 0;  // s_kept.size(), read without the vector
+        uint64_t m_joinSteps = 0;  // See joinSteps()
+        uint32_t m_depth = 0;  // Calls in progress
+        bool m_memberCall = false;  // The next call is by an object holding the object
+    };
+    static thread_local State s_st;
+    // The stamps of the calls the calls in progress are in; per thread, as the calls of each
+    // thread nest independently
+    static thread_local std::vector<uint64_t> s_stamps;
+    // A stamp of an object's once-per-call phase or part, set by a call made by user code while
+    // a call it is in had set it, put back when the inner call returns, so that the outer call
+    // does not run the phase or part again for another handle reaching the object
+    struct Kept final {
+        uint64_t* m_stampp;  // The stamp field
+        uint64_t m_stamp;  // Its value before
+        VlClassRef<VlClass> m_objp;  // Keeps the object of the field alive
+        // Stamp of the call by user code that set it: put back when that call returns, not
+        // when a call by an object holding the object within it does
+        uint64_t m_by;
+    };
+    static thread_local std::vector<Kept> s_kept;
+    static void restoreKept() VL_MT_SAFE;
     // The objects a walk of rand class handles reached, see reach()
     static thread_local std::unordered_set<const void*>* s_reachedp;
     static thread_local bool s_reachedTwice;  // The walk reached an object twice
@@ -362,29 +399,26 @@ class VlRandomizeCall final {
     // The solves in progress, innermost last, as one may run in the basic randomization of
     // the objects of another's (that of the objects of an array of rand class handles)
     static std::vector<JointFrame>& jointFrames() VL_MT_SAFE;
-    // Stamp of this thread's innermost call not made by an object holding the object, and those
-    // of the calls it is in; per thread, as the calls of each thread nest independently
-    static thread_local uint64_t s_userStamp;
-    static thread_local std::vector<uint64_t> s_userStamps;
     [[noreturn]] static void badMemberCall() VL_MT_SAFE;
     [[noreturn]] static void badExit() VL_MT_SAFE;
 
-    // A call by an object holding the object keeps the stamps of the call it is in
+    // A call by an object holding the object keeps the stamp of the call it is in
     static void enterCall(bool member) VL_MT_SAFE {
+        State& st = s_st;
         // A member call flag left set means a call was skipped after the flag was set, or reached
         // a method not taking it: it is cleared below, so the call is one by user code, as the
         // method takes it; a debug build (VL_DEBUG) stops instead
 #ifdef VL_DEBUG
-        if (VL_UNLIKELY(s_memberCall)) badMemberCall();
+        if (VL_UNLIKELY(st.m_memberCall)) badMemberCall();
 #endif
-        s_userStamps.push_back(s_userStamp);
-        if (!s_depth++) {
-            s_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
-            s_userStamp = s_stamp;
+        s_stamps.push_back(st.m_stamp);
+        if (!st.m_depth++) {
+            st.m_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+            st.m_outer = st.m_stamp;
         } else if (!member) {
-            s_userStamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+            st.m_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
         }
-        s_memberCall = false;
+        st.m_memberCall = false;
     }
 
 public:
@@ -393,23 +427,58 @@ public:
     // A call by an object holding the object, taking the member call flag
     static void enterMember() VL_MT_SAFE { enterCall(true); }
     static void exit() VL_MT_SAFE {
-        if (VL_UNLIKELY(s_userStamps.empty())) {  // Pairs with an enter()
+        if (VL_UNLIKELY(s_stamps.empty())) {  // Pairs with an enter()
 #ifdef VL_DEBUG
             badExit();
 #endif
             return;
         }
-        --s_depth;
-        s_userStamp = s_userStamps.back();
-        s_userStamps.pop_back();
+        State& st = s_st;
+        --st.m_depth;
+        const uint64_t exited = st.m_stamp;
+        st.m_stamp = s_stamps.back();
+        s_stamps.pop_back();
+        // Only calls by user code keep stamps (Kept::m_by), so only their returns put them back
+        if (VL_UNLIKELY(st.m_keptCount) && st.m_stamp != exited) restoreKept();
     }
-    static uint64_t stamp() VL_MT_SAFE { return s_stamp; }
-    // Of the innermost call not made by an object holding the object, as a call by a callback
-    static uint64_t userStamp() VL_MT_SAFE { return s_userStamp; }
-    static void memberCall() VL_MT_SAFE { s_memberCall = true; }
+    static uint64_t stamp() VL_MT_SAFE { return s_st.m_stamp; }
+    // Whether a call reaching an object marked with the stamp of a call joins its randomization
+    // in progress: marked by another call this call is in, still in progress (see V3Randomize's
+    // OnceGuard); a mark of a call no longer in progress does not join. The stamps of the calls
+    // in progress on this thread, calls by objects holding the objects included, never decrease
+    // from the outermost one, so they are searched by halves, as stamps of calls no longer in
+    // progress may be within their range
+    static bool joins(uint64_t mark) VL_MT_SAFE {
+        // Not of a call in progress: before the outermost one, or this one or later
+        State& st = s_st;
+        if (VL_LIKELY(mark < st.m_outer || mark >= st.m_stamp)) return false;
+        size_t lo = 0;
+        size_t hi = s_stamps.size();
+        while (lo < hi) {
+            ++st.m_joinSteps;
+            const size_t mid = lo + (hi - lo) / 2;
+            if (s_stamps[mid] < mark) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo < s_stamps.size() && s_stamps[lo] == mark;
+    }
+    // Steps of the searches of joins() on this thread, for tests of their cost
+    static uint64_t joinSteps() VL_MT_SAFE { return s_st.m_joinSteps; }
+    // Before a once-per-call stamp of objp is set, when joins(stamp), so it is the stamp of a
+    // call this call is in: put it back when this call returns (see Kept)
+    template <typename T_Class>
+    static void keep(uint64_t& stamp, const VlClassRef<T_Class>& objp) VL_MT_SAFE {
+        s_kept.push_back({&stamp, stamp, objp, s_st.m_stamp});
+        ++s_st.m_keptCount;
+    }
+    static void memberCall() VL_MT_SAFE { s_st.m_memberCall = true; }
     static bool takeMemberCall() VL_MT_SAFE {
-        const bool taken = s_memberCall;
-        s_memberCall = false;
+        State& st = s_st;
+        const bool taken = st.m_memberCall;
+        st.m_memberCall = false;
         return taken;
     }
     // A walk of the objects of rand class handles, from an object randomizing them each by its
@@ -435,14 +504,14 @@ public:
     // Whether the object of the stamp of randomization stampr is randomized in the solve, not
     // in the call already: then it takes the stamp of the call
     static bool jointTake(uint64_t& stampr) VL_MT_SAFE {
-        if (stampr == s_stamp) return false;
+        if (stampr == s_st.m_stamp) return false;
         jointMark(stampr);
         return true;
     }
     // Give stampr, of an object solved in the solve, the stamp of the call
     static void jointMark(uint64_t& stampr) VL_MT_SAFE {
         jointFrames().back().stamps.emplace_back(&stampr, stampr);
-        stampr = s_stamp;
+        stampr = s_st.m_stamp;
     }
     // Whether part 'part' of the basic randomization of objp runs: once in such a solve, else
     // always
