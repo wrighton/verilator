@@ -14028,40 +14028,44 @@ class AssertNfaVisitor final : public VNVisitor {
     }
 
     // A weak 'always b' of a boolean b holds while b holds, as the weak 'b until 0' (IEEE
-    // 1800-2023 16.12.11, 16.12.12), so is lowered so as the consequent of an implication, and
-    // 'always [1:$] b' as the property as '1 |=> b until 0', whose attempts each wait as one
-    // thread, so their failures are counted for each (16.14.1)
-    static void alwaysAsUntil(AstPropSpec* specp) {
-        const auto boolAlwaysp = [](AstNode* nodep, int lo) -> AstPropAlways* {
-            AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways);
+    // 1800-2023 16.12.11, 16.12.12), and 'always [m:$] b' as 'b until 0' from m ticks on, as
+    // m implications '1 |=> ...' around it, so they are lowered so, as the consequent of an
+    // implication, and from 1 tick on as the property, whose attempts each wait as one thread,
+    // so their failures are counted for each (16.14.1)
+    void alwaysAsUntil(AstPropSpec* specp) {
+        // The lower bound of such an always, or -1
+        const auto boolAlwaysLo = [](AstNode* nodep) -> int {
+            const AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways);
             // cppcheck-suppress knownConditionTrueFalse // m_isStrong set by the constructor
             if (!alwaysp || alwaysp->isStrong() || !VN_IS(alwaysp->hiBoundp(), Unbounded)
                 || !isBoolean(alwaysp->propp())) {
-                return nullptr;
+                return -1;
             }
             const AstConst* const loConstp = VN_CAST(alwaysp->loBoundp(), Const);
-            if (!loConstp || loConstp->toUInt() != static_cast<uint32_t>(lo)) return nullptr;
-            return alwaysp;
+            // A bound past this many ticks keeps the always as it is
+            constexpr uint32_t maxLo = 256;
+            if (!loConstp || loConstp->toUInt() > maxLo) return -1;
+            return static_cast<int>(loConstp->toUInt());
         };
-        const auto newUntilp = [](AstPropAlways* alwaysp) {
+        const auto replace = [&](AstPropAlways* alwaysp) {
             FileLine* const flp = alwaysp->fileline();
-            return new AstUntil{flp, alwaysp->propp()->unlinkFrBack(),
-                                new AstConst{flp, AstConst::BitFalse{}}, false, false};
+            const uint32_t lo = VN_AS(alwaysp->loBoundp(), Const)->toUInt();
+            AstNodeExpr* newp
+                = new AstUntil{flp, alwaysp->propp()->unlinkFrBack(),
+                               new AstConst{flp, AstConst::BitFalse{}}, false, false};
+            for (uint32_t i = 0; i < lo; ++i) {
+                newp
+                    = new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}}, newp, false};
+                newp->dtypeSetBit();
+            }
+            alwaysp->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(alwaysp), alwaysp);
         };
         if (AstImplication* const implp = VN_CAST(specp->propp(), Implication)) {
             if (implp->isFollowedBy() || !isBoolean(implp->lhsp())) return;
-            if (AstPropAlways* const alwaysp = boolAlwaysp(implp->rhsp(), 0)) {
-                alwaysp->replaceWith(newUntilp(alwaysp));
-                VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
-            }
-        } else if (AstPropAlways* const alwaysp = boolAlwaysp(specp->propp(), 1)) {
-            FileLine* const flp = alwaysp->fileline();
-            AstNodeExpr* const untilp = newUntilp(alwaysp);
-            AstImplication* const newp
-                = new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}}, untilp, false};
-            newp->dtypeSetBit();
-            alwaysp->replaceWith(newp);
-            VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+            if (boolAlwaysLo(implp->rhsp()) >= 0) replace(VN_AS(implp->rhsp(), PropAlways));
+        } else if (boolAlwaysLo(specp->propp()) >= 1) {
+            replace(VN_AS(specp->propp(), PropAlways));
         }
     }
     // True if m_alwaysp has a blocking timing control or another event control, found once per
