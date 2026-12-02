@@ -12,6 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt')
 test.enable_tsan()
 
+# t_dpi_export_mt_other.v is a second model, verilated on its own
 other_prefix = "V" + test.name + "_other"
 other_dir = os.path.abspath(test.obj_dir + "/other")
 test.mkdir_ok(other_dir)
