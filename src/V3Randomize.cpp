@@ -892,10 +892,24 @@ class RandomizeMarkVisitor final : public VNVisitor {
         m_inStdWith = false;
     }
 
+    // A comparison of class handles, as 'p != null' of a constraint, compares their values,
+    // which the solver does not choose, even when p is a rand handle
+    static bool isHandleCompare(const AstNodeExpr* nodep) {
+        if (!VN_IS(nodep, Eq) && !VN_IS(nodep, Neq) && !VN_IS(nodep, EqCase)
+            && !VN_IS(nodep, NeqCase)) {
+            return false;
+        }
+        const auto isHandle = [](const AstNodeExpr* opp) {
+            if (const AstConst* const constp = VN_CAST(opp, Const)) return constp->num().isNull();
+            return VN_IS(opp->dtypep()->skipRefp(), ClassRefDType);
+        };
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        return isHandle(biopp->lhsp()) && isHandle(biopp->rhsp());
+    }
     void visit(AstNodeExpr* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(anyOpRandDependent(nodep));
+        nodep->user1(!isHandleCompare(nodep) && anyOpRandDependent(nodep));
     }
     void visit(AstArg* nodep) override {
         iterateChildrenConst(nodep);
