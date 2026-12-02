@@ -11,8 +11,9 @@
 
 // A match item of the first step of an attempt runs once for the attempt (IEEE 1800-2023 16.10),
 // also when the step is checked more than once, e.g. to advance and to reject, as does one of the
-// first step of a consequent, for an attempt whose antecedent matches. A match item does not
-// change the matching, so each property passes and fails as its twin without it.
+// first step of a consequent, also starting on a later tick, for an attempt whose antecedent
+// matches and is not disabled then. A match item does not change the matching, so each property
+// passes and fails as its twin without it.
 
 /* verilator lint_off SIDEEFFECT */
 /* verilator lint_off IGNOREDRETURN */
@@ -30,17 +31,20 @@ module t;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
   end
 
-  int calls[9];
-  int passes[4];
-  int fails[4];
-  int twin_passes[4];
-  int twin_fails[4];
+  int calls[12];
+  int passes[5];
+  int fails[5];
+  int twin_passes[5];
+  int twin_fails[5];
   int attempts = 0;
   int attempts_b = 0;
   int attempts_en = 0;
   int attempts_ena = 0;
   int attempts_a = 0;
   int attempts_bc = 0;
+  int attempts_pb = 0;
+  int attempts_pbc = 0;
+  bit pb = 0;
   function automatic bit fin(int k);
     ++calls[k];
     return 1;
@@ -64,7 +68,10 @@ module t;
       if (en && a) ++attempts_ena;
       if (a) ++attempts_a;
       if (b && c) ++attempts_bc;
+      if (pb) ++attempts_pb;
+      if (pb && c) ++attempts_pbc;
     end
+    pb <= b;
   end
 
   assert property (@(posedge clk) disable iff (cyc > 200) s_first(0))
@@ -88,6 +95,12 @@ module t;
   else;
   assert property (@(posedge clk) disable iff (cyc > 200) a |-> (1, fin(8)) ##1 b) ++passes[3];
   else ++fails[3];
+  assert property (@(posedge clk) disable iff (cyc > 200) b |=> (1, fin(9)) ##1 c)
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) b ##1 c |-> (1, fin(10)) ##1 1)
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) b |=> (1, fin(11)) ##1 a) ++passes[4];
+  else ++fails[4];
   // Each operand runs its match item, also when both are of one sequence
   assert property (@(posedge clk) disable iff (cyc > 200) s_or or s_or)
   else;
@@ -101,6 +114,8 @@ module t;
   else ++twin_fails[2];
   assert property (@(posedge clk) disable iff (cyc > 200) a |-> 1 ##1 b) ++twin_passes[3];
   else ++twin_fails[3];
+  assert property (@(posedge clk) disable iff (cyc > 200) b |=> 1 ##1 a) ++twin_passes[4];
+  else ++twin_fails[4];
 
   initial begin
     repeat (203) @(negedge clk);
@@ -114,8 +129,11 @@ module t;
     `checkd(calls[6], attempts_b);
     `checkd(calls[7], attempts_bc);
     `checkd(calls[8], attempts_a);
+    `checkd(calls[9], attempts_pb);
+    `checkd(calls[10], attempts_pbc);
+    `checkd(calls[11], attempts_pb);
     `checkd(calls_or, 2 * attempts);
-    for (int i = 0; i < 4; ++i) begin
+    for (int i = 0; i < 5; ++i) begin
       `checkd(passes[i], twin_passes[i]);
       `checkd(fails[i], twin_fails[i]);
     end
