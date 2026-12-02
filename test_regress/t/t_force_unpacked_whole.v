@@ -26,6 +26,29 @@ module t;
   // A nested pattern
   logic [6:0] mn[2][0:1];
 
+  // A function returning an unpacked array, whose force follows its operand
+  typedef logic [6:0] gen_t[2];
+  gen_t mg;
+  logic [6:0] mga = 7'h3;
+  function automatic gen_t gen(logic [6:0] v);
+    gen_t r;
+    r[0] = v + 7'h1;
+    r[1] = v + 7'h2;
+    return r;
+  endfunction
+  initial begin
+    force mg = gen(mga);
+    #1;
+    `checkh({mg[0], mg[1]}, {7'h4, 7'h5});
+    mga = 7'h10;
+    #1;
+    `checkh({mg[0], mg[1]}, {7'h11, 7'h12});
+    release mg;
+    mga = 7'h20;
+    #1;
+    `checkh({mg[0], mg[1]}, {7'h11, 7'h12});
+  end
+
   // A pattern default of another width than the element is converted to the element type, as
   // by a size cast (IEEE 1800-2023 10.9.1, 6.24.1), and its force follows its operands
   logic [7:0] pdx = 8'h0;
