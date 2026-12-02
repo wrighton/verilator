@@ -1655,6 +1655,13 @@ public:
     void table_begin(int indexWidth, int valueWidth, bool positional, uint8_t needs);
     void table_entry(const std::string& key, std::string value);
     std::string table_end(const std::string& otherwise);
+    // Name the 'width'-bit term 'text', which needs what 'needs' says, as a table of no
+    // parameter, so a term many constraints repeat is written once
+    std::string table_term(int width, uint8_t needs, const std::string& text) {
+        m_tableBuilders.push_back(
+            TableBuilder{"() (_ BitVec " + std::to_string(width) + ") ", 0, false, needs, {}, {}});
+        return table_end(text);
+    }
     // Name the tables of an object merged into 'into' (see merge_nested) apart from the tables
     // of 'into' and of the other objects merged into it
     void table_prefix_from(VlRandomizerState& into);
@@ -2045,6 +2052,7 @@ public:
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
+    VL_RANDOMIZER_FORWARD(table_term)
     VL_RANDOMIZER_FORWARD(termVarName)
     VL_RANDOMIZER_FORWARD(unique_domain)
     VL_RANDOMIZER_FORWARD(unique_range)
