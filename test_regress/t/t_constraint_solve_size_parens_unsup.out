@@ -1,10 +1,7 @@
-%Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:36:14: Unsupported: disable soft of other than a variable, an object member or the size() of a random dynamic array or queue.
-   36 |     n > 0 -> disable soft fa[2];
-      |              ^~~~~~~
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:27:26: Unsupported: solve...before of this selection of a variable or its size.
    27 |     solve n before dd[1].size();
       |                          ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:28:25: Unsupported: solve...before of this selection of a variable or its size.
    28 |     solve n before st.q.size();
       |                         ^~~~
@@ -29,4 +26,7 @@
 %Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:35:5: Unsupported: disable soft of other than a variable, an object member or the size() of a random dynamic array or queue.
    35 |     disable soft nd.size();
       |     ^~~~~~~
+%Error-UNSUPPORTED: t/t_constraint_solve_size_parens_unsup.v:36:14: Unsupported: disable soft of other than a variable, an object member or the size() of a random dynamic array or queue.
+   36 |     n > 0 -> disable soft fa[2];
+      |              ^~~~~~~
 %Error: Exiting due to
