@@ -694,6 +694,7 @@ private:
 
 // Constructed before main(), so nothing here may touch the thread context
 static VlSolverSession s_solverSession;
+thread_local std::vector<VlRandomizer::InlineCall> VlRandomizer::s_inlineCalls;
 
 // One solver transaction; the caller holds the session mutex
 class VlSolverTxn final {
@@ -978,7 +979,55 @@ bool VlRandomizer::hasFrozenVar() const {
 
 bool VlRandomizer::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rngr, true); }
 
-bool VlRandomizer::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
+bool VlRandomizer::next(VlRNGReseeds& rngr) {
+    InlineCall* const callp = inlineCallp();
+    if (callp) callp->kept.clear();
+    const bool ok = nextRandomize(rngr, false);
+    if (callp && ok) ++callp->solves;
+    return ok;
+}
+
+void VlRandomizer::setSolved(const VlRandomVar& var, const std::string& idx,
+                             const std::string& value) {
+    var.set(idx, value);
+    InlineCall* const callp = inlineCallp();
+    if (callp && callp->names.count(var.name())) callp->kept.emplace_back(var.name(), idx, value);
+}
+
+void VlRandomizer::inline_vars_begin() {
+    InlineCall& callr = *inlineCallp();
+    callr.before.clear();
+    for (const auto& var : m_vars) callr.before.insert(var.second.get());
+    callr.hardNames = m_constraintVarNames.size();
+}
+
+void VlRandomizer::inline_vars_end() {
+    InlineCall& callr = *inlineCallp();
+    for (const auto& var : m_vars) {
+        if (!callr.before.count(var.second.get())) {
+            callr.added.insert(var.first);
+            callr.names.insert(var.first);
+        }
+    }
+    callr.before.clear();
+    for (size_t i = callr.hardNames; i < m_constraintVarNames.size(); ++i) {
+        callr.names.insert(m_constraintVarNames[i]);
+    }
+}
+
+void VlRandomizer::release_inline(bool ok) {
+    const InlineCall& callr = s_inlineCalls.back();
+    if (ok) {
+        const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+        for (const auto& kept : callr.kept) {
+            const VlRandomVar& varr = *m_vars.at(std::get<0>(kept));
+            if (varr.dimension() > 0) varr.setArrayInfo(arrVarsp);
+            varr.set(std::get<1>(kept), std::get<2>(kept));
+        }
+    }
+    for (const std::string& name : callr.added) m_vars.erase(name);
+    s_inlineCalls.pop_back();
+}
 
 bool VlRandomizer::nextRandomize(VlRNGReseeds& rngr, bool checkOnly) {
     // No rand variables: randomize() still checks the constraints (IEEE 1800-2023 18.11.1)
@@ -1221,9 +1270,9 @@ void VlRandomizer::writeBackWitness(const Witness& witness) {
                 std::ostringstream idxStream;
                 idxStream << "#x" << std::hex << std::setw(8) << std::setfill('0')
                           << elemEntry.first;
-                varp->set(idxStream.str(), elemEntry.second);
+                setSolved(*varp, idxStream.str(), elemEntry.second);
             } else {
-                varp->set("", elemEntry.second);
+                setSolved(*varp, "", elemEntry.second);
             }
         }
     }
@@ -1765,7 +1814,7 @@ bool VlRandomizer::parseModel(std::istream& is, size_t requested) {
         return false;
     }
     for (const auto& entry : staged)
-        std::get<0>(entry)->set(std::get<1>(entry), std::get<2>(entry));
+        setSolved(*std::get<0>(entry), std::get<1>(entry), std::get<2>(entry));
     return true;
 }
 

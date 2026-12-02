@@ -34,6 +34,7 @@
 #include <ostream>
 #include <set>
 #include <sstream>
+#include <tuple>
 #include <unordered_set>
 
 //=============================================================================
@@ -265,6 +266,23 @@ class VlRandomizer VL_NOT_FINAL {
         m_constraints_line;  // fileline content of the constraint for unsat constraints
     std::vector<std::string> m_softConstraints;  // Soft constraints
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
+    // A 'randomize() with' call through a handle of a class that classes sizing arrays extend,
+    // which the object's own randomize() solves, its constraint setups running the call's setup
+    // (see inline_begin). Per thread and call, so an object holds nothing for it.
+    struct InlineCall final {
+        const VlRandomizer* ownerp;  // Generator of the object randomized
+        IData site;  // The call's site, whose setup the setups of the object's class run
+        std::vector<const void*> captures;  // The values the call captures, see inline_load
+        std::set<std::string> names;  // Variables its constraints name, or only it registers
+        // Their solution: name, index and value, see release_inline
+        std::vector<std::tuple<std::string, std::string, std::string>> kept;
+        std::set<std::string> added;  // Variables only the call's setup registers
+        std::unordered_set<const VlRandomVar*> before;  // Registrations before the call's setup
+        size_t hardNames;  // Size of m_constraintVarNames before the call's setup
+        uint32_t solves;  // Solves that succeeded in the call
+        bool resized;  // The sizes are solved and resized, see inline_resize
+    };
+    static thread_local std::vector<InlineCall> s_inlineCalls;  // In progress, innermost last
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
     std::set<std::string> m_disabledVars;  // Variables with rand_mode off (skip write-back)
@@ -376,6 +394,14 @@ class VlRandomizer VL_NOT_FINAL {
                           const std::vector<std::string>& layerVars,
                           std::map<std::string, std::string>& solvedValuesr);
     bool readPhaseValues(VlSolverSession& sess, std::map<std::string, std::string>& solvedValuesr);
+    // The 'randomize() with' call this generator solves, if any
+    InlineCall* inlineCallp() {
+        return !s_inlineCalls.empty() && s_inlineCalls.back().ownerp == this
+                   ? &s_inlineCalls.back()
+                   : nullptr;
+    }
+    // Write a solved value, kept if the call's constraints name its variable
+    void setSolved(const VlRandomVar& var, const std::string& idx, const std::string& value);
     bool parsePhaseValues(std::istream& is, std::map<std::string, std::string>& solvedValuesr);
 
 public:
@@ -962,6 +988,49 @@ public:
     }
     void disable_soft(const std::string& varName);
     void clearConstraints();
+    // Start a 'randomize() with' call of site 'site' through a handle of a class that classes
+    // sizing arrays extend, which the object's own randomize() solves, its constraint setups
+    // running the call's setup (IEEE 1800-2023 18.5.2, 18.7)
+    void inline_begin(IData site) {
+        s_inlineCalls.push_back(InlineCall{this, site, {}, {}, {}, {}, {}, 0, 0, false});
+    }
+    // Capture a value of the call, which lives until release_inline()
+    template <typename T>
+    void inline_capture(const T& value) {
+        s_inlineCalls.back().captures.push_back(&value);
+    }
+    // The call's site, or 0 outside of one
+    IData inline_site() {
+        const InlineCall* const callp = inlineCallp();
+        return callp ? callp->site : 0;
+    }
+    // The methods below up to inline_sized() are called only from the call's setup branch,
+    // which runs only when inline_site() names a call of this generator: inlineCallp() is set
+    // The call's captured value 'index', for its setup
+    template <typename T>
+    void inline_load(IData index, T& valuer) {
+        valuer = *static_cast<const T*>(inlineCallp()->captures[index]);
+    }
+    // Around the call's setup, so the variables its constraints name, and those only it
+    // registers, are known
+    void inline_vars_begin();
+    void inline_vars_end();
+    // The object's randomization solved the sizes and resized its arrays, but has no solve
+    // after it, so it runs again for the call to resize its arrays and solve with them
+    void inline_resize() { s_inlineCalls.back().resized = true; }
+    // Whether the sizes are solved, so the call's setup resizes its arrays and pins their sizes
+    bool inline_sized() {
+        const InlineCall* const callp = inlineCallp();
+        return callp->solves > 0 || callp->resized;
+    }
+    // Pin size variable 'name' of an array the call's constraints read, if registered
+    void inline_pin(const char* name, int width, uint64_t value) {
+        if (m_vars.count(name)) pin_var(name, width, value);
+    }
+    // End the call; if ok, it succeeded, so the variables its constraints name get their
+    // solution back, as the object's randomization randomizes variables its own constraints do
+    // not solve after its solve. Those only the call registers are unregistered.
+    void release_inline(bool ok);
     void clearAll();  // Clear both constraints and variables
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void solveBefore(const std::string& beforeName,
