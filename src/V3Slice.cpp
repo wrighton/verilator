@@ -60,9 +60,9 @@ class SliceVisitor final : public VNVisitor {
     VDouble0 m_statSliceElementSkips;  // Statistic tracking
     VDouble0 m_statRhsReadOnce;  // Statistic tracking
     VDouble0 m_statRhsLocals;  // Statistic tracking
+    V3SharedTmps m_cvtTmps{"__VsliceCvt", VVarType::MODULETEMP};  // Converted slice sources
     V3SharedTmps m_rhsTmps{"__VsliceRhs", VVarType::BLOCKTEMP};  // Sources of split assignments
     size_t m_localNum = 0;  // Number of the next source variable local to a function or fork item
-    V3SharedTmps m_cvtTmps{"__VsliceCvt", VVarType::MODULETEMP};  // Converted slice sources
 
     // STATE - for current visit position (use VL_RESTORER)
     AstScope* m_scopep = nullptr;  // Current scope
@@ -383,18 +383,17 @@ class SliceVisitor final : public VNVisitor {
         if (VN_IS(stp, CvtQueueToUnpack) && !lhsSlice) return false;
         if (VN_IS(stp, CReset)) return false;
 
-        // Any isSc variables must be expanded regardless of --fno-slice. So must an array
-        // constructor target (e.g. an output port connected to '{a, b}), as it has no whole
-        // array representation that could be assigned.
+        // Any isSc variables must be expanded regardless of --fno-slice, as must an array
+        // pattern lvalue (e.g. an output port connection), which is not an lvalue in C++
         const bool hasSc
             = nodep->exists([&](const AstVarRef* refp) -> bool { return refp->varp()->isSc(); });
         const bool consLhs = VN_IS(nodep->lhsp(), ConsArray);
         // V3Force forces the elements of an unpacked array, so a force is expanded too
         const bool force = VN_IS(nodep, AssignForce);
-        // Slicing would evaluate an impure side once per element, or wait for an
+        // Slicing would evaluate a side that is not repeatable once per element, or wait for an
         // intra-assignment timing control once per element, so copy the whole array, unless
         // writing a slice, which is only done element by element
-        const bool impure = !nodep->lhsp()->isPure() || !nodep->rhsp()->isPure();
+        const bool impure = !nodep->lhsp()->isRepeatable() || !nodep->rhsp()->isRepeatable();
         if (!hasSc && !lhsSlice && !consLhs
             && (impure || (!force && (!v3Global.opt.fSlice() || nodep->timingControlp())))) {
             m_okConsArray = true;  // VL_RESTORER in visit(AstNodeAssign)
@@ -503,6 +502,7 @@ class SliceVisitor final : public VNVisitor {
         m_forkItemp = nodep;
         iterateChildren(nodep);
     }
+
     void visit(AstNodeAssign* nodep) override {
         // Called recursively on newly created assignments
         if (nodep->user1SetOnce()) return;  // Process once
@@ -512,14 +512,6 @@ class SliceVisitor final : public VNVisitor {
         VL_RESTORER(m_okConsArray);  // Set in assignOptimize
         m_assignError = false;
         m_assignp = nodep;
-        if (VN_IS(nodep->rhsp(), ConsArray)
-            && !VN_IS(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType)) {
-            // V3Task updates the value of a call in a force from the whole right-hand side
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: force of an unpacked array by a pattern "
-                                         "with function calls.");
-            VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
-            return;
-        }
         if (assignOptimize(nodep) || assignConsStruct(nodep)) return;
         // Not sliced, so an array value below, e.g. formatted or the receiver of an array
         // method, is assigned or consumed whole
