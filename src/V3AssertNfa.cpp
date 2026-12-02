@@ -12957,7 +12957,8 @@ class AssertNfaVisitor final : public VNVisitor {
     // The antecedent, owned by the caller, of the implication of parts with the antecedents of
     // the implications of booleans in its consequent joined to its own, as `(a ##0 c) |-> q` for
     // `a |-> (c |-> q)` and `(a ##1 c) |-> q` for `a |=> (c |-> q)`, vacuous as either antecedent
-    // has no match (IEEE 1800-2023 16.12.7, 16.14.8); and in flatr the conditions of the aborts
+    // has no match (IEEE 1800-2023 16.12.7, 16.14.8), under the aborts also of booleans in fixed
+    // cycle delays, tick by tick, see booleanTicks; and in flatr the conditions of the aborts
     // among them, nested at one point, which end an attempt of their operand on a tick a
     // condition holds, from its start (16.12.14). The implications under the aborts join as a
     // sequence, from the start of the aborts, of the conjunction of the antecedents of each tick,
@@ -12988,17 +12989,29 @@ class AssertNfaVisitor final : public VNVisitor {
                 continue;
             }
             const AstImplication* const implp = VN_CAST(bodyp, Implication);
-            if (!implp || implp->isFollowedBy() || !isBoolean(implp->lhsp())) break;
+            if (!implp || implp->isFollowedBy()) break;
             FileLine* const iflp = implp->fileline();
-            AstNodeExpr* const condp = implp->lhsp()->cloneTreePure(false);
+            // Under the aborts, an antecedent of booleans in fixed cycle delays joins as its
+            // ticks, as `(c ##1 d) |-> q` is `c |=> (d |-> q)` (IEEE 1800-2023 16.12.7)
+            std::vector<AstNodeExpr*> condps;
+            if (isBoolean(implp->lhsp())) {
+                condps.push_back(implp->lhsp()->cloneTreePure(false));
+            } else if (flatr.aborts.empty() || !booleanTicks(implp->lhsp(), condps)) {
+                for (AstNodeExpr* const condp : condps) {
+                    if (condp) VL_DO_DANGLING(condp->deleteTree(), condp);
+                }
+                break;
+            }
             if (!flatr.aborts.empty()) {
-                if (tickps.empty() || !overlapped) {
-                    tickps.push_back(condp);
-                } else {
-                    tickps.back() = new AstLogAnd{iflp, tickps.back(), condp};
-                    tickps.back()->dtypeSetBit();
+                for (size_t i = 0; i < condps.size(); ++i) {
+                    if (tickps.empty() || i != 0 || !overlapped) {
+                        tickps.push_back(condps[i]);
+                    } else {
+                        tickps.back() = andTicks(iflp, tickps.back(), condps[i]);
+                    }
                 }
             } else {
+                AstNodeExpr* const condp = condps.front();
                 if (!flatp) flatp = parts.triggerExprp->cloneTreePure(false);
                 AstDelay* const delayp
                     = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
@@ -13025,8 +13038,7 @@ class AssertNfaVisitor final : public VNVisitor {
             for (auto it = std::next(tickps.rbegin()); it != tickps.rend(); ++it) {
                 AstNodeExpr* const notCondp = new AstLogNot{flp, newFlatAbortCondp(flp, flatr)};
                 notCondp->dtypeSetBit();
-                AstNodeExpr* const tickp = new AstLogAnd{flp, *it, notCondp};
-                tickp->dtypeSetBit();
+                AstNodeExpr* const tickp = andTicks(flp, *it, notCondp);
                 AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1U}, true};
                 AstNodeExpr* const nextp = new AstSExpr{flp, tickp, delayp, seqp};
                 nextp->dtypeSetBit();
@@ -13040,6 +13052,52 @@ class AssertNfaVisitor final : public VNVisitor {
         bodyr = bodyp;
         overlappedr = overlapped;
         return flatp;
+    }
+    // The conjunction of two antecedents of a tick, owned, either a nullptr for a tick of 1
+    static AstNodeExpr* andTicks(FileLine* flp, AstNodeExpr* lhsp, AstNodeExpr* rhsp) {
+        if (!lhsp) return rhsp;
+        if (!rhsp) return lhsp;
+        AstNodeExpr* const andp = new AstLogAnd{flp, lhsp, rhsp};
+        andp->dtypeSetBit();
+        return andp;
+    }
+    // The ticks of a sequence of booleans in cycle delays of a fixed number of ticks, each the
+    // conjunction of its booleans, a nullptr for a tick of none, appended to ticksr, owned by
+    // the caller, as `c`, nullptr, `d` for `c ##2 d`; or false if it is not such a sequence
+    static bool booleanTicks(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& ticksr) {
+        FileLine* const flp = nodep->fileline();
+        if (isBoolean(nodep)) {
+            ticksr.push_back(nodep->cloneTreePure(false));
+            return true;
+        }
+        AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        const AstConst* const cyclesp = delayp ? VN_CAST(delayp->lhsp(), Const) : nullptr;
+        if (!cyclesp || delayp->isRangeDelay() || delayp->throughoutp()) return false;
+        if (sexprp->preExprp()) {
+            if (!booleanTicks(sexprp->preExprp(), ticksr)) return false;
+        } else {
+            // A leading delay starts on the tick of the sequence's start
+            ticksr.push_back(nullptr);
+        }
+        const uint32_t cycles = cyclesp->toUInt();
+        for (uint32_t i = 1; i < cycles; ++i) ticksr.push_back(nullptr);
+        std::vector<AstNodeExpr*> nextps;
+        if (!booleanTicks(sexprp->exprp(), nextps)) {
+            for (AstNodeExpr* const tickp : nextps) {
+                if (tickp) VL_DO_DANGLING(tickp->deleteTree(), tickp);
+            }
+            return false;
+        }
+        auto it = nextps.begin();
+        if (cycles == 0) {
+            // Joined to the tick before
+            AstNodeExpr* const firstp = *it;
+            ++it;
+            ticksr.back() = andTicks(flp, ticksr.back(), firstp);
+        }
+        ticksr.insert(ticksr.end(), it, nextps.end());
+        return true;
     }
     // True if an implication's antecedent has matches after a wait of varying length, or a
     // consecutive repetition with an empty match, as a written-out first_match of a ranged
