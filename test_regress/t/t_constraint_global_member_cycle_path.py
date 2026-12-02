@@ -18,10 +18,10 @@ test.compile(verilator_flags2=['--stats'])
 
 test.execute()
 
-# A clone per object a constraint selects through or reaches first: a.ca, a.b.cb and a.b.a.ca
-# into Back and into With (for both of its 'with' calls); those and a.b.a.b.cb into Deep;
-# a.ca and a.b.cb into Near; and b.cb into CycA and a.ca into CycB, which declare globally
-# constrained members
-test.file_grep(test.stats, r'Randomize, Member object constraints cloned\s+(\d+)', 14)
+# The objects of a cycle of classes are merged into the solve by their own classes, each once,
+# not cloned: CycA and CycB reach themselves through rand class handles (see RandDispatch)
+test.file_grep(test.stats, r'Randomize, Member object constraints cloned\s+(\d+)', 0)
+test.file_grep(test.stats, r'Randomize, Merged rand class handles\s+(\d+)', 6)
+test.file_grep(test.stats, r'Randomize, Classes merging objects of their own class\s+(\d+)', 2)
 
 test.passes()
