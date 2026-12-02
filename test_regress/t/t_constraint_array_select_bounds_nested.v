@@ -10,8 +10,7 @@
 // verilog_format: on
 
 // An element of a dynamic array or queue reached through a class handle, or selected from
-// another array, reads zero out of range of a random index (IEEE 1800-2023 7.4.6), and is an
-// evaluation error out of range of a state index (IEEE 1800-2023 18.5.12)
+// another array, reads zero out of range (IEEE 1800-2023 7.4.6)
 
 class Inner;
   rand bit [7:0] d[];
@@ -80,8 +79,7 @@ module t;
       automatic int want = n / 5;
       o.s = n % 5;
       randomize_result = o.randomize() with { j == want; };
-      `checkh(randomize_result, int'(o.s < 2));
-      if (randomize_result == 0) continue;
+      `checkh(randomize_result, 1);
       `checkh(o.yh, o.j < 2 ? o.h.d[o.j] : 8'h0);
       `checkh(o.ym, o.j < 2 ? o.m[0][o.j] : 8'h0);
       `checkh(o.ydd, o.j < 2 ? o.dd[1][o.j] : 8'h0);

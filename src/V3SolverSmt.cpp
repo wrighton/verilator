@@ -148,6 +148,9 @@ class ConstraintExprVisitor final : public VNVisitor {
     // AstVar::user3() -> bool. Handled in constraints
     // AstNodeExpr::user1()    -> bool. Depending on a randomized variable
     // AstMemberRef::user2p()  -> AstNodeModule*. Pointer to containing module
+    // AstCond::user2()        -> bool. Of an if-else, whose condition is a guard condition
+    // AstLogIf::user2()       -> bool. A constraint implication, whose antecedent is a guard
+    //                            condition, not an implication in an expression
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
     AstClass* const m_classp;  // Class being processed
@@ -182,14 +185,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         std::vector<std::pair<std::string, AstNodeExpr*>> lets;
     };
     SelGuards* m_selGuardsp = nullptr;  // Those of the integral element select being translated
-    // Conditions, as solver terms, that state indices of arrays whose sizes are solved with them
-    // are in range, which the constraint being translated requires (IEEE 1800-2023 18.5.12)
-    std::vector<AstNodeExpr*> m_rangeRequiredps;
-    // Bool solver terms of the guards with random variables the expression is under, which hold
-    // where it is read (see pushSmtGuard)
-    std::vector<AstNodeExpr*> m_smtGuardps;
-    // Solver names a condition lowered again records, which its own lowering records too
-    std::set<std::string> m_relowerVars;
+    // Translating the condition of a guard, whose reads of elements at invalid indices are
+    // evaluation errors (see newRangeReadTextp)
+    bool m_inGuardCondition = false;
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
@@ -564,11 +562,13 @@ class ConstraintExprVisitor final : public VNVisitor {
     }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return false;
-        // An element at a state index out of range is not read, which is an evaluation error
+        // An element at a state index out of range, read as zero, is an evaluation error in a
+        // guard condition (see newRangeReadTextp)
         AstNodeExpr* selp = nullptr;
-        AstNodeExpr* const inRangep = nodep->dtypep()->skipRefp()->isIntegralOrPacked()
-                                          ? newStateSelsInRangep(nodep, selp)
-                                          : nullptr;
+        AstNodeExpr* const inRangep
+            = m_inGuardCondition && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                  ? newStateSelsInRangep(nodep, selp)
+                  : nullptr;
         AstSFormatF* const namep = inRangep ? newReadNamep(selp) : nullptr;
         FileLine* const fl = nodep->fileline();
         const int width = nodep->width();
@@ -1372,8 +1372,6 @@ class ConstraintExprVisitor final : public VNVisitor {
             // cppcheck-suppress danglingLifetime
             const bool guarded = m_selGuardsp && countableArray(nodep->fromp())
                                  && !isForeachElement(nodep->fromp(), nodep->bitp());
-            AstSFormatF* const rangeNamep
-                = m_selGuardsp == &guards ? newReadNamep(nodep) : nullptr;
             const bool indexSolved = isSolvedIndex(nodep->bitp());
             const int elemWidth = nodep->width();
             const int indexWidth = nodep->bitp()->width();
@@ -1397,13 +1395,8 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (AstNodeExpr* const handlesp = newHandlesNonNullp(arrayp)) {
                     // The outermost select's, of the whole path, visited first
                     if (!m_selGuardsp->nullTextp) {
-                        // Where the handles are not null, the index is out of range
-                        AstNodeExpr* const rangeTextp
-                            = rangeNamep
-                                  ? newRangeReadTextp(rangeNamep->cloneTree(false), elemWidth)
-                                  : nullptr;
-                        m_selGuardsp->nullTextp = newNullReadTextp(handlesp->cloneTreePure(false),
-                                                                   arrayp, elemWidth, rangeTextp);
+                        m_selGuardsp->nullTextp
+                            = newNullReadTextp(handlesp->cloneTreePure(false), arrayp, elemWidth);
                     }
                     AstNodeExpr*& statep = m_selGuardsp->statep;
                     statep = statep ? new AstLogAnd{fl, handlesp, statep} : handlesp;
@@ -1441,17 +1434,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            if (sizeTextp) {
-                AstSFormatF* const inRangep
-                    = addSmtSelGuard(newp, indexWidth, indexSigned, sizeTextp);
-                // Past the size it is solved for, a state index is an evaluation error too
-                if (indexSolved) {
-                    VL_DO_DANGLING(inRangep->deleteTree(), inRangep);
-                } else {
-                    addRangeRequired(inRangep);
-                }
-            }
-            if (m_selGuardsp == &guards) editSelGuards(newp, guards, elemWidth, rangeNamep);
+            if (sizeTextp) addSmtSelGuard(newp, indexWidth, indexSigned, sizeTextp);
+            if (m_selGuardsp == &guards) editSelGuards(newp, guards, elemWidth);
             if (origp && !hoistRandModeOverSelectAndMember(newp, origp)) {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
             }
@@ -2022,13 +2006,16 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->thenp()->isString() && nodep->elsep()->isString(), nodep,
                 "Branches of conditional expression in constraint not converted to strings");
             nodep->dtypeSetString();
-            // Nor is the condition read through a null class handle (see newNullReadTextp), or
-            // at an index out of range, which is an evaluation error, as it is read whatever
-            // its value
+            // Nor is the condition read through a null class handle (see newNullReadTextp), or,
+            // that of a guard, at an index out of range, which is an evaluation error, as it is
+            // read whatever its value
+            VL_RESTORER(m_inGuardCondition);
+            if (nodep->user2()) m_inGuardCondition = true;
             AstNodeExpr* pathp = nullptr;
             AstNodeExpr* const handlesp = newReadHandlesNonNullp(nodep->condp(), pathp);
             AstNodeExpr* selp = nullptr;
-            AstNodeExpr* const inRangep = newStateSelsInRangep(nodep->condp(), selp);
+            AstNodeExpr* const inRangep
+                = m_inGuardCondition ? newStateSelsInRangep(nodep->condp(), selp) : nullptr;
             if (handlesp || inRangep) {
                 FileLine* const fl = nodep->fileline();
                 const bool translated = nodep->user1();
@@ -2047,15 +2034,14 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
             return;
         }
-        // Fall back to "(ite cond then else)". The condition is read whatever its value, and
-        // guards the operands it selects.
-        iterateGuardCondition(nodep->condp());
-        pushSmtGuard(nodep->condp(), false);
+        // Fall back to "(ite cond then else)"
+        {
+            VL_RESTORER(m_inGuardCondition);
+            if (nodep->user2()) m_inGuardCondition = true;
+            iterateGuardCondition(nodep->condp());
+        }
         iterateGuardCondition(nodep->thenp());
-        popSmtGuard();
-        pushSmtGuard(nodep->condp(), true);
         iterateGuardCondition(nodep->elsep());
-        popSmtGuard();
         visit(static_cast<AstNodeTriop*>(nodep));
     }
     void visit(AstLogAnd* nodep) override { visitShortCircuit(nodep, false); }
@@ -2065,31 +2051,14 @@ class ConstraintExprVisitor final : public VNVisitor {
     void visitShortCircuit(AstNodeBiop* const nodep, const bool decidedByTrue) {
         if (editFormat(nodep)) return;
         AstNodeExpr* const lhsp = nodep->lhsp()->cloneTree(false);
-        const bool stateLhs = isStateGuard(lhsp);
         iterateGuardCondition(nodep->lhsp());
         const size_t pushed = pushStateGuards(lhsp, decidedByTrue);
-        if (!stateLhs) pushSmtGuard(nodep->lhsp(), decidedByTrue);
         iterateGuardCondition(nodep->rhsp());
-        if (!stateLhs) popSmtGuard();
         popStateGuards(pushed);
         VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
         visit(static_cast<AstNodeBiop*>(nodep));
     }
-    // Push onto m_smtGuardps that 'textp', the lowered condition of a guard, holds, or does not
-    // if 'negate'
-    void pushSmtGuard(AstNodeExpr* const textp, const bool negate) {
-        m_smtGuardps.push_back(new AstSFormatF{textp->fileline(),
-                                               negate ? "(not (__Vbool %s))" : "(__Vbool %s)",
-                                               false, textp->cloneTree(false)});
-    }
-    void popSmtGuard() {
-        AstNodeExpr* const guardp = m_smtGuardps.back();
-        m_smtGuardps.pop_back();
-        VL_DO_DANGLING(guardp->deleteTree(), guardp);
-    }
-    // Lower 'condp', the condition of a guard, which is read whatever its value, so reads out
-    // of range in it are evaluation errors, not kept out by the guard (IEEE 1800-2023 18.5.12),
-    // as editSMT lowers an operand
+    // Lower 'condp', an operand read whatever the others are, as editSMT lowers an operand
     void iterateGuardCondition(AstNodeExpr* const condp) {
         VL_RESTORER(m_conditionp);
         m_conditionp = nullptr;
@@ -2115,32 +2084,6 @@ class ConstraintExprVisitor final : public VNVisitor {
             const uint32_t lsb = lsbConstp->toUInt();
             editSMT(nodep, nodep->fromp(), new AstSFormatF{fl, cvtToStr(lsb), false, nullptr},
                     new AstSFormatF{fl, cvtToStr(lsb + width - 1), false, nullptr});
-            return;
-        }
-        // Bits a constant selects out of range are not read, which is an evaluation error
-        if (lsbConstp) {
-            std::string fmt;
-            AstNodeExpr* argsp = nullptr;
-            addPathName(nodep->fromp(), fmt, argsp, true);
-            // Its value is translated still, only for the variables it names to stay solver
-            // variables of the constraint, which a failing randomize() leaves as they are
-            {
-                VL_RESTORER(m_conditionp);
-                AstNodeExpr* const valuep
-                    = VN_AS(iterateSubtreeReturnEdits(nodep->fromp()->unlinkFrBack()), NodeExpr);
-                VL_DO_DANGLING(pushDeletep(valuep), valuep);
-            }
-            if (lsbConstp->num().fitsInUInt()) {
-                const uint64_t lsb = lsbConstp->toUInt();
-                fmt += "[" + cvtToStr(lsb + width - 1) + (width > 1 ? ":" + cvtToStr(lsb) : "")
-                       + "]";
-            } else {
-                fmt += "[]";
-            }
-            AstSFormatF* const namep = new AstSFormatF{fl, fmt, false, argsp};
-            namep->dtypeSetString();
-            nodep->replaceWith(new AstSFormatF{fl, "%s", false, newRangeReadTextp(namep, width)});
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
         // Shift right by the position, as bits out of range read zero (IEEE 1800-2023 11.5.1),
@@ -2270,8 +2213,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(origp->deleteTree(), origp);
             return;
         }
-        // An integral element at a state key that does not exist is not read, which is an
-        // evaluation error
+        // An integral element at a state key that does not exist reads the default the user gives
+        // the array, else zero, a random operand in a guard too (IEEE 1800-2023 7.8.6, 18.5.12)
         const bool keyChecked = keyIsIntegral && !m_structSel && !m_nestedAccessp
                                 && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
                                 && !bitp->exists([](const AstNodeVarRef* const vrefp) {
@@ -2279,14 +2222,12 @@ class ConstraintExprVisitor final : public VNVisitor {
                                               || vrefp->varp()->isStdRandomizeArg();
                                    });
         AstNodeExpr* existsp = nullptr;
-        AstSFormatF* namep = nullptr;
         if (keyChecked) {
             AstCMethodHard* const callp
                 = new AstCMethodHard{fl, nodep->fromp()->cloneTreePure(false),
                                      VCMethod::ASSOC_EXISTS, bitp->cloneTreePure(false)};
             callp->dtypeSetBit();
             existsp = callp;
-            namep = newReadNamep(nodep);
         }
         const int elemWidth = nodep->width();
         AstSFormatF* newp = nullptr;
@@ -2332,12 +2273,21 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (newp && existsp) {
             VNRelinker handle;
             newp->unlinkFrBack(&handle);
-            handle.relink(new AstSFormatF{
-                fl, "%s", false,
-                new AstCond{fl, existsp, newp, newRangeReadTextp(namep, elemWidth)}});
+            AstNodeExpr* const arrayp = VN_AS(existsp, CMethodHard)->fromp();
+            AstCMethodHard* const hasDefaultp = new AstCMethodHard{
+                fl, arrayp->cloneTreePure(false), VCMethod::ASSOC_HAS_EXPLICIT_DEFAULT};
+            hasDefaultp->dtypeSetBit();
+            AstCMethodHard* const defaultp
+                = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::ARRAY_AT_DEFAULT};
+            defaultp->dtypep(VN_AS(arrayp->dtypep()->skipRefp(), AssocArrayDType)->subDTypep());
+            AstNodeExpr* const missingp = new AstCond{
+                fl, hasDefaultp, getConstFormat(defaultp),
+                getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, elemWidth, 0})};
+            missingp->dtypeSetString();
+            handle.relink(
+                new AstSFormatF{fl, "%s", false, new AstCond{fl, existsp, newp, missingp}});
         } else if (existsp) {
             VL_DO_DANGLING(existsp->deleteTree(), existsp);
-            VL_DO_DANGLING(namep->deleteTree(), namep);
         }
         if (!newp || !hoistRandModeOverSelectAndMember(newp, origp)) {
             VL_DO_DANGLING(origp->deleteTree(), origp);
@@ -2386,9 +2336,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     // bits, reads zero unless that index is below 'sizeTextp', of guardedIndexWidth, and select
     // with the index in the solver's 32-bit index sort. The index is bound to a name, read by
     // both, as its text may be long, e.g. of a select by an index that is itself a select.
-    // Return that range check, with the index bound, as a constraint of its own may require it.
-    AstSFormatF* addSmtSelGuard(AstSFormatF* selp, int width, bool isSigned,
-                                AstNodeExpr* sizeTextp) {
+    void addSmtSelGuard(AstSFormatF* selp, int width, bool isSigned, AstNodeExpr* sizeTextp) {
         FileLine* const fl = selp->fileline();
         AstNodeExpr* const indexp = VN_AS(selp->exprsp()->nextp(), NodeExpr);
         const std::string name = m_uniqueNames.get("__Vk");
@@ -2402,11 +2350,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         indexp->unlinkFrBack(&handle);
         handle.relink(newResizedTextp(new AstSFormatF{fl, name, false, nullptr}, width, isSigned,
                                       VL_IDATASIZE));
-        AstSFormatF* const checkp
-            = new AstSFormatF{fl, "(let ((" + name + " %s)) %s)", false, indexp->cloneTree(false)};
-        checkp->addExprsp(guardp->cloneTree(false));
         m_selGuardsp->lets.emplace_back(name, indexp);
-        return checkp;
     }
     // Record the range check 'condp' of a non-random index
     void addStateSelGuard(AstNodeExpr* condp) {
@@ -2423,64 +2367,28 @@ class ConstraintExprVisitor final : public VNVisitor {
         return namep;
     }
     // Text of a 'width' bit read, named 'namep', of an element at an index out of range: zero,
-    // after a statement, run only where the text is taken, recording the read for the constraint
-    // added next, an evaluation error that fails randomize() (see VlRandomizer::range_read),
-    // unless a false state guard keeps it out. Under guards with random variables, which a
-    // solution must keep from reaching it, the statement instead requires of the constraint that
-    // they do not all hold (see VlRandomizer::range_required).
+    // the value of Table 7-1 for a 2-state value (IEEE 1800-2023 7.4.5, 18.3). In the condition
+    // of a guard, it is read after a statement, run only where the text is taken, recording the
+    // read for the constraint added next, an evaluation error that fails randomize() (IEEE
+    // 1800-2023 18.5.12, see VlRandomizer::range_read), unless a false state guard keeps it out.
     AstNodeExpr* newRangeReadTextp(AstSFormatF* namep, int width) {
         FileLine* const fl = namep->fileline();
-        AstCMethodHard* callp;
-        if (!m_smtGuardps.empty()) {
+        AstSFormatF* const zerop
+            = getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0});
+        if (!m_inGuardCondition) {
             VL_DO_DANGLING(namep->deleteTree(), namep);
-            AstNodeExpr* requiredp = new AstSFormatF{fl, "false", false, nullptr};
-            for (auto it = m_smtGuardps.rbegin(); it != m_smtGuardps.rend(); ++it) {
-                AstSFormatF* const impliesp
-                    = new AstSFormatF{fl, "(=> %s %s)", false, (*it)->cloneTree(false)};
-                impliesp->addExprsp(requiredp);
-                requiredp = impliesp;
-            }
-            callp = new AstCMethodHard{
-                fl,
-                new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
-                VCMethod::RANDOMIZER_RANGE_REQUIRED,
-                new AstSFormatF{fl, "(__Vbv %s)", false, requiredp}};
-        } else {
-            callp = new AstCMethodHard{
-                fl,
-                new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
-                VCMethod::RANDOMIZER_RANGE_READ, namep};
+            return zerop;
         }
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_RANGE_READ, namep};
         callp->dtypeSetVoid();
         AstNodeStmt* stmtp = callp->makeStmt();
         if (AstNodeExpr* const guardsp = newStateGuardsHoldp(fl)) {
             stmtp = new AstIf{fl, guardsp, stmtp};
         }
         // As text, which is not lowered again
-        return new AstSFormatF{
-            fl, "%s", false,
-            new AstExprStmt{fl, stmtp,
-                            getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0})}};
-    }
-    // Require of the constraint being translated that the state index of 'inRangep', the range
-    // check of a select of an array whose size is solved with it, is in range where the select
-    // is read: where the guards of it hold
-    void addRangeRequired(AstSFormatF* const inRangep) {
-        FileLine* const fl = inRangep->fileline();
-        AstNodeExpr* checkp = inRangep;
-        for (auto it = m_smtGuardps.rbegin(); it != m_smtGuardps.rend(); ++it) {
-            AstSFormatF* const impliesp
-                = new AstSFormatF{fl, "(=> %s %s)", false, (*it)->cloneTree(false)};
-            impliesp->addExprsp(checkp);
-            checkp = impliesp;
-        }
-        AstNodeExpr* requiredp = new AstSFormatF{fl, "(__Vbv %s)", false, checkp};
-        if (AstNodeExpr* const guardsp = newStateGuardsHoldp(fl)) {
-            requiredp
-                = new AstCond{fl, guardsp, requiredp, new AstSFormatF{fl, "#b1", false, nullptr}};
-            requiredp->dtypeSetString();
-        }
-        m_rangeRequiredps.push_back(requiredp);
+        return new AstSFormatF{fl, "%s", false, new AstExprStmt{fl, stmtp, zerop}};
     }
     // Condition, evaluated when randomize() is called, that the elements of arrays state
     // expression 'nodep' selects where it reads them are at indices in range, and at keys that
@@ -2522,21 +2430,27 @@ class ConstraintExprVisitor final : public VNVisitor {
             }
         }
         AstNodeExpr* herep = nullptr;
-        // Only an integral element has a value to read, objects as through a handle are
-        // checked as such (see newNullReadTextp)
-        if (!VN_IS(nodep, NodeSel)
-            || !VN_AS(nodep, NodeSel)->dtypep()->skipRefp()->isIntegralOrPacked()) {
+        // An integral element, or an array an element of which is read. Not an object, checked
+        // as a handle read through (see newNullReadTextp), nor a struct, whose index is still
+        // narrowed as outside a constraint.
+        const AstNodeDType* const elemDtp
+            = VN_IS(nodep, NodeSel) ? VN_AS(nodep, NodeSel)->dtypep()->skipRefp() : nullptr;
+        if (!elemDtp || !(elemDtp->isIntegralOrPacked() || elemDtp->isNonPackedArray())) {
         } else if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
             herep = newLevelInRangep(selp);
         } else if (const AstAssocSel* const selp = VN_CAST(nodep, AssocSel)) {
-            // A key that does not exist
+            // A key that does not exist, of an array without a default the user gives
             AstCMethodHard* const existsp
                 = new AstCMethodHard{selp->fileline(), selp->fromp()->cloneTreePure(false),
                                      VCMethod::ASSOC_EXISTS, selp->bitp()->cloneTreePure(false)};
             existsp->dtypeSetBit();
-            herep = existsp;
-        } else if (VN_IS(nodep, DynArraySel)
-                   || (VN_IS(nodep, QueueSel) && !VN_AS(nodep, QueueSel)->fromBack())) {
+            AstCMethodHard* const hasDefaultp
+                = new AstCMethodHard{selp->fileline(), selp->fromp()->cloneTreePure(false),
+                                     VCMethod::ASSOC_HAS_EXPLICIT_DEFAULT};
+            hasDefaultp->dtypeSetBit();
+            herep = new AstLogOr{fl, existsp, hasDefaultp};
+        } else if (VN_IS(nodep, DynArraySel) || VN_IS(nodep, QueueSel)) {
+            // Also an index counting back from the last element, as in 'q[$ - k]'
             const AstNodeSel* const selp = VN_AS(nodep, NodeSel);
             if (!isForeachElement(selp->fromp(), selp->bitp())) {
                 AstCMethodHard* const sizep = new AstCMethodHard{
@@ -2571,9 +2485,8 @@ class ConstraintExprVisitor final : public VNVisitor {
             new AstConst{fl, AstConst::WidthedValue{}, guardedIndexWidth(width), elements}};
     }
     // Make the translated integral element select 'selp' of 'width' bits read zero unless the
-    // range checks 'guards' of it and the selects of its subarrays hold. Out of range of a state
-    // index, it is not read, but an evaluation error, reading the element named 'namep'.
-    void editSelGuards(AstSFormatF* selp, const SelGuards& guards, int width, AstSFormatF* namep) {
+    // range checks 'guards' of it and the selects of its subarrays hold
+    void editSelGuards(AstSFormatF* selp, const SelGuards& guards, int width) {
         FileLine* const fl = selp->fileline();
         const auto newZerop = [&]() {
             return getConstFormat(new AstConst{fl, AstConst::WidthedValue{}, width, 0});
@@ -2610,18 +2523,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (guards.statep) {
             VNRelinker handle;
             resultp->unlinkFrBack(&handle);
-            // Through a null class handle, the read of the handles' member, else at an index
-            // out of range
-            AstNodeExpr* otherwisep = guards.nullTextp;
-            if (otherwisep) {
-                VL_DO_DANGLING(namep->deleteTree(), namep);
-            } else {
-                otherwisep = newRangeReadTextp(namep, width);
-            }
-            handle.relink(new AstSFormatF{fl, "%s", false,
-                                          new AstCond{fl, guards.statep, resultp, otherwisep}});
-        } else {
-            VL_DO_DANGLING(namep->deleteTree(), namep);
+            handle.relink(
+                new AstSFormatF{fl, "%s", false,
+                                new AstCond{fl, guards.statep, resultp,
+                                            guards.nullTextp ? guards.nullTextp : newZerop()}});
         }
     }
     // Whether the elements of queue or dynamic array 'arrayp' can be counted where its element
@@ -2798,12 +2703,10 @@ class ConstraintExprVisitor final : public VNVisitor {
         // subarrays apply to the integral element select, as a subarray has no zero.
         SelGuards guards;
         VL_RESTORER(m_selGuardsp);
-        bool ownGuards = false;  // Whether m_selGuardsp is guards
         if (m_structSel || m_nestedAccessp) {
             m_selGuardsp = nullptr;  // Named elements
         } else if (nodep->dtypep()->skipRefp()->isIntegralOrPacked()) {
             m_selGuardsp = &guards;
-            ownGuards = true;
         }
         const uint32_t elements
             = VN_AS(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)->elementsConst();
@@ -2836,7 +2739,6 @@ class ConstraintExprVisitor final : public VNVisitor {
                           "Unsupported: Randomization of an index to a non-random variable");
             return;
         }
-        AstSFormatF* const rangeNamep = ownGuards ? newReadNamep(nodep) : nullptr;
         if (m_nestedAccessp) {
             AstNodeExpr* const bitp = nodep->bitp()->cloneTreePure(false);
             AstNodeExpr* const bitFormatp
@@ -2888,15 +2790,11 @@ class ConstraintExprVisitor final : public VNVisitor {
         if (newp) {
             renameArrayExpr(newp, objectElem);
             if (guarded && indexIsRand) {
-                AstSFormatF* const inRangep
-                    = addSmtSelGuard(newp, indexWidth, indexSigned,
-                                     getConstFormat(new AstConst{fl, AstConst::WidthedValue{},
-                                                                 guardWidth, elements}));
-                VL_DO_DANGLING(inRangep->deleteTree(), inRangep);
+                addSmtSelGuard(newp, indexWidth, indexSigned,
+                               getConstFormat(new AstConst{fl, AstConst::WidthedValue{},
+                                                           guardWidth, elements}));
             }
-            if (m_selGuardsp == &guards) editSelGuards(newp, guards, elemWidth, rangeNamep);
-        } else if (rangeNamep) {
-            VL_DO_DANGLING(rangeNamep->deleteTree(), rangeNamep);
+            if (m_selGuardsp == &guards) editSelGuards(newp, guards, elemWidth);
         }
         if (origp && (!newp || !hoistRandModeOverSelectAndMember(newp, origp))) {
             VL_DO_DANGLING(origp->deleteTree(), origp);
@@ -3030,7 +2928,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         addPathName(fromp, fmtr, argspr, signedIndex);
         if (idxp && idxp->dtypep()->skipRefp()->isIntegralOrPacked()) {
-            fmtr += "[%0d]";
+            const AstQueueSel* const queueSelp = VN_CAST(objp, QueueSel);
+            fmtr += queueSelp && queueSelp->fromBack() ? "[$-%0d]" : "[%0d]";
             AstNodeExpr* argp = idxp->cloneTreePure(false);
             // A signed index as the number it is, e.g. negative
             if (signedIndex && idxp->isSigned()) {
@@ -3269,48 +3168,46 @@ class ConstraintExprVisitor final : public VNVisitor {
     // editSingle of itemsp, under the state guards of the condition condp, if any
     AstNodeExpr* editStateGuarded(FileLine* fl, AstNode* itemsp, AstNodeExpr* condp, bool negate) {
         if (!itemsp) return nullptr;
-        // A condition with random variables is lowered here as a guard of the requirements of
-        // the items, and again where the if is lowered
-        AstNodeExpr* textp = nullptr;
-        if (!isStateGuard(condp)) {
-            VL_RESTORER(m_conditionp);
-            VL_RESTORER(m_constraintVarsp);
-            m_conditionp = nullptr;
-            // Its variables are recorded where the if is lowered
-            m_constraintVarsp = &m_relowerVars;
-            const int width = condp->width();
-            // As are its ranges required, which the constraint replacing the if requires
-            const size_t requiredSize = m_rangeRequiredps.size();
-            textp
-                = wrapWithCond(VN_AS(iterateSubtreeReturnEdits(condp->cloneTree(false)), NodeExpr),
-                               m_conditionp, width);
-            for (size_t i = requiredSize; i < m_rangeRequiredps.size(); ++i) {
-                VL_DO_DANGLING(m_rangeRequiredps[i]->deleteTree(), m_rangeRequiredps[i]);
-            }
-            m_rangeRequiredps.resize(requiredSize);
-            m_relowerVars.clear();
-            pushSmtGuard(textp, negate);
-        }
         const size_t pushed = pushStateGuards(condp, negate);
         AstNodeExpr* const resultp = editSingle(fl, itemsp);
         popStateGuards(pushed);
-        if (textp) {
-            popSmtGuard();
-            VL_DO_DANGLING(textp->deleteTree(), textp);
-        }
         return resultp;
     }
     void visit(AstLogIf* nodep) override {
-        // Without random variables, computed whole, as a && or an || is
-        if (editFormat(nodep)) return;
-        // Its antecedent, read whatever its value, guards its consequent
+        // Its antecedent, read whatever its value, guards its consequent. Of a constraint
+        // implication, it is a guard condition (see newRangeReadTextp).
+        const bool guard = nodep->user2();
+        if (!nodep->user1()) {
+            // Without random variables, computed whole, as a && or an || is, the antecedent of a
+            // constraint implication checked as a guard condition
+            AstNodeExpr* selp = nullptr;
+            AstNodeExpr* const inRangep
+                = guard ? newStateSelsInRangep(nodep->lhsp(), selp) : nullptr;
+            if (inRangep) {
+                FileLine* const fl = nodep->fileline();
+                AstNodeExpr* rangeTextp;
+                {
+                    VL_RESTORER(m_inGuardCondition);
+                    m_inGuardCondition = true;
+                    rangeTextp = newRangeReadTextp(newReadNamep(selp), nodep->width());
+                }
+                VNRelinker handle;
+                nodep->unlinkFrBack(&handle);
+                AstCond* const condp = new AstCond{fl, inRangep, nodep, rangeTextp};
+                condp->dtypeSetString();
+                handle.relink(new AstSFormatF{fl, "%s", false, condp});
+            }
+            editFormat(nodep);
+            return;
+        }
         AstNodeExpr* const antecedentp = nodep->lhsp()->cloneTree(false);
-        const bool stateGuard = isStateGuard(antecedentp);
-        iterateGuardCondition(nodep->lhsp());
+        {
+            VL_RESTORER(m_inGuardCondition);
+            if (guard) m_inGuardCondition = true;
+            iterateGuardCondition(nodep->lhsp());
+        }
         const size_t pushed = pushStateGuards(antecedentp, false);
-        if (!stateGuard) pushSmtGuard(nodep->lhsp(), false);
         visit(static_cast<AstNodeBiop*>(nodep));
-        if (!stateGuard) popSmtGuard();
         popStateGuards(pushed);
         VL_DO_DANGLING(antecedentp->deleteTree(), antecedentp);
     }
@@ -3326,6 +3223,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         AstNodeExpr* const elsep = editStateGuarded(fl, nodep->elsesp(), nodep->condp(), true);
         if (thenp && elsep) {
             newp = new AstCond{fl, nodep->condp()->unlinkFrBack(), thenp, elsep};
+            newp->user2(true);  // Its condition is a guard condition
         } else if (thenp) {
             newp = new AstLogIf{fl, nodep->condp()->unlinkFrBack(), thenp};
         } else if (elsep) {
@@ -3634,6 +3532,16 @@ class ConstraintExprVisitor final : public VNVisitor {
         // are rewritten by extractConditionalDisableSofts() before this
         // visitor runs, so anything we see here is unconditional.
         VL_RESTORER(m_firstExpressionInsideIndexp);
+        // An implication this constraint is, and one its consequent is, recursively, are
+        // constraint implications, whose antecedents are guard conditions (IEEE 1800-2023
+        // 18.5.5, 18.5.12). Not of a soft constraint, an expression, whose implications are
+        // operators (IEEE 1800-2023 A.1.10, 11.4.7).
+        if (!nodep->isSoft()) {
+            for (AstLogIf* ifp = VN_CAST(nodep->exprp(), LogIf); ifp;
+                 ifp = VN_CAST(ifp->rhsp(), LogIf)) {
+                ifp->user2(true);
+            }
+        }
         // Outside a fold this constraint is emitted here with only its own names: those it
         // records, plus the folded names when it replaces an if (see visit(AstConstraintIf*))
         std::set<std::string> vars;
@@ -3666,25 +3574,7 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->exprp(neqp);
             }
         }
-        VL_RESTORER_CLEAR(m_rangeRequiredps);
         iterateChildren(nodep);
-        // The ranges the constraint requires, even if it is soft
-        AstNodeExpr* requiredp = nullptr;
-        if (!m_rangeRequiredps.empty()) {
-            std::string fmt = "(bvand";
-            for (size_t i = 0; i < m_rangeRequiredps.size(); ++i) fmt += " %s";
-            requiredp = new AstSFormatF{nodep->fileline(), fmt + " #b1)", false, nullptr};
-            for (AstNodeExpr* const rangep : m_rangeRequiredps) {
-                VN_AS(requiredp, SFormatF)->addExprsp(rangep);
-            }
-            if (m_wantSingle || !nodep->isSoft()) {
-                AstSFormatF* const andp = new AstSFormatF{nodep->fileline(), "(bvand %s %s)",
-                                                          false, nodep->exprp()->unlinkFrBack()};
-                andp->addExprsp(requiredp);
-                nodep->exprp(andp);
-                requiredp = nullptr;
-            }
-        }
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -3694,11 +3584,6 @@ class ConstraintExprVisitor final : public VNVisitor {
                                                       nodep->exprp()->unlinkFrBack(), vars);
         nodep->replaceWith(stmtp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
-        // Before the soft constraint, as a hard constraint of its own
-        if (requiredp) {
-            stmtp->addHereThisAsNext(
-                newConstraintCallp(stmtp->fileline(), false, requiredp, vars));
-        }
     }
     // Call adding the constraint of text 'textp' at 'fl', reading the variables 'vars', soft or
     // hard (IEEE 1800-2023 18.5.13)
