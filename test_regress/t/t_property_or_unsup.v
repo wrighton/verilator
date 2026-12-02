@@ -28,7 +28,6 @@ module t (
   assert property (@(posedge clk) not ((always [0:1] a) or (b ##[2:3] c)));
   assert property (@(posedge clk) not ((a #=# b) or (c ##[2:$] a)));
   assert property (@(posedge clk) not ((s_eventually a) or (b ##1 c)));
-  assert property (@(posedge clk) not (((a |-> b) and a) or (a ##[1:$] c)));
   assert property (@(posedge clk) not (((a ##1 b) or (c ##[2:$] a)) |-> b));
   assert property (@(posedge clk) not ((##1 a) or (##2 b) or (##3 c) or (##4 a) or (##[5:$] b)));
   // A property operand that rejects on its own would fail the 'or' while the other one holds
