@@ -11884,8 +11884,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstVar* getStaticRandModeVar(AstClass* const classp) {
         return m_modeVars.staticRandModeVarp(classp);
     }
-    AstVar* getStaticConstraintModeVar(AstClass* const classp) {
-        return m_modeVars.staticConstraintModeVarp(classp);
+    AstVar* getStaticConstraintModeVar(const AstConstraint* const constrp) {
+        return m_modeVars.staticConstraintModeVarp(constrp);
     }
     static AstVar* getConstraintModeVar(AstClass* const classp) {
         return RandModeVars::constraintModeVarp(classp);
@@ -12094,15 +12094,12 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (!mode.usesMode) return nullptr;
         FileLine* const fl = objp->fileline();
         AstClass* const classp = VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp();
-        AstNodeExpr* modesp;
         if (constrp->isStatic()) {
-            AstVar* const modeVarp = getStaticConstraintModeVar(classp);
-            modesp = new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp,
-                                   VAccess::READ};
-        } else {
-            AstVar* const modeVarp = getConstraintModeVar(classp);
-            modesp = new AstMemberRef{fl, objp->cloneTree(false), modeVarp};
+            return RandModeVars::newStaticModeReadp(fl, getStaticConstraintModeVar(constrp),
+                                                    mode.index);
         }
+        AstVar* const modeVarp = getConstraintModeVar(classp);
+        AstNodeExpr* const modesp = new AstMemberRef{fl, objp->cloneTree(false), modeVarp};
         AstDynArraySel* const atp = new AstDynArraySel{fl, modesp, new AstConst{fl, mode.index}};
         atp->dtypeSetUInt32();
         return atp;
@@ -12125,9 +12122,14 @@ class SolverSmtLowering final : public V3SolverLowering {
             return activep ? new AstIf{stmtp->fileline(), activep, resultp} : resultp;
         }
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};
-        AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
-                                                     : getConstraintModeVar(classp);
-        return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
+        if (constrp->isStatic() && rmode.usesMode) {
+            return new AstIf{stmtp->fileline(),
+                             RandModeVars::newStaticModeReadp(stmtp->fileline(),
+                                                              getStaticConstraintModeVar(constrp),
+                                                              rmode.index),
+                             stmtp};
+        }
+        return RandModeVars::wrapIfMode(rmode, getConstraintModeVar(classp), stmtp);
     }
     AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
@@ -12518,12 +12520,18 @@ class SolverSmtLowering final : public V3SolverLowering {
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};
         if (!rmode.usesMode) return nullptr;
         FileLine* const fl = constrp->fileline();
-        AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
-                                                     : getConstraintModeVar(classp);
-        AstDynArraySel* const bitp = new AstDynArraySel{
-            fl, new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
-            new AstConst{fl, rmode.index}};
-        bitp->dtypeSetUInt32();
+        AstNodeExpr* bitp;
+        if (constrp->isStatic()) {
+            bitp = RandModeVars::newStaticModeReadp(fl, getStaticConstraintModeVar(constrp),
+                                                    rmode.index);
+        } else {
+            AstVar* const modeVarp = getConstraintModeVar(classp);
+            bitp = new AstDynArraySel{
+                fl,
+                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
+                new AstConst{fl, rmode.index}};
+            bitp->dtypeSetUInt32();
+        }
         return SmtUtil::logicOp(
             new AstNeq{fl, bitp, new AstConst{fl, AstConst::WidthedValue{}, 32, 0}}, bitp);
     }
