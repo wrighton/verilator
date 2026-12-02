@@ -122,7 +122,221 @@ class ModeStaticHolder;
   static rand bit [3:0] k;
 endclass
 
+// The mode of a static rand variable is that of the variable, shared by the objects of its
+// class, and on until set off (IEEE 1800-2023 18.8): classes beside each other, each with its
+// own static rand variable
+class SibRoot;
+  rand bit [6:0] r;
+endclass
+
+class SibLeft extends SibRoot;
+  rand static bit [6:0] sl;
+  static function int get();
+    return sl.rand_mode();
+  endfunction
+  static function void set(bit on);
+    sl.rand_mode(on);
+  endfunction
+endclass
+
+class SibRight extends SibRoot;
+  rand static bit [6:0] sr;
+  static function int get();
+    return sr.rand_mode();
+  endfunction
+endclass
+
+// A class beside them without static rand variables
+class SibPlain extends SibRoot;
+  rand bit [6:0] p;
+endclass
+
+// A class derived from one of them
+class SibLeftChild extends SibLeft;
+  rand static bit [6:0] sc;
+  static function int get();
+    return sc.rand_mode();
+  endfunction
+endclass
+
+// Static rand variables only rand_mode() of an object through a handle of a base class reaches
+class WholeBase;
+  rand bit [6:0] r;
+endclass
+
+class WholeDerived extends WholeBase;
+  rand static bit [6:0] s;
+endclass
+
+class WholeEmptyBase;
+  int plain;
+endclass
+
+class WholeEmptyDerived extends WholeEmptyBase;
+  rand static bit [6:0] s;
+endclass
+
+// Randomized with a list of variables by the initializer of a property, the others staying
+class InitList;
+  rand static bit [30:0] a = 31'd123;
+  rand static bit [30:0] b = 31'd456;
+  int ok = randomize(a);
+endclass
+
+// No rand variables, so rand_mode() of an object of it sets nothing, but still evaluates its
+// argument, once
+class NoRand;
+  int x;
+  static int mode_calls = 0;
+  static function bit next_mode();
+    mode_calls++;
+    return 1'b0;
+  endfunction
+endclass
+
+// Read and randomized by its first constructor
+class StaticInNew;
+  rand static bit [6:0] s;
+  rand bit [6:0] x;
+  int early;
+  int changed;
+  int failed;
+  function new();
+    bit [6:0] prev;
+    early = s.rand_mode();
+    repeat (12) begin
+      prev = s;
+      if (randomize() != 1) ++failed;
+      if (s != prev) ++changed;
+    end
+  endfunction
+endclass
+
+// Randomized by the initializer of a property, before the statements of its constructor
+class StaticInInit;
+  rand static bit [30:0] s = 31'd123;
+  int ok = randomize();
+  function int mode();
+    return s.rand_mode();
+  endfunction
+endclass
+
 module t;
+  int early_mode = SibLeft::get();
+
+  // Times the static rand variable of SibRight changes in 20 calls of randomize()
+  function automatic int right_changes(SibRight r);
+    int changes = 0;
+    repeat (20) begin
+      automatic bit [6:0] prev = SibRight::sr;
+      void'(r.randomize());
+      if (SibRight::sr != prev) ++changes;
+    end
+    return changes;
+  endfunction
+
+  task automatic static_sharing();
+    SibLeft l;
+    SibRight r;
+    SibPlain p;
+    SibLeftChild lc;
+    SibRoot h;
+    WholeDerived wd;
+    WholeBase wh;
+    WholeEmptyDerived wed;
+    WholeEmptyBase weh;
+    StaticInNew in_new;
+    StaticInInit in_init;
+    InitList init_list;
+    NoRand no_rand;
+    int changes;
+
+    // Before any object
+    `checkd(early_mode, 1);
+    `checkd(SibLeft::get(), 1);
+    SibLeft::set(0);
+    l = new;
+    r = new;
+    p = new;
+    lc = new;
+    `checkd(SibLeft::get(), 0);
+    `checkd(SibRight::get(), 1);
+    `checkd(SibLeftChild::get(), 1);
+    changes = right_changes(r);
+    `checkd(changes > 10, 1);
+    SibLeft::set(1);
+
+    // rand_mode() of an object sets its static rand variables, not those of other classes
+    l.rand_mode(0);
+    `checkd(SibLeft::get(), 0);
+    `checkd(SibRight::get(), 1);
+    `checkd(SibLeftChild::get(), 1);
+    changes = right_changes(r);
+    `checkd(changes > 10, 1);
+    l.rand_mode(1);
+
+    // Also through a handle of a base class, of the class of the object
+    h = lc;
+    h.rand_mode(0);
+    `checkd(SibLeft::get(), 0);
+    `checkd(SibLeftChild::get(), 0);
+    `checkd(SibRight::get(), 1);
+    h.rand_mode(1);
+    `checkd(SibLeftChild::get(), 1);
+
+    // Set off by name, it stays off through rand_mode() of an object of another class
+    l.sl.rand_mode(0);
+    p.rand_mode(1);
+    r.rand_mode(1);
+    `checkd(SibLeft::get(), 0);
+    SibLeft::sl = 7'd5;
+    repeat (10) begin
+      void'(l.randomize());
+      `checkd(SibLeft::sl, 7'd5);
+    end
+    l.sl.rand_mode(1);
+
+    // Off through a handle of a base class, also of one with no rand variables
+    wd = new;
+    wh = wd;
+    WholeDerived::s = 7'd23;
+    wh.rand_mode(0);
+    repeat (10) begin
+      void'(wd.randomize());
+      `checkd(WholeDerived::s, 7'd23);
+    end
+    wed = new;
+    weh = wed;
+    WholeEmptyDerived::s = 7'd24;
+    weh.rand_mode(0);
+    repeat (10) begin
+      void'(wed.randomize());
+      `checkd(WholeEmptyDerived::s, 7'd24);
+    end
+
+    // In the first constructor, and in an initializer before it
+    in_new = new;
+    `checkd(in_new.early, 1);
+    `checkd(in_new.failed, 0);
+    `checkd(in_new.changed > 6, 1);
+    in_init = new;
+    `checkd(in_init.ok, 1);
+    `checkd(in_init.mode(), 1);
+    `checkd(StaticInInit::s != 31'd123, 1);
+    init_list = new;
+    `checkd(init_list.ok, 1);
+    `checkd(InitList::a != 31'd123, 1);
+    `checkd(InitList::b, 31'd456);
+    `checkd(init_list.a.rand_mode(), 1);
+    `checkd(init_list.b.rand_mode(), 1);
+    no_rand = new;
+    no_rand.rand_mode(0);
+    no_rand.rand_mode(1);
+    `checkd(no_rand.x, 0);
+    no_rand.rand_mode(NoRand::next_mode());
+    `checkd(NoRand::mode_calls, 1);
+  endtask
+
   Simple s1, s2;
   Derived d1, d2;
   StaticOnly so1, so2;
@@ -135,6 +349,7 @@ module t;
   bit [3:0] saved_base_sx, saved_base_s, saved_der_s, saved_base2_b;
 
   initial begin
+    static_sharing();
     s1 = new;
     s2 = new;
 
