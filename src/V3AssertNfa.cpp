@@ -5613,6 +5613,106 @@ private:
             clearp));
     }
 
+    // A match item of the first step of an attempt runs once for the attempt (IEEE 1800-2023
+    // 16.10), and an attempt starts on each tick of the trigger, while the Links and edges
+    // leaving the start vertex each hold their own copy of the condition, e.g. to advance and to
+    // reject. A match item does not change the matching, so those copies get the condition
+    // without its match items, and a clocked block evaluates the condition with them once a
+    // tick of an attempt starting, not disabled, for them to run.
+    static bool hasMatchItems(const AstNode* nodep) {
+        return nodep->exists([](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
+    }
+    // The match items of condp, each by the one the builder copied it from, see
+    // AssertNfaVisitor::tagMatchItems
+    static std::vector<const AstNode*> matchItemOrigins(AstNode* condp) {
+        std::vector<const AstNode*> originps;
+        condp->foreach([&](AstExprStmt* stmtp) {
+            if (!stmtp->matchItems()) return;
+            originps.push_back(stmtp->user2p() ? stmtp->user2p() : stmtp);
+        });
+        return originps;
+    }
+    // A clone of condp without its match items
+    static AstNodeExpr* withoutMatchItemsp(AstNodeExpr* condp) {
+        AstNodeExpr* const clonep = condp->cloneTree(false);
+        std::vector<AstExprStmt*> stmtps;
+        clonep->foreach([&](AstExprStmt* stmtp) {
+            if (stmtp->matchItems()) stmtps.push_back(stmtp);
+        });
+        // Inner ones first, as the walk finds an outer one first
+        for (auto it = stmtps.rbegin(); it != stmtps.rend(); ++it) {
+            AstExprStmt* const stmtp = *it;
+            stmtp->replaceWith(stmtp->resultp()->unlinkFrBack());
+            VL_DO_DANGLING(stmtp->deleteTree(), stmtp);
+        }
+        return clonep;
+    }
+    void runMatchItemsOnce(LowerCtx& c, AstNodeExpr* triggerExprp) {
+        const std::vector<const SvaTransEdge*> edgeps = c.graph.allEdges();
+        if (std::none_of(edgeps.begin(), edgeps.end(), [](const SvaTransEdge* edgep) {
+                return edgep->m_condp && hasMatchItems(edgep->m_condp);
+            })) {
+            return;
+        }
+        struct Step final {
+            const SvaStateVertex* vtxp;  // Vertex of the step
+            std::vector<const AstNode*> originps;  // Its match items, see matchItemOrigins
+            AstSampled* condp;  // Condition; owned
+        };
+        // Few: one for each match item a vertex leaves by, so searched in turn
+        std::vector<Step> steps;
+        // Vertex -> the condition of an attempt reaching it, owned
+        std::vector<std::pair<SvaStateVertex*, AstNodeExpr*>> reachps{
+            {c.graph.m_startVertexp, triggerExprp->cloneTreePure(false)}};
+        for (size_t i = 0; i < reachps.size(); ++i) {
+            SvaStateVertex* const vtxp = reachps[i].first;
+            for (V3GraphEdge& edger : vtxp->outEdges()) {
+                SvaTransEdge& tedger = static_cast<SvaTransEdge&>(edger);
+                if (tedger.m_condp) {
+                    std::vector<AstSampled*> sampledps;
+                    tedger.m_condp->foreach([&](AstSampled* sampledp) {
+                        if (hasMatchItems(sampledp)) sampledps.push_back(sampledp);
+                    });
+                    for (AstSampled* const sampledp : sampledps) {
+                        std::vector<const AstNode*> originps = matchItemOrigins(sampledp);
+                        const bool known
+                            = std::any_of(steps.begin(), steps.end(), [&](const Step& step) {
+                                  return step.vtxp == vtxp && step.originps == originps;
+                              });
+                        if (!known) {
+                            steps.push_back(
+                                {vtxp, std::move(originps), sampledp->cloneTree(false)});
+                        }
+                        AstNodeExpr* const withoutp = withoutMatchItemsp(sampledp);
+                        if (sampledp == tedger.m_condp) {
+                            tedger.m_condp = withoutp;
+                        } else {
+                            sampledp->replaceWith(withoutp);
+                        }
+                        VL_DO_DANGLING(sampledp->deleteTree(), sampledp);
+                    }
+                }
+            }
+        }
+        AstNodeStmt* stmtsp = nullptr;
+        for (const Step& step : steps) {
+            AstNodeExpr* enablep = nullptr;
+            for (const auto& pair : reachps) {
+                if (pair.first == step.vtxp) enablep = pair.second->cloneTreePure(false);
+            }
+            if (c.disableExprp) {
+                enablep = new AstLogAnd{
+                    c.flp, enablep, new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)}};
+            }
+            stmtsp = AstNode::addNextNull(
+                stmtsp, new AstIf{c.flp, enablep, new AstStmtExpr{c.flp, step.condp}});
+        }
+        for (const auto& pair : reachps) VL_DO_DANGLING(pair.second->deleteTree(), pair.second);
+        if (!stmtsp) return;
+        m_modp->addStmtsp(
+            newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), stmtsp));
+    }
+
     // Boolean edge contribution to a state register or packed ring: src && cond && !disable
     static AstNodeExpr* gatedEdgeSigp(LowerCtx& c, const SvaTransEdge& tedger) {
         const SvaStateVertex* const fromVtxp = tedger.fromVtxp();
@@ -8562,6 +8662,7 @@ public:
             = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
                          : assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
                                         assertp->directive());
+        runMatchItemsOnce(c, triggerExprp);
         resolveLinks(c, triggerExprp, countMatches);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -10439,6 +10540,9 @@ public:
 // Top-level visitor
 
 class AssertNfaVisitor final : public VNVisitor {
+    // NODE STATE
+    //  AstExprStmt::user2p() -> AstExprStmt*. The match item a copy is of, see tagMatchItems
+    const VNUser2InUse m_inuser2;
     // Attempt groups refused the property last offered to them, not for a limit
     bool m_groupsRefused = false;
     // The lowering per attempt, over its limits, left a pass action to the merged automaton
@@ -13396,6 +13500,7 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
 
+        tagMatchItems(propp);
         SvaGraph graph;
         // A vacuous success fails a negated assertion (IEEE 1800-2023 16.12.3), so a cover,
         // counting passes, needs none; a negated property if/case is reported below instead
@@ -13640,6 +13745,15 @@ class AssertNfaVisitor final : public VNVisitor {
         UINFO(4, "NFA converted assertion at " << flp << endl);
 
         if (dumpGraphLevel() >= 6) graph.m_graph.dumpDotFilePrefixed("assert-nfa");
+    }
+
+    // Each match item points to itself, which the copies of it the builder makes keep, so
+    // SvaNfaLowering::runMatchItemsOnce tells them from the match items of other operands, as of
+    // 's or s' (IEEE 1800-2023 16.10)
+    static void tagMatchItems(AstNode* propp) {
+        propp->foreach([](AstExprStmt* stmtp) {
+            if (stmtp->matchItems()) stmtp->user2p(stmtp);
+        });
     }
 
     // VISITORS
