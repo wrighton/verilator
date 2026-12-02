@@ -1763,7 +1763,7 @@ public:
     // object's class (IEEE 1800-2023 18.5.2), set up in 'from', are solved with this
     // randomizer's. A variable named by 'path', the handle's path, prefixed to its name in
     // 'from', unless already registered here, as by a constraint of this randomizer's class.
-    // A variable of 'from' with rand_mode off is disabled here.
+    // A variable keeps its enum domain, and one of 'from' with rand_mode off is disabled here.
     void merge_nested(const VlRandomizerState& from, const std::string& path);
     // Remove what merge_nested() added for 'path', as its handle may hold another object
     void clear_nested(const std::string& path);
