@@ -63,4 +63,14 @@
 %Error-UNSUPPORTED: t/t_property_or_unsup.v:53:20: Unsupported: sequence 'or' with more than 4 operands in an asserted property (IEEE 1800-2023 16.9.7)
    53 |       or (a ##4 a) or (b ##5 b));
       |                    ^~
+-Info: t/t_property_or_unsup.v:56:3: Attempts of this assertion are not told apart, as its property exceeds the limits of their states; its actions may run once per tick rather than once per attempt (IEEE 1800-2023 16.14.1).
+                                   : ... note: In instance 't'
+   56 |   assert property (@(posedge clk or negedge clk)
+      |   ^~~~~~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:58:32: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   58 |                                or (##[8:9] !a |-> !a throughout b [-> 1])
+      |                                ^~
+%Error-UNSUPPORTED: t/t_property_or_unsup.v:60:25: Unsupported: property 'or' with a property operand in an asserted property (IEEE 1800-2023 16.12.4)
+   60 |                         or (##[5:10] !a |=> ($stable(a) == 0) throughout !b [-> 1]));
+      |                         ^~
 %Error: Exiting due to
