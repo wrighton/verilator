@@ -19,4 +19,10 @@ test.compile()
 solver_log = test.obj_dir + '/solver.log'
 test.execute(all_run_flags=['+verilator+solver+file+' + solver_log])
 
+# The frozen selector's branch ties its elements to its ranges: a few checks a call, not one
+# or more an element
+checks = test.file_contents(solver_log).count('(check-sat')
+if checks > 1200:
+    test.error('Spreading took ' + str(checks) + ' solver checks, over 1200')
+
 test.passes()
