@@ -545,6 +545,12 @@ List Of Warnings
    ``constraint``, ``constraint_mode``, or ``rand_mode``, and
    the construct was ignored.
 
+   For example, when a constraint has an array reduction method with a
+   ``with`` clause over a fixed-size array larger than
+   :vlopt:`--constraint-array-limit`, the reduction is evaluated on the
+   array's current values, so randomization fails unless they satisfy the
+   constraint.
+
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
 

@@ -1,4 +1,5 @@
-%Warning-CONSTRAINTIGN: t/t_constraint_array_limit.v:16:22: Constraint array reduction ignored (array size 32 exceeds --constraint-array-limit of 16), treating as state
+%Warning-CONSTRAINTIGN: t/t_constraint_array_limit.v:16:22: Constraint array reduction ignored (array size 32 exceeds --constraint-array-limit of 16), treating as state, so randomize() fails unless the array's values satisfy the constraint.
+                                                          : ... Suggest raise --constraint-array-limit.
    16 |   constraint c {data.sum() with (item) < 1000;}
       |                      ^~~
                         ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
