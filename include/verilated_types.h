@@ -1614,12 +1614,20 @@ public:
     // METHODS
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
+    /// Whether the default is given by the user, which a nonexistent entry reads
+    /// (IEEE 1800-2023 7.9.11)
+    bool hasExplicitDefault() const { return m_hasExplicitDefault; }
 
     // Size of array. Verilog: function int size(), or int num()
     int size() const { return m_map.size(); }
     bool empty() const { return m_map.empty(); }
     // Clear array. Verilog: function void delete([input index])
     void clear() { m_map.clear(); }
+    /// Clear array and the default the user gave it, as resetting the variable does
+    void clearWithDefault() {
+        clear();
+        m_hasExplicitDefault = false;
+    }
     void erase(const T_Key& index) { m_map.erase(index); }
     // Return 0/1 if element exists. Verilog: function int exists(input index)
     int exists(const T_Key& index) const { return m_map.find(index) != m_map.end(); }
