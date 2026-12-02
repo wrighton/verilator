@@ -1886,6 +1886,14 @@ bool VlRandomizerState::emitRandcExclusions(std::ostream& os) const {
     return excluded;
 }
 
+static uint64_t readVarValueU64(const void* datap, int width) {
+    if (width <= VL_BYTESIZE) return *static_cast<const CData*>(datap);
+    if (width <= VL_SHORTSIZE) return *static_cast<const SData*>(datap);
+    if (width <= VL_IDATASIZE) return *static_cast<const IData*>(datap);
+    if (width <= VL_QUADSIZE) return *static_cast<const QData*>(datap);
+    return 0;
+}
+
 void VlRandomizerState::recordRandcValues() {
     // Only the final solve, of the final function-call solve round, picks the values
     if (funcPreRound() || m_sizeSolve) return;
@@ -3787,6 +3795,13 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         if (it != unguarded.end() && it->second.width == width) return it->second.ranges;
         return FastRanges{{0, VL_MASK_Q(width), 1, 1}};
     };
+    // The scalars of rand_mode off
+    std::unordered_set<const void*> frozen;
+    for (const auto& var : m_vars) {
+        if (!var.second->dimension() && isFrozenVar(var.first, *var.second)) {
+            frozen.emplace(var.second->datap(0));
+        }
+    }
     for (size_t begin = 0; begin < m_spreadGuards.size();) {
         size_t end = begin + 1;
         while (end < m_spreadGuards.size() && !m_spreadGuards[end].chainStart) ++end;
@@ -3805,6 +3820,15 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
             }
         }
         const auto widthIt = selp ? scalarWidths.find(selp->datap) : scalarWidths.end();
+        // A selector of rand_mode off keeps its value (IEEE 1800-2023 18.8), which takes its
+        // branch
+        if (selp && single && widthIt == scalarWidths.end() && selp->width < VL_QUADSIZE
+            && frozen.count(selp->datap)) {
+            tiedr[selp->datap]
+                = readVarValueU64(selp->datap, selp->width) & VL_MASK_Q(selp->width);
+            begin = end;
+            continue;
+        }
         if (!selp || !single || widthIt == scalarWidths.end() || widthIt->second != selp->width
             || selp->width == VL_QUADSIZE || tiedr.count(selp->datap)) {
             // Else no branch is taken, and none of its targets applies
