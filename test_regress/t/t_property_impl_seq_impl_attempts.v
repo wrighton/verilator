@@ -9,16 +9,17 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
 // verilog_format: on
 
-// An implication of a sequence antecedent in the consequent of an implication, as
-// 'a |-> (c ##1 c |-> b [-> 1])', passes each attempt once, vacuously where either antecedent
-// has no match (IEEE 1800-2023 16.12.7, 16.14.1), against a model of the attempts
+// An implication of a sequence or boolean antecedent in the consequent of an implication, as
+// 'a |-> (c ##1 c |-> b [-> 1])' or 'a |-> (c |-> b [-> 1])', passes each attempt once,
+// vacuously where either antecedent has no match (IEEE 1800-2023 16.12.7, 16.14.1), against a
+// model of the attempts
 module t (
     input clk
 );
   int cyc = 0;
   bit [31:0] crc = 32'h1;
   bit a, b, c, d;
-  localparam int N = 4;  // Properties
+  localparam int N = 7;  // Properties
   localparam int CYCLES = 100;
   int fails[N], passes[N], expFails[N], expPasses[N];
   always @(posedge clk) begin
@@ -45,15 +46,21 @@ module t (
   else ++fails[2];
   assert property (@(posedge clk) a |-> (##1 c |-> b [-> 1])) ++passes[3];
   else ++fails[3];
+  assert property (@(posedge clk) a |-> (c |-> b [-> 1])) ++passes[4];
+  else ++fails[4];
+  assert property (@(posedge clk) a |=> (c |-> b [-> 1])) ++passes[5];
+  else ++fails[5];
+  assert property (@(posedge clk) a |-> (c |=> b [-> 1])) ++passes[6];
+  else ++fails[6];
 
   // The model: of each property, whether its inner antecedent starts a tick after a, its
   // ticks first and last (a 1 for none at the first), and whether the consequent starts a tick
   // after the inner antecedent
-  bit outerNext[N] = '{0, 1, 0, 0};
-  bit firstIsC[N] = '{1, 1, 1, 0};
-  bit lastIsC[N] = '{1, 0, 0, 1};
-  int lastAt[N] = '{1, 2, 1, 1};
-  bit next[N] = '{0, 0, 1, 0};
+  bit outerNext[N] = '{0, 1, 0, 0, 0, 1, 0};
+  bit firstIsC[N] = '{1, 1, 1, 0, 1, 1, 1};
+  bit lastIsC[N] = '{1, 0, 0, 1, 1, 1, 1};
+  int lastAt[N] = '{1, 2, 1, 1, 0, 0, 0};
+  bit next[N] = '{0, 0, 1, 0, 0, 0, 1};
   // Of each attempt started with a, the tick its inner antecedent starts, if in flight
   int startOf[N][CYCLES + 1];
   bit inFlight[N][CYCLES + 1];
