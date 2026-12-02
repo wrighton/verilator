@@ -1148,6 +1148,7 @@ class TristateForceUnmodeledVisitor final : public VNVisitorConst {
             } else {
                 m_blocked.inputps.emplace(portp);
             }
+            m_blocked.sideps.emplace(portp);
         }
     }
     void visit(AstAssignW* nodep) override {
@@ -2253,6 +2254,9 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_set<const AstVar*> m_remoteInoutps;
     // Forced input ports fed from an inout port, lowered as without force domains
     std::unordered_set<const AstVar*> m_remoteInputps;
+    // Ports kept off force domains by a select with a side effect feeding one of their
+    // connections, see TristateForceUnmodeledVisitor
+    std::unordered_set<const AstVar*> m_sideBlockedps;
     // Of those, the forced ones every connection of which has an enable newConnectionEnp forms
     std::unordered_set<const AstVar*> m_formedRemoteps;
     // Forced input ports of no force domain of their own whose connection may carry a z
@@ -2268,6 +2272,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_set<const AstVar*> m_forwardedNetDrivenps;
     // Variables forced with a value that may be z
     std::unordered_set<const AstVar*> m_zForcedps;
+    // Variables a force targets with a value that is not a constant
+    std::unordered_set<const AstVar*> m_varForcedps;
     // Variables a force that may run targets: not one only in a task or function never called
     std::unordered_set<const AstVar*> m_liveForcedps;
     // Variables whose value may hold a z, see findZCapable
@@ -3289,32 +3295,31 @@ class TristateVisitor final : public TristateBaseVisitor {
         const auto reject = [&](const AstNode* nodep, const char* what, const AstVar* portp) {
             m_unmodeledForces.emplace_back(nodep, what, portp);
         };
-        // Check the value of each assignment to a variable feeding a forced port
-        std::function<void(const AstNode*, const AstVar*)> check
+        // Reject a variable select of a value from a port, which may be z, with an index without
+        // side effects, in a position of nodep whose high impedance the value passes on
+        std::function<void(const AstNode*, const AstVar*)> checkVarSel
             = [&](const AstNode* nodep, const AstVar* portp) {
                   if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-                      check(condp->thenp(), portp);
-                      check(condp->elsep(), portp);
+                      checkVarSel(condp->thenp(), portp);
+                      checkVarSel(condp->elsep(), portp);
                   } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-                      // A variable select of a value from a port, which may be z, with an index
-                      // without side effects
                       if (!VN_IS(selp->lsbp(), Const) && selp->lsbp()->isPure()
                           && selp->fromp()->exists([&](const AstNodeVarRef* refp) {
                                  return refp->varp()->isIO() && zCapable(refp->varp());
                              })) {
                           reject(nodep, "through a variable select", portp);
                       } else {
-                          check(selp->fromp(), portp);
+                          checkVarSel(selp->fromp(), portp);
                       }
                   } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-                      check(concatp->lhsp(), portp);
-                      check(concatp->rhsp(), portp);
+                      checkVarSel(concatp->lhsp(), portp);
+                      checkVarSel(concatp->rhsp(), portp);
                   } else if (const AstNodeUniop* const uniopp = VN_CAST(nodep, Extend)) {
-                      check(uniopp->lhsp(), portp);
+                      checkVarSel(uniopp->lhsp(), portp);
                   } else if (const AstNodeUniop* const extsp = VN_CAST(nodep, ExtendS)) {
-                      check(extsp->lhsp(), portp);
+                      checkVarSel(extsp->lhsp(), portp);
                   } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-                      check(repp->srcp(), portp);
+                      checkVarSel(repp->srcp(), portp);
                   }
               };
         // An alias passes on no enable of the only driver of the nets it joins, which matters
@@ -3360,7 +3365,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
         // An interface net feeding a forced input port, fed from an inout port, through the inout
-        // port it connects resolves its drivers where the force's enable is not paired
+        // port it connects resolves its drivers where the enable of a force of z is not paired
         std::unordered_set<const AstVar*> ifaceNetps;
         netlistp->foreach([&](const AstIface* ifacep) {
             ifacep->foreach([&](const AstVar* varp) {
@@ -3369,7 +3374,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         for (const auto& pair : feedps) {
             if (ifaceNetps.count(pair.first) && liveForcedps.count(pair.second)
-                && m_remoteInputps.count(pair.second) && zCapable(pair.first)) {
+                && m_zForcedps.count(pair.second) && m_remoteInputps.count(pair.second)
+                && zCapable(pair.first)) {
                 reject(pair.first, "through an interface net", pair.second);
             }
         }
@@ -3382,6 +3388,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                 reject(selp, "through a select with a side effect", refp->varp());
             }
         });
+        // A port a select with a side effect keeps off force domains, through a connection of
+        // one of its instances, is lowered as without them, which misses the drive state of
+        // instances of one module connected to different bits of a net
+        for (const AstVar* const portp : m_sideBlockedps) {
+            if (liveForcedps.count(portp)) {
+                reject(portp, "in some instance through a select with a side effect", portp);
+            }
+        }
         // A net of the module of a forced port, driven from it there and also through a
         // hierarchical reference: the hierarchical writer's contribution is not resolved with
         // the force's enable
@@ -3459,8 +3473,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                                })) {
                 reject(pair.first, "through a wired net", it->second);
             }
+            // A force that may run with a value that is not a constant
+            if (!liveForcedps.count(it->second) || !m_varForcedps.count(it->second)) continue;
             for (const AstNodeAssign* const assignp : pair.second) {
-                check(assignp->rhsp(), it->second);
+                checkVarSel(assignp->rhsp(), it->second);
             }
         }
     }
@@ -9132,14 +9148,15 @@ public:
                         : TristateForcedInputVisitor::Eligible{};
         m_inoutPulledps = std::move(eligible.pulledps);
         m_remoteInoutps = std::move(eligible.remote.inoutps);
+        m_sideBlockedps = std::move(eligible.remote.sideps);
         m_remoteInputps = std::move(eligible.remote.inputps);
         m_unresolvedWriterps = std::move(eligible.xrefWrittenps);
         m_unresolvedWriterps.insert(eligible.aliasps.begin(), eligible.aliasps.end());
         netlistp->foreach([this](AstAssignForce* forcep) {
-            if (forceExprNeverZ(forcep->rhsp())) return;
-            if (const AstNodeVarRef* const refp = forceTargetRefp(forcep->lhsp())) {
-                m_zForcedps.emplace(refp->varp());
-            }
+            const AstNodeVarRef* const refp = forceTargetRefp(forcep->lhsp());
+            if (!refp) return;
+            if (!VN_IS(forcep->rhsp(), Const)) m_varForcedps.emplace(refp->varp());
+            if (!forceExprNeverZ(forcep->rhsp())) m_zForcedps.emplace(refp->varp());
         });
         findZCapable(netlistp);
         if (haveForce) {
