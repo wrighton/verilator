@@ -4508,13 +4508,16 @@ class AssertVisitor final : public VNVisitor {
             } else if (!v3Global.opt.coverageUser()) {
                 // Without coverage collection, only the pass statement runs, gated as the pass
                 // action of an assertion is (IEEE 1800-2023 16.14.3); with none, or without
-                // assertions, nothing does
-                if (!passsp || !v3Global.opt.assertOn()) {
+                // assertions, nothing does, other than, with assertions, the subroutine calls of
+                // its sequence match items (16.11)
+                const bool matchItems = nodep->propp()->exists(
+                    [](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
+                if (!v3Global.opt.assertOn() || (!passsp && !matchItems)) {
                     // A deferred pass statement is still checked, as with assertions on
                     AstNodeFTaskRef* refp;
                     if (passsp && deferred) checkObservedDeferredAction(passsp, refp);
                     selfDestruct = true;
-                } else {
+                } else if (passsp) {
                     if (deferred) passsp = newObservedDeferredAction(flp, passsp, nodep);
                     if (actionSenTreep && !nodep->nfaLowered() && !passPast) {
                         passsp = newReactiveAction(nodep, actionSenTreep, passsp);
