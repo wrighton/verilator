@@ -13317,6 +13317,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                           newStagedRefp(funcp->fileline(), group.phasep, VAccess::WRITE), valuep});
     }
     VDouble0 m_statNestedMerges;  // Statistic tracking
+    VDouble0 m_statKeyedMerges;  // Statistic tracking
     VDouble0 m_statElemSizes;  // Statistic tracking, sizes of elements of arrays solved
     VDouble0 m_statJointSolves;  // Statistic tracking
     VDouble0 m_statOwnJoins;  // Statistic tracking
@@ -16147,10 +16148,14 @@ class SolverSmtLowering final : public V3SolverLowering {
         VL_DO_DANGLING(holderp->deleteTree(), holderp);
         AstNode* thensp = AstNode::addNextNull(stmtsp, implementConstraintsClear(fl, genp));
         // Its tables are named apart from those of the randomizer it is merged into, and the
-        // objects it holds are merged into that randomizer too
-        AstCMethodHard* const intoCallp
-            = newGenMethodp(fl, genp, VCMethod::RANDOMIZER_NESTED_INTO,
-                            new AstVarRef{fl, intop, VAccess::READWRITE});
+        // objects it holds are merged into that randomizer too; under keys in reach order if
+        // its objects may reach objects of its class (see VlRandomizer::nested_into)
+        const bool keyed = m_dispatch.keysMerges(classp);
+        if (keyed) ++m_statKeyedMerges;
+        AstCMethodHard* const intoCallp = newGenMethodp(
+            fl, genp,
+            keyed ? VCMethod::RANDOMIZER_NESTED_INTO_KEYED : VCMethod::RANDOMIZER_NESTED_INTO,
+            new AstVarRef{fl, intop, VAccess::READWRITE});
         intoCallp->addPinsp(new AstVarRef{fl, pathp, VAccess::READ});
         thensp = AstNode::addNext(thensp, static_cast<AstNode*>(intoCallp->makeStmt()));
         AstTask* const setupTaskp = SmtUtil::getCreateConstraintSetupFunc(classp, m_memberMap);
@@ -16163,11 +16168,17 @@ class SolverSmtLowering final : public V3SolverLowering {
                                  VCMethod::RANDOMIZER_MERGE_NESTED, argsp};
         mergep->dtypeSetVoid();
         thensp = AstNode::addNext(thensp, static_cast<AstNode*>(mergep->makeStmt()));
-        // Not again in a cycle of rand class handles back to the object
+        // Not again in a cycle of rand class handles back to the object, nor where it was
+        // merged already in this setup, as when another handle on the way holds it too, so
+        // each object is merged once (IEEE 1800-2023 18.5.2)
         AstCMethodHard* const busyp = newGenMethodp(fl, genp, VCMethod::RANDOMIZER_NESTED_BUSY);
         busyp->dtypeSetBit();
-        AstNodeExpr* const idlep = new AstLogNot{fl, busyp};
+        AstCMethodHard* const seenp = newGenMethodp(fl, genp, VCMethod::RANDOMIZER_NESTED_SEEN,
+                                                    new AstVarRef{fl, intop, VAccess::READWRITE});
+        seenp->dtypeSetBit();
+        AstNodeExpr* const idlep = new AstLogNot{fl, new AstLogOr{fl, busyp, seenp}};
         idlep->dtypeSetBit();
+        idlep->op1p()->dtypeSetBit();
         taskp->addStmtsp(new AstIf{fl, idlep, VN_AS(thensp, NodeStmt)});
     }
 
@@ -17002,6 +17013,8 @@ public:
             VL_DO_DANGLING(idxVar.second->deleteTree(), idxVar.second);
         }
         V3Stats::addStatSum("Randomize, Merged rand class handles", m_statNestedMerges);
+        V3Stats::addStatSum("Randomize, Classes merging objects of their own class",
+                            m_statKeyedMerges);
         V3Stats::addStatSum("Randomize, Solved sizes of elements of arrays", m_statElemSizes);
         V3Stats::addStatSum("Randomize, Joint solves of objects reached twice", m_statJointSolves);
         V3Stats::addStatSum("Randomize, Own solves joining objects reached twice", m_statOwnJoins);
