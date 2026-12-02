@@ -3104,8 +3104,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstVar* getStaticRandModeVar(AstClass* const classp) {
         return m_modeVars.staticRandModeVarp(classp);
     }
-    AstVar* getStaticConstraintModeVar(AstClass* const classp) {
-        return m_modeVars.staticConstraintModeVarp(classp);
+    AstVar* getStaticConstraintModeVar(const AstConstraint* const constrp) {
+        return m_modeVars.staticConstraintModeVarp(constrp);
     }
     static AstVar* getConstraintModeVar(AstClass* const classp) {
         return RandModeVars::constraintModeVarp(classp);
@@ -3224,9 +3224,14 @@ class SolverSmtLowering final : public V3SolverLowering {
     AstNodeStmt* wrapIfConstraintMode(AstClass* classp, AstConstraint* const constrp,
                                       AstNodeStmt* stmtp) {
         const RandomizeMode rmode = {.asUQuad = constrp->user1()};
-        AstVar* const modeVarp = constrp->isStatic() ? getStaticConstraintModeVar(classp)
-                                                     : getConstraintModeVar(classp);
-        return RandModeVars::wrapIfMode(rmode, modeVarp, stmtp);
+        if (constrp->isStatic() && rmode.usesMode) {
+            return new AstIf{stmtp->fileline(),
+                             RandModeVars::newStaticModeReadp(stmtp->fileline(),
+                                                              getStaticConstraintModeVar(constrp),
+                                                              rmode.index),
+                             stmtp};
+        }
+        return RandModeVars::wrapIfMode(rmode, getConstraintModeVar(classp), stmtp);
     }
     AstTask* newSetupConstraintTask(AstClass* const nodep, const std::string& name) {
         AstTask* const taskp = new AstTask{nodep->fileline(), name + "_setup_constraint"};
