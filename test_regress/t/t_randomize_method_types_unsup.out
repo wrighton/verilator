@@ -3,7 +3,7 @@
       |               ^~~~
                         ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
                         ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
-%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:15:12: Unsupported: random member variable with the type of the containing class
+%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:15:12: Unsupported: random member variable with the type of the containing class, as the class constrains the size of an array
    15 |   rand Cls cls;
       |            ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
@@ -22,7 +22,4 @@
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:53:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
    53 |   constraint c_static {foreach (st[i]) st[i].size() < 4;}
       |                                              ^~~~
-%Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:59:14: Unsupported: random member variable with the type of the containing class
-   59 |   rand SList next;
-      |              ^~~~
 %Error: Exiting due to

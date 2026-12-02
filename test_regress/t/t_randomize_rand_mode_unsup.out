@@ -39,7 +39,7 @@
                                                          : ... note: In instance 't'
    43 |     p.m_q_handles[$].rand_mode(0);
       |                      ^~~~~~~~~
-%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:25:13: Unsupported: random member variable with the type of the containing class
+%Error-UNSUPPORTED: t/t_randomize_rand_mode_unsup.v:25:13: Unsupported: random member variable with the type of the containing class, as the class constrains the size of an array
    25 |   rand Node m_next;
       |             ^~~~~~
 %Error: Exiting due to
