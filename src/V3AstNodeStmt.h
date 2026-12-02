@@ -1702,7 +1702,10 @@ public:
         : ASTGEN_SUPER_AssignForce(fl, lhsp, rhsp) {}
     ASTGEN_MEMBERS_AstAssignForce;
     AstNodeAssign* cloneType(AstNodeExpr* lhsp, AstNodeExpr* rhsp) override {
-        return new AstAssignForce{fileline(), lhsp, rhsp};
+        AstAssignForce* const newp = new AstAssignForce{fileline(), lhsp, rhsp};
+        // A force of a part, e.g. of an element when slicing, shares the updater
+        if (activep()) newp->activep(activep()->cloneTree(false));
+        return newp;
     }
 };
 class AstAssignW final : public AstNodeAssign {
