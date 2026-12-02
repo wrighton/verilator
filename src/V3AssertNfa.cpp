@@ -5569,6 +5569,9 @@ class SvaNfaLowering final {
     V3UniqueNames& m_actionNames;  // Automatics of cloned actions
     const bool m_mayKill;  // An $assertkill may end the attempts of the assertions
     bool m_acksKill = false;  // The last assertion lowered ends its attempts on a kill
+    // The automata lowered run their match items only, their outputs unused, see
+    // lowerMatchItemsOnly
+    bool m_itemsOnly = false;
     // The count of the $assertkill calls, if the design has one, see LowerCtx
     AstVar* const m_killEpochp;
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
@@ -5613,6 +5616,7 @@ class SvaNfaLowering final {
         AstNodeExpr* ownedMatchCondp = nullptr;
         // The final condition with its match items, which runFinalMatchItems runs, if any
         AstNodeExpr* finalItemsCondp = nullptr;
+        bool itemsOnly = false;  // See m_itemsOnly
         // A cover sequence's count of matches runs the match items of its final condition,
         // see hasOperandMatchItems
         bool countRunsItems = false;
@@ -6185,8 +6189,10 @@ private:
         // The clear of a ring on a match only follows the threads. That of a ring the walk does
         // not follow, on the final condition, would run its match items on any tick it holds,
         // also without a thread, as after a goto repetition; so the final condition runs them
-        // once a tick a thread reaches it, see runFinalMatchItems, and none of its copies does
-        bool finalClearItems = false;
+        // once a tick a thread reaches it, see runFinalMatchItems, and none of its copies does.
+        // So does one of an automaton running its match items only, whose copies of the final
+        // condition in its outputs are not used.
+        bool finalClearItems = finalItems && !c.ownedMatchCondp && c.itemsOnly;
         for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             SvaStateVertex* const vtxp = static_cast<SvaStateVertex*>(&vtxr);
             AstNodeExpr*& clearCondpr = vtxp->m_delayRingClearCondp;
@@ -8183,6 +8189,23 @@ private:
 
         return sigs;
     }
+    // The match items of the conditions of Links, of an automaton running its match items only,
+    // as of the ends of the operands of an 'or', each once a tick a thread takes its Link, as
+    // the merged automaton runs them (see lowerMatchItemsOnly); each condition owned
+    void runLinkItems(LowerCtx& c,
+                      std::vector<std::pair<const SvaStateVertex*, AstNodeExpr*>>& linkItems) {
+        for (const std::pair<const SvaStateVertex*, AstNodeExpr*>& item : linkItems) {
+            AstNodeExpr* activep = item.first->datap()->stateSigp->cloneTreePure(false);
+            if (c.disableExprp) {
+                activep = new AstLogAnd{
+                    c.flp, activep, new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)}};
+            }
+            m_modp->addStmtsp(newAssertAlways(
+                c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false),
+                new AstIf{c.flp, activep, new AstStmtExpr{c.flp, sampled(item.second)}}));
+        }
+        linkItems.clear();
+    }
     // The match items of the final condition, see finalItemsCondp, run once a tick a thread
     // reaches it, its threads ending on one tick, of one attempt or of several, sharing one
     // evaluation of them: the merged-attempt model, which the SIDEEFFECT warning reports
@@ -8880,6 +8903,7 @@ public:
 
     // Whether the assertion lowered since the last resetAcksKill ends its attempts on a kill
     bool acksKill() const { return m_acksKill; }
+    void itemsOnly(bool flag) { m_itemsOnly = flag; }
     void resetAcksKill() { m_acksKill = false; }
     // The last assertion lowered ends its attempts on a kill itself, see emitKillAckNba
     void setAcksKill() { m_acksKill = true; }
@@ -9264,6 +9288,7 @@ public:
         c.modp = m_modp;
         c.inlineKill = killVarp && (v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty());
         c.countRunsItems = countMatches && hasOperandMatchItems(assertp->propp());
+        c.itemsOnly = m_itemsOnly;
 
         // Phase 1: Resolve combinational Links.
         AstNodeExpr* const triggerExprp
@@ -9271,7 +9296,24 @@ public:
                          : assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
                                         assertp->directive());
         runMatchItemsOnce(c, triggerExprp, countMatches);
+        // The match items of the Links left with them, of an automaton running its match items
+        // only, whose copies would be in its outputs only, see runLinkItems; owned
+        std::vector<std::pair<const SvaStateVertex*, AstNodeExpr*>> linkItems;
+        if (c.itemsOnly) {
+            for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
+                for (V3GraphEdge& edger : vtxr.outEdges()) {
+                    SvaTransEdge& tedger = static_cast<SvaTransEdge&>(edger);
+                    if (tedger.m_consumesCycle || !tedger.m_condp
+                        || !hasMatchItems(tedger.m_condp)) {
+                        continue;
+                    }
+                    linkItems.emplace_back(tedger.fromVtxp(), tedger.m_condp);
+                    tedger.m_condp = withoutMatchItemsp(tedger.m_condp);
+                }
+            }
+        }
         resolveLinks(c, triggerExprp, countMatches);
+        runLinkItems(c, linkItems);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
         // Phase 2/2b/2c: Emit NBA register updates and in-place delay-ring writes.
@@ -13678,6 +13720,63 @@ class AssertNfaVisitor final : public VNVisitor {
             relinker.relink(andp);
         }
     }
+    // True if nodep has sequence match items, each of subroutine calls only, reading no local
+    // variable
+    static bool callMatchItemsOnly(const AstNodeExpr* nodep) {
+        bool any = false;
+        const bool other = nodep->exists([&](const AstExprStmt* itemp) {
+            if (!itemp->matchItems()) return false;
+            any = true;
+            return itemp->exists([](const AstNode* np) {
+                const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
+                return VN_IS(np, NodeAssign) || (refp && refp->varp()->isAssertLocal());
+            });
+        });
+        return any && !other;
+    }
+    enum class ItemsLowering : uint8_t { NONE, LOWERED, ERRORED };
+    // Lower the property of assertp for its sequence match items only, the automaton of its
+    // attempts running them (see SvaNfaLowering::runMatchItemsOnce), its outputs unused, as the
+    // lowering per attempt computes them. As in the merged automaton, the match items of an
+    // operand of an asserted 'or', or of an 'and' of operands of fixed lengths, run only while
+    // the attempt is undecided: not those of an operand of an 'or' whose other operand has
+    // matched, nor of an 'and' whose other operand has failed, though IEEE 1800-2023 16.11 runs
+    // them at each end point of their subsequence (a limit)
+    ItemsLowering lowerMatchItemsOnly(AstNodeCoverOrAssert* assertp, AstSenTree* senTreep,
+                                      AstNodeExpr* disableExprp) {
+        FileLine* const flp = assertp->fileline();
+        AstNodeExpr* const bodyp
+            = VN_AS(assertp->propp(), PropSpec)->propp()->cloneTreePure(false);
+        // The copies of a match item the builder makes are told from those of others by it
+        tagMatchItems(bodyp);
+        const PropertyParts parts = decomposeProperty(bodyp);
+        SvaGraph graph;
+        SvaNfaBuilder builder{graph, m_modp, m_propTempNames,
+                              false, false,  VN_IS(assertp, Cover),
+                              false, false,  false};
+        const BuildResult result = buildAssertionGraph(builder, graph, parts.seqExprp, parts, flp);
+        if (!result.valid()) {
+            VL_DO_DANGLING(pushDeletep(bodyp), bodyp);
+            return result.errorEmitted ? ItemsLowering::ERRORED : ItemsLowering::NONE;
+        }
+        wireMatchAndMidSources(graph, result, flp);
+        m_loweringp->itemsOnly(true);
+        SvaNfaLowering::SignalSet sigs
+            = m_loweringp->lower(assertp, graph, senTreep, result.finalCondp, disableExprp, false,
+                                 false, false, false, nullptr, false, false, false, nullptr);
+        m_loweringp->itemsOnly(false);
+        for (AstNodeExpr* const exprp :
+             {sigs.terminalActivep, sigs.matchCountp, sigs.matchCountOverflowp, sigs.rejectBasep,
+              sigs.requiredStepRejectp, sigs.throughoutRejectp, sigs.threadFailCountp,
+              sigs.vacuousp, sigs.successCountp, sigs.antecedentEndCountp, sigs.attemptPassCountp,
+              sigs.attemptNonvacuousPassCountp, sigs.matchCondNoItemsp}) {
+            if (exprp && !exprp->backp()) pushDeletep(exprp);
+        }
+        if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
+        VL_DO_DANGLING(pushDeletep(bodyp), bodyp);
+        V3Stats::addStatSum("Assertions, NFA match item properties", 1);
+        return ItemsLowering::LOWERED;
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
@@ -13939,6 +14038,26 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         if (!attemptTreep && !attemptErrored) {
             attemptTreep = attemptTree(assertp, propp->propp(), attemptErrored, m_passOverLimit);
+        }
+        // A property whose sequence match items, subroutine calls, keep it from the lowering
+        // per attempt is lowered per attempt without them, an automaton of the property running
+        // them at each end point of their subsequence (IEEE 1800-2023 16.11)
+        if (!attemptTreep && !attemptErrored && !negated && !propertyControlp
+            && callMatchItemsOnly(propp->propp())) {
+            AstNodeExpr* const freep = withoutMatchItemsp(propp->propp()->cloneTreePure(false));
+            attemptTreep = attemptTree(assertp, freep, attemptErrored, m_passOverLimit);
+            const ItemsLowering items = attemptTreep
+                                            ? lowerMatchItemsOnly(assertp, senTreep, disableExprp)
+                                            : ItemsLowering::NONE;
+            if (items == ItemsLowering::LOWERED) {
+                AstNodeExpr* const oldp = propp->propp();
+                oldp->replaceWith(freep);
+                VL_DO_DANGLING(pushDeletep(oldp), oldp);
+            } else {
+                attemptTreep.reset();
+                VL_DO_DANGLING(freep->deleteTree(), freep);
+                if (items == ItemsLowering::ERRORED) attemptErrored = true;
+            }
         }
         if (const std::unique_ptr<SvaAttemptNode> treep = std::move(attemptTreep)) {
             finishAttemptDirective(
