@@ -45,6 +45,15 @@
 #define _VL_SOLVER_HASH_LEN 1
 static constexpr int diversityMaxChecks = 512;  // Most solver checks to spread one solution
 static constexpr int diversityMaxSatisfied = 64;  // Most of them satisfied
+// Terms past which spreading also ties the elements of the arrays of the class to values
+// their constraints allow (see spread_begin): each conflicting term costs a check, about one
+// solve of the constraints
+static constexpr size_t diversityLargeTerms = 64;
+// Checks of the first round of so many terms past which those not yet kept are tied again
+// in chunks of diversityChunkTerms, in a random order, so that a satisfied check per chunk
+// keeps the chunks spread so far when the checks run out
+static constexpr int diversityChunkAfter = 128;
+static constexpr size_t diversityChunkTerms = 256;
 // Most terms one solution's spreading ties: each check costs the solver time and memory in the
 // terms it ties, which over a large array is many times the solve itself. Past it, a random
 // sample of the terms is spread, and the others keep the solution's values.
@@ -3547,12 +3556,14 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
 // Into targetsr, each scalar's values by its range constraints, as nextFast reads them, where
 // they narrow it: those of its whole width, but soft ones, which may be dropped, and dist
 // ones, whose weights a uniform value would not follow. Variables with rand_mode off are not
-// spread anyway.
-void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>& targetsr) const {
-    for (const FastConstraint& constraint : m_fastConstraints) {
+// spread anyway. Also those of members through class handles and of the elements of arrays
+// (see spread_begin): of arrays of the class only if many, for spreading many terms.
+void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>& targetsr,
+                                    bool many) const {
+    const auto add = [&](const FastConstraint& constraint) {
         if (constraint.isSoft || constraint.isDist || constraint.viewLsb
             || constraint.viewWidth != constraint.width) {
-            continue;
+            return;
         }
         const auto it = targetsr.find(constraint.datap);
         if (it == targetsr.end()) {
@@ -3563,6 +3574,10 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
             // The views of the whole of one variable have its signedness (see fastDomains)
             it->second.ranges = fastIntersect(it->second.ranges, fastUnion(constraint.ranges));
         }
+    };
+    for (const FastConstraint& constraint : m_fastConstraints) add(constraint);
+    for (const FastConstraint& constraint : m_spreadConstraints) {
+        if (constraint.always || many) add(constraint);
     }
     for (auto it = targetsr.begin(); it != targetsr.end();) {
         FastTarget& target = it->second;
@@ -3644,16 +3659,26 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     std::vector<bool> dropped;
     // A whole scalar is tied first to a value its range constraints allow, if they narrow it
     std::unordered_map<const void*, FastTarget> targets;
-    fastTargets(targets);
-    while (!terms.empty() && checksLeft > 0) {
+    const bool large = terms.size() > diversityLargeTerms;
+    fastTargets(targets, large);
+    bool chunked = false;  // The terms not kept are tied again in chunks, see pending
+    std::vector<PinTerm> pending;  // Terms to tie in chunks, the next last
+    while ((!terms.empty() || !pending.empty()) && checksLeft > 0) {
+        // The next chunk, after the parts split from the last one's conflicting terms
+        while (terms.size() < diversityChunkTerms && !pending.empty()) {
+            terms.push_back(pending.back());
+            pending.pop_back();
+        }
         for (size_t k = 0; k < terms.size(); ++k) {
             PinTerm& term = terms[k];
             os << "(declare-fun __Va" << lits + k << " () Bool)\n";
             os << "(assert (= __Va" << lits + k << " (=";
             emitTerm(term);
             os << " #b";
-            const auto targetIt = term.lsb || term.varp->dimension()
-                                      ? targets.end()
+            // The elements of an array share its targets
+            const auto targetIt = term.lsb ? targets.end()
+                                  : term.varp->dimension()
+                                      ? targets.find(term.varp->VlRandomVar::datap(0))
                                       : targets.find(term.varp->datap(0));
             if (targetIt != targets.end() && targetIt->second.width == term.width) {
                 const QData value = fastTargetValue(rngr, targetIt->second);
@@ -3670,8 +3695,31 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
             os << ")))\n";
         }
         std::vector<int> slotIds;
-        settled = assumeDropping(rngr, sess, keep, lits, terms, dropped, checksLeft, nullptr,
+        // The first round of many terms, before chunks, takes diversityChunkAfter checks at
+        // most
+        const bool firstLarge = large && !chunked && !lits;
+        int roundChecks = firstLarge ? std::min(checksLeft, diversityChunkAfter) : checksLeft;
+        const int roundStart = roundChecks;
+        settled = assumeDropping(rngr, sess, keep, lits, terms, dropped, roundChecks, nullptr,
                                  &slotIds, &satisfiedLeft);
+        checksLeft -= roundStart - roundChecks;
+        if (!settled && firstLarge && roundChecks <= 0 && checksLeft > 0) {
+            // Out of the round's checks: the terms are tied again in chunks, in a random
+            // order, those dropped last, as they conflict
+            chunked = true;
+            settled = false;  // The last check was not satisfied
+            std::vector<PinTerm> conflicting;
+            for (size_t k = 0; k < terms.size(); ++k) {
+                (dropped[k] ? conflicting : pending).push_back(terms[k]);
+            }
+            for (size_t i = pending.size(); i > 1; --i) {
+                std::swap(pending[i - 1], pending[VL_RANDOM_RNG_I(rngr) % i]);
+            }
+            pending.insert(pending.begin(), conflicting.begin(), conflicting.end());
+            lits += terms.size();
+            terms.clear();
+            continue;
+        }
         if (!settled) break;
         satisfied();
         std::vector<PinTerm> conflicted;
@@ -5140,6 +5188,7 @@ void VlRandomizerState::clearConstraints() {
     m_failPending.clear();
     m_failFilename = nullptr;
     m_fastConstraints.clear();
+    m_spreadConstraints.clear();
     m_fastDisabled = false;
     m_constraints.clear();
     m_freshVars.clear();
@@ -5187,6 +5236,7 @@ void VlRandomizerState::clearConstraints() {
 
 void VlRandomizerState::clearAll() {
     m_fastConstraints.clear();
+    m_spreadConstraints.clear();
     m_fastDisabled = false;
     clearConstraints();
     m_vars.clear();
