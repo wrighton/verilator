@@ -1127,6 +1127,55 @@ struct SpreadCoupling final {
 
 class SolverScalarArrayVisitor;
 
+// Width an element index of 'width' bits is extended to, so its range check cannot wrap
+static int guardedIndexWidth(int width) { return std::max(width, VL_IDATASIZE) + 1; }
+// Non-random element index 'indexp' extended to guardedIndexWidth
+static AstNodeExpr* newGuardedIndexp(AstNodeExpr* indexp) {
+    FileLine* const fl = indexp->fileline();
+    const int width = guardedIndexWidth(indexp->width());
+    if (indexp->isSigned()) return new AstExtendS{fl, indexp, width};
+    return new AstExtend{fl, indexp, width};
+}
+// Condition, evaluated when randomize() is called, that the select 'selp' a guard reads at a
+// non-random index is at a valid index or key, an invalid one being an evaluation error of the
+// guard (IEEE 1800-2023 18.5.12), or nullptr where it is not checked: an object, checked as a
+// handle the guard reads through, and an element of a wildcard associative array. A key that
+// does not exist reads the default the user gives the array, without which it is invalid
+// (IEEE 1800-2023 7.8.6, 7.9.11). An index counting back, as in 'q[$-k]', is checked as one
+// counting forward.
+static AstNodeExpr* newGuardSelInRangep(AstNodeSel* selp) {
+    if (selp->isClassHandleValue()) return nullptr;
+    FileLine* const fl = selp->fileline();
+    if (AstArraySel* const arraySelp = VN_CAST(selp, ArraySel)) {
+        const AstUnpackArrayDType* const arrayDtp
+            = VN_CAST(arraySelp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayDtp) return nullptr;
+        const int width = arraySelp->bitp()->width();
+        const uint32_t elements = arrayDtp->elementsConst();
+        return new AstLt{
+            fl, newGuardedIndexp(arraySelp->bitp()->cloneTreePure(false)),
+            new AstConst{fl, AstConst::WidthedValue{}, guardedIndexWidth(width), elements}};
+    }
+    if (AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel)) {
+        AstCMethodHard* const existsp
+            = new AstCMethodHard{fl, assocSelp->fromp()->cloneTreePure(false),
+                                 VCMethod::ASSOC_EXISTS, assocSelp->bitp()->cloneTreePure(false)};
+        existsp->dtypeSetBit();
+        AstCMethodHard* const defaultp = new AstCMethodHard{
+            fl, assocSelp->fromp()->cloneTreePure(false), VCMethod::ASSOC_HAS_EXPLICIT_DEFAULT};
+        defaultp->dtypeSetBit();
+        return new AstLogOr{fl, existsp, defaultp};
+    }
+    if (VN_IS(selp, DynArraySel) || VN_IS(selp, QueueSel)) {
+        AstCMethodHard* const sizep
+            = new AstCMethodHard{fl, selp->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
+        sizep->dtypeSetInt();
+        return new AstLt{fl, newGuardedIndexp(selp->bitp()->cloneTreePure(false)),
+                         new AstExtend{fl, sizep, guardedIndexWidth(selp->bitp()->width())}};
+    }
+    return nullptr;
+}
+
 class FastConstraintBuilder final {
     friend class SolverScalarArrayVisitor;  // Asks whether a foreach is of a row chain
     struct Range final {
@@ -1593,6 +1642,30 @@ public:
                 return callp->fromp()->isClassHandleValue();
             return false;
         });
+    }
+    // Whether guard condition 'nodep' reads an element in the body of a 'with', whose index is
+    // valid only in the iteration binding it, so not checked before it, but by the solver path
+    static bool readsSelInWith(AstNode* nodep) {
+        return nodep->exists([](const AstWith* withp) {
+            return withp->exists(
+                [](const AstNodeSel* selp) { return !selp->isClassHandleValue(); });
+        });
+    }
+    // Condition, evaluated when randomize() is called, that the elements guard condition 'nodep'
+    // reads are at valid indices and keys, those it reads through first, or nullptr if none is
+    // checked (see newGuardSelInRangep)
+    static AstNodeExpr* newGuardSelsInRangep(AstNode* nodep) {
+        AstNodeExpr* validp = nullptr;
+        const auto addp = [&](AstNodeExpr* const herep) {
+            if (herep) validp = validp ? new AstLogAnd{herep->fileline(), validp, herep} : herep;
+        };
+        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* childp = opp; childp; childp = childp->nextp()) {
+                addp(newGuardSelsInRangep(childp));
+            }
+        }
+        if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) addp(newGuardSelInRangep(selp));
+        return validp;
     }
     static bool stateExpression(AstNode* nodep, std::unordered_set<const AstNodeFTask*>& calls,
                                 const AstNodeFTask* activationp = nullptr) {
@@ -2862,16 +2935,25 @@ public:
                 }
             }
             if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
-                if (stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())) {
+                if (stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())
+                    && !readsSelInWith(ifp->condp())) {
+                    FileLine* const fl = ifp->fileline();
                     AstNodeStmt* const thenp = apply(ifp->thensp(), genp, true, distGensp, namesp,
                                                      nullptr, nullPathsp, setupTaskp);
                     AstNodeStmt* const elsep = ifp->elsesp()
                                                    ? apply(ifp->elsesp(), genp, true, distGensp,
                                                            namesp, nullptr, nullPathsp, setupTaskp)
                                                    : nullptr;
-                    stmtsp = AstNode::addNext(stmtsp, new AstIf{ifp->fileline(),
-                                                                ifp->condp()->cloneTreePure(false),
-                                                                thenp, elsep});
+                    AstNodeStmt* stmtp
+                        = new AstIf{fl, ifp->condp()->cloneTreePure(false), thenp, elsep};
+                    // An element read at an invalid index or key, an evaluation error, is left
+                    // to the solver path
+                    if (AstNodeExpr* const inRangep = newGuardSelsInRangep(ifp->condp())) {
+                        stmtp = new AstIf{
+                            fl, inRangep, stmtp,
+                            builder.newCallp(fl, VCMethod::RANDOMIZER_FAST_DISABLE)->makeStmt()};
+                    }
+                    stmtsp = AstNode::addNext(stmtsp, stmtp);
                     continue;
                 }
             }
@@ -3836,6 +3918,7 @@ private:
     // AstVar::user3() -> bool. Handled in constraints
     // AstNodeExpr::user1()    -> bool. Depending on a randomized variable
     // AstMemberRef::user2p()  -> AstNodeModule*. Pointer to containing module
+    // AstLogIf::user2()       -> bool. A constraint implication, not one in an expression
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
     AstClass* const m_classp;  // Class being processed
@@ -3939,6 +4022,8 @@ private:
     // caller to place after it, and by the item of each, its calls to make pass its text
     AstConstraintIf* m_disableCarrierp = nullptr;
     std::unordered_map<const AstConstraintExpr*, AstNodeStmt*> m_disableCarriers;
+    // Lowering an implication in an expression, whose antecedent is no guard condition
+    bool m_valueImplication = false;
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
     bool m_inSum = false;  // Within a sum whether to narrow was decided for, see editNarrowSum
@@ -8211,6 +8296,18 @@ private:
                 result.checked |= child.checked;
             }
         }
+        // An element at an invalid index or key is an evaluation error of the guard
+        // (IEEE 1800-2023 18.5.12)
+        if (AstNodeSel* const checkedSelp = VN_CAST(nodep, NodeSel)) {
+            if (AstNodeExpr* const validp = newGuardSelValidp(checkedSelp)) {
+                blockp->addStmtsp(
+                    new AstIf{fl, newNoGuardErrorp(errorVarp),
+                              new AstIf{fl, new AstLogNot{fl, validp},
+                                        new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                                      new AstConst{fl, AstConst::BitTrue{}}}}});
+                result.sampled = result.checked = true;
+            }
+        }
         // Propagate unsolved value dependencies once, not by rescanning each receiver prefix.
         if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
             result.unresolved |= selp->bitp()->user1() != 0;
@@ -8534,6 +8631,10 @@ private:
         rejectRandObjIndex(nodep->lhsp(), "in an implication antecedent");
         // The caller knows this is a constraint implication, not a value conditional.
         FileLine* const fl = nodep->fileline();
+        // Only of a constraint implication is the antecedent a guard condition whose index reads
+        // are checked (see newGuardSelValidp), not of one in an expression
+        VL_RESTORER(m_valueImplication);
+        m_valueImplication = !nodep->user2();
         AstCond* const condp
             = new AstCond{fl, nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack(),
                           new AstConst{fl, AstConst::BitTrue{}}};
@@ -9716,15 +9817,6 @@ private:
         }
         return fromp->sameTree(foreachDim.arrayp);
     }
-    // Width an element index of 'width' bits is extended to, so its range check cannot wrap
-    static int guardedIndexWidth(int width) { return std::max(width, VL_IDATASIZE) + 1; }
-    // Non-random element index 'indexp' extended to guardedIndexWidth
-    static AstNodeExpr* newGuardedIndexp(AstNodeExpr* indexp) {
-        FileLine* const fl = indexp->fileline();
-        const int width = guardedIndexWidth(indexp->width());
-        if (indexp->isSigned()) return new AstExtendS{fl, indexp, width};
-        return new AstExtend{fl, indexp, width};
-    }
     // Whether the elements of queue or dynamic array 'arrayp' can be counted where its element
     // select is checked: it is a variable, a member through class handles, or an element of
     // such an array selected by non-random indices or integral keys
@@ -10063,6 +10155,19 @@ private:
         const AstVar* const varp = memberRefp ? memberRefp->varp() : varRefp->varp();
         const RandomizeMode randMode = {.asUQuad = varp->user1()};
         return randMode.usesMode;
+    }
+    // Condition, evaluated when randomize() is called, that the select 'selp' a guard reads,
+    // also through a member or an element of the selected element, is at a valid index or key
+    // (see newGuardSelInRangep), or nullptr where not checked: an element of a random array,
+    // or at a random index, a random operand of the guard (IEEE 1800-2023 18.5.12), also in an
+    // element an index the solver picks may select, which reads as zero where invalid, and in
+    // the antecedent of an implication in an expression, which is no guard condition
+    AstNodeExpr* newGuardSelValidp(AstNodeSel* selp) const {
+        if (m_valueImplication || m_inRandIndexElems || selp->fromp()->user1()
+            || selp->bitp()->user1()) {
+            return nullptr;
+        }
+        return newGuardSelInRangep(selp);
     }
     // Return SMT condition that the rand indices of select chain 'nodep' are in range, or nullptr
     static AstNodeExpr* newIndexInRangep(const AstArraySel* nodep) {
@@ -11153,14 +11258,18 @@ private:
             AstLogIf* const elseGuardp = new AstLogIf{fl, notp, elsep};
             thenGuardp->user1(true);
             elseGuardp->user1(true);
+            thenGuardp->user2(true);
+            elseGuardp->user2(true);
             newp = new AstLogAnd{fl, thenGuardp, elseGuardp};
         } else if (thenp) {
             newp = new AstLogIf{fl, nodep->condp()->unlinkFrBack(), thenp};
+            newp->user2(true);  // A constraint implication
         } else if (elsep) {
             AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
             AstNodeExpr* const notp = new AstLogNot{fl, condp};
             notp->user1(condp->user1());  // Solver-dependent exactly when the condition is.
             newp = new AstLogIf{fl, notp, elsep};
+            newp->user2(true);  // A constraint implication
         }
         if (newp) {
             newp->dtypeSetBit();  // Result is boolean (prevents bare-var != 0 wrapping)
@@ -12000,6 +12109,16 @@ private:
         VL_RESTORER(m_guardItemp);
         VL_RESTORER(m_inSoftItem);
         m_inSoftItem = nodep->isSoft();
+        // An implication this constraint is, and one its consequent is, recursively, are
+        // constraint implications (IEEE 1800-2023 18.5.5). Not of a soft constraint, an
+        // expression, whose implications are operators (IEEE 1800-2023 A.1.10, 11.4.7); an if
+        // holding soft constraints is marked where it is lowered (see visit(AstConstraintIf)).
+        if (!nodep->isSoft()) {
+            for (AstLogIf* ifp = VN_CAST(nodep->exprp(), LogIf); ifp;
+                 ifp = VN_CAST(ifp->rhsp(), LogIf)) {
+                ifp->user2(true);
+            }
+        }
         GuardItem item;
         if (!m_wantSingle) m_guardItemp = &item;
         // Outside a fold this constraint is emitted here with only its own names: those it
