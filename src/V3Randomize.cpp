@@ -57,6 +57,9 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 // General file-level definitions
 
 static constexpr const char* BASIC_RANDOMIZE_FUNC_NAME = "__VBasicRand";
+// The task setting the modes of the static constraints of an object, see
+// getCreateStaticModesTask
+static constexpr const char* STATIC_MODES_TASK_NAME = "__Vset_static_constraint_modes";
 
 using ActiveSet = std::unordered_set<const AstClass*>;
 
@@ -249,6 +252,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
     BaseToDerivedMap m_baseToDerivedMap;  // Mapping from base classes to classes that extend them
     BaseToDerivedMap m_allDerivedMap;  // As m_baseToDerivedMap, but complete before traversal
+    // Classes whose objects' constraints, or whose own constraints, whole-object constraint_mode()
+    // marked, see markObjectConstraintModes.
+    std::unordered_set<const AstClass*> m_objectModesMarked;
+    std::unordered_set<const AstClass*> m_derivedModesMarked;
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp;  // Current module
@@ -258,6 +265,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::set<AstNodeVarRef*> m_staticRefs;  // References to static variables under `with` clauses
     AstWith* m_withp = nullptr;  // Current 'with' constraint node
     const AstClass* m_constraintClassp = nullptr;  // Class of the current class constraint
+    // Constraint each clone of a constraint of a rand member object is made from
+    std::unordered_map<const AstConstraint*, const AstConstraint*> m_cloneOrigins;
 
     // METHODS
     // Mark all rand variables in IS_RANDOMIZED_GLOBAL classes as globalConstrained
@@ -368,6 +377,32 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         }
     }
+    // Mark that constraint_mode() switches each constraint an object of classp holds: of classp
+    // and of the classes it extends, and of each class derived from classp, which the object
+    // can be (IEEE 1800-2023 18.5.2, 18.9). Not a clone of a constraint of a member object,
+    // which is of that object.
+    void markObjectConstraintModes(AstClass* const classp, const RandomizeMode constraintMode) {
+        if (!m_objectModesMarked.emplace(classp).second) return;
+        classp->foreachMember([=](AstClass*, AstConstraint* const constrp) {
+            if (!m_cloneOrigins.count(constrp)) constrp->user1(constraintMode.asUQuad);
+        });
+        markDerivedConstraintModes(classp, constraintMode);
+    }
+    // Those that the classes derived from classp declare, once for each class.
+    void markDerivedConstraintModes(const AstClass* const classp,
+                                    const RandomizeMode constraintMode) {
+        const auto it = m_allDerivedMap.find(classp);
+        if (it == m_allDerivedMap.end()) return;
+        for (AstClass* const derivedp : it->second) {
+            if (!m_derivedModesMarked.emplace(derivedp).second) continue;
+            for (AstNode* memberp = derivedp->membersp(); memberp; memberp = memberp->nextp()) {
+                AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+                if (constrp && !m_cloneOrigins.count(constrp))
+                    constrp->user1(constraintMode.asUQuad);
+            }
+            markDerivedConstraintModes(derivedp, constraintMode);
+        }
+    }
     void markAllDerived() {
         for (const auto& p : m_baseToDerivedMap) {
             if (p.first->user1()) markDerived(p.first);
@@ -428,6 +463,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
 
         AstConstraint* const cloneConstrp = constrp->cloneTree(false);
         cloneConstrp->name(newName);
+        m_cloneOrigins.emplace(cloneConstrp, constrp);
 
         // FuncRefs are converted after the traversal. Converting moves the args under the new
         // MethodCall, where foreach would not visit VarRefs or nested calls such as add(lim()).
@@ -695,9 +731,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 if (constrp) {
                     constrp->user1(constraintMode.asUQuad);
                 } else {
-                    classp->foreachMember([=](AstClass*, AstConstraint* constrp) {
-                        constrp->user1(constraintMode.asUQuad);
-                    });
+                    markObjectConstraintModes(classp, constraintMode);
                 }
             } else {
                 if (!nodep->argsp() && !VN_IS(nodep->backp(), StmtExpr)) {
@@ -920,6 +954,9 @@ public:
         setPackageRefs();
     }
     ~RandomizeMarkVisitor() override = default;
+    const std::unordered_map<const AstConstraint*, const AstConstraint*>& cloneOrigins() const {
+        return m_cloneOrigins;
+    }
 };
 
 enum class CaptureMode : uint8_t {
@@ -1237,6 +1274,18 @@ class RandomizeVisitor final : public VNVisitor {
     std::map<AstClass*, std::pair<bool, bool>> m_prePostWrap;
     ActiveSet m_activeClasses;  // Classes currently building randomize()
     RandModeVars m_modeVars;  // Static rand_mode/constraint_mode state vars per class
+    // Number of the static constraints with a mode, of each static constraint_mode array
+    std::unordered_map<const AstVar*, uint32_t> m_staticConstraintModeCounts;
+    // Ids of the replaceable constraint names of each class hierarchy, see replaceableNameIds.
+    std::unordered_map<const AstClass*, std::unordered_map<std::string, uint32_t>>
+        m_replaceableNameIds;
+    // Whether a class or a class it extends declares a static constraint with a mode.
+    std::unordered_map<const AstClass*, bool> m_chainHasModedStatic;
+    std::unordered_map<const AstClass*, AstClass*> m_baseMostClasses;  // See baseMostClassOf.
+    // Constraint each clone of a constraint of a rand member object is made from
+    const std::unordered_map<const AstConstraint*, const AstConstraint*>& m_cloneOrigins;
+    // Directly derived classes, in netlist order
+    std::unordered_map<const AstClass*, std::vector<AstClass*>> m_derivedClasses;
     const std::unique_ptr<V3SolverLowering> m_solverp;  // Constraint solver lowering
 
     // METHODS
@@ -1308,19 +1357,8 @@ class RandomizeVisitor final : public VNVisitor {
     static AstVar* getConstraintModeVar(AstClass* const classp) {
         return RandModeVars::constraintModeVarp(classp);
     }
-    AstVar* getCreateStaticConstraintModeVar(AstClass* const classp) {
-        if (AstVar* const staticModeVarp = m_modeVars.staticConstraintModeVarp(classp)) {
-            return staticModeVarp;
-        }
-        if (AstClassExtends* const extendsp = classp->extendsp()) {
-            return getCreateStaticConstraintModeVar(extendsp->classp());
-        }
-        AstVar* const staticModeVarp = createStaticModeVar(classp, "__Vstaticconstraintmode");
-        m_modeVars.addStaticConstraintModeVar(classp, staticModeVarp);
-        return staticModeVarp;
-    }
-    AstVar* getStaticConstraintModeVar(AstClass* const classp) {
-        return m_modeVars.staticConstraintModeVarp(classp);
+    AstVar* getStaticConstraintModeVar(const AstConstraint* const constrp) {
+        return m_modeVars.staticConstraintModeVarp(constrp);
     }
     AstVar* getCreateStaticRandModeVar(AstClass* const classp) {
         if (AstVar* const staticModeVarp = m_modeVars.staticRandModeVarp(classp)) {
@@ -1375,33 +1413,44 @@ class RandomizeVisitor final : public VNVisitor {
         // Defer init to one emission per root with max descendant count;
         // super.new() runs Base ctor before Derived can resize the static array.
         std::map<AstClass*, uint32_t> rootStaticRandModeCount;
-        netlistp->foreach([this, &rootStaticRandModeCount](AstClass* const classp) {
+        // A static constraint's mode is of the class declaring it (IEEE 1800-2023 18.5.10), not
+        // of a class deriving from it or a sibling of it, so each such class has its own static
+        // array, indexed by its own static constraints, in the order first found
+        std::vector<AstClass*> staticModeClassps;
+        std::unordered_map<const AstClass*, std::vector<AstConstraint*>> staticConstraints;
+        std::unordered_set<const AstConstraint*> staticIndexed;
+        VInsertionSet<AstConstraint*> staticClones;  // Clones of static constraints
+        netlistp->foreach([&](AstClass* const classp) {
             bool hasConstraints = false;
             uint32_t randModeCount = 0;
             uint32_t staticRandModeCount = 0;
             uint32_t constraintModeCount = 0;
-            uint32_t staticConstraintModeCount = 0;
-            classp->foreachMember([&](AstClass*, AstNode* memberp) {
+            classp->foreachMember([&](AstClass* const ownerClassp, AstNode* const memberp) {
                 // SystemVerilog only allows single inheritance, so we don't need to worry about
                 // index overlap. If the index > 0, it's already been set.
                 if (AstConstraint* const constrp = VN_CAST(memberp, Constraint)) {
                     hasConstraints = true;
                     RandomizeMode constraintMode = {.asUQuad = memberp->user1()};
+                    if (constrp->isStatic() && m_cloneOrigins.count(constrp)) {
+                        // Reads the mode of the constraint it is cloned from, see below
+                        staticClones.insert(constrp);
+                        return;
+                    }
                     if (!constraintMode.usesMode) return;
+                    if (constrp->isStatic()) {
+                        if (!staticIndexed.insert(constrp).second) return;
+                        std::vector<AstConstraint*>& ownps = staticConstraints[ownerClassp];
+                        if (ownps.empty()) staticModeClassps.push_back(ownerClassp);
+                        constraintMode.index = ownps.size();
+                        memberp->user1(constraintMode.asUQuad);
+                        ownps.push_back(constrp);
+                        return;
+                    }
                     if (constraintMode.index == 0) {
-                        // Use separate index counters for static vs non-static constraints
-                        if (constrp->isStatic()) {
-                            constraintMode.index = staticConstraintModeCount++;
-                        } else {
-                            constraintMode.index = constraintModeCount++;
-                        }
+                        constraintMode.index = constraintModeCount++;
                         memberp->user1(constraintMode.asUQuad);
                     } else {
-                        if (constrp->isStatic()) {
-                            staticConstraintModeCount = constraintMode.index + 1;
-                        } else {
-                            constraintModeCount = constraintMode.index + 1;
-                        }
+                        constraintModeCount = constraintMode.index + 1;
                     }
                 } else if (AstVar* const varp = VN_CAST(memberp, Var)) {
                     RandomizeMode randMode = {.asUQuad = memberp->user1()};
@@ -1458,10 +1507,6 @@ class RandomizeVisitor final : public VNVisitor {
                 AstVar* const constraintModeVarp = getCreateConstraintModeVar(classp);
                 makeModeInit(constraintModeVarp, classp, constraintModeCount);
             }
-            if (staticConstraintModeCount > 0) {
-                AstVar* const staticConstraintModeVarp = getCreateStaticConstraintModeVar(classp);
-                makeStaticModeInit(staticConstraintModeVarp, classp, staticConstraintModeCount);
-            }
             if (staticRandModeCount > 0) {
                 getCreateStaticRandModeVar(classp);
                 AstClass* rootp = classp;
@@ -1471,6 +1516,26 @@ class RandomizeVisitor final : public VNVisitor {
             }
         });
         for (const auto& kv : rootStaticRandModeCount) emitRootStaticModeInit(kv.first, kv.second);
+        for (AstClass* const classp : staticModeClassps) {
+            const std::vector<AstConstraint*>& constrps = staticConstraints.at(classp);
+            AstVar* const modeVarp = createStaticModeVar(classp, "__Vstaticconstraintmode");
+            const uint32_t count = constrps.size();
+            m_staticConstraintModeCounts.emplace(modeVarp, count);
+            for (const AstConstraint* const constrp : constrps) {
+                m_modeVars.addStaticConstraintMode(constrp, modeVarp);
+            }
+        }
+        // A clone of a static constraint, in the class of an object holding an object of the
+        // constraint's class, is in force as that constraint is
+        for (AstConstraint* const clonep : staticClones) {
+            const AstConstraint* const origp = m_cloneOrigins.at(clonep);
+            if (AstVar* const modeVarp = getStaticConstraintModeVar(origp)) {
+                clonep->user1(origp->user1());
+                m_modeVars.addStaticConstraintMode(clonep, modeVarp);
+            } else {
+                clonep->user1(0);
+            }
+        }
     }
     void emitRootStaticModeInit(AstClass* const rootp, const uint32_t count) {
         AstVar* const staticRandModeVarp = m_modeVars.staticRandModeVarp(rootp);
@@ -1517,8 +1582,180 @@ class RandomizeVisitor final : public VNVisitor {
         ctorNewp->addStmtsp(initFirstp);
     }
     void makeStaticModeInit(AstVar* modeVarp, AstClass* classp, uint32_t modeCount) {
-        // For static constraint mode, we need lazy initialization since it's shared across
-        // instances. Generate: if (size() == 0) { resize(N); set all to 1; }
+        // Add to new() constructor
+        AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(classp, "new"), NodeFTask);
+        UASSERT_OBJ(newp, classp, "No new() in class");
+        newp->addStmtsp(newStaticModeInitp(modeVarp, modeCount, true));
+    }
+    // Whether constrp is a static constraint whose mode constraint_mode() switches, not a clone of
+    // a constraint of a member object
+    bool isModedStaticConstraint(const AstConstraint* const constrp) const {
+        const RandomizeMode rmode = {.asUQuad = constrp->user1()};
+        return constrp->isStatic() && rmode.usesMode && !m_cloneOrigins.count(constrp);
+    }
+    static AstClass* baseClassOf(const AstClass* const cp) {
+        return (cp->extendsp() ? cp->extendsp()->classp() : nullptr);
+    }
+    // The classes directly derived from classp, nullptr if none
+    const std::vector<AstClass*>* derivedClassesp(const AstClass* const classp) const {
+        const auto it = m_derivedClasses.find(classp);
+        return it == m_derivedClasses.end() ? nullptr : &it->second;
+    }
+    // The class at the root of the hierarchy of classp.
+    AstClass* baseMostClassOf(AstClass* const classp) {
+        const auto it = m_baseMostClasses.find(classp);
+        if (it != m_baseMostClasses.end()) return it->second;
+        AstClass* const basep = baseClassOf(classp);
+        AstClass* const rootp = basep ? baseMostClassOf(basep) : classp;
+        m_baseMostClasses.emplace(classp, rootp);
+        return rootp;
+    }
+    // Whether cp or a class it extends declares a static constraint with a mode.
+    bool chainHasModedStatic(const AstClass* const cp) {
+        if (!cp) return false;
+        const auto it = m_chainHasModedStatic.find(cp);
+        if (it != m_chainHasModedStatic.end()) return it->second;
+        bool has = false;
+        for (AstNode* memberp = cp->membersp(); memberp && !has; memberp = memberp->nextp()) {
+            const AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+            has = constrp && isModedStaticConstraint(constrp);
+        }
+        has = has || chainHasModedStatic(baseClassOf(cp));
+        m_chainHasModedStatic.emplace(cp, has);
+        return has;
+    }
+    // Ids of the names of the constraints of the classes of the hierarchy of rootp that more than
+    // one of them declares, one as a static constraint with a mode: those that a constraint of a
+    // derived class can replace, see getCreateStaticModesTask. In the order first found.
+    const std::unordered_map<std::string, uint32_t>& replaceableNameIds(AstClass* const rootp) {
+        const auto it = m_replaceableNameIds.find(rootp);
+        if (it != m_replaceableNameIds.end()) return it->second;
+        // Number of classes declaring each name, and whether one as a static one with a mode
+        std::unordered_map<std::string, std::pair<uint32_t, bool>> declarations;
+        std::vector<std::string> names;
+        std::vector<AstClass*> stack{rootp};
+        while (!stack.empty()) {
+            AstClass* const cp = stack.back();
+            stack.pop_back();
+            for (AstNode* memberp = cp->membersp(); memberp; memberp = memberp->nextp()) {
+                const AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+                if (!constrp || m_cloneOrigins.count(constrp)) continue;
+                std::pair<uint32_t, bool>& declp = declarations[constrp->name()];
+                if (!declp.first++) names.push_back(constrp->name());
+                if (isModedStaticConstraint(constrp)) declp.second = true;
+            }
+            if (const std::vector<AstClass*>* const derivedpsp = derivedClassesp(cp)) {
+                stack.insert(stack.end(), derivedpsp->rbegin(), derivedpsp->rend());
+            }
+        }
+        std::unordered_map<std::string, uint32_t>& ids = m_replaceableNameIds[rootp];
+        for (const std::string& name : names) {
+            const std::pair<uint32_t, bool>& decl = declarations.at(name);
+            if (decl.first > 1 && decl.second) ids.emplace(name, ids.size());
+        }
+        return ids;
+    }
+    static AstVar* newTaskArgp(FileLine* const fl, const std::string& name,
+                               AstNodeDType* const dtypep, const VDirection direction) {
+        AstVar* const varp = new AstVar{fl, VVarType::MEMBER, name, dtypep};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        varp->funcLocal(true);
+        varp->direction(direction);
+        return varp;
+    }
+    // The virtual task setting the modes of the static constraints of an object of classp to its
+    // argument 'on', those that the object holds: of classp and of the classes it extends, but not
+    // those that a constraint of the same name of a class derived from theirs replaces (IEEE
+    // 1800-2023 18.5.2, 18.9). Made with that of each class derived from classp, which an object
+    // of classp can be. Each sets the modes of its class and calls that of its base class, so its
+    // size is that of its class. If a constraint of the hierarchy can replace another, the
+    // argument 'seen' has a bit for each such name, set by the classes it is called from that
+    // declare that name, so a replaced constraint is not set.
+    AstTask* getCreateStaticModesTask(AstClass* const classp) {
+        if (AstTask* const taskp
+            = VN_CAST(m_memberMap.findMember(classp, STATIC_MODES_TASK_NAME), Task)) {
+            return taskp;
+        }
+        const std::unordered_map<std::string, uint32_t>& ids
+            = replaceableNameIds(baseMostClassOf(classp));
+        const int width = ids.size();
+        FileLine* const fl = classp->fileline();
+        AstTask* const taskp = new AstTask{fl, STATIC_MODES_TASK_NAME};
+        AstVar* const onVarp = newTaskArgp(fl, "on", classp->findBitDType(), VDirection::INPUT);
+        taskp->addDeclsp(onVarp);
+        AstVar* seenVarp = nullptr;
+        if (width) {
+            seenVarp
+                = newTaskArgp(fl, "seen", classp->findBitDType(width, width, VSigning::UNSIGNED),
+                              VDirection::REF);
+            taskp->addDeclsp(seenVarp);
+        }
+        taskp->classMethod(true);
+        taskp->isVirtual(true);
+        classp->addMembersp(taskp);
+        m_memberMap.insert(classp, taskp);
+        bool inited = false;  // Whether the static array of classp is initialized
+        AstNodeStmt* seenSetsp = nullptr;  // Setting the bits of the names classp declares
+        for (AstNode* memberp = classp->membersp(); memberp; memberp = memberp->nextp()) {
+            const AstConstraint* const constrp = VN_CAST(memberp, Constraint);
+            if (!constrp || m_cloneOrigins.count(constrp)) continue;
+            const auto idIt = ids.find(constrp->name());
+            const int id = idIt == ids.end() ? -1 : static_cast<int>(idIt->second);
+            if (id >= 0) {
+                seenSetsp = AstNode::addNext(
+                    seenSetsp,
+                    new AstAssign{
+                        fl, new AstSel{fl, new AstVarRef{fl, seenVarp, VAccess::WRITE}, id, 1},
+                        new AstConst{fl, AstConst::BitTrue{}}});
+            }
+            if (!isModedStaticConstraint(constrp)) continue;
+            const RandomizeMode rmode = {.asUQuad = constrp->user1()};
+            AstVar* const modeVarp = getStaticConstraintModeVar(constrp);
+            if (!inited) {
+                inited = true;
+                taskp->addStmtsp(
+                    newStaticModeInitp(modeVarp, m_staticConstraintModeCounts.at(modeVarp), true));
+            }
+            AstDynArraySel* const setp = new AstDynArraySel{
+                fl,
+                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::WRITE},
+                new AstConst{fl, rmode.index}};
+            setp->dtypeSetUInt32();
+            AstNodeStmt* stmtp = new AstAssign{fl, setp, new AstVarRef{fl, onVarp, VAccess::READ}};
+            if (id >= 0) {
+                // Unless a class derived from classp replaces it
+                stmtp = new AstIf{
+                    fl,
+                    new AstNot{fl,
+                               new AstSel{fl, new AstVarRef{fl, seenVarp, VAccess::READ}, id, 1}},
+                    stmtp};
+            }
+            taskp->addStmtsp(stmtp);
+        }
+        AstClass* const basep = baseClassOf(classp);
+        if (chainHasModedStatic(basep)) {
+            if (seenSetsp) taskp->addStmtsp(seenSetsp);
+            AstArg* const argsp = new AstArg{fl, "", new AstVarRef{fl, onVarp, VAccess::READ}};
+            if (seenVarp) {
+                argsp->addNext(
+                    new AstArg{fl, "", new AstVarRef{fl, seenVarp, VAccess::READWRITE}});
+            }
+            AstTaskRef* const superp = new AstTaskRef{fl, getCreateStaticModesTask(basep), argsp};
+            superp->classOrPackagep(basep);
+            superp->superReference(true);
+            taskp->addStmtsp(superp->makeStmt());
+        } else if (seenSetsp) {
+            VL_DO_DANGLING(seenSetsp->deleteTree(), seenSetsp);
+        }
+        const auto it = m_derivedClasses.find(classp);
+        if (it != m_derivedClasses.end()) {
+            for (AstClass* const derivedp : it->second) getCreateStaticModesTask(derivedp);
+        }
+        return taskp;
+    }
+    AstIf* newStaticModeInitp(AstVar* modeVarp, uint32_t modeCount, bool inTask) {
+        // A static mode array is shared by the objects of its class, so it is initialized
+        // where first needed. Generate: if (size() == 0) { resize(N); set all to 1; }
         AstNodeModule* const modeVarModp = VN_AS(modeVarp->user2p(), NodeModule);
         FileLine* const fl = modeVarp->fileline();
 
@@ -1537,15 +1774,10 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeStmt* const thenStmtsp = dynarrayNewp->makeStmt();
         thenStmtsp->addNext(
             makeModeSetLoop(fl, new AstVarRef{fl, modeVarModp, modeVarp, VAccess::WRITE},
-                            new AstConst{fl, 1}, true));
+                            new AstConst{fl, 1}, inTask));
 
         // Build the if statement
-        AstIf* const ifp = new AstIf{fl, condp, thenStmtsp};
-
-        // Add to new() constructor
-        AstNodeFTask* const newp = VN_AS(m_memberMap.findMember(classp, "new"), NodeFTask);
-        UASSERT_OBJ(newp, classp, "No new() in class");
-        newp->addStmtsp(ifp);
+        return new AstIf{fl, condp, thenStmtsp};
     }
     AstBegin* makeModeSetLoop(FileLine* const fl, AstNodeExpr* const lhsp, AstNodeExpr* const rhsp,
                               bool inTask, AstNodeExpr* const startp = nullptr) {
@@ -2184,6 +2416,52 @@ class RandomizeVisitor final : public VNVisitor {
         });
     }
 
+    // Call setting the modes of the static constraints of the object fromp, or this if nullptr,
+    // of classp to onRefp, see getCreateStaticModesTask
+    AstNodeStmt* newStaticModesSetp(FileLine* const fl, AstClass* const classp,
+                                    AstNodeExpr* const fromp, AstVarRef* const onRefp) {
+        AstTask* const taskp = getCreateStaticModesTask(classp);
+        AstNodeExpr* objp;
+        if (fromp) {
+            objp = fromp->cloneTree(false);
+        } else {
+            AstClassRefDType* const refDTypep = new AstClassRefDType{fl, classp, nullptr};
+            v3Global.rootp()->typeTablep()->addTypesp(refDTypep);
+            objp = new AstThisRef{fl, refDTypep};
+        }
+        AstArg* const argsp = new AstArg{fl, "", onRefp->cloneTree(false)};
+        if (const int width = replaceableNameIds(baseMostClassOf(classp)).size()) {
+            // No name is seen yet
+            AstVar* const seenVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vseen"),
+                             classp->findBitDType(width, width, VSigning::UNSIGNED)};
+            seenVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            seenVarp->noSubst(true);
+            addTempVarsp(seenVarp);
+            m_stmtp->addHereThisAsNext(
+                new AstAssign{fl, new AstVarRef{fl, seenVarp, VAccess::WRITE},
+                              new AstConst{fl, AstConst::WidthedValue{}, width, 0}});
+            argsp->addNext(new AstArg{fl, "", new AstVarRef{fl, seenVarp, VAccess::READWRITE}});
+        }
+        AstMethodCall* const callp = new AstMethodCall{fl, objp, taskp->name(), argsp};
+        callp->taskp(taskp);
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
+    // Evaluate a mode-call operand once before the generated mode loop.
+    AstVarRef* makeModeTempRefp(AstNodeExpr* const exprp) {
+        FileLine* const flp = exprp->fileline();
+        AstVar* const varp
+            = new AstVar{flp, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vmode"), exprp->dtypep()};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        varp->noSubst(true);
+        addTempVarsp(varp);
+        AstVarRef* const refp = new AstVarRef{flp, varp, VAccess::READ};
+        exprp->replaceWith(refp);
+        m_stmtp->addHereThisAsNext(
+            new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE}, exprp});
+        return refp;
+    }
     // Creates a lvalue reference to the randomize mode var. Called by visit(AstNodeFTaskRef*)
     AstNodeExpr* makeModeAssignLhs(FileLine* const fl, AstClass* const classp,
                                    AstNodeExpr* const fromp, AstVar* const modeVarp) {
@@ -2242,10 +2520,23 @@ class RandomizeVisitor final : public VNVisitor {
             UASSERT_OBJ(!appendStmtp, ftaskRefp, "Append path requires arg-form rand_mode");
             const RandomizeMode rmode = {.asUQuad = receiverp->user1()};
             UASSERT_OBJ(rmode.usesMode, ftaskRefp, "Failed to set usesMode");
-            AstDynArraySel* const setp
-                = new AstDynArraySel{fl, lhsp, new AstConst{fl, rmode.index}};
-            setp->dtypeSetUInt32();
-            ftaskRefp->replaceWith(setp);
+            // A read of the mode, not a write
+            if (AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
+                refp->access(VAccess::READ);
+            } else if (AstMemberRef* const refp = VN_CAST(lhsp, MemberRef)) {
+                refp->access(VAccess::READ);
+            }
+            const AstVarRef* const staticRefp = VN_CAST(lhsp, VarRef);
+            AstNodeExpr* getp;
+            if (staticRefp && staticRefp->varp()->lifetime().isStatic()
+                && VN_IS(receiverp, Constraint)) {
+                getp = RandModeVars::newStaticModeReadp(fl, staticRefp->varp(), rmode.index);
+                VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+            } else {
+                getp = new AstDynArraySel{fl, lhsp, new AstConst{fl, rmode.index}};
+                getp->dtypeSetUInt32();
+            }
+            ftaskRefp->replaceWith(getp);
             VL_DO_DANGLING(pushDeletep(ftaskRefp), ftaskRefp);
         }
     };
@@ -2609,10 +2900,34 @@ class RandomizeVisitor final : public VNVisitor {
                 classp = VN_AS(fromp->dtypep()->skipRefp(), ClassRefDType)->classp();
             }
             UASSERT_OBJ(classp, nodep, "Failed to find class");
+            if (!constrp) {
+                // The object and the argument, each read once
+                if (fromp) fromp = makeModeTempRefp(fromp);
+                AstVarRef* const onRefp = makeModeTempRefp(nodep->argsp()->exprp());
+                // All the constraints of the object, also its static ones
+                AstNodeStmt* const staticSetp
+                    = newStaticModesSetp(nodep->fileline(), classp, fromp, onRefp);
+                if (AstVar* const modeVarp = getConstraintModeVar(classp)) {
+                    replaceWithModeAssignAndAppend(
+                        nodep, nullptr,
+                        makeModeAssignLhs(nodep->fileline(), classp, fromp, modeVarp), staticSetp);
+                } else {
+                    // Only static constraints
+                    m_stmtp->replaceWith(staticSetp);
+                    VL_DO_CLEAR(pushDeletep(m_stmtp), m_stmtp = nullptr);
+                }
+                return;
+            }
             // Use correct mode variable based on whether constraint is static
-            AstVar* const constraintModeVarp = (constrp && constrp->isStatic())
-                                                   ? getStaticConstraintModeVar(classp)
+            AstVar* const constraintModeVarp = constrp->isStatic()
+                                                   ? getStaticConstraintModeVar(constrp)
                                                    : getConstraintModeVar(classp);
+            if (constrp->isStatic() && nodep->argsp()) {
+                // Sized and set on by the first setter, see RandModeVars::newStaticModeReadp
+                m_stmtp->addHereThisAsNext(newStaticModeInitp(
+                    constraintModeVarp, m_staticConstraintModeCounts.at(constraintModeVarp),
+                    m_ftaskp != nullptr));
+            }
             AstNodeExpr* const lhsp
                 = makeModeAssignLhs(nodep->fileline(), classp, fromp, constraintModeVarp);
             replaceWithModeAssign(nodep, constrp, lhsp);
@@ -2859,10 +3174,17 @@ class RandomizeVisitor final : public VNVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit RandomizeVisitor(AstNetlist* nodep)
+    RandomizeVisitor(
+        AstNetlist* nodep,
+        const std::unordered_map<const AstConstraint*, const AstConstraint*>& cloneOrigins)
         : m_inlineUniqueNames{"__Vrandwith"}
+        , m_cloneOrigins{cloneOrigins}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
                                                            deleter())} {
+        nodep->foreach([&](AstClass* const classp) {
+            if (classp->extendsp())
+                m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
+        });
         createRandomizeClassVars(nodep);
         // Flag local constraint leaves as solver-owned so __VBasicRand skips them.
         // Runs before any class is lowered. Only a randomized class counts, and
@@ -2897,7 +3219,7 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
     UINFO(2, __FUNCTION__ << ":");
     {
         const RandomizeMarkVisitor markVisitor{nodep};
-        const RandomizeVisitor randomizeVisitor{nodep};
+        const RandomizeVisitor randomizeVisitor{nodep, markVisitor.cloneOrigins()};
     }
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }
