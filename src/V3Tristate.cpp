@@ -1292,7 +1292,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
                 const AuxAstVar& aux = m_varAux(refp->varp());
                 if (refp->varp()->isIO() && !aux.resolvedEnVarp && !aux.forceRhsReadEn) {
-                    // Unprepared ports retain their value-only path.
+                    // Unprepared ports retain their value-only path, without the enable built
+                    // for the port
+                    if (!nodep->user1p()->backp()) pushDeletep(nodep->user1p());
+                    nodep->user1p(nullptr);
                     return newAllZerosOrOnes(nodep, true);
                 }
             }
