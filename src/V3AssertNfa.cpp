@@ -5593,6 +5593,13 @@ class SvaNfaLowering final {
         bool inlineKill = false;
         AstVar* killedp = nullptr;  // Whether an $assertkill came, computed with the reads
         AstNodeStmt* regReadsp = nullptr;  // Statements computing the reads
+        // matchCondp without its match items, which runMatchItemsOnce runs, if any; owned
+        AstNodeExpr* ownedMatchCondp = nullptr;
+        // The final condition with its match items, which runFinalMatchItems runs, if any
+        AstNodeExpr* finalItemsCondp = nullptr;
+        // A cover sequence's count of matches runs the match items of its final condition,
+        // see hasOperandMatchItems
+        bool countRunsItems = false;
     };
 
     // Build a match-now expression: stateSig[i] && $sampled(condp)
@@ -5636,7 +5643,8 @@ class SvaNfaLowering final {
                                   AstNodeExpr* const contributionp, AstNodeExpr* enablep = nullptr,
                                   const bool keepMatchItems = false) {
         // A count runs no sequence match item of its condition, which the match or the
-        // rejection it counts runs (IEEE 1800-2023 16.10), unless it is what runs them
+        // rejection it counts runs (IEEE 1800-2023 16.11), see also runCountedMatchItems,
+        // unless it is what runs them
         if (enablep && !keepMatchItems && hasMatchItems(enablep)) {
             AstNodeExpr* const withoutp = withoutMatchItemsp(enablep);
             VL_DO_DANGLING(enablep->deleteTree(), enablep);
@@ -5653,8 +5661,11 @@ class SvaNfaLowering final {
     static AstNodeExpr* gateCheckedCountp(FileLine* const flp, AstNodeExpr* const countp,
                                           AstNodeExpr*& overflowp, AstNodeExpr* const enablep,
                                           const bool keepMatchItems = false) {
+        // An overflow check runs no sequence match item either
         if (overflowp) {
-            overflowp = new AstLogAnd{flp, enablep->cloneTreePure(false), overflowp};
+            AstNodeExpr* const checkp = hasMatchItems(enablep) ? withoutMatchItemsp(enablep)
+                                                               : enablep->cloneTreePure(false);
+            overflowp = new AstLogAnd{flp, checkp, overflowp};
         }
         return addCountp(flp, nullptr, countp, enablep, keepMatchItems);
     }
@@ -5847,6 +5858,9 @@ public:
         AstNodeExpr* antecedentEndCountp = nullptr;
         AstNodeExpr* attemptPassCountp = nullptr;  // Attempts succeeding on this tick
         AstNodeExpr* attemptNonvacuousPassCountp = nullptr;  // Of those, the nonvacuous ones
+        // The final condition without its match items, which runMatchItemsOnce runs, if any;
+        // the result is to test it rather than the final condition
+        AstNodeExpr* matchCondNoItemsp = nullptr;
     };
 
 private:
@@ -5876,21 +5890,36 @@ private:
             clearp));
     }
 
-    // A match item runs once for each attempt reaching it (IEEE 1800-2023 16.10), also where the
-    // NFA state merges attempts, while the Links and edges leaving the vertex of its step each
-    // hold their own copy of its condition, e.g. to advance and to reject. A match item does not
-    // change the matching, so where a vertex holds at most one attempt a tick, those copies get
-    // the condition without its match items, and a clocked block evaluates the condition with
-    // them once a tick of an attempt reaching the vertex, not disabled, for them to run. Those
-    // vertices are the start vertex, an attempt starting on each tick of the trigger, and those
-    // it reaches by a single thread: each by one Link or clocked edge from the one vertex before
-    // it, an attempt reaching it by a Link when it reaches that vertex and the Link's condition
-    // holds, and by a clocked edge when its register holds one. Where attempts merge, the match
-    // item still runs once for each of its copies a tick, as the SIDEEFFECT warning of the copies
-    // reports.
+    // A match item runs at each end point of its subsequence (IEEE 1800-2023 16.11), while the
+    // Links and edges leaving the vertex of its step each hold their own copy of its condition,
+    // e.g. to advance and to reject. A match item does not change the matching, so those copies
+    // get the condition without its match items, and a clocked block evaluates the condition with
+    // them once a tick of a thread at the vertex, not disabled, for them to run. Those vertices
+    // are the start vertex, an attempt starting on each tick of the trigger, and those a thread
+    // reaches from it: by Links from vertices it reaches, entering on a tick a thread is at one
+    // of them and the Link's condition holds; by a clocked edge, on a tick the vertex's register
+    // holds one; and the ring of a ranged delay, see rangeThreadsp. The threads at a vertex on
+    // one tick, of one attempt or of several, share that one evaluation, which runs a match item
+    // reading no local variable once for them: the merged-attempt model, which the SIDEEFFECT
+    // warning of the copies reports. A match item at a vertex no thread is followed to stays in
+    // the copies, each of which runs it.
+public:
     static bool hasMatchItems(const AstNode* nodep) {
         return nodep->exists([](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
     }
+    // True if a match item ends an operand of an 'and', 'intersect' or 'within' of nodep. It
+    // runs at the end of the operand, also where the sequence does not match
+    // (IEEE 1800-2023 16.11), so a cover sequence's count of matches, of which the test is
+    // evaluated each tick, runs it, and not once for each match counted (see
+    // runCountedMatchItems)
+    static bool hasOperandMatchItems(const AstNode* nodep) {
+        return nodep->exists([](const AstNodeBiop* biopp) {
+            return (VN_IS(biopp, SAnd) || VN_IS(biopp, SIntersect) || VN_IS(biopp, SWithin))
+                   && hasMatchItems(biopp);
+        });
+    }
+
+private:
     // The match items of condp, each by the one the builder copied it from, see
     // AssertNfaVisitor::tagMatchItems
     static std::vector<const AstNode*> matchItemOrigins(AstNode* condp) {
@@ -5908,19 +5937,110 @@ private:
         clonep->foreach([&](AstExprStmt* stmtp) {
             if (stmtp->matchItems()) stmtps.push_back(stmtp);
         });
-        // Inner ones first, as the walk finds an outer one first
+        // Inner ones first, as the walk finds an outer one first; one at the root, of no back,
+        // is replaced by its value
+        AstNodeExpr* resultp = clonep;
         for (auto it = stmtps.rbegin(); it != stmtps.rend(); ++it) {
             AstExprStmt* const stmtp = *it;
-            stmtp->replaceWith(stmtp->resultp()->unlinkFrBack());
+            AstNodeExpr* const valuep = stmtp->resultp()->unlinkFrBack();
+            if (stmtp == resultp) {
+                resultp = valuep;
+            } else {
+                stmtp->replaceWith(valuep);
+            }
             VL_DO_DANGLING(stmtp->deleteTree(), stmtp);
         }
-        return clonep;
+        return resultp;
     }
-    void runMatchItemsOnce(LowerCtx& c, AstNodeExpr* triggerExprp) {
+    // True if vtxp is the ring of a ranged delay of a boolean, of no other condition than the
+    // clear on a match, whose threads runMatchItemsOnce follows
+    static bool isItemRangeRing(const SvaStateVertex* vtxp) {
+        return vtxp->m_delayRingSize && !vtxp->m_isFixedDelayRing && !vtxp->m_delayRingAdvanceCondp
+               && !vtxp->m_abortClearp && vtxp->m_guardps.empty()
+               && !vtxp->m_unboundedWaitCondp && !vtxp->m_isAndCombiner;
+    }
+    // Whether a thread of the ring of a ranged delay vtxp is on a tick of its range, for the
+    // entryp of a thread on this tick: one entering now, or on one of the m_delayRingSize - 1
+    // ticks before, not disabled since, as a register counts the ticks left
+    AstNodeExpr* rangeThreadsp(LowerCtx& c, const SvaStateVertex* vtxp, AstNodeExpr* entryp) {
+        AstVar* const leftp
+            = new AstVar{c.flp, VVarType::MODULETEMP, m_names.get("ItemRangeLeft"), m_u32DTypep};
+        leftp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(leftp);
+        AstNodeExpr* const nonzerop
+            = new AstNeq{c.flp, regRead(c, leftp), newTypedConstp(c.flp, m_u32DTypep, 0)};
+        AstNodeExpr* const nextp
+            = new AstCond{c.flp, entryp->cloneTreePure(false),
+                          newTypedConstp(c.flp, m_u32DTypep, vtxp->m_delayRingSize - 1),
+                          new AstCond{c.flp, nonzerop->cloneTreePure(false),
+                                      new AstSub{c.flp, regRead(c, leftp),
+                                                 newTypedConstp(c.flp, m_u32DTypep, 1)},
+                                      newTypedConstp(c.flp, m_u32DTypep, 0)}};
+        AstNodeStmt* stmtp
+            = new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE}, nextp};
+        if (c.disableExprp) {
+            stmtp = new AstIf{c.flp, c.disableExprp->cloneTreePure(false),
+                              new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE},
+                                               newTypedConstp(c.flp, m_u32DTypep, 0)},
+                              stmtp};
+        }
+        m_modp->addStmtsp(
+            newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), stmtp));
+        return new AstLogOr{c.flp, entryp, nonzerop};
+    }
+    // The vertex of a step and its match items, see runMatchItemsOnce
+    using StepKey = std::pair<const SvaStateVertex*, std::vector<const AstNode*>>;
+    struct OriginsHash final {
+        size_t operator()(const std::vector<const AstNode*>& originps) const {
+            size_t hash = originps.size();
+            for (const AstNode* const originp : originps) {
+                hash = hash * 31 + std::hash<const AstNode*>{}(originp);
+            }
+            return hash;
+        }
+    };
+    struct StepKeyHash final {
+        size_t operator()(const StepKey& key) const {
+            return std::hash<const SvaStateVertex*>{}(key.first) * 31 + OriginsHash{}(key.second);
+        }
+    };
+    // Each vertex reached, with the condition of an attempt reaching it, owned
+    using Reaches = std::vector<std::pair<SvaStateVertex*, AstNodeExpr*>>;
+    // The condition of an attempt entering vtxp on this tick, from each of its sources, or
+    // nullptr if one is not reached yet, or vtxp is also entered from a register. Asked once
+    // for each Link walked to vtxp, so as many times as it has, which are few
+    AstNodeExpr* stepEntryp(LowerCtx& c, const SvaStateVertex* vtxp, const Reaches& reachps,
+                            const std::unordered_map<const SvaStateVertex*, size_t>& reachIndex) {
+        AstNodeExpr* resultp = nullptr;
+        for (const V3GraphEdge& edger : vtxp->inEdges()) {
+            const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+            const auto it = reachIndex.find(tedger.fromVtxp());
+            if (tedger.m_consumesCycle || it == reachIndex.end()) {
+                if (resultp) VL_DO_DANGLING(resultp->deleteTree(), resultp);
+                return nullptr;
+            }
+            AstNodeExpr* reachp = reachps[it->second].second->cloneTreePure(false);
+            if (tedger.m_condp) {
+                // Of a source whose edges are not walked yet, without its match items
+                reachp = new AstLogAnd{c.flp, reachp, withoutMatchItemsp(tedger.m_condp)};
+            }
+            // The edge's guards, as of a throughout, fold into its condition only later
+            if (AstNodeExpr* const guardp = sampledConjunction(c.flp, tedger.m_guardps)) {
+                reachp = new AstLogAnd{c.flp, reachp, guardp};
+            }
+            resultp = orExprs(c.flp, resultp, reachp);
+        }
+        return resultp;
+    }
+    // countMatches: of a cover sequence, whose final condition runs its match items once for
+    // each match it counts, see runCountedMatchItems
+    void runMatchItemsOnce(LowerCtx& c, AstNodeExpr* triggerExprp, bool countMatches) {
         const std::vector<const SvaTransEdge*> edgeps = c.graph.allEdges();
-        if (std::none_of(edgeps.begin(), edgeps.end(), [](const SvaTransEdge* edgep) {
-                return edgep->m_condp && hasMatchItems(edgep->m_condp);
-            })) {
+        const bool finalItems = !countMatches && c.matchCondp && hasMatchItems(c.matchCondp);
+        if (!finalItems
+            && std::none_of(edgeps.begin(), edgeps.end(), [](const SvaTransEdge* edgep) {
+                   return edgep->m_condp && hasMatchItems(edgep->m_condp);
+               })) {
             return;
         }
         struct Step final {
@@ -5928,12 +6048,13 @@ private:
             std::vector<const AstNode*> originps;  // Its match items, see matchItemOrigins
             AstSampled* condp;  // Condition; owned
         };
-        // Few: one for each match item a vertex leaves by, so searched in turn
-        std::vector<Step> steps;
+        std::vector<Step> steps;  // One for each match item a vertex leaves by
+        // The vertex and match items of each step
+        std::unordered_set<StepKey, StepKeyHash> stepKeys;
         // Vertex -> the condition of an attempt reaching it, owned
-        std::vector<std::pair<SvaStateVertex*, AstNodeExpr*>> reachps{
-            {c.graph.m_startVertexp, triggerExprp->cloneTreePure(false)}};
-        std::unordered_set<const SvaStateVertex*> seen{c.graph.m_startVertexp};
+        Reaches reachps{{c.graph.m_startVertexp, triggerExprp->cloneTreePure(false)}};
+        // Vertex -> its index in reachps
+        std::unordered_map<const SvaStateVertex*, size_t> reachIndex{{c.graph.m_startVertexp, 0}};
         for (size_t i = 0; i < reachps.size(); ++i) {
             SvaStateVertex* const vtxp = reachps[i].first;
             for (V3GraphEdge& edger : vtxp->outEdges()) {
@@ -5945,11 +6066,7 @@ private:
                     });
                     for (AstSampled* const sampledp : sampledps) {
                         std::vector<const AstNode*> originps = matchItemOrigins(sampledp);
-                        const bool known
-                            = std::any_of(steps.begin(), steps.end(), [&](const Step& step) {
-                                  return step.vtxp == vtxp && step.originps == originps;
-                              });
-                        if (!known) {
+                        if (stepKeys.emplace(vtxp, originps).second) {
                             steps.push_back(
                                 {vtxp, std::move(originps), sampledp->cloneTree(false)});
                         }
@@ -5963,39 +6080,119 @@ private:
                     }
                 }
                 SvaStateVertex* const toVtxp = tedger.toVtxp();
-                if (!toVtxp->inSize1() || seen.count(toVtxp)) continue;
+                if (reachIndex.count(toVtxp)) continue;
+                AstNodeExpr* reachp = nullptr;
                 if (!tedger.m_consumesCycle) {
-                    seen.insert(toVtxp);
-                    AstNodeExpr* reachp = reachps[i].second->cloneTreePure(false);
-                    if (tedger.m_condp) reachp = andCond(c.flp, reachp, tedger.m_condp);
-                    // The edge's guards, as of a throughout, fold into its condition only later
-                    if (AstNodeExpr* const guardp = sampledConjunction(c.flp, tedger.m_guardps)) {
-                        reachp = new AstLogAnd{c.flp, reachp, guardp};
-                    }
-                    reachps.emplace_back(toVtxp, reachp);
+                    // Entered on this tick, once each of its sources is reached, as after the
+                    // lengths of a repetition range
+                    reachp = stepEntryp(c, toVtxp, reachps, reachIndex);
+                    if (!reachp) continue;
+                    // The threads of a ranged delay, each for the ticks of its range from the
+                    // one it enters on; the ring clears them on a match, while the match items
+                    // of a step after it run at each end point, also after a match (16.11)
+                    if (isItemRangeRing(toVtxp)) reachp = rangeThreadsp(c, toVtxp, reachp);
                 } else if (AstVar* const stateVarp = toVtxp->datap()->stateVarp) {
-                    seen.insert(toVtxp);
-                    AstNodeExpr* reachp = regRead(c, stateVarp);
+                    // Of a register, which holds where a thread is
+                    reachp = regRead(c, stateVarp);
                     if (toVtxp->datap()->stateCounts) {
                         reachp = new AstNeq{c.flp, reachp,
                                             newTypedConstp(c.flp, stateVarp->dtypep(), 0)};
                     }
-                    reachps.emplace_back(toVtxp, reachp);
+                } else {
+                    continue;
                 }
+                reachIndex.emplace(toVtxp, reachps.size());
+                reachps.emplace_back(toVtxp, reachp);
+            }
+        }
+        // The final condition, after a ranged delay whose threads end on its ring, runs its match
+        // items once a tick of a thread at its end; its copies, e.g. to match and to reject, do
+        // not
+        if (finalItems) {
+            AstNodeExpr* finalReachp = nullptr;
+            bool afterRing = false;
+            bool reached = true;
+            for (const V3GraphEdge& edger : c.graph.m_matchVertexp->inEdges()) {
+                const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+                const SvaStateVertex* const fromVtxp = tedger.fromVtxp();
+                const auto it = reachIndex.find(fromVtxp);
+                if (it == reachIndex.end() || tedger.m_consumesCycle
+                    || (tedger.m_condp && hasMatchItems(tedger.m_condp))) {
+                    reached = false;
+                    break;
+                }
+                if (isItemRangeRing(fromVtxp)) afterRing = true;
+                AstNodeExpr* reachp = reachps[it->second].second->cloneTreePure(false);
+                if (tedger.m_condp) reachp = andCond(c.flp, reachp, tedger.m_condp);
+                finalReachp = orExprs(c.flp, finalReachp, reachp);
+            }
+            if (reached && afterRing && finalReachp) {
+                steps.push_back({c.graph.m_matchVertexp, matchItemOrigins(c.matchCondp),
+                                 VN_AS(sampled(c.matchCondp->cloneTreePure(false)), Sampled)});
+                reachIndex.emplace(c.graph.m_matchVertexp, reachps.size());
+                reachps.emplace_back(c.graph.m_matchVertexp, finalReachp);
+                c.ownedMatchCondp = withoutMatchItemsp(c.matchCondp);
+                c.matchCondp = c.ownedMatchCondp;
+            } else if (finalReachp) {
+                VL_DO_DANGLING(finalReachp->deleteTree(), finalReachp);
+            }
+        }
+        // The clear of a ring on a match only follows the threads. That of a ring the walk does
+        // not follow, on the final condition, would run its match items on any tick it holds,
+        // also without a thread, as after a goto repetition; so the final condition runs them
+        // once a tick a thread reaches it, see runFinalMatchItems, and none of its copies does
+        bool finalClearItems = false;
+        for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
+            SvaStateVertex* const vtxp = static_cast<SvaStateVertex*>(&vtxr);
+            AstNodeExpr*& clearCondpr = vtxp->m_delayRingClearCondp;
+            if (!clearCondpr || !hasMatchItems(clearCondpr)) continue;
+            if (!reachIndex.count(vtxp) || !isItemRangeRing(vtxp)) {
+                if (!finalItems || c.ownedMatchCondp || !clearCondpr->sameTree(c.matchCondp)) {
+                    continue;
+                }
+                finalClearItems = true;
+            }
+            AstNodeExpr* const withoutp = withoutMatchItemsp(clearCondpr);
+            VL_DO_DANGLING(clearCondpr->deleteTree(), clearCondpr);
+            clearCondpr = withoutp;
+        }
+        if (finalClearItems) {
+            c.finalItemsCondp = c.matchCondp;
+            c.ownedMatchCondp = withoutMatchItemsp(c.matchCondp);
+            c.matchCondp = c.ownedMatchCondp;
+        }
+        // The steps of one match item reading no local variable, at several vertices, as at the
+        // ticks of a ranged delay, run it once a tick of a thread at any of them, the threads
+        // ending on one tick, of one attempt or of several, sharing one evaluation of it: the
+        // merged-attempt model, which the SIDEEFFECT warning of its copies reports
+        std::vector<std::pair<Step, AstNodeExpr*>> runs;  // Step and its enable, owned
+        // Match items -> their run, of those reading no local variable
+        std::unordered_map<std::vector<const AstNode*>, size_t, OriginsHash> runIndex;
+        for (const Step& step : steps) {
+            AstNodeExpr* const enablep
+                = reachps[reachIndex.at(step.vtxp)].second->cloneTreePure(false);
+            // Once a step, over its condition only
+            const bool readsLocal = step.condp->exists(
+                [](const AstNodeVarRef* refp) { return refp->varp()->isAssertLocal(); });
+            const auto it = readsLocal ? runIndex.end() : runIndex.find(step.originps);
+            if (it == runIndex.end()) {
+                if (!readsLocal) runIndex.emplace(step.originps, runs.size());
+                runs.emplace_back(step, enablep);
+            } else {
+                AstNodeExpr*& runEnablepr = runs[it->second].second;
+                runEnablepr = new AstLogOr{c.flp, runEnablepr, enablep};
+                VL_DO_DANGLING(step.condp->deleteTree(), step.condp);
             }
         }
         AstNodeStmt* stmtsp = nullptr;
-        for (const Step& step : steps) {
-            AstNodeExpr* enablep = nullptr;
-            for (const auto& pair : reachps) {
-                if (pair.first == step.vtxp) enablep = pair.second->cloneTreePure(false);
-            }
+        for (auto& run : runs) {
+            AstNodeExpr* enablep = run.second;
             if (c.disableExprp) {
                 enablep = new AstLogAnd{
                     c.flp, enablep, new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)}};
             }
             stmtsp = AstNode::addNextNull(
-                stmtsp, new AstIf{c.flp, enablep, new AstStmtExpr{c.flp, step.condp}});
+                stmtsp, new AstIf{c.flp, enablep, new AstStmtExpr{c.flp, run.first.condp}});
         }
         for (const auto& pair : reachps) VL_DO_DANGLING(pair.second->deleteTree(), pair.second);
         if (!stmtsp) return;
@@ -7846,11 +8043,9 @@ private:
             sigs.threadFailCountp = newExactAbortFailCountp(c, sigs.threadFailCountp);
         if (sigs.matchCountp) {
             if (c.matchCondp) {
-                // A cover sequence's count of matches is what runs the sequence match items of
-                // the final condition; a cover property's pass gate runs them
                 sigs.matchCountp
                     = gateCheckedCountp(c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
-                                        sampledClone(c.matchCondp), !countAttempts);
+                                        sampledClone(c.matchCondp), c.countRunsItems);
             }
         }
         AstNodeExpr* vacuousCountp = nullptr;  // Vacuous successes this tick, before gating
@@ -7916,6 +8111,7 @@ private:
                                 new AstLogNot{c.flp, c.disableExprp->cloneTreePure(false)});
             }
         }
+        if (c.finalItemsCondp) runFinalMatchItems(c, sigs.terminalActivep);
 
         // A match and vacuous successes of different attempts can coincide; the NFA state
         // aggregates attempts, so the match and each implication count at most once per tick
@@ -7935,8 +8131,45 @@ private:
                                 newCountOverflowWarning(c.flp, sigs.matchCountOverflowp)));
             sigs.matchCountOverflowp = nullptr;
         }
+        if (needMatchCount && sigs.matchCountp && c.matchCondp && !c.countRunsItems
+            && hasMatchItems(c.matchCondp)) {
+            runCountedMatchItems(c, sigs.matchCountp);
+        }
 
         return sigs;
+    }
+    // The match items of the final condition, see finalItemsCondp, run once a tick a thread
+    // reaches it, its threads ending on one tick, of one attempt or of several, sharing one
+    // evaluation of them: the merged-attempt model, which the SIDEEFFECT warning reports
+    void runFinalMatchItems(LowerCtx& c, AstNodeExpr* const activep) {
+        m_modp->addStmtsp(
+            newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false),
+                            new AstIf{c.flp, activep->cloneTreePure(false),
+                                      new AstStmtExpr{c.flp, sampledClone(c.finalItemsCondp)}}));
+    }
+    // The sequence match items of the final condition of a cover sequence run once for each match
+    // it counts (IEEE 1800-2023 16.11, 16.14.3), as its count of matches, which runs none, see
+    // addCountp: a clocked block evaluates the condition with them that many times a tick
+    void runCountedMatchItems(LowerCtx& c, AstNodeExpr* const countp) {
+        AstVar* const leftp
+            = new AstVar{c.flp, VVarType::MODULETEMP, m_names.get("MatchItemRuns"), m_u32DTypep};
+        leftp->lifetime(VLifetime::STATIC_EXPLICIT);
+        m_modp->addStmtsp(leftp);
+        AstNodeStmt* const stmtsp = new AstAssign{
+            c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE}, countp->cloneTreePure(false)};
+        AstLoop* const loopp = new AstLoop{c.flp};
+        loopp->addStmtsp(
+            new AstLoopTest{c.flp, loopp,
+                            new AstNeq{c.flp, new AstVarRef{c.flp, leftp, VAccess::READ},
+                                       newTypedConstp(c.flp, m_u32DTypep, 0)}});
+        loopp->addStmtsp(new AstStmtExpr{c.flp, sampledClone(c.matchCondp)});
+        loopp->addStmtsp(
+            new AstAssign{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE},
+                          new AstSub{c.flp, new AstVarRef{c.flp, leftp, VAccess::READ},
+                                     newTypedConstp(c.flp, m_u32DTypep, 1)}});
+        stmtsp->addNext(loopp);
+        m_modp->addStmtsp(
+            newAssertAlways(c.flp, VAlwaysKwd::ALWAYS, c.senTreep->cloneTree(false), stmtsp));
     }
 
     // Progress of resolveLinkState on one vertex
@@ -8985,13 +9218,14 @@ public:
         c.killEpochp = m_killEpochp;
         c.modp = m_modp;
         c.inlineKill = killVarp && (v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty());
+        c.countRunsItems = countMatches && hasOperandMatchItems(assertp->propp());
 
         // Phase 1: Resolve combinational Links.
         AstNodeExpr* const triggerExprp
             = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
                          : assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
                                         assertp->directive());
-        runMatchItemsOnce(c, triggerExprp);
+        runMatchItemsOnce(c, triggerExprp, countMatches);
         resolveLinks(c, triggerExprp, countMatches);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
@@ -9001,8 +9235,9 @@ public:
         emitAndCombinerDoneLatchNba(c);
 
         // Phase 3/3a/3b: Compute terminal match/reject signals (cleans up stateSig).
-        const SignalSet sigs = computeSignals(c, needThreadFailCount, needRejectCount,
-                                              needSuccessCount, countMatches, countAttempts);
+        SignalSet sigs = computeSignals(c, needThreadFailCount, needRejectCount, needSuccessCount,
+                                        countMatches, countAttempts);
+        sigs.matchCondNoItemsp = c.ownedMatchCondp;
 
         // Strong s_always[m:n] end-of-simulation liveness: if any state of an attempt
         // is still set at $finish, the universal-quantifier window never completed
@@ -11457,15 +11692,10 @@ class AssertNfaVisitor final : public VNVisitor {
         if (countsMatches(assertp)) {
             UASSERT_OBJ(matchCountp, assertp, "Cover sequence missing match count");
             VL_DO_DANGLING(outputExprp->deleteTree(), outputExprp);
-            // A match item ending an operand of an 'and', 'intersect' or 'within' runs at the end
-            // of the operand, also where the sequence does not match (IEEE 1800-2023 16.11), so
-            // the test of the count, which is evaluated each tick, runs it, and the count that its
-            // pass statement and coverage replay on a match does not
-            const bool operandItems = propp->propp()->exists([](const AstNodeBiop* biopp) {
-                return (VN_IS(biopp, SAnd) || VN_IS(biopp, SIntersect) || VN_IS(biopp, SWithin))
-                       && biopp->exists(
-                           [](const AstExprStmt* itemp) { return itemp->matchItems(); });
-            });
+            // The test of the count runs the match items ending an operand of an 'and',
+            // 'intersect' or 'within', and the count that its pass statement and coverage replay
+            // on a match does not
+            const bool operandItems = SvaNfaLowering::hasOperandMatchItems(propp->propp());
             AstNodeExpr* const testp = matchCountp->cloneTreePure(false);
             if (operandItems) {
                 propp->matchCountp(withoutMatchItemsp(matchCountp));
@@ -13971,9 +14201,11 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         // Without coverage collection, a cover sequence counts matches only for its pass
-        // statement
+        // statement, and with assertions the subroutine calls of its sequence match items
+        // (IEEE 1800-2023 16.11)
         if (countMatches && !v3Global.opt.coverageUser()
-            && (!assertp->passsp() || !v3Global.opt.assertOn())) {
+            && ((!assertp->passsp() && !SvaNfaLowering::hasMatchItems(seqBodyp))
+                || !v3Global.opt.assertOn())) {
             SvaNfaBuilder::freeUnlinkedCondp(result.finalCondp);
             VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
             AstNode* const innerPropp = propp->propp();
@@ -14082,10 +14314,15 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         const bool attemptPasses = signals.attemptPassCountp;
         AstNodeExpr* matchExprp = nullptr;
+        AstNodeExpr* const finalCondp
+            = signals.matchCondNoItemsp ? signals.matchCondNoItemsp : result.finalCondp;
         AstNodeExpr* const outputExprp
-            = m_loweringp->assembleResult(assertp, negated, result.finalCondp, signals,
+            = m_loweringp->assembleResult(assertp, negated, finalCondp, signals,
                                           needMatch && !attemptPasses ? &matchExprp : nullptr);
         if (result.finalCondp && !result.finalCondp->backp()) pushDeletep(result.finalCondp);
+        if (signals.matchCondNoItemsp && !signals.matchCondNoItemsp->backp()) {
+            pushDeletep(signals.matchCondNoItemsp);
+        }
         AstNodeExpr* failCountp = replayFails ? signals.threadFailCountp : signals.successCountp;
         if (attemptFailCountp) {
             if (failCountp) VL_DO_DANGLING(failCountp->deleteTree(), failCountp);
