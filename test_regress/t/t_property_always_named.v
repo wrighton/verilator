@@ -22,6 +22,9 @@ module t (
   // Attempts of 'always a', 'always b' and 'disable iff (c) always a' started since their previous
   // failure, and their failures
   int live_a = 0, live_b = 0, live_dis = 0, exp_a = 0, exp_b = 0, exp_dis = 0;
+  // Of 'c |-> always a', 'c |=> always a', 'c |-> always b' and 'always [1:$] a'
+  int live_ci = 0, live_cn = 0, live_cb = 0, live_r = 0;
+  int exp_ci = 0, exp_cn = 0, exp_cb = 0, exp_r = 0;
 
   always @(posedge clk) begin
     ++live_a;
@@ -34,6 +37,22 @@ module t (
       exp_b += live_b;
       live_b = 0;
     end
+    live_ci += int'(c);
+    live_cb += int'(c);
+    if (!a) begin
+      exp_ci += live_ci;
+      exp_cn += live_cn;
+      exp_r += live_r;
+      live_ci = 0;
+      live_cn = 0;
+      live_r = 0;
+    end
+    if (!b) begin
+      exp_cb += live_cb;
+      live_cb = 0;
+    end
+    live_cn += int'(c);
+    ++live_r;
     if (c) begin
       live_dis = 0;
     end else begin
@@ -154,11 +173,15 @@ module t (
     `checkd(fails_nest_if, ref_fails_nest_if);
     `checkd(fails_nest_arg, ref_fails_nest_arg);
     `checkd(fails_nest_wrap, ref_fails_nest_impl);
-    `checkd(ref_fails_nest_impl, 18);
-    `checkd(ref_fails_nest_next, 11);
-    `checkd(ref_fails_nest_if, 18);
-    `checkd(ref_fails_nest_arg, 14);
-    `checkd(ref_fails_range, 16);
+    `checkd(ref_fails_nest_impl, exp_ci);
+    `checkd(ref_fails_nest_next, exp_cn);
+    `checkd(ref_fails_nest_if, exp_ci);
+    `checkd(ref_fails_nest_arg, exp_cb);
+    `checkd(ref_fails_range, exp_r);
+    `checkd(exp_ci, 18);
+    `checkd(exp_cn, 17);
+    `checkd(exp_cb, 20);
+    `checkd(exp_r, 37);
     `checkd(ref_fails_alw, 17);
     `checkd(ref_fails_arg, 19);
     `checkd(ref_fails_impl, 12);

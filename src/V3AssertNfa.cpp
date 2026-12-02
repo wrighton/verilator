@@ -14016,6 +14016,43 @@ class AssertNfaVisitor final : public VNVisitor {
         return ItemsLowering::LOWERED;
     }
 
+    // A weak 'always b' of a boolean b holds while b holds, as the weak 'b until 0' (IEEE
+    // 1800-2023 16.12.11, 16.12.12), so is lowered so as the consequent of an implication, and
+    // 'always [1:$] b' as the property as '1 |=> b until 0', whose attempts each wait as one
+    // thread, so their failures are counted for each (16.14.1)
+    static void alwaysAsUntil(AstPropSpec* specp) {
+        const auto boolAlwaysp = [](AstNode* nodep, int lo) -> AstPropAlways* {
+            AstPropAlways* const alwaysp = VN_CAST(nodep, PropAlways);
+            // cppcheck-suppress knownConditionTrueFalse // m_isStrong set by the constructor
+            if (!alwaysp || alwaysp->isStrong() || !VN_IS(alwaysp->hiBoundp(), Unbounded)
+                || !isBoolean(alwaysp->propp())) {
+                return nullptr;
+            }
+            const AstConst* const loConstp = VN_CAST(alwaysp->loBoundp(), Const);
+            if (!loConstp || loConstp->toUInt() != static_cast<uint32_t>(lo)) return nullptr;
+            return alwaysp;
+        };
+        const auto newUntilp = [](AstPropAlways* alwaysp) {
+            FileLine* const flp = alwaysp->fileline();
+            return new AstUntil{flp, alwaysp->propp()->unlinkFrBack(),
+                                new AstConst{flp, AstConst::BitFalse{}}, false, false};
+        };
+        if (AstImplication* const implp = VN_CAST(specp->propp(), Implication)) {
+            if (implp->isFollowedBy() || !isBoolean(implp->lhsp())) return;
+            if (AstPropAlways* const alwaysp = boolAlwaysp(implp->rhsp(), 0)) {
+                alwaysp->replaceWith(newUntilp(alwaysp));
+                VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+            }
+        } else if (AstPropAlways* const alwaysp = boolAlwaysp(specp->propp(), 1)) {
+            FileLine* const flp = alwaysp->fileline();
+            AstNodeExpr* const untilp = newUntilp(alwaysp);
+            AstImplication* const newp
+                = new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}}, untilp, false};
+            newp->dtypeSetBit();
+            alwaysp->replaceWith(newp);
+            VL_DO_DANGLING(alwaysp->deleteTree(), alwaysp);
+        }
+    }
     // True if m_alwaysp has a blocking timing control or another event control, found once per
     // procedure (IEEE 1800-2023 16.14.6 a), b))
     bool alwaysBlocks() {
@@ -14060,6 +14097,11 @@ class AssertNfaVisitor final : public VNVisitor {
             if (hasMultiCycleExpr(specp)) specp->wholeAlways(false);
         }
 
+        if (!VN_IS(assertp, Cover)) {
+            if (AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec)) {
+                alwaysAsUntil(specp);
+            }
+        }
         lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
         AstPropSpec* const propp = prepareAssertionProp(assertp);
         if (!propp && !assertp->backp()) return;  // Removed after an error
