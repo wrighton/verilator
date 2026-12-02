@@ -57,6 +57,39 @@ class Bits;
 endclass
 // verilator lint_on WIDTHEXPAND
 
+// Many such sums at once, of many elements each, most of them held at 0
+class Many;
+  rand int unsigned fa[64];
+  rand int unsigned fb[64];
+  rand int unsigned fc[64];
+  rand int unsigned fd[64];
+  rand int unsigned fe[64];
+  rand int unsigned ff[64];
+  rand int unsigned na, nb, nc, nd, ne, nf;
+  constraint c_range {
+    foreach (fa[i]) fa[i] inside {[0 : 1]};
+    foreach (fb[i]) fb[i] inside {[0 : 1]};
+    foreach (fc[i]) fc[i] inside {[0 : 1]};
+    foreach (fd[i]) fd[i] inside {[0 : 1]};
+    foreach (fe[i]) fe[i] inside {[0 : 1]};
+    foreach (ff[i]) ff[i] inside {[0 : 1]};
+  }
+  constraint c_sum {
+    fa.sum() == na;
+    fb.sum() == nb;
+    fc.sum() == nc;
+    fd.sum() == nd;
+    fe.sum() == ne;
+    ff.sum() == nf;
+    na == 0;
+    nb == 0;
+    nc == 0;
+    nd == 0;
+    ne == 0;
+    nf inside {[1 : 3]};
+  }
+endclass
+
 module t;
   function automatic int sumHolder(Holder h);
     int s = 0;
@@ -134,6 +167,18 @@ module t;
     };
     `checkd(ok, 1);
     `checkd(sumOwn(o, 9), 500);
+    begin
+      automatic Many m = new;
+      automatic int unsigned ones = 0;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      foreach (m.fa[i]) begin
+        `checkd(m.fa[i] | m.fb[i] | m.fc[i] | m.fd[i] | m.fe[i], 0);
+        ones += m.ff[i];
+      end
+      `checkd(ones, m.nf);
+      `checkd(m.nf inside {[1 : 3]}, 1);
+    end
     $info("PASSED");
     $finish;
   end
