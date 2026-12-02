@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_assert_match_item_and_range_unsup.v:25:39: Unsupported: Bounded ranged cycle delay in a sequence prefix
+   25 |   assert property (@(posedge clk) ((a ##[1:2] (b, f())) and c) ##1 d);
+      |                                       ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
