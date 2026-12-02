@@ -521,8 +521,9 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
     AstBasicDType* const basicp = dtypep->basicp();
     // Returns string to do resetting, empty to do nothing (which caller should handle)
     if (AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
-        // Access std::array as C array
-        const string pre = constructing ? "" : varNameProtected + suffix + ".clear();\n";
+        // Access std::array as C array. A reset variable has no default the user gave it.
+        const string pre
+            = constructing ? "" : varNameProtected + suffix + ".clearWithDefault();\n";
         return pre
                + emitVarResetRecurse(varp, constructing, varNameProtected, adtypep->subDTypep(),
                                      depth + 1, suffix + ".atDefault()", nullptr);

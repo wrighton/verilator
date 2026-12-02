@@ -9,10 +9,11 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A constraint reading an element at an index out of range, which no guard keeps out, is an
-// evaluation error: randomize() returns 0, also where the constraint is
-// soft (IEEE 1800-2023 18.5.12, 18.5.8.1). A guard keeps the reads it guards out, but its own
-// condition is read whatever its value.
+// A constraint reads an element at an index out of range, or at a key that does not exist, as
+// the value of Table 7-1, or the default the user gives an associative array (IEEE 1800-2023
+// 7.4.5, 7.8.6, 7.9.11). Read by the condition of a guard, such an element is an evaluation
+// error, which fails randomize(), unless operands of the condition without random variables
+// decide it (IEEE 1800-2023 18.5.12). A guard keeps the reads it guards out.
 
 // verilator lint_off SELRANGE
 class Fixed;
@@ -233,6 +234,88 @@ class Grown;
   constraint c {d[2] == v; v == 6;}
 endclass
 
+// A dist reads each of its items, whichever the value is
+class DistItem;
+  rand bit [3:0] v;
+  bit [3:0] d[] = '{1, 2, 3};
+  int k = 5;
+  constraint c {v dist {d[k] := 1, 4'd7 := 1};}
+endclass
+
+class DistItemRand;
+  rand bit [3:0] v;
+  rand bit [3:0] d[];
+  int k = 5;
+  constraint cs {d.size() == 3;}
+  constraint c {v dist {d[k] :/ 1, [8 : 15] :/ 1};}
+endclass
+
+class DistItemWeight;
+  rand bit [3:0] v;
+  bit [3:0] d[] = '{1, 2, 3};
+  int k = 5;
+  int w = 1;
+  constraint c {v dist {d[k] := w, 4'd7 := 1};}
+endclass
+
+class DistItemInRange;
+  rand bit [3:0] v;
+  bit [3:0] d[] = '{1, 2, 3};
+  int k = 1;
+  constraint c {v dist {d[k] := 1, 4'd7 := 1};}
+endclass
+
+// Read by a guard condition with random variables, which do not keep the read out
+class GuardRandomOperand;
+  rand bit g;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {if (g && st[k] == 0) v == 7;}
+endclass
+
+// Read by a guard condition through the element read, and at an index counting back
+class GuardOuter;
+  rand bit [3:0] v;
+  bit [3:0] st[3][2];
+  int k = 5;
+  constraint c {if (st[k][1] == 0) v == 7;}
+endclass
+
+class GuardBack;
+  rand bit [3:0] v;
+  bit [3:0] sq[$] = '{1, 2, 3};
+  int k = 5;
+  constraint c {if (sq[$-k] == 0) v == 7;}
+endclass
+
+// An implication in a value is no guard: its antecedent reads as values do
+class ValueImplies;
+  rand bit g;
+  rand bit w;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {g == 1; w == 0; v[0] == ((g && st[k] == 0) -> w);}
+  constraint c_state {v[1] == ((st[k] == 1) -> 1'b0);}
+endclass
+
+// A soft constraint is an expression, whose implication is an operator, not a guard
+class SoftImplies;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {soft (st[k] == 0) -> v == 7;}
+endclass
+
+// An if holding a soft constraint is a guard
+class SoftGuard;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {if (st[k] == 0) soft v == 7;}
+endclass
+
 // An implication without random variables, as a constraint and in a value, read in range
 class StateImplies;
   rand bit [3:0] v;
@@ -243,6 +326,136 @@ class StateImplies;
   constraint c_value {v[0] == ((st[k] == 2) -> 1'b0);}
 endclass
 
+// A constraint implication without random variables, and one as the consequent of another
+class StateGuardImplies;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  int lim = 0;
+  constraint c {(st[k] == 0) -> lim == 0;}
+endclass
+
+class NestedImplies;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  int a = 1;
+  constraint c {(a == 1) -> (st[k] == 0) -> v == 7;}
+endclass
+
+// Read by a guard condition through an element of a fixed-size array of queues
+class GuardFixedQueue;
+  rand bit [3:0] v;
+  bit [3:0] sqf[3][$];
+  int k = 5;
+  int j = 1;
+  constraint c {
+    if (sqf[k][j] == 2) v == 7;
+    else v == 9;
+  }
+  function new();
+    foreach (sqf[i]) sqf[i] = '{1, 2};
+  endfunction
+endclass
+
+// Read by the condition of a ?: in a value, or by an if-else with random variables
+class ValueCondSelect;
+  rand bit [3:0] v, w, x;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {w == 4; x == 6; v == ((st[k] == 0) ? w : x);}
+endclass
+
+class GuardRandomElse;
+  rand bit g;
+  rand bit [3:0] v;
+  bit [3:0] st[3] = '{1, 2, 3};
+  int k = 5;
+  constraint c {
+    if (g && st[k] == 0) v == 7;
+    else v == 9;
+  }
+endclass
+
+// A packed part-select reads its bits in range, and zero out of range, also in a guard (IEEE
+// 1800-2023 11.5.1)
+// verilator lint_off SELRANGE
+class PackedSelect;
+  rand bit [7:0] p;
+  rand bit [3:0] v, w, x, y;
+  bit [7:0] sp = 8'hc5;
+  int k = 5;
+  constraint c {
+    p == 8'hc5;
+    v == p[9:6];
+    if (p[9:6] == 3) w == 7;
+    else w == 9;
+    if (sp[9:6] == 3) x == 7;
+    else x == 9;
+    if (p[k+4] == 0) y == 7;
+    else y == 9;
+  }
+endclass
+// verilator lint_on SELRANGE
+
+// A handle compared with null in a guard reads null out of range, no evaluation error
+class GuardHandle;
+  rand bit [3:0] v;
+  GuardHandle ha[2];
+  int k = 5;
+  constraint c {
+    if (ha[k] != null) v == 7;
+    else v == 9;
+  }
+endclass
+
+class GuardLocal;
+  rand bit [3:0] v;
+endclass
+
+// Read by a guard condition: a dynamic array, and associative arrays with and without a default
+class GuardDyn;
+  rand bit [3:0] v;
+  bit [3:0] sd[] = '{1, 2};
+  int k = 5;
+  constraint c {if (sd[k] == 0) v == 7;}
+endclass
+
+class GuardKeyDefault;
+  rand bit [3:0] v;
+  bit [3:0] sa[int];
+  constraint c {
+    if (sa[7] == 5) v == 3;
+    else v == 4;
+  }
+  function new();
+    sa = '{default: 4'd5};
+  endfunction
+endclass
+
+// An element of a random array, read by a guard condition, is a random operand of the guard,
+// read as the value of Table 7-1, or the default, not an evaluation error (IEEE 1800-2023
+// 18.5.12)
+class GuardRandKey;
+  rand bit [3:0] v;
+  rand bit [3:0] ra[int];
+  rand bit [3:0] rd[int];
+  rand bit [3:0] rf[3];
+  int k = 5;
+  constraint c {
+    if (ra[9] == 0) v == 1;
+  }
+  constraint c_def {
+    if (rd[9] == 2) v == 2;
+  }
+  constraint c_fixed {
+    if (rf[k] == 0) v == 3;
+  }
+  function new();
+    ra[0] = 1;
+    rd = '{default: 4'd2};
+  endfunction
+endclass
+
 module t;
   int randomize_result;
 
@@ -250,39 +463,45 @@ module t;
     begin
       automatic Fixed fixed = new;
       randomize_result = fixed.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
       `checkd(fixed.v, 0);
     end
     begin
       automatic Dyn dyn = new;
       randomize_result = dyn.randomize();
-      `checkd(randomize_result, 0);
-      `checkd(dyn.d.size(), 0);
+      `checkd(randomize_result, 1);
+      `checkd(dyn.d.size(), 3);
+      `checkd(dyn.v, 0);
     end
     begin
       automatic Queue queue = new;
       randomize_result = queue.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(queue.v, 0);
     end
     begin
       automatic StateQueue stateQueue = new;
       randomize_result = stateQueue.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(stateQueue.v, 0);
     end
     begin
       automatic StateIndex stateIndex = new;
       randomize_result = stateIndex.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(stateIndex.v, 0);
     end
     begin
       automatic Soft soft_ = new;
       randomize_result = soft_.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(soft_.v, 0);
     end
     begin
       automatic Packed packed_ = new;
       randomize_result = packed_.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(packed_.v[0], 0);
     end
     begin
       automatic Neighbor neighbor = new;
@@ -302,7 +521,8 @@ module t;
     begin
       automatic GuardCond guardCond = new;
       randomize_result = guardCond.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(guardCond.v, 7);
     end
     begin
       automatic GuardKey guardKey = new;
@@ -313,7 +533,8 @@ module t;
     begin
       automatic GuardRand guardRand = new;
       randomize_result = guardRand.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(guardRand.v, 7);
     end
     begin
       automatic GuardAnd guardAnd = new;
@@ -345,34 +566,25 @@ module t;
     end
     begin
       automatic GuardRandom guardRandom = new;
-      repeat (5) begin
-        randomize_result = guardRandom.randomize();
-        `checkd(randomize_result, 1);
-        `checkd(guardRandom.g, 0);
-      end
       guardRandom.force_g = 1;
       randomize_result = guardRandom.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(guardRandom.v, 7);
     end
     begin
       automatic GuardRandomState guardRandomState = new;
       repeat (5) begin
         randomize_result = guardRandomState.randomize();
         `checkd(randomize_result, 1);
-        `checkd(guardRandomState.g, 0);
-        `checkd(guardRandomState.v, 9);
+        `checkd(guardRandomState.v, guardRandomState.g ? 0 : 9);
       end
     end
     begin
       automatic SelectRandom selectRandom = new;
-      repeat (5) begin
-        randomize_result = selectRandom.randomize();
-        `checkd(randomize_result, 1);
-        `checkd(selectRandom.g, 0);
-      end
       selectRandom.force_g = 1;
       randomize_result = selectRandom.randomize();
-      `checkd(randomize_result, 0);
+      `checkd(randomize_result, 1);
+      `checkd(selectRandom.v, 0);
     end
     begin
       automatic ConstOnly constOnly = new;
@@ -422,7 +634,52 @@ module t;
     end
 
     begin
+      automatic DistItem distItem = new;
+      randomize_result = distItem.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(distItem.v == 0 || distItem.v == 7, 1);
+    end
+    begin
+      automatic DistItemRand distItemRand = new;
+      randomize_result = distItemRand.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(distItemRand.v == 0 || distItemRand.v >= 8, 1);
+    end
+    begin
+      automatic DistItemWeight distItemWeight = new;
+      randomize_result = distItemWeight.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(distItemWeight.v == 0 || distItemWeight.v == 7, 1);
+    end
+    begin
+      automatic DistItemInRange distItemInRange = new;
+      repeat (10) begin
+        randomize_result = distItemInRange.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(distItemInRange.v == 2 || distItemInRange.v == 7, 1);
+      end
+    end
+
+    begin
+      automatic GuardRandomOperand guardRandomOperand = new;
+      randomize_result = guardRandomOperand.randomize();
+      `checkd(randomize_result, 0);
+    end
+    begin
+      automatic ValueImplies valueImplies = new;
       automatic StateImplies stateImplies = new;
+      automatic SoftImplies softImplies = new;
+      automatic SoftGuard softGuard = new;
+      automatic StateGuardImplies stateGuardImplies = new;
+      automatic NestedImplies nestedImplies = new;
+      randomize_result = valueImplies.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(valueImplies.v[1:0], 2'b10);
+      randomize_result = softImplies.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(softImplies.v, 7);
+      randomize_result = softGuard.randomize();
+      `checkd(randomize_result, 0);
       randomize_result = stateImplies.randomize();
       `checkd(randomize_result, 1);
       `checkd(stateImplies.v[0], 0);
@@ -430,6 +687,99 @@ module t;
       randomize_result = stateImplies.randomize();
       `checkd(randomize_result, 1);
       `checkd(stateImplies.v[0], 1);
+      randomize_result = stateGuardImplies.randomize();
+      `checkd(randomize_result, 0);
+      randomize_result = nestedImplies.randomize();
+      `checkd(randomize_result, 0);
+    end
+    begin
+      automatic GuardFixedQueue guardFixedQueue = new;
+      randomize_result = guardFixedQueue.randomize();
+      `checkd(randomize_result, 0);
+      guardFixedQueue.k = 1;
+      randomize_result = guardFixedQueue.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardFixedQueue.v, 7);
+      guardFixedQueue.j = 2;
+      randomize_result = guardFixedQueue.randomize();
+      `checkd(randomize_result, 0);
+    end
+    begin
+      automatic ValueCondSelect valueCondSelect = new;
+      automatic GuardRandomElse guardRandomElse = new;
+      automatic PackedSelect packedSelect = new;
+      randomize_result = valueCondSelect.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(valueCondSelect.v, 4);
+      randomize_result = guardRandomElse.randomize();
+      `checkd(randomize_result, 0);
+      randomize_result = packedSelect.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(packedSelect.v, 3);
+      `checkd(packedSelect.w, 7);
+      `checkd(packedSelect.x, 7);
+      `checkd(packedSelect.y, 7);
+    end
+    begin
+      automatic GuardHandle guardHandle = new;
+      automatic GuardLocal guardLocal = new;
+      randomize_result = guardHandle.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardHandle.v, 9);
+      // A variable reset has no default any more
+      for (int n = 0; n < 2; ++n) begin
+        automatic bit [3:0] la[int];
+        if (n == 0) la = '{default: 4'd6};
+        randomize_result = guardLocal.randomize() with {
+          if (la[3] == 6) v == 7;
+          else v == 9;
+        };
+        `checkd(randomize_result, int'(n == 0));
+      end
+    end
+    begin
+      automatic GuardOuter guardOuter = new;
+      automatic GuardBack guardBack = new;
+      randomize_result = guardOuter.randomize();
+      `checkd(randomize_result, 0);
+      guardOuter.k = 1;
+      randomize_result = guardOuter.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardOuter.v, 7);
+      randomize_result = guardBack.randomize();
+      `checkd(randomize_result, 0);
+      guardBack.k = 1;
+      randomize_result = guardBack.randomize();
+      `checkd(randomize_result, 1);
+    end
+    begin
+      automatic GuardDyn guardDyn = new;
+      automatic GuardKeyDefault guardKeyDefault = new;
+      automatic GuardRandKey guardRandKey = new;
+      randomize_result = guardDyn.randomize();
+      `checkd(randomize_result, 0);
+      // A key that does not exist reads the default given
+      randomize_result = guardKeyDefault.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardKeyDefault.v, 3);
+      `checkd(guardKeyDefault.sa.num(), 0);
+      // Of a random array, without a default, or with one, or of fixed size
+      guardRandKey.c_def.constraint_mode(0);
+      guardRandKey.c_fixed.constraint_mode(0);
+      randomize_result = guardRandKey.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardRandKey.v, 1);
+      guardRandKey.c.constraint_mode(0);
+      guardRandKey.c_def.constraint_mode(1);
+      randomize_result = guardRandKey.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardRandKey.v, 2);
+      guardRandKey.c_def.constraint_mode(0);
+      guardRandKey.c_fixed.constraint_mode(1);
+      randomize_result = guardRandKey.randomize();
+      `checkd(randomize_result, 1);
+      `checkd(guardRandKey.v, 3);
+      `checkd(guardRandKey.rd.num(), 0);
     end
 
     $write("*-* All Finished *-*\n");

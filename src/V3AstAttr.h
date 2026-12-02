@@ -937,6 +937,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
 #define FOR_EACH_CMETHOD(macro) \
     /*    id,                                 method,                   pure,   clean,  awaitable,  args */ \
     macro(_NONE,                              "_none",                  false,  CLEAN,  false,      "") \
+    macro(ARRAY_AT_DEFAULT,                   "atDefault",              PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND,                         "find",                   PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST,                   "find_first",             PURE,   CLEAN,  false,      "") \
     macro(ARRAY_FIND_FIRST_INDEX,             "find_first_index",       PURE,   CLEAN,  false,      "") \
@@ -972,6 +973,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(ASSOC_ERASE,                        "erase",                  false,  CLEAN,  false,      "r") \
     macro(ASSOC_EXISTS,                       "exists",                 PURE,   CLEAN,  false,      "r") \
     macro(ASSOC_FIRST,                        "first",                  false,  CLEAN,  false,      "m") \
+    macro(ASSOC_HAS_EXPLICIT_DEFAULT,         "hasExplicitDefault",     PURE,   CLEAN,  false,      "") \
     macro(ASSOC_NEXT,                         "next",                   false,  CLEAN,  false,      "m") \
     macro(ASSOC_SIZE,                         "size",                   PURE,   CLEAN,  false,      "") \
     macro(CLASS_SET_RANDMODE,                 "set_randmode",           false,  CLEAN,  false,      "r") \
@@ -1082,7 +1084,6 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_HARD,                    "hard",                   false,  CLEAN,  false,      "r+") \
     macro(RANDOMIZER_NULL_READ,               "null_read",              PURE,   CLEAN,  false,      "rr") \
     macro(RANDOMIZER_RANGE_READ,              "range_read",             false,  CLEAN,  false,      "r") \
-    macro(RANDOMIZER_RANGE_REQUIRED,          "range_required",         false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_SOFT,                    "soft",                   false,  CLEAN,  false,      "rrrr") \
     macro(RANDOMIZER_UNIQUE,                  "rand_unique",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_MARK_RANDC,              "markRandc",              false,  CLEAN,  false,      "r") \
