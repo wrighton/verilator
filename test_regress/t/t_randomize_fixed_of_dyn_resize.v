@@ -30,7 +30,39 @@ class Resized;
   endfunction
 endclass
 
+// Likewise, the arrays that are members of the structs of a fixed-size array
+
+typedef struct {
+  rand bit [6:0] d[];
+  rand bit [14:0] q[$];
+} md_t;
+
+class MemberResized;
+  rand md_t s[3:1];
+  constraint c {
+    foreach (s[i]) {
+      foreach (s[i].d[j]) s[i].d[j] inside {[7'd10 : 7'd19]};
+      foreach (s[i].q[j]) s[i].q[j] == 15'(i * 16 + j);
+    }
+  }
+endclass
+
 module t;
+  initial begin
+    automatic MemberResized o = new;
+    automatic int ok;
+    o.s[1].d = new[2];
+    o.s[3].q = '{15'd0, 15'd0, 15'd0};
+    repeat (3) begin
+      ok = o.randomize();
+      `checkh(ok, 1);
+      `checkh(o.s[1].d.size(), 2);
+      foreach (o.s[1].d[j]) `checkh(o.s[1].d[j] inside {[7'd10 : 7'd19]}, 1'b1);
+      `checkh(o.s[3].q.size(), 3);
+      foreach (o.s[3].q[j]) `checkh(o.s[3].q[j], 15'(3 * 16 + j));
+    end
+  end
+
   initial begin
     automatic Resized o = new;
     automatic int ok;

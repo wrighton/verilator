@@ -465,6 +465,24 @@ public:
         return exprp;
     }
 
+    // Whether a value of type dtypep is or holds an array whose elements can be added or
+    // removed: a dynamic array, queue or associative array, also as an element of an unpacked
+    // array or a member of an unpacked struct
+    static bool holdsResizableArray(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)
+            || VN_IS(dtypep, AssocArrayDType)) {
+            return true;
+        }
+        if (VN_IS(dtypep, UnpackArrayDType)) return holdsResizableArray(dtypep->subDTypep());
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            if (structp->packed()) return false;
+            for (const AstMemberDType* const memberp : structp->memberspList()) {
+                if (holdsResizableArray(memberp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
     // Whether dtypep is, or contains anywhere through unpacked array/struct
     // nesting, a real value. A packed struct can't hold one (IEEE disallows
     // real as a packed-struct member), so it's never worth descending into.
@@ -5831,11 +5849,12 @@ private:
                 const bool fixedArray = VN_IS(dtp, UnpackArrayDType);
                 while (VN_IS(dtp, UnpackArrayDType)) dtp = dtp->subDTypep()->skipRefp();
                 if ((VN_IS(dtp, AssocArrayDType)
-                     || (fixedArray && (VN_IS(dtp, DynArrayDType) || VN_IS(dtp, QueueDType))))
+                     || (fixedArray && SmtUtil::holdsResizableArray(dtp)))
                     && !inRandomize && !m_inlineInitBlockp) {
                     // Keys can be added to an associative array (also one in a fixed-size array),
-                    // and the arrays of a fixed-size array resized, after new(), so randomize()
-                    // registers it again for its current elements.
+                    // and the arrays of a fixed-size array, also those that are members of its
+                    // structs, resized, after new(), so randomize() registers it again for its
+                    // current elements.
                     // new() still registers it for a randomize() of a base class, which does not
                     // run this one.
                     createSolverVarHandle(varp, false, isGlobalConstrained, false, randMode,
