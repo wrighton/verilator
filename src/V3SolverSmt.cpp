@@ -738,55 +738,6 @@ static bool isForeachIndex(const AstNodeExpr* indexp, const AstVar* idxVarp) {
     return refp && refp->varp() == idxVarp;
 }
 
-// Width an element index of 'width' bits is extended to, so its range check cannot wrap
-static int guardedIndexWidth(int width) { return std::max(width, VL_IDATASIZE) + 1; }
-// Non-random element index 'indexp' extended to guardedIndexWidth
-static AstNodeExpr* newGuardedIndexp(AstNodeExpr* indexp) {
-    FileLine* const fl = indexp->fileline();
-    const int width = guardedIndexWidth(indexp->width());
-    if (indexp->isSigned()) return new AstExtendS{fl, indexp, width};
-    return new AstExtend{fl, indexp, width};
-}
-// Condition, evaluated when randomize() is called, that the select 'selp' a guard reads at a
-// non-random index is at a valid index or key, an invalid one being an evaluation error of the
-// guard (IEEE 1800-2023 18.5.12), or nullptr where it is not checked: an object, checked as a
-// handle the guard reads through, and an element of a wildcard associative array. A key that
-// does not exist reads the default the user gives the array, without which it is invalid
-// (IEEE 1800-2023 7.8.6, 7.9.11). An index counting back, as in 'q[$-k]', is checked as one
-// counting forward.
-static AstNodeExpr* newGuardSelInRangep(AstNodeSel* selp) {
-    if (selp->isClassHandleValue()) return nullptr;
-    FileLine* const fl = selp->fileline();
-    if (AstArraySel* const arraySelp = VN_CAST(selp, ArraySel)) {
-        const AstUnpackArrayDType* const arrayDtp
-            = VN_CAST(arraySelp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
-        if (!arrayDtp) return nullptr;
-        const int width = arraySelp->bitp()->width();
-        const uint32_t elements = arrayDtp->elementsConst();
-        return new AstLt{
-            fl, newGuardedIndexp(arraySelp->bitp()->cloneTreePure(false)),
-            new AstConst{fl, AstConst::WidthedValue{}, guardedIndexWidth(width), elements}};
-    }
-    if (AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel)) {
-        AstCMethodHard* const existsp
-            = new AstCMethodHard{fl, assocSelp->fromp()->cloneTreePure(false),
-                                 VCMethod::ASSOC_EXISTS, assocSelp->bitp()->cloneTreePure(false)};
-        existsp->dtypeSetBit();
-        AstCMethodHard* const defaultp = new AstCMethodHard{
-            fl, assocSelp->fromp()->cloneTreePure(false), VCMethod::ASSOC_HAS_EXPLICIT_DEFAULT};
-        defaultp->dtypeSetBit();
-        return new AstLogOr{fl, existsp, defaultp};
-    }
-    if (VN_IS(selp, DynArraySel) || VN_IS(selp, QueueSel)) {
-        AstCMethodHard* const sizep
-            = new AstCMethodHard{fl, selp->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
-        sizep->dtypeSetInt();
-        return new AstLt{fl, newGuardedIndexp(selp->bitp()->cloneTreePure(false)),
-                         new AstExtend{fl, sizep, guardedIndexWidth(selp->bitp()->width())}};
-    }
-    return nullptr;
-}
-
 // Of arrays whose elements hard constraints keep at or below a constant, unconditionally, as
 // 'foreach (a[i]) a[i] inside {[0:1]}', that bound (see FastConstraintBuilder::elementBound).
 // Only looked up, never iterated, so its pointer keys order nothing. Should a variable be
@@ -924,7 +875,59 @@ struct SpreadCoupling final {
     }
 };
 
+class SolverScalarArrayVisitor;
+
+// Width an element index of 'width' bits is extended to, so its range check cannot wrap
+static int guardedIndexWidth(int width) { return std::max(width, VL_IDATASIZE) + 1; }
+// Non-random element index 'indexp' extended to guardedIndexWidth
+static AstNodeExpr* newGuardedIndexp(AstNodeExpr* indexp) {
+    FileLine* const fl = indexp->fileline();
+    const int width = guardedIndexWidth(indexp->width());
+    if (indexp->isSigned()) return new AstExtendS{fl, indexp, width};
+    return new AstExtend{fl, indexp, width};
+}
+// Condition, evaluated when randomize() is called, that the select 'selp' a guard reads at a
+// non-random index is at a valid index or key, an invalid one being an evaluation error of the
+// guard (IEEE 1800-2023 18.5.12), or nullptr where it is not checked: an object, checked as a
+// handle the guard reads through, and an element of a wildcard associative array. A key that
+// does not exist reads the default the user gives the array, without which it is invalid
+// (IEEE 1800-2023 7.8.6, 7.9.11). An index counting back, as in 'q[$-k]', is checked as one
+// counting forward.
+static AstNodeExpr* newGuardSelInRangep(AstNodeSel* selp) {
+    if (selp->isClassHandleValue()) return nullptr;
+    FileLine* const fl = selp->fileline();
+    if (AstArraySel* const arraySelp = VN_CAST(selp, ArraySel)) {
+        const AstUnpackArrayDType* const arrayDtp
+            = VN_CAST(arraySelp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!arrayDtp) return nullptr;
+        const int width = arraySelp->bitp()->width();
+        const uint32_t elements = arrayDtp->elementsConst();
+        return new AstLt{
+            fl, newGuardedIndexp(arraySelp->bitp()->cloneTreePure(false)),
+            new AstConst{fl, AstConst::WidthedValue{}, guardedIndexWidth(width), elements}};
+    }
+    if (AstAssocSel* const assocSelp = VN_CAST(selp, AssocSel)) {
+        AstCMethodHard* const existsp
+            = new AstCMethodHard{fl, assocSelp->fromp()->cloneTreePure(false),
+                                 VCMethod::ASSOC_EXISTS, assocSelp->bitp()->cloneTreePure(false)};
+        existsp->dtypeSetBit();
+        AstCMethodHard* const defaultp = new AstCMethodHard{
+            fl, assocSelp->fromp()->cloneTreePure(false), VCMethod::ASSOC_HAS_EXPLICIT_DEFAULT};
+        defaultp->dtypeSetBit();
+        return new AstLogOr{fl, existsp, defaultp};
+    }
+    if (VN_IS(selp, DynArraySel) || VN_IS(selp, QueueSel)) {
+        AstCMethodHard* const sizep
+            = new AstCMethodHard{fl, selp->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
+        sizep->dtypeSetInt();
+        return new AstLt{fl, newGuardedIndexp(selp->bitp()->cloneTreePure(false)),
+                         new AstExtend{fl, sizep, guardedIndexWidth(selp->bitp()->width())}};
+    }
+    return nullptr;
+}
+
 class FastConstraintBuilder final {
+    friend class SolverScalarArrayVisitor;  // Asks whether a foreach is of a row chain
     struct Range final {
         uint64_t lo;
         uint64_t hi;
@@ -2202,9 +2205,11 @@ private:
             return std::find(idxVarps.begin(), idxVarps.end(), refp->varp()) != idxVarps.end();
         });
     }
-    // Whether foreach 'foreachp' is of a row chain (see buildRowSpread), into shaper
+    // Whether foreach 'foreachp' is of a row chain (see buildRowSpread), into shaper; if not
+    // 'decided', whether a drawn selector is declared element by element is not yet known
+    // (see SolverScalarArrayVisitor), and not asked
     static bool rowShape(AstConstraintForeach* foreachp, const SpreadCoupling& coupling,
-                         RowShape& shaper) {
+                         bool decided, RowShape& shaper) {
         const AstVarRef* const arrRefp = VN_CAST(foreachp->headerp()->fromp(), VarRef);
         if (!arrRefp) return false;
         shaper.arrVarp = arrRefp->varp();
@@ -2278,7 +2283,8 @@ private:
         const int dists = distsIt == coupling.elemDists.end() ? 0 : distsIt->second;
         shaper.drawn = dists == 1;
         return !coupling.elemDists.count(shaper.arrVarp) && dists <= 1
-               && (!shaper.drawn || shaper.selVarp->solverScalar()) && (shaper.drawn || !selEnum);
+               && (!shaper.drawn || !decided || shaper.selVarp->solverScalar())
+               && (shaper.drawn || !selEnum);
     }
     // The descriptions of the items of a branch of a row chain (see buildRowSpread), into
     // stmtsr: of each hard constraint of the element of each iteration alone against
@@ -2334,6 +2340,7 @@ private:
                 if (shape.drawn) continue;
                 return false;
             }
+            if (!rowBuild.genp) continue;  // Only whether described
             FileLine* const fl = exprp->fileline();
             AstCMethodHard* const beginp
                 = builder.newCallp(fl, VCMethod::RANDOMIZER_SPREAD_ROW_BEGIN);
@@ -2382,6 +2389,10 @@ private:
             ranges = guard.parse(branchp->condp());
             if (!guard.m_supported) return false;
         }
+        if (!rowBuild.genp) {  // Only whether described
+            AstNodeStmt* nonep = nullptr;
+            return rowTargets(rowBuild, itemsp, nonep);
+        }
         FileLine* const fl = branchp->fileline();
         AstCMethodHard* const guardp = guard.newCallp(fl, VCMethod::RANDOMIZER_SPREAD_ROW_GUARD);
         guardp->addPinsp(rowBuild.selArrayp->cloneTree(false));
@@ -2415,11 +2426,29 @@ private:
     // described for spreading or a dist of the selector's (see SpreadCoupling), nor has a
     // rand_mode; neither is an enum but a drawn selector, which is one declared element by
     // element (see SolverScalarArrayVisitor). A condition reading a foreach index is not of
-    // such a chain. Else nullptr: its terms are spread as others are.
+    // such a chain. Else nullptr: its terms are spread as others are. With no genp, nullptr,
+    // and into acceptedp only whether it is such a chain, for a selector not yet declared or
+    // not element by element (see rowShape).
     static AstNodeStmt* buildRowSpread(AstConstraintForeach* foreachp, AstVar* genp,
-                                       V3UniqueNames& names, const SpreadCoupling& coupling) {
+                                       V3UniqueNames& names, const SpreadCoupling& coupling,
+                                       bool* acceptedp = nullptr) {
+        if (acceptedp) *acceptedp = false;
         RowShape shape;
-        if (!rowShape(foreachp, coupling, shape)) return nullptr;
+        if (!rowShape(foreachp, coupling, genp != nullptr, shape)) return nullptr;
+        if (!genp) {
+            RowBuild rowBuild{genp, names, shape, nullptr, nullptr, nullptr, nullptr};
+            bool described = true;
+            for (AstConstraintIf* branchp = shape.ifp; branchp && described;) {
+                AstConstraintIf* const nextp = SpreadCoupling::nextBranch(branchp);
+                described = rowBranch(rowBuild, branchp, branchp->thensp(), false, false);
+                if (described && branchp->elsesp() && !nextp) {
+                    described = rowBranch(rowBuild, branchp, branchp->elsesp(), false, true);
+                }
+                branchp = nextp;
+            }
+            *acceptedp = described;
+            return nullptr;
+        }
         FileLine* const fl = foreachp->fileline();
         // The loop over the rows, its index the position of each in storage
         AstVar* const loopVarp = new AstVar{fl, VVarType::BLOCKTEMP, names.get("__Vrow"),
@@ -5016,20 +5045,56 @@ private:
     AstVar* scalarArrayVarp(const AstNodeExpr* fromp) const {
         if (m_structSel || m_nestedAccessp) return nullptr;
         const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
-        return refp && refp->varp()->solverScalar() && refp->user1() ? refp->varp() : nullptr;
+        return refp && refp->varp()->solverScalar() && refp->user1()
+                       && unpackedLevels(refp->varp()) == 1
+                   ? refp->varp()
+                   : nullptr;
+    }
+    // The unpacked dimensions of varp
+    static int unpackedLevels(const AstVar* varp) {
+        return varp->dtypep()->skipRefp()->dimensions(false).second;
+    }
+    // The multi-dimensional array declared element by element (see SolverScalarArrayVisitor)
+    // whose element selp selects, a select of a select to its every dimension, with into
+    // indexpsr a copy of the index of each dimension, outermost first; else nullptr
+    AstVar* scalarElementVarp(AstArraySel* selp, std::vector<AstNodeExpr*>& indexpsr) const {
+        if (m_structSel || m_nestedAccessp) return nullptr;
+        std::vector<AstNodeExpr*> bitps;
+        AstNodeExpr* fromp = selp;
+        while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+            bitps.push_back(levelp->bitp());
+            fromp = levelp->fromp();
+        }
+        const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
+        if (!refp || !refp->varp()->solverScalar() || !refp->user1() || bitps.size() < 2
+            || unpackedLevels(refp->varp()) != static_cast<int>(bitps.size())) {
+            return nullptr;
+        }
+        for (auto it = bitps.rbegin(); it != bitps.rend(); ++it) {
+            indexpsr.push_back((*it)->cloneTreePure(false));
+        }
+        return refp->varp();
     }
     // Replace selp, the SMT select of an element of scalar array varp at index indexp, with
     // the element's own constant, named by the randomizer as the constraint is built
     AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, AstVar* varp, AstNodeExpr* indexp) {
+        return replaceWithElemTermp(selp, varp, std::vector<AstNodeExpr*>{indexp});
+    }
+    // As above, of the element at the index of each dimension, outermost first
+    AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, AstVar* varp,
+                                      const std::vector<AstNodeExpr*>& indexps) {
         FileLine* const fl = selp->fileline();
-        // Of the array's select width, or the 32 bits of the solver's index sort
-        UASSERT_OBJ(indexp->width() <= VL_IDATASIZE, indexp, "Index wider than the index sort");
-        if (indexp->width() < VL_IDATASIZE) indexp = new AstExtend{fl, indexp, VL_IDATASIZE};
         AstCMethodHard* const termp = new AstCMethodHard{
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
             VCMethod::RANDOMIZER_ELEM_TERM,
             new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(varp->name())}};
-        termp->addPinsp(indexp);
+        for (AstNodeExpr* indexp : indexps) {
+            // Of the array's select width, or the 32 bits of the solver's index sort
+            UASSERT_OBJ(indexp->width() <= VL_IDATASIZE, indexp,
+                        "Index wider than the index sort");
+            if (indexp->width() < VL_IDATASIZE) indexp = new AstExtend{fl, indexp, VL_IDATASIZE};
+            termp->addPinsp(indexp);
+        }
         termp->dtypeSetString();
         AstSFormatF* const newp = new AstSFormatF{fl, "%s", false, termp};
         newp->dtypeSetString();
@@ -10002,6 +10067,9 @@ private:
             AstVar* const scalarVarp = objectElem ? nullptr : scalarArrayVarp(nodep->fromp());
             AstNodeExpr* const scalarIndexp
                 = scalarVarp ? nodep->bitp()->cloneTreePure(false) : nullptr;
+            // Of an element of a multi-dimensional one, the indices of all its dimensions
+            std::vector<AstNodeExpr*> elemIndexps;
+            AstVar* const elemVarp = objectElem ? nullptr : scalarElementVarp(nodep, elemIndexps);
             AstNodeExpr* const indexp
                 = new AstSFormatF{fl, "#x%8x", false, nodep->bitp()->unlinkFrBack(&handle)};
             handle.relink(indexp);
@@ -10009,8 +10077,11 @@ private:
             if (scalarVarp) {
                 UASSERT_OBJ(newp, nodep, "A select has an SMT form");
                 newp = replaceWithElemTermp(newp, scalarVarp, scalarIndexp);
+            } else if (elemVarp) {
+                UASSERT_OBJ(newp, nodep, "A select has an SMT form");
+                newp = replaceWithElemTermp(newp, elemVarp, elemIndexps);
             }
-            if (!scalarVarp) renameArrayExpr(newp, objectElem, elemFormat);
+            if (!scalarVarp && !elemVarp) renameArrayExpr(newp, objectElem, elemFormat);
             if (newp && stateInRangep) editStateInRange(newp, stateInRangep, elemWidth);
             if (!newp || !hoistRandModeOverSelectAndMember(newp, origp)) {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
@@ -12785,6 +12856,8 @@ public:
 // explicit randomize() argument.
 
 class SolverScalarArrayVisitor final : public VNVisitorConst {
+    // Elements of a multi-dimensional array declared element by element, at most
+    static constexpr uint64_t scalarArrayMaxLeaves = 65536;
     // STATE
     std::unordered_set<AstVar*> m_candidates;  // Rand array members of a scalarizable shape
     std::unordered_set<AstVar*> m_randArgs;  // Variables randomize() is called with
@@ -12820,6 +12893,15 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     bool m_inConstraint = false;  // Under a constraint, or a 'with' of one
     const ElemRandModes& m_elemModes;  // Arrays with per-element rand_mode()
     const RandDispatch& m_dispatch;  // Classes whose objects merge their constraints
+    const SpreadCoupling& m_coupling;  // See FastConstraintBuilder::buildRowSpread
+    AstConstraintForeach* m_topForeachp = nullptr;  // Outermost foreach of the constraint
+    AstConstraintForeach* m_condForeachp = nullptr;  // That of the outermost conditional
+    // Of each multi-dimensional candidate, the foreach of each conditional reading it, of the
+    // conditional's outermost foreach, else nullptr: declared element by element, an element
+    // a conditional's branches target is spread alone, each a term, which costs the solver a
+    // check or more per element unless it is of a row chain (see
+    // FastConstraintBuilder::buildRowSpread), so it stays whole otherwise, as spread before
+    std::unordered_map<AstVar*, std::vector<AstConstraintForeach*>> m_condReads;
 
     // METHODS
     // Whether varp is a rand array member the solver could declare element by element
@@ -12833,8 +12915,19 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             && !VN_IS(dtypep, UnpackArrayDType)) {
             return false;
         }
-        if (dtypep->dimensions(false).second != 1) return false;
-        const AstNodeDType* const elemp = dtypep->subDTypep()->skipRefp();
+        const AstNodeDType* elemp = dtypep->subDTypep()->skipRefp();
+        if (dtypep->dimensions(false).second != 1) {
+            // A fixed-size array of fixed-size arrays, of at most scalarArrayMaxLeaves elements
+            const AstUnpackArrayDType* const unpackp = VN_CAST(dtypep, UnpackArrayDType);
+            if (!unpackp) return false;
+            uint64_t leaves = unpackp->elementsConst();
+            while (const AstUnpackArrayDType* const levelp = VN_CAST(elemp, UnpackArrayDType)) {
+                leaves *= levelp->elementsConst();
+                if (leaves > scalarArrayMaxLeaves) return false;
+                elemp = levelp->subDTypep()->skipRefp();
+            }
+            if (elemp->isNonPackedArray()) return false;
+        }
         return elemp->isIntegralOrPacked() && elemp->width() <= VL_QUADSIZE;
     }
     // Whether an index's value is known before the solve, or if 'solved', is an expression of
@@ -12967,12 +13060,16 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     void visit(AstConstraintIf* nodep) override {
         VL_RESTORER(m_inCondItem);
+        VL_RESTORER(m_condForeachp);
+        if (!m_inCondItem) m_condForeachp = m_topForeachp;
         m_inCondItem = true;
         iterateChildrenConst(nodep);
     }
     void visit(AstConstraintForeach* nodep) override {
         VL_RESTORER(m_foreachArrayp);
         VL_RESTORER(m_foreachIdxp);
+        VL_RESTORER(m_topForeachp);
+        if (!m_topForeachp) m_topForeachp = nodep;
         AstVar* const arrayVarp = refVarp(nodep->headerp()->fromp());
         const AstVar* const idxVarp = VN_CAST(nodep->headerp()->elementsp(), Var);
         if (!m_collecting && arrayVarp && m_candidates.count(arrayVarp)) {
@@ -13023,7 +13120,33 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
         }
         iterateChildrenConst(nodep);
     }
+    // Of a select of a multi-dimensional candidate, of all its dimensions if a select of the
+    // select of each, the indices recorded, as of an element; a select of fewer selects an
+    // array, which as a whole use leaves the candidate's reference unselected. Its children are
+    // visited here, but for the selects of the chain, which this handles. Whether handled.
+    bool visitElementChain(AstArraySel* nodep) {
+        std::vector<AstArraySel*> levelps;
+        AstNodeExpr* fromp = nodep;
+        while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+            levelps.push_back(levelp);
+            fromp = levelp->fromp();
+        }
+        AstVar* const varp = refVarp(fromp);
+        if (!varp || !m_candidates.count(varp)) return false;
+        const int levels = varp->dtypep()->skipRefp()->dimensions(false).second;
+        if (levels == 1) return false;
+        if (m_inCondItem) m_condReads[varp].push_back(m_condForeachp);
+        if (levels == static_cast<int>(levelps.size())) {
+            m_selectedRefs.insert(fromp);
+            for (AstArraySel* const levelp : levelps) m_indices.emplace_back(varp, levelp->bitp());
+        }
+        m_notNatives.insert(varp);
+        for (AstArraySel* const levelp : levelps) iterateConst(levelp->bitp());
+        iterateConst(fromp);
+        return true;
+    }
     void visit(AstArraySel* nodep) override {
+        if (!m_collecting && m_inConstraint && visitElementChain(nodep)) return;
         if (!m_collecting && m_inConstraint) {
             if (AstVar* const varp = refVarp(nodep->fromp())) {
                 if (m_candidates.count(varp)) {
@@ -13076,9 +13199,24 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
     void visit(AstForeachHeader* nodep) override {
-        // A constraint foreach iterates the array's elements, by index
-        if (!m_collecting && m_inConstraint && refVarp(nodep->fromp())) {
-            m_selectedRefs.insert(nodep->fromp());
+        // A constraint foreach iterates the array's elements, by index, also those of an array
+        // of a multi-dimensional candidate, selected at an index of each outer dimension
+        if (!m_collecting && m_inConstraint) {
+            AstNodeExpr* fromp = nodep->fromp();
+            std::vector<AstNodeExpr*> bitps;
+            while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+                bitps.push_back(levelp->bitp());
+                fromp = levelp->fromp();
+            }
+            AstVar* const varp = refVarp(fromp);
+            if (varp && m_inCondItem && m_candidates.count(varp)
+                && varp->dtypep()->skipRefp()->dimensions(false).second > 1) {
+                m_condReads[varp].push_back(m_condForeachp);
+            }
+            if (varp && (bitps.empty() || m_candidates.count(varp))) {
+                m_selectedRefs.insert(fromp);
+                for (AstNodeExpr* const bitp : bitps) m_indices.emplace_back(varp, bitp);
+            }
         }
         iterateChildrenConst(nodep);
     }
@@ -13110,9 +13248,10 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
 public:
     // CONSTRUCTORS
     SolverScalarArrayVisitor(AstNetlist* netlistp, const ElemRandModes& elemModes,
-                             const RandDispatch& dispatch)
+                             const RandDispatch& dispatch, const SpreadCoupling& coupling)
         : m_elemModes{elemModes}
-        , m_dispatch{dispatch} {
+        , m_dispatch{dispatch}
+        , m_coupling{coupling} {
         iterateConst(netlistp);
         m_collecting = false;
         iterateConst(netlistp);
@@ -13138,6 +13277,22 @@ public:
         }
         for (const auto& pair : m_offsets) {
             if (!knownIndex(pair.second, true)) exclude(pair.first);
+        }
+        for (const auto& pair : m_condReads) {
+            for (AstConstraintForeach* const foreachp : pair.second) {
+                FastConstraintBuilder::RowShape shape;
+                bool accepted = false;
+                if (foreachp && FastConstraintBuilder::rowShape(foreachp, m_coupling, false, shape)
+                    && shape.arrVarp == pair.first) {
+                    V3UniqueNames names{"__Vrowdry"};
+                    FastConstraintBuilder::buildRowSpread(foreachp, nullptr, names, m_coupling,
+                                                          &accepted);
+                }
+                if (!accepted) {
+                    exclude(pair.first);
+                    break;
+                }
+            }
         }
         excludeMixed();
         size_t natives = 0;
@@ -17119,7 +17274,7 @@ public:
     void decideScalars() {
         if (!m_scalarsDecided && v3Global.opt.fConstraintScalar()) {
             m_scalarsDecided = true;
-            SolverScalarArrayVisitor{v3Global.rootp(), m_elemModes, m_dispatch};
+            SolverScalarArrayVisitor{v3Global.rootp(), m_elemModes, m_dispatch, m_spreadCoupling};
         }
     }
 
