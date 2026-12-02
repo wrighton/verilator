@@ -512,7 +512,7 @@ void VlDynamicTriggerScheduler::addWaiter(VlEvent& event, std::shared_ptr<VlEven
             m_evaluatorLists.push_back(&list);
         }
     }
-    list.m_waiters.emplace_back(coro, process, fileline);
+    list.m_waiters.emplace_back(coro, std::move(process), fileline);
     // A killed process runs on until it waits, which only leaves its destruction
     if (VlProcess* const processp = list.m_waiters[index].processp()) {
         processp->waitIndex(index);
@@ -542,14 +542,14 @@ void VlDynamicTriggerScheduler::addQueueWaiter(const VlWaitQueue& queue,
         // The selected waiter may not proceed yet, so it takes back its slot, ahead of the later
         // waiters, and ends its turn
         index = list.m_selectedSlot;
-        waiters[index] = VlCoroutineHandle{coro, process, fileline};
+        waiters[index] = VlCoroutineHandle{coro, std::move(process), fileline};
         list.m_selectedFramep = nullptr;
         list.m_selectedProcess.reset();
         --list.m_emptySlots;
         if (index < list.m_headSlot) list.m_headSlot = index;
     } else {
         index = waiters.size();
-        waiters.emplace_back(coro, process, fileline);
+        waiters.emplace_back(coro, std::move(process), fileline);
         list.m_enrolledAt.emplace_back();
     }
     // A waiter that starts waiting now would test its condition at the next trigger evaluation
