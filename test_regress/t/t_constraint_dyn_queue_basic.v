@@ -97,6 +97,17 @@ class ConstrainedDynamicQueueArray;
   endfunction
 endclass
 
+// The elements of a queue a 'with' clause selects by item.index, cast to a width other than
+// the index's
+class QueueIndexWith;
+  rand bit [3:0] a[3];
+  rand bit [7:0] q[$];
+  constraint c {
+    q.size() == 3;
+    a.sum() with (16'(q[item.index])) == 16'd600;
+  }
+endclass
+
 module t_constraint_dyn_queue_basic;
   ConstrainedDynamicQueueArray array_test;
   int success;
@@ -107,6 +118,16 @@ module t_constraint_dyn_queue_basic;
       success = array_test.randomize();
       `checkh(success, 1)
       array_test.check();
+    end
+    begin
+      automatic QueueIndexWith qiw = new;
+      repeat (4) begin
+        automatic int sum = 0;
+        success = qiw.randomize();
+        `checkh(success, 1)
+        foreach (qiw.q[i]) sum += int'(qiw.q[i]);
+        `checkh(sum, 600)
+      end
     end
 
     $write("*-* All Finished *-*\n");
