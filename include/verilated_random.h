@@ -562,6 +562,7 @@ class VlRandomizerState VL_NOT_FINAL {
         int viewWidth = 0;  // Width before comparison/dist extension
         QData proposal = 0;  // Ordered coordinate of the original procedural draw
         bool hasProposal = false;
+        bool always = false;  // A target of any spreading, else of one of many terms
     };
     struct FastDomain final {
         const VlRandomVar* varp = nullptr;
@@ -582,9 +583,11 @@ class VlRandomizerState VL_NOT_FINAL {
         bool isSigned;
         QData count;  // Values in ranges
     };
-    void fastTargets(std::unordered_map<const void*, FastTarget>& targetsr) const;
+    void fastTargets(std::unordered_map<const void*, FastTarget>& targetsr, bool many) const;
     static QData fastTargetValue(VlRNG& rngr, const FastTarget& target);
     std::vector<FastConstraint> m_fastConstraints;
+    std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
+    bool m_fastLastSpread = false;  // Whether fast_range adds to m_spreadConstraints
     // A rand array whose elements its constraints read only one at a time, each against
     // constants, so they are sampled here rather than solved (see native_begin)
     struct NativeArray final {
@@ -907,13 +910,28 @@ public:
             {&var, width, isSigned, isSoft, isDist, rangeMass, isEnum, {}});
         m_fastConstraints.back().viewLsb = viewLsb;
         m_fastConstraints.back().viewWidth = viewWidth;
+        m_fastLastSpread = false;
+    }
+    /// Start one univariate constraint, as fast_begin, of a member through class handles, or
+    /// of each element of an array, var, which is not sampled, but whose ranges narrow the
+    /// values spreading ties it to: of any spreading if always, else of one of many terms
+    template <typename T>
+    void spread_begin(T& var, int width, bool isSigned, bool isSoft, bool always, int viewLsb,
+                      int viewWidth) {
+        m_spreadConstraints.push_back({&var, width, isSigned, isSoft, false, false, false, {}});
+        m_spreadConstraints.back().viewLsb = viewLsb;
+        m_spreadConstraints.back().viewWidth = viewWidth;
+        m_spreadConstraints.back().always = always;
+        m_fastLastSpread = true;
     }
     /// Add an interval, its weight and the weight's scale to the current constraint.
     void fast_range(QData lo, QData hi, QData weight, QData scale) {
         if (lo <= hi && weight) {
-            FastConstraint& constraint = m_fastConstraints.back();
+            FastConstraint& constraint
+                = m_fastLastSpread ? m_spreadConstraints.back() : m_fastConstraints.back();
             if (!scale && !constraint.rangeMass) {
-                m_fastDisabled = true;  // An original :/ cardinality of 2^64
+                // An original :/ cardinality of 2^64, which a spreading target does without
+                if (!m_fastLastSpread) m_fastDisabled = true;
             } else {
                 constraint.ranges.push_back({lo, hi, weight, scale});
             }
@@ -2049,6 +2067,7 @@ public:
     VL_RANDOMIZER_FORWARD(set_nested_busy)
     VL_RANDOMIZER_FORWARD(set_var_disabled)
     VL_RANDOMIZER_FORWARD(solveBefore)
+    VL_RANDOMIZER_FORWARD(spread_begin)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
