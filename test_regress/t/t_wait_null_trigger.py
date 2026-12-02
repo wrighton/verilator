@@ -13,6 +13,7 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=["--binary"])
 
-test.execute()
+# Verilator's main would end the simulation, passing, when the waits never wake
+test.execute(check_finished=True)
 
 test.passes()
