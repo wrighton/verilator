@@ -2300,6 +2300,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
         iterateChildren(nodep);
         if (!nodep->backp()) VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
+    // Drop the statement of a mode call not kept, as one whose value is not used, but still
+    // evaluate objp, what it is called on, if that has side effects, as a function giving the
+    // object or an index of an element
+    void dropModeCallStmt(AstNodeExpr* const objp) {
+        if (!objp || objp->isPure()) {
+            m_stmtp->unlinkFrBack();
+            return;
+        }
+        FileLine* const flp = new FileLine{objp->fileline()};
+        flp->warnOff(V3ErrorCode::IGNOREDRETURN, true);
+        m_stmtp->replaceWith(new AstStmtExpr{flp, objp->cloneTree(false)});
+    }
     void visit(AstNodeFTaskRef* nodep) override {
         if (nodep->classOrPackagep() && nodep->classOrPackagep()->name() == "std")
             m_stdRandCallp = nodep;
@@ -2390,7 +2402,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     nodep->replaceWith(new AstConst{nodep->fileline(), 0});
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                 } else {
-                    m_stmtp->unlinkFrBack();
+                    dropModeCallStmt(fromp);
                 }
             }
             return;
@@ -2441,7 +2453,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
                     nodep->replaceWith(new AstConst{nodep->fileline(), 0});
                     VL_DO_DANGLING(nodep->deleteTree(), nodep);
                 } else {
-                    m_stmtp->unlinkFrBack();
+                    const AstMethodCall* const callp = VN_CAST(nodep, MethodCall);
+                    const AstConstraintRef* const constrRefp
+                        = callp ? VN_CAST(callp->fromp(), ConstraintRef) : nullptr;
+                    dropModeCallStmt(constrRefp ? constrRefp->fromp() : nullptr);
                 }
             }
             return;
