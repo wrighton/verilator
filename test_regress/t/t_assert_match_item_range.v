@@ -45,13 +45,14 @@ module t;
   wire rc = phase == {1'b0, selc} + 3'd1 && (crc[11] || crc[12]);
   // Disables the attempt of its window, if any, on its third tick
   wire dis = phase == 2 && crc[13];
+  wire rx = crc[7] || crc[10];
   // Set between the clock ticks, so the attempts and calls of the ticks 0 to 1000 are counted
   bit done = 0;
   always @(negedge clk) if (cyc > 1000) done <= 1;
 
   // verilator lint_off SIDEEFFECT
-  int calls[9];
-  int passes[18], fails[18];  // Of the rows other than 5
+  int calls[11];
+  int passes[22], fails[22];  // Of the rows other than 5
   function automatic void fin(int k);
     ++calls[k];
   endfunction
@@ -75,19 +76,36 @@ module t;
   `ROW(7, done, (ra ##1 (rb, fin(7))) or (ra ##2 (rb, fin(7))), (ra ##1 rb) or (ra ##2 rb))
   // The item the whole condition of the step, of a constant boolean
   `ROW(8, done, ra |-> ##[1:2] (1'b1, fin(8)), ra |-> ##[1:2] 1'b1)
+  // A throughout ends them on a tick its condition fails
+  `ROW(9, done, ra |-> (rx throughout ##[1:3] (rb, fin(9))), ra |-> (rx throughout ##[1:3] rb))
+  // After the ring of the fixed delay of a lower bound of two ticks
+  `ROW(10, done, ra |-> ##[2:3] (rb, fin(10)), ra |-> ##[2:3] rb)
+  // verilator lint_on SIDEEFFECT
+
+  // One attempt, whose item runs on each tick of the range
+  int one[3];
+  function automatic void fone(int k);
+    ++one[k];
+  endfunction
+  // verilator lint_off SIDEEFFECT
+  assert property (@(posedge clk) cyc == 1 |-> ##[2:3] (1'b1, fone(0)));
+  assert property (@(posedge clk) cyc == 1 |-> ##[2:4] (1'b1, fone(1)));
+  assert property (@(posedge clk) cyc == 1 |-> ##[3:5] (1'b1, fone(2)));
   // verilator lint_on SIDEEFFECT
 
   // Reference: the ticks of a thread at the step of each item, its condition holding
-  int ref_calls[9];
+  int ref_calls[11];
   bit [7:0] hra = 0;
   bit [7:0] hrb = 0;
   bit [7:0] hrc = 0;
   bit [7:0] hdis = 0;
+  bit [7:0] hrx = 0;
   always @(posedge clk) begin
     automatic bit [7:0] a = {hra[6:0], ra};
     automatic bit [7:0] b = {hrb[6:0], rb};
     automatic bit [7:0] c = {hrc[6:0], rc};
     automatic bit [7:0] d = {hdis[6:0], dis};
+    automatic bit [7:0] x = {hrx[6:0], rx};
     if (!done) begin
       if (rb && (a[0] || a[1])) ++ref_calls[0];
       if (rb && (a[1] || a[2] || a[3])) ++ref_calls[1];
@@ -100,16 +118,22 @@ module t;
       end
       if (rb && (a[1] || a[2])) ++ref_calls[7];
       if (a[1] || a[2]) ++ref_calls[8];
+      if (rb && ((a[1] && x[1:0] == 2'b11) || (a[2] && x[2:0] == 3'b111)
+                 || (a[3] && x[3:0] == 4'b1111))) begin
+        ++ref_calls[9];
+      end
+      if (rb && (a[2] || a[3])) ++ref_calls[10];
     end
     hra = a;
     hrb = b;
     hrc = c;
     hdis = d;
+    hrx = x;
   end
 
   initial begin
     repeat (1012) @(negedge clk);
-    for (int k = 0; k < 9; ++k) begin
+    for (int k = 0; k < 11; ++k) begin
       `checkd(calls[k], ref_calls[k]);
       `checkd(passes[2 * k], passes[2 * k + 1]);
       `checkd(fails[2 * k], fails[2 * k + 1]);
@@ -124,6 +148,11 @@ module t;
     `checkd(ref_calls[6], 36);
     `checkd(ref_calls[7], 25);
     `checkd(ref_calls[8], 180);
+    `checkd(ref_calls[9], 26);
+    `checkd(ref_calls[10], 38);
+    `checkd(one[0], 2);
+    `checkd(one[1], 3);
+    `checkd(one[2], 3);
     $write("*-* All Finished *-*\n");
     $finish;
   end
