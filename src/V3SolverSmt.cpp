@@ -176,6 +176,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNode* m_firstExpressionInsideIndexp = nullptr;
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
+    // Of the first index var of each enclosing constraint-foreach, the array it iterates over
+    std::unordered_map<const AstVar*, const AstNodeExpr*> m_foreachArrays;
     // Solver variables named by constraints folded into a single expression (m_wantSingle)
     // by a top-level if; empty except between that fold and m_foldTakerp taking them over
     std::set<std::string> m_constraintVars;
@@ -1189,6 +1191,36 @@ class ConstraintExprVisitor final : public VNVisitor {
         return exprp;
     }
 
+    // Whether element select nodep selects the element a foreach over its array is at
+    bool isForeachElement(const AstNodeSel* nodep) const {
+        const AstVarRef* const refp = VN_CAST(nodep->bitp(), VarRef);
+        if (!refp) return false;
+        const auto it = m_foreachArrays.find(refp->varp());
+        return it != m_foreachArrays.end() && it->second->sameTree(nodep->fromp());
+    }
+    // Condition, evaluated when the constraints are set up, that state index 'idxp' of a
+    // queue or dynamic array 'arrayp' is in range
+    static AstNodeExpr* newDynIndexInRangep(FileLine* fl, AstNodeExpr* arrayp, AstNodeExpr* idxp) {
+        // Signed, and wide enough for any unsigned index
+        const int guardWidth = std::max(VL_QUADSIZE, idxp->width() + 1);
+        const auto extendp = [&](AstNodeExpr* exprp, bool isSigned) -> AstNodeExpr* {
+            if (exprp->width() == guardWidth) return exprp;
+            AstNodeExpr* const resultp
+                = isSigned ? static_cast<AstNodeExpr*>(new AstExtendS{fl, exprp, guardWidth})
+                           : new AstExtend{fl, exprp, guardWidth};
+            resultp->dtypeChgSigned(true);
+            return resultp;
+        };
+        AstCMethodHard* const sizep
+            = new AstCMethodHard{fl, arrayp->cloneTreePure(false), VCMethod::DYN_SIZE};
+        sizep->dtypeSetInt();
+        AstConst* const zerop = new AstConst{fl, AstConst::WidthedValue{}, guardWidth, 0};
+        zerop->dtypeChgSigned(true);
+        return new AstLogAnd{
+            fl, new AstLteS{fl, zerop, extendp(idxp->cloneTreePure(false), idxp->isSigned())},
+            new AstLtS{fl, extendp(idxp->cloneTreePure(false), idxp->isSigned()),
+                       extendp(sizep, false)}};
+    }
     // Element of a dynamic array or queue, counted from the front
     void visitElementSel(AstNodeSel* nodep) {
         if (editFormat(nodep)) return;
@@ -1212,6 +1244,19 @@ class ConstraintExprVisitor final : public VNVisitor {
                     return;
                 }
             }
+            // The solver's array of the elements has a 32-bit index sort; a narrower index is
+            // extended to it, a wider one checked whole and then truncated to it, below
+            if (!m_structSel && nodep->bitp()->width() < VL_IDATASIZE) {
+                AstNodeExpr* const indexp = nodep->bitp()->unlinkFrBack();
+                AstNodeExpr* const extendp
+                    = indexp->isSigned()
+                          ? static_cast<AstNodeExpr*>(new AstExtendS{fl, indexp, VL_IDATASIZE})
+                          : new AstExtend{fl, indexp, VL_IDATASIZE};
+                extendp->dtypeChgSigned(indexp->isSigned());
+                extendp->user1(indexp->user1());
+                nodep->bitp(extendp);
+            }
+            const int indexWidth = nodep->bitp()->width();
             AstNodeExpr* const origp = indexIsRand ? nullptr : nodep->cloneTree(false);
             const AstVarRef* const baseRefp
                 = m_structSel ? VN_CAST(nodep->fromp()->baseFromp(true), VarRef) : nullptr;
@@ -1238,6 +1283,32 @@ class ConstraintExprVisitor final : public VNVisitor {
                 = m_structSel ? new AstCMethodHard{fl, nodep->fromp()->cloneTreePure(false),
                                                    VCMethod::DYN_SIZE}
                               : nullptr;
+            // An element at an index out of range reads as zero (IEEE 1800-2023 Table 7-1), which
+            // the solver's array of the elements does not know. A solved index, or one of an
+            // array of a solved size, which the array has only after the solve, is checked by
+            // the solver, against the size term or the size when the constraints are set up.
+            // Other indices are checked when the constraints are set up.
+            const bool guarded = !m_structSel && !m_nestedAccessp
+                                 && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                 && !isForeachElement(nodep);
+            const bool solverIndex = indexIsRand || nodep->bitp()->user1();
+            const AstVarRef* const arrayRefp = VN_CAST(nodep->fromp(), VarRef);
+            const AstVar* const solvedSizeVarp
+                = guarded && arrayRefp ? VN_CAST(arrayRefp->varp()->user4p(), Var) : nullptr;
+            AstNodeExpr* sizeTextp = nullptr;  // Of the size the solver checks the index against
+            if (guarded && solvedSizeVarp) {
+                sizeTextp = new AstConst{fl, AstConst::String{},
+                                         SmtUtil::sizeVarName(arrayRefp->varp())};
+            } else if (guarded && solverIndex) {
+                AstCMethodHard* const currentSizep = new AstCMethodHard{
+                    fl, nodep->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
+                currentSizep->dtypeSetUInt32();
+                sizeTextp = new AstSFormatF{fl, "#x%08x", false, currentSizep};
+            }
+            AstNodeExpr* const inRangep
+                = guarded && !sizeTextp ? newDynIndexInRangep(fl, nodep->fromp(), nodep->bitp())
+                                        : nullptr;
+            const int elemWidth = nodep->width();
             AstNodeExpr* const originalBitp = nodep->bitp();
             iterateChildren(nodep);
             AstNodeExpr* const bitp = nodep->bitp()->unlinkFrBack();
@@ -1257,10 +1328,41 @@ class ConstraintExprVisitor final : public VNVisitor {
                 m_conditionp = m_conditionp ? new AstLogAnd{fl, m_conditionp, condp} : condp;
                 newp = new AstSFormatF{fl, "%s.%s", false, argsp};
             } else {
-                newp = createSolverArrDerefp(fl, nodep->fromp()->unlinkFrBack(), bitp);
+                // The solver checks the index bound once, by a let, as it may be long
+                AstNodeExpr* const indexTextp
+                    = sizeTextp ? new AstConst{fl, AstConst::String{}, "__Vindex"} : bitp;
+                AstNodeExpr* const selIndexp
+                    = indexWidth > VL_IDATASIZE
+                          ? new AstSFormatF{fl, "((_ extract 31 0) %s)", false, indexTextp}
+                          : indexTextp;
+                newp = createSolverArrDerefp(fl, nodep->fromp()->unlinkFrBack(), selIndexp);
             }
             nodep->replaceWith(newp);
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            // Each guard is around its own select, which a frozen element's value replaces below
+            if (sizeTextp || inRangep) {
+                VNRelinker handle;
+                newp->unlinkFrBack(&handle);
+                if (inRangep) {
+                    handle.relink(
+                        new AstSFormatF{fl, "%s", false, wrapWithCond(newp, inRangep, elemWidth)});
+                } else {
+                    if (indexWidth > VL_IDATASIZE) {
+                        sizeTextp = new AstSFormatF{fl,
+                                                    "((_ zero_extend "
+                                                        + std::to_string(indexWidth - VL_IDATASIZE)
+                                                        + ") %s)",
+                                                    false, sizeTextp};
+                    }
+                    // The size is not negative, so a negative index is above it unsigned
+                    handle.relink(new AstSFormatF{
+                        fl,
+                        "(let ((__Vindex %s)) (ite (bvult __Vindex %s) %s"
+                        " (_ bv0 "
+                            + std::to_string(elemWidth) + ")))",
+                        false, AstNode::addNext(AstNode::addNext(bitp, sizeTextp), newp)});
+                }
+            }
             if (origp && !hoistRandModeOverSelectAndMember(newp, origp)) {
                 VL_DO_DANGLING(origp->deleteTree(), origp);
             }
@@ -2265,6 +2367,8 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Convert to plain foreach
         FileLine* const fl = nodep->fileline();
 
+        const AstVar* const firstVarp = VN_CAST(nodep->headerp()->elementsp(), Var);
+        if (firstVarp) m_foreachArrays.emplace(firstVarp, nodep->headerp()->fromp());
         if (!nodep->bodyp()) {
             nodep->unlinkFrBack();
         } else if (m_wantSingle) {
@@ -2295,6 +2399,7 @@ class ConstraintExprVisitor final : public VNVisitor {
             SmtUtil::replaceWithLowered(holderp);
         }
         UASSERT_OBJ(!nodep->user3p(), nodep, "Dist bucket preamble not injected into foreach");
+        if (firstVarp) m_foreachArrays.erase(firstVarp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
     void visit(AstConstraintBefore* nodep) override {
