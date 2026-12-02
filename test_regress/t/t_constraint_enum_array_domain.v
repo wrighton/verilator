@@ -11,8 +11,9 @@
 // verilog_format: on
 
 // Every element of a rand enum array, and every enum field of a rand
-// object-array element, solved by the constraint solver keeps its enum
-// domain (IEEE 1800-2023 18.4), including elements no constraint mentions
+// object-array element or of a merged object, solved by the constraint
+// solver keeps its enum domain (IEEE 1800-2023 18.4), including elements no
+// constraint mentions
 typedef enum int {
   A = 1,
   B = 5,
@@ -78,6 +79,33 @@ class Objects;
   endfunction
 endclass
 
+// A class derived from Merged declares constraints, so a holder merges the object it holds
+class Merged;
+  rand e_t d;
+  rand e_t darr[2];
+  rand int unsigned m;
+  constraint c {
+    d == A;
+    foreach (darr[i]) darr[i] == A;
+  }
+endclass
+
+class MergedD extends Merged;
+  constraint dc {m < 50;}
+endclass
+
+class MergedHolder;
+  rand Merged mg;
+  rand int unsigned q;
+  constraint c {
+    q inside {[1 : 5]};
+    mg.m > q;
+  }
+  function new();
+    mg = new;
+  endfunction
+endclass
+
 module t;
   function automatic bit isE(e_t v);
     return v inside {A, B, C};
@@ -95,6 +123,32 @@ module t;
       ok = std::randomize(x) with {x > 100;};
       `checkd(ok, 1);
       `check(x > 100);
+    end
+  endtask
+
+  // Enum fields of a merged object that no enabled constraint mentions, including after the
+  // holder's handle is set to another object
+  task automatic testMerged;
+    MergedHolder h;
+    MergedD md;
+    int ok;
+    h = new;
+    h.mg.c.constraint_mode(0);
+    repeat (20) begin
+      ok = h.randomize();
+      `checkd(ok, 1);
+      `check(isE(h.mg.d));
+      foreach (h.mg.darr[i]) `check(isE(h.mg.darr[i]));
+    end
+    md = new;
+    md.c.constraint_mode(0);
+    h.mg = md;
+    repeat (20) begin
+      ok = h.randomize();
+      `checkd(ok, 1);
+      `check(isE(h.mg.d));
+      foreach (h.mg.darr[i]) `check(isE(h.mg.darr[i]));
+      `check(h.mg.m < 50);
     end
   endtask
 
@@ -147,6 +201,7 @@ module t;
       `check(o.objs[1].d != C);
     end
     testStdRandomize();
+    testMerged();
     $write("*-* All Finished *-*\n");
     $finish;
   end
