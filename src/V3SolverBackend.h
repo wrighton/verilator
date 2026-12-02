@@ -93,21 +93,22 @@ public:
 // The rand_mode/constraint_mode state arrays created by the front end
 class RandModeVars final {
     // MEMBERS
-    // Static constraint_mode array per root class
-    std::unordered_map<AstClass*, AstVar*> m_staticConstraintModeVars;
+    // The static constraint_mode array holding the mode of each static constraint with one, of
+    // the class declaring it, also for a clone of such a constraint
+    std::unordered_map<const AstConstraint*, AstVar*> m_staticConstraintModeOf;
     // Static rand_mode array per root class
     std::unordered_map<AstClass*, AstVar*> m_staticRandModeVars;
 
 public:
     // METHODS
-    void addStaticConstraintModeVar(AstClass* classp, AstVar* varp) {
-        m_staticConstraintModeVars.emplace(classp, varp);
+    void addStaticConstraintMode(const AstConstraint* constrp, AstVar* varp) {
+        m_staticConstraintModeOf.emplace(constrp, varp);
     }
     void addStaticRandModeVar(AstClass* classp, AstVar* varp) {
         m_staticRandModeVars.emplace(classp, varp);
     }
-    // Static constraint_mode array of classp, or of its nearest base class with one
-    AstVar* staticConstraintModeVarp(AstClass* classp) const VL_MT_DISABLED;
+    // Static constraint_mode array of the class declaring static constraint constrp
+    AstVar* staticConstraintModeVarp(const AstConstraint* constrp) const VL_MT_DISABLED;
     // Static rand_mode array of classp, or of its nearest base class with one
     AstVar* staticRandModeVarp(AstClass* classp) const VL_MT_DISABLED;
     // Per-instance constraint_mode array (AstClass::user4p) of classp or its nearest base
@@ -118,6 +119,11 @@ public:
     // Guard stmtp by the mode bit, if the variable/constraint uses one
     static AstNodeStmt* wrapIfMode(const RandomizeMode mode, AstVar* modeVarp,
                                    AstNodeStmt* stmtp) VL_MT_DISABLED;
+    // Read of the mode at index of the static constraint_mode array modeVarp: on while the
+    // array is empty, before a setter sizes it, as every constraint is on until set off
+    // (IEEE 1800-2023 18.9)
+    static AstNodeExpr* newStaticModeReadp(FileLine* fl, AstVar* modeVarp,
+                                           uint32_t index) VL_MT_DISABLED;
 };
 
 //######################################################################
