@@ -713,6 +713,81 @@ module t;
     end
 
     begin
+      automatic DisSoftForeachIf dsf = new();
+      automatic bit widened = 1'b0;
+      dsf.en = 1'b1;
+      repeat (32) begin
+        ok = dsf.randomize();
+        `checkd(ok, 1);
+        `checkh(dsf.p == 7'd5 || dsf.p == 7'd8, 1'b1);
+        foreach (dsf.d[i]) `checkh(dsf.d[i] != 7'd0, 1'b1);
+        if (dsf.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsf.en = 1'b0;
+      repeat (8) begin
+        ok = dsf.randomize();
+        `checkd(ok, 1);
+        `checkd(dsf.p, 5);
+      end
+    end
+
+    begin
+      automatic DisSoftIfForeach dsi = new();
+      automatic bit widened = 1'b0;
+      dsi.en = 1'b1;
+      repeat (32) begin
+        ok = dsi.randomize();
+        `checkd(ok, 1);
+        `checkh(dsi.p == 7'd5 || dsi.p == 7'd8, 1'b1);
+        foreach (dsi.d[i]) `checkh(dsi.d[i] != 7'd0, 1'b1);
+        if (dsi.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsi.en = 1'b0;
+      repeat (8) begin
+        ok = dsi.randomize();
+        `checkd(ok, 1);
+        `checkd(dsi.p, 5);
+      end
+    end
+
+    begin
+      automatic DisSoftNullGuard dsn = new();
+      automatic bit widened = 1'b0;
+      dsn.c_true.constraint_mode(0);
+      dsn.c_false.constraint_mode(0);
+      dsn.c_error_and.constraint_mode(0);
+      dsn.c_error_or.constraint_mode(0);
+      ok = dsn.randomize();
+      `checkd(ok, 0);
+      dsn.c_error.constraint_mode(0);
+      dsn.c_error_and.constraint_mode(1);
+      ok = dsn.randomize();
+      `checkd(ok, 0);
+      dsn.c_error_and.constraint_mode(0);
+      dsn.c_error_or.constraint_mode(1);
+      ok = dsn.randomize();
+      `checkd(ok, 0);
+      dsn.c_error_or.constraint_mode(0);
+      dsn.c_true.constraint_mode(1);
+      repeat (32) begin
+        ok = dsn.randomize();
+        `checkd(ok, 1);
+        `checkh(dsn.p == 7'd5 || dsn.p == 7'd8, 1'b1);
+        if (dsn.p == 7'd8) widened = 1'b1;
+      end
+      `checkh(widened, 1'b1);
+      dsn.c_true.constraint_mode(0);
+      dsn.c_false.constraint_mode(1);
+      repeat (8) begin
+        ok = dsn.randomize();
+        `checkd(ok, 1);
+        `checkd(dsn.p, 5);
+      end
+    end
+
+    begin
       automatic Chains ch = new();
       automatic bit bFree = 1'b0;
       repeat (10) begin
