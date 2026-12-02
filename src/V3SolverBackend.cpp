@@ -1200,6 +1200,18 @@ public:
     }
 };
 
+AstTask* RandSetupTasks::getCreate(AstClass* classp) {
+    const auto pair = m_taskOf.emplace(classp, nullptr);
+    if (!pair.second) return pair.first->second;
+    AstTask* const taskp = new AstTask{classp->fileline(), "__Vrand_setup"};
+    taskp->classMethod(true);
+    classp->addMembersp(taskp);
+    m_memberMap.insert(classp, taskp);
+    pair.first->second = taskp;
+    m_taskps.emplace_back(classp, taskp);
+    return taskp;
+}
+
 AstNodeStmt* V3SolverLowering::addFailureRestore(AstFunc* funcp, AstClass* classp) {
     if (!m_derivedBuilt) {
         m_derivedBuilt = true;
