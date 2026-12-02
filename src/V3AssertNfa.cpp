@@ -5613,15 +5613,18 @@ private:
             clearp));
     }
 
-    // A match item of a step on the tick an attempt starts runs once for the attempt (IEEE
-    // 1800-2023 16.10), as of the first step of its sequence or of the consequent of a boolean
-    // antecedent, and an attempt starts on each tick of the trigger, while the Links and edges
-    // leaving the vertex of the step each hold their own copy of its condition, e.g. to advance
-    // and to reject. A match item does not change the matching, so those copies get the
-    // condition without its match items, and a clocked block evaluates the condition with them
-    // once a tick of an attempt reaching the vertex, not disabled, for them to run. The vertices
-    // are the start vertex and those it reaches only by Links, each from the one vertex before
-    // it, an attempt reaching it when it reaches that vertex and the Link's condition holds.
+    // A match item runs once for each attempt reaching it (IEEE 1800-2023 16.10), also where the
+    // NFA state merges attempts, while the Links and edges leaving the vertex of its step each
+    // hold their own copy of its condition, e.g. to advance and to reject. A match item does not
+    // change the matching, so where a vertex holds at most one attempt a tick, those copies get
+    // the condition without its match items, and a clocked block evaluates the condition with
+    // them once a tick of an attempt reaching the vertex, not disabled, for them to run. Those
+    // vertices are the start vertex, an attempt starting on each tick of the trigger, and those
+    // it reaches by a single thread: each by one Link or clocked edge from the one vertex before
+    // it, an attempt reaching it by a Link when it reaches that vertex and the Link's condition
+    // holds, and by a clocked edge when its register holds one. Where attempts merge, the match
+    // item still runs once for each of its copies a tick, as the SIDEEFFECT warning of the copies
+    // reports.
     static bool hasMatchItems(const AstNode* nodep) {
         return nodep->exists([](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
     }
@@ -5697,15 +5700,25 @@ private:
                     }
                 }
                 SvaStateVertex* const toVtxp = tedger.toVtxp();
-                if (tedger.m_consumesCycle || !toVtxp->inSize1() || seen.count(toVtxp)) continue;
-                seen.insert(toVtxp);
-                AstNodeExpr* reachp = reachps[i].second->cloneTreePure(false);
-                if (tedger.m_condp) reachp = andCond(c.flp, reachp, tedger.m_condp);
-                // The edge's guards, as of a throughout, fold into its condition only later
-                if (AstNodeExpr* const guardp = sampledConjunction(c.flp, tedger.m_guardps)) {
-                    reachp = new AstLogAnd{c.flp, reachp, guardp};
+                if (!toVtxp->inSize1() || seen.count(toVtxp)) continue;
+                if (!tedger.m_consumesCycle) {
+                    seen.insert(toVtxp);
+                    AstNodeExpr* reachp = reachps[i].second->cloneTreePure(false);
+                    if (tedger.m_condp) reachp = andCond(c.flp, reachp, tedger.m_condp);
+                    // The edge's guards, as of a throughout, fold into its condition only later
+                    if (AstNodeExpr* const guardp = sampledConjunction(c.flp, tedger.m_guardps)) {
+                        reachp = new AstLogAnd{c.flp, reachp, guardp};
+                    }
+                    reachps.emplace_back(toVtxp, reachp);
+                } else if (AstVar* const stateVarp = toVtxp->datap()->stateVarp) {
+                    seen.insert(toVtxp);
+                    AstNodeExpr* reachp = regRead(c, stateVarp);
+                    if (toVtxp->datap()->stateCounts) {
+                        reachp = new AstNeq{c.flp, reachp,
+                                            newTypedConstp(c.flp, stateVarp->dtypep(), 0)};
+                    }
+                    reachps.emplace_back(toVtxp, reachp);
                 }
-                reachps.emplace_back(toVtxp, reachp);
             }
         }
         AstNodeStmt* stmtsp = nullptr;
