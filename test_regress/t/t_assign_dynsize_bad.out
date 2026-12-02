@@ -211,4 +211,16 @@
                                        : ... note: In instance 't'
   172 |     assign pr = paa[0][0];   
       |                    ^
+%Error: t/t_assign_dynsize_bad.v:174:16: Dynamically-sized variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'pq'
+                                       : ... note: In instance 't'
+  174 |     force pr = pq[$];   
+      |                ^~
+%Error: t/t_assign_dynsize_bad.v:175:17: Dynamically-sized variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'ps'
+                                       : ... note: In instance 't'
+  175 |     force pr8 = ps[0];   
+      |                 ^~
+%Error: t/t_assign_dynsize_bad.v:176:20: Dynamically-sized variable not allowed in procedural continuous assignment (IEEE 1800-2023 6.21): 'da'
+                                       : ... note: In instance 't'
+  176 |     force pr = pst.da[0];   
+      |                    ^~
 %Error: Exiting due to

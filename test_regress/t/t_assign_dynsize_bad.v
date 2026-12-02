@@ -171,5 +171,8 @@ module t (
     assign pr = pw[0];  // Error
     assign pr = paa[0][0];  // Error
     // verilator lint_on IEEEMAYDEPRECATE
+    force pr = pq[$];  // Error
+    force pr8 = ps[0];  // Error
+    force pr = pst.da[0];  // Error
   end
 endmodule
