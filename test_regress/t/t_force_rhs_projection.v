@@ -28,8 +28,10 @@ module t;
     return x + 7'd2;
   endfunction
 
+  // Elements of a dynamic variable may not be referenced outside procedural blocks (IEEE
+  // 1800-2023 6.21), so the force reads the queue's size
   task activate_tail();
-    force from_tail = sample_tail(arg) + (q.size() != 0 ? q[$] : 7'd7);
+    force from_tail = sample_tail(arg) + word_t'(q.size());
   endtask
 
   initial begin
@@ -49,24 +51,24 @@ module t;
     bag = null;
 
     activate_tail();
-    if (from_tail !== 7'd9 || tail_calls != 1) $fatal(1, "Immediate empty-queue force");
+    if (from_tail !== 7'd2 || tail_calls != 1) $fatal(1, "Immediate empty-queue force");
     #1;
     if (tail_calls != 1) $fatal(1, "Activation repeated after settling");
     q.push_back(7'd3);
     #1;
-    if (from_tail !== 7'd5 || tail_calls != 2) $fatal(1, "Queue became nonempty");
+    if (from_tail !== 7'd3 || tail_calls != 2) $fatal(1, "Queue became nonempty");
     q.delete();
     #1;
-    if (from_tail !== 7'd9 || tail_calls != 3) $fatal(1, "Queue became empty");
+    if (from_tail !== 7'd2 || tail_calls != 3) $fatal(1, "Queue became empty");
     release from_tail;
 
     q.push_back(7'd6);
     #1;
-    if (from_tail !== 7'd9 || tail_calls != 3) $fatal(1, "Released force kept evaluating");
+    if (from_tail !== 7'd2 || tail_calls != 3) $fatal(1, "Released force kept evaluating");
     activate_tail();
-    if (from_tail !== 7'd8 || tail_calls != 4) $fatal(1, "Reactivation did not sample once");
+    if (from_tail !== 7'd3 || tail_calls != 4) $fatal(1, "Reactivation did not sample once");
     #1;
-    if (from_tail !== 7'd8 || tail_calls != 4) $fatal(1, "Reactivation repeated after settling");
+    if (from_tail !== 7'd3 || tail_calls != 4) $fatal(1, "Reactivation repeated after settling");
     release from_tail;
     $write("*-* All Finished *-*\n");
     $finish;
