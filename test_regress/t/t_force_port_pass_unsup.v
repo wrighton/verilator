@@ -29,16 +29,6 @@ module pass_fwd_sink (
 );
 endmodule
 
-// A forced port fed through a variable select of a port
-module pass_varsel (
-    inout wire [1:0] p,
-    input bit s
-);
-  wire f = p[s];
-  pass_leaf l (f);
-  initial #1 force l.x = 1'b0;
-endmodule
-
 // A forced input fed through an alias joining a single driver from a port
 module pass_alias (
     inout wire [1:0] src
@@ -59,7 +49,7 @@ module pass_bitwise (
   initial #1 force l.x = 1'bz;
 endmodule
 
-// A forced input fed from an inout port connected to an interface net
+// A forced input, forced to z, fed from an inout port connected to an interface net
 interface pass_if;
   wire data;
 endinterface
@@ -69,7 +59,43 @@ module pass_iface_src (
 );
   wire fwd = src;
   pass_iface_leaf u (fwd);
-  initial #1 force u.p = 1'b0;
+  initial #1 force u.p = 1'bz;
+endmodule
+
+// A forced port fed through a variable select of a port, forced from a variable
+module pass_varsel (
+    inout wire [1:0] p,
+    input bit s
+);
+  bit fv = 1'b1;
+  wire f = p[s];
+  pass_leaf l (f);
+  initial #1 force l.x = fv;
+endmodule
+
+// A forced input port, another instance of which a select with a side effect feeds
+module pass_sfx_leaf (
+    input wire p
+);
+endmodule
+
+module pass_sfx_hop (
+    inout wire src
+);
+  pass_sfx_leaf leaf (src);
+endmodule
+
+module pass_sfx_side (
+    inout wire [1:0] src,
+    input bit sel
+);
+  int calls = 0;
+  function automatic bit pick(input bit i);
+    ++calls;
+    return i;
+  endfunction
+  wire fwd = src[pick(sel)];
+  pass_sfx_leaf leaf (fwd);
 endmodule
 
 // A forced port read through a select with a side effect in its index
@@ -158,12 +184,6 @@ module t;
   wire [1:0] n2 = en ? 2'b10 : 2'bzz;
   wire n1 = en ? 1'b1 : 1'bz;
 
-  wire [1:0] varsel_n = n2;
-  pass_varsel varsel (
-      varsel_n,
-      s
-  );
-
   wire [1:0] alias_n = n2;
   pass_alias alias_i (alias_n);
 
@@ -173,6 +193,20 @@ module t;
   pass_if ifc ();
   assign ifc.data = n1;
   pass_iface_src iface (ifc.data);
+
+  wire [1:0] varsel_n = n2;
+  pass_varsel varsel (
+      varsel_n,
+      s
+  );
+
+  wire [1:0] sfx_n = n2;
+  pass_sfx_hop sfx_hop (sfx_n[0]);
+  pass_sfx_side sfx_side (
+      sfx_n,
+      s
+  );
+  initial #1 force sfx_hop.leaf.p = 1'b0;
 
   wire [1:0] side_n = n2;
   pass_side side (
