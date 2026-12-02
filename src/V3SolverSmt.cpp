@@ -730,6 +730,45 @@ static bool isForeachIndex(const AstNodeExpr* indexp, const AstVar* idxVarp) {
 // the solver time: a sum is narrowed under a test that its values are within the bound.
 using ElementBounds = std::unordered_map<const AstVar*, uint64_t>;
 
+// Of the rand variables of all constraints, those read with another rand variable, as in
+// 'x < y', or in a soft, dist, uniqueness or ordering constraint, and of each the top-level
+// conditionals of constraints it is read in: what an if / else if chain's share of the
+// solutions of each branch does not count (see FastConstraintBuilder::buildGuardedSpread)
+struct SpreadCoupling final {
+    std::unordered_set<const AstVar*> coupled;
+    std::unordered_map<const AstVar*, std::unordered_set<const AstConstraintIf*>> conditionals;
+    // The rand variables nodep reads
+    static std::unordered_set<const AstVar*> randVars(const AstNode* nodep) {
+        std::unordered_set<const AstVar*> varps;
+        nodep->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->varp()->rand().isRandomizable()) varps.insert(refp->varp());
+        });
+        nodep->foreach([&](const AstMemberRef* refp) {
+            if (refp->varp()->rand().isRandomizable()) varps.insert(refp->varp());
+        });
+        return varps;
+    }
+    void couple(const AstNode* nodep, bool always) {
+        const std::unordered_set<const AstVar*> varps = randVars(nodep);
+        if (always || varps.size() > 1) coupled.insert(varps.begin(), varps.end());
+    }
+    // Record the constraint items itemsp, of a constraint or of a foreach in one
+    void addItems(AstNode* itemsp) {
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
+                for (const AstVar* const varp : randVars(ifp)) conditionals[varp].insert(ifp);
+            } else if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                addItems(foreachp->bodyp());
+            } else if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+                couple(exprp, exprp->isSoft() || exprp->isDisableSoft()
+                                  || exprp->exists([](const AstDist*) { return true; }));
+            } else {
+                couple(itemp, true);  // Uniqueness, ordering and others
+            }
+        }
+    }
+};
+
 class FastConstraintBuilder final {
     struct Range final {
         uint64_t lo;
@@ -755,6 +794,7 @@ class FastConstraintBuilder final {
     // Spreading a constraint of each element of an array, the item of a foreach over it, the
     // array (see buildSpreadArray)
     AstNodeExpr* m_spreadArrayp = nullptr;
+    bool m_guarded = false;  // Spreading under the last guard described (see newGuardp)
     std::vector<AstNodeExpr*> m_constants;  // Detached bound references and constified copies
     // In element mode, describing a constraint of each element of a native array (see
     // SolverScalarArrayVisitor) the foreach over it iterates: its reference in the header
@@ -1162,6 +1202,7 @@ class FastConstraintBuilder final {
             // Through class handles, a target of any spreading, else of one of many terms
             beginp->addPinsp(
                 new AstConst{fl, AstConst::BitTrue{}, !VN_IS(m_spreadArrayp, VarRef)});
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, m_guarded});
         } else {
             beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp != nullptr});
             beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp && rangeMass(distp)});
@@ -1638,7 +1679,10 @@ private:
     // own or a member through class handles, that constrain the element of each iteration
     // against constants: targets of spreading only, as a non-native array is solved
     static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
-                                         V3UniqueNames& names) {
+                                         V3UniqueNames& names, bool guarded = false,
+                                         bool* allp = nullptr) {
+        // Whether every item is described, which an early return leaves false
+        if (allp) *allp = false;
         AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
         const AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
         if (!idxVarp || idxVarp->nextp()) return nullptr;
@@ -1653,12 +1697,17 @@ private:
             || elemDtp->width() > VL_QUADSIZE)
             return nullptr;
         AstNodeStmt* stmtsp = nullptr;
+        bool all = true;
         for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
             AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
-            if (!exprp || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) continue;
+            if (!exprp || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) {
+                all = false;
+                continue;
+            }
             FastConstraintBuilder builder{genp, names};
             builder.m_spreadArrayp = arrayp;
             builder.m_spreadOnly = true;
+            builder.m_guarded = guarded;
             builder.m_viewWidth = elemDtp->width();
             builder.m_viewSigned = elemDtp->isSigned();
             // The element of each iteration, the only one the item reads
@@ -1683,15 +1732,144 @@ private:
                 }
                 builder.m_targetp = nodep;
             });
-            if (!builder.m_targetp || !builder.m_supported) continue;
+            if (!builder.m_targetp || !builder.m_supported) {
+                all = false;
+                continue;
+            }
             builder.m_viewp = builder.m_targetp;
             const Ranges ranges = builder.parse(exprp->exprp());
-            if (!builder.m_supported) continue;
+            // A soft one, which may be dropped, does not count as a hard range would
+            if (exprp->isSoft()) all = false;
+            if (!builder.m_supported) {
+                all = false;
+                continue;
+            }
             stmtsp = AstNode::addNext(
                 stmtsp, newIfNonNullp(arrayp, builder.newDomainp(exprp->fileline(), ranges,
                                                                  exprp->isSoft(), nullptr)));
             V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
         }
+        if (allp) *allp = all;
+        return stmtsp;
+    }
+    // The condition of a branch of an if / else if chain of constraints, on the target, as the
+    // guard of the spreading targets described after it (see spread_guard): the first of the
+    // chain if first, and the 'else' if otherwise, which ranges do not describe
+    AstNodeStmt* newGuardp(FileLine* fl, const Ranges& ranges, bool first, bool otherwise) const {
+        AstCMethodHard* const guardp = newCallp(fl, VCMethod::RANDOMIZER_SPREAD_GUARD);
+        AstNodeExpr* const targetp = m_targetp->cloneTreePure(false);
+        if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
+        guardp->addPinsp(targetp);
+        guardp->addPinsp(new AstConst{fl, static_cast<uint32_t>(m_varp->width())});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, m_viewSigned});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, first});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, otherwise});
+        AstNodeStmt* const stmtp = guardp->makeStmt();
+        for (const Range& range : ranges) {
+            AstCMethodHard* const callp = newCallp(fl, VCMethod::RANDOMIZER_FAST_RANGE);
+            for (const uint64_t value : {range.lo, range.hi, uint64_t{1}, uint64_t{1}}) {
+                callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, value});
+            }
+            stmtp->addNext(callp->makeStmt());
+        }
+        return stmtp;
+    }
+    // The descriptions of the items of a branch, under its guard: of each foreach over an
+    // array (see buildSpreadArray), and of each hard constraint of a scalar against constants.
+    // Each variable they read is added to varpsr, and countabler is cleared unless they are
+    // all of these, so their ranges count the solutions of the branch, and none reads the
+    // selector selp, whose values taking the branch are counted from the condition alone.
+    static AstNodeStmt* branchTargets(AstNode* itemsp, AstVar* genp, V3UniqueNames& names,
+                                      const AstVar* selp,
+                                      std::unordered_set<const AstVar*>& varpsr,
+                                      bool& countabler) {
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            const std::unordered_set<const AstVar*> varps = SpreadCoupling::randVars(itemp);
+            if (varps.count(selp)) countabler = false;
+            varpsr.insert(varps.begin(), varps.end());
+            if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
+                bool all = false;
+                stmtsp = AstNode::addNext(stmtsp,
+                                          buildSpreadArray(foreachp, genp, names, true, &all));
+                if (!all) countabler = false;
+                continue;
+            }
+            AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+            if (!exprp || exprp->isSoft() || exprp->isDisableSoft()
+                || VN_IS(exprp->exprp(), Dist)) {
+                countabler = false;
+                continue;
+            }
+            FastConstraintBuilder builder{genp, names};
+            builder.findTarget(exprp->exprp());
+            const Ranges ranges = builder.m_supported && !builder.m_varp->isRandSizeVar()
+                                      ? builder.parse(exprp->exprp())
+                                      : Ranges{};
+            if (!builder.m_supported || builder.m_varp->isRandSizeVar()) {
+                countabler = false;
+                continue;
+            }
+            builder.m_spreadOnly = true;
+            builder.m_guarded = true;
+            stmtsp = AstNode::addNext(
+                stmtsp,
+                newIfNonNullp(builder.m_targetp,
+                              builder.newDomainp(exprp->fileline(), ranges, false, nullptr)));
+        }
+        return stmtsp;
+    }
+    // Of an if / else if chain of constraints 'ifp' whose conditions are on one rand scalar of
+    // the class, of up to 63 bits, against constants, the guard of each branch followed by the
+    // descriptions of its items (see branchTargets): targets of spreading of many terms under
+    // the branch its selector is tied to (see spread_guard). Only if the ranges of the branches
+    // count their solutions (IEEE 1800-2023 18.5.10): each item is such a range, and neither
+    // the selector nor a variable of a branch is read elsewhere, but alone (see
+    // SpreadCoupling); else nullptr, and spreading is as before.
+    static AstNodeStmt* buildGuardedSpread(AstConstraintIf* ifp, AstVar* genp,
+                                           V3UniqueNames& names, const SpreadCoupling& coupling) {
+        AstNodeStmt* stmtsp = nullptr;
+        bool countable = true;
+        std::unordered_set<const AstVar*> varps;  // Read by the chain
+        const AstVar* selp = nullptr;  // The selector
+        for (AstConstraintIf* branchp = ifp; branchp && countable;) {
+            FastConstraintBuilder guard{genp, names};
+            guard.findTarget(branchp->condp());
+            const Ranges ranges = guard.m_supported ? guard.parse(branchp->condp()) : Ranges{};
+            if (!guard.m_supported || guard.m_spreadOnly || guard.m_viewp != guard.m_targetp
+                || guard.m_varp->isRandSizeVar() || guard.m_varp->width() >= VL_QUADSIZE
+                || (selp && guard.m_varp != selp)) {
+                countable = false;
+                break;
+            }
+            selp = guard.m_varp;
+            varps.insert(selp);
+            FileLine* const fl = branchp->fileline();
+            stmtsp = AstNode::addNext(stmtsp, guard.newGuardp(fl, ranges, branchp == ifp, false));
+            stmtsp = AstNode::addNext(
+                stmtsp, branchTargets(branchp->thensp(), genp, names, selp, varps, countable));
+            AstNode* const elsesp = branchp->elsesp();
+            AstConstraintIf* const nextp
+                = elsesp && !elsesp->nextp() ? VN_CAST(elsesp, ConstraintIf) : nullptr;
+            if (elsesp && !nextp) {
+                stmtsp = AstNode::addNext(stmtsp, guard.newGuardp(fl, {}, false, true));
+                stmtsp = AstNode::addNext(
+                    stmtsp, branchTargets(elsesp, genp, names, selp, varps, countable));
+            }
+            branchp = nextp;
+        }
+        for (const AstVar* const varp : varps) {
+            if (!countable) break;
+            const auto it = coupling.conditionals.find(varp);
+            countable = !coupling.coupled.count(varp)
+                        && (it == coupling.conditionals.end()
+                            || (it->second.size() == 1 && it->second.count(ifp)));
+        }
+        if (!countable) {
+            if (stmtsp) VL_DO_DANGLING(stmtsp->deleteTree(), stmtsp);
+            return nullptr;
+        }
+        V3Stats::addStatSum("Optimizations, Randomize guarded spreading targets", 1);
         return stmtsp;
     }
     AstNodeStmt* build(AstConstraintExpr* exprp) {
@@ -1830,7 +2008,8 @@ public:
         return stmtsp;
     }
     static AstNodeStmt* apply(AstNode* itemsp, AstVar* genp, bool allow = true,
-                              FastDistGens* distGensp = nullptr, V3UniqueNames* namesp = nullptr) {
+                              FastDistGens* distGensp = nullptr, V3UniqueNames* namesp = nullptr,
+                              const SpreadCoupling* couplingp = nullptr) {
         // Without any description the runtime keeps the solver (nextFast needs metadata)
         if (!allow || !v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()) return nullptr;
         V3UniqueNames names;
@@ -1866,6 +2045,13 @@ public:
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 if (AstNodeStmt* const spreadp = buildSpreadArray(foreachp, genp, *namesp)) {
                     stmtp->addNext(spreadp);
+                }
+            }
+            AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
+            if (ifp && couplingp) {
+                if (AstNodeStmt* const guardedp
+                    = buildGuardedSpread(ifp, genp, *namesp, *couplingp)) {
+                    stmtp->addNext(guardedp);
                 }
             }
             if (distGensp && builder.m_supported) {
@@ -12099,6 +12285,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     StaticReachFuncs m_staticReaches{m_memberMap, m_uniqueNames};
     ElementBounds m_elementBounds;  // Found before any constraint is lowered
+    SpreadCoupling m_spreadCoupling;  // Found before any constraint is lowered
     FastDistGens m_fastDistGens;  // Original eligible dist -> generator recording its draw
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::unordered_set<AstClass*> m_phasedDistClasses;  // See SolverSmtDistSetupVisitor
@@ -15814,6 +16001,14 @@ public:
                 }
             }
         });
+        // A chain's constraints are counted from those of every class, which are unlinked as
+        // they are lowered, so all are read first, in one walk, with those of 'with' clauses,
+        // as of an inline randomize(), whose variables are as those of the class
+        v3Global.rootp()->foreach(
+            [&](AstConstraint* const constrp) { m_spreadCoupling.addItems(constrp->itemsp()); });
+        // Array method 'with' clauses are read too: that can only leave a chain spread as before
+        v3Global.rootp()->foreach(
+            [&](AstWith* const withp) { m_spreadCoupling.addItems(withp->exprp()); });
         SolverSmtDistSetupVisitor::apply(v3Global.rootp(), m_derivedClasses, m_phasedDistClasses);
     }
     ~SolverSmtLowering() override {
@@ -16223,7 +16418,8 @@ public:
                     // Capture the original items under the same mode guard as the
                     // SMT setup. Inherited setup tasks retain their own metadata.
                     if (AstNodeStmt* fastp = FastConstraintBuilder::apply(
-                            constrp->itemsp(), genp, true, &m_fastDistGens, &m_uniqueNames)) {
+                            constrp->itemsp(), genp, true, &m_fastDistGens, &m_uniqueNames,
+                            &m_spreadCoupling)) {
                         fastp = wrapIfConstraintMode(nodep, constrp, fastp);
                         // Test cloned owners before reading their modes or storage,
                         // exactly as the SMT setup below does.
