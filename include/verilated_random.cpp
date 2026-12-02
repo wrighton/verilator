@@ -70,6 +70,14 @@ static constexpr int modelWholeRead = 64;
 // Terms of a solve-before layer, before the last, past which it is not spread (see
 // solvePhaseValues)
 static constexpr int diversityLayerTerms = 8;
+// Softs past which their relaxation tries to drop at once those that conflict with the
+// constraints and the softs kept (see dropConflicting), rather than each alone in checks
+// deep in the scopes kept; the checks it tries that in; and the share, one in so many, of
+// the softs the model leaves found to fit after all, past which it stops trying, as then
+// few would be dropped
+static constexpr size_t softModelMin = 64;
+static constexpr int softModelRounds = 16;
+static constexpr size_t softModelFitShare = 8;
 // Resource limit of each spreading check, in the solver's own units (SMT-LIB 2.6
 // :reproducible-resource-limit): diversityCheckLimit, plus diversityCheckLimitSquare times
 // n^2, n the number of terms spread (variables and array elements, not bits). It bounds
@@ -614,6 +622,17 @@ static void warnSolverReply(const std::string& reply) {
     if (s_warned.exchange(true)) return;
     const std::string msg
         = "Solver did not answer with a status, so randomize() returns 0; warned once: " + reply;
+    VL_WARN_MT(__FILE__, __LINE__, "randomize", msg.c_str());
+}
+
+// Warn of an error answering the values of soft constraints, which are then relaxed one
+// chunk at a time, so that the call need not return 0
+static void warnSoftValuesReply(const std::string& reply) {
+    static std::atomic<bool> s_warned{false};
+    if (s_warned.exchange(true)) return;
+    const std::string msg = "Solver answered the values of soft constraints with an error, so "
+                            "they are relaxed one chunk at a time; warned once: "
+                            + reply;
     VL_WARN_MT(__FILE__, __LINE__, "randomize", msg.c_str());
 }
 
@@ -4099,11 +4118,16 @@ bool VlRandomizerState::assumeDropping(VlRNG& rngr, VlSolverSession& sess, const
 }
 
 bool VlRandomizerState::readValues(VlSolverSession& sess, const std::vector<PinTerm>& terms,
-                                   std::vector<std::string>& valuesr) VL_REQUIRES(sess.m_mutex) {
+                                   std::vector<std::string>& valuesr, std::string* errorp)
+    VL_REQUIRES(sess.m_mutex) {
     std::string reply;
     if (!sess.readSExpr(reply)) return false;
     if (isSolverError(reply)) {
-        sess.warnReply(reply);
+        if (errorp) {
+            *errorp = reply;
+        } else {
+            sess.warnReply(reply);
+        }
         return false;
     }
     // Each value is the last term of its (term value) pair
@@ -4131,30 +4155,55 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     // until the dropped soft is found alone (once its first half fits, the rest conflicts
     // without a check), and chunks grow again while they fit. So a few dropped softs among
     // n cost O(log n) checks each, rather than one check per soft; when most softs are
-    // dropped, it takes up to about 1.5 checks per soft.
+    // dropped, it takes up to about 1.5 checks per soft. Of many softs, once a chunk fits,
+    // those left that conflict are dropped at once if they can be (see dropConflicting).
     std::iostream& os = sess.os();
-    // The picks of the dists, then the other soft constraints
+    // In the order they are tried: the other soft constraints, then the picks of the dists,
+    // each the last first
     std::vector<const std::string*> softps;
     softps.reserve(m_distPicks.size() + m_softConstraints.size());
     const auto addressOf = [](const std::string& constraint) { return &constraint; };
-    std::transform(m_distPicks.begin(), m_distPicks.end(), std::back_inserter(softps), addressOf);
-    std::transform(m_softConstraints.begin(), m_softConstraints.end(), std::back_inserter(softps),
+    std::transform(m_softConstraints.rbegin(), m_softConstraints.rend(),
+                   std::back_inserter(softps), addressOf);
+    std::transform(m_distPicks.rbegin(), m_distPicks.rend(), std::back_inserter(softps),
                    addressOf);
-    const size_t nsofts = softps.size();
-    size_t chunk = nsofts;  // First try all of them
+    bool dropTried = softps.size() < softModelMin;
+    size_t chunk = softps.size();  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
-    for (size_t done = 0; done < nsofts;) {
-        chunk = std::min(chunk, nsofts - done);
+    for (size_t done = 0; done < softps.size();) {
+        chunk = std::min(chunk, softps.size() - done);
         if (done + chunk != conflictEnd) {
             os << "(push 1)\n";
             for (size_t i = done; i < done + chunk; ++i) {
-                os << "(assert (= #b1 " << *softps[nsofts - 1 - i] << "))\n";
+                os << "(assert (= #b1 " << *softps[i] << "))\n";
             }
             os << "(check-sat)\n";
-            const VlSolverStatus status = sess.readStatus();
+            VlSolverStatus status = sess.readStatus();
             if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return status;
             if (status == VlSolverStatus::SAT) {
                 done += chunk;
+                if (!dropTried && done < softps.size()) {
+                    dropTried = true;
+                    bool allHold = false;
+                    const size_t before = softps.size();
+                    status = dropConflicting(sess, softps, done, allHold);
+                    if (status != VlSolverStatus::SAT) return status;
+                    if (allHold) {
+                        if (done < softps.size()) {
+                            os << "(push 1)\n";
+                            for (size_t i = done; i < softps.size(); ++i) {
+                                os << "(assert (= #b1 " << *softps[i] << "))\n";
+                            }
+                        }
+                        return VlSolverStatus::SAT;
+                    }
+                    // With softs dropped, the conflicting chunk is no longer known
+                    if (softps.size() != before) {
+                        chunk = softps.size() - done;
+                        conflictEnd = 0;
+                        continue;
+                    }
+                }
                 chunk = done < conflictEnd ? conflictEnd - done : chunk * 2;
                 continue;
             }
@@ -4167,6 +4216,101 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
             chunk /= 2;
         }
     }
+    return VlSolverStatus::SAT;
+}
+
+bool VlRandomizerState::softsHold(VlSolverSession& sess,
+                                  const std::vector<const std::string*>& softps,
+                                  const std::vector<size_t>& idxs, std::vector<bool>& holdsr)
+    VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    // Each soft is a one-bit term, all readValues reads of a term
+    const std::vector<PinTerm> terms(idxs.size(), PinTerm{nullptr, 0, 0, 1, 0});
+    os << "(get-value (";
+    for (const size_t i : idxs) os << *softps[i] << ' ';
+    os << "))\n";
+    std::vector<std::string> values;
+    values.reserve(idxs.size());
+    std::string error;
+    if (!readValues(sess, terms, values, &error)) {
+        if (!error.empty()) warnSoftValuesReply(error);
+        return false;
+    }
+    holdsr.clear();
+    holdsr.reserve(values.size());
+    for (const std::string& value : values) holdsr.push_back(value == "#b1");
+    return true;
+}
+
+VlSolverStatus VlRandomizerState::dropConflicting(VlSolverSession& sess,
+                                                  std::vector<const std::string*>& softps,
+                                                  size_t done, bool& allHoldr)
+    VL_REQUIRES(sess.m_mutex) {
+    // The model of the last check satisfies the constraints and the softs kept, so it
+    // witnesses that the softs left that it satisfies fit with them. If none of the others
+    // can hold with the constraints and the softs kept, each conflicts with any softs kept
+    // from now on, as they only grow: the relaxation would drop each whatever its priority,
+    // and as none of them is kept, none decides another, so they are dropped now. If none
+    // of the others was set aside, all the softs left are kept, as the model satisfies them.
+    // Each check that one of the others can hold sets aside those its model satisfies, and
+    // the rest are tried again, while few are set aside. Many softs dropped so are of
+    // variables the constraints fix: the picks of their dists.
+    // Short of a check or a model that decides it, as with an unknown status or a reply read
+    // whole but not understood, none is dropped, and the relaxation goes on as before
+    std::iostream& os = sess.os();
+    allHoldr = false;
+    std::vector<size_t> conflicts;
+    {
+        std::vector<size_t> left;
+        left.reserve(softps.size() - done);
+        for (size_t i = done; i < softps.size(); ++i) left.push_back(i);
+        std::vector<bool> holds;
+        if (!softsHold(sess, softps, left, holds)) {
+            // Out of step with a reply not wholly read, the solver is replaced
+            return sess.failed() ? VlSolverStatus::FAIL : VlSolverStatus::SAT;
+        }
+        for (size_t k = 0; k < left.size(); ++k) {
+            if (!holds[k]) conflicts.push_back(left[k]);
+        }
+    }
+    const size_t fitMax = conflicts.size() / softModelFitShare;
+    size_t fit = 0;
+    for (int round = 0; !conflicts.empty(); ++round) {
+        if (round == softModelRounds || fit > fitMax) return VlSolverStatus::SAT;
+        os << "(push 1)\n(assert (or false";
+        for (const size_t i : conflicts) os << " (= #b1 " << *softps[i] << ')';
+        os << "))\n(check-sat)\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (status == VlSolverStatus::FAIL) return status;
+        std::vector<bool> holds;
+        const bool readOk
+            = status == VlSolverStatus::SAT && softsHold(sess, softps, conflicts, holds);
+        if (sess.failed()) return VlSolverStatus::FAIL;
+        os << "(pop 1)\n";
+        if (status == VlSolverStatus::UNSAT) break;
+        if (!readOk) return VlSolverStatus::SAT;
+        std::vector<size_t> still;
+        still.reserve(conflicts.size());
+        for (size_t k = 0; k < conflicts.size(); ++k) {
+            if (!holds[k]) still.push_back(conflicts[k]);
+        }
+        // A model of the check satisfies one of them at least
+        if (still.size() == conflicts.size()) return VlSolverStatus::SAT;
+        fit += conflicts.size() - still.size();
+        conflicts.swap(still);
+    }
+    allHoldr = fit == 0;
+    // Drop them, keeping the order of the others
+    size_t to = done;
+    size_t c = 0;
+    for (size_t i = done; i < softps.size(); ++i) {
+        if (c < conflicts.size() && conflicts[c] == i) {
+            ++c;
+        } else {
+            softps[to++] = softps[i];
+        }
+    }
+    softps.resize(to);
     return VlSolverStatus::SAT;
 }
 
