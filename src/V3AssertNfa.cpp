@@ -13066,10 +13066,11 @@ class AssertNfaVisitor final : public VNVisitor {
         andp->dtypeSetBit();
         return andp;
     }
-    // Whether nodep is a sequence of booleans in cycle delays of a fixed number of ticks, see
-    // booleanTicks
+    // Whether nodep is a sequence of booleans, or of repetitions of a fixed count of them, in
+    // cycle delays of a fixed number of ticks, see booleanTicks
     static bool isBooleanTicks(const AstNodeExpr* nodep) {
         if (isBoolean(nodep)) return true;
+        if (booleanRepCount(nodep)) return true;
         const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
         const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
         if (!delayp || !VN_IS(delayp->lhsp(), Const) || delayp->isRangeDelay()
@@ -13079,13 +13080,32 @@ class AssertNfaVisitor final : public VNVisitor {
         return (!sexprp->preExprp() || isBooleanTicks(sexprp->preExprp()))
                && isBooleanTicks(sexprp->exprp());
     }
-    // The ticks of a sequence of booleans in cycle delays of a fixed number of ticks, each the
-    // conjunction of its booleans, a nullptr for a tick of none, appended to ticksr, owned by
-    // the caller, as `c`, nullptr, `d` for `c ##2 d`; or false if it is not such a sequence
+    // The count of a consecutive repetition of a fixed count of at least 1 of a boolean, as
+    // `c [*2]`, the same as `c ##1 c` (IEEE 1800-2023 16.9.2), or 0
+    static uint32_t booleanRepCount(const AstNodeExpr* nodep) {
+        const AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        if (!repp || repp->maxCountp() || repp->unbounded() || !isBoolean(repp->exprp())) {
+            return 0;
+        }
+        const AstConst* const countp = VN_CAST(repp->countp(), Const);
+        // A count past this many ticks keeps the repetition as it is
+        constexpr uint32_t maxCount = 256;
+        if (!countp || countp->toUInt() > maxCount) return 0;
+        return countp->toUInt();
+    }
+    // The ticks of a sequence of booleans, or of repetitions of a fixed count of them, in cycle
+    // delays of a fixed number of ticks, each the conjunction of its booleans, a nullptr for a
+    // tick of none, appended to ticksr, owned by the caller, as `c`, nullptr, `d` for `c ##2 d`;
+    // or false if it is not such a sequence
     static bool booleanTicks(AstNodeExpr* nodep, std::vector<AstNodeExpr*>& ticksr) {
         FileLine* const flp = nodep->fileline();
         if (isBoolean(nodep)) {
             ticksr.push_back(nodep->cloneTreePure(false));
+            return true;
+        }
+        if (const uint32_t count = booleanRepCount(nodep)) {
+            AstNodeExpr* const exprp = VN_AS(nodep, SConsRep)->exprp();
+            for (uint32_t i = 0; i < count; ++i) ticksr.push_back(exprp->cloneTreePure(false));
             return true;
         }
         AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
