@@ -117,6 +117,16 @@ class ElemsHolder;
   endfunction
 endclass
 
+// Constraining nothing of e itself, so e is solved with it only by its inline constraints
+class ElemsOnlyHolder;
+  rand Elems e;
+  rand bit [7:0] y;
+  constraint c {soft y < 10;}
+  function new;
+    e = new;
+  endfunction
+endclass
+
 module t;
   localparam int N = 200;
 
@@ -216,6 +226,27 @@ module t;
         in_range[1] += int'(loop.keyed[6].x < 10);
       end
       foreach (in_range[i]) `check_range(in_range[i], 1, 25);
+    end
+    begin
+      // Test: the soft constraints of a member object, solved with the holder by the inline
+      // constraints alone (IEEE 1800-2023 18.7)
+      automatic ElemsOnlyHolder holder = new;
+      automatic int in_range = 0;
+      automatic int randomize_result;
+      holder.srandom(6);
+      repeat (N) begin
+        randomize_result = holder.randomize() with {disable soft e.items[1].x;};
+        `checkd(randomize_result, 1);
+        `checkd(holder.y < 10, 1);
+        `checkd(holder.e.y < 10, 1);
+        `checkd(holder.e.items[0].x < 10, 1);
+        in_range += int'(holder.e.items[1].x < 10);
+        randomize_result = holder.randomize() with {e.items[1].x > 100;};
+        `checkd(randomize_result, 1);
+        `checkd(holder.e.items[1].x > 100, 1);
+        `checkd(holder.e.items[0].x < 10, 1);
+      end
+      `check_range(in_range, 1, 25);
     end
     $write("*-* All Finished *-*\n");
     $finish;
