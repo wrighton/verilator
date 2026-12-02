@@ -26,6 +26,13 @@ module t;
   // A nested pattern
   logic [6:0] mn[2][0:1];
 
+  // A pattern with function calls, one in the argument of another
+  logic [6:0] mc[3];
+  logic [6:0] mca = 7'h3;
+  function automatic logic [6:0] inc(logic [6:0] v);
+    return v + 7'h1;
+  endfunction
+
   // A function returning an unpacked array, whose force follows its operand
   typedef logic [6:0] gen_t[2];
   gen_t mg;
@@ -92,6 +99,17 @@ module t;
     `checkh(mn[0][1], 7'h22);
     `checkh(mn[1][0], 7'h23);
     release mn;
+
+    force mc = '{inc(mca), 7'h2, inc(inc(7'h5)) + 7'h1};
+    #1;
+    `checkh({mc[0], mc[1], mc[2]}, {7'h4, 7'h2, 7'h8});
+    mca = 7'h10;
+    #1;
+    `checkh(mc[0], 7'h11);
+    release mc;
+    mc[0] = 7'h55;
+    #1;
+    `checkh({mc[0], mc[2]}, {7'h55, 7'h8});
 
     src = '{15'h1, 15'h2, 15'h3};
     fsrc = '{15'h7001, 15'h7002, 15'h7003};
