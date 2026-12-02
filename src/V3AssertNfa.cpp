@@ -4436,12 +4436,19 @@ class AssertNfaVisitor final : public VNVisitor {
         // A wait without a bound in the consequent, whose threads stay after they pass, see
         // needsThreadFailReplay
         bool unboundedWait = false;
+        // A property 'or' or 'and' of properties, an abort over another, or one over an
+        // implication into another or into a goto repetition
+        bool nestedProperty = false;
         explicit ShapeFacts(const PropertyParts& parts) { ShapeFactsVisitor{*this, parts}; }
     };
     class ShapeFactsVisitor final : public VNVisitorConst {
         ShapeFacts& m_facts;  // The facts found
         bool m_inConsequent = false;  // Under the consequent, not the antecedent
         bool m_inThroughout = false;  // Under the sequence of a throughout
+        bool m_inAbort = false;  // Under the property of an abort
+        bool m_inAbortedConsequent = false;  // Under the consequent of an implication an abort is
+                                             // over
+        bool m_inPropertyOp = false;  // Under a property 'or' or 'and'
 
         // A repetition of a range, a goto or nonconsecutive repetition, or an 'or' matches with
         // several lengths
@@ -4457,6 +4464,7 @@ class AssertNfaVisitor final : public VNVisitor {
         void visit(AstSGotoRep* nodep) override {
             m_facts.severalLengths = true;
             if (m_inConsequent) m_facts.gotoRep = true;
+            if (m_inAbortedConsequent) m_facts.nestedProperty = true;
             iterateChildrenConst(nodep);
         }
         void visit(AstSNonConsRep* nodep) override {
@@ -4466,11 +4474,28 @@ class AssertNfaVisitor final : public VNVisitor {
         void visit(AstSOr* nodep) override {
             m_facts.severalLengths = true;
             if (!m_inConsequent) m_facts.triggerOr = true;
+            iteratePropertyOp(nodep);
+        }
+        void visit(AstSAnd* nodep) override { iteratePropertyOp(nodep); }
+        void visit(AstLogOr* nodep) override { iteratePropertyOp(nodep); }
+        void visit(AstLogAnd* nodep) override { iteratePropertyOp(nodep); }
+        void iteratePropertyOp(AstNode* nodep) {
+            VL_RESTORER(m_inPropertyOp);
+            m_inPropertyOp = m_inConsequent;
             iterateChildrenConst(nodep);
         }
         void visit(AstAbortOn* nodep) override {
             if (m_inConsequent && !nodep->kind().isAccept()) m_facts.nonAcceptAbort = true;
-            iterateChildrenConst(nodep);
+            if (m_inAbort || m_inPropertyOp) m_facts.nestedProperty = true;
+            iterateConst(nodep->condp());
+            VL_RESTORER(m_inAbort);
+            VL_RESTORER(m_inAbortedConsequent);
+            m_inAbort = m_inConsequent;
+            if (AstImplication* const implp = VN_CAST(nodep->propp(), Implication)) {
+                visitImplication(implp, m_inConsequent);
+            } else {
+                iterateConst(nodep->propp());
+            }
         }
         void visit(AstDelay* nodep) override {
             if (m_inConsequent && m_inThroughout && nodep->isRangeDelay()) {
@@ -4486,9 +4511,15 @@ class AssertNfaVisitor final : public VNVisitor {
             m_inThroughout = true;
             iterateConst(nodep->rhsp());
         }
-        void visit(AstImplication* nodep) override {
+        void visit(AstImplication* nodep) override { visitImplication(nodep, false); }
+        // aborted: the implication is the property of an abort
+        void visitImplication(AstImplication* nodep, bool aborted) {
             if (m_inConsequent && matchLength(nodep->lhsp()) < 0) m_facts.severalLengths = true;
-            iterateChildrenConst(nodep);
+            if (m_inAbortedConsequent || m_inPropertyOp) m_facts.nestedProperty = true;
+            iterateConst(nodep->lhsp());
+            VL_RESTORER(m_inAbortedConsequent);
+            if (aborted) m_inAbortedConsequent = true;
+            iterateConst(nodep->rhsp());
         }
         void visit(AstSExpr* nodep) override {
             const AstDelay* const delayp = VN_CAST(nodep->delayp(), Delay);
@@ -5505,8 +5536,16 @@ class AssertNfaVisitor final : public VNVisitor {
         // except of a throughout after a multi-cycle delay, see ShapeFacts. Not of an
         // implication into a reject_on over a wait without a bound, whose threads stay on the
         // wait after they pass, so the reject would fail them again (known limit).
+        // Without any action, a failure calls $error (IEEE 1800-2023 16.14.1), added after the
+        // lowering to be replayed for each attempt failing, but not where the replays of a fail
+        // action are not those of the attempts, which it would then also take: of a throughout
+        // on a delay ring, of a property in another, or after an antecedent of several match
+        // lengths, see ShapeFacts (known limit)
+        const bool defaultFail = assertAssertp && !assertAssertp->passsp()
+                                 && !assertAssertp->failsp() && !facts.throughoutInRing
+                                 && !facts.nestedProperty && !facts.severalLengths;
         const bool needsThreadFailReplay
-            = assertAssertp && assertAssertp->failsp() && !negated
+            = assertAssertp && (assertAssertp->failsp() || defaultFail) && !negated
               && !rejectsMergedAttempts(parts, facts) && !dropsMergedAttempts(parts, facts)
               && !(parts.hasImplication && facts.unboundedWait && facts.nonAcceptAbort);
         if (needsThreadFailReplay && parts.hasImplication) {
@@ -5526,6 +5565,7 @@ class AssertNfaVisitor final : public VNVisitor {
             assertp, graph, senTreep, result.finalCondp, disableExprp,
             needsThreadFailReplay || replayPasses, needsThreadFailReplay || replayPasses,
             countedAbortp != nullptr, !facts.severalLengths, facts.throughoutInRing);
+        if (defaultFail) assertAssertp->addFailsp(newDefaultFailp(flp));
         if (countedAbortp && countedAbortp->kind().isAccept()) {
             addAcceptedPassActions(assertAssertp, countedAbortp, signals.liveCountp);
         } else if (countedAbortp) {
