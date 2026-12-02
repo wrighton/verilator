@@ -51,4 +51,11 @@ module t (
       or (a ##4 a) or (b ##5 b));
   assert property (@(posedge clk) a |-> ((c throughout (##1 a)) ##1 b) or (##2 b) or (c ##3 c)
       or (a ##4 a) or (b ##5 b));
+  // An if/else of 'or's of implications of booleans after ranged delays exceeding the limits of
+  // the states of attempt groups
+  assert property (@(posedge clk or negedge clk)
+                   if (b == 0) (##[8:9] a |-> a throughout b [-> 1])
+                               or (##[8:9] !a |-> !a throughout b [-> 1])
+                   else (##[5:10] a |=> ($stable(a) == 0) throughout !b [-> 1])
+                        or (##[5:10] !a |=> ($stable(a) == 0) throughout !b [-> 1]));
 endmodule
