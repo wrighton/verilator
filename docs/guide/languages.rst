@@ -393,7 +393,14 @@ connected to a pullup or pulldown, if it is an input port connected in any
 instance to a value other than a net, or to a net that has another driver,
 or set by ```unconnected_drive``, if it is a port of the top-level module,
 or if it is public writable. An input port so driven in turn drives the
-nets it is connected to in the same way. This fallback does not collapse
+nets it is connected to in the same way. Two or more such ports connected
+by hierarchical references to the same bits of a net, as interfaces bound
+into the net's module are, share the net: each drives it and still reads
+it, and the net takes the last write of any of them, so a port written
+through a virtual interface drives the net while the others observe it.
+Where several write at once, the net follows the last write rather than
+resolving to x, and :option:`ASSIGNIN`, where reported for these ports,
+names the ports sharing the net. Otherwise this fallback does not collapse
 two ports connected to overlapping bits of the same net, at any level of
 the ports they so drive, nor any of these ports. This is decided for a
 module port across all instances of the module, so overlapping bits in one

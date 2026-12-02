@@ -577,6 +577,8 @@ class WidthVisitor final : public VNVisitor {
         m_derivedDTypeps;  // Maps from a two-state dtype to a four-state counterpart
     std::unordered_set<AstVar*> m_coercedPortps;  // Input net ports driven inside module
     std::unordered_set<const AstVar*> m_writtenInputps;  // Input net ports written by a reference
+    // Input ports ASSIGNIN is reported of, see driveConnections
+    std::unordered_set<const AstVar*> m_assigninVarps;
     std::unordered_set<const AstVar*> m_procWrittenps;  // Those written other than continuously
     std::unordered_set<const AstVar*> m_foreachVars;  // Loop variables of enclosing foreaches
     std::unordered_set<const AstVar*>
@@ -5942,6 +5944,9 @@ class WidthVisitor final : public VNVisitor {
             if (!((hierRef || bindPinConn) && netPort && contDriver)) {
                 nodep->v3warn(ASSIGNIN,
                               "Assigning to input/const variable: " << nodep->prettyNameQ());
+                if (!nodep->fileline()->warnIsOff(V3ErrorCode::ASSIGNIN)) {
+                    m_assigninVarps.emplace(nodep->varp());
+                }
             }
             // A net input port driven inside its module, also by a bind instance, is coerced
             // to inout, so the driver also reaches the connected net (IEEE 1800-2023 23.3.3.1)
@@ -17204,6 +17209,8 @@ public:
                 np->foreach([&](const AstNodeBlock* blockp) { addScoped(blockp); });
             }
         }
+        // The module whose code has the cell
+        const AstNodeModule* parentOf(const AstCell* cellp) const { return m_parents.at(cellp); }
         // The chains of cells, one of which creates the instances from a scope of the path down
         // to the instance a reference at dotted path 'path' to variable 'varp' is of; none if
         // it may be of any instance of its module. Each instance is created by one cell, in an
@@ -17261,6 +17268,7 @@ public:
         int driveHi = -1;
         size_t chain;  // Union-find parent, of connections that are decided together
         bool keep;  // Keeps driving the port, of the chain's root
+        bool shared = false;  // Its net is also driven by another written port, see decide
     };
     static size_t driveChain(std::vector<DriveConn>& conns, size_t i) {
         while (conns[i].chain != i) {
@@ -17275,8 +17283,14 @@ public:
         // The port and the net collapse into one net (IEEE 1800-2023 23.3.3.7), so with no
         // other driver of the net, the port drives it, with all its writes, also through a
         // virtual interface or hierarchical reference. Otherwise the net drives the port.
-        // Two such ports on the same bits would both drive them, and neither would see the
-        // other's writes, so these keep their connection driving the port, as do all the
+        // Two such ports on the same bits, each connected by a hierarchical reference, as an
+        // interface bound into the module of the net is, share the net: each drives it and
+        // keeps its connection, so each sees the others' writes, and the net takes the last
+        // write of any. They are often one variable of an interface of several instances,
+        // written through a virtual interface, so which of them drive is not known, and
+        // V3Tristate does not resolve such writers: a net driven by several at once follows
+        // the last write, not x. Otherwise, or where one connects only part of its port, or a
+        // part of a concatenation, both keep their connection driving the port, as do all the
         // connections decided together with theirs.
         // Ports connected to driven nets, and nets connected to driven outputs, are driven,
         // in the bits of them so driven where a connection maps bits one to one
@@ -17331,8 +17345,13 @@ public:
             for (const size_t j : netConns[conn.netp]) {
                 if (j != i && mayBeSameInstance(conns[j], conn)
                     && rangesOverlap(conns[j].ranges, conn.ranges)) {
-                    conns[j].keep = true;
-                    conn.keep = true;
+                    if (!netPath(conns[j].exprp).empty() && !netPath(conn.exprp).empty()) {
+                        conns[j].shared = true;
+                        conn.shared = true;
+                    } else {
+                        conns[j].keep = true;
+                        conn.keep = true;
+                    }
                 }
             }  // LCOV_EXCL_LINE
             if (conn.keep || !conn.netp->isInput()) return;
@@ -17398,12 +17417,51 @@ public:
                 decide(i);
             }
         }
+        // A shared net is driven by whole connections only, see above
+        for (DriveConn& conn : conns) {
+            if (conn.shared
+                && (conn.exprp != conn.pinp->exprp() || conn.driveLo != 0
+                    || conn.driveHi != conn.exprp->width() - 1)) {
+                conn.keep = true;
+            }
+        }
         for (size_t i = 0; i < conns.size(); ++i) {
             if (conns[i].keep) conns[driveChain(conns, i)].keep = true;
         }
+        // The ports sharing each net, to tell of them once per net, in the order found
+        std::unordered_map<const AstVar*, std::vector<const DriveConn*>> sharedConns;
+        std::vector<const AstVar*> sharedNetps;
         for (size_t i = 0; i < conns.size(); ++i) {
             const DriveConn& conn = conns[i];
             if (conns[driveChain(conns, i)].keep) continue;
+            if (conn.shared) {
+                // The port also keeps its connection, so sees the net. The ports and the net
+                // so form a loop, and the net has several drivers, by this, not the code; the
+                // net has no other driver, so these warnings are off for all of it
+                std::vector<const DriveConn*>& sharingps = sharedConns[conn.netp];
+                if (sharingps.empty()) {
+                    sharedNetps.push_back(conn.netp);
+                    FileLine* const netFlp = new FileLine{conn.netp->fileline()};
+                    netFlp->warnOff(V3ErrorCode::UNOPTFLAT, true);
+                    netFlp->warnOff(V3ErrorCode::MULTIDRIVEN, true);
+                    conn.netp->fileline(netFlp);
+                }
+                sharingps.push_back(&conn);
+                AstNodeExpr* const exprp = conn.exprp->cloneTreePure(false);
+                linkCollapsedWrite(exprp);
+                conn.netp->icoMaybeWritten(true);
+                conn.netp->isContinuously(true);
+                FileLine* const flp = exprp->fileline();
+                AstNodeExpr* const portp
+                    = new AstVarXRef{flp, conn.pinp->modVarp(), conn.cellp->name(), VAccess::READ};
+                portp->dtypeFrom(conn.pinp->modVarp());
+                AstNodeExpr* const rhsp
+                    = conn.lsb == 0 && exprp->width() == conn.pinp->modVarp()->width()
+                          ? portp
+                          : new AstSel{flp, portp, conn.lsb, exprp->width()};
+                conn.cellp->addNextHere(new AstAlways{new AstAssignW{flp, exprp, rhsp}});
+                continue;
+            }
             AstNodeExpr* const pinExprp = VN_AS(conn.pinp->exprp(), NodeExpr);
             const bool part = conn.exprp != pinExprp;  // Of a concatenation
             AstNodeExpr* const exprp = conn.exprp->unlinkFrBack();
@@ -17446,6 +17504,28 @@ public:
             conn.cellp->addNextHere(new AstAlways{
                 new AstAssignW{flp, new AstSel{flp, exprp, conn.driveLo, bits},
                                portSelp(conn.lsb + conn.driveLo, bits, VAccess::READ)}});
+        }
+        // Told where ASSIGNIN is already told of the ports, so whether it is reported is
+        // unchanged
+        for (const AstVar* const netp : sharedNetps) {
+            const std::vector<const DriveConn*>& sharingps = sharedConns[netp];
+            if (std::none_of(sharingps.begin(), sharingps.end(), [&](const DriveConn* connp) {
+                    return m_assigninVarps.count(connp->pinp->modVarp());
+                })) {
+                continue;
+            }
+            std::string names;
+            for (const DriveConn* const connp : sharingps) {
+                names
+                    += (names.empty() ? "" : ", ") + std::string{"'"}
+                       + AstNode::prettyName(ctx.instancePaths.parentOf(connp->cellp)->origName())
+                       + "." + connp->cellp->prettyName() + "."
+                       + connp->pinp->modVarp()->prettyName() + "'";
+            }
+            sharingps.front()->pinp->v3warn(
+                ASSIGNIN, "Input ports written in their modules share net "
+                              << netp->prettyNameQ()
+                              << ", which takes the last write of any of them: " << names << ".");
         }
         // All written formals have now been classified. A true net connection may
         // carry the local continuous drive back even if a different pin is value-only.
