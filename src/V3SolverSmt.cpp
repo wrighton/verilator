@@ -6575,6 +6575,24 @@ private:
         return new T_Op{fl, newBalancedp<T_Op>(fl, termps, begin, mid),
                         newBalancedp<T_Op>(fl, termps, mid, end)};
     }
+    // The sum of termps[begin, end), each at most bound, in a balanced tree whose additions
+    // are each as wide as the largest total they can reach: solvers find a sum that only
+    // widens towards its root far easier than one as wide as the whole sum throughout
+    static AstNodeExpr* newNarrowSump(FileLine* fl, const std::vector<AstNodeExpr*>& termps,
+                                      size_t begin, size_t end, uint64_t bound) {
+        if (end - begin == 1) return termps[begin];
+        const size_t mid = begin + (end - begin) / 2;
+        const int bits = bitsFor(bound * (end - begin));
+        const auto extendedp = [&](AstNodeExpr* const termp) -> AstNodeExpr* {
+            return termp->width() < bits ? new AstExtend{fl, termp, bits} : termp;
+        };
+        if (bits < bitsFor(bound * termps.size())) {
+            V3Stats::addStatSum("Optimizations, Constraint sum additions narrower than the sum",
+                                1);
+        }
+        return new AstAdd{fl, extendedp(newNarrowSump(fl, termps, begin, mid, bound)),
+                          extendedp(newNarrowSump(fl, termps, mid, end, bound))};
+    }
     // A sum of many elements of one array, as V3Width expands 'a.sum()' to, each at most a
     // bound, made also of the elements' low bits at the width the largest total needs, which
     // solvers find far easier than the full width. It is that sum alone if the summed values
@@ -6631,16 +6649,14 @@ private:
         std::vector<AstNodeExpr*> narrowps;
         std::vector<AstNodeExpr*> testps;
         for (AstNodeExpr* const valuep : valueps) {
-            AstNodeExpr* termp = new AstSel{fl, valuep->cloneTreePure(false), 0, valueBits};
-            if (sumBits > valueBits) termp = new AstExtend{fl, termp, sumBits};
-            narrowps.push_back(termp);
+            narrowps.push_back(new AstSel{fl, valuep->cloneTreePure(false), 0, valueBits});
             if (checked) {
                 testps.push_back(
                     new AstLte{fl, valuep->cloneTreePure(false), new AstConst{fl, boundNum}});
             }
         }
         AstNodeExpr* newp
-            = new AstExtend{fl, newBalancedp<AstAdd>(fl, narrowps, 0, narrowps.size()), width};
+            = new AstExtend{fl, newNarrowSump(fl, narrowps, 0, narrowps.size(), bound), width};
         VNRelinker relinker;
         nodep->unlinkFrBack(&relinker);
         if (checked) {
