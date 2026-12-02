@@ -357,6 +357,51 @@ module lg_lp (
   // verilator lint_on UNOPTFLAT
 endmodule
 
+// A forced port fed through a variable select of a port, and a forced input fed from an inout
+// port connected to an interface net
+module lg_vs_leaf (
+    inout wire x
+);
+endmodule
+
+module lg_vs (
+    inout wire [1:0] p,
+    input bit s
+);
+  wire f = p[s];
+  lg_vs_leaf l (f);
+endmodule
+
+interface lg_if;
+  wire n;
+endinterface
+
+module lg_if_leaf (
+    input wire x
+);
+endmodule
+
+module lg_if_mid (
+    inout wire p
+);
+  wire a = p;
+  lg_if_leaf f (a);
+endmodule
+
+// Instances of one module on single bits of a net, its inout port passed through a net to a
+// forced input
+module lg_bit_leaf (
+    input wire p
+);
+endmodule
+
+module lg_bit_hop (
+    inout wire src
+);
+  wire first = src;
+  lg_bit_leaf leaf (first);
+endmodule
+
 // Nets of two drivers each, input ports or local drivers, into forced input ports
 module lg_md_leaf (
     input wire [1:0] p
@@ -488,6 +533,40 @@ module t;
     #0.4;
     `checkh(`NZ_IS(4'bzzzz), 3'b111);
   end
+  bit vs_s = 0;
+  logic vs_drive = 1;
+  wire [1:0] vs_n = vs_drive ? 2'b10 : 2'bzz;
+  lg_vs vs (
+      vs_n,
+      vs_s
+  );
+  logic if_d = 0;
+  lg_if ifc ();
+  assign ifc.n = if_d ? 1'b0 : 1'bz;
+  lg_if_mid ifm (ifc.n);
+  initial begin
+    #0.3;
+    `checkh(ifm.f.x === 1'bz, 1'b1);
+    force ifm.f.x = 1'b1;
+    #0.3;
+    `checkh(ifm.f.x, 1'b1);
+    release ifm.f.x;
+    vs_s = 1;
+    #0.3;
+    `checkh({vs.f, vs.l.x}, 2'b11);
+    force vs.l.x = 1'b0;
+    #0.3;
+    `checkh(vs.l.x, 1'b0);
+    release vs.l.x;
+    #0.3;
+    `checkh(vs.l.x, 1'b1);
+    vs_drive = 0;
+    if_d = 1;
+    #0.3;
+    // The selected bit of a floating port floats; a driven interface net drives the input
+    `checkh(vs.f === 1'bz, 1'b1);
+    `checkh({ifm.f.x === 1'bz, ifm.f.x}, 2'b00);
+  end
   bit lp_sel = 0;
   lg_lp lp (lp_sel);
   initial begin
@@ -543,6 +622,29 @@ module t;
     gw_eb = 1;
     #0.3;
     `checkh(gw.s.p === 2'b10, 1'b1);
+  end
+  logic bt_en = 0;
+  wire [1:0] bt_n = bt_en ? 2'b01 : 2'bzz;
+  lg_bit_hop bt0 (bt_n[0]);
+  lg_bit_hop bt1 (bt_n[1]);
+  lg_bit_hop bta[1:0] (bt_n);
+  initial begin
+    #0.3;
+    force bt0.leaf.p = 1'b0;
+    force bt1.leaf.p = 1'b0;
+    force bta[1].leaf.p = 1'b0;
+    #0.3;
+    release bt0.leaf.p;
+    release bt1.leaf.p;
+    release bta[1].leaf.p;
+    #0.3;
+    `checkh({bt1.leaf.p === 1'bz, bt0.leaf.p === 1'bz}, 2'b11);
+    `checkh({bta[1].leaf.p === 1'bz, bta[0].leaf.p === 1'bz}, 2'b11);
+    bt_en = 1;
+    #0.3;
+    `checkh({bt1.leaf.p === 1'bz, bt0.leaf.p === 1'bz}, 2'b00);
+    `checkh({bta[1].leaf.p === 1'bz, bta[0].leaf.p === 1'bz}, 2'b00);
+    `checkh({bt1.leaf.p, bt0.leaf.p, bta[1].leaf.p, bta[0].leaf.p}, 4'b0101);
   end
   logic md_ea = 1;
   logic md_eb = 1;
