@@ -3070,7 +3070,8 @@ class TaskAssocCreateVisitor final : public VNVisitor {
         } else if (alwaysp->sentreep()) {
             m_combo = !alwaysp->sentreep()->hasClocked();
         } else {
-            m_combo = alwaysp->keyword() != VAlwaysKwd::ALWAYS
+            m_combo = (alwaysp->keyword() != VAlwaysKwd::ALWAYS
+                       && alwaysp->keyword() != VAlwaysKwd::ALWAYS_STAR)
                       || !TimingControlVisitor{alwaysp->stmtsp()}.found();
         }
         iterateChildren(nodep);

@@ -5004,6 +5004,13 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
     std::unordered_map<std::string, AstClass*> m_origNameToClone;
     std::unordered_set<std::string> m_ambiguous;  // Original names that map to more than one clone
 
+    // Key of a class's template, as a specialization shares the origName and scope of the
+    // template, while same-named classes of different packages differ in scope
+    static string classKey(const AstClass* classp) {
+        return classp->dtypeNameScope()
+               + (classp->origName().empty() ? classp->name() : classp->origName());
+    }
+
     void ensureOwnerMap() {
         if (m_ownerMapForp == m_ownerModp) return;
         m_ownerMapForp = m_ownerModp;
@@ -5027,8 +5034,7 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
             // A typedef pointing at a still-generic template is a forward
             // declaration / unresolved reference, not ground truth.
             if (targetp->hasGParam()) continue;
-            const std::string origName
-                = targetp->origName().empty() ? targetp->name() : targetp->origName();
+            const std::string origName = classKey(targetp);
             const auto pair = m_origNameToClone.emplace(origName, targetp);
             // Two locally-resolved typedefs pointing at different
             // specializations of the same template -> ambiguous; we cannot
@@ -5112,8 +5118,7 @@ class ParamClassRefDTypeRelinkVisitor final : public VNVisitor {
 
         ensureOwnerMap();
         if (m_origNameToClone.empty()) return;
-        const std::string origName
-            = oldOwnerp->origName().empty() ? oldOwnerp->name() : oldOwnerp->origName();
+        const std::string origName = classKey(oldOwnerp);
         if (m_ambiguous.count(origName)) {
             // The owner has two locally-resolved typedefs pointing at
             // different specializations of the same template, e.g.:

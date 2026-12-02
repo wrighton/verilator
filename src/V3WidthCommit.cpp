@@ -634,8 +634,10 @@ private:
             } else {
                 VN_AS(senp, MemberRef)->access(VAccess::READ);
             }
-            sensesp = AstNode::addNext(
-                sensesp, new AstSenItem{readp->fileline(), VEdgeType::ET_CHANGED, senp});
+            // An event read waits for a trigger, as for an event control on an event
+            const VEdgeType edgeType
+                = senp->isEvent() ? VEdgeType::ET_EVENT : VEdgeType::ET_CHANGED;
+            sensesp = AstNode::addNext(sensesp, new AstSenItem{readp->fileline(), edgeType, senp});
         }
         if (!sensesp) return false;
         pushDeletep(sentreep->sensesp()->unlinkFrBack());
