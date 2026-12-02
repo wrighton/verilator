@@ -5010,13 +5010,23 @@ class AssertNfaVisitor final : public VNVisitor {
                 if (startOnp) VL_DO_DANGLING(startOnp->deleteTree(), startOnp);
                 return nullptr;
             }
-            AstNodeExpr* const condp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
-            return startOnp ? new AstLogAnd{flp, condp, startOnp} : condp;
+            if (!hasMultiCycleExpr(parts.triggerExprp)) {
+                AstNodeExpr* const condp = new AstLogNot{flp, sampledClone(parts.triggerExprp)};
+                return startOnp ? new AstLogAnd{flp, condp, startOnp} : condp;
+            }
         }
-        AstImplication* const implp = abortedImplication(parts.seqExprp);
-        UASSERT_OBJ(implp, parts.seqExprp, "Vacuous success of a property without implication");
+        // The antecedent, of the implication or of the one under the aborts
+        AstNodeExpr* antecedentp = parts.triggerExprp;
+        const AstAbortOn* abortsp = nullptr;
+        if (!parts.hasImplication) {
+            AstImplication* const implp = abortedImplication(parts.seqExprp);
+            UASSERT_OBJ(implp, parts.seqExprp,
+                        "Vacuous success of a property without implication");
+            antecedentp = implp->lhsp();
+            abortsp = VN_AS(parts.seqExprp, AbortOn);
+        }
         std::vector<std::pair<AstNodeExpr*, int>> elems;
-        chainElements(implp->lhsp(), 0, elems);
+        chainElements(antecedentp, 0, elems);
         // The attempt whose antecedent element i does not hold, the elements before it holding.
         // Its expression has the elements and the aborts of each tick of the attempt, which is
         // quadratic in the ticks of the antecedent, as the attempts of these ticks overlap.
@@ -5029,7 +5039,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 termp = new AstLogAnd{
                     flp, newPastp(flp, elems[j].first, tick - elems[j].second, senTreep), termp};
             }
-            for (const AstAbortOn* abortp = VN_AS(parts.seqExprp, AbortOn); abortp;
+            for (const AstAbortOn* abortp = abortsp; abortp;
                  abortp = VN_CAST(abortp->propp(), AbortOn)) {
                 for (int ago = 0; ago <= tick; ++ago) {
                     termp = new AstLogAnd{
@@ -5370,6 +5380,16 @@ class AssertNfaVisitor final : public VNVisitor {
             // newVacuousCondp.
             return !VN_AS(assertp->propp(), PropSpec)->disablep()
                    && matchLength(implp->lhsp()) <= MAX_VACUOUS_ANTECEDENT_TICKS;
+        }
+        if (hasMultiCycleExpr(parts.triggerExprp)) {
+            // Those of an antecedent of several ticks are counted as under an abort, see
+            // newVacuousCondp, but not into an abort, whose pass action counts the attempts it
+            // accepts on its own (known limit)
+            const int ticks = matchLength(parts.triggerExprp);
+            return !parts.isFollowedBy && !VN_IS(parts.seqExprp, AbortOn)
+                   && fixedDelayChain(parts.triggerExprp) && ticks > 0
+                   && ticks <= MAX_VACUOUS_ANTECEDENT_TICKS
+                   && !VN_AS(assertp->propp(), PropSpec)->disablep();
         }
         return canSplitImplicationPassActions(parts);
     }
@@ -6529,6 +6549,10 @@ class AssertNfaVisitor final : public VNVisitor {
 
         AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
         const bool splitImplicationPasssp = splitsImplicationPasssp(assertp, parts);
+        if (splitsVacuousPasses(assertp, parts) && parts.hasImplication
+            && hasMultiCycleExpr(parts.triggerExprp)) {
+            V3Stats::addStatSum("Assertions, NFA multi-cycle antecedent vacuous passes", 1);
+        }
         const bool needMatch = assertAssertp && assertAssertp->passsp()
                                && (!parts.hasImplication || splitImplicationPasssp);
 
@@ -6649,7 +6673,8 @@ class AssertNfaVisitor final : public VNVisitor {
             // But the one starting on the tick, whose vacuous success runs apart where its
             // antecedent does not match; of a cover, its split pass statement takes it apart
             AstNodeExpr* acceptedp = acceptSignals.liveCountp->cloneTreePure(false);
-            if (assertAssertp && parts.hasImplication && !parts.isFollowedBy) {
+            if (assertAssertp && parts.hasImplication && !parts.isFollowedBy
+                && !hasMultiCycleExpr(parts.triggerExprp)) {
                 acceptedp = newCountButStartp(flp, acceptedp, newStartNotAcceptedp(flp, parts));
             }
             passes.acceptMatchp
@@ -6677,7 +6702,8 @@ class AssertNfaVisitor final : public VNVisitor {
                 // vacuous success runs apart where its antecedent does not match; of a cover, its
                 // split pass statement takes it apart
                 AstNodeExpr* acceptedp = liveSignals.liveCountp;
-                if (assertAssertp && parts.hasImplication && !parts.isFollowedBy) {
+                if (assertAssertp && parts.hasImplication && !parts.isFollowedBy
+                    && !hasMultiCycleExpr(parts.triggerExprp)) {
                     acceptedp
                         = newCountButStartp(flp, acceptedp, newStartNotAcceptedp(flp, parts));
                 }
