@@ -78,6 +78,22 @@ module t;
     `checkd(e, 1);
   end
 
+  // Reading an event waits for it to be triggered
+  event ev;
+  int nev = 0;
+  int nrun = 0;
+  always @* begin
+    ++nrun;
+    if (ev.triggered) ++nev;
+    #1;
+  end
+  initial begin
+    #3 ->ev;
+    #4 ->ev;
+    #3 `checkd(nev, 2);
+    `checkd(nrun, 2);
+  end
+
   // Not included: what only a wait expression reads, locals, left-hand sides
   logic go = 0;
   int f = 0;

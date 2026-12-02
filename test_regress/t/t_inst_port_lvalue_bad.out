@@ -7,7 +7,7 @@
                                         : ... note: In instance 't'
    35 |   sub u_not (.y(~a));   
       |                 ^
-%Error: t/t_inst_port_lvalue_bad.v:36:23: Output port 'y' is connected to an expression that cannot be assigned (IEEE 1800-2023 23.3.3)
+%Error: t/t_inst_port_lvalue_bad.v:36:23: Output port connection 'y' cannot be a conditional expression, it must be a variable or net (IEEE 1800-2023 23.3.3.2, 23.3.3.3).
                                         : ... note: In instance 't'
    36 |   sub u_cond (.y(a[0] ? a : b));   
       |                       ^
