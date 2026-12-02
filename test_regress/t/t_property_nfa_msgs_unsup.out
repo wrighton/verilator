@@ -24,10 +24,10 @@
                                                        : ... note: In instance 't'
    53 |   assert property (@(posedge clk) not ((a ##[1:$] b) |=> c));
       |                                           ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:54:43: Unsupported: implication inside another property operator in a negated property
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:54:51: Unsupported: implication inside another property operator in a negated property
                                                        : ... note: In instance 't'
-   54 |   assert property (@(posedge clk) not ((a |=> b [* 1:$]) or c));
-      |                                           ^~~
+   54 |   assert property (@(posedge clk) not (((a ##1 b) |=> b [* 1:$]) or c));
+      |                                                   ^~~
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:57:65: Unsupported: 'not' of a multi-cycle operand inside another property operator
                                                        : ... note: In instance 't'
    57 |   assert property (@(posedge clk) ((a ##1 b) and (c ##1 d)) or (not (a ##1 b) and not (c ##1 d)));
@@ -39,19 +39,19 @@
 %Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:60:37: Unsupported: property 'or' with an operand ending in a ranged delay
    60 |   assert property (@(posedge clk) a or (b ##[1:$] c ##[1:2] d));
       |                                     ^~
-%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:71:50: Unsupported: property 'iff' with a multi-cycle operand (IEEE 1800-2023 16.12.8)
+%Error-UNSUPPORTED: t/t_property_nfa_msgs_unsup.v:68:50: Unsupported: property 'iff' with a multi-cycle operand (IEEE 1800-2023 16.12.8)
                                                        : ... note: In instance 't'
-   71 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
+   68 |   assert property (@(posedge clk) a |-> (b[*1:2] iff c));
       |                                                  ^~~
-%Error: t/t_property_nfa_msgs_unsup.v:40:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+%Error: t/t_property_nfa_msgs_unsup.v:37:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
    37 |   assert property (a [* 2]);
       |   ^~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_property_nfa_msgs_unsup.v:73:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
+%Error: t/t_property_nfa_msgs_unsup.v:70:3: Concurrent assertion has no clock (IEEE 1800-2023 16.16)
                                           : ... note: In instance 't'
                                           : ... Suggest provide a clocking event, a default clocking, or a clocked procedural context
-   73 |   assert property (a |-> b[->2]);
+   70 |   assert property (a |-> b[->2]);
       |   ^~~~~~
 %Error: Exiting due to

@@ -4674,10 +4674,13 @@ public:
     // Target of a transition ending an obligation of the consequent as a vacuous success, of an
     // accept_on (IEEE 1800-2023 16.12.14, 16.14.8)
     static constexpr int ACCEPT = -2;
+    // Target of a transition of no thread, which, taken, makes the attempt nonvacuous, see
+    // SvaGroupProperty::m_marks
+    static constexpr int MARK = -3;
     struct Trans final {
         int src;  // Source state
         uint64_t guard;  // Atom bits that must hold
-        int dst;  // Target state, or FINAL
+        int dst;  // Target state, or FINAL, ACCEPT or MARK
     };
     int m_states = 0;  // States, numbered from 0
     std::vector<int> m_init;  // States of the threads of a new attempt
@@ -4705,6 +4708,9 @@ private:
     std::vector<uint64_t> m_negations;  // Guard bits of the negation of the atom of each bit
     bool m_failed = false;  // A construct is not supported, or a limit is exceeded
     bool m_overLimit = false;  // A limit is exceeded
+    bool m_marking = false;  // Marking the transitions making an attempt nonvacuous, see MARK
+    bool m_implications = false;  // An implication operand was built, see buildNfa
+    bool m_orOperand = false;  // Building an operand of a property 'or', see buildImplication
 
     using Nfa = SvaGroupNfa;
     using Trans = SvaGroupNfa::Trans;
@@ -4751,7 +4757,7 @@ private:
         for (int& stater : result.m_init) stater += offset;
         for (Trans& transr : result.m_trans) {
             transr.src += offset;
-            if (transr.dst != Nfa::FINAL) transr.dst += offset;
+            if (transr.dst >= 0) transr.dst += offset;
         }
         return result;
     }
@@ -4766,6 +4772,16 @@ private:
         } else if (constp->isZero() == negated) {
             result.m_trans.push_back({0, 0, Nfa::FINAL});
         }
+        return result;
+    }
+    // The automaton of a boolean evaluated on one tick whose match, where marking, makes the
+    // attempt nonvacuous, whatever follows it: a MARK of each of its final transitions
+    Nfa markedBoolean(AstNodeExpr* exprp, bool negated) {
+        Nfa result = boolean(exprp, negated);
+        if (!m_marking) return result;
+        const std::vector<Trans> finals = result.m_trans;
+        for (const Trans& trans : finals)
+            result.m_trans.push_back({trans.src, trans.guard, Nfa::MARK});
         return result;
     }
     Nfa trueNfa() {
@@ -4899,9 +4915,9 @@ private:
         }
         // An operand that is done follows the other
         const auto addDone = [&](int src, const Trans& trans, bool lhsDone) {
-            const int dst = trans.dst == Nfa::FINAL ? Nfa::FINAL
-                            : lhsDone               ? indexOf(DONE, trans.dst)
-                                                    : indexOf(trans.dst, DONE);
+            const int dst = trans.dst < 0 ? trans.dst
+                            : lhsDone     ? indexOf(DONE, trans.dst)
+                                          : indexOf(trans.dst, DONE);
             result.m_trans.push_back({src, trans.guard, dst});
         };
         for (size_t i = 0; i < pairs.size(); ++i) {
@@ -4920,8 +4936,17 @@ private:
                 for (const Trans& trans : lhsOut[lhsState]) addDone(src, trans, false);
                 continue;
             }
+            // A MARK of an operand's state marks of the pair, as of its thread, see MARK
+            for (const std::vector<Trans>* const outsp : {&lhsOut[lhsState], &rhsOut[rhsState]}) {
+                for (const Trans& trans : *outsp) {
+                    if (trans.dst == Nfa::MARK)
+                        result.m_trans.push_back({src, trans.guard, Nfa::MARK});
+                }
+            }
             for (const Trans& lhsTrans : lhsOut[lhsState]) {
+                if (lhsTrans.dst == Nfa::MARK) continue;
                 for (const Trans& rhsTrans : rhsOut[rhsState]) {
+                    if (rhsTrans.dst == Nfa::MARK) continue;
                     const uint64_t guard = lhsTrans.guard | rhsTrans.guard;
                     if (contradicts(guard)) continue;
                     const bool lhsFinal = lhsTrans.dst == Nfa::FINAL;
@@ -5012,7 +5037,12 @@ private:
                           repeat(boolean(repp->exprp(), true), 0, 0, true));
         }
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            VL_RESTORER(m_orOperand);
+            m_orOperand = true;
             return alternative(build(orp->lhsp()), build(orp->rhsp()));
+        }
+        if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return buildImplication(implp);
         }
         if (AstSThroughout* const throughp = VN_CAST(nodep, SThroughout)) {
             if (!isBooleanLeaf(throughp->lhsp())) {
@@ -5061,11 +5091,132 @@ private:
         if (AstNodeExpr* const condp = propertyIfCondp(andp)) {
             const AstImplication* const thenp = VN_AS(andp->lhsp(), Implication);
             const AstImplication* const elsep = VN_AS(andp->rhsp(), Implication);
-            return alternative(fuse(boolean(condp, false), build(thenp->rhsp())),
-                               fuse(boolean(condp, true), build(elsep->rhsp())));
+            // A branch always nonvacuous makes the attempt nonvacuous as it is taken (16.14.8 g)
+            const auto condNfa = [&](const AstNodeExpr* branchp, bool negated) {
+                return vacuity(branchp) == Vacuity::ALWAYS ? markedBoolean(condp, negated)
+                                                           : boolean(condp, negated);
+            };
+            return alternative(fuse(condNfa(thenp->rhsp(), false), build(thenp->rhsp())),
+                               fuse(condNfa(elsep->rhsp(), true), build(elsep->rhsp())));
         }
         m_failed = true;
         return {};
+    }
+    // The automaton of an implication operand of a property 'or', of an antecedent of a
+    // boolean b after a delay of m to n ticks, which matches an attempt on each tick of the range
+    // b holds: so the implication is the 'and', for each delay k of the range, of an implication
+    // of b on the tick k ticks after the start, succeeding vacuously where b does not hold
+    // (IEEE 1800-2023 16.12.5, 16.12.7). A pass of the automaton, also vacuous, is a success.
+    Nfa buildImplication(AstImplication* implp) {
+        AstNodeExpr* antp = implp->lhsp();
+        uint32_t minDelay = 0;
+        uint32_t maxDelay = 0;
+        if (AstSExpr* const sexprp = VN_CAST(antp, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            if (sexprp->preExprp() || !delayp || !delayp->isCycleDelay() || delayp->throughoutp()
+                || delayp->isUnbounded() || !count(delayp->lhsp(), minDelay)) {
+                m_failed = true;
+                return {};
+            }
+            maxDelay = minDelay;
+            if (delayp->isRangeDelay() && !count(delayp->rhsp(), maxDelay)) return {};
+            antp = sexprp->exprp();
+        }
+        if (!m_orOperand || implp->isFollowedBy() || !isBooleanLeaf(antp) || maxDelay < minDelay) {
+            m_failed = true;
+            return {};
+        }
+        m_implications = true;
+        VL_RESTORER(m_orOperand);
+        m_orOperand = false;
+        Nfa consequent = build(implp->rhsp());
+        if (!implp->isOverlapped()) consequent = concat(trueNfa(), consequent);
+        // A match of the antecedent makes the attempt nonvacuous, as its consequent is a
+        // sequence, also where it fails (16.14.8 a, h)
+        const Nfa implBool
+            = alternative(fuse(markedBoolean(antp, false), consequent), boolean(antp, true));
+        Nfa result;
+        for (uint32_t k = minDelay; k <= maxDelay && !m_failed; ++k) {
+            Nfa delayed = implBool;
+            if (k) delayed = concat(repeat(trueNfa(), k, k, false), delayed);
+            // The obligations of the delays, of one consequent, end together, which minimized
+            // merges, so the product grows with the range, not with its subsets
+            result = k == minDelay ? delayed : minimized(product(result, delayed, true));
+        }
+        return result;
+    }
+    // nfa of the states reachable from its initial ones only, those of the same transitions to
+    // the same classes of states merged, which match as each of them does, so the outcome of an
+    // attempt is the same. Partition refinement, of at most one round per state, each sorting
+    // the transitions of each state.
+    Nfa minimized(const Nfa& nfa) const {
+        std::vector<int> number(nfa.m_states, -1);
+        std::vector<std::vector<const Trans*>> outs(nfa.m_states);
+        for (const Trans& trans : nfa.m_trans) {
+            if (!contradicts(trans.guard)) outs[trans.src].push_back(&trans);
+        }
+        std::vector<int> order;
+        const auto reach = [&](int state) {
+            if (number[state] >= 0) return;
+            number[state] = static_cast<int>(order.size());
+            order.push_back(state);
+        };
+        for (const int init : nfa.m_init) reach(init);
+        for (size_t i = 0; i < order.size(); ++i) {
+            for (const Trans* const transp : outs[order[i]]) {
+                if (transp->dst >= 0) reach(transp->dst);
+            }
+        }
+        using Sig = std::vector<std::pair<uint64_t, int>>;
+        // The transitions of order[i], to classes, as of cls
+        const auto signature = [&](size_t i, const std::vector<int>& cls) {
+            Sig sig;
+            for (const Trans* const transp : outs[order[i]]) {
+                sig.emplace_back(transp->guard,
+                                 transp->dst >= 0 ? cls[number[transp->dst]] : transp->dst);
+            }
+            std::sort(sig.begin(), sig.end());
+            sig.erase(std::unique(sig.begin(), sig.end()), sig.end());
+            return sig;
+        };
+        std::vector<int> cls(order.size(), 0);
+        size_t classes = 1;
+        // Each round splits a class or ends, so there are at most as many rounds as states, at
+        // most MAX_BUILD_STATES, of the few transitions of each: as the automata of the products
+        // of buildImplication are minimized at each step, of no more than a few times
+        // MAX_STATES
+        while (true) {
+            // Classes numbered in the order their first state is found, not by pointer
+            std::map<std::pair<int, Sig>, int> classOf;
+            std::vector<int> next(order.size());
+            for (size_t i = 0; i < order.size(); ++i) {
+                const int nextClass = static_cast<int>(classOf.size());
+                next[i] = classOf.emplace(std::make_pair(cls[i], signature(i, cls)), nextClass)
+                              .first->second;
+            }
+            cls = std::move(next);
+            if (classOf.size() == classes) break;
+            classes = classOf.size();
+        }
+        Nfa result;
+        result.m_states = static_cast<int>(classes);
+        result.m_nullable = nfa.m_nullable;
+        for (const int init : nfa.m_init) {
+            const int initClass = cls[number[init]];
+            if (std::find(result.m_init.begin(), result.m_init.end(), initClass)
+                == result.m_init.end()) {
+                result.m_init.push_back(initClass);
+            }
+        }
+        std::vector<bool> done(classes, false);
+        for (size_t i = 0; i < order.size(); ++i) {
+            if (done[cls[i]]) continue;
+            done[cls[i]] = true;
+            for (const std::pair<uint64_t, int>& trans : signature(i, cls)) {
+                result.m_trans.push_back({cls[i], trans.first, trans.second});
+            }
+        }
+        return result;
     }
     // The automaton of the operand of a property 'and' beside an implication. Under a reject_on
     // of a boolean: on a tick it holds, no thread of the operand goes on, so the 'and' fails
@@ -5132,6 +5283,31 @@ private:
     }
 
 public:
+    // Whether an attempt of a property the automata build is nonvacuous whenever evaluated, or
+    // only where a MARK makes it so (IEEE 1800-2023 16.14.8): an implication operand of a property
+    // 'or' only where its antecedent matches; an 'or' where an operand is, so always if one
+    // always is; an if/else where its branch taken is; any other, a sequence or a property of
+    // one they take, always
+    enum class Vacuity : uint8_t { ALWAYS, MARKS };
+    static Vacuity vacuity(const AstNodeExpr* nodep) {
+        if (VN_IS(nodep, Implication)) return Vacuity::MARKS;
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return vacuity(orp->lhsp()) == Vacuity::ALWAYS
+                           || vacuity(orp->rhsp()) == Vacuity::ALWAYS
+                       ? Vacuity::ALWAYS
+                       : Vacuity::MARKS;
+        }
+        const AstSAnd* const andp = VN_CAST(nodep, SAnd);
+        if (propertyIfCondp(andp)) {
+            const AstNodeExpr* const thenp = VN_AS(andp->lhsp(), Implication)->rhsp();
+            const AstNodeExpr* const elsep = VN_AS(andp->rhsp(), Implication)->rhsp();
+            return vacuity(thenp) == Vacuity::ALWAYS && vacuity(elsep) == Vacuity::ALWAYS
+                       ? Vacuity::ALWAYS
+                       : Vacuity::MARKS;
+        }
+        return Vacuity::ALWAYS;
+    }
+    void marking(bool flag) { m_marking = flag; }
     // The automaton of an until or an s_eventually of booleans, or false if nodep is not one.
     // Its state waits for the right operand, staying while the left one holds: `p until q`
     // matches on q, `p until_with q` on p and q, `s_eventually q` on q, staying on any tick
@@ -5204,10 +5380,18 @@ public:
         for (const int init : nfa.m_init) reach(init);
         for (size_t i = 0; i < order.size(); ++i) {
             for (const Trans* const transp : outs[order[i]]) {
-                if (transp->dst != Nfa::FINAL) reach(transp->dst);
+                if (transp->dst >= 0) reach(transp->dst);
             }
         }
         if (order.size() > MAX_STATES) {
+            // As the implication operands of a property operator build, see buildImplication
+            if (m_implications) {
+                const Nfa small = minimized(nfa);
+                if (small.m_states <= MAX_STATES) {
+                    nfar = small;
+                    return true;
+                }
+            }
             overLimit();
             return false;
         }
@@ -5217,9 +5401,8 @@ public:
         for (const int init : nfa.m_init) nfar.m_init.push_back(number[init]);
         for (const int state : order) {
             for (const Trans* const transp : outs[state]) {
-                nfar.m_trans.push_back(
-                    {number[state], transp->guard,
-                     transp->dst == Nfa::FINAL ? Nfa::FINAL : number[transp->dst]});
+                nfar.m_trans.push_back({number[state], transp->guard,
+                                        transp->dst < 0 ? transp->dst : number[transp->dst]});
             }
         }
         return true;
@@ -5294,6 +5477,10 @@ struct SvaGroupProperty final {
     // The consequent is under an accept_on: an attempt succeeds nonvacuously only where an
     // obligation of it matches, not where it is accepted (IEEE 1800-2023 16.14.8)
     bool m_accepts = false;
+    // An attempt succeeds nonvacuously only where an obligation of it takes a MARK, as of the
+    // match of an antecedent of an implication operand of a property 'or', not where its
+    // antecedent matches (IEEE 1800-2023 16.14.8), see SvaGroupNfaBuilder::vacuity
+    bool m_marks = false;
     SvaGroupProperty() = default;
     ~SvaGroupProperty() {
         for (AstNodeExpr* atomp : m_atomps) {
@@ -5309,6 +5496,11 @@ struct SvaGroupProperty final {
     bool build(AstNodeExpr* antecedentp, bool overlapped, AstNodeExpr* consequentp,
                const std::vector<std::pair<AstNodeExpr*, bool>>* abortsp = nullptr) {
         SvaGroupNfaBuilder builder;
+        // A negated property passes only where its operand fails, nonvacuously (16.14.8)
+        m_marks
+            = !m_negated && !m_matches
+              && SvaGroupNfaBuilder::vacuity(consequentp) == SvaGroupNfaBuilder::Vacuity::MARKS;
+        builder.marking(m_marks);
         const bool built = builder.buildLivenessNfa(consequentp, m_consequent, m_strong)
                            || builder.buildBoundedAlwaysNfa(consequentp, m_consequent, m_strong)
                            || builder.buildNfa(consequentp, m_consequent);
@@ -5325,6 +5517,8 @@ struct SvaGroupProperty final {
                 }
                 if (it->second) m_accepts = true;
             }
+            // An accept_on decides the vacuity of its accepts, and its matches otherwise
+            if (m_accepts && m_marks) return false;
         }
         if (!antecedentp) {
             m_antecedent = builder.newTrueNfa();
@@ -8060,13 +8254,15 @@ private:
     // A constant table of the automata of prop, see VlAssertAttempts::step
     static AstVarRef* newGroupTablep(FileLine* flp, const SvaGroupProperty& prop) {
         // Transitions of one source and guard, in a fixed order
-        // Consequent, source, guard, kind: 0 to targets, 1 final, 2 accepting (see ACCEPT)
+        // Consequent, source, guard, kind: 0 to targets, 1 final, 2 accepting (see ACCEPT), 3
+        // marking (see MARK)
         using Key = std::tuple<bool, int, uint64_t, int>;
         std::map<Key, uint64_t> targets;
         const auto addTrans = [&](const SvaGroupNfa& nfa, bool consequent) {
             for (const SvaGroupNfa::Trans& trans : nfa.m_trans) {
                 const int kind = trans.dst == SvaGroupNfa::FINAL    ? 1
                                  : trans.dst == SvaGroupNfa::ACCEPT ? 2
+                                 : trans.dst == SvaGroupNfa::MARK   ? 3
                                                                     : 0;
                 const Key key{consequent, trans.src, trans.guard, kind};
                 if (kind) {
@@ -8083,23 +8279,26 @@ private:
             for (const int init : nfa.m_init) mask |= 1ULL << init;
             return mask;
         };
-        // Flags of the first header word, as VL_ATTEMPTS_NEGATED, VL_ATTEMPTS_MATCHES and
-        // VL_ATTEMPTS_ACCEPTS of VlAssertAttempts
+        // Flags of the first header word, as VL_ATTEMPTS_NEGATED, VL_ATTEMPTS_MATCHES,
+        // VL_ATTEMPTS_ACCEPTS and VL_ATTEMPTS_MARKS of VlAssertAttempts
         constexpr uint64_t negatedFlag = 1ULL << 63;
         constexpr uint64_t matchesFlag = 1ULL << 62;
         constexpr uint64_t acceptsFlag = 1ULL << 61;
+        constexpr uint64_t marksFlag = 1ULL << 60;
         std::vector<uint64_t> words;
         words.push_back(prop.m_antecedent.m_states | (prop.m_consequent.m_states << 8)
                         | (static_cast<uint64_t>(targets.size()) << 16)
                         | (prop.m_negated ? negatedFlag : 0) | (prop.m_matches ? matchesFlag : 0)
-                        | (prop.m_accepts ? acceptsFlag : 0));
+                        | (prop.m_accepts ? acceptsFlag : 0) | (prop.m_marks ? marksFlag : 0));
         words.push_back(initMask(prop.m_antecedent));
         words.push_back(initMask(prop.m_consequent));
         for (const auto& it : targets) {
-            // As VL_ATTEMPTS_CONSEQUENT, VL_ATTEMPTS_FINAL and VL_ATTEMPTS_ACCEPT
+            // As VL_ATTEMPTS_CONSEQUENT, VL_ATTEMPTS_FINAL, VL_ATTEMPTS_ACCEPT and
+            // VL_ATTEMPTS_MARK
             words.push_back(std::get<1>(it.first) | (std::get<0>(it.first) ? 1ULL << 8 : 0)
                             | (std::get<3>(it.first) == 1 ? 1ULL << 9 : 0)
-                            | (std::get<3>(it.first) == 2 ? 1ULL << 10 : 0));
+                            | (std::get<3>(it.first) == 2 ? 1ULL << 10 : 0)
+                            | (std::get<3>(it.first) == 3 ? 1ULL << 11 : 0));
             words.push_back(std::get<2>(it.first));
             words.push_back(it.second);
         }
@@ -12612,6 +12811,24 @@ class AssertNfaVisitor final : public VNVisitor {
             return hasUnboundedWait(orp->lhsp()) || hasUnboundedWait(orp->rhsp());
         });
     }
+    // Whether nodep is, or has at its root, under 'not', if/else and implications, a property
+    // 'or' of an implication operand
+    static bool implicationOrOperand(const AstNodeExpr* nodep) {
+        if (const AstLogNot* const notp = VN_CAST(nodep, LogNot)) {
+            return implicationOrOperand(notp->lhsp());
+        }
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return implicationOrOperand(implp->rhsp());
+        }
+        if (const AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            return andp->propertyControl()
+                   && (implicationOrOperand(andp->lhsp()) || implicationOrOperand(andp->rhsp()));
+        }
+        const AstSOr* const orp = VN_CAST(nodep, SOr);
+        return orp
+               && (VN_IS(orp->lhsp(), Implication) || VN_IS(orp->rhsp(), Implication)
+                   || implicationOrOperand(orp->lhsp()) || implicationOrOperand(orp->rhsp()));
+    }
     // The operand of no fixed length of a property 'and' at the root of nodep, whose other
     // operand is an implication of a boolean antecedent, or nullptr
     static AstNodeExpr* implicationAndOperandp(AstNodeExpr* nodep) {
@@ -12661,6 +12878,9 @@ class AssertNfaVisitor final : public VNVisitor {
         // whose done-latch the merged automaton shares between the attempts, and which does not
         // complete the implication on its vacuous success (IEEE 1800-2023 16.12.5)
         if (!parts.isFollowedBy && implicationAndOperandp(bodyp)) return true;
+        // A property 'or' of an implication operand, which the merged automaton does not lower
+        // in an assertion (IEEE 1800-2023 16.12.4)
+        if (failsAtEnd && !parts.isFollowedBy && implicationOrOperand(bodyp)) return true;
         // An until consequent after an antecedent that is not a boolean, whose wait the merged
         // automaton shares between the attempts (IEEE 1800-2023 16.12.12)
         if (parts.hasImplication && !parts.isFollowedBy && VN_IS(bodyp, Until)
