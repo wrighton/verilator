@@ -17,7 +17,7 @@ module t (
     input clk
 );
   localparam int TICKS = 150;
-  localparam int N = 4;
+  localparam int N = 5;
   int cyc = 0;
   bit [63:0] crc = 64'h5aef0c8dd70a4497;
   wire a = crc[0] | crc[3];
@@ -43,6 +43,13 @@ module t (
   else ++fails[2];
   assert property (@(posedge clk) not (a ##1 b)) ++passes[3];
   else ++fails[3];
+  // Each attempt of an implication failing on a tick runs the fail action
+  assert property (@(posedge clk) e |-> (d ##1 a)) ++passes[4];
+  else ++fails[4];
+  // A reject in the consequent over an implication fails each attempt once
+  int consFails = 0;
+  assert property (@(posedge clk) e |=> reject_on (r) (d |-> a))
+  else ++consFails;
 
   // Sampled values of each tick
   bit ah[TICKS + 2], bh[TICKS + 2], dh[TICKS + 2], eh[TICKS + 2], rh[TICKS + 2];
@@ -90,6 +97,13 @@ module t (
         if (t >= n) return -1;
         return int'(!bh[t]);
       end
+      4: begin
+        if (!eh[s]) return 1;
+        if (!dh[s]) return 0;
+        t = s + 1;
+        if (t >= n) return -1;
+        return int'(ah[t]);
+      end
       default: begin
         `stop;
         return -1;
@@ -107,10 +121,15 @@ module t (
 
   always @(negedge clk) begin
     if (ticks == TICKS) begin
+      automatic int expConsFails = 0;
       for (int p = 0; p < N; ++p) begin
         `checkd(passes[p], expCount(p, TICKS, 1));
         `checkd(fails[p], expCount(p, TICKS, 0));
       end
+      for (int s = 0; s + 1 < TICKS; ++s) begin
+        if (eh[s] && (rh[s + 1] || (dh[s + 1] && !ah[s + 1]))) ++expConsFails;
+      end
+      `checkd(consFails, expConsFails);
       $write("*-* All Finished *-*\n");
       $finish;
     end
