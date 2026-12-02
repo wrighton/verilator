@@ -4388,6 +4388,8 @@ private:
         bool m_matches;  // Each match counts, of a cover sequence, see VL_ATTEMPTS_MATCHES
         QData m_accepts;  // Consequent states an accept_on accepts on, see VL_ATTEMPTS_ACCEPT
         bool m_accepting;  // Nonvacuous only by a match, see VL_ATTEMPTS_ACCEPTS
+        QData m_marks;  // Consequent states taking a marked transition, see VL_ATTEMPTS_MARK
+        bool m_marking;  // Nonvacuous only by a marked transition, see VL_ATTEMPTS_MARKS
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
