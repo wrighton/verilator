@@ -71,7 +71,8 @@ module t;
   assert property (p_two)
   else two_fails++;
 
-  // Odd ticks: no attempt, as rep_a does not hold
+  // Odd ticks: no attempt, as rep_a does not hold. Each attempt ends once, on the next tick,
+  // where its item runs, as rep_a does not hold for a second repetition
   wire rep_a = !cyc[0];
   int rep_calls[2];
   int rep_passes = 0;
@@ -97,7 +98,8 @@ module t;
       `checkd(two_fails, 2);
       `checkd(gd_fails, ref_fails);
       `checkd(ref_fails > 0, 1'b1);
-      `checkd(rep_calls[0], rep_calls[1]);
+      `checkd(rep_calls[0], 10);
+      `checkd(rep_calls[1], 10);
       `checkd(rep_passes > 0, 1'b1);
       $write("*-* All Finished *-*\n");
       $finish;
