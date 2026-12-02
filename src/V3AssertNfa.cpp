@@ -13206,6 +13206,17 @@ class AssertNfaVisitor final : public VNVisitor {
                    || (delayp && delayp->isUnbounded());
         });
     }
+    // Whether nodep has an until or s_eventually of booleans, which wait with no length bound
+    // too, see isStrongBooleanLiveness
+    static bool hasBooleanLiveness(const AstNode* nodep) {
+        return nodep->exists([](const AstNodeExpr* np) {
+            if (const AstUntil* const untilp = VN_CAST(np, Until)) {
+                return isBoolean(untilp->lhsp()) && isBoolean(untilp->rhsp());
+            }
+            const AstEventually* const eventuallyp = VN_CAST(np, Eventually);
+            return eventuallyp && isBoolean(eventuallyp->exprp());
+        });
+    }
     // Whether a sequence has, below the 'or's at its top, an 'or' of an operand of no length
     // bound, which the lowering per attempt does not take
     static bool hasInnerUnboundedOr(const AstNodeExpr* nodep) {
@@ -14250,7 +14261,8 @@ class AssertNfaVisitor final : public VNVisitor {
             while (const AstAbortOn* const innerp = VN_CAST(operandp, AbortOn)) {
                 operandp = innerp->propp();
             }
-            if (hasUnboundedWait(operandp) && !propertyNotp(operandp) && !readsTriggered(abortp)) {
+            if ((hasUnboundedWait(operandp) || hasBooleanLiveness(operandp))
+                && !propertyNotp(operandp) && !readsTriggered(abortp)) {
                 PropertyParts operandParts = decomposeProperty(operandp);
                 AstNodeExpr* operandBodyp = operandParts.seqExprp;
                 FlatConsequent flat;
@@ -14275,7 +14287,8 @@ class AssertNfaVisitor final : public VNVisitor {
         // successes, on a tick its condition holds (IEEE 1800-2023 16.12.7, 16.12.14, 16.14.8);
         // not reading a sequence's triggered state
         if (!negated && !propertyControlp && parts.hasImplication && !parts.isFollowedBy
-            && (hasUnboundedWait(seqBodyp) || hasUnboundedWait(parts.triggerExprp))
+            && (hasUnboundedWait(seqBodyp) || hasUnboundedWait(parts.triggerExprp)
+                || hasBooleanLiveness(seqBodyp))
             && !readsTriggered(seqBodyp) && !readsTriggered(parts.triggerExprp)) {
             PropertyParts flatParts = parts;
             AstNodeExpr* flatBodyp = seqBodyp;
