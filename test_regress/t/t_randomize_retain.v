@@ -502,7 +502,7 @@ class RoundsWith;
   endfunction
 endclass
 
-// An array element's post_randomize() detaches an object the rounds solved, then another fails
+// An array element's post_randomize() would detach an object the rounds solved, but another fails
 typedef class RoundsDetach;
 
 class Detacher;
@@ -575,23 +575,6 @@ typedef struct {
   string s;
 } Pair;
 
-class Leaves;
-  rand bit [14:0] half;
-  rand bit [62:0] mid;
-  rand bit [6:0] assoc[int];
-  rand bit [64:0] wide;
-  rand bit [6:0] fixed_values[1:3];
-  rand Pair pair;
-  rand bit [6:0] dyn_values[];
-  rand bit [6:0] queue_values[$];
-  function new;
-    dyn_values = new[3];
-    queue_values = '{7'd1, 7'd2};
-    assoc[3] = 7'd1;
-    assoc[7] = 7'd2;
-  endfunction
-endclass
-
 // Fails when bad, also through a handle of its base class
 class ItemBad extends Item;
   bit bad;
@@ -662,6 +645,42 @@ class Late extends LateBase;
   endfunction
 endclass
 
+// Constrains its own variables, and has member objects
+class SplitHolder;
+  rand bit [6:0] x;
+  rand SizedChild sized;
+  rand Bad member;
+  bit bad;
+  constraint c {
+    x > 7'd5;
+    bad -> x == 7'd1 && x == 7'd2;
+  }
+  function new;
+    sized = new;
+    member = new;
+  endfunction
+endclass
+
+// The post_randomize() of its member object, of a cycle of rand handles, replaces another one
+typedef class Replaced;
+
+class Replacer;
+  rand Replaced back;
+  function void post_randomize();
+    if (back != null) back.member = new;
+  endfunction
+endclass
+
+class Replaced;
+  rand Bad member;
+  rand Replacer replacer;
+  function new;
+    member = new;
+    replacer = new;
+    replacer.back = this;
+  endfunction
+endclass
+
 // The pre_randomize() of its member object of a cycle of rand handles, called when its own
 // solve fails, sets a variable whose rand_mode() is off
 typedef class ModeWriter;
@@ -678,6 +697,40 @@ class ModeWriter;
   rand ModeOff back;
   function void pre_randomize();
     if (back != null) back.x = 7'd77;
+  endfunction
+endclass
+
+// Held through two handles
+class Shared;
+  rand bit [6:0] x;
+  randc bit [1:0] cyc;
+endclass
+
+class TwoHandles;
+  rand Shared first;
+  rand Shared second;
+  rand Bad member;
+  function new;
+    first = new;
+    second = first;
+    member = new;
+  endfunction
+endclass
+
+class Leaves;
+  rand bit [14:0] half;
+  rand bit [62:0] mid;
+  rand bit [6:0] assoc[int];
+  rand bit [64:0] wide;
+  rand bit [6:0] fixed_values[1:3];
+  rand Pair pair;
+  rand bit [6:0] dyn_values[];
+  rand bit [6:0] queue_values[$];
+  function new;
+    dyn_values = new[3];
+    queue_values = '{7'd1, 7'd2};
+    assoc[3] = 7'd1;
+    assoc[7] = 7'd2;
   endfunction
 endclass
 
@@ -718,11 +771,16 @@ endclass
 class SibOwner;
   rand SibHolder holder;
   rand SibReader reader;
+  rand SibReader readers[2];
   constraint c {holder.leaf.y == 7'd1;}
   function new;
     holder = new;
     reader = new;
     reader.leaf = holder.leaf;
+    foreach (readers[i]) begin
+      readers[i] = new;
+      readers[i].leaf = holder.leaf;
+    end
   endfunction
 endclass
 
@@ -840,12 +898,41 @@ class SizeBaseReader;
   endfunction
 endclass
 
-// Fails when bad
+// The post_randomize() of a member object randomizes, or detaches, the next one
+typedef class PostHolder;
+
 class PostCallee;
   rand bit [15:0] v;
   rand bit [6:0] w;
   bit bad;
   constraint c {bad -> w == 7'd1 && w == 7'd2;}
+endclass
+
+class PostCaller;
+  PostHolder holder;
+  bit detach;
+  int result;
+  function void post_randomize();
+    if (holder == null) return;
+    if (detach) begin
+      holder.next = null;
+      return;
+    end
+    holder.next.v = 16'd77;
+    holder.next.bad = 1;
+    result = holder.next.randomize();
+    holder.next.bad = 0;
+  endfunction
+endclass
+
+class PostHolder;
+  rand PostCaller first;
+  rand PostCallee next;
+  function new;
+    first = new;
+    first.holder = this;
+    next = new;
+  endfunction
 endclass
 
 // A global constraint owner whose array is resized after its solve, its elements constrained by
@@ -1006,6 +1093,23 @@ class OwnHolder;
   endfunction
 endclass
 
+// randomize() with sets the size of its own array, then a member object fails
+class InlineSized;
+  rand bit [6:0] values[];
+  rand bit [6:0] x;
+  rand Bad member;
+  bit bad;
+  constraint c {
+    values.size() inside {[2 : 4]};
+    foreach (values[i]) values[i] > 7'd3;
+    x > 7'd3;
+    bad -> x == 7'd1 && x == 7'd2;
+  }
+  function new;
+    member = new;
+  endfunction
+endclass
+
 module t;
   initial begin
     begin
@@ -1113,12 +1217,18 @@ module t;
           `checkd(lo.x, 7'(i + 90));
           `checkd(lo.other.v, 7'(i + 30));
         end
+        result = lo.randomize() with {x < 7'd50;};
+        `checkd(result, 0);
+        `checkd(lo.x, 7'(i + 90));
+        `checkd(lo.other.v, 7'(i + 30));
         lo.member.bad = 0;
+        lo.member.v = 7'(i + 40);
         lo.bad = 1;
         result = lo.randomize();
         `checkd(result, 0);
         `checkd(lo.x, 7'(i + 90));
-        `checkd(lo.member.pre_count, 5 * i + 4);
+        `checkd(lo.member.v, 7'(i + 40));
+        `checkd(lo.member.pre_count, 6 * i + 5);
         `checkd(lo.member.post_count, i);
         lo.bad = 0;
         result = lo.randomize();
@@ -1427,6 +1537,7 @@ module t;
         `checkd(rw.x, 7'(i + 90));
         `checkd(rw.y, 7'(i + 70));
         rd.sub = new;
+        rd.sub.v = 7'(i + 50);
         rd.x = 7'(i + 90);
         rd.elems[1].bad = 1;
         result = rd.randomize() with {
@@ -1434,7 +1545,7 @@ module t;
           sub != null -> x == f(sub.v);
         };
         `checkd(result, 0);
-        `checkd(rd.sub == null, 0);
+        `checkd(rd.sub.v, 7'(i + 50));
         `checkd(rd.x, 7'(i + 90));
         rh.x = 7'(i + 90);
         rh.values = new[1];
@@ -1462,39 +1573,6 @@ module t;
         for (int j = i; j < i + 4; ++j) begin
           for (int k = j + 1; k < i + 4; ++k) `checkd(cycle[j] == cycle[k], 0);
         end
-      end
-    end
-
-    begin
-      // The inline constraints hold on variables of every kind
-      Leaves l;
-      int result;
-      l = new;
-      l.pair.s = "kept";
-      for (int i = 0; i < 8; ++i) begin
-        result = l.randomize() with {
-          half == 15'h4321 + 15'(i);
-          mid == 63'h1234_5678_0000_0000 + 63'(i);
-          foreach (assoc[k]) assoc[k] == 7'(k + i);
-          wide == 65'h1_0000_0000_0000_0003 + 65'(i);
-          foreach (fixed_values[k]) fixed_values[k] == 7'(k + 3 * i);
-          pair.a == 7'(i + 5);
-          pair.b == 65'h1_ffff_ffff_0000_0000 - 65'(i);
-          foreach (dyn_values[k]) dyn_values[k] == 7'(k + i);
-          foreach (queue_values[k]) queue_values[k] == 7'(k + 2 * i);
-        };
-        `checkd(result, 1);
-        `checkh(l.half, 15'h4321 + 15'(i));
-        `checkh(l.mid, 63'h1234_5678_0000_0000 + 63'(i));
-        `checkd(l.assoc[3], 7'(3 + i));
-        `checkd(l.assoc[7], 7'(7 + i));
-        `checkh(l.wide, 65'h1_0000_0000_0000_0003 + 65'(i));
-        foreach (l.fixed_values[k]) `checkd(l.fixed_values[k], 7'(k + 3 * i));
-        `checkd(l.pair.a, 7'(i + 5));
-        `checkh(l.pair.b, 65'h1_ffff_ffff_0000_0000 - 65'(i));
-        `checks(l.pair.s, "kept");
-        foreach (l.dyn_values[k]) `checkd(l.dyn_values[k], 7'(k + i));
-        foreach (l.queue_values[k]) `checkd(l.queue_values[k], 7'(k + 2 * i));
       end
     end
 
@@ -1584,6 +1662,53 @@ module t;
     end
 
     begin
+      // The object's own solve, or a later member object, fails
+      SplitHolder h;
+      int result;
+      h = new;
+      for (int i = 0; i < 4; ++i) begin
+        h.x = 7'(i + 90);
+        h.sized.values = '{7'(i), 7'(i + 1)};
+        h.member.bad = 1;
+        result = h.randomize();
+        `checkd(result, 0);
+        `checkd(h.x, 7'(i + 90));
+        `checkd(h.sized.values.size(), 2);
+        h.member.bad = 0;
+        h.bad = 1;
+        result = h.randomize();
+        `checkd(result, 0);
+        `checkd(h.x, 7'(i + 90));
+        `checkd(h.sized.values.size(), 2);
+        foreach (h.sized.values[k]) `checkd(h.sized.values[k], 7'(k + i));
+        h.bad = 0;
+        result = h.randomize();
+        `checkd(result, 1);
+        `checkd(h.sized.values.size(), 4);
+      end
+    end
+
+    begin
+      // A failed call of an object detached by an earlier call leaves its values
+      Replaced r;
+      Bad b;
+      int result;
+      r = new;
+      for (int i = 0; i < 4; ++i) begin
+        b = r.member;
+        result = r.randomize();
+        `checkd(result, 1);
+        `checkd(r.member == b, 0);
+        b.v = 7'(i + 44);
+        b.bad = 1;
+        result = b.randomize();
+        `checkd(result, 0);
+        `checkd(b.v, 7'(i + 44));
+      end
+      r.replacer.back = null;
+    end
+
+    begin
       // A failed call leaves what a callback sets in a variable that is not random
       ModeOff m;
       int result;
@@ -1599,6 +1724,64 @@ module t;
         `checkd(m.x, 77);
       end
       m.writer.back = null;
+    end
+
+    begin
+      // A failed call leaves an object reached through two handles
+      TwoHandles t;
+      Shared copy;
+      bit [1:0] cyc;
+      int result;
+      t = new;
+      for (int i = 0; i < 8; ++i) begin
+        t.first.x = 7'(i + 40);
+        cyc = t.first.cyc;
+        t.member.bad = 1;
+        result = t.randomize();
+        `checkd(result, 0);
+        `checkd(t.first.x, 7'(i + 40));
+        `checkd(t.first.cyc, cyc);
+        t.member.bad = 0;
+        result = t.randomize();
+        `checkd(result, 1);
+        // A copy is not being randomized
+        copy = new t.first;
+        result = copy.randomize();
+        `checkd(result, 1);
+      end
+    end
+
+    begin
+      // The inline constraints hold on variables of every kind
+      Leaves l;
+      int result;
+      l = new;
+      l.pair.s = "kept";
+      for (int i = 0; i < 8; ++i) begin
+        result = l.randomize() with {
+          half == 15'h4321 + 15'(i);
+          mid == 63'h1234_5678_0000_0000 + 63'(i);
+          foreach (assoc[k]) assoc[k] == 7'(k + i);
+          wide == 65'h1_0000_0000_0000_0003 + 65'(i);
+          foreach (fixed_values[k]) fixed_values[k] == 7'(k + 3 * i);
+          pair.a == 7'(i + 5);
+          pair.b == 65'h1_ffff_ffff_0000_0000 - 65'(i);
+          foreach (dyn_values[k]) dyn_values[k] == 7'(k + i);
+          foreach (queue_values[k]) queue_values[k] == 7'(k + 2 * i);
+        };
+        `checkd(result, 1);
+        `checkh(l.half, 15'h4321 + 15'(i));
+        `checkh(l.mid, 63'h1234_5678_0000_0000 + 63'(i));
+        `checkd(l.assoc[3], 7'(3 + i));
+        `checkd(l.assoc[7], 7'(7 + i));
+        `checkh(l.wide, 65'h1_0000_0000_0000_0003 + 65'(i));
+        foreach (l.fixed_values[k]) `checkd(l.fixed_values[k], 7'(k + 3 * i));
+        `checkd(l.pair.a, 7'(i + 5));
+        `checkh(l.pair.b, 65'h1_ffff_ffff_0000_0000 - 65'(i));
+        `checks(l.pair.s, "kept");
+        foreach (l.dyn_values[k]) `checkd(l.dyn_values[k], 7'(k + i));
+        foreach (l.queue_values[k]) `checkd(l.queue_values[k], 7'(k + 2 * i));
+      end
     end
 
     begin
@@ -1618,6 +1801,7 @@ module t;
         `checkd(result, 1);
         `checkd(o.holder.leaf.y, 1);
         `checkd(o.reader.v, o.holder.leaf.x);
+        foreach (o.readers[k]) `checkd(o.readers[k].v, o.holder.leaf.x);
         result = o.reader.randomize(null);
         `checkd(result, 1);
         values.push_back(o.holder.leaf.x);
@@ -1728,6 +1912,31 @@ module t;
     end
 
     begin
+      // A failed call from a post_randomize(), or of an object one detached, leaves its values
+      PostHolder h;
+      PostCallee n;
+      int result;
+      h = new;
+      for (int i = 0; i < 4; ++i) begin
+        result = h.randomize();
+        `checkd(result, 1);
+        `checkd(h.first.result, 0);
+        `checkd(h.next.v, 77);
+      end
+      n = h.next;
+      h.first.detach = 1;
+      result = h.randomize();
+      `checkd(result, 1);
+      `checkd(h.next == null, 1);
+      n.v = 16'd77;
+      n.bad = 1;
+      result = n.randomize();
+      `checkd(result, 0);
+      `checkd(n.v, 77);
+      h.first.holder = null;
+    end
+
+    begin
       // A failed call keeps what a callback run on the failure sets, and leaves an object a
       // callback detached
       FailHolder h;
@@ -1793,6 +2002,38 @@ module t;
         `checkd(result, 1);
       end
       o.reader.up = null;
+    end
+
+    begin
+      // randomize() with resizing an array, then a member object fails
+      InlineSized s;
+      int result;
+      s = new;
+      for (int i = 0; i < 4; ++i) begin
+        s.values = '{7'(i), 7'(i + 1)};
+        s.x = 7'(i + 50);
+        s.member.bad = 1;
+        result = s.randomize() with {
+          values.size() == 3;
+          x < 7'd40;
+        };
+        `checkd(result, 0);
+        `checkd(s.values.size(), 2);
+        `checkd(s.values[0], 7'(i));
+        `checkd(s.x, 7'(i + 50));
+        s.member.bad = 0;
+        result = s.randomize() with {values.size() == 3;};
+        `checkd(result, 1);
+        `checkd(s.values.size(), 3);
+        // Its own solve fails after the solve of sizes
+        s.values = '{7'(i), 7'(i + 1)};
+        s.bad = 1;
+        result = s.randomize();
+        `checkd(result, 0);
+        `checkd(s.values.size(), 2);
+        `checkd(s.values[0], 7'(i));
+        s.bad = 0;
+      end
     end
 
     $write("*-* All Finished *-*\n");
