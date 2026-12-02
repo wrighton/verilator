@@ -1059,6 +1059,9 @@ class AstConstraint final : public AstNode {
     // Constraint
     // @astgen op1 := itemsp : List[AstNodeConstraintItem]
     // @astgen op2 := classOrPackagep : Optional[AstNode<AstClassOrPackageRef|AstDot>]
+    // Of a constraint cloned from the class of a rand member object, the path of that object
+    // from the class it is cloned into
+    // @astgen op3 := objPathp : Optional[AstNodeExpr]
     string m_name;  // Name of constraint
     VBaseOverride m_baseOverride;  // BaseOverride (inital/final/extends)
     bool m_isExternDef = false;  // Extern prototype definition
