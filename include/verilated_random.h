@@ -107,12 +107,35 @@ public:
         }
         return m_elemNames[index];
     }
+    // The constant declaring the element of a scalar array at 'indices', one per dimension:
+    // of one dimension elementName(), else "<name>__Vs<8 hex digits of each>" joined by '_'
+    std::string elementName(const std::vector<IData>& indices) const {
+        if (indices.size() == 1) return elementName(indices[0]);
+        std::string result;
+        elementNameOf(result, m_name, indices, "__Vs");
+        return result;
+    }
     // Into resultr, "<name><tag><8 hex digits of index>"
     static void elementNameOf(std::string& resultr, const std::string& name, IData index,
                               const char* tag) {
         static const char* const s_digits = "0123456789abcdef";
         resultr = name + tag + "00000000";
         for (size_t i = resultr.size(); index; index >>= 4) resultr[--i] = s_digits[index & 0xf];
+    }
+    // Into resultr, "<name><tag>" and the 8 hex digits of each of indices, joined by '_'
+    static void elementNameOf(std::string& resultr, const std::string& name,
+                              const std::vector<IData>& indices, const char* tag) {
+        static const char* const s_digits = "0123456789abcdef";
+        resultr = name + tag;
+        resultr.reserve(resultr.size() + indices.size() * 9);
+        for (size_t level = 0; level < indices.size(); ++level) {
+            if (level) resultr += '_';
+            const size_t end = resultr.size() + 8;
+            resultr.append(8, '0');
+            for (IData index = indices[level], i = end; index; index >>= 4) {
+                resultr[--i] = s_digits[index & 0xf];
+            }
+        }
     }
     bool randModeIdxNone() const { return randModeIdx() == std::numeric_limits<unsigned>::max(); }
     void set(const std::string& idx, const std::string& val) const;
@@ -196,7 +219,7 @@ public:
     void emitSelect(std::ostream& s, const std::vector<IData>& indices,
                     const std::vector<size_t>& idxWidths) const {
         if (scalar()) {
-            s << elementName(indices[0]);
+            s << elementName(indices);
             return;
         }
         const size_t num_indices = idxWidths.size();
@@ -408,6 +431,8 @@ class VlRandomizerState VL_NOT_FINAL {
         IData m_index;  // Index of the element
     };
     std::map<std::string, GhostElem> m_ghostElems;
+    // Terms of elements of multi-dimensional scalar arrays, as elemTermAt returns them
+    std::unordered_set<std::string> m_elemTerms;
     // Terms of elements a constraint selects from a scalar array at an index the solver gives
     // (q[$] of a queue whose size is solved, or with a random offset), in order: each defined,
     // see emitDeclares, as the element terms of its index, the earlier ones' if at theirs, or
@@ -2088,6 +2113,14 @@ public:
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
     const std::string& elemTerm(const std::string& name, IData index);
+    // The term of the element of multi-dimensional scalar array 'name' at an index of each
+    // dimension, outermost first
+    template <typename... T_Indices>
+    const std::string& elemTerm(const std::string& name, IData index0, IData index1,
+                                T_Indices... indices) {
+        return elemTermAt(name, {index0, index1, static_cast<IData>(indices)...});
+    }
+    const std::string& elemTermAt(const std::string& name, const std::vector<IData>& indices);
     // The term of the element of scalar array 'name' at index term 'index' the solver gives
     const std::string& elemChain(const std::string& name, const std::string& index);
     // Declare array 'name' element by element, see elemTerm
