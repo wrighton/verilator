@@ -12881,6 +12881,9 @@ class AssertNfaVisitor final : public VNVisitor {
         // Of each, outermost first, its condition, not owned, and whether it is an accept_on,
         // else a reject_on
         std::vector<std::pair<AstNodeExpr*, bool>> aborts;
+        // Whether an implication before the aborts, if any, joined has an antecedent of several
+        // ticks
+        bool sequenceAntecedent = false;
     };
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
@@ -12957,8 +12960,9 @@ class AssertNfaVisitor final : public VNVisitor {
     // The antecedent, owned by the caller, of the implication of parts with the antecedents of
     // the implications of booleans in its consequent joined to its own, as `(a ##0 c) |-> q` for
     // `a |-> (c |-> q)` and `(a ##1 c) |-> q` for `a |=> (c |-> q)`, vacuous as either antecedent
-    // has no match (IEEE 1800-2023 16.12.7, 16.14.8), under the aborts also of booleans in fixed
-    // cycle delays, tick by tick, see booleanTicks; and in flatr the conditions of the aborts
+    // has no match (IEEE 1800-2023 16.12.7, 16.14.8), also of booleans in fixed cycle delays, as
+    // `(a ##0 (c ##1 d)) |-> q`, under the aborts tick by tick, see booleanTicks; and in flatr
+    // the conditions of the aborts
     // among them, nested at one point, which end an attempt of their operand on a tick a
     // condition holds, from its start (16.12.14). The implications under the aborts join as a
     // sequence, from the start of the aborts, of the conjunction of the antecedents of each tick,
@@ -12996,7 +13000,12 @@ class AssertNfaVisitor final : public VNVisitor {
             std::vector<AstNodeExpr*> condps;
             if (isBoolean(implp->lhsp())) {
                 condps.push_back(implp->lhsp()->cloneTreePure(false));
-            } else if (flatr.aborts.empty() || !booleanTicks(implp->lhsp(), condps)) {
+            } else if (flatr.aborts.empty()) {
+                // Before the aborts, it joins as the sequence
+                if (!isBooleanTicks(implp->lhsp())) break;
+                flatr.sequenceAntecedent = true;
+                condps.push_back(implp->lhsp()->cloneTreePure(false));
+            } else if (!booleanTicks(implp->lhsp(), condps)) {
                 for (AstNodeExpr* const condp : condps) {
                     if (condp) VL_DO_DANGLING(condp->deleteTree(), condp);
                 }
@@ -13060,6 +13069,19 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* const andp = new AstLogAnd{flp, lhsp, rhsp};
         andp->dtypeSetBit();
         return andp;
+    }
+    // Whether nodep is a sequence of booleans in cycle delays of a fixed number of ticks, see
+    // booleanTicks
+    static bool isBooleanTicks(const AstNodeExpr* nodep) {
+        if (isBoolean(nodep)) return true;
+        const AstSExpr* const sexprp = VN_CAST(nodep, SExpr);
+        const AstDelay* const delayp = sexprp ? VN_CAST(sexprp->delayp(), Delay) : nullptr;
+        if (!delayp || !VN_IS(delayp->lhsp(), Const) || delayp->isRangeDelay()
+            || delayp->throughoutp()) {
+            return false;
+        }
+        return (!sexprp->preExprp() || isBooleanTicks(sexprp->preExprp()))
+               && isBooleanTicks(sexprp->exprp());
     }
     // The ticks of a sequence of booleans in cycle delays of a fixed number of ticks, each the
     // conjunction of its booleans, a nullptr for a tick of none, appended to ticksr, owned by
@@ -14345,9 +14367,13 @@ class AssertNfaVisitor final : public VNVisitor {
             if (flatp) {
                 flatParts.triggerExprp = flatp;
                 flatParts.seqExprp = flatBodyp;
-                const bool grouped = !flat.aborts.empty()
-                                     && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep,
-                                                           disableExprp, false, nullptr, &flat);
+                // Also with an implication of an antecedent of several ticks joined, and no abort,
+                // after an outer antecedent of no wait of unbounded length
+                const bool grouped
+                    = (!flat.aborts.empty()
+                       || (flat.sequenceAntecedent && !hasUnboundedWait(parts.triggerExprp)))
+                      && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep, disableExprp,
+                                            false, nullptr, &flat);
                 VL_DO_DANGLING(flatp->deleteTree(), flatp);
                 if (grouped) return;
             }
