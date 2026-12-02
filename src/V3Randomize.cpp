@@ -991,23 +991,28 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (classp->user1()) markDerived(classp);
         }
     }
-    // Add the handles through which the constraints of classp select value members, or members
-    // of elements of arrays of class handles, and those through which they select array sizes
-    static void addSelectedHandles(const AstClass* classp,
-                                   std::unordered_set<const AstVar*>& elemHandlesr,
-                                   std::unordered_set<const AstVar*>& sizeHandlesr) {
-        for (AstNode* const memberp : classp->memberspList()) {
-            const AstConstraint* const constrp = VN_CAST(memberp, Constraint);
-            if (!constrp) continue;
-            constrp->foreach([&](const AstMemberRef* refp) {
+    // Add the handles through which the constraints of classp, and the inline constraints of its
+    // randomize() calls (IEEE 1800-2023 18.7), select value members, or members of elements of
+    // arrays of class handles, and those through which they select array sizes
+    void addSelectedHandles(const AstClass* classp,
+                            std::unordered_set<const AstVar*>& elemHandlesr,
+                            std::unordered_set<const AstVar*>& sizeHandlesr) const {
+        const auto addp = [&](const AstNode* nodep) {
+            nodep->foreach([&](const AstMemberRef* refp) {
                 if (isHandleElemMember(refp) || isValueMember(refp)) {
                     addSelectHandles(refp->fromp(), elemHandlesr);
                 }
             });
-            constrp->foreach([&](const AstCMethodHard* methodp) {
+            nodep->foreach([&](const AstCMethodHard* methodp) {
                 if (isMemberArraySize(methodp)) addSelectHandles(methodp->fromp(), sizeHandlesr);
             });
+        };
+        for (AstNode* const memberp : classp->memberspList()) {
+            if (const AstConstraint* const constrp = VN_CAST(memberp, Constraint)) addp(constrp);
         }
+        const auto withIt = m_inlineWithps.find(classp);
+        if (withIt == m_inlineWithps.end()) return;
+        for (const AstWith* const withp : withIt->second) addp(withp);
     }
     // Whether methodp is the size of an array selected as a member of an object
     static bool isMemberArraySize(const AstCMethodHard* methodp) {
