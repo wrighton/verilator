@@ -62,6 +62,12 @@ module t;
   function automatic void first();
     ++firstCalls;
   endfunction
+  // An item ending an operand of an 'and' whose other operand has matches of several lengths:
+  // of an attempt each tick, one thread a tick is at the item
+  int andCalls[5];
+  function automatic void andItem(int k);
+    ++andCalls[k];
+  endfunction
 
   // verilator lint_off SIDEEFFECT
   cover property (@(posedge clk) disable iff (done) a ##1 (b, fin(0)));
@@ -85,6 +91,15 @@ module t;
   else;
   assert property (@(posedge clk) ma ##[0:1] (mb, first()))
   else;
+  assert property (@(posedge clk) (1 ##1 (mb, andItem(0))) and ma [* 1: 2])
+  else;
+  assert property (@(posedge clk) disable iff (cyc < 0) (1 ##1 (mb, andItem(1))) and ma [* 1: 2])
+  else;
+  assert property (@(posedge clk) (ma ##1 (mb, andItem(2))) and ma [* 1: 3])
+  else;
+  // The end of the operand after a delay of two ticks, also as the right operand
+  cover property (@(posedge clk) (ma ##2 (mb, andItem(3))) and ma [* 1: 2]);
+  cover property (@(posedge clk) ma [* 1: 2] and (ma ##2 (mb, andItem(4))));
   // verilator lint_on SIDEEFFECT
 
   // Reference: the attempts of 'a ##1 b', the matches of 'a ##[1:2] b', 'a ##[1:3] b' and
@@ -103,9 +118,17 @@ module t;
     has = {has[2:0], as};
   end
   int mergedFirst = 0;
+  int reachedAnd = 0;
+  int reachedAndMa = 0;
+  int reachedAndMa2 = 0;
+  bit ppma = 0;
   bit pma = 0;
   always @(posedge clk) begin
     if (mb && (ma || pma)) ++mergedFirst;
+    if (mb && cyc > 0) ++reachedAnd;
+    if (mb && pma) ++reachedAndMa;
+    if (mb && ppma) ++reachedAndMa2;
+    ppma = pma;
     pma = ma;
     ma <= cyc % 2 == 0 || cyc % 5 == 1;
     mb <= cyc % 3 != 1;
@@ -114,6 +137,14 @@ module t;
     if (cyc == 50) begin
       `checkd(firstCalls, mergedFirst);
       `checkd(mergedFirst, 33);
+      `checkd(andCalls[0], reachedAnd);
+      `checkd(andCalls[1], reachedAnd);
+      `checkd(reachedAnd, 33);
+      `checkd(andCalls[2], reachedAndMa);
+      `checkd(reachedAndMa, 20);
+      `checkd(andCalls[3], reachedAndMa2);
+      `checkd(andCalls[4], reachedAndMa2);
+      `checkd(reachedAndMa2, 19);
     end
   end
 
