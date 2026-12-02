@@ -12880,9 +12880,6 @@ class AssertNfaVisitor final : public VNVisitor {
         // Of each, outermost first, its condition, not owned, and whether it is an accept_on,
         // else a reject_on
         std::vector<std::pair<AstNodeExpr*, bool>> aborts;
-        // Whether an implication before the aborts, if any, joined has an antecedent of several
-        // ticks
-        bool sequenceAntecedent = false;
     };
     // Lower a weak assertion or cover property to attempt groups, if they support it, taking
     // senTreep; false if not
@@ -13002,7 +12999,6 @@ class AssertNfaVisitor final : public VNVisitor {
             } else if (flatr.aborts.empty()) {
                 // Before the aborts, it joins as the sequence
                 if (!isBooleanTicks(implp->lhsp())) break;
-                flatr.sequenceAntecedent = true;
                 condps.push_back(implp->lhsp()->cloneTreePure(false));
             } else if (!booleanTicks(implp->lhsp(), condps)) {
                 for (AstNodeExpr* const condp : condps) {
@@ -14378,11 +14374,10 @@ class AssertNfaVisitor final : public VNVisitor {
             if (flatp) {
                 flatParts.triggerExprp = flatp;
                 flatParts.seqExprp = flatBodyp;
-                // Also with an implication of an antecedent of several ticks joined, and no abort,
-                // after an outer antecedent of no wait of unbounded length
+                // Also with implications joined and no abort, after an outer antecedent of no
+                // wait of unbounded length
                 const bool grouped
-                    = (!flat.aborts.empty()
-                       || (flat.sequenceAntecedent && !hasUnboundedWait(parts.triggerExprp)))
+                    = (!flat.aborts.empty() || !hasUnboundedWait(parts.triggerExprp))
                       && lowerAttemptGroups(assertp, flatParts, flatBodyp, senTreep, disableExprp,
                                             false, nullptr, &flat);
                 VL_DO_DANGLING(flatp->deleteTree(), flatp);
