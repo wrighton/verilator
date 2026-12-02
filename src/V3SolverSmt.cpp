@@ -2760,16 +2760,13 @@ class ConstraintExprVisitor final : public VNVisitor {
                 AstNodeExpr* const elemSelp = newSel(fl, nodep->fromp()->unlinkFrBack(), idxRefp);
                 elemSelp->user1(randArr);
 
-                // Get the result width for the reduction
-                const int resultWidth = nodep->dtypep()->width();
-                const VSigning resultSigning = nodep->dtypep()->numeric();
-
                 AstNode* perElemExprp = withp->exprp()->cloneTreePure(false);
                 if (AstLambdaArgRef* const rootRefp = VN_CAST(perElemExprp, LambdaArgRef)) {
                     if (rootRefp->index()) {
                         // item.index at root -> replace with loop variable, adjust width
                         AstVarRef* const loopRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
-                        perElemExprp = adjustWidth(fl, loopRefp, resultWidth, resultSigning);
+                        perElemExprp = adjustWidth(fl, loopRefp, rootRefp->width(),
+                                                   rootRefp->dtypep()->numeric());
                     } else {
                         // item at root -> replace with array element
                         perElemExprp = elemSelp->cloneTreePure(false);
@@ -2778,10 +2775,11 @@ class ConstraintExprVisitor final : public VNVisitor {
                 } else {
                     perElemExprp->foreach([&](AstLambdaArgRef* refp) {
                         if (refp->index()) {
-                            // item.index -> replace with loop variable, adjust width
+                            // item.index -> replace with loop variable, adjusted to the width the
+                            // parent expression was sized for, as an index of a select may be
                             AstVarRef* const loopRefp = new AstVarRef{fl, loopVarp, VAccess::READ};
-                            AstNode* const replacementp
-                                = adjustWidth(fl, loopRefp, resultWidth, resultSigning);
+                            AstNode* const replacementp = adjustWidth(fl, loopRefp, refp->width(),
+                                                                      refp->dtypep()->numeric());
                             refp->replaceWith(replacementp);
                         } else {
                             // item -> replace with array element
