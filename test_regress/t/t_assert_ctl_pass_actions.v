@@ -328,17 +328,17 @@ module t;
     tick_and_check(4, 5, 1, 4, 6);
 
     $assertvacuousoff;
-    tick_and_check(4, 6, 2);
+    tick_and_check(4, 6, 2, 4, 7);
     $assertpasson;
-    tick_and_check(5, 7, 3);
+    tick_and_check(5, 7, 3, 5, 8);
     $assertvacuousoff(0);
-    tick_and_check(5, 8, 4);
+    tick_and_check(5, 8, 4, 5, 9);
     $assertpasson(0);
-    tick_and_check(6, 9, 5);
+    tick_and_check(6, 9, 5, 6, 10);
     $assertvacuousoff(0, t);
-    tick_and_check(6, 10, 6);
+    tick_and_check(6, 10, 6, 6, 11);
     $assertpasson(0, t);
-    tick_and_check(7, 11, 7);
+    tick_and_check(7, 11, 7, 7, 12);
 
     // Exercise all 127 states of the maximal-length LFSR, and wrap around
     repeat (2 * 127) begin
