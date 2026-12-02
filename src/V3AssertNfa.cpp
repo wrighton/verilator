@@ -104,6 +104,9 @@ public:
     bool m_isMatch = false;
     // Temporal guards the vertex is checked against, owned by SvaGraph; IEEE 1800-2023 16.9.9
     std::vector<AstNodeExpr*> m_guardps;
+    // OWNED; of a ring of buildConsRepRangeTail, the repetition's operand, on which its threads go
+    // on, rather than the last of m_guardps, which also holds on the tick they match
+    AstNodeExpr* m_repGuardp = nullptr;
     // Nonzero for a ring-buffer vertex for ## delays.
     bool m_isFixedDelayRing = false;
     unsigned m_delayRingSize = 0;  // Number of ring slots. Range: max-min+1.
@@ -145,6 +148,7 @@ public:
     explicit SvaStateVertex(V3Graph* graphp)
         : V3GraphVertex{graphp} {}
     ~SvaStateVertex() override {
+        if (m_repGuardp) VL_DO_DANGLING(m_repGuardp->deleteTree(), m_repGuardp);
         if (m_delayRingClearCondp)
             VL_DO_DANGLING(m_delayRingClearCondp->deleteTree(), m_delayRingClearCondp);
         if (m_unboundedWaitCondp)
@@ -435,7 +439,12 @@ static AstNodeExpr* withoutMatchItemsp(AstNodeExpr* exprp) {
     // Inner ones first, as an outer one's statements are deleted with it
     for (auto it = itemps.rbegin(); it != itemps.rend(); ++it) {
         AstExprStmt* const itemp = *it;
-        itemp->replaceWith(itemp->resultp()->unlinkFrBack());
+        AstNodeExpr* const resultp = itemp->resultp()->unlinkFrBack();
+        if (itemp == exprp) {
+            exprp = resultp;
+        } else {
+            itemp->replaceWith(resultp);
+        }
         VL_DO_DANGLING(itemp->deleteTree(), itemp);
     }
     return exprp;
@@ -516,6 +525,8 @@ class SvaNfaBuilder final {
     AstNodeModule* const m_modp;  // Module to receive hoisted sampled-prop temps
     V3UniqueNames& m_propTempNames;  // Module-shared temp-var name source
     std::vector<AstNodeExpr*> m_temporalGuardStack;  // Guards active across nested temporal states
+    // Of buildConsRepRangeTail, the repetition's operand, see SvaStateVertex::m_repGuardp
+    AstNodeExpr* m_repGuardp = nullptr;
     // Outer abort conditions, AND-ed as !cond into inner abort edges
     // (IEEE 1800-2023 16.12.14 outer-wraps-inner).
     std::vector<AstNodeExpr*> m_outerAbortStack;
@@ -810,6 +821,7 @@ class SvaNfaBuilder final {
     SvaStateVertex* scopedCreateVertex() {
         SvaStateVertex* const vtxp = m_graph.createStateVertex();
         vtxp->m_guardps = m_temporalGuardStack;
+        if (m_repGuardp) vtxp->m_repGuardp = m_repGuardp->cloneTreePure(false);
         if (m_inUnboundedScope) vtxp->m_isUnbounded = true;
         if (m_markStrongPending) vtxp->m_strongPending = true;
         return vtxp;
@@ -1342,9 +1354,11 @@ private:
         // An empty match fused with g does not match (IEEE 1800-2023 16.9.2.1)
         const unsigned minN = std::max(getConstUInt(repp->countp()), fused ? 1U : 0U);
         const unsigned prefixN = fused ? minN - 1 : minN;
+        // The guard, a copy of g, runs none of its match items, which run where it matches
         AstNodeExpr* const guardp
             = fused ? fp->cloneTreePure(false)
-                    : new AstLogOr{flp, fp->cloneTreePure(false), gp->cloneTreePure(false)};
+                    : new AstLogOr{flp, fp->cloneTreePure(false),
+                                   withoutMatchItemsp(gp->cloneTreePure(false))};
         AstNodeExpr* const endp
             = fused ? new AstLogAnd{flp, fp->cloneTreePure(false), gp->cloneTreePure(false)}
                     : gp->cloneTreePure(false);
@@ -1359,6 +1373,8 @@ private:
                 new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true}, treep};
         }
         treep->dtypeSetBit();
+        VL_RESTORER(m_repGuardp);
+        if (!fused) m_repGuardp = fp;
         return buildFromLoweringTree(treep, startp, /*isTopLevelStep=*/true);
     }
 
@@ -5953,21 +5969,21 @@ private:
         return resultp;
     }
     // True if vtxp is the ring of a ranged delay of a boolean, of no other condition than the
-    // clear on a match, whose threads runMatchItemsOnce follows
+    // clear on a match and those of a throughout over it, whose threads runMatchItemsOnce follows
     static bool isItemRangeRing(const SvaStateVertex* vtxp) {
         return vtxp->m_delayRingSize && !vtxp->m_isFixedDelayRing && !vtxp->m_delayRingAdvanceCondp
-               && !vtxp->m_abortClearp && vtxp->m_guardps.empty()
-               && !vtxp->m_unboundedWaitCondp && !vtxp->m_isAndCombiner;
+               && !vtxp->m_abortClearp && !vtxp->m_unboundedWaitCondp && !vtxp->m_isAndCombiner;
     }
     // Whether a thread of the ring of a ranged delay vtxp is on a tick of its range, for the
     // entryp of a thread on this tick: one entering now, or on one of the m_delayRingSize - 1
-    // ticks before, not disabled since, as a register counts the ticks left
+    // ticks before, not disabled since, nor a condition of a throughout over the ring failing,
+    // as a register counts the ticks left
     AstNodeExpr* rangeThreadsp(LowerCtx& c, const SvaStateVertex* vtxp, AstNodeExpr* entryp) {
         AstVar* const leftp
             = new AstVar{c.flp, VVarType::MODULETEMP, m_names.get("ItemRangeLeft"), m_u32DTypep};
         leftp->lifetime(VLifetime::STATIC_EXPLICIT);
         m_modp->addStmtsp(leftp);
-        AstNodeExpr* const nonzerop
+        AstNodeExpr* nonzerop
             = new AstNeq{c.flp, regRead(c, leftp), newTypedConstp(c.flp, m_u32DTypep, 0)};
         AstNodeExpr* const nextp
             = new AstCond{c.flp, entryp->cloneTreePure(false),
@@ -5978,6 +5994,24 @@ private:
                                       newTypedConstp(c.flp, m_u32DTypep, 0)}};
         AstNodeStmt* stmtp
             = new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE}, nextp};
+        // A throughout ends the threads of the ring on a tick one of its conditions fails. Of
+        // that of buildConsRepRangeTail, they go on while the repetition's operand holds.
+        AstNodeExpr* const holdp = sampledConjunction(c.flp, vtxp->m_guardps);  // On the tick
+        // Of the threads going on from the tick
+        AstNodeExpr* continuep = holdp ? holdp->cloneTreePure(false) : nullptr;
+        if (vtxp->m_repGuardp) {
+            AstNodeExpr* const sp = sampledClone(vtxp->m_repGuardp);
+            continuep = continuep ? new AstLogAnd{c.flp, continuep, sp} : sp;
+        }
+        if (continuep) {
+            stmtp = new AstIf{c.flp, continuep, stmtp,
+                              new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE},
+                                               newTypedConstp(c.flp, m_u32DTypep, 0)}};
+        }
+        if (holdp) {
+            entryp = new AstLogAnd{c.flp, entryp, holdp->cloneTreePure(false)};
+            nonzerop = new AstLogAnd{c.flp, nonzerop, holdp};
+        }
         if (c.disableExprp) {
             stmtp = new AstIf{c.flp, c.disableExprp->cloneTreePure(false),
                               new AstAssignDly{c.flp, new AstVarRef{c.flp, leftp, VAccess::WRITE},
@@ -6099,7 +6133,15 @@ private:
                                             newTypedConstp(c.flp, stateVarp->dtypep(), 0)};
                     }
                 } else {
-                    continue;
+                    // Of the ring of a fixed delay, the threads leaving it on this tick, as
+                    // before a ranged delay of a lower bound of more than one tick: a cycle
+                    // consumed enters a register or such a ring
+                    UASSERT_OBJ(toVtxp->m_isFixedDelayRing && toVtxp->datap()->delayRingVarp,
+                                toVtxp, "Cycle consumed into no register nor delay ring");
+                    reachp = new AstNeq{
+                        c.flp, delayRingOutputCount(c, toVtxp),
+                        newTypedConstp(c.flp, toVtxp->datap()->delayRingLiveCountVarp->dtypep(),
+                                       0)};
                 }
                 reachIndex.emplace(toVtxp, reachps.size());
                 reachps.emplace_back(toVtxp, reachp);
