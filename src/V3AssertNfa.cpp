@@ -5378,8 +5378,15 @@ class SvaNfaLowering final {
         return new AstLogOr{flp, newOrTree(flp, beginIt, midIt), newOrTree(flp, midIt, endIt)};
     }
     static AstNodeExpr* addCountp(FileLine* const flp, AstNodeExpr* const totalCountp,
-                                  AstNodeExpr* const contributionp,
-                                  AstNodeExpr* const enablep = nullptr) {
+                                  AstNodeExpr* const contributionp, AstNodeExpr* enablep = nullptr,
+                                  const bool keepMatchItems = false) {
+        // A count runs no sequence match item of its condition, which the match or the
+        // rejection it counts runs (IEEE 1800-2023 16.10), unless it is what runs them
+        if (enablep && !keepMatchItems && hasMatchItems(enablep)) {
+            AstNodeExpr* const withoutp = withoutMatchItemsp(enablep);
+            VL_DO_DANGLING(enablep->deleteTree(), enablep);
+            enablep = withoutp;
+        }
         // contribution = enable ? contribution : 0;
         AstNodeExpr* const enabledContributionp
             = enablep ? new AstCond{flp, enablep, contributionp,
@@ -5389,11 +5396,12 @@ class SvaNfaLowering final {
         return new AstAdd{flp, totalCountp, enabledContributionp};
     }
     static AstNodeExpr* gateCheckedCountp(FileLine* const flp, AstNodeExpr* const countp,
-                                          AstNodeExpr*& overflowp, AstNodeExpr* const enablep) {
+                                          AstNodeExpr*& overflowp, AstNodeExpr* const enablep,
+                                          const bool keepMatchItems = false) {
         if (overflowp) {
             overflowp = new AstLogAnd{flp, enablep->cloneTreePure(false), overflowp};
         }
-        return addCountp(flp, nullptr, countp, enablep);
+        return addCountp(flp, nullptr, countp, enablep, keepMatchItems);
     }
     static AstNodeExpr* addCheckedCountp(FileLine* const flp, AstNodeExpr* const totalCountp,
                                          AstNodeExpr* const contributionp, AstNodeExpr*& overflowp,
@@ -7573,8 +7581,11 @@ private:
             sigs.threadFailCountp = newExactAbortFailCountp(c, sigs.threadFailCountp);
         if (sigs.matchCountp) {
             if (c.matchCondp) {
-                sigs.matchCountp = gateCheckedCountp(
-                    c.flp, sigs.matchCountp, sigs.matchCountOverflowp, sampledClone(c.matchCondp));
+                // A cover sequence's count of matches is what runs the sequence match items of
+                // the final condition; a cover property's pass gate runs them
+                sigs.matchCountp
+                    = gateCheckedCountp(c.flp, sigs.matchCountp, sigs.matchCountOverflowp,
+                                        sampledClone(c.matchCondp), !countAttempts);
             }
         }
         AstNodeExpr* vacuousCountp = nullptr;  // Vacuous successes this tick, before gating
@@ -13032,6 +13043,32 @@ class AssertNfaVisitor final : public VNVisitor {
         return true;
     }
 
+    // Rewrite in nodep, a property, a sequence match item (b, f()) of calls as b && (f(), 1),
+    // which runs them only on a match of b (IEEE 1800-2023 16.10), as the automaton evaluates
+    // the condition of a step on each tick an attempt reaches it, also where it does not hold
+    static void guardMatchItems(AstNodeExpr* nodep) {
+        std::vector<AstExprStmt*> itemps;
+        nodep->foreach([&](AstExprStmt* itemp) {
+            if (!itemp->matchItems() || !itemp->resultp()->isPure()) return;
+            if (VN_IS(itemp->resultp(), Const)) return;  // As (1, f()), runs on each attempt
+            // Of calls only: an assignment of a local variable holds its value from the match
+            for (const AstNode* stmtp = itemp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
+                if (stmtp->exists([](const AstNodeAssign*) { return true; })) return;
+            }
+            itemps.push_back(itemp);
+        });
+        for (AstExprStmt* const itemp : itemps) {
+            FileLine* const flp = itemp->fileline();
+            AstNodeExpr* const condp = itemp->resultp()->unlinkFrBack();
+            AstConst* const truep = new AstConst{flp, AstConst::BitTrue{}};
+            itemp->resultp(truep);
+            VNRelinker relinker;
+            itemp->unlinkFrBack(&relinker);
+            AstNodeExpr* const andp = new AstLogAnd{flp, condp, itemp};
+            andp->dtypeSetBit();
+            relinker.relink(andp);
+        }
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
@@ -13073,6 +13110,8 @@ class AssertNfaVisitor final : public VNVisitor {
             gotoPropertyEndNonCons(propp->propp());
         }
         reassociateRangePrefixes(propp->propp());
+        // A match item of calls runs only on a match of its sequence, see guardMatchItems
+        guardMatchItems(propp->propp());
         // Only the failures of an assertion without a pass action are seen
         if (const AstAssert* const passAssertp = VN_CAST(assertp, Assert)) {
             AstNodeExpr* bodyp = propp->propp();

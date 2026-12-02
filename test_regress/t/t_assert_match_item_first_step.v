@@ -31,10 +31,15 @@ module t;
     crc <= {crc[62:0], crc[63] ^ crc[2] ^ crc[0]};
   end
 
-  int calls[12];
+  int calls[17];
   int passes[5];
   int fails[5];
   int twin_passes[5];
+  int passes_later = 0;
+  int passes_next = 0;
+  int fails_next = 0;
+  int cover_hits = 0;
+  int fails_later = 0;
   int twin_fails[5];
   int attempts = 0;
   int attempts_b = 0;
@@ -44,7 +49,9 @@ module t;
   int attempts_bc = 0;
   int attempts_pb = 0;
   int attempts_pbc = 0;
+  int attempts_pab = 0;
   bit pb = 0;
+  bit pa = 0;
   function automatic bit fin(int k);
     ++calls[k];
     return 1;
@@ -70,8 +77,10 @@ module t;
       if (b && c) ++attempts_bc;
       if (pb) ++attempts_pb;
       if (pb && c) ++attempts_pbc;
+      if (pa && b) ++attempts_pab;
     end
     pb <= b;
+    pa <= a;
   end
 
   assert property (@(posedge clk) disable iff (cyc > 200) s_first(0))
@@ -101,6 +110,16 @@ module t;
   else;
   assert property (@(posedge clk) disable iff (cyc > 200) b |=> (1, fin(11)) ##1 a) ++passes[4];
   else ++fails[4];
+  // Of a later step, and of a conditioned first step, only where its condition holds
+  assert property (@(posedge clk) disable iff (cyc > 200) a ##1 (b, fin(12)))
+  else;
+  assert property (@(posedge clk) disable iff (cyc > 200) a ##1 (b, fin(13))) ++passes_later;
+  else ++fails_later;
+  assert property (@(posedge clk) disable iff (cyc > 200) (a, fin(14)) ##1 b)
+  else;
+  cover property (@(posedge clk) disable iff (cyc > 200) a ##1 (b, fin(15))) ++cover_hits;
+  assert property (@(posedge clk) disable iff (cyc > 200) a |=> (b, fin(16))) ++passes_next;
+  else ++fails_next;
   // Each operand runs its match item, also when both are of one sequence
   assert property (@(posedge clk) disable iff (cyc > 200) s_or or s_or)
   else;
@@ -132,6 +151,13 @@ module t;
     `checkd(calls[9], attempts_pb);
     `checkd(calls[10], attempts_pbc);
     `checkd(calls[11], attempts_pb);
+    `checkd(calls[12], attempts_pab);
+    `checkd(calls[13], attempts_pab);
+    `checkd(passes_later, attempts_pab);
+    `checkd(calls[14], attempts_a);
+    `checkd(calls[15], attempts_pab);
+    `checkd(cover_hits, attempts_pab);
+    `checkd(calls[16], attempts_pab);
     `checkd(calls_or, 2 * attempts);
     for (int i = 0; i < 5; ++i) begin
       `checkd(passes[i], twin_passes[i]);
