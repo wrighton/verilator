@@ -889,6 +889,9 @@ static void checkSvaGotoOrNonConsRep(T_Rep* nodep, const char* kind, AstNode* er
         // V3AssertNfa reports a nonconsecutive one where it does not lower it
         errp->v3warn(E_UNSUPPORTED, "Unsupported: zero min count in "s + kind
                                         + " repetition range (IEEE 1800-2023 16.9.2)");
+    } else if (!minConstp->isZero() && maxConstp->toSInt() == minConstp->toSInt()) {
+        // [->N:N] is [->N], and [=N:N] is [=N]
+        VL_DO_DANGLING(nodep->maxCountp()->unlinkFrBack()->deleteTree(), maxConstp);
     }
 }
 void V3AssertCommon::checkSvaRepetition(AstSGotoRep* nodep, AstNode* errp) {
@@ -1375,37 +1378,6 @@ V3AssertDrawsPure::~V3AssertDrawsPure() {
     VIsCached::clearCacheTree();
 }
 
-// Key equality for the delayed value maps. AstNode::sameTree is not enough, as
-// AstVar::sameNode compares only names, and before V3Begin distinct variables in
-// different scopes (e.g. generate blocks) can have the same name.
-struct SameTreeAndVars final {
-    static std::vector<const AstVar*> varps(const AstNode& node) {
-        std::vector<const AstVar*> varps;
-        node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
-        return varps;
-    }
-    template <typename T_Node>
-    bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
-        return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
-    }
-};
-template <typename T_Node, typename T_Value>
-using SameTreeAndVarsMap
-    = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
-
-void V3AssertCommon::removeActualReductions(const std::vector<AstNodeExpr*>& actualps) {
-    // V3Width reduces a reference to an untyped formal argument used as a boolean, as its type is
-    // only known from the actual argument (IEEE 1800-2023 16.8). A sequence or property
-    // instance is not an operand of a reduction, and for any other single-bit actual argument the
-    // reduction is an identity.
-    for (AstNodeExpr* const actualp : actualps) {
-        AstRedOr* const redOrp = VN_CAST(actualp->firstAbovep(), RedOr);
-        if (!redOrp || actualp->width() != 1) continue;
-        redOrp->replaceWith(actualp->unlinkFrBack());
-        VL_DO_DANGLING(redOrp->deleteTree(), redOrp);
-    }
-}
-
 AstNode* V3AssertCommon::checkSvaUnboundedActuals(
     AstNode* nodep, const std::unordered_map<const AstVar*, AstNodeExpr*>& portMap,
     AstNode* instp) {
@@ -1568,6 +1540,19 @@ AstNode* V3AssertCommon::relinkSvaInstanceBody(AstNode* bodyp, const AstSchemaRe
         VL_DO_DANGLING(refp->deleteTree(), refp);
     });
     return bodyp;
+}
+
+void V3AssertCommon::removeActualReductions(const std::vector<AstNodeExpr*>& actualps) {
+    // V3Width reduces a reference to an untyped formal argument used as a boolean, as its type is
+    // only known from the actual argument (IEEE 1800-2023 16.8). A sequence or property
+    // instance is not an operand of a reduction, and for any other single-bit actual argument the
+    // reduction is an identity.
+    for (AstNodeExpr* const actualp : actualps) {
+        AstRedOr* const redOrp = VN_CAST(actualp->firstAbovep(), RedOr);
+        if (!redOrp || actualp->width() != 1) continue;
+        redOrp->replaceWith(actualp->unlinkFrBack());
+        VL_DO_DANGLING(redOrp->deleteTree(), redOrp);
+    }
 }
 
 void V3AssertCommon::lowerSvaLocalVarInits(
@@ -1868,6 +1853,24 @@ AstNodeStmt* V3AssertCommon::cloneAction(AstNodeStmt* const actionp, V3UniqueNam
     for (AstNode* const nodep : declps) nodep->unlinkFrBack()->deleteTree();
     return clonep;
 }
+
+// Key equality for the delayed value maps. AstNode::sameTree is not enough, as
+// AstVar::sameNode compares only names, and before V3Begin distinct variables in
+// different scopes (e.g. generate blocks) can have the same name.
+struct SameTreeAndVars final {
+    static std::vector<const AstVar*> varps(const AstNode& node) {
+        std::vector<const AstVar*> varps;
+        node.foreach([&](const AstVarRef* refp) { varps.push_back(refp->varp()); });
+        return varps;
+    }
+    template <typename T_Node>
+    bool operator()(VNRef<T_Node> ar, VNRef<T_Node> br) const {
+        return ar.get().sameTree(&br.get()) && varps(ar.get()) == varps(br.get());
+    }
+};
+template <typename T_Node, typename T_Value>
+using SameTreeAndVarsMap
+    = std::unordered_map<VNRef<T_Node>, T_Value, std::hash<VNRef<T_Node>>, SameTreeAndVars>;
 
 //######################################################################
 // AssertDeFutureVisitor
@@ -4090,10 +4093,8 @@ class AssertVisitor final : public VNVisitor {
         }
         // Begin the matured instances whose leading clock occurred since they matured, in
         // their order
-        AstCMethodHard* const frontp
-            = new AstCMethodHard{flp, rd(clkQp), VCMethod::ARRAY_AT,
-                                 new AstConst{flp, AstConst::WidthedValue{}, 32, 0}};
-        frontp->dtypeFrom(u64p);
+        AstQueueSel* const frontp
+            = new AstQueueSel{flp, rd(clkQp), new AstConst{flp, AstConst::WidthedValue{}, 32, 0}};
         AstLoop* const beginLoopp = new AstLoop{flp};
         beginLoopp->addStmtsp(new AstLoopTest{
             flp, beginLoopp,
@@ -4381,7 +4382,6 @@ class AssertVisitor final : public VNVisitor {
             }
             iterateAndNextNull(nodep->passsp());
         }
-        iterateAndNextNull(nodep->passsp());
         AstSenTree* sentreep = nodep->sentreep();
         AstSenTree* procClockp = nullptr;  // Leading clock of a procedural assertion
         // Clocking the actions of a concurrent assertion, not a property expression, whose
@@ -4508,13 +4508,16 @@ class AssertVisitor final : public VNVisitor {
             } else if (!v3Global.opt.coverageUser()) {
                 // Without coverage collection, only the pass statement runs, gated as the pass
                 // action of an assertion is (IEEE 1800-2023 16.14.3); with none, or without
-                // assertions, nothing does
-                if (!passsp || !v3Global.opt.assertOn()) {
+                // assertions, nothing does, other than, with assertions, the subroutine calls of
+                // its sequence match items (16.11)
+                const bool matchItems = nodep->propp()->exists(
+                    [](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
+                if (!v3Global.opt.assertOn() || (!passsp && !matchItems)) {
                     // A deferred pass statement is still checked, as with assertions on
                     AstNodeFTaskRef* refp;
                     if (passsp && deferred) checkObservedDeferredAction(passsp, refp);
                     selfDestruct = true;
-                } else {
+                } else if (passsp) {
                     if (deferred) passsp = newObservedDeferredAction(flp, passsp, nodep);
                     if (actionSenTreep && !nodep->nfaLowered() && !passPast) {
                         passsp = newReactiveAction(nodep, actionSenTreep, passsp);
@@ -5481,12 +5484,6 @@ class AssertVisitor final : public VNVisitor {
                 stmtsp);
         }
         if (stmtsp) {
-            stmtsp->foreachAndNext([](AstNodeVarRef* const refp) {
-                // References inside action blocks shouldn't be implicitly sampled
-                // m_passsp/m_failsp have been already visited once and refs explicitly sampled
-                // are handled already
-                refp->user2(1);
-            });
             nodep->replaceWith(stmtsp);
         } else {
             nodep->unlinkFrBack();
@@ -5558,6 +5555,9 @@ class AssertVisitor final : public VNVisitor {
         exprsp->foreachAndNext([&](AstVarRef* refp) {
             AstVar* const varp = refp->varp();
             if (!varp->isFuncLocal()) return;
+            // Other static variables are read when shown (V3Begin moves them out of the
+            // subroutine)
+            if (!varp->isIO() && varp->lifetime().isStatic()) return;
             AstVar*& shadowpr = shadowps[varp];
             if (!shadowpr) {
                 shadowpr = new AstVar{fl, VVarType::MODULETEMP, prefix + "_" + varp->name(),
