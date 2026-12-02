@@ -1,0 +1,11 @@
+[5] %Error: t_assert_fail_attempts_default.v:38: Assertion failed in t: 'assert' failed.
+-Info: t/t_assert_fail_attempts_default.v:38: Verilog $stop, ignored due to +verilator+error+limit
+[15] %Error: t_assert_fail_attempts_default.v:32: Assertion failed in t: 'assert' failed.
+[15] %Error: t_assert_fail_attempts_default.v:32: Assertion failed in t: 'assert' failed.
+[15] %Error: t_assert_fail_attempts_default.v:18: Assertion failed in t.u_sub.chk: chk failed in t.u_sub.chk
+[15] %Error: t_assert_fail_attempts_default.v:18: Assertion failed in t.u_sub.chk: chk failed in t.u_sub.chk
+[15] %Error: t_assert_fail_attempts_default.v:19: Assertion failed in t.u_sub.dflt: 'assert' failed.
+[15] %Error: t_assert_fail_attempts_default.v:19: Assertion failed in t.u_sub.dflt: 'assert' failed.
+[35] %Error: t_assert_fail_attempts_default.v:18: Assertion failed in t.u_sub.chk: chk failed in t.u_sub.chk
+[35] %Error: t_assert_fail_attempts_default.v:19: Assertion failed in t.u_sub.dflt: 'assert' failed.
+*-* All Finished *-*
