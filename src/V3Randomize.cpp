@@ -463,6 +463,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(funcRefp), funcRefp);
         }
         funcRefps.clear();
+        // After the edits of the references above, which it is not one of
+        cloneConstrp->objPathp(buildMemberRefChain(rootVarRefp, newPath));
 
         // Add constraint directly to the target class
         targetClassp->addMembersp(cloneConstrp);
@@ -574,7 +576,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstConstraint* nodep) override {
         VL_RESTORER(m_constraintClassp);
         m_constraintClassp = m_classp;
-        iterateChildrenConst(nodep);
+        // Not the path of a cloned constraint's object, which it does not read
+        iterateAndNextConstNull(nodep->itemsp());
+        iterateAndNextConstNull(nodep->classOrPackagep());
     }
     void visit(AstNodeStmt* nodep) override {
         VL_RESTORER(m_stmtp);
@@ -2844,7 +2848,9 @@ class RandomizeVisitor final : public VNVisitor {
     void visit(AstConstraint* nodep) override {
         VL_RESTORER(m_constraintp);
         m_constraintp = nodep;
-        iterateChildren(nodep);
+        // Not the path of a cloned constraint's object, which it does not read
+        iterateAndNextNull(nodep->itemsp());
+        iterateAndNextNull(nodep->classOrPackagep());
     }
     void visit(AstCMethodHard* nodep) override {
         iterateChildren(nodep);
