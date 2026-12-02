@@ -67,7 +67,8 @@ module t (
     @(negedge clk) begin
       `checkd(fixed_fail, 1);
       `checkd(range_fail, 1);
-      `checkd(negated_pass, 1);
+      // The three attempts in the delay and the one starting on the drop
+      `checkd(negated_pass, 4);
       `checkd(negated_cover, 1);
       `checkd(disabled_fail, 0);
       drop_tag = 0;
