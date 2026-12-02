@@ -1617,6 +1617,11 @@ class SvaNfaBuilder final {
 
     BuildResult buildAbortOn(AstNodeExpr* condp, AstNodeExpr* bodyp, SvaStateVertex* entryVtxp,
                              VAbortKind kind, FileLine* flp, bool isTopLevelStep) {
+        // An implication after a range of cycle delays in the body
+        const bool rangedAntecedent = bodyp->exists([](const AstImplication* implp) {
+            return implp->lhsp()->exists(
+                [](const AstDelay* delayp) { return delayp->isRangeDelay(); });
+        });
         // Snapshot pre-body vertices/edges so post-build diff yields the body's sub-NFA.
         std::unordered_set<const V3GraphVertex*> preExisting;
         std::unordered_set<const V3GraphEdge*> preEdges;
@@ -1675,9 +1680,77 @@ class SvaNfaBuilder final {
         // !condp, so the edge carries !$sampled(abort-fire).
         SvaStateVertex* const rejectSinkp = m_graph.createStateVertex();
         rejectSinkp->m_isRejectSink = true;
-        for (SvaStateVertex* const srcp : abortSources)
+        // A source linked on the same tick only from the entry, or from sources so linked, holds
+        // only the attempt starting on the tick, as they do, so is not rejected again where they
+        // reject it; resolve the sources in an order of their links. Other sources may hold
+        // several attempts in one thread, which each of their linked sources counts. Each pass
+        // resolves a source or ends, so it takes at most as many passes as the sources, the
+        // states of one property under the abort, each visiting their edges once: quadratic
+        // in those few states only, as a graph that may loop has no order to take instead. Not
+        // over a throughout on a delay ring, whose guard drops the attempts on the ring before
+        // it starts, nor over an implication after a range of cycle delays, whose consequents
+        // of one attempt start on several ticks; the second rejection of the starting attempt
+        // stands for those it misses there (known limit).
+        const bool throughoutRing
+            = std::any_of(abortSources.begin(), abortSources.end(),
+                          [](const SvaStateVertex* vp) {
+                              return vp->m_delayRingSize && !vp->m_throughoutConds.empty();
+                          })
+              || rangedAntecedent;
+        std::unordered_set<const SvaStateVertex*> covered;
+        std::unordered_set<const SvaStateVertex*> starting{entryVtxp};
+        std::unordered_set<const SvaStateVertex*> unresolved{abortSources.begin(),
+                                                             abortSources.end()};
+        std::vector<SvaStateVertex*> pending = abortSources;
+        if (!throughoutRing) V3Stats::addStatSum("Assertions, NFA abort sources resolved", 1);
+        for (bool progress = !throughoutRing; progress && !pending.empty();) {
+            progress = false;
+            std::vector<SvaStateVertex*> later;
+            for (SvaStateVertex* const srcp : pending) {
+                bool ready = true;
+                bool onlyCovered = !srcp->m_delayRingSize;
+                bool anyIn = false;
+                for (const V3GraphEdge& edger : srcp->inEdges()) {
+                    const SvaTransEdge& tedger = static_cast<const SvaTransEdge&>(edger);
+                    const SvaStateVertex* const fromp
+                        = static_cast<const SvaStateVertex*>(tedger.fromVtxp());
+                    if (fromp == srcp) {
+                        // A thread staying on it from the tick before
+                        if (tedger.m_consumesCycle) onlyCovered = false;
+                        continue;
+                    }
+                    anyIn = true;
+                    if (tedger.m_consumesCycle || fromp->m_delayRingSize
+                        || preEdges.count(&edger)) {
+                        onlyCovered = false;
+                        continue;
+                    }
+                    if (unresolved.count(fromp)) {
+                        ready = false;
+                        break;
+                    }
+                    if (!covered.count(fromp) || !starting.count(fromp)) onlyCovered = false;
+                }
+                if (!ready) {
+                    later.push_back(srcp);
+                    continue;
+                }
+                progress = true;
+                unresolved.erase(srcp);
+                if (anyIn && onlyCovered) {
+                    covered.insert(srcp);
+                    starting.insert(srcp);
+                } else if (!chainAccountsSource(srcp, preEdges)) {
+                    addAbortRejectEdge(srcp, rejectSinkp, condp, flp);
+                    covered.insert(srcp);
+                }
+            }
+            pending = later;
+        }
+        for (SvaStateVertex* const srcp : pending) {
             if (!chainAccountsSource(srcp, preEdges))
                 addAbortRejectEdge(srcp, rejectSinkp, condp, flp);
+        }
         AstNodeExpr* finalCondp = bodyResult.finalCondp;
         if (finalCondp) {
             if (finalCondp->backp()) finalCondp = finalCondp->cloneTreePure(false);
