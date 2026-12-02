@@ -3455,7 +3455,69 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     Witness witness = std::move(m_ug2.loThreshWitnesses.back());
     m_ug2.loThreshWitnesses.pop_back();
     writeBackWitness(witness);
+    // A large space's cells are too large to enumerate, so its samples are the solver's choice
+    // in one cell, not a uniform draw (IEEE 1800-2023 18.5.9), which takes the branches of a
+    // chain of guards far from their shares of the solutions. The chains' variables are spread
+    // again, which draws each chain by those shares, the others kept.
+    if (m_ug2.isLargeSpace && (!m_spreadGuards.empty() || !m_rowGuards.empty())) {
+        respreadChains(rngr, sess, uniqueExprs, witness);
+    }
     return true;
+}
+
+// The variables of the chains of guards (see spread_guard, spread_row_guard): their selectors
+// and targets. A chain is described only while no constraint couples its variables to another
+// (see SpreadCoupling), so they are a part of the space independent of the rest.
+std::set<std::string> VlRandomizerState::chainVarNames() const {
+    std::unordered_set<const void*> chainps;
+    for (const FastConstraint& guard : m_spreadGuards) chainps.insert(guard.datap);
+    for (const FastConstraint& target : m_spreadConstraints) {
+        if (target.guard != -1) chainps.insert(target.datap);
+    }
+    for (const FastConstraint& guard : m_rowGuards) chainps.insert(guard.base);
+    for (const FastConstraint& target : m_rowTargets) chainps.insert(target.base);
+    std::set<std::string> names;
+    for (const auto& var : m_vars) {
+        if (chainps.count(var.second->VlRandomVar::datap(0))) names.insert(var.first);
+    }
+    return names;
+}
+
+// Spread again the variables of the chains of guards (see chainVarNames), the others kept at the
+// values of witness, which they take
+void VlRandomizerState::respreadChains(VlRNG& rngr, VlSolverSession& sess,
+                                       const std::vector<std::string>& uniqueExprs,
+                                       const Witness& witness) VL_REQUIRES(sess.m_mutex) {
+    const std::set<std::string> chainNames = chainVarNames();
+    std::set<std::string> kept;
+    for (const auto& var : m_vars) {
+        if (!chainNames.count(var.first)) kept.insert(var.first);
+    }
+    VlSolverTxn txn{sess};
+    if (!txn.ok()) return;
+    std::iostream& os = sess.os();
+    os << "(set-option :produce-models true)\n";
+    os << "(set-option :produce-unsat-assumptions true)\n";
+    emitFlat(os, uniqueExprs);
+    for (const std::string& name : kept) {
+        const auto it = witness.find(name);
+        if (it == witness.end()) continue;
+        for (const auto& elem : it->second) {
+            os << "(assert (= ";
+            m_vars.at(name)->emitElement(os, elem.first);
+            os << ' ' << elem.second << "))\n";
+        }
+    }
+    os << "(check-sat)\n";
+    // The witness stands if the spreading cannot start, as it does if the spreading fails
+    if (sess.readStatus() != VlSolverStatus::SAT || !applyModel(sess)) {
+        m_spreadFailed = true;
+        return;
+    }
+    sess.holdReplies(true);
+    solveDiversity(rngr, sess, &kept, &uniqueExprs);
+    m_spreadFailed |= sess.failed();
+    sess.holdReplies(false);
 }
 
 void VlRandomizerState::writeBackWitness(const Witness& witness) {
@@ -4308,17 +4370,19 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     std::unordered_map<const void*, FastTarget> targets;
     const bool large = terms.size() > diversityLargeTerms;
     // Of the selector of each chain of guards (see spread_guard), its value drawn first, by
-    // the share of the solutions of each branch, when spreading many terms
+    // the share of the solutions of each branch, whatever the number of terms: the part of a
+    // space too large for UniGen2 holding a chain is spread however few they are (see unigen2)
     std::unordered_map<const void*, QData> tiedGuards;
     // Of each row chain (see spread_row_guard), its selector tied and the targets of its row
     RowTies rowTies;
-    if (large && (!m_spreadGuards.empty() || !m_rowGuards.empty())) {
+    if (!m_spreadGuards.empty() || !m_rowGuards.empty()) {
+        // The constraints of the branches drawn hold together, so each one's targets are tied
         std::unordered_map<const void*, FastTarget> unguarded;
-        fastTargets(unguarded, large, nullptr);
+        fastTargets(unguarded, true, nullptr);
         if (!m_spreadGuards.empty()) {
             drawGuards(rngr, terms, unguarded, tiedGuards);
             const std::vector<bool> active = activeGuards(tiedGuards);
-            fastTargets(targets, large, &active);
+            fastTargets(targets, true, &active);
             // The variables the picks of dists of the branches taken hold are not tied
             std::unordered_set<const void*> held;
             for (const FastConstraint& constraint : m_spreadConstraints) {
