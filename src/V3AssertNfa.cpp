@@ -4610,8 +4610,9 @@ public:
         resetScope();
 
         SvaStateVertex* bodyEntryp = trigVtxp;
+        SvaStateVertex* delayVtxp = nullptr;
         if (!isOverlapped) {
-            SvaStateVertex* const delayVtxp = m_graph.createStateVertex();
+            delayVtxp = m_graph.createStateVertex();
             m_graph.addClockedEdge(trigVtxp, delayVtxp);
             bodyEntryp = delayVtxp;
         }
@@ -4625,6 +4626,14 @@ public:
         m_atSeqEnd = m_atSeqEnd && m_wantBoolLeaf;
         VL_RESTORER(m_attemptRootp);
         if (!isFollowedBy && fixedLength(antExprp) >= 0) m_attemptRootp = bodyExprp;
+        // The consequent of a followed-by `#=#`, as of s_nexttime, must be evaluated, so one to
+        // start on the tick after a match on the last tick is pending at the end of simulation,
+        // as that tick does not exist (IEEE 1800-2023 16.12.9, 16.12.10). Not that of `|=>`,
+        // whose antecedent `s ##1 1` does not match there (16.12.7).
+        if (delayVtxp && isFollowedBy && !m_noEosFailure && !m_isNegated) {
+            delayVtxp->m_strongPending = true;
+            delayVtxp->m_pendingAttemptThreads = true;
+        }
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
     }
 
@@ -6124,6 +6133,10 @@ private:
         // The register of each value read of a register, see newAttemptRegp
         std::unordered_map<const AstVar*, AstVar*> regps{};
         AstVar* killedp = nullptr;  // Whether an $assertkill came, if the design has one
+        // The followed-by whose consequent, to start on the next tick, fails the attempt at the
+        // end of simulation, and the register of the attempt waiting for it
+        const SvaAttemptNode* eosNodep = nullptr;
+        AstVar* eosRegp = nullptr;
     };
     AstVar* newAttemptVar(AttemptCtx& a, AstNodeDType* dtypep) {
         AstVar* const varp = new AstVar{a.c.flp, VVarType::MODULETEMP,
@@ -6551,6 +6564,7 @@ private:
             AstVar* const regp = newAttemptRegp(a, m_modp->findBitDType());
             setAttemptRegp(a, regp, consStartp);
             consStartp = new AstVarRef{flp, regp, VAccess::READ};
+            if (&node == a.eosNodep) a.eosRegp = a.regps.at(regp);
         }
         AttemptEvents events
             = lowerAttempt(a, *node.lhsp, startOffset + node.antLen + node.delay, consStartp);
@@ -6580,6 +6594,7 @@ private:
             AstVar* const regp = newAttemptRegp(a, m_modp->findBitDType());
             setAttemptRegp(a, regp, consStartp);
             consStartp = new AstVarRef{flp, regp, VAccess::READ};
+            if (&node == a.eosNodep) a.eosRegp = a.regps.at(regp);
         }
         AttemptEvents events = lowerAttempt(a, *node.lhsp, startOffset + node.delay, consStartp);
         // Nonvacuous with its antecedent if its consequent is (16.14.8 h-k)
@@ -7957,7 +7972,7 @@ private:
 public:
     // Lower a property per attempt: each operand of it resolves within a fixed number of ticks
     // of the attempt start, so its attempts in flight are kept as vectors by start tick.
-    SignalSet lowerAttempts(const AstNodeCoverOrAssert* const assertp, const SvaAttemptNode& tree,
+    SignalSet lowerAttempts(AstNodeCoverOrAssert* const assertp, const SvaAttemptNode& tree,
                             AstSenTree* const senTreep, AstNodeExpr* const disableExprp) {
         FileLine* const flp = assertp->fileline();
         const std::string baseName = m_names.get("");
@@ -7983,6 +7998,21 @@ public:
         const int width = std::max(tree.latency + 1, 2);
         AttemptCtx a{c, width, m_modp->findBitDType(width, width, VSigning::UNSIGNED),
                      baseName + "__t"};
+        // An assertion's attempt waiting for the consequent of a followed-by, as s_nexttime, to
+        // start on the next tick decides as that consequent does, where only implications
+        // enclose it, and fails at the end of simulation, as that tick does not exist (IEEE
+        // 1800-2023 16.12.9, 16.12.10); a consequent deciding on its first tick has no other
+        // obligation pending there
+        const SvaAttemptNode* eosNodep = &tree;
+        while (eosNodep->kind == SvaAttemptNode::Kind::IMPLICATION && !eosNodep->followedBy
+               && eosNodep->lhsp) {
+            eosNodep = eosNodep->lhsp.get();
+        }
+        if (VN_IS(assertp, Assert) && eosNodep->kind == SvaAttemptNode::Kind::IMPLICATION
+            && eosNodep->followedBy && eosNodep->delay && eosNodep->lhsp
+            && !eosNodep->lhsp->latency) {
+            a.eosNodep = eosNodep;
+        }
         // Attempts start while the assertion is on, and not disabled
         AstVar* const okVarp
             = newAttemptTempp(a, disableExprp ? static_cast<AstNodeExpr*>(new AstLogNot{
@@ -8004,6 +8034,16 @@ public:
         m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, a.combsp));
         if (a.regsp) addStateAlways(c, a.regsp, a.clearsp);
         emitKillAckNba(c);
+        if (a.eosRegp) {
+            AstCExpr* const assertOnp
+                = new AstCExpr{flp, AstCExpr::Pure{}, "vlSymsp->_vm_contextp__->assertOn()", 1};
+            assertOnp->assertCtl(true);
+            m_modp->addStmtsp(new AstFinal{
+                flp, new AstIf{flp,
+                               new AstLogAnd{flp, assertOnp,
+                                             new AstVarRef{flp, a.eosRegp, VAccess::READ}},
+                               newFinalFailp(assertp)}});
+        }
         V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
         V3Stats::addStatSum("Assertions, NFA per-attempt register bits", a.regBits);
 
