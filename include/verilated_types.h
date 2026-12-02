@@ -1110,279 +1110,6 @@ void vl_with_each_assoc(const T_Map& map, bool reverse, T_Body body) {
     }
 }
 
-// Type-erased backing storage for VlDeque
-class VlDequeImpl final {
-public:
-    using size_type = std::size_t;
-    using difference_type = std::ptrdiff_t;
-    struct Ops final {
-        void (*construct)(void*);
-        void (*copyConstruct)(void*, const void*);
-        void (*moveConstruct)(void*, void*);
-        void (*copyAssign)(void*, const void*);
-        void (*moveAssign)(void*, void*);
-        void (*destroy)(void*);
-    };
-
-private:
-    struct VlBlock final {
-        const size_type m_elementSize;  // Element size in bytes
-        const size_type m_capacity;  // Elements per block
-        unsigned char* const m_storagep;  // Aligned elements storage
-
-        static VlBlock* construct(size_type elementSize, size_type elementAlignment,
-                                  size_type capacity);
-        static void destroy(VlBlock* blockp);
-
-    private:
-        VlBlock(size_type elementSize, size_type capacity, unsigned char* storagep);
-        VlBlock(const VlBlock&) = delete;
-        ~VlBlock() = default;
-    };
-
-public:
-    class iterator final {
-        friend class VlDequeImpl;
-        VlBlock* const* m_blockpp = nullptr;  // Current block
-        unsigned char* m_currentp = nullptr;  // Current element address
-        iterator(VlBlock* const* blockpp, unsigned char* currentp)
-            : m_blockpp{blockpp}
-            , m_currentp{currentp} {}
-
-    public:
-        iterator() = default;
-        void* datap() const VL_PURE { return m_currentp; }
-        iterator& operator++();
-        iterator& operator--();
-        iterator& operator+=(difference_type offset);
-        difference_type operator-(const iterator& rhs) const;
-        bool operator==(const iterator& rhs) const {
-            return m_blockpp == rhs.m_blockpp && m_currentp == rhs.m_currentp;
-        }
-    };
-
-private:
-    static constexpr size_type INITIAL_MAP_CAPACITY = 8;
-    static constexpr size_type BLOCK_BYTES = 512;
-    size_type m_elementSize;  // Element size in bytes
-    size_type m_elementAlignment;  // Element alignment in bytes
-    size_type m_blockSizeLog2;  // Log2 of the number of elements per block
-    const Ops* m_opsp;  // Element operations
-    VlBlock** m_blocksp = nullptr;  // Array of blocks
-    size_type m_mapCapacity = 0;  // Size of m_blocksp
-    size_type m_allocatedBlocks = 0;  // Allocated blocks
-    size_type m_firstBlock = 0;  // First allocated and used block
-    size_type m_frontOffset = 0;  // Offset of the first used slot in its block
-    size_type m_size = 0;  // Used slots
-
-    size_type blockSize() const { return size_type{1} << m_blockSizeLog2; }
-    size_type blockIndex(size_type slot) const { return m_firstBlock + (slot >> m_blockSizeLog2); }
-    unsigned char* slotp(size_type index) const;
-    void reserveMap(bool atFront, size_type blocks = 1);
-    void ensureBackSlot(size_type slots = 1);
-    void ensureFrontSlot();
-    void swap(VlDequeImpl& rhs) noexcept;
-
-public:
-    VlDequeImpl(size_type elementSize, size_type elementAlignment, const Ops& ops);
-    VlDequeImpl(const VlDequeImpl& rhs);
-    VlDequeImpl(VlDequeImpl&& rhs) noexcept;
-    ~VlDequeImpl();
-    template <typename T_Value, typename T_Iterator>
-    void assign(T_Iterator begin_it, T_Iterator end_it) {
-        const size_type new_size = std::distance(begin_it, end_it);
-        clear(new_size);
-        ensureBackSlot(new_size);
-        for (; begin_it != end_it; ++begin_it) {
-            new (slotp(m_size)) T_Value(*begin_it);
-            ++m_size;
-        }
-    }
-    VlDequeImpl& operator=(const VlDequeImpl& rhs);
-    VlDequeImpl& operator=(VlDequeImpl&& rhs) noexcept;
-    size_type size() const { return m_size; }
-    bool empty() const { return !m_size; }
-    void clear(size_type keep_slots = 1);
-    void* at(size_type index) { return slotp(index); }
-    const void* at(size_type index) const { return slotp(index); }
-    void push_front(const void* valuep);
-    void push_front_move(void* valuep);
-    void push_back(const void* valuep);
-    void push_back_move(void* valuep);
-    void pop_front();
-    void pop_back();
-    void resize(size_type size);
-    void resize(size_type size, const void* valuep);
-    iterator insert(iterator position, const void* valuep);
-    iterator erase(iterator position);
-    iterator begin() const;
-    iterator end() const;
-};
-
-template <typename T_Value>
-class VlDeque final {
-    VlDequeImpl m_deque;  // Type-erased backing storage
-    static const VlDequeImpl::Ops& ops() {
-        static const VlDequeImpl::Ops s_ops{
-            [](void* p) { new (p) T_Value{}; },
-            [](void* p, const void* valuep) {
-                new (p) T_Value{*static_cast<const T_Value*>(valuep)};
-            },
-            [](void* p, void* valuep) {
-                new (p) T_Value{std::move(*static_cast<T_Value*>(valuep))};
-            },
-            [](void* p, const void* valuep) {
-                *static_cast<T_Value*>(p) = *static_cast<const T_Value*>(valuep);
-            },
-            [](void* p, void* valuep) {
-                *static_cast<T_Value*>(p) = std::move(*static_cast<T_Value*>(valuep));
-            },
-            [](void* p) { static_cast<T_Value*>(p)->~T_Value(); }};
-        return s_ops;
-    }
-
-public:
-    using value_type = T_Value;
-    using size_type = std::size_t;
-    using difference_type = std::ptrdiff_t;
-    template <bool N_Const>
-    class Iterator final {
-        friend class VlDeque;
-        template <bool>
-        friend class Iterator;
-        VlDequeImpl::iterator m_iterator;  // Type-erased iterator
-        explicit Iterator(VlDequeImpl::iterator iterator)
-            : m_iterator{iterator} {}
-
-    public:
-        using iterator_category = std::random_access_iterator_tag;
-        using value_type = T_Value;
-        using difference_type = std::ptrdiff_t;
-        using pointer = typename std::conditional<N_Const, const T_Value*, T_Value*>::type;
-        using reference = typename std::conditional<N_Const, const T_Value&, T_Value&>::type;
-        Iterator() = default;
-        template <bool M_Const, typename std::enable_if<N_Const && !M_Const, int>::type = 0>
-        Iterator(const Iterator<M_Const>& rhs)
-            : m_iterator{rhs.m_iterator} {}
-        reference operator*() const VL_PURE { return *static_cast<pointer>(m_iterator.datap()); }
-        pointer operator->() const { return static_cast<pointer>(m_iterator.datap()); }
-        reference operator[](difference_type offset) const { return *(*this + offset); }
-        Iterator& operator++() {
-            ++m_iterator;
-            return *this;
-        }
-        Iterator& operator--() {
-            --m_iterator;
-            return *this;
-        }
-        Iterator operator++(int) {
-            Iterator old = *this;
-            ++*this;
-            return old;
-        }
-        Iterator operator--(int) {
-            Iterator old = *this;
-            --*this;
-            return old;
-        }
-        Iterator& operator+=(difference_type offset) {
-            m_iterator += offset;
-            return *this;
-        }
-        Iterator& operator-=(difference_type offset) { return *this += -offset; }
-        Iterator operator+(difference_type offset) const {
-            Iterator out = *this;
-            return out += offset;
-        }
-        Iterator operator-(difference_type offset) const {
-            Iterator out = *this;
-            return out -= offset;
-        }
-        friend Iterator operator+(difference_type offset, Iterator rhs) { return rhs += offset; }
-        template <bool M_Const>
-        difference_type operator-(const Iterator<M_Const>& rhs) const {
-            return m_iterator - rhs.m_iterator;
-        }
-        template <bool M_Const>
-        bool operator==(const Iterator<M_Const>& rhs) const {
-            return m_iterator == rhs.m_iterator;
-        }
-        template <bool M_Const>
-        bool operator!=(const Iterator<M_Const>& rhs) const {
-            return !(*this == rhs);
-        }
-        template <bool M_Const>
-        bool operator<(const Iterator<M_Const>& rhs) const {
-            return (*this - rhs) < 0;
-        }
-        template <bool M_Const>
-        bool operator<=(const Iterator<M_Const>& rhs) const {
-            return (*this - rhs) <= 0;
-        }
-        template <bool M_Const>
-        bool operator>(const Iterator<M_Const>& rhs) const {
-            return (*this - rhs) > 0;
-        }
-        template <bool M_Const>
-        bool operator>=(const Iterator<M_Const>& rhs) const {
-            return (*this - rhs) >= 0;
-        }
-    };
-    using iterator = Iterator<false>;
-    using const_iterator = Iterator<true>;
-
-    VlDeque()
-        : m_deque{sizeof(T_Value), alignof(T_Value), ops()} {}
-    template <typename T_Iterator>
-    VlDeque(T_Iterator begin_it, T_Iterator end_it)
-        : VlDeque{} {
-        assign(begin_it, end_it);
-    }
-    template <typename T_Iterator>
-    void assign(T_Iterator begin_it, T_Iterator end_it) {
-        m_deque.assign<T_Value>(begin_it, end_it);
-    }
-    size_type size() const { return m_deque.size(); }
-    bool empty() const { return m_deque.empty(); }
-    void clear() { m_deque.clear(); }
-    T_Value& operator[](size_type index) { return *static_cast<T_Value*>(m_deque.at(index)); }
-    const T_Value& operator[](size_type index) const {
-        return *static_cast<const T_Value*>(m_deque.at(index));
-    }
-    T_Value& front() { return (*this)[0]; }
-    const T_Value& front() const { return (*this)[0]; }
-    T_Value& back() { return (*this)[size() - 1]; }
-    const T_Value& back() const { return (*this)[size() - 1]; }
-    void push_front(const T_Value& value) { m_deque.push_front(std::addressof(value)); }
-    void push_front(T_Value&& value) { m_deque.push_front_move(std::addressof(value)); }
-    void push_back(const T_Value& value) { m_deque.push_back(std::addressof(value)); }
-    void push_back(T_Value&& value) { m_deque.push_back_move(std::addressof(value)); }
-    void pop_front() { m_deque.pop_front(); }
-    void pop_back() { m_deque.pop_back(); }
-    void resize(size_type size) { m_deque.resize(size); }
-    void resize(size_type size, const T_Value& value) {
-        m_deque.resize(size, std::addressof(value));
-    }
-    iterator insert(iterator position, const T_Value& value) {
-        if (position != begin() && position != end()) {
-            const T_Value copy{value};
-            return iterator{m_deque.insert(position.m_iterator, std::addressof(copy))};
-        }
-        return iterator{m_deque.insert(position.m_iterator, std::addressof(value))};
-    }
-    iterator erase(iterator position) { return iterator{m_deque.erase(position.m_iterator)}; }
-    iterator begin() { return iterator{m_deque.begin()}; }
-    iterator end() { return iterator{m_deque.end()}; }
-    const_iterator begin() const { return const_iterator{m_deque.begin()}; }
-    const_iterator end() const { return const_iterator{m_deque.end()}; }
-    const_iterator cbegin() const { return begin(); }
-    const_iterator cend() const { return end(); }
-    bool operator==(const VlDeque& rhs) const {
-        return size() == rhs.size() && std::equal(begin(), end(), rhs.begin());
-    }
-    bool operator!=(const VlDeque& rhs) const { return !(*this == rhs); }
-};
-
 // Return index of the first element with the smallest (or largest) 'with' value
 template <typename T_Array, typename T_Func>
 IData vl_with_extreme_index(const T_Array& array, IData size, T_Func with_func, bool largest) {
@@ -1713,6 +1440,279 @@ public:
 };
 #endif
 
+// Type-erased backing storage for VlDeque
+class VlDequeImpl final {
+public:
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    struct Ops final {
+        void (*construct)(void*);
+        void (*copyConstruct)(void*, const void*);
+        void (*moveConstruct)(void*, void*);
+        void (*copyAssign)(void*, const void*);
+        void (*moveAssign)(void*, void*);
+        void (*destroy)(void*);
+    };
+
+private:
+    struct VlBlock final {
+        const size_type m_elementSize;  // Element size in bytes
+        const size_type m_capacity;  // Elements per block
+        unsigned char* const m_storagep;  // Aligned elements storage
+
+        static VlBlock* construct(size_type elementSize, size_type elementAlignment,
+                                  size_type capacity);
+        static void destroy(VlBlock* blockp);
+
+    private:
+        VlBlock(size_type elementSize, size_type capacity, unsigned char* storagep);
+        VlBlock(const VlBlock&) = delete;
+        ~VlBlock() = default;
+    };
+
+public:
+    class iterator final {
+        friend class VlDequeImpl;
+        VlBlock* const* m_blockpp = nullptr;  // Current block
+        unsigned char* m_currentp = nullptr;  // Current element address
+        iterator(VlBlock* const* blockpp, unsigned char* currentp)
+            : m_blockpp{blockpp}
+            , m_currentp{currentp} {}
+
+    public:
+        iterator() = default;
+        void* datap() const VL_PURE { return m_currentp; }
+        iterator& operator++();
+        iterator& operator--();
+        iterator& operator+=(difference_type offset);
+        difference_type operator-(const iterator& rhs) const;
+        bool operator==(const iterator& rhs) const {
+            return m_blockpp == rhs.m_blockpp && m_currentp == rhs.m_currentp;
+        }
+    };
+
+private:
+    static constexpr size_type INITIAL_MAP_CAPACITY = 8;
+    static constexpr size_type BLOCK_BYTES = 512;
+    size_type m_elementSize;  // Element size in bytes
+    size_type m_elementAlignment;  // Element alignment in bytes
+    size_type m_blockSizeLog2;  // Log2 of the number of elements per block
+    const Ops* m_opsp;  // Element operations
+    VlBlock** m_blocksp = nullptr;  // Array of blocks
+    size_type m_mapCapacity = 0;  // Size of m_blocksp
+    size_type m_allocatedBlocks = 0;  // Allocated blocks
+    size_type m_firstBlock = 0;  // First allocated and used block
+    size_type m_frontOffset = 0;  // Offset of the first used slot in its block
+    size_type m_size = 0;  // Used slots
+
+    size_type blockSize() const { return size_type{1} << m_blockSizeLog2; }
+    size_type blockIndex(size_type slot) const { return m_firstBlock + (slot >> m_blockSizeLog2); }
+    unsigned char* slotp(size_type index) const;
+    void reserveMap(bool atFront, size_type blocks = 1);
+    void ensureBackSlot(size_type slots = 1);
+    void ensureFrontSlot();
+    void swap(VlDequeImpl& rhs) noexcept;
+
+public:
+    VlDequeImpl(size_type elementSize, size_type elementAlignment, const Ops& ops);
+    VlDequeImpl(const VlDequeImpl& rhs);
+    VlDequeImpl(VlDequeImpl&& rhs) noexcept;
+    ~VlDequeImpl();
+    template <typename T_Value, typename T_Iterator>
+    void assign(T_Iterator begin_it, T_Iterator end_it) {
+        const size_type new_size = std::distance(begin_it, end_it);
+        clear(new_size);
+        ensureBackSlot(new_size);
+        for (; begin_it != end_it; ++begin_it) {
+            new (slotp(m_size)) T_Value(*begin_it);
+            ++m_size;
+        }
+    }
+    VlDequeImpl& operator=(const VlDequeImpl& rhs);
+    VlDequeImpl& operator=(VlDequeImpl&& rhs) noexcept;
+    size_type size() const { return m_size; }
+    bool empty() const { return !m_size; }
+    void clear(size_type keep_slots = 1);
+    void* at(size_type index) { return slotp(index); }
+    const void* at(size_type index) const { return slotp(index); }
+    void push_front(const void* valuep);
+    void push_front_move(void* valuep);
+    void push_back(const void* valuep);
+    void push_back_move(void* valuep);
+    void pop_front();
+    void pop_back();
+    void resize(size_type size);
+    void resize(size_type size, const void* valuep);
+    iterator insert(iterator position, const void* valuep);
+    iterator erase(iterator position);
+    iterator begin() const;
+    iterator end() const;
+};
+
+template <typename T_Value>
+class VlDeque final {
+    VlDequeImpl m_deque;  // Type-erased backing storage
+    static const VlDequeImpl::Ops& ops() {
+        static const VlDequeImpl::Ops s_ops{
+            [](void* p) { new (p) T_Value{}; },
+            [](void* p, const void* valuep) {
+                new (p) T_Value{*static_cast<const T_Value*>(valuep)};
+            },
+            [](void* p, void* valuep) {
+                new (p) T_Value{std::move(*static_cast<T_Value*>(valuep))};
+            },
+            [](void* p, const void* valuep) {
+                *static_cast<T_Value*>(p) = *static_cast<const T_Value*>(valuep);
+            },
+            [](void* p, void* valuep) {
+                *static_cast<T_Value*>(p) = std::move(*static_cast<T_Value*>(valuep));
+            },
+            [](void* p) { static_cast<T_Value*>(p)->~T_Value(); }};
+        return s_ops;
+    }
+
+public:
+    using value_type = T_Value;
+    using size_type = std::size_t;
+    using difference_type = std::ptrdiff_t;
+    template <bool N_Const>
+    class Iterator final {
+        friend class VlDeque;
+        template <bool>
+        friend class Iterator;
+        VlDequeImpl::iterator m_iterator;  // Type-erased iterator
+        explicit Iterator(VlDequeImpl::iterator iterator)
+            : m_iterator{iterator} {}
+
+    public:
+        using iterator_category = std::random_access_iterator_tag;
+        using value_type = T_Value;
+        using difference_type = std::ptrdiff_t;
+        using pointer = typename std::conditional<N_Const, const T_Value*, T_Value*>::type;
+        using reference = typename std::conditional<N_Const, const T_Value&, T_Value&>::type;
+        Iterator() = default;
+        template <bool M_Const, typename std::enable_if<N_Const && !M_Const, int>::type = 0>
+        Iterator(const Iterator<M_Const>& rhs)
+            : m_iterator{rhs.m_iterator} {}
+        reference operator*() const VL_PURE { return *static_cast<pointer>(m_iterator.datap()); }
+        pointer operator->() const { return static_cast<pointer>(m_iterator.datap()); }
+        reference operator[](difference_type offset) const { return *(*this + offset); }
+        Iterator& operator++() {
+            ++m_iterator;
+            return *this;
+        }
+        Iterator& operator--() {
+            --m_iterator;
+            return *this;
+        }
+        Iterator operator++(int) {
+            Iterator old = *this;
+            ++*this;
+            return old;
+        }
+        Iterator operator--(int) {
+            Iterator old = *this;
+            --*this;
+            return old;
+        }
+        Iterator& operator+=(difference_type offset) {
+            m_iterator += offset;
+            return *this;
+        }
+        Iterator& operator-=(difference_type offset) { return *this += -offset; }
+        Iterator operator+(difference_type offset) const {
+            Iterator out = *this;
+            return out += offset;
+        }
+        Iterator operator-(difference_type offset) const {
+            Iterator out = *this;
+            return out -= offset;
+        }
+        friend Iterator operator+(difference_type offset, Iterator rhs) { return rhs += offset; }
+        template <bool M_Const>
+        difference_type operator-(const Iterator<M_Const>& rhs) const {
+            return m_iterator - rhs.m_iterator;
+        }
+        template <bool M_Const>
+        bool operator==(const Iterator<M_Const>& rhs) const {
+            return m_iterator == rhs.m_iterator;
+        }
+        template <bool M_Const>
+        bool operator!=(const Iterator<M_Const>& rhs) const {
+            return !(*this == rhs);
+        }
+        template <bool M_Const>
+        bool operator<(const Iterator<M_Const>& rhs) const {
+            return (*this - rhs) < 0;
+        }
+        template <bool M_Const>
+        bool operator<=(const Iterator<M_Const>& rhs) const {
+            return (*this - rhs) <= 0;
+        }
+        template <bool M_Const>
+        bool operator>(const Iterator<M_Const>& rhs) const {
+            return (*this - rhs) > 0;
+        }
+        template <bool M_Const>
+        bool operator>=(const Iterator<M_Const>& rhs) const {
+            return (*this - rhs) >= 0;
+        }
+    };
+    using iterator = Iterator<false>;
+    using const_iterator = Iterator<true>;
+
+    VlDeque()
+        : m_deque{sizeof(T_Value), alignof(T_Value), ops()} {}
+    template <typename T_Iterator>
+    VlDeque(T_Iterator begin_it, T_Iterator end_it)
+        : VlDeque{} {
+        assign(begin_it, end_it);
+    }
+    template <typename T_Iterator>
+    void assign(T_Iterator begin_it, T_Iterator end_it) {
+        m_deque.assign<T_Value>(begin_it, end_it);
+    }
+    size_type size() const { return m_deque.size(); }
+    bool empty() const { return m_deque.empty(); }
+    void clear() { m_deque.clear(); }
+    T_Value& operator[](size_type index) { return *static_cast<T_Value*>(m_deque.at(index)); }
+    const T_Value& operator[](size_type index) const {
+        return *static_cast<const T_Value*>(m_deque.at(index));
+    }
+    T_Value& front() { return (*this)[0]; }
+    const T_Value& front() const { return (*this)[0]; }
+    T_Value& back() { return (*this)[size() - 1]; }
+    const T_Value& back() const { return (*this)[size() - 1]; }
+    void push_front(const T_Value& value) { m_deque.push_front(std::addressof(value)); }
+    void push_front(T_Value&& value) { m_deque.push_front_move(std::addressof(value)); }
+    void push_back(const T_Value& value) { m_deque.push_back(std::addressof(value)); }
+    void push_back(T_Value&& value) { m_deque.push_back_move(std::addressof(value)); }
+    void pop_front() { m_deque.pop_front(); }
+    void pop_back() { m_deque.pop_back(); }
+    void resize(size_type size) { m_deque.resize(size); }
+    void resize(size_type size, const T_Value& value) {
+        m_deque.resize(size, std::addressof(value));
+    }
+    iterator insert(iterator position, const T_Value& value) {
+        if (position != begin() && position != end()) {
+            const T_Value copy{value};
+            return iterator{m_deque.insert(position.m_iterator, std::addressof(copy))};
+        }
+        return iterator{m_deque.insert(position.m_iterator, std::addressof(value))};
+    }
+    iterator erase(iterator position) { return iterator{m_deque.erase(position.m_iterator)}; }
+    iterator begin() { return iterator{m_deque.begin()}; }
+    iterator end() { return iterator{m_deque.end()}; }
+    const_iterator begin() const { return const_iterator{m_deque.begin()}; }
+    const_iterator end() const { return const_iterator{m_deque.end()}; }
+    const_iterator cbegin() const { return begin(); }
+    const_iterator cend() const { return end(); }
+    bool operator==(const VlDeque& rhs) const {
+        return size() == rhs.size() && std::equal(begin(), end(), rhs.begin());
+    }
+    bool operator!=(const VlDeque& rhs) const { return !(*this == rhs); }
+};
+
 //===================================================================
 // Default values of containers of containers: an element without a variable's default, as of
 // a literal, takes that of the element type of the container holding it (IEEE 1800-2023 7.4.6)
@@ -1751,12 +1751,12 @@ inline void vl_array_mul(SData& out, SData value) {
 // Bound here is the maximum size() allowed, e.g. 1 + SystemVerilog bound
 // For dynamic arrays it is always zero
 template <typename T_Value, size_t N_MaxSize = 0>
-class VlQueue;
-
-template <typename T_Value>
-class VlQueue<T_Value, 0> VL_NOT_FINAL {
-public:
+class VlQueue final {
+private:
+    // TYPES
     using Deque = std::deque<T_Value, VlRefAlloc<T_Value>>;
+
+public:
     using const_iterator = typename Deque::const_iterator;
     template <typename T_Func>
     using WithFuncReturnType = decltype(std::declval<T_Func>()(0, std::declval<T_Value>()));
@@ -1766,7 +1766,7 @@ public:
         typename std::enable_if<!std::is_convertible<const T_Arg&, T_Value>::value
                                 && std::is_constructible<T_Value, const T_Arg&>::value>::type;
 
-protected:
+private:
     // MEMBERS
     // Elements passed by reference; before m_deque, whose nodes may hold slots. Mutable as a
     // const ref pins an element of a const queue; like the queue, not thread safe.
@@ -1847,6 +1847,7 @@ protected:
         } else {
             q.m_deque.push_back(value);
         }
+        q.applyBound();
     }
     // Remove an end element; if pinned, keep it in its slot
     static T_Value refPop(VlQueue& q, bool front) {
@@ -1922,6 +1923,7 @@ protected:
             refOutdate(q, true);
             q.m_deque.insert(q.m_deque.begin() + index, value);
         }
+        q.applyBound();
     }
     // Resize the storage. A new element holding an event has its own, not a copy of the
     // default's, which would share its state.
@@ -1975,17 +1977,12 @@ protected:
         refInserting(index, elem);
     }
     // Discard elements beyond the bound, with the warning IEEE 1800-2023 7.10.5 requires
-    void applyBound(size_t maxSize = 0) {
-        if (VL_UNLIKELY(maxSize && maxSize < m_deque.size())) {
-            Verilated::queueBoundError(maxSize, m_deque.size());
-            while (m_refs.hasPins() && maxSize < m_deque.size()) refPop(*this, false);
-            m_deque.resize(maxSize);
+    void applyBound() {
+        if (VL_UNLIKELY(N_MaxSize && N_MaxSize < m_deque.size())) {
+            Verilated::queueBoundError(N_MaxSize, m_deque.size());
+            while (m_refs.hasPins() && N_MaxSize < m_deque.size()) refPop(*this, false);
+            m_deque.resize(N_MaxSize);
         }
-    }
-    VL_ATTR_NOINLINE void sliceInto(VlQueue& out, int32_t lsb, int32_t msb, size_t maxSize) const {
-        if (VL_UNLIKELY(lsb < 0)) lsb = 0;
-        if (VL_UNLIKELY(msb >= static_cast<int32_t>(m_deque.size()))) msb = m_deque.size() - 1;
-        for (int32_t i = lsb; i <= msb; ++i) out.push_back(m_deque[i], maxSize);
     }
     // Helpers for the variadic constructor, which applies the bound once all are appended
     void append(const T_Value& value) { m_deque.push_back(value); }
@@ -2084,16 +2081,16 @@ public:
     // convert to the elements; a queue of such queues takes such a container as one element
     template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
                                        VlClassRef<T_Subclass>, T_Value>::value>::type>
-    VL_ATTR_NOINLINE VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>&);
+    inline VlQueue(const VlQueue<VlClassRef<T_Subclass>>&);
     template <typename T_Subclass, typename = typename std::enable_if<std::is_convertible<
                                        VlClassRef<T_Subclass>, T_Value>::value>::type>
-    VL_ATTR_NOINLINE VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&&);
+    inline VlQueue(VlQueue<VlClassRef<T_Subclass>>&&);
 
     // Conversion from a queue of another bound, e.g. a bounded queue pushed into a queue of
     // queues; explicit, so that operators taking a queue do not convert and truncate operands
     template <size_t N_RhsMaxSize>
     explicit VlQueue(const VlQueue<T_Value, N_RhsMaxSize>& rhs)
-        : m_deque{rhs.privateDeque(), VlRefAlloc<T_Value>{&m_refs}}
+        : m_deque{rhs.privateDeque()}
         , m_defaultValue{rhs.atDefault()} {
         applyBound();
     }
@@ -2116,6 +2113,7 @@ public:
         for (const auto& item : items) {
             if (item.first < size) m_deque[item.first] = item.second;
         }
+        applyBound();
     }
 
     // Append items as the '{a, b} constructor does, e.g. for a long constant in parts
@@ -2144,6 +2142,15 @@ public:
     // Lexicographic, a strict weak ordering consistent with operator==
     bool operator<(const VlQueue& rhs) const { return m_deque < rhs.m_deque; }
 
+    // Standard copy constructor works. Verilog: assoca = assocb
+    // Also must allow conversion from a different N_MaxSize queue
+    template <size_t N_RhsMaxSize = 0>
+    VlQueue operator=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
+        outdateRefs(false);
+        m_deque = rhs.privateDeque();
+        applyBound();
+        return *this;
+    }
     // Comparison with a queue of another bound (IEEE 1800-2023 6.22.2)
     template <size_t N_RhsMaxSize>
     bool operator==(const VlQueue<T_Value, N_RhsMaxSize>& rhs) const {
@@ -2154,29 +2161,19 @@ public:
         return m_deque != rhs.privateDeque();
     }
 
-    // Standard copy constructor works. Verilog: assoca = assocb
-    // Also must allow conversion from a different N_MaxSize queue
-    template <size_t N_RhsMaxSize = 0>
-    VlQueue operator=(const VlQueue<T_Value, N_RhsMaxSize>& rhs) {
-        outdateRefs(false);
-        m_deque = rhs.privateDeque();
-        applyBound();
-        return *this;
-    }
-
     // METHODS
     // Save or restore the bound, default and elements, for --savable. A model with another bound
     // is another model, so its save is refused as one.
     template <typename T_Os>
-    void save(T_Os& os, size_t maxSize = 0) const {
-        os << static_cast<uint64_t>(maxSize) << m_defaultValue << m_defaultSet;
+    void save(T_Os& os) const {
+        os << static_cast<uint64_t>(N_MaxSize) << m_defaultValue << m_defaultSet;
         const uint32_t len = m_deque.size();
         os << len;
         for (const T_Value& value : m_deque) os << value;
     }
     template <typename T_Is>
-    void restore(T_Is& is, size_t maxSize = 0) {
-        is.readAssert(static_cast<uint64_t>(maxSize));
+    void restore(T_Is& is) {
+        is.readAssert(static_cast<uint64_t>(N_MaxSize));
         is >> m_defaultValue >> m_defaultSet;
         uint32_t len = 0;
         is >> len;
@@ -2206,7 +2203,6 @@ public:
 
     // Size. Verilog: function int size(), or int num()
     int size() const { return m_deque.size(); }
-    bool empty() const { return m_deque.empty(); }
     // Clear array. Verilog: function void delete([input index])
     void clear() {
         // Also with only slots, as the deque may keep a node holding one for new elements
@@ -2220,13 +2216,12 @@ public:
     }
 
     // Dynamic array new[] becomes a renew()
-    VL_ATTR_NOINLINE void renew(size_t size) {
+    void renew(size_t size) {
         clear();
         resize(size);
     }
-
     // Dynamic array new[]() becomes a renew_copy()
-    VL_ATTR_NOINLINE void renew_copy(size_t size, const VlQueue& rhs) {
+    void renew_copy(size_t size, const VlQueue<T_Value, N_MaxSize>& rhs) {
         if (size == 0) {
             clear();
         } else {
@@ -2237,8 +2232,7 @@ public:
     }
     // Unpacked array new[]() becomes a renew_copy()
     template <typename T_UnpackedValue, std::size_t N_UnpackedDepth>
-    VL_ATTR_NOINLINE void renew_copy(size_t size,
-                                     const VlUnpacked<T_UnpackedValue, N_UnpackedDepth>& rhs);
+    void renew_copy(size_t size, const VlUnpacked<T_UnpackedValue, N_UnpackedDepth>& rhs);
 
     void resize(size_t size) {
         if (VL_UNLIKELY(m_refs.any())) return refResizing(size);
@@ -2249,27 +2243,22 @@ public:
     void assign(const T_Iterator& first, const T_Iterator& last) {
         outdateRefs(false);
         m_deque.assign(first, last);
+        applyBound();
     }
 
     // function void q.push_front(value)
-    void push_front(const T_Value& value, size_t maxSize = 0) {
-        if (VL_UNLIKELY(m_refs.any())) {
-            refPushingAdopted(value, true);
-        } else {
-            m_deque.push_front(value);
-            adoptElemDefault(m_deque.front());
-        }
-        applyBound(maxSize);
+    void push_front(const T_Value& value) {
+        if (VL_UNLIKELY(m_refs.any())) return refPushingAdopted(value, true);
+        m_deque.push_front(value);
+        adoptElemDefault(m_deque.front());
+        applyBound();
     }
     // function void q.push_back(value)
-    void push_back(const T_Value& value, size_t maxSize = 0) {
-        if (VL_UNLIKELY(m_refs.any())) {
-            refPushingAdopted(value, false);
-        } else {
-            m_deque.push_back(value);
-            adoptElemDefault(m_deque.back());
-        }
-        applyBound(maxSize);
+    void push_back(const T_Value& value) {
+        if (VL_UNLIKELY(m_refs.any())) return refPushingAdopted(value, false);
+        m_deque.push_back(value);
+        adoptElemDefault(m_deque.back());
+        applyBound();
     }
     // An element given as a queue of another bound, converted to the element type
     template <typename T_Elem, size_t N_ElemMaxSize,
@@ -2283,7 +2272,7 @@ public:
         push_back(T_Value{value});
     }
     // function value_t q.pop_front();
-    VL_ATTR_NOINLINE T_Value pop_front() {
+    T_Value pop_front() {
         if (m_deque.empty()) return m_defaultValue;
         if (VL_UNLIKELY(m_refs.hasPins())) return refPopping(true);
         T_Value v = m_deque.front();
@@ -2291,7 +2280,7 @@ public:
         return v;
     }
     // function value_t q.pop_back();
-    VL_ATTR_NOINLINE T_Value pop_back() {
+    T_Value pop_back() {
         if (m_deque.empty()) return m_defaultValue;
         if (VL_UNLIKELY(m_refs.hasPins())) return refPopping(false);
         T_Value v = m_deque.back();
@@ -2300,7 +2289,7 @@ public:
     }
 
     // Setting. Verilog: assoc[index] = v (should only be used by dynamic arrays)
-    VL_ATTR_NOINLINE T_Value& atWrite(int32_t index) {
+    T_Value& atWrite(int32_t index) {
         // cppcheck-suppress variableScope
         static thread_local T_Value t_throwAway;
         // Needs to work for dynamic arrays, so does not use N_MaxSize
@@ -2311,12 +2300,12 @@ public:
         return m_deque[index];
     }
     // Setting. Verilog: assoc[index] = v (should only be used by queues)
-    VL_ATTR_NOINLINE T_Value& atWriteAppend(int32_t index, size_t maxSize = 0) {
+    T_Value& atWriteAppend(int32_t index) {
         // cppcheck-suppress variableScope
         static thread_local T_Value t_throwAway;
         if (index == m_deque.size()) {
             resize(m_deque.size() + 1);
-            applyBound(maxSize);
+            applyBound();
         }
         if (VL_UNLIKELY(index < 0 || index >= m_deque.size())) {
             t_throwAway = atDefault();
@@ -2331,16 +2320,14 @@ public:
         return m_deque[index];
     }
     // Access with an index counted from end (e.g. q[$])
-    T_Value& atWriteAppendBack(int32_t index, size_t maxSize = 0) {
-        return atWriteAppend(m_deque.size() - 1 - index, maxSize);
-    }
+    T_Value& atWriteAppendBack(int32_t index) { return atWriteAppend(m_deque.size() - 1 - index); }
     // Element passed to a ref argument
     VlRefPin<T_Value> atWriteRef(int32_t index) { return {m_refs, atWrite(index), &s_refOps}; }
-    VlRefPin<T_Value> atWriteAppendRef(int32_t index, size_t maxSize = 0) {
-        return {m_refs, atWriteAppend(index, maxSize), &s_refOps};
+    VlRefPin<T_Value> atWriteAppendRef(int32_t index) {
+        return {m_refs, atWriteAppend(index), &s_refOps};
     }
-    VlRefPin<T_Value> atWriteAppendBackRef(int32_t index, size_t maxSize = 0) {
-        return {m_refs, atWriteAppendBack(index, maxSize), &s_refOps};
+    VlRefPin<T_Value> atWriteAppendBackRef(int32_t index) {
+        return {m_refs, atWriteAppendBack(index), &s_refOps};
     }
     // Element only read, passed to a const ref argument; an element out of range is passed as a
     // copy of the default value
@@ -2357,14 +2344,11 @@ public:
     const T_Value& atBack(int32_t index) const { return at(m_deque.size() - 1 - index); }
 
     // function void q.insert(index, value);
-    VL_ATTR_NOINLINE void insert(int32_t index, const T_Value& value, size_t maxSize = 0) {
+    void insert(int32_t index, const T_Value& value) {
         if (VL_UNLIKELY(index < 0 || index > m_deque.size())) return;
-        if (VL_UNLIKELY(m_refs.any())) {
-            refInsertingAdopted(index, value);
-        } else {
-            adoptElemDefault(*m_deque.insert(m_deque.begin() + index, value));
-        }
-        applyBound(maxSize);
+        if (VL_UNLIKELY(m_refs.any())) return refInsertingAdopted(index, value);
+        adoptElemDefault(*m_deque.insert(m_deque.begin() + index, value));
+        applyBound();
     }
 
     template <typename T_Elem, size_t N_ElemMaxSize,
@@ -2381,9 +2365,11 @@ public:
     // Index of $, signed so $-relative indices do not wrap
     int32_t lastIndex() const { return static_cast<int32_t>(m_deque.size()) - 1; }
     // Return slice q[lsb:msb]
-    VL_ATTR_NOINLINE VlQueue slice(int32_t lsb, int32_t msb, size_t maxSize = 0) const {
+    VlQueue slice(int32_t lsb, int32_t msb) const {
         VlQueue out;
-        sliceInto(out, lsb, msb, maxSize);
+        if (VL_UNLIKELY(lsb < 0)) lsb = 0;
+        if (VL_UNLIKELY(msb >= static_cast<int32_t>(m_deque.size()))) msb = m_deque.size() - 1;
+        for (int32_t i = lsb; i <= msb; ++i) out.push_back(m_deque[i]);
         return out;
     }
     // Index 'offset' from the back, saturated so a large negative offset stays past the end
@@ -2391,11 +2377,9 @@ public:
         return static_cast<int32_t>(std::min<int64_t>(static_cast<int64_t>(lastIndex()) - offset,
                                                       std::numeric_limits<int32_t>::max()));
     }
-    VlQueue sliceFrontBack(int32_t lsb, int32_t msb, size_t maxSize = 0) const {
-        return slice(lsb, backIndex(msb), maxSize);
-    }
-    VlQueue sliceBackBack(int32_t lsb, int32_t msb, size_t maxSize = 0) const {
-        return slice(backIndex(lsb), backIndex(msb), maxSize);
+    VlQueue sliceFrontBack(int32_t lsb, int32_t msb) const { return slice(lsb, backIndex(msb)); }
+    VlQueue sliceBackBack(int32_t lsb, int32_t msb) const {
+        return slice(backIndex(lsb), backIndex(msb));
     }
     // Last index of q[lsb+:width] within the queue, computed without overflow
     int32_t plusMsb(int32_t lsb, int32_t width) const {
@@ -2479,7 +2463,7 @@ public:
         }
         if (srcCount && lsb >= 0 && msb == last + 1 && msb - lsb + 1 == srcCount) {
             // Copied first and backward, as src may be this queue
-            const auto appended = src.m_deque.back();
+            const T_Value appended = src.m_deque.back();
             std::copy_backward(src.m_deque.begin(), src.m_deque.end() - 1, m_deque.end());
             push_back(appended);
             return;
@@ -2501,16 +2485,12 @@ public:
     // beyond its bound, with a warning (IEEE 1800-2023 7.10.5)
     template <std::size_t N_SrcMaxSize>
     void assignFromGrow(int32_t lo, const VlQueue<T_Value, N_SrcMaxSize>& src) {
-        this->assignFromGrowImpl(lo, src, 0);
-    }
-    template <std::size_t N_SrcMaxSize>
-    void assignFromGrowImpl(int32_t lo, const VlQueue<T_Value, N_SrcMaxSize>& src, size_t maxSize) {
         const Deque& srcDeque = src.privateDeque();
         if (VL_UNLIKELY(lo < 0 || srcDeque.empty())) return;
         const size_t end = static_cast<size_t>(lo) + srcDeque.size();
         if (end > m_deque.size()) resize(end);
         std::copy(srcDeque.begin(), srcDeque.end(), m_deque.begin() + lo);
-        applyBound(maxSize);
+        applyBound();
     }
     void sliceAssign(int32_t lsb, int32_t msb, const VlQueue& src, bool stream) {
         sliceAssignRange(lsb, msb, src, stream);
@@ -2547,15 +2527,12 @@ public:
         if (first < last) sliceAssignElements(lsb + first, src, first, last);
     }
 
-    // For save/restore and range iteration
-    typename Deque::iterator begin() { return m_deque.begin(); }
+    // For save/restore
     const_iterator begin() const { return m_deque.begin(); }
-    typename Deque::iterator end() { return m_deque.end(); }
     const_iterator end() const { return m_deque.end(); }
 
     // Methods
-    VL_ATTR_NOINLINE void sort() { std::sort(m_deque.begin(), m_deque.end()); }
-
+    void sort() { std::sort(m_deque.begin(), m_deque.end()); }
     template <typename T_Func>
     void sort(T_Func with_func) {
         // with_func returns arbitrary type to use for the sort comparison
@@ -2564,24 +2541,18 @@ public:
             return with_func(0, a) < with_func(0, b);
         });
     }
-
-    VL_ATTR_NOINLINE void rsort() {
-        std::sort(m_deque.begin(), m_deque.end(),
-                  [](const T_Value& a, const T_Value& b) { return b < a; });
-    }
-
+    void rsort() { std::sort(m_deque.rbegin(), m_deque.rend()); }
     template <typename T_Func>
     void rsort(T_Func with_func) {
         // with_func returns arbitrary type to use for the sort comparison
-        std::sort(m_deque.begin(), m_deque.end(), [=](const T_Value& a, const T_Value& b) {
+        std::sort(m_deque.rbegin(), m_deque.rend(), [=](const T_Value& a, const T_Value& b) {
             // index number is meaningless with sort, as it changes
-            return with_func(0, b) < with_func(0, a);
+            return with_func(0, a) < with_func(0, b);
         });
     }
-
-    VL_ATTR_NOINLINE void reverse() { std::reverse(m_deque.begin(), m_deque.end()); }
-    VL_ATTR_NOINLINE void shuffle() { std::shuffle(m_deque.begin(), m_deque.end(), VlURNG{}); }
-    VL_ATTR_NOINLINE VlQueue<T_Value, 0> unique() const {
+    void reverse() { std::reverse(m_deque.begin(), m_deque.end()); }
+    void shuffle() { std::shuffle(m_deque.begin(), m_deque.end(), VlURNG{}); }
+    VlQueue unique() const {
         VlQueue out;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
@@ -2616,8 +2587,8 @@ public:
         }
         return out;
     }
-    VL_ATTR_NOINLINE VlQueue<IData, 0> unique_index() const {
-        VlQueue<IData, 0> out;
+    VlQueue<IData> unique_index() const {
+        VlQueue<IData> out;
         IData index = 0;
         std::set<T_Value> saw;
         for (const auto& i : m_deque) {
@@ -2634,10 +2605,9 @@ public:
         }
         return out;
     }
-
     template <typename T_Func>
-    VlQueue<IData, 0> unique_index(T_Func with_func) const {
-        VlQueue<IData, 0> out;
+    VlQueue<IData> unique_index(T_Func with_func) const {
+        VlQueue<IData> out;
         IData index = 0;
         std::set<decltype(with_func(0, m_deque[0]))> saw;
         for (const auto& i : m_deque) {
@@ -2666,8 +2636,8 @@ public:
         return out;
     }
     template <typename T_Func>
-    VlQueue<IData, 0> find_index(T_Func with_func) const {
-        VlQueue<IData, 0> out;
+    VlQueue<IData> find_index(T_Func with_func) const {
+        VlQueue<IData> out;
         IData index = 0;
         for (const auto& i : m_deque) {
             if (with_func(index, i)) out.push_back(index);
@@ -2686,36 +2656,36 @@ public:
         return VlQueue{};
     }
     template <typename T_Func>
-    VlQueue<IData, 0> find_first_index(T_Func with_func) const {
+    VlQueue<IData> find_first_index(T_Func with_func) const {
         IData index = 0;
         for (const auto& i : m_deque) {
-            if (with_func(index, i)) return VlQueue<IData, 0>{index};
+            if (with_func(index, i)) return VlQueue<IData>{index};
             ++index;
         }
-        return VlQueue<IData, 0>{};
+        return VlQueue<IData>{};
     }
     template <typename T_Func>
     VlQueue find_last(T_Func with_func) const {
-        for (IData index = m_deque.size(); index > 0;) {
-            --index;
-            const auto& item = m_deque[index];
+        IData index = m_deque.size() - 1;
+        for (auto& item : vlstd::reverse_view(m_deque)) {
             if (with_func(index, item)) return VlQueue{item};
+            --index;
         }
         return VlQueue{};
     }
     template <typename T_Func>
-    VlQueue<IData, 0> find_last_index(T_Func with_func) const {
-        for (IData index = m_deque.size(); index > 0;) {
+    VlQueue<IData> find_last_index(T_Func with_func) const {
+        IData index = m_deque.size() - 1;
+        for (auto& item : vlstd::reverse_view(m_deque)) {
+            if (with_func(index, item)) return VlQueue<IData>{index};
             --index;
-            const auto& item = m_deque[index];
-            if (with_func(index, item)) return VlQueue<IData, 0>{index};
         }
-        return VlQueue<IData, 0>{};
+        return VlQueue<IData>{};
     }
     // Map method (IEEE 1800-2023 7.12.5)
     template <typename T_Func>
-    VlQueue<WithFuncReturnType<T_Func>, 0> map(T_Func with_func) const {
-        VlQueue<WithFuncReturnType<T_Func>, 0> out;
+    VlQueue<WithFuncReturnType<T_Func>> map(T_Func with_func) const {
+        VlQueue<WithFuncReturnType<T_Func>> out;
         IData index = 0;
         for (const auto& i : m_deque) {
             out.push_back(with_func(index, i));
@@ -2895,7 +2865,7 @@ public:
     }
 
     // Reduction operators
-    VL_ATTR_NOINLINE VlQueue<T_Value, 0> min() const {
+    VlQueue min() const {
         if (m_deque.empty()) return VlQueue{};
         const auto it = std::min_element(m_deque.cbegin(), m_deque.cend());
         return VlQueue{*it};
@@ -2905,8 +2875,7 @@ public:
         if (m_deque.empty()) return VlQueue{};
         return VlQueue{m_deque[vl_with_extreme_index(m_deque, m_deque.size(), with_func, false)]};
     }
-
-    VL_ATTR_NOINLINE VlQueue<T_Value, 0> max() const {
+    VlQueue max() const {
         if (m_deque.empty()) return VlQueue{};
         const auto it = std::max_element(m_deque.cbegin(), m_deque.cend());
         return VlQueue{*it};
@@ -3004,130 +2973,6 @@ public:
 };
 
 template <typename T_Value, size_t N_MaxSize>
-class VlQueue final : public VlQueue<T_Value, 0> {
-private:
-    using Base = VlQueue<T_Value, 0>;
-
-public:
-    // CONSTRUCTORS
-    VL_ATTR_ALWINLINE VlQueue() = default;
-    VL_ATTR_ALWINLINE ~VlQueue() = default;
-    VL_ATTR_ALWINLINE VlQueue(const VlQueue&) = default;
-    VL_ATTR_ALWINLINE VlQueue(VlQueue&&) = default;
-    VL_ATTR_ALWINLINE VlQueue& operator=(const VlQueue&) = default;
-    VL_ATTR_ALWINLINE VlQueue& operator=(VlQueue&&) = default;
-    VL_ATTR_ALWINLINE VlQueue& operator=(const Base& rhs) {
-        Base::operator=(rhs);
-        this->applyBound(N_MaxSize);
-        return *this;
-    }
-
-    template <typename T_Subclass, size_t N_RhsMaxSize>
-    VL_ATTR_ALWINLINE VlQueue&
-    operator=(const VlQueue<VlClassRef<T_Subclass>, N_RhsMaxSize>& rhs) {
-        Base::operator=(rhs);
-        this->applyBound(N_MaxSize);
-        return *this;
-    }
-
-    // Template constructors that construct from containers holding sub-classes
-    template <typename T_Subclass>
-    VL_ATTR_ALWINLINE VlQueue(const VlQueue<VlClassRef<T_Subclass>, 0>& that)
-        : Base{that} {
-        this->applyBound(N_MaxSize);
-    }
-    template <typename T_Subclass>
-    VL_ATTR_ALWINLINE VlQueue(VlQueue<VlClassRef<T_Subclass>, 0>&& that)
-        : Base{std::move(that)} {
-        this->applyBound(N_MaxSize);
-    }
-
-    // Verilog: '{a, b} or {a, q}
-    template <typename... T_Args>
-    explicit VlQueue(const T_Args&... args)
-        : Base{args...} {
-        this->applyBound(N_MaxSize);
-    }
-    // Verilog: '{index: value, default: value}, sized by new[size], else by the largest index
-    explicit VlQueue(size_t size, const T_Value& defaultValue,
-                     std::initializer_list<std::pair<QData, T_Value>> items)
-        : Base{size, defaultValue, items} {
-        this->applyBound(N_MaxSize);
-    }
-    // Verilog: '{index: value}, sized by new[size], else by the largest index
-    explicit VlQueue(size_t size, std::initializer_list<std::pair<QData, T_Value>> items)
-        : VlQueue{size, T_Value{}, items} {
-        this->applyBound(N_MaxSize);
-    }
-
-    // METHODS
-    template <typename T_Iterator>
-    void assign(const T_Iterator& first, const T_Iterator& last) {
-        Base::assign(first, last);
-        this->applyBound(N_MaxSize);
-    }
-    template <typename T_Os>
-    void save(T_Os& os) const {
-        Base::save(os, N_MaxSize);
-    }
-    template <typename T_Is>
-    void restore(T_Is& is) {
-        Base::restore(is, N_MaxSize);
-    }
-    VL_ATTR_ALWINLINE void push_front(const T_Value& value) { Base::push_front(value, N_MaxSize); }
-    VL_ATTR_ALWINLINE void push_back(const T_Value& value) { Base::push_back(value, N_MaxSize); }
-    VL_ATTR_ALWINLINE void insert(int32_t index, const T_Value& value) {
-        Base::insert(index, value, N_MaxSize);
-    }
-    VlRefPin<T_Value> atWriteAppendRef(int32_t index) {
-        return Base::atWriteAppendRef(index, N_MaxSize);
-    }
-    VL_ATTR_ALWINLINE T_Value& atWriteAppend(int32_t index) {
-        return Base::atWriteAppend(index, N_MaxSize);
-    }
-    VlRefPin<T_Value> atWriteAppendBackRef(int32_t index) {
-        return Base::atWriteAppendBackRef(index, N_MaxSize);
-    }
-    VL_ATTR_ALWINLINE T_Value& atWriteAppendBack(int32_t index) {
-        return Base::atWriteAppendBack(index, N_MaxSize);
-    }
-    VL_ATTR_ALWINLINE VlQueue slice(int32_t lsb, int32_t msb) const {
-        VlQueue out;
-        this->sliceInto(out, lsb, msb, N_MaxSize);
-        return out;
-    }
-    VL_ATTR_ALWINLINE VlQueue sliceFrontBack(int32_t lsb, int32_t msb) const {
-        return slice(lsb, this->backIndex(msb));
-    }
-    VL_ATTR_ALWINLINE VlQueue sliceBackBack(int32_t lsb, int32_t msb) const {
-        return slice(this->backIndex(lsb), this->backIndex(msb));
-    }
-    void sliceAssign(int32_t lsb, int32_t msb, const VlQueue<T_Value>& src, bool stream) {
-        Base::sliceAssign(lsb, msb, src, stream);
-        this->applyBound(N_MaxSize);
-    }
-    void sliceAssignFrontBack(int32_t lsb, int32_t msb, const VlQueue<T_Value>& src, bool stream) {
-        Base::sliceAssignFrontBack(lsb, msb, src, stream);
-        this->applyBound(N_MaxSize);
-    }
-    void sliceAssignBackBack(int32_t lsb, int32_t msb, const VlQueue<T_Value>& src, bool stream) {
-        Base::sliceAssignBackBack(lsb, msb, src, stream);
-        this->applyBound(N_MaxSize);
-    }
-    void sliceAssignPlus(int32_t lsb, int32_t width, const VlQueue<T_Value>& src, bool stream) {
-        Base::sliceAssignPlus(lsb, width, src, stream);
-        this->applyBound(N_MaxSize);
-    }
-    void sliceAssignPlusBack(int32_t offset, int32_t width, const VlQueue<T_Value>& src,
-                             bool stream) {
-        sliceAssignPlus(this->backIndex(offset), width, src, stream);
-    }
-    void assignFromGrow(int32_t lo, const VlQueue<T_Value>& src) {
-        this->assignFromGrowImpl(lo, src, N_MaxSize);
-    }
-};
-
-template <typename T_Value, size_t N_MaxSize>
 struct VlHasDefault<VlQueue<T_Value, N_MaxSize>> : std::true_type {};
 template <typename T_Value, size_t N_MaxSize>
 inline void vlAdoptDefault(VlQueue<T_Value, N_MaxSize>& elem,
@@ -3217,6 +3062,8 @@ private:
     T_Value m_typeDefault = VlInvalidRead<T_Value>::value();
     bool m_typeDefaultSet = false;  // Whether m_typeDefault is a variable's
     mutable VlRefList m_refs;  // Elements passed by reference
+    // Cursor whose iterator is valid; cleared by every change that can invalidate iterators
+    mutable VlAssocCursorSlot m_cursorSlot;
 
     // METHODS
     // Functions for elements passed by reference, as for VlQueue
@@ -3256,8 +3103,6 @@ private:
         a.m_map.erase(index);
 #endif
     }
-    // Cursor whose iterator is valid; cleared by every change that can invalidate iterators
-    mutable VlAssocCursorSlot m_cursorSlot;
 
 public:
     // CONSTRUCTORS
@@ -3393,8 +3238,8 @@ public:
     bool empty() const { return m_map.empty(); }
     // Clear array. Verilog: function void delete([input index])
     void clear() {
-        m_cursorSlot.clear();
         outdateRefs(false);
+        m_cursorSlot.clear();
         m_map.clear();
     }
     /// Clear array and the default the user gave it, as resetting the variable does
@@ -4491,15 +4336,14 @@ const typename VlAssocArray<T_Key, T_Value, T_KeyLess>::RefOps
     VlAssocArray<T_Key, T_Value, T_KeyLess>::s_refOps
     = {&refOutdate, &refErase};
 
-template <typename T_Value>
-const typename VlQueue<T_Value, 0>::RefOps VlQueue<T_Value, 0>::s_refOps
+template <typename T_Value, size_t N_MaxSize>
+const typename VlQueue<T_Value, N_MaxSize>::RefOps VlQueue<T_Value, N_MaxSize>::s_refOps
     = {&refOutdate, &refPush, &refPop, &refErase, &refInsert, &refResize};
 
-template <typename T_Value>
+template <typename T_Value, size_t N_MaxSize>
 template <typename T_UnpackedValue, std::size_t N_UnpackedDepth>
-VL_ATTR_NOINLINE void
-VlQueue<T_Value, 0>::renew_copy(size_t size,
-                                const VlUnpacked<T_UnpackedValue, N_UnpackedDepth>& rhs) {
+void VlQueue<T_Value, N_MaxSize>::renew_copy(
+    size_t size, const VlUnpacked<T_UnpackedValue, N_UnpackedDepth>& rhs) {
     clear();
     if (size == 0) return;
     resize(size);
@@ -4544,6 +4388,8 @@ private:
         bool m_matches;  // Each match counts, of a cover sequence, see VL_ATTEMPTS_MATCHES
         QData m_accepts;  // Consequent states an accept_on accepts on, see VL_ATTEMPTS_ACCEPT
         bool m_accepting;  // Nonvacuous only by a match, see VL_ATTEMPTS_ACCEPTS
+        QData m_marks;  // Consequent states taking a marked transition, see VL_ATTEMPTS_MARK
+        bool m_marking;  // Nonvacuous only by a marked transition, see VL_ATTEMPTS_MARKS
     };
     // MEMBERS
     std::vector<Group> m_groups;  // Groups in ascending order of their state
@@ -5137,20 +4983,24 @@ inline T VL_NULL_CHECK_OWNED(const T& t, const char* filename, int linenum) {
 
 //======================================================================
 
-template <typename T_Value>
+template <typename T_Value, size_t N_MaxSize>
 template <typename T_Subclass, typename>
-VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(const VlQueue<VlClassRef<T_Subclass>>& that)
+VlQueue<T_Value, N_MaxSize>::VlQueue(const VlQueue<VlClassRef<T_Subclass>>& that)
     : m_deque{that.privateDeque().begin(),  // lintok-begin-on-ref
               that.privateDeque().end(),  // lintok-begin-on-ref
               VlRefAlloc<T_Value>{&m_refs}}
-    , m_defaultValue{that.atDefault()} {}
+    , m_defaultValue{that.atDefault()} {
+    applyBound();
+}
 
-template <typename T_Value>
+template <typename T_Value, size_t N_MaxSize>
 template <typename T_Subclass, typename>
-VL_ATTR_NOINLINE VlQueue<T_Value, 0>::VlQueue(VlQueue<VlClassRef<T_Subclass>>&& that)
+VlQueue<T_Value, N_MaxSize>::VlQueue(VlQueue<VlClassRef<T_Subclass>>&& that)
     : m_deque{std::make_move_iterator(that.privateDeque().begin()),  // lintok-begin-on-ref
               std::make_move_iterator(that.privateDeque().end()),  // lintok-begin-on-ref
               VlRefAlloc<T_Value>{&m_refs}}
-    , m_defaultValue{std::move(that.atDefault())} {}
+    , m_defaultValue{std::move(that.atDefault())} {
+    applyBound();
+}
 
 #endif  // Guard
