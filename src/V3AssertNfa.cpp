@@ -5616,6 +5616,9 @@ class SvaNfaLowering final {
         AstNodeExpr* ownedMatchCondp = nullptr;
         // The final condition with its match items, which runFinalMatchItems runs, if any
         AstNodeExpr* finalItemsCondp = nullptr;
+        // The ends of the operands of an 'and' the walk of runMatchItemsOnce does not reach, with
+        // their final conditions with their match items, owned, see runLinkItems
+        std::vector<std::pair<const SvaStateVertex*, AstNodeExpr*>> andItems{};
         bool itemsOnly = false;  // See m_itemsOnly
         // A cover sequence's count of matches runs the match items of its final condition,
         // see hasOperandMatchItems
@@ -6213,6 +6216,41 @@ private:
             c.finalItemsCondp = c.matchCondp;
             c.ownedMatchCondp = withoutMatchItemsp(c.matchCondp);
             c.matchCondp = c.ownedMatchCondp;
+        }
+        // The final condition of an operand of an 'and', which its combiner clones into its
+        // signals, and a Link of the operand's end to its rejection, would each run its match
+        // items. They run once a tick a thread ends the operand, also where the other operand
+        // fails (IEEE 1800-2023 16.11): from a step of the operand's end, or, of an end the walk
+        // does not reach, as after a fixed delay, from runLinkItems; and none of the copies
+        // does. Not those of an 'and' of operands of fixed lengths, which run only while the
+        // attempt is undecided, see AssertNfaVisitor::lowerMatchItemsOnly (a limit).
+        for (V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
+            SvaStateVertex* const vtxp = static_cast<SvaStateVertex*>(&vtxr);
+            if (!vtxp->m_isAndCombiner) continue;
+            for (const bool lhs : {true, false}) {
+                AstNodeExpr*& condpr = lhs ? vtxp->m_andLhsCondp : vtxp->m_andRhsCondp;
+                if (!condpr || !hasMatchItems(condpr)) continue;
+                SvaStateVertex* const termp = lhs ? vtxp->m_andLhsTermp : vtxp->m_andRhsTermp;
+                std::vector<const AstNode*> originps = matchItemOrigins(condpr);
+                AstNodeExpr* const withoutp = withoutMatchItemsp(condpr);
+                if (stepKeys.emplace(termp, originps).second) {
+                    for (V3GraphEdge& edger : termp->outEdges()) {
+                        SvaTransEdge& tedger = static_cast<SvaTransEdge&>(edger);
+                        // Each out-edge of the operand's end, to the combiner and the Link to its
+                        // rejection, has its final condition
+                        UASSERT_OBJ(tedger.m_condp && hasMatchItems(tedger.m_condp)
+                                        && matchItemOrigins(tedger.m_condp) == originps,
+                                    termp, "Out-edge of the end of an 'and' operand of no items");
+                        AstNodeExpr* const edgeWithoutp = withoutMatchItemsp(tedger.m_condp);
+                        VL_DO_DANGLING(tedger.m_condp->deleteTree(), tedger.m_condp);
+                        tedger.m_condp = edgeWithoutp;
+                    }
+                    c.andItems.emplace_back(termp, condpr);
+                } else {
+                    VL_DO_DANGLING(condpr->deleteTree(), condpr);
+                }
+                condpr = withoutp;
+            }
         }
         // The steps of one match item reading no local variable, at several vertices, as at the
         // ticks of a ranged delay, run it once a tick of a thread at any of them, the threads
@@ -9316,6 +9354,7 @@ public:
         }
         resolveLinks(c, triggerExprp, countMatches);
         runLinkItems(c, linkItems);
+        runLinkItems(c, c.andItems);
         VL_DO_DANGLING(triggerExprp->deleteTree(), triggerExprp);
 
         // Phase 2/2b/2c: Emit NBA register updates and in-place delay-ring writes.
