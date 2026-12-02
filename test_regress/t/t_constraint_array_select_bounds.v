@@ -249,7 +249,8 @@ module t;
     begin
       automatic ForeachDims o = new;
       automatic int sizes = 0;
-      repeat (12) begin
+      // All sizes of both arrays, which 40 draws miss with a chance below 1e-6
+      repeat (40) begin
         randomize_result = o.randomize();
         `checkd(randomize_result, 1);
         sizes |= 1 << o.m.size() | 1 << (o.q.size() + 4);
