@@ -709,6 +709,14 @@ class VlRandomizerState VL_NOT_FINAL {
     // Assert the maximal compatible soft-constraint set onto the open session.
     // Return SAT when processing succeeded; UNKNOWN or FAIL never drops a soft constraint.
     VlSolverStatus relaxSoftConstraints(VlSolverSession& sess);
+    // Drop of softps[done..] those that conflict with the constraints and the softs kept,
+    // see there; allHoldr when all those left are kept, as the last model satisfies them
+    VlSolverStatus dropConflicting(VlSolverSession& sess, std::vector<const std::string*>& softps,
+                                   size_t done, bool& allHoldr);
+    // Whether the last model satisfies each soft softps[idxs[k]], in holdsr[k], read from a
+    // (get-value) reply; false if the reply is not one of a value of each
+    bool softsHold(VlSolverSession& sess, const std::vector<const std::string*>& softps,
+                   const std::vector<size_t>& idxs, std::vector<bool>& holdsr);
     // Indices of the "__Va<N>" literals named by (get-unsat-assumptions).
     std::vector<int> readUnsatAssumptions(VlSolverSession& sess);
     bool reportUnsatSetup(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
@@ -842,9 +850,10 @@ class VlRandomizerState VL_NOT_FINAL {
                         int& checksLeftr, std::vector<bool>* guessedp = nullptr,
                         std::vector<int>* slotIdsp = nullptr, int* satisfiedLeftp = nullptr);
     // Values of a (get-value) reply asking for terms, in order, each of its term's width and in
-    // either SMT-LIB 2.6 literal notation
+    // either SMT-LIB 2.6 literal notation; an error reply is warned of, or with errorp given
+    // left there
     bool readValues(VlSolverSession& sess, const std::vector<PinTerm>& terms,
-                    std::vector<std::string>& valuesr);
+                    std::vector<std::string>& valuesr, std::string* errorp = nullptr);
     // Layers of the solve...before variables and parts of them in dependency order
     bool buildSolveLayers(std::vector<std::vector<std::string>>& layersr);
     // SMT logic for a flat or UniGen2 session
