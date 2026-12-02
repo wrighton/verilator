@@ -4703,6 +4703,12 @@ class AssertVisitor final : public VNVisitor {
                       && !m_inConcurrentAction && (!m_ftaskp || m_taskMature) && !seqEvent
                       && !selfDestruct && v3Global.opt.timing().isSetTrue();
         if (mature && isPExpr) mature = !m_inlineAction;
+        const auto readsAutomatic = [](const AstNode* np) {
+            return np->exists(
+                [](const AstNodeVarRef* refp) { return refp->varp()->lifetime().isAutomatic(); });
+        };
+        const bool procChecks = procClockp && m_procedurep && !readsAutomatic(propExprp)
+                                && (!failsp || !readsAutomatic(failsp));
         if (mature && !isPExpr) {
             mature
                 = !(passsp && actionStaysInline(passsp)) && !(failsp && actionStaysInline(failsp));
@@ -4710,6 +4716,10 @@ class AssertVisitor final : public VNVisitor {
             if (mature && passsp) passsp = newQueuedAction(flp, passsp);
             if (mature && failsp) failsp = newQueuedAction(flp, failsp);
         }
+        // The attempts of a whole property 'always p' a procedure starts are counted, see below,
+        // also of its instances that mature, each as it begins
+        const bool countsMatured
+            = mature && wholeAlways && failsp && VN_IS(nodep, Assert) && !isPExpr && procChecks;
         UASSERT_OBJ(!m_taskMature || mature, nodep, "Task assertion expected to mature");
         if (m_taskMature) ++m_statTaskMature;
         // Otherwise those of a clocked assertion run in the Reactive region from a process on
@@ -4778,16 +4788,10 @@ class AssertVisitor final : public VNVisitor {
         // A procedural assertion starts its attempts as its procedure reaches it, and those in
         // flight are also checked, from a process of their own, on the ticks it does not (IEEE
         // 1800-2023 16.14.6), unless that process cannot read what they read
-        const auto readsAutomatic = [](const AstNode* np) {
-            return np->exists(
-                [](const AstNodeVarRef* refp) { return refp->varp()->lifetime().isAutomatic(); });
-        };
-        const bool procChecks = procClockp && m_procedurep && !readsAutomatic(propExprp)
-                                && (!failsp || !readsAutomatic(failsp));
         AstVar* attemptsp = nullptr;
         AstNodeStmt* procCheckp = nullptr;  // That check of a procedural assertion
-        if (wholeAlways && failsp && VN_IS(nodep, Assert) && !VN_IS(propExprp, PExpr) && !mature
-            && (!procClockp || procChecks)) {
+        if (wholeAlways && failsp && VN_IS(nodep, Assert) && !VN_IS(propExprp, PExpr)
+            && (!mature || countsMatured) && (!procClockp || procChecks)) {
             attemptsp = newModuleTemp(flp, m_alwaysAttemptNames.get(""), m_modp->findUInt32DType(),
                                       m_modp);
             const auto newRefp
@@ -4825,12 +4829,15 @@ class AssertVisitor final : public VNVisitor {
                                new AstNeq{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
                                           new AstConst{flp, AstConst::WidthedValue{}, 32, 0}},
                                bodysp};
-            AstNodeStmt* const startp = newIfAssertOn(
-                nodep->controlVarp(),
-                new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
-                              new AstAdd{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
-                                         new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}},
-                nodep->directive(), nodep->userType());
+            // An instance that matures is queued only while on, see newMatureInstance
+            AstNodeStmt* startp
+                = new AstAssign{flp, new AstVarRef{flp, attemptsp, VAccess::WRITE},
+                                new AstAdd{flp, new AstVarRef{flp, attemptsp, VAccess::READ},
+                                           new AstConst{flp, AstConst::WidthedValue{}, 32, 1}}};
+            if (!mature) {
+                startp = newIfAssertOn(nodep->controlVarp(), startp, nodep->directive(),
+                                       nodep->userType());
+            }
             bodysp = startp->addNext(bodysp);
             // An $assertkill ends the attempts in flight (IEEE 1800-2023 20.11), so clears them
             // on the next tick, the count of the kills having changed
