@@ -2829,19 +2829,21 @@ static AstNodeStmt* newStagedTaskCallp(FileLine* const fl, AstTask* const taskp,
 // A constraint takes a static rand member of another class, whose objects the objects of the
 // constraint's class may reach through rand class handles, as a random variable, but only
 // while the randomized object reaches one through handles that are not null and whose rand_mode
-// is on (IEEE 1800-2023 18.4, 18.8); else as a state variable, see newCallp(). For each class
-// of such members (owner), every class of the class hierarchies reached gets a virtual method
-// __Vstatic_members<N>(walk): whether its object is of the owner's class, or reaches one
-// through its rand class handles; the base-most class of each a method __Vstatic_reaches<N>(walk)
-// calling it, unless the walk already reached the object, so a walk reaches each object once,
-// also in a cycle; and the owner a static method __Vstatic_walk<N>() numbering the walks. The
+// is on (IEEE 1800-2023 18.4, 18.8); else as a state variable, see newCallp(). Every class of
+// the class hierarchies reached gets a virtual method __Vstatic_members(walk), setting the
+// static __Vstatic_found of each class of such members its object is of to the number of the
+// walk, then visiting the objects of its rand class handles; the base-most class of each a
+// method __Vstatic_visit(walk) calling it, unless the walk already visited the object, so a
+// walk visits each object once, also in a cycle; and the class of a randomized object a method
+// __Vstatic_reached<N>() per class of members read, walking from the object and comparing. The
 // bodies are made after the lowering, by makeBodies().
 class StaticReachFuncs final {
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     V3UniqueNames& m_uniqueNames;  // Unique names of loop variables
-    std::unordered_map<const AstClass*, size_t> m_ownerIds;  // Number of each owner
-    // The base-most classes of the hierarchies whose methods for an owner are called
-    std::vector<std::pair<AstClass*, AstClass*>> m_roots;  // (Owner, class)
+    std::unordered_map<const AstClass*, size_t> m_targetIds;  // Number of each class read
+    AstClass* m_counterClassp = nullptr;  // Holding the number of the last walk, see newCallp
+    std::vector<AstClass*> m_roots;  // The base-most classes of the hierarchies walked
+    std::unordered_set<const AstClass*> m_rootSet;  // As m_roots
     // The classes extending each class
     using DerivedMap = std::unordered_map<const AstClass*, std::vector<AstClass*>>;
     std::unordered_map<const AstFunc*, AstVar*> m_walkVarps;  // Argument of each method
@@ -2855,9 +2857,6 @@ class StaticReachFuncs final {
         while (AstClass* const basep = baseClassp(classp)) classp = basep;
         return classp;
     }
-    std::string ownerName(const char* prefix, const AstClass* ownerp) const {
-        return prefix + cvtToStr(m_ownerIds.at(ownerp));
-    }
     // A member variable name of classp, static if isStatic
     AstVar* getCreateVarp(AstClass* classp, const std::string& name, bool isStatic) {
         if (AstVar* const varp = VN_CAST(m_memberMap.findMember(classp, name), Var)) return varp;
@@ -2869,16 +2868,14 @@ class StaticReachFuncs final {
         m_memberMap.insert(classp, varp);
         return varp;
     }
-    // A method name of classp, taking the number of the walk unless static
-    AstFunc* getCreateFuncp(AstClass* classp, const std::string& name, bool isVirtual,
-                            bool isStatic) {
+    // A method name of classp returning a bit, taking the number of the walk if walk
+    AstFunc* getCreateFuncp(AstClass* classp, const std::string& name, bool isVirtual, bool walk) {
         if (AstFunc* const funcp = VN_CAST(m_memberMap.findMember(classp, name), Func)) {
             return funcp;
         }
         FileLine* const fl = classp->fileline();
-        AstFunc* const funcp
-            = new AstFunc{fl, name, isStatic ? classp->findUInt64DType() : classp->findBitDType()};
-        if (!isStatic) {
+        AstFunc* const funcp = new AstFunc{fl, name, classp->findBitDType()};
+        if (walk) {
             AstVar* const walkVarp
                 = new AstVar{fl, VVarType::MEMBER, "__Vwalk", classp->findUInt64DType()};
             walkVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
@@ -2888,20 +2885,20 @@ class StaticReachFuncs final {
             m_walkVarps.emplace(funcp, walkVarp);
         }
         funcp->classMethod(true);
-        funcp->isStatic(isStatic);
         funcp->isVirtual(isVirtual);
         classp->addMembersp(funcp);
         m_memberMap.insert(classp, funcp);
         return funcp;
     }
-    // __Vstatic_members<N> of classp, dispatched to the object's class
-    AstFunc* getCreateMembersp(AstClass* classp, AstClass* ownerp) {
-        return getCreateFuncp(classp, ownerName("__Vstatic_members", ownerp), true, false);
-    }
-    AstFunc* getCreateReachesp(AstClass* classp, AstClass* ownerp) {
+    // __Vstatic_visit of the hierarchy of classp, visiting its object once per walk
+    AstFunc* getCreateVisitp(AstClass* classp) {
         AstClass* const rootp = rootClassp(classp);
-        m_roots.emplace_back(ownerp, rootp);
-        return getCreateFuncp(rootp, ownerName("__Vstatic_reaches", ownerp), false, false);
+        if (m_rootSet.insert(rootp).second) m_roots.push_back(rootp);
+        return getCreateFuncp(rootp, "__Vstatic_visit", false, true);
+    }
+    // __Vstatic_members of classp, dispatched to the object's class
+    AstFunc* getCreateMembersp(AstClass* classp) {
+        return getCreateFuncp(classp, "__Vstatic_members", true, true);
     }
     // A call of funcp passing the number of the walk walkp
     static AstNodeFTaskRef* newWalkCallp(AstNodeFTaskRef* callp, AstFunc* funcp,
@@ -2914,18 +2911,27 @@ class StaticReachFuncs final {
     AstVarRef* newWalkRefp(AstFunc* funcp) const {
         return new AstVarRef{funcp->fileline(), m_walkVarps.at(funcp), VAccess::READ};
     }
-    void makeReachesBody(AstClass* rootp, AstClass* ownerp) {
-        AstFunc* const funcp = getCreateReachesp(rootp, ownerp);
+    // A reference of a static of classp
+    static AstVarRef* newStaticRefp(FileLine* fl, AstClass* classp, AstVar* varp, VAccess access) {
+        AstVarRef* const refp = new AstVarRef{fl, classp, varp, access};
+        refp->classOrPackagep(classp);
+        return refp;
+    }
+    // The static of class classp read holding the number of the walk that reached it last
+    AstVar* getCreateFoundp(AstClass* classp) {
+        return getCreateVarp(classp, "__Vstatic_found", true);
+    }
+    void makeVisitBody(AstClass* rootp) {
+        AstFunc* const funcp = getCreateVisitp(rootp);
         FileLine* const fl = funcp->fileline();
         AstVar* const fvarp = funcp->fvarp();
-        AstVar* const walkedVarp
-            = getCreateVarp(rootp, ownerName("__Vstatic_walked", ownerp), false);
-        // No walk reached a new object: the walks are numbered from 1
+        AstVar* const walkedVarp = getCreateVarp(rootp, "__Vstatic_walked", false);
+        // No walk visited a new object: the walks are numbered from 1
         AstNodeFTask* const newp = VN_CAST(m_memberMap.findMember(rootp, "new"), NodeFTask);
         UASSERT_OBJ(newp, rootp, "No constructor");
         newp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, walkedVarp, VAccess::WRITE},
                                       new AstConst{fl, AstConst::Unsized64{}, 0}});
-        AstFunc* const membersFuncp = getCreateMembersp(rootp, ownerp);
+        AstFunc* const membersFuncp = getCreateMembersp(rootp);
         AstNodeExpr* const membersp
             = newWalkCallp(new AstFuncRef{fl, membersFuncp}, membersFuncp, newWalkRefp(funcp));
         AstNodeStmt* const stmtsp
@@ -2937,28 +2943,25 @@ class StaticReachFuncs final {
             fl, new AstNeq{fl, new AstVarRef{fl, walkedVarp, VAccess::READ}, newWalkRefp(funcp)},
             stmtsp});
     }
-    // Statement: unless already true, whether the object of handle objp reaches the members
-    AstNodeStmt* newHandleReachp(AstFunc* funcp, AstNodeExpr* objp, AstClass* ownerp) {
+    // Statement visiting the object of handle objp, unless null or inactive
+    AstNodeStmt* newHandleVisitp(AstFunc* funcp, AstNodeExpr* objp) {
         FileLine* const fl = objp->fileline();
-        AstVar* const fvarp = funcp->fvarp();
         AstClass* const classp = VN_AS(objp->dtypep()->skipRefp(), ClassRefDType)->classp();
-        AstFunc* const reachesp = getCreateReachesp(classp, ownerp);
-        AstNodeExpr* const callp = newWalkCallp(
-            new AstMethodCall{fl, objp->cloneTree(false), reachesp->name(), nullptr}, reachesp,
-            newWalkRefp(funcp));
-        AstNodeExpr* condp = new AstNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}};
-        condp = new AstLogAnd{
-            fl, condp, new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}}};
+        AstFunc* const visitp = getCreateVisitp(classp);
+        AstNodeExpr* const callp
+            = newWalkCallp(new AstMethodCall{fl, objp->cloneTree(false), visitp->name(), nullptr},
+                           visitp, newWalkRefp(funcp));
+        AstNodeExpr* condp
+            = new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
         if (AstNodeExpr* const activep = newHandlesActivep(m_memberMap, objp, true, false)) {
             condp = new AstLogAnd{fl, condp, activep};
         }
         VL_DO_DANGLING(objp->deleteTree(), objp);
-        return new AstIf{fl, condp,
-                         new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, callp}};
+        return new AstIf{
+            fl, condp,
+            new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, callp}};
     }
-    // Statement: unless already true, whether an object of array arrayRefp reaches the members
-    AstNodeStmt* newElementsReachp(AstFunc* funcp, AstVarRef* arrayRefp, AstNodeDType* elemDtp,
-                                   AstClass* ownerp) {
+    AstNodeStmt* newElementsVisitp(AstFunc* funcp, AstVarRef* arrayRefp, AstNodeDType* elemDtp) {
         FileLine* const fl = arrayRefp->fileline();
         AstNodeDType* const dtypep = arrayRefp->dtypep()->skipRefp();
         const AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
@@ -2988,17 +2991,17 @@ class StaticReachFuncs final {
         }
         elemp->dtypep(elemDtp);
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayRefp, idxVarp};
-        return new AstForeach{fl, headerp, newHandleReachp(funcp, elemp, ownerp)};
+        return new AstForeach{fl, headerp, newHandleVisitp(funcp, elemp)};
     }
-    // The body of __Vstatic_members<N> of classp, true if its objects have the members
-    void makeMembersBody(AstClass* classp, AstClass* ownerp, bool has) {
-        AstFunc* const funcp = getCreateMembersp(classp, ownerp);
+    // The body of __Vstatic_members of classp: the object is of classp, and of the classes it
+    // extends, which the walk tells reached, then the objects of its rand class handles
+    void makeMembersBody(AstClass* classp) {
+        AstFunc* const funcp = getCreateMembersp(classp);
         FileLine* const fl = funcp->fileline();
         AstVar* const fvarp = funcp->fvarp();
-        AstNodeExpr* initp = new AstConst{fl, AstConst::WidthedValue{}, 1, has};
-        AstClass* const basep = baseClassp(classp);
-        if (!has && basep) {
-            AstFunc* const superFuncp = getCreateMembersp(basep, ownerp);
+        AstNodeExpr* initp = new AstConst{fl, AstConst::BitFalse{}};
+        if (AstClass* const basep = baseClassp(classp)) {
+            AstFunc* const superFuncp = getCreateMembersp(basep);
             AstFuncRef* const superp = new AstFuncRef{fl, superFuncp};
             superp->classOrPackagep(basep);
             superp->superReference(true);
@@ -3006,8 +3009,11 @@ class StaticReachFuncs final {
             initp = newWalkCallp(superp, superFuncp, newWalkRefp(funcp));
         }
         funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, initp});
-        if (has) return;
-        // The rand class handles it declares, and the arrays of them
+        if (m_targetIds.count(classp)) {
+            funcp->addStmtsp(new AstAssign{
+                fl, newStaticRefp(fl, classp, getCreateFoundp(classp), VAccess::WRITE),
+                newWalkRefp(funcp)});
+        }
         for (AstNode* const memberp : classp->memberspList()) {
             AstVar* const varp = VN_CAST(memberp, Var);
             if (!varp || !varp->rand().isRandomizable()) continue;
@@ -3017,21 +3023,16 @@ class StaticReachFuncs final {
             const AstClassRefDType* const refp = VN_CAST(elemDtp, ClassRefDType);
             if (!refp || refp->classp()->isInterfaceClass()) continue;
             AstVarRef* const varRefp = new AstVarRef{fl, classp, varp, VAccess::READ};
-            funcp->addStmtsp(elemDtp == dtypep
-                                 ? newHandleReachp(funcp, varRefp, ownerp)
-                                 : newElementsReachp(funcp, varRefp, elemDtp, ownerp));
+            funcp->addStmtsp(elemDtp == dtypep ? newHandleVisitp(funcp, varRefp)
+                                               : newElementsVisitp(funcp, varRefp, elemDtp));
         }
     }
-
-    // The bodies of __Vstatic_members<N> of classp and the classes derived from it, given
-    // whether its base class is or extends the owner
-    void makeMembersBodies(AstClass* classp, AstClass* ownerp, bool baseHas,
-                           const DerivedMap& derivedps) {
-        const bool has = baseHas || classp == ownerp;
-        makeMembersBody(classp, ownerp, has);
+    // The bodies of __Vstatic_members of classp and the classes derived from it
+    void makeMembersBodies(AstClass* classp, const DerivedMap& derivedps) {
+        makeMembersBody(classp);
         const auto it = derivedps.find(classp);
         if (it != derivedps.end()) {
-            for (AstClass* const cp : it->second) makeMembersBodies(cp, ownerp, has, derivedps);
+            for (AstClass* const cp : it->second) makeMembersBodies(cp, derivedps);
         }
     }
 
@@ -3039,43 +3040,58 @@ public:
     StaticReachFuncs(VMemberMap& memberMap, V3UniqueNames& uniqueNames)
         : m_memberMap{memberMap}
         , m_uniqueNames{uniqueNames} {}
-    // Whether the object of a method of classp reaches objects of class ownerp, in a new walk
-    AstNodeExpr* newCallp(FileLine* fl, AstClass* classp, AstClass* ownerp) {
-        const bool newOwner = m_ownerIds.emplace(ownerp, m_ownerIds.size()).second;
-        AstFunc* const walkFuncp
-            = getCreateFuncp(ownerp, ownerName("__Vstatic_walk", ownerp), false, true);
-        if (newOwner) {
-            // Number the walks from 1, see makeReachesBody()
-            AstVar* const walksVarp
-                = getCreateVarp(ownerp, ownerName("__Vstatic_walks", ownerp), true);
-            AstVarRef* const walksRefp = new AstVarRef{fl, walksVarp, VAccess::READ};
-            walkFuncp->addStmtsp(new AstAssign{
-                fl, new AstVarRef{fl, walksVarp, VAccess::WRITE},
-                new AstAdd{fl, walksRefp, new AstConst{fl, AstConst::Unsized64{}, 1}}});
-            walkFuncp->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, walkFuncp->fvarp(), VAccess::WRITE},
-                              new AstVarRef{fl, walksVarp, VAccess::READ}});
+    // Whether the object of a method of classp reaches objects of class targetp: one walk from
+    // it, numbered by one counter for all walks, visiting each object once, which tells every
+    // class read that it reached one, compared right after it. So the code grows with the
+    // classes and handles walked, and with the classes each class reads, not with the classes
+    // walked times the classes read.
+    AstNodeExpr* newCallp(FileLine* fl, AstClass* classp, AstClass* targetp) {
+        m_targetIds.emplace(targetp, m_targetIds.size());
+        if (!m_counterClassp) m_counterClassp = targetp;
+        AstVar* const foundVarp = getCreateFoundp(targetp);
+        AstClass* const rootp = rootClassp(classp);
+        AstFunc* const funcp = getCreateFuncp(
+            rootp, "__Vstatic_reached" + cvtToStr(m_targetIds.at(targetp)), false, false);
+        if (!funcp->stmtsp()) {
+            // A new walk from this object, numbered from 1, see makeVisitBody()
+            AstVar* const walksVarp = getCreateVarp(m_counterClassp, "__Vstatic_walks", true);
+            AstVar* const walkVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vwalk", classp->findUInt64DType()};
+            walkVarp->funcLocal(true);
+            walkVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            funcp->addDeclsp(walkVarp);
+            funcp->addStmtsp(new AstAssign{
+                fl, newStaticRefp(fl, m_counterClassp, walksVarp, VAccess::WRITE),
+                new AstAdd{fl, newStaticRefp(fl, m_counterClassp, walksVarp, VAccess::READ),
+                           new AstConst{fl, AstConst::Unsized64{}, 1}}});
+            funcp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, walkVarp, VAccess::WRITE},
+                              newStaticRefp(fl, m_counterClassp, walksVarp, VAccess::READ)});
+            AstFunc* const visitp = getCreateVisitp(rootp);
+            funcp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                              newWalkCallp(new AstFuncRef{fl, visitp}, visitp,
+                                           new AstVarRef{fl, walkVarp, VAccess::READ})});
+            AstEq* const eqp = new AstEq{fl, newStaticRefp(fl, targetp, foundVarp, VAccess::READ),
+                                         new AstVarRef{fl, walkVarp, VAccess::READ}};
+            eqp->dtypeSetBit();
+            funcp->addStmtsp(
+                new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, eqp});
         }
-        AstFuncRef* const walkp = new AstFuncRef{fl, walkFuncp};
-        walkp->classOrPackagep(ownerp);
-        walkp->dtypeFrom(walkFuncp);
-        AstFunc* const reachesp = getCreateReachesp(classp, ownerp);
-        return newWalkCallp(new AstFuncRef{fl, reachesp}, reachesp, walkp);
+        AstFuncRef* const callp = new AstFuncRef{fl, funcp};
+        callp->dtypeSetBit();
+        return callp;
     }
-    // Make the bodies of the methods of the hierarchies reached, each once per owner
     void makeBodies() {
         DerivedMap derivedps;
         v3Global.rootp()->foreach([&](AstClass* const classp) {
             if (AstClass* const basep = baseClassp(classp)) derivedps[basep].push_back(classp);
         });
-        std::unordered_map<const AstClass*, std::unordered_set<const AstClass*>> made;
         // Grows as the bodies reach other hierarchies
         for (size_t i = 0; i < m_roots.size(); ++i) {
-            AstClass* const ownerp = m_roots[i].first;
-            AstClass* const rootp = m_roots[i].second;
-            if (!made[ownerp].insert(rootp).second) continue;
-            makeReachesBody(rootp, ownerp);
-            makeMembersBodies(rootp, ownerp, false, derivedps);
+            AstClass* const rootp = m_roots[i];
+            makeVisitBody(rootp);
+            makeMembersBodies(rootp, derivedps);
         }
     }
 };
