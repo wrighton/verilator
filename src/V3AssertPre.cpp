@@ -953,6 +953,24 @@ private:
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
         }
+        // A repetition in the operand of an s_eventually of an assertion, as in the antecedent
+        // of an implication, is lowered as a property expression nested in this one, which is
+        // not supported
+        const AstNode* repp = nullptr;
+        if (!m_underCover) {
+            nodep->exprp()->exists([&](const AstNode* np) {
+                if (VN_IS(np, SConsRep) || VN_IS(np, SGotoRep) || VN_IS(np, SNonConsRep)) {
+                    repp = np;
+                }
+                return repp != nullptr;
+            });
+        }
+        if (repp) {
+            repp->v3warn(E_UNSUPPORTED, "Unsupported: repetition inside " << nodep->verilogKwd());
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         UASSERT(v3Global.rootp()->stdPackagep(), "Should be imported");
         UASSERT_OBJ(!nodep->loBoundp(), nodep,
                     "Ranged eventually should be removed by V3AssertNfa");
