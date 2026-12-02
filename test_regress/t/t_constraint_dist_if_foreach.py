@@ -14,7 +14,12 @@ test.scenarios('simulator')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
+test.compile(verilator_flags2=['--stats'])
+
+if test.vlt_all:
+    # A guard of every element of a foreach is written once, not per element
+    test.file_grep(test.stats, r'Optimizations, Constraint guards named for all elements\s+(\d+)',
+                   17)
 
 test.execute()
 
