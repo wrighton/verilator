@@ -1,0 +1,9 @@
+%Error-UNSUPPORTED: t/t_property_and_impl_groups_unsup.v:14:38: Unsupported: 'until' in complex property expression
+                                                              : ... note: In instance 't'
+   14 |   assert property (@(posedge clk) (a until b) and ((c |-> d) and (e |-> f)));
+      |                                      ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_and_impl_groups_unsup.v:17:70: Unsupported: ranged cycle delay in an operand of property 'and'
+   17 |   assert property (@(posedge clk) (sync_accept_on (r) (b ##[1:2] c)) and (a |-> (d until e)));
+      |                                                                      ^~~
+%Error: Exiting due to
