@@ -626,8 +626,12 @@ public:
             return createForceRdUpdateStmtUnpacked(varInfo);
         }
         FileLine* const flp = varInfo.m_varVscp->fileline();
-        return new AstAssign{flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE},
-                             createForceRdExpression(varInfo, flp)};
+        AstNodeStmt* const stmtsp
+            = new AstAssign{flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE},
+                            createForceRdExpression(varInfo, flp)};
+        // Reads of a member of a variable that is not bitwise use the force vector too
+        if (!isBitwiseDType(varp)) addExternalRhsRefresh(stmtsp, varInfo, flp);
+        return stmtsp;
     }
 
     AstNodeStmt* createForceRdUpdateStmtUnpacked(const VarForceInfo& varInfo) const {
@@ -651,16 +655,22 @@ public:
                     flp, new AstVarRef{flp, varInfo.m_forceRdVscp, VAccess::WRITE}, idx);
                 return new AstAssign{flp, rdLhsSelp, readExprp};
             });
-        // Whole-array reads use the force vector, whose external-force entries point to
-        // RHS shadows. Refresh those alongside forceRd so blocking writes are visible
-        // before the next statement. Only synthetic expressions are safe to reevaluate here.
+        addExternalRhsRefresh(stmtsp, varInfo, flp);
+        return stmtsp;
+    }
+
+    // Whole-array reads, and reads of members of a variable that is not bitwise, use the force
+    // vector, whose external-force entries point to RHS shadows. Refresh those after stmtsp,
+    // alongside forceRd, so blocking writes are visible before the next statement. Only
+    // synthetic expressions are safe to reevaluate here.
+    void addExternalRhsRefresh(AstNodeStmt* stmtsp, const VarForceInfo& varInfo,
+                               FileLine* flp) const {
         for (const ForceInfo* const finfop : forceInfosInIdOrder(varInfo)) {
             if (!finfop->m_isExternal) continue;
             stmtsp->addNext(new AstAssign{flp,
                                           new AstVarRef{flp, finfop->m_rhsVarVscp, VAccess::WRITE},
                                           finfop->m_rhsExprp->cloneTreePure(false)});
         }
-        return stmtsp;
     }
 
     VarForceInfo& getOrCreateVarInfo(AstVarScope* vscp) {
