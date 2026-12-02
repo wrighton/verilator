@@ -17,8 +17,8 @@
 #         | die_lazy
 #         | diversity_model | dup_model | err_assume | err_cell | err_core | err_extra
 #         | err_marker | err_multiline | err_mute | err_once | err_phase | err_reply | err_trunc
-#         | err_unbal | err_unbal_cont | frozen_value
-#         | garbage_assume | garbage_at | garbage_model | garbage_status
+#         | err_unbal | err_unbal_cont | false_values | frozen_value
+#         | garbage_assume | garbage_at | garbage_model | garbage_status | garbage_values
 #         | high_digit | indent | limit_unsupported | low_digit | model_trunc | multiline
 #         | mute_at
 #         | no_digits | none | octal | oor_assume | phase_bare | phase_dup | phase_elem_bin
@@ -37,7 +37,7 @@
 #         | select_arity | select_carry | select_digit | select_dup | select_empty
 #         | select_extra | select_lead | select_narrow | select_octal | select_prefix
 #         | select_scalar | select_unknown | select_whole | select_wide
-#         | short_model | stale_assume | success | unknown_once | unknown_reason_once
+#         | short_model | stale_assume | success | unknown_once | unknown_or | unknown_reason_once
 #         | unknown_thrice | unknown_twice
 #         | unknown_var | unsat_recheck | unsupported_once | upper_hex | value_digit
 #         | value_lead | value_narrow | value_wide | whole_asarray | whole_chain
@@ -87,11 +87,16 @@
 #   err_trunc        - answer the Nth status with an unterminated (error and close the pipe
 #   err_unbal        - answer the Nth status with an error closing an extra paren
 #   err_unbal_cont   - answer the Nth status with an error, the extra paren on a continuation line
+#   false_values     - answer the values of softs asked after the first check of a
+#                      disjunction of them that is sat with every value #b0, however
+#                      written, the terms kept; TAMPER_ONCE marks that it acted
 #   frozen_value     - replace the Nth model reply with a bad value for a variable not written
 #   garbage_assume   - answer the unsat assumptions with a non-S-expression word
 #   garbage_at       - replace every Nth model reply with a non-S-expression line
 #   garbage_model    - replace the Nth model reply with a partly valid one
 #   garbage_status   - replace the Nth status with a word that is not a status
+#   garbage_values   - replace the Nth model reply with a non-S-expression line, then a
+#                      status line, so that the runtime's replies are out of step after it
 #   high_digit       - replace the Nth model reply with a digit valid only in a wider base
 #   indent           - prepend whitespace to every reply line
 #   limit_unsupported - answer every set-option of :reproducible-resource-limit with
@@ -171,6 +176,8 @@
 #   stale_assume     - answer every unsat assumptions reply from the Nth with the literal __Va0
 #   success          - echo a print-success line before every reply
 #   unknown_once     - answer the Nth status with unknown
+#   unknown_or       - answer unknown to the first check of a disjunction of softs, which
+#                      the relaxation of many softs sends to drop those that conflict
 #   unknown_reason_once - answer one status with unknown and its reason, as cvc5
 #   unknown_twice    - answer two statuses with unknown
 #   unknown_thrice   - answer three statuses with unknown
@@ -370,8 +377,8 @@ CORE_MODES = ("core_junk", "err_core")
 STREAM_MODES = ("bin_literals", "bv_literals", "bv_spaced", "crlf", "csa_unsupported", "indent",
                 "limit_unsupported", "multiline", "success", "wide_core", "wide_core_cut")
 # Modes that read or change the commands on their way to the solver
-INPUT_MODES = ("csa_unsupported", "die_assuming", "die_lazy", "err_cell", "limit_unsupported",
-               "wide_core", "wide_core_cut")
+INPUT_MODES = ("csa_unsupported", "die_assuming", "die_lazy", "err_cell", "false_values",
+               "limit_unsupported", "unknown_or", "wide_core", "wide_core_cut")
 # Echoed in place of a command, to mark where in the replies its answer belongs
 TAMPER_MARK = "vl_tamper"
 
@@ -398,6 +405,10 @@ scopes = types.SimpleNamespace(count=0, pushed=False, cell_after=None)
 assumed = types.SimpleNamespace(literals=[])
 # Whether the solve has been sent a distinct, for die_lazy
 sent = types.SimpleNamespace(distinct=False)
+# unknown_or: whether the last command asserted a disjunction of softs, and whether the
+# status of its check is still to be answered; false_values: whether the last command was
+# that check, and whether values asked after it are still to be answered
+ors = types.SimpleNamespace(asserted=False, pending=False, checked=False, values=False)
 
 
 def feed():
@@ -434,6 +445,13 @@ def feed():
             scopes.cell_after = None
         if text.startswith("(check-sat-assuming"):
             assumed.literals = re.findall(r"__Va\d+", text)
+        # The runtime reads that status before it sends anything else
+        if text.startswith("(check-sat)") and ors.asserted:
+            ors.pending = True
+        if text.startswith("(get-value") and ors.checked:
+            ors.values = True
+        ors.checked = text.startswith("(check-sat)") and ors.asserted
+        ors.asserted = text.startswith("(assert (or false (= #b1 ")
         proc.stdin.write(cmd)
         proc.stdin.flush()
     proc.stdin.close()
@@ -499,6 +517,42 @@ def read_full(first):
         chunks.append(cont.rstrip("\n"))
         left, in_string = scan_depth(cont, left, in_string)
     return chunks
+
+
+def term_end(text, first):
+    """The end of the SMT-LIB term of text that starts at first"""
+    if text[first] != "(":
+        last = first
+        while last < len(text) and not text[last].isspace() and text[last] != ")":
+            last += 1
+        return last
+    level = 0
+    for last in range(first, len(text)):
+        level += {"(": 1, ")": -1}.get(text[last], 0)
+        if level == 0:
+            return last + 1
+    return len(text)
+
+
+def false_values(text):
+    """A (get-value) reply with the value of each (term value) pair made #b0, the terms kept"""
+    out = []
+    pos = text.index("(") + 1
+    out.append(text[:pos])
+    while pos < len(text):
+        if text[pos] != "(":
+            out.append(text[pos])
+            pos += 1
+            continue
+        pair_end = term_end(text, pos)
+        # The term, then the value: the last term before the pair's closing parenthesis
+        term_start = pos + 1
+        while text[term_start].isspace():
+            term_start += 1
+        value_start = term_end(text, term_start)
+        out.append(text[pos:value_start] + " #b0)")
+        pos = pair_end
+    return "".join(out)
 
 
 def mute():
@@ -617,6 +671,21 @@ for line in proc.stdout:
         done = True
         emit("unknown")
         continue
+    if mode == "unknown_or" and is_status and ors.pending and not done:
+        ors.pending = False
+        done = True
+        emit("unknown")
+        continue
+    if mode == "false_values" and at_reply_start and line.startswith("((") and ors.values:
+        if not done:
+            done = True
+            if once:
+                with open(once, "w", encoding="utf-8"):
+                    pass
+            emit(false_values("\n".join(read_full(line))))
+            depth, inside = 0, False
+            continue
+        ors.values = False
     # whole_fail: the reply asking d by element after the one replaced
     if junk_next and at_reply_start and line.startswith("(("):
         junk_next = False
@@ -759,6 +828,11 @@ for line in proc.stdout:
         continue
     if mode == "garbage_status":
         emit("flurble")
+        continue
+    if mode == "garbage_values":
+        emit("junk")
+        emit("unsat")
+        swallow(line)
         continue
     if mode == "high_digit":
         emit("((a #x0b) (b #b2))")
