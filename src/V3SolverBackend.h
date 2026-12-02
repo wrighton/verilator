@@ -138,6 +138,23 @@ public:
                                       AstFunc* randomizeFuncp, AstNode* capturedTreep,
                                       const AstVar* thisVarp, AstNodeExpr* basicRandomizeCallp)
         = 0;
+    // How the randomize() of classp resizes arrays: 0 not at all, 1 after its solve, 2 after a
+    // solve of their sizes, before its final solve
+    virtual uint32_t arraySizing(AstClass* classp) const = 0;
+    // randomize() with {...} called by nodep through a handle of classp, which classes
+    // constraining arrays extend: the statements of sitep having noCbFuncp, the object's own
+    // randomization without callbacks, solve with the captured constraints, whose setup each
+    // setup of it then runs. captures pairs each variable the constraints capture with the
+    // argument of sitep holding it; sizingVarp holds arraySizing() of the object's class.
+    virtual AstNodeStmt*
+    lowerInlineDelegated(AstNodeFTaskRef* nodep, AstClass* classp, AstFunc* sitep,
+                         AstNode* capturedTreep,
+                         const std::vector<std::pair<AstVar*, AstVar*>>& captures,
+                         AstFunc* noCbFuncp, AstVar* sizingVarp)
+        = 0;
+    // Have the constraint setup of each of classps run the setup of the 'randomize() with' calls
+    // lowered by lowerInlineDelegated through a handle of classp
+    virtual void addInlineSetupCalls(AstClass* classp, const std::vector<AstClass*>& classps) = 0;
     // std::randomize() with {...} called by nodep: lower the captured
     // constraints into randomizeFuncp, and return the solver result. stdrandp
     // is the module's std::randomize generator.
