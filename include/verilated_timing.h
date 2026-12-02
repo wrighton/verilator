@@ -105,6 +105,39 @@ struct VlPromise final {
     void return_void() const {}
 };
 
+// A wait that may skip evaluating its trigger while the variables the trigger reads keep their
+// values (see VlDynamicTriggerScheduler::evaluationSkippable). One lives in the frame of each
+// coroutine suspended at such a wait; its virtual check, one indirect call per trigger
+// evaluation, replaces resuming the coroutine.
+class VlSkippableWait VL_NOT_FINAL {
+public:
+    // If the variables still have the values they had when the trigger was last evaluated
+    virtual bool unchanged() const = 0;
+
+protected:
+    ~VlSkippableWait() = default;
+};
+
+// Variables a trigger reads, each with its value when the trigger was last evaluated: first the
+// class and virtual interface handles on the way to the others, then the others. Each is
+// compared only if those before it are unchanged, so a variable reached through a handle is only
+// read while that handle refers to the same object, which its copy here keeps alive.
+template <typename... T_Links>
+struct VlSkippableLinks final {
+    bool unchanged() const { return true; }
+};
+template <typename T_Link, typename... T_Links>
+struct VlSkippableLinks<T_Link, T_Links...> final {
+    const T_Link* const m_linkp;  // The variable
+    const T_Link m_value;  // Its value when the trigger was last evaluated
+    const VlSkippableLinks<T_Links...> m_rest;  // The variables after it
+    explicit VlSkippableLinks(const T_Link& link, const T_Links&... links)
+        : m_linkp{&link}
+        , m_value{link}
+        , m_rest{links...} {}
+    bool unchanged() const { return *m_linkp == m_value && m_rest.unchanged(); }
+};
+
 class VlCoroutineHandle final {
     VL_UNCOPYABLE(VlCoroutineHandle);
 
@@ -112,6 +145,10 @@ class VlCoroutineHandle final {
     std::coroutine_handle<VlPromise> m_coro;  // The wrapped coroutine handle
     VlProcessRef m_process;  // Data of the suspended process, null if not needed
     VlFileLineDebug m_fileline;  // Source location, for debug
+    // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr.
+    // Kept here rather than in the frame of every coroutine, as only handles awaiting trigger
+    // evaluation have one, and the scheduler checks it without touching the frame.
+    VlSkippableWait* m_skipWaitp = nullptr;
 
     void destroy();  // Clean up a nonempty handle, keeping the current process
 
@@ -138,7 +175,8 @@ public:
     VlCoroutineHandle(VlCoroutineHandle&& moved)
         : m_coro{std::exchange(moved.m_coro, nullptr)}
         , m_process{std::exchange(moved.m_process, nullptr)}
-        , m_fileline{moved.m_fileline} {}
+        , m_fileline{moved.m_fileline}
+        , m_skipWaitp{std::exchange(moved.m_skipWaitp, nullptr)} {}
     ~VlCoroutineHandle() {
         if (VL_UNLIKELY(m_coro)) destroy();
     }
@@ -148,6 +186,7 @@ public:
         m_coro = std::exchange(moved.m_coro, nullptr);
         m_process = std::exchange(moved.m_process, nullptr);
         m_fileline = moved.m_fileline;
+        m_skipWaitp = std::exchange(moved.m_skipWaitp, nullptr);
         return *this;
     }
     // Destroy the coroutine, if any, as one suspended forever, keeping its process state
@@ -165,12 +204,19 @@ public:
     void waitListp(VlEventWaitLink* listp) {
         if (m_process) m_process->waitListp(listp);
     }
+    // The wait the coroutine awaits trigger evaluation for, if it may skip that, else nullptr
+    VlSkippableWait* skipWaitp() const { return m_skipWaitp; }
+    void skipWaitp(VlSkippableWait* waitp) { m_skipWaitp = waitp; }
+    // The wrapped coroutine handle
+    std::coroutine_handle<VlPromise> coro() const { return m_coro; }
     /// Frame of the coroutine, nullptr for an empty handle
     void* framep() const { return m_coro ? m_coro.address() : nullptr; }
     /// Process of the coroutine, nullptr if not needed
     VlProcess* processp() const { return m_process.get(); }
     /// Reference to the process of the coroutine, null if not needed
     const VlProcessRef& process() const { return m_process; }
+    // If its process, if any, is waiting, as evaluating a trigger leaves it
+    bool waiting() const { return !m_process || m_process->state() == VlProcess::WAITING; }
     /// True if the process of the coroutine was killed
     bool killed() const { return m_process && m_process->state() == VlProcess::KILLED; }
     /// Set the slot of the handle on the event wait list the coroutine waits on
@@ -513,6 +559,7 @@ class VlDynamicTriggerScheduler final {
 
     // MEMBERS
     bool m_anyTriggered = false;  // If true, at least one trigger was set
+    bool m_skippable = false;  // A coroutine awaits trigger evaluation it may skip
     bool m_resuming = false;  // Resuming the coroutines whose triggers were set (see resume)
     bool m_evaluating = false;  // Evaluating the triggers (see evaluate)
     // Set only when registering a wait, and used only when draining events. Both happen
@@ -636,6 +683,9 @@ class VlDynamicTriggerScheduler final {
     // Resumes the coroutines awaiting trigger evaluation, with those woken on wait lists in the
     // order they would have been resumed in had they awaited trigger evaluation instead
     void evaluateWithListWoken();
+    // Resumes a coroutine awaiting trigger evaluation, unless it may skip that (see
+    // evaluationSkippable), as its trigger can only be found not set
+    void resumeOrSkip(VlCoroutineHandle& coro);
     // The wait key of a coroutine woken on a wait list, as if it had awaited trigger evaluation
     // since its wait started
     uint64_t listWokenKey(const VlCoroutineHandle& coro) const;
@@ -775,6 +825,38 @@ public:
             void await_resume() const {}
         };
         return Awaitable{*this, std::move(process), VlFileLineDebug{filename, lineno}};
+    }
+    /// Used by coroutines for co_awaiting trigger evaluation for a trigger that only reads the
+    /// variables 'links' (see VlSkippableLinks), whose evaluation may be skipped while they keep
+    /// the values they have now
+    template <typename... T_Links>
+    auto evaluationSkippable(VlProcessRef process, const char* eventDescription,
+                             const char* filename, int lineno, const T_Links&... links) {
+        VL_DEBUG_IF(VL_DBG_MSGF("         Suspending process waiting for %s at %s:%d\n",
+                                eventDescription, filename, lineno););
+        struct Awaitable final : public VlSkippableWait {
+            VlDynamicTriggerScheduler& m_sched;  // The scheduler to suspend the coroutine in
+            VlProcessRef m_process;  // Data of the suspended process, null if not needed
+            const VlFileLineDebug m_fileline;  // Location of the wait
+            const VlSkippableLinks<T_Links...> m_links;  // The variables the trigger reads
+
+            Awaitable(VlDynamicTriggerScheduler& sched, VlProcessRef process,
+                      VlFileLineDebug fileline, const T_Links&... links)
+                : m_sched{sched}
+                , m_process{std::move(process)}
+                , m_fileline{fileline}
+                , m_links{links...} {}
+            bool unchanged() const override { return m_links.unchanged(); }
+            bool await_ready() const { return false; }  // Always suspend
+            void await_suspend(std::coroutine_handle<VlPromise> coro) {
+                m_sched.startWait(coro);
+                m_sched.m_skippable = true;
+                m_sched.m_suspended.emplace_back(coro, std::move(m_process), m_fileline);
+                m_sched.m_suspended.back().skipWaitp(this);
+            }
+            void await_resume() const {}
+        };
+        return Awaitable{*this, std::move(process), VlFileLineDebug{filename, lineno}, links...};
     }
     // Used by coroutines for co_awaiting the trigger post update step
     auto postUpdate(VlProcessRef process, const char* eventDescription, const char* filename,
