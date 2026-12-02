@@ -75,6 +75,34 @@ class QueueHolder;
   }
 endclass
 
+// One object held in two arrays of rand handles is constrained through both
+class TwoArrays;
+  rand Item a[3];
+  rand Item b[2];
+  constraint ca {foreach (a[i]) a[i].x < 7'd50;}
+  constraint cb {foreach (b[i]) b[i].x > 7'd40;}
+  function new();
+    foreach (a[i]) a[i] = new;
+    b[1] = new;
+    b[0] = a[2];
+  endfunction
+endclass
+
+class TwoArraysDerived extends TwoArrays;
+endclass
+
+class TwoAssoc;
+  rand Item a[int];
+  rand Item b[string];
+  constraint ca {foreach (a[i]) a[i].x < 7'd50;}
+  constraint cb {foreach (b[i]) b[i].x > 7'd40;}
+  function new();
+    a[5] = new;
+    a[-3] = new;
+    b["k"] = a[-3];
+  endfunction
+endclass
+
 module t;
   Holder holder;
   ConstrainedHolder constrained;
@@ -180,6 +208,25 @@ module t;
       `checkh(ok, 0);
       ok = qh.randomize();
       `checkh(ok, 0);
+    end
+    begin
+      automatic TwoArrays ta = new;
+      automatic TwoArraysDerived tad = new;
+      automatic TwoAssoc tas = new;
+      automatic Item shared = tas.a[-3];
+      repeat (20) begin
+        ok = ta.randomize();
+        `checkh(ok, 1);
+        `checkh(ta.a[2].x inside {[41 : 49]}, 1'b1);
+        `checkh(ta.b[1].x > 7'd40, 1'b1);
+        ok = tad.randomize();
+        `checkh(ok, 1);
+        `checkh(tad.b[0].x inside {[41 : 49]}, 1'b1);
+        ok = tas.randomize();
+        `checkh(ok, 1);
+        `checkh(shared.x inside {[41 : 49]}, 1'b1);
+        `checkh(tas.a[5].x < 7'd50, 1'b1);
+      end
     end
     $write("*-* All Finished *-*\n");
     $finish;
