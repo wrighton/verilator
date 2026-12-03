@@ -983,8 +983,11 @@ private:
         std::vector<AstVar*> varps;
         for (AstEventually* const leafp : leafps) {
             FileLine* const flp = leafp->fileline();
+            // Each of its own name, as V3Const takes references to variables of one name as the
+            // same, so would fold two of them, as in an 'iff', as if of one s_eventually.
             AstVar* const varp
-                = new AstVar{flp, VVarType::MODULETEMP, "__VeventuallyLeaf", leafp->dtypep()};
+                = new AstVar{flp, VVarType::MODULETEMP,
+                             "__VeventuallyLeaf" + cvtToStr(varps.size()), leafp->dtypep()};
             varps.push_back(varp);
             leafOf.emplace(varp, leafp);
             AstNode* const copyp = leafp->clonep();
