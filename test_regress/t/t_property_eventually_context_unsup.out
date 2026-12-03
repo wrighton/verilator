@@ -43,4 +43,44 @@
                                                                  : ... note: In instance 't'
    34 |   always @(posedge clk) assert property (sync_reject_on (r) (s_eventually b));
       |                                                              ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:36:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   36 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually c));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:36:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   36 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually c));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:37:41: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   37 |   assert property (@(posedge clk) not ((s_eventually b) iff (s_eventually c)));
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:37:62: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   37 |   assert property (@(posedge clk) not ((s_eventually b) iff (s_eventually c)));
+      |                                                              ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:38:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   38 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually b));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:38:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   38 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually b));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:39:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   39 |   assert property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:39:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   39 |   assert property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:40:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   40 |   assert property (@(posedge clk) (s_eventually b) or (s_eventually b));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:40:56: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   40 |   assert property (@(posedge clk) (s_eventually b) or (s_eventually b));
+      |                                                        ^~~~~~~~~~~~
 %Error: Exiting due to

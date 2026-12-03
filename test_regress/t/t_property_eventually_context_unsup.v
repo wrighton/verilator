@@ -32,6 +32,12 @@ module t (
   assert property (@(posedge clk) if (a) s_eventually b else s_eventually c);
   assert property (@(posedge clk) p_wrap);
   always @(posedge clk) assert property (sync_reject_on (r) (s_eventually b));
+  // Also of an operator over several, each whose outcome it depends on, also of one twice
+  assert property (@(posedge clk) (s_eventually b) iff (s_eventually c));
+  assert property (@(posedge clk) not ((s_eventually b) iff (s_eventually c)));
+  assert property (@(posedge clk) (s_eventually b) iff (s_eventually b));
+  assert property (@(posedge clk) (s_eventually b) and (s_eventually c));
+  assert property (@(posedge clk) (s_eventually b) or (s_eventually b));
   // Not reported: as the property, through an implication and 'not', also through a named
   // property, and where its outcome is not used
   assert property (@(posedge clk) s_eventually b);
