@@ -196,6 +196,18 @@ Options:
    filename for writing, and log all random solver commands and responses
    to it.
 
+.. option:: +verilator+solver+persist
+
+   With the z3 solver, keep the constraints that consecutive randomize()
+   calls share asserted in the solver across calls, instead of building
+   every call's problem again, which makes classes randomized many times
+   faster to solve. The solver's answers then depend on the calls before,
+   so a call's results depend on the randomize() calls made before it, not
+   only on its object's random state; a run stays reproducible for a given
+   seed. Used only in a model verilated without threads; if randomize() is
+   called from a second thread or simulation context, a warning is given
+   and every later call is solved afresh. Off by default.
+
 .. option:: +verilator+V
 
    Shows the verbose version, including configuration information.
