@@ -6501,8 +6501,10 @@ private:
     }
     // Whether exprp is a row of integral elements, or of rows of them, of a non-random array
     // that a random index selects, also a row of such a row, as in 'frame == target[idx]'
-    // with 'bit [7:0] target[8][2]' not randomized. A member of a struct element is a term of
-    // its own, see lowerRandIndexedStructSel.
+    // with 'bit [7:0] target[8][2]' not randomized, or of a rand array whose rand_mode is used,
+    // which may be state when the solver reads it, as with rand_mode(0) or when a
+    // randomize(args) call leaves it out (IEEE 1800-2023 18.8, 18.11). A member of a struct
+    // element is a term of its own, see lowerRandIndexedStructSel.
     static bool stateRowRandSel(const AstNodeExpr* const exprp) {
         const AstNodeDType* dtypep = exprp->dtypep()->skipRefp();
         if (!VN_IS(dtypep, UnpackArrayDType)) return false;
@@ -6512,7 +6514,10 @@ private:
         if (!dtypep->isIntegralOrPacked()) return false;
         for (const AstArraySel* selp = VN_CAST(exprp, ArraySel); selp;
              selp = VN_CAST(selp->fromp(), ArraySel)) {
-            if (!selp->fromp()->user1() && isRandIndex(selp->bitp())) return true;
+            if ((!selp->fromp()->user1() || isModeArray(selp->fromp()))
+                && isRandIndex(selp->bitp())) {
+                return true;
+            }
         }
         return false;
     }
@@ -8957,6 +8962,11 @@ private:
         } else if (indexIsRand && objectElem && m_structSel) {
             unsupportedObjectRandIndex(nodep);
         } else if (indexIsRand && letBound) {
+            // As below, an element read with the array's rand_mode off goes through the hoist
+            AstNodeExpr* const origp = VN_IS(nodep->fromp(), NodeSel)
+                                               && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                           ? nodep->cloneTree(false)
+                                           : nullptr;
             // The index, bound to a name, reads zero above the last element; a narrower index
             // is zero extended into the index sort, and a wider one is in range in it there
             const int width = nodep->bitp()->width();
@@ -8979,14 +8989,26 @@ private:
                 newp, new AstSFormatF{fl, "(bvuge %s " + keyName + ")", false, lastp}, elemWidth);
             AstSFormatF* const boundp = editLetBound(guardedp, keyName, indexTextp);
             if (stateInRangep) editStateInRange(boundp, stateInRangep, elemWidth);
+            if (origp && !(newp && hoistRandModeOverSelectAndMember(newp, origp))) {
+                VL_DO_DANGLING(origp->deleteTree(), origp);
+            }
         } else if (indexIsRand) {
             // Index depends on rand variable -- keep as SMT symbol.
+            // An element of a rand array of more dimensions may be read with its rand_mode off,
+            // through the rand_mode hoist below
+            AstNodeExpr* const origp = VN_IS(nodep->fromp(), NodeSel)
+                                               && nodep->dtypep()->skipRefp()->isIntegralOrPacked()
+                                           ? nodep->cloneTree(false)
+                                           : nullptr;
             // The offset from the low bound is unsigned, even when computed as signed
             AstNodeExpr* const indexp = newSmtIndexp(nodep->bitp()->unlinkFrBack(&handle), false);
             handle.relink(indexp);
             AstSFormatF* const newp = editSMT(nodep, nodep->fromp(), indexp);
             renameArrayExpr(newp, objectElem);
             if (newp && stateInRangep) editStateInRange(newp, stateInRangep, elemWidth);
+            if (origp && !(newp && hoistRandModeOverSelectAndMember(newp, origp))) {
+                VL_DO_DANGLING(origp->deleteTree(), origp);
+            }
         } else {
             // Index is constant or non-rand -- format as hex literal.
             // Keep a pre-edit clone for the rand_mode hoist below.
@@ -9068,10 +9090,32 @@ private:
             activep = new AstSFormatF{fl, (*it)->name(), false,
                                       AstNode::addNext(activep, remainingArgsp)};
         }
-        AstCond* const hoistp = new AstCond{fl, modep, activep, getConstFormat(origp)};
+        // With rand_mode off the array is state, read at the solved value of a random index
+        // as a non-random array is, from a table of its elements, not at the index's current
+        // value
+        AstNodeExpr* const randSelp = RandomizeUtil::randArrayIndexSelp(origp, isRandIndex);
+        AstNodeExpr* const statep = randSelp ? origp : getConstFormat(origp);
+        AstCond* const hoistp = new AstCond{fl, modep, activep, statep};
         hoistp->user1(true);  // Mark as formatted
         newp->replaceWith(hoistp);
         VL_DO_DANGLING(pushDeletep(newp), newp);
+        if (randSelp) {
+            VL_RESTORER(m_deferRandModeHoist);
+            m_deferRandModeHoist = true;
+            // The array reads as state, its selects by random indices through tables, also
+            // that of each further random index (see newIndexedArrayp)
+            std::vector<AstNodeSel*> selps;
+            AstNode* rootp = randSelp;
+            for (; VN_IS(rootp, NodeSel); rootp = VN_AS(rootp, NodeSel)->fromp()) {
+                selps.push_back(VN_AS(rootp, NodeSel));
+            }
+            rootp->user1(false);
+            for (auto it = selps.rbegin(); it != selps.rend(); ++it) {
+                (*it)->user1((*it)->fromp()->user1() || isRandIndex((*it)->bitp()));
+            }
+            UASSERT_OBJ(editStateArraySel(statep), origp,
+                        "Integral select by a random index without its table");
+        }
         return true;
     }
     // Append to fmtr and argspr the source name of the object objp selects, for a message
