@@ -111,12 +111,36 @@ class WideOdd;
   }
 endclass
 
+// Reductions of arrays, with and without 'with', each of their elements
+class Reduce;
+  rand bit [7:0] rs[4];
+  rand bit [7:0] rp[3];
+  rand bit [7:0] ra[3];
+  rand bit [7:0] ro[3];
+  rand bit [7:0] rx[3];
+  constraint c {
+    foreach (rs[i]) rs[i] < 8'd10;
+    rs.sum() with (int'(item)) == 20;
+    rs.sum() == 8'd20;
+    foreach (rp[i]) rp[i] inside {[1 : 4]};
+    rp.product() with (int'(item)) == 24;
+    rp.product() == 8'd24;
+    ra.and() == 8'h0f;
+    ra.and() with (item | 8'h0f) == 8'h0f;
+    ro.or() == 8'hf0;
+    ro.or() with (item & 8'h30) == 8'h30;
+    rx.xor() == 8'h55;
+    rx.xor() with (item.index == 0 ? item : 8'h00) == 8'h11;
+  }
+endclass
+
 // An array read whole keeps the arrays it is solved with whole too
 class Both;
   rand bit [7:0] whole[3];
   rand bit [7:0] elems[3];
   constraint c {
     whole.sum() with (16'(item)) == 16'd30;
+    unique {whole};
     elems[1] == 8'd2;
   }
 endclass
@@ -162,6 +186,7 @@ module t;
     Last la;
     Ordered od;
     Both b;
+    Reduce rd;
     Wide wd;
     WideOdd wo;
     int ok;
@@ -240,6 +265,19 @@ module t;
       `checkd(wo.s[0] < 0, 1);
       `checkd(wo.s[1] == wo.s[0] - 130'sd5, 1);
       `checkd(wo.s[2] > 0, 1);
+    end
+
+    rd = new;
+    repeat (3) begin
+      ok = rd.randomize();
+      `checkd(ok, 1);
+      `checkd(int'(rd.rs[0]) + int'(rd.rs[1]) + int'(rd.rs[2]) + int'(rd.rs[3]), 20);
+      `checkd(int'(rd.rp[0]) * int'(rd.rp[1]) * int'(rd.rp[2]), 24);
+      `checkd(rd.ra[0] & rd.ra[1] & rd.ra[2], 8'h0f);
+      `checkd(rd.ro[0] | rd.ro[1] | rd.ro[2], 8'hf0);
+      `checkd((rd.ro[0] | rd.ro[1] | rd.ro[2]) & 8'h30, 8'h30);
+      `checkd(rd.rx[0] ^ rd.rx[1] ^ rd.rx[2], 8'h55);
+      `checkd(rd.rx[0], 8'h11);
     end
 
     b = new;
