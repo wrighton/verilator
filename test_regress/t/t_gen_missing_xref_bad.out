@@ -1,0 +1,33 @@
+%Error: t/t_gen_missing_xref_bad.v:26:21: Can't find definition of 'nosuch'
+                                        : ... note: In instance 't.u_cfg1'
+   26 |       nosuch.u_leaf.v = 1;
+      |                     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_gen_missing_xref_bad.v:27:28: Can't find definition of 'nosuch'
+                                        : ... note: In instance 't.u_cfg1'
+   27 |       seen = nosuch.u_leaf.v;
+      |                            ^
+%Error: t/t_gen_missing_xref_bad.v:28:21: Can't find definition of 'nosuch' in dotted task/function: 'nosuch.u_leaf.poke'
+                                        : ... note: In instance 't.u_cfg1'
+   28 |       nosuch.u_leaf.poke();
+      |                     ^~~~
+        ... Known scopes under 'poke': u_leaf, u_sink
+%Error: t/t_gen_missing_xref_bad.v:29:21: Can't find definition of 'nosuchvar' in dotted signal: 'u_leaf.nosuchvar'
+                                        : ... note: In instance 't.u_cfg1'
+   29 |       seen = u_leaf.nosuchvar;
+      |                     ^~~~~~~~~
+        ... Known scopes under 'nosuchvar': u_leaf, u_sink
+%Error: t/t_gen_missing_xref_bad.v:30:14: Can't find definition of 'nosuchtask' in dotted task/function: 'u_leaf.nosuchtask'
+                                        : ... note: In instance 't.u_cfg1'
+   30 |       u_leaf.nosuchtask();
+      |              ^~~~~~~~~~
+        ... Known scopes under 'nosuchtask': u_leaf, u_sink
+%Error: t/t_gen_missing_xref_bad.v:32:28: Can't find definition of 'nosuch'
+                                        : ... note: In instance 't.u_cfg1'
+   32 |     sink u_sink (.a(nosuch.p));
+      |                            ^
+%Error: t/t_gen_missing_xref_bad.v:36:25: Can't find definition of 'nosuch_loop'
+                                        : ... note: In instance 't.u_cfg1'
+   36 |     initial nosuch_loop.x = 1;
+      |                         ^
+%Error: Exiting due to
