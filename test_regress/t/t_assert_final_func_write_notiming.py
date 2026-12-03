@@ -14,6 +14,6 @@ test.top_filename = "t/t_assert_final_func_write.v"
 
 test.compile(verilator_flags2=['--binary', '--assert', '--no-timing', '--coverage-user'])
 
-test.execute()
+test.execute(all_run_flags=["+verilator+coverage+file+" + test.obj_dir + "/coverage.dat"])
 
 test.passes()
