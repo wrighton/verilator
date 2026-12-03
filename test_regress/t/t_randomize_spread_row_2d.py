@@ -19,12 +19,14 @@ test.compile(verilator_flags2=['--stats'])
 solver_log = test.obj_dir + '/solver.log'
 test.execute(all_run_flags=['+verilator+solver+file+' + solver_log])
 
-# One chain of each row of each class
-test.file_grep(test.stats, r'Optimizations, Randomize row-guarded spreading rows\s+(\d+)', 16)
+# Every array of the class whose selector is drawn, and of the others, declared element by
+# element; one chain of each row of each class
+test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 6)
+test.file_grep(test.stats, r'Optimizations, Randomize row-guarded spreading rows\s+(\d+)', 24)
 
-# Each row is tied to its branch: about two checks a call, not one or more a row
+# Each row is tied to its branch: about three checks a call, not one or more a row
 checks = test.file_contents(solver_log).count('(check-sat')
-if checks > 300:
-    test.error('Spreading took ' + str(checks) + ' solver checks, over 300')
+if checks > 600:
+    test.error('Spreading took ' + str(checks) + ' solver checks, over 600')
 
 test.passes()
