@@ -938,6 +938,35 @@ std::atomic<uint64_t> VlRandomizeCall::s_calls{0};
 thread_local uint32_t VlRandomizeCall::s_depth = 0;
 thread_local uint64_t VlRandomizeCall::s_stamp = 0;
 thread_local bool VlRandomizeCall::s_memberCall = false;
+thread_local std::unordered_set<const void*>* VlRandomizeCall::s_reachedp = nullptr;
+thread_local bool VlRandomizeCall::s_reachedTwice = false;
+void VlRandomizeCall::reachBegin() VL_MT_SAFE {
+    // Not nested: the walk only reaches objects, randomizing none
+    static thread_local std::unordered_set<const void*> t_reached;
+    t_reached.clear();
+    s_reachedp = &t_reached;
+    s_reachedTwice = false;
+}
+
+bool VlRandomizeCall::reachEnd() VL_MT_SAFE {
+    s_reachedp = nullptr;
+    return s_reachedTwice;
+}
+
+std::vector<VlRandomizeCall::JointFrame>& VlRandomizeCall::jointFrames() VL_MT_SAFE {
+    static thread_local std::vector<JointFrame> t_frames;
+    return t_frames;
+}
+
+void VlRandomizeCall::jointEnd(bool ok) VL_MT_SAFE {
+    std::vector<JointFrame>& frames = jointFrames();
+    if (!ok) {
+        // A failed randomize() leaves the objects to be randomized again (18.6.3)
+        std::vector<std::pair<uint64_t*, uint64_t>>& stamps = frames.back().stamps;
+        for (auto it = stamps.rbegin(); it != stamps.rend(); ++it) *it->first = it->second;
+    }
+    frames.pop_back();
+}
 
 // One solver transaction; the caller holds the session mutex
 class VlSolverTxn final {
@@ -5086,11 +5115,27 @@ void VlRandomizerState::disable_soft(const std::string& varName) {
 void VlRandomizerState::set_nested_busy(bool flag) {
     m_nestedBusy = flag;
     m_nestedNames.clear();
+    m_nestedArrayNames.clear();
     if (flag) {
         for (const auto& pair : m_vars) {
-            if (!pair.second->isArray()) m_nestedNames.emplace(pair.second->datap(0), pair.first);
+            if (!pair.second->isArray()) {
+                m_nestedNames.emplace(pair.second->datap(0), pair.first);
+            } else {
+                NestedArrayKey key;
+                if (nestedArrayKey(pair.first, *pair.second, key)) {
+                    m_nestedArrayNames.emplace(key, pair.first);
+                }
+            }
         }
     }
+}
+
+bool VlRandomizerState::nestedArrayKey(const std::string& name, const VlRandomVar& var,
+                                       NestedArrayKey& keyr) const {
+    const auto it = m_arr_vars.find(generateKey(name, 0));
+    if (it == m_arr_vars.end()) return false;
+    keyr = NestedArrayKey{it->second->m_datap, var.width(), var.dimension()};
+    return true;
 }
 
 void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::string& path) {
@@ -5203,7 +5248,14 @@ std::string VlRandomizerState::mergeVar(const VlRandomizerState& from, const std
     const VlRandomVar& var = *from.m_vars.at(fromName);
     const std::string name = path + "." + fromName;
     if (var.isArray()) {
-        // Named by its elements, so registered here by name
+        // Named by its elements, so registered here by name, unless one registered here has
+        // the same storage, as of an object whose constraints two objects merged hold
+        NestedArrayKey key;
+        if (from.nestedArrayKey(fromName, var, key)) {
+            const auto it = m_nestedArrayNames.find(key);
+            if (it != m_nestedArrayNames.end()) return it->second;
+            m_nestedArrayNames.emplace(key, name);
+        }
         if (m_vars.emplace(name, var.renamed(name)).second) {
             mergeArrayElements(from, fromName, name);
             addedr.push_back(name);
@@ -5251,9 +5303,7 @@ void VlRandomizerState::clear_nested(const std::string& path) {
     if (it == m_nested.end()) return;
     for (const std::string& name : it->second.first) {
         const auto varIt = m_vars.find(name);
-        if (varIt != m_vars.end() && !varIt->second->isArray()) {
-            m_nestedNames.erase(varIt->second->datap(0));
-        }
+        if (varIt != m_vars.end()) eraseNestedName(varIt->first, *varIt->second);
         clear_arr_table(name);
         m_vars.erase(name);
         m_randcVarNames.erase(name);
@@ -5266,6 +5316,15 @@ void VlRandomizerState::clear_nested(const std::string& path) {
     clearNestedReads(pathCopy);
 }
 
+void VlRandomizerState::eraseNestedName(const std::string& name, const VlRandomVar& var) {
+    NestedArrayKey key;
+    if (!var.isArray()) {
+        m_nestedNames.erase(var.datap(0));
+    } else if (nestedArrayKey(name, var, key)) {
+        m_nestedArrayNames.erase(key);
+    }
+}
+
 void VlRandomizerState::clearNestedReads(const std::string& path) {
     // The holder's own reads through the path, as its handles may hold other objects now: the
     // holder registers them again with its constraints, after the merges, whose names they
@@ -5273,7 +5332,7 @@ void VlRandomizerState::clearNestedReads(const std::string& path) {
     const std::string prefix = path + ".";
     auto varIt = m_vars.lower_bound(prefix);
     while (varIt != m_vars.end() && varIt->first.compare(0, prefix.size(), prefix) == 0) {
-        if (!varIt->second->isArray()) m_nestedNames.erase(varIt->second->datap(0));
+        eraseNestedName(varIt->first, *varIt->second);
         clear_arr_table(varIt->first);
         varIt = m_vars.erase(varIt);
     }
