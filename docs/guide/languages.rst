@@ -70,7 +70,8 @@ times the weight for ``:=``, or the weight for ``:/``. In files processed
 as IEEE 1800-2017 or earlier, selected by :vlopt:`--default-language` or a
 ``+<lang>ext+`` option, each value of the range that remains keeps its own
 weight instead. A ``\`begin_keywords`` directive selects only keywords, not
-these semantics.
+these semantics. In either, a ``dist`` whose items all have a weight of
+zero has no member, so the constraint is not satisfied.
 
 
 Verilog AMS Support
