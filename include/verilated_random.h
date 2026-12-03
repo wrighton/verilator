@@ -1777,6 +1777,15 @@ public:
                                  m_arraysRegistered.lower_bound(name + "/"));
     }
 
+    // The registration of name set aside while its array is sampled natively, see nativeBegin().
+    // A linear search, as few arrays of a call are sampled natively.
+    std::shared_ptr<const VlRandomVar>* nativeHiddenp(const std::string& name) {
+        for (auto& hidden : m_nativeHidden) {
+            if (hidden.first == name) return &hidden.second;
+        }
+        return nullptr;
+    }
+
     // Whether name registers array var itself, not the same-named array of the object a copy
     // was made from, so that the registrations of a copy name only its own arrays
     template <typename T>
@@ -1821,7 +1830,11 @@ public:
     typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
     write_var(VlQueue<T, N_MaxSize>& var, int width, const char* name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (native_on(var)) return;  // Sampled, not solved
+        if (native_on(var)) {  // Sampled, not solved
+            // Nor the array of the object a copy was made from, which nativeBegin() missed
+            m_vars.erase(name);
+            return;
+        }
         if (!isRegistered(name, var)) {
             m_vars[name] = std::make_shared<const VlRandomArrayVarTemplate<VlQueue<T, N_MaxSize>>>(
                 name, width, &var, dimension, randmodeIdx);
@@ -1847,7 +1860,11 @@ public:
     write_var(VlUnpacked<T, N_Depth>& var, uint32_t width, const std::string& name,
               uint32_t dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (native_on(var)) return;  // Sampled, not solved
+        if (native_on(var)) {  // Sampled, not solved
+            // Nor the array of the object a copy was made from, which nativeBegin() missed
+            m_vars.erase(name);
+            return;
+        }
         if (registeredThisCall(name, &var)) return;
         if (!isRegistered(name, var)) {
             m_vars[name]
@@ -2210,11 +2227,13 @@ public:
     template <typename T, std::size_t N_Depth>
     typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
     update_var(VlUnpacked<T, N_Depth>& var, const char* name) {
-        auto it = m_vars.find(name);
-        assert(it != m_vars.end());
-        const int dimension = it->second->dimension();
-        it->second = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
-            name, it->second->width(), &var, dimension, it->second->randModeIdx());
+        const auto it = m_vars.find(name);
+        std::shared_ptr<const VlRandomVar>* const regp
+            = it != m_vars.end() ? &it->second : nativeHiddenp(name);
+        assert(regp);
+        const int dimension = (*regp)->dimension();
+        *regp = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
+            name, (*regp)->width(), &var, dimension, (*regp)->randModeIdx());
         m_index = 0;
         update_arr_table(var, name, dimension);
     }
