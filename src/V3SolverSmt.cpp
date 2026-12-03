@@ -574,19 +574,26 @@ class ConstraintExprVisitor final : public VNVisitor {
         return true;
     }
     // Members that 'nodep' reads through class handles, outermost first, not below a ?:, &&
-    // or ||, whose operands may be kept from being read by the others
-    static void collectMemberReads(AstNode* nodep, std::vector<AstMemberRef*>& refps) {
+    // or ||, whose operands may be kept from being read by the others; a read through the item
+    // of an array method's 'with', which only the method has, reading it for each element in
+    // turn, as nullptr. Whether 'nodep' reads such an item.
+    static bool collectMemberReads(AstNode* nodep, std::vector<AstMemberRef*>& refps) {
         if (VN_IS(nodep, Cond) || VN_IS(nodep, LogAnd) || VN_IS(nodep, LogOr)
             || VN_IS(nodep, LogIf)) {
-            return;
+            return nodep->exists([](const AstLambdaArgRef*) { return true; });
         }
-        if (AstMemberRef* const refp = VN_CAST(nodep, MemberRef)) refps.push_back(refp);
+        AstMemberRef* const refp = VN_CAST(nodep, MemberRef);
+        const size_t refIndex = refps.size();
+        if (refp) refps.push_back(refp);
+        bool readsItem = VN_IS(nodep, LambdaArgRef);
         for (AstNode* const childp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
             for (AstNode* itemp = childp; itemp; itemp = itemp->nextp()) {
-                collectMemberReads(itemp, refps);
+                if (collectMemberReads(itemp, refps)) readsItem = true;
             }
         }
+        if (refp && readsItem) refps[refIndex] = nullptr;
+        return readsItem;
     }
     // Condition that no class handle expression 'exprp' reads a member through is null, each
     // path from the variable outwards, and in 'pathpr' its outermost member read; nullptr if
@@ -594,6 +601,7 @@ class ConstraintExprVisitor final : public VNVisitor {
     AstNodeExpr* newReadHandlesNonNullp(AstNodeExpr* exprp, AstNodeExpr*& pathpr) const {
         std::vector<AstMemberRef*> refps;
         collectMemberReads(exprp, refps);
+        refps.erase(std::remove(refps.begin(), refps.end(), nullptr), refps.end());
         if (refps.empty()) return nullptr;
         pathpr = refps.front();
         // The handles of a path of HANDLE_FUNC_MIN or more, read by a member read not itself read
