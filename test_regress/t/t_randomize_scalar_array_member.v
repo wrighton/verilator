@@ -25,6 +25,7 @@ class Inner;
   rand int unsigned credit[4];
   rand int excess[4];
   rand bit [7:0] grid[3][5];
+  rand bit [1023:0] fid[6];  // Elements wider than 64 bits
   constraint c_speed {foreach (speed[i]) speed[i] dist {IMMED := 30, FAST := 40, MED := 25, SLOW := 5};}
   constraint c_delay {
     foreach (delay[i, j]) {
@@ -65,6 +66,7 @@ class Holder;
     foreach (base[i]) base[i] < 100;
     foreach (m_in.credit[i]) m_in.credit[i] == base[i] * 4;
     m_in.grid[1][2] > 50;
+    foreach (m_in.fid[q]) m_in.fid[q] == 1024'(q + 1) << 1000;
   }
   function new;
     m_in = new;
@@ -115,6 +117,7 @@ module t;
       h.m_in.check();
       foreach (h.base[i]) `check_range(h.m_in.credit[i], h.base[i] * 4, h.base[i] * 4)
       `check_range(h.m_in.grid[1][2], 51, 99)
+      foreach (h.m_in.fid[q]) if (h.m_in.fid[q] != 1024'(q + 1) << 1000) `stop;
       if (hx.randomize() != 1) `stop;
       x.check();
       `check_range(x.excess[0], 26, 40)
