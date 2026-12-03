@@ -2482,6 +2482,7 @@ class AstVar final : public AstNode {
     bool m_noCReset : 1;  // Do not do automated CReset creation
     bool m_noReset : 1;  // Do not do automated reset/randomization
     bool m_noSubst : 1;  // Do not substitute out references
+    bool m_solverText : 1;  // Holds text a randomizer gives the solver, see V3Randomize
     bool m_keepPort : 1;  // Input port of a non-inlined module, kept per instance
     bool m_sampled : 1;  // Sampled timing region
     bool m_substConstOnly : 1;  // Only substitute if constant
@@ -2554,6 +2555,7 @@ class AstVar final : public AstNode {
         m_noCReset = false;
         m_noReset = false;
         m_noSubst = false;
+        m_solverText = false;
         m_keepPort = false;
         m_sampled = false;
         m_substConstOnly = false;
@@ -2754,6 +2756,8 @@ public:
     void noReset(bool flag) { m_noReset = flag; }
     bool noSubst() const { return m_noSubst; }
     void noSubst(bool flag) { m_noSubst = flag; }
+    bool solverText() const { return m_solverText; }
+    void solverText(bool flag) { m_solverText = flag; }
     bool keepPort() const { return m_keepPort; }
     void keepPort(bool flag) { m_keepPort = flag; }
     bool processQueue() const { return m_processQueue; }
