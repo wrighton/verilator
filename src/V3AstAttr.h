@@ -1109,7 +1109,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_DIST_ADD,                "dist_add",               false,  CLEAN,  false,      "rrrrrr") \
     macro(RANDOMIZER_DIST_BUCKET,             "dist_bucket",            false,  CLEAN,  false,      "rrrrr") \
     macro(RANDOMIZER_ELEM_CHAIN,              "elemChain",              false,  CLEAN,  false,      "rr") \
-    macro(RANDOMIZER_ELEM_TERM,               "elemTerm",               false,  CLEAN,  false,      "rr") \
+    macro(RANDOMIZER_ELEM_TERM,               "elemTerm",               false,  CLEAN,  false,      "rr+") \
     macro(RANDOMIZER_END_PRIOR,               "end_prior",              false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_ENUM_DOMAIN,             "enum_domain",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_FAST_BEGIN,              "fast_begin",             false,  CLEAN,  false,      "mrrrrrrrr") \
