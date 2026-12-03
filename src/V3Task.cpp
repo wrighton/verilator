@@ -3023,12 +3023,13 @@ class TaskVisitor final : public VNVisitor {
             if (refp->access().isWriteOrRW()) written.insert(refp->varScopep());
         });
         AstNodeStmt* storep = nullptr;
+        // Stores of inputs that read what an evaluation computes, so made after it
+        AstNodeStmt* storeAfterp = nullptr;
         AstNodeStmt* resetp = nullptr;
-        AstNodeExpr* changedp = nullptr;
-        AstSenItem* itemsp = nullptr;
+        std::vector<AstNodeExpr*> changedps;  // Whether each input changed
         AstVarScope* activeVscp = nullptr;
         const auto activeRef = [&]() { return new AstVarRef{flp, activeVscp, VAccess::READ}; };
-        const auto addInput = [&](AstNodeExpr* const inputp) {
+        const auto addInput = [&](AstNodeExpr* const inputp, bool storeAfter = false) {
             AstNodeDType* const dtypep = inputp->dtypep()->skipRefp();
             if (!SenExprBuilder::isSupportedDType(dtypep)) {
                 inputp->v3warn(E_UNSUPPORTED, "Unsupported: force RHS change tracking for a "
@@ -3056,7 +3057,6 @@ class TaskVisitor final : public VNVisitor {
             const auto clear = [&]() {
                 return new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE}, newEmpty()};
             };
-            AstNodeExpr* sensep = inputp->cloneTreePure(false);
             AstNodeExpr* termp = SenExprBuilder::newChangedp(
                 flp, inputp->cloneTreePure(false), new AstVarRef{flp, prevp, VAccess::READ});
             AstNodeStmt* assignp
@@ -3066,17 +3066,14 @@ class TaskVisitor final : public VNVisitor {
                 termp = new AstLogAnd{flp, validp->cloneTreePure(false), termp};
                 assignp = new AstIf{flp, validp, assignp, ownsClass ? clear() : nullptr};
             }
-            if (ownsClass) {
-                // The trigger kit also saves its observed value. While this site owns no
-                // bits (or its receiver is invalid), that value must not own a class object.
-                AstNodeExpr* livep = activeRef();
-                if (validp) livep = new AstLogAnd{flp, livep, validp->cloneTreePure(false)};
-                sensep = new AstCond{flp, livep, sensep, newEmpty()};
-                resetp = AstNode::addNext(resetp, clear());
+            // While this site owns no bits, its previous value must not own a class object
+            if (ownsClass) resetp = AstNode::addNext(resetp, clear());
+            changedps.push_back(termp);
+            if (storeAfter) {
+                storeAfterp = AstNode::addNext(storeAfterp, assignp);
+            } else {
+                storep = AstNode::addNext(storep, assignp);
             }
-            itemsp = AstNode::addNext(itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, sensep});
-            changedp = changedp ? new AstLogOr{flp, changedp, termp} : termp;
-            storep = AstNode::addNext(storep, assignp);
         };
         const auto isExternalRead = [&](AstNodeExpr* const exprp) {
             return exprp->isRepeatable() && exprp->forall([&](AstNode* const childp) {
@@ -3087,9 +3084,58 @@ class TaskVisitor final : public VNVisitor {
                        && !VN_IS(childp, CExprUser);
             });
         };
+        std::unordered_set<const AstNodeExpr*> covered;
+        // An element of a fixed-size array selected by an index the right-hand side computes,
+        // as by a call, is observed at the index its last evaluation computed, kept in a
+        // variable, rather than the whole array, so a write to another element costs nothing.
+        // The inputs of the index are dependencies of their own.
+        rhsp->resultp()->foreach([&](AstArraySel* const selp) {
+            const AstUnpackArrayDType* const arrayp
+                = VN_CAST(selp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+            AstNodeExpr* const bitp = selp->bitp();
+            if (!arrayp || selp->isLValue() || covered.count(selp->fromp())
+                || !selp->dtypep()->skipRefp()->isIntegralOrPacked() || bitp->width() > 32
+                || !bitp->isPure() || !isExternalRead(selp->fromp()) || isExternalRead(bitp)) {
+                return;
+            }
+            // The guard V3Unknown put on a select out of range is evaluated with the index
+            AstCond* const guardp = VN_CAST(selp->backp(), Cond);
+            AstNodeExpr* const okp = guardp && guardp->thenp() == selp && guardp->condp()->isPure()
+                                             && guardp->condp()->width() == 1
+                                         ? guardp->condp()
+                                         : nullptr;
+            const auto keep = [&](AstNodeExpr* const exprp, const char* namep) {
+                AstVarScope* const vscp = m_forceTmps.make(flp, m_scopep, exprp->dtypep(), namep);
+                rhsp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
+                                              exprp->cloneTreePure(false)});
+                return vscp;
+            };
+            AstVarScope* const idxVscp = keep(bitp, "idx");
+            const auto idxRef = [&]() { return new AstVarRef{flp, idxVscp, VAccess::READ}; };
+            // Read no element past the array's end, as the kept index may be out of range
+            AstNodeExpr* condp = nullptr;
+            const uint32_t lastIdx = arrayp->elementsConst() - 1;
+            if (bitp->width() == 32 || lastIdx < (1U << bitp->width()) - 1) {
+                condp = new AstLte{
+                    flp, idxRef(),
+                    new AstConst{flp, AstConst::WidthedValue{}, bitp->width(), lastIdx}};
+            }
+            if (okp) {
+                AstNodeExpr* const okRefp = new AstVarRef{flp, keep(okp, "ok"), VAccess::READ};
+                condp = condp ? new AstLogAnd{flp, okRefp, condp} : okRefp;
+            }
+            AstNodeExpr* elemp
+                = new AstArraySel{flp, selp->fromp()->cloneTreePure(false), idxRef()};
+            if (condp) {
+                elemp = new AstCond{flp, condp, elemp,
+                                    new AstConst{flp, AstConst::DTyped{}, selp->dtypep()}};
+            }
+            elemp->dtypeFrom(selp);
+            covered.insert(selp->fromp());
+            addInput(elemp, true);
+        });
         // Observe a read projection's result rather than its backing container. The
         // indices and other method arguments remain independent dependencies.
-        std::unordered_set<const AstNodeExpr*> covered;
         rhsp->foreach([&](AstNodeExpr* const exprp) {
             AstNodeExpr* fromp;
             if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
@@ -3129,14 +3175,31 @@ class TaskVisitor final : public VNVisitor {
 
         if (activeVscp) {
             nodep->activep(new AstVarRef{flp, activeVscp, VAccess::WRITE});
+            // Whether an input changed, as a balanced tree, not a chain as deep as the inputs
+            for (size_t n = changedps.size(); n > 1; n = (n + 1) / 2) {
+                for (size_t i = 0; i < n / 2; ++i) {
+                    changedps[i] = new AstLogOr{flp, changedps[2 * i], changedps[2 * i + 1]};
+                }
+                if (n % 2) changedps[n / 2] = changedps[n - 1];
+            }
+            AstNodeExpr* const changedp = changedps.front();
+            // One level trigger tests the inputs against the values the evaluation saw, only
+            // while the force owns some bits, so it costs nothing after a release, and only an
+            // input change runs it, once, as the evaluation saves the new values
+            AstSenItem* const itemsp
+                = new AstSenItem{flp, VEdgeType::ET_TRUE,
+                                 new AstLogAnd{flp, activeRef(), changedp->cloneTreePure(false)}};
             if (resetp) {
                 itemsp->addNext(new AstSenItem{flp, VEdgeType::ET_NEGEDGE, activeRef()});
             }
             // Ownership alone is not a dependency change. Record the current inputs before
-            // both evaluations so activation cannot repeat a side effect or a random draw.
-            AstNodeStmt* const updatep = storep->cloneTree(true);
-            updatep->addNext(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
-                                           rhsp->cloneTree(false)});
+            // both evaluations, or after them for the inputs that read what they compute, so
+            // activation cannot repeat a side effect or a random draw.
+            AstNodeStmt* updatep = storep ? storep->cloneTree(true) : nullptr;
+            updatep = AstNode::addNext(updatep,
+                                       new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
+                                                     rhsp->cloneTree(false)});
+            if (storeAfterp) updatep->addNext(storeAfterp->cloneTree(true));
             AstIf* const ifp
                 = resetp ? new AstIf{flp, activeRef(), new AstIf{flp, changedp, updatep}, resetp}
                          : new AstIf{flp, new AstLogAnd{flp, activeRef(), changedp}, updatep};
@@ -3151,7 +3214,7 @@ class TaskVisitor final : public VNVisitor {
         rhsp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
         AstAssign* const samplep
             = new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, rhsp};
-        nodep->addHereThisAsNext(AstNode::addNext(storep, samplep));
+        nodep->addHereThisAsNext(AstNode::addNext(AstNode::addNext(storep, samplep), storeAfterp));
         iterate(samplep);
     }
     void visit(AstForeach* nodep) override {  // LCOV_EXCL_LINE
