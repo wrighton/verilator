@@ -17,7 +17,10 @@
 %Error-UNSUPPORTED: t/t_constraint_unsup.v:67:9: Unsupported: Randomized index into an array of class objects selecting a member.
    67 |     rows[k][0].v == 7'd8;
       |         ^
-%Error-UNSUPPORTED: t/t_constraint_unsup.v:78:27: Unsupported: Unpacked array converted to the opposite range direction in constraint
-   78 |   constraint c { d[0] == q[0]; }
+%Error-UNSUPPORTED: t/t_constraint_unsup.v:81:27: Unsupported: Conversion of a randomized unpacked array to the opposite range direction in a constraint.
+   81 |   constraint c { d[0] == q[0]; }
       |                           ^
+%Error-UNSUPPORTED: t/t_constraint_unsup.v:82:47: Unsupported: Conversion of a randomized unpacked array to the opposite range direction in a constraint.
+   82 |   constraint c_cond { if ((sel ? down_row_t'(q[0]) : d[0]) == d[0]) x == 1; }
+      |                                               ^
 %Error: Exiting due to
