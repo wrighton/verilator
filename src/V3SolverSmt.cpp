@@ -31,6 +31,9 @@
 //        the phase flag is saved/restored, and final setup rebinds real members
 //      * numeric field defaults and frozen-mode reads keep the member datatype;
 //        reduction/function values keep preparation in their own evaluation scope
+//      * a dist is lowered to a weighted bucket draw ahead of the constraints,
+//        but an independent one (see lowerIndependentDist), which registers its
+//        buckets for the runtime to draw against the solver (dist_add)
 // In the constraints of a class whose objects may be merged into another's randomizer
 // (see RandDispatch), a read of a rand member through a non-rand class handle is a
 // candidate: VlRandomizer::candidate() names it, and the solve reads the variable for the
@@ -621,6 +624,12 @@ static int distConstKey(const AstConst* constp, int width, bool isSigned, uint64
     return 0;
 }
 
+// IEEE 1800-2023 18.5.3 weighs a range as a whole, counting values that other
+// constraints exclude. Earlier editions give each surviving value its weight.
+static bool rangeMass(const AstDist* distp) {
+    return distp->fileline()->language() > V3LangCode::L1800_2017;
+}
+
 // Consecutive values of a dist expression
 struct DistRun final {
     uint64_t first;  // First value
@@ -1023,11 +1032,6 @@ class FastConstraintBuilder final {
         m_supported = false;
         return {};
     }
-    // IEEE 1800-2023 18.5.3 weighs a range as a whole, counting values that other
-    // constraints exclude. Earlier editions give each surviving value its weight.
-    static bool rangeMass(const AstDist* distp) {
-        return distp->fileline()->language() > V3LangCode::L1800_2017;
-    }
     Ranges distribution(AstDist* distp) {
         if (!isTarget(distp->exprp())) m_supported = false;
         Ranges ranges;
@@ -1175,6 +1179,8 @@ class FastConstraintBuilder final {
         }
         return stmtp;
     }
+
+public:
     // State expressions may contain pure native functions, but never hidden
     // randomized reads, virtual/DPI dispatch, recursion, or side effects.
     static bool checkedReceiver(AstNode* nodep) {
@@ -1228,6 +1234,8 @@ class FastConstraintBuilder final {
         std::unordered_set<const AstNodeFTask*> calls;
         return stateExpression(nodep, calls);
     }
+
+private:
     AstNodeStmt* newQueueDomainp(AstConstraintExpr* exprp) const {
         AstNodeExpr* nodep = exprp->exprp();
         const bool exclude = VN_IS(nodep, LogNot);
@@ -10718,6 +10726,52 @@ private:
         m_itemVarNames.clear();
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
+    void visit(AstDist* nodep) override {
+        // An independent dist (see lowerIndependentDist): the text of its membership, after
+        // registering its buckets and the solver term of its expression for the weighted draw
+        UASSERT_OBJ(nodep->drawsp() && nodep->membershipp(), nodep,
+                    "Dist not lowered before its constraint");
+        FileLine* const fl = nodep->fileline();
+        AstBegin* const blockp
+            = new AstBegin{fl, m_uniqueNames.get("__Vdist_draw"), nullptr, true};
+        AstVar* const targetVarp
+            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vdist_target"),
+                         blockp->findStringDType()};
+        targetVarp->funcLocal(true);
+        targetVarp->noSubst(true);
+        blockp->addDeclsp(targetVarp);
+        const int width = nodep->exprp()->width();
+        blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, targetVarp, VAccess::WRITE},
+                                        formatValueRegion(nodep->exprp()->unlinkFrBack())});
+        AstCMethodHard* const addp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_DIST_ADD, new AstConst{fl, AstConst::BitTrue{}, m_inSoftItem}};
+        addp->addPinsp(new AstVarRef{fl, targetVarp, VAccess::READ});
+        // The filename is pin 2, protected by EmitCFunc
+        addp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "\"" + fl->filename() + "\""});
+        addp->addPinsp(new AstConst{fl, static_cast<uint32_t>(fl->lineno())});
+        addp->addPinsp(new AstConst{fl, static_cast<uint32_t>(width)});
+        addp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, rangeMass(nodep)});
+        addp->dtypeSetVoid();
+        // The dist, then its buckets; a draw gated on rand_mode is one 'if' of them
+        AstNodeStmt* drawsp = nodep->drawsp()->unlinkFrBackWithNext();
+        AstIf* const ifp = VN_CAST(drawsp, If);
+        if (ifp) drawsp = ifp->thensp()->unlinkFrBackWithNext();
+        AstNodeStmt* const addStmtp = addp->makeStmt();
+        drawsp = AstNode::addNext(addStmtp, drawsp);
+        if (ifp) {
+            ifp->addThensp(drawsp);
+            drawsp = ifp;
+        }
+        blockp->addStmtsp(drawsp);
+        AstNodeExpr* membershipp = nodep->membershipp()->unlinkFrBack();
+        nodep->replaceWith(membershipp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        membershipp = VN_AS(iterateSubtreeReturnEdits(membershipp), NodeExpr);
+        VNRelinker relinker;
+        membershipp->unlinkFrBack(&relinker);
+        relinker.relink(finishValuePreparation(membershipp, blockp));
+    }
     void visit(AstConstraintExpr* nodep) override {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph, lowered to a void RANDOMIZER_DISABLE_SOFT
@@ -11534,6 +11588,128 @@ public:
 };
 
 //######################################################################
+// Classes whose constraint setup is reused by phased solves
+
+// The random size of a dynamic array or queue is solved in a phase of its own
+static const AstVar* randomSizeArrayp(const AstNode* const nodep) {
+    const AstCMethodHard* const methodp = VN_CAST(nodep, CMethodHard);
+    if (!methodp || methodp->method() != VCMethod::DYN_SIZE || !methodp->fromp()->user1()
+        || SmtUtil::isSolveBeforeItem(methodp)) {
+        return nullptr;
+    }
+    if (const AstMemberRef* const refp = VN_CAST(methodp->fromp(), MemberRef)) return refp->varp();
+    const AstVarRef* const refp = VN_CAST(methodp->fromp(), VarRef);
+    return refp ? refp->varp() : nullptr;
+}
+
+// Whether constraint items solve in one phase: no solve before, random array size, or
+// function call with random arguments. A scan of the items, done once for each with-clause
+// lowered (see SolverSmtDistSetupVisitor for class constraints).
+static bool distSetupUnphased(const AstNode* const itemsp) {
+    return !itemsp || !itemsp->existsAndNext([](const AstNode* const nodep) {
+        if (VN_IS(nodep, ConstraintBefore) || randomSizeArrayp(nodep)) return true;
+        const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef);
+        return callp && callp->user1();
+    });
+}
+
+// Into 'phased', the classes whose constraints solve in phases, or that read an array a
+// constraint sizes at random, with their ancestors, which own setup the phases reuse, and
+// their descendants, which run those phases
+class SolverSmtDistSetupVisitor final : public VNVisitorConst {
+public:
+    using ClassChildren = std::map<AstClass*, std::vector<AstClass*>>;
+    using ClassSet = std::unordered_set<AstClass*>;
+
+private:
+    const ClassChildren& m_derivedClasses;  // Direct inheritance edges
+    ClassSet m_roots;  // Classes requiring phases, without the ancestors added for them
+    AstClass* m_classp = nullptr;  // Enclosing class, if any
+    AstClass* m_readerp = nullptr;  // Class whose constraint or with-clause is being visited
+    std::unordered_set<const AstVar*> m_sizedArrays;  // Arrays with a random size anywhere
+    // Variables each class's constraints read; a sized array is resized in a size phase
+    std::unordered_map<AstClass*, std::unordered_set<const AstVar*>> m_readVars;
+
+    void visit(AstClass* nodep) override {
+        VL_RESTORER(m_classp);
+        m_classp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConstraint* nodep) override {
+        VL_RESTORER(m_readerp);
+        m_readerp = m_classp;
+        iterateChildrenConst(nodep);
+    }
+    // As distSetupUnphased, of the items visited
+    void visit(AstConstraintBefore* nodep) override {
+        if (m_readerp) m_roots.insert(m_readerp);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCMethodHard* nodep) override {
+        if (const AstVar* const varp = randomSizeArrayp(nodep)) {
+            m_sizedArrays.insert(varp);
+            if (m_readerp) m_roots.insert(m_readerp);
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        if (m_readerp) m_readVars[m_readerp].insert(nodep->varp());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        if (m_readerp && nodep->user1()) m_roots.insert(m_readerp);
+        if (nodep->name() != "randomize" || !nodep->withp()) {
+            iterateChildrenConst(nodep);
+            return;
+        }
+        AstClass* classp = VN_CAST(nodep->classOrPackagep(), Class);
+        if (const AstMethodCall* const methodp = VN_CAST(nodep, MethodCall)) {
+            const AstClassRefDType* const dtypep
+                = VN_CAST(methodp->fromp()->dtypep()->skipRefp(), ClassRefDType);
+            if (dtypep) classp = dtypep->classp();
+        }
+        VL_RESTORER(m_readerp);
+        if (classp) m_readerp = classp;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    SolverSmtDistSetupVisitor(AstNetlist* const rootp, const ClassChildren& derivedClasses,
+                              ClassSet& phasedr)
+        : m_derivedClasses{derivedClasses} {
+        iterateConst(rootp);
+        for (const auto& entry : m_readVars) {
+            for (const AstVar* const varp : entry.second) {
+                if (!m_sizedArrays.count(varp)) continue;
+                m_roots.insert(entry.first);
+                break;
+            }
+        }
+        for (AstClass* const rootClassp : m_roots) {
+            for (AstClass* classp = rootClassp; classp && phasedr.insert(classp).second;
+                 classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {}
+        }
+        std::vector<AstClass*> pending{m_roots.begin(), m_roots.end()};
+        for (size_t i = 0; i < pending.size(); ++i) {
+            const auto it = m_derivedClasses.find(pending[i]);
+            if (it == m_derivedClasses.end()) continue;
+            for (AstClass* const derivedp : it->second) {
+                if (m_roots.insert(derivedp).second) {
+                    phasedr.insert(derivedp);
+                    pending.push_back(derivedp);
+                }
+            }
+        }
+    }
+
+public:
+    static void apply(AstNetlist* const rootp, const ClassChildren& derivedClasses,
+                      ClassSet& phasedr) {
+        SolverSmtDistSetupVisitor{rootp, derivedClasses, phasedr};
+    }
+};
+
+//######################################################################
 // SMT-LIB solver back-end
 
 //######################################################################
@@ -11925,6 +12101,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     ElementBounds m_elementBounds;  // Found before any constraint is lowered
     FastDistGens m_fastDistGens;  // Original eligible dist -> generator recording its draw
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
+    std::unordered_set<AstClass*> m_phasedDistClasses;  // See SolverSmtDistSetupVisitor
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     bool m_scalarsDecided = false;  // SolverScalarArrayVisitor ran, see prepareClass
     // m_writtenVars of each class, with those of its base classes
@@ -13181,7 +13358,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* rangep;  // A single value or an InsideRange
         AstNodeExpr* weightExprp;  // Effective weight (range weight scaled by size)
         AstNodeExpr* itemWeightp;  // The item's own weight, in the AstDist
-        std::vector<DistPiece> pieces;  // Values of an InsideRange
+        std::vector<DistPiece> pieces;  // Values of the item
     };
 
     // Number of bits of a value
@@ -13267,8 +13444,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             const AstConst* const weightp = VN_CAST(ditemp->weightp(), Const);
             if (weightp && weightp->toUQuad() == 0) continue;
             std::vector<DistPiece> pieces = newDistPieces(distp, ditemp->rangep());
-            int bits = weightp ? weightp->num().mostSetBitP1()
-                               : std::min(ditemp->weightp()->width(), VL_QUADSIZE);
+            int bits = weightp ? weightp->num().mostSetBitP1() : ditemp->weightp()->width();
             // A count wider than 64 bits already counts the values written (newDistPieces)
             const bool wideCount = pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE;
             int wholeBits = 0;
@@ -13364,10 +13540,6 @@ class SolverSmtLowering final : public V3SolverLowering {
                                           newDistWeightConstp(distp, width, 0), weightExprp};
             }
             VL_DO_DANGLING(pushDeletep(sizep), sizep);
-            if (!irp) {
-                for (DistPiece& piece : pieces) deletePiece(piece);
-                pieces.clear();
-            }
             buckets.push_back({ditemp->rangep(), weightExprp, ditemp->weightp(), pieces});
         }
         return buckets;
@@ -13381,8 +13553,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         return newDistCompare(distp->fileline(), VNType::Eq, distp->exprp(), rangep);
     }
 
-    // Hard constraint that the dist value is in a range with a nonzero weight.
-    AstConstraintExpr* buildDistMembership(AstDist* distp,
+    // Whether the dist value is in a range with a nonzero weight
+    static AstNodeExpr* newDistMembershipp(AstDist* distp,
                                            const std::vector<DistBucket>& buckets) {
         // IEEE 1800-2023 18.5.3: values outside the set never appear, and a weight of zero is
         // a constraint, also when it is only known at runtime (or solved, if it is random).
@@ -13405,7 +13577,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 unionExprp->user1(true);
             }
         }
-        return new AstConstraintExpr{fl, unionExprp};
+        return unionExprp;
     }
 
     // Gate junction with constants folded and identical terms merged.
@@ -13704,10 +13876,146 @@ class SolverSmtLowering final : public V3SolverLowering {
         return chainExprp;
     }
 
+    // Whether nodep is state, known when the constraints are set up, so evaluated there
+    static bool isDistState(AstNode* const nodep) {
+        return !nodep->exists([](const AstVarRef* const refp) {
+            return refp->varp()->isRandSizeVar();
+        }) && !FastConstraintBuilder::checkedReceiver(nodep)
+               && FastConstraintBuilder::stateExpression(nodep);
+    }
+    // Whether a dist expression is one solver term of solved variables, which the runtime
+    // compares with a value it draws: variables, elements at state indices and selects at
+    // state positions, and operators formatted once, not a term per element or bit
+    bool isIndependentDistTarget(AstNodeExpr* const nodep) const {
+        if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+            AstVar* const varp = refp->varp();
+            if (varp->isRandSizeVar()) return false;
+            if (!refp->user1()) return !isSolvedVar(varp);
+            return isSolvedVar(varp) && !varp->rand().isRandC() && !m_elemModes.hasModes(varp);
+        }
+        if (AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+            return (VN_IS(selp, ArraySel) || VN_IS(selp, AssocSel) || VN_IS(selp, DynArraySel)
+                    || VN_IS(selp, QueueSel))
+                   && isDistState(selp->bitp()) && isIndependentDistTarget(selp->fromp());
+        }
+        if (AstSel* const selp = VN_CAST(nodep, Sel)) {
+            return isDistState(selp->lsbp()) && isIndependentDistTarget(selp->fromp());
+        }
+        if (VN_IS(nodep, Extend) || VN_IS(nodep, ExtendS) || VN_IS(nodep, LogNot)
+            || VN_IS(nodep, Negate) || VN_IS(nodep, Not) || VN_IS(nodep, RedAnd)
+            || VN_IS(nodep, RedOr)) {
+            return isIndependentDistTarget(VN_AS(nodep, NodeUniop)->lhsp());
+        }
+        if (VN_IS(nodep, Add) || VN_IS(nodep, And) || VN_IS(nodep, Concat) || VN_IS(nodep, Div)
+            || VN_IS(nodep, DivS) || VN_IS(nodep, Eq) || VN_IS(nodep, Gt) || VN_IS(nodep, Gte)
+            || VN_IS(nodep, GteS) || VN_IS(nodep, GtS) || VN_IS(nodep, LogAnd)
+            || VN_IS(nodep, LogOr) || VN_IS(nodep, Lt) || VN_IS(nodep, Lte) || VN_IS(nodep, LteS)
+            || VN_IS(nodep, LtS) || VN_IS(nodep, ModDiv) || VN_IS(nodep, ModDivS)
+            || VN_IS(nodep, Mul) || VN_IS(nodep, MulS) || VN_IS(nodep, Neq) || VN_IS(nodep, Or)
+            || VN_IS(nodep, ShiftL) || VN_IS(nodep, ShiftR) || VN_IS(nodep, ShiftRS)
+            || VN_IS(nodep, Sub) || VN_IS(nodep, Xor)) {
+            const AstNodeBiop* const opp = VN_AS(nodep, NodeBiop);
+            // Whole-array equality is a term per element, not one operator
+            return opp->lhsp()->dtypep()->skipRefp()->isIntegralOrPacked()
+                   && opp->rhsp()->dtypep()->skipRefp()->isIntegralOrPacked()
+                   && isIndependentDistTarget(opp->lhsp()) && isIndependentDistTarget(opp->rhsp());
+        }
+        return VN_IS(nodep, Const);
+    }
+    // Lower an independent dist, of an expression the runtime draws (isIndependentDistTarget),
+    // and of weights, bounds and guards that are state, in place: it keeps the constraint
+    // that its value is of an item of nonzero weight, and registers the buckets the runtime
+    // draws by weight against the solver, with the values of each (VlRandomizerState::
+    // solveDist). The registration is formatted with the constraint, so under its guards,
+    // and once per element in a foreach. False to lower it to a weighted bucket draw.
+    bool lowerIndependentDist(AstDist* const distp, const bool allow, AstVar* const randModeVarp,
+                              AstVar* const genp) {
+        static constexpr int maxBits = 1024;  // Of the expression, a bound or a weight
+        static constexpr size_t maxItems = 341;  // Items, each registered at runtime
+        if (!allow || m_fastDistGens.count(distp)) return false;
+        AstNodeExpr* const exprp = distp->exprp();
+        if (!exprp->user1() || exprp->width() > maxBits || !isIndependentDistTarget(exprp)) {
+            return false;
+        }
+        size_t items = 0;
+        for (AstDistItem* const itemp : distp->itemspList()) {
+            if (++items > maxItems || itemp->rangep()->width() > maxBits
+                || itemp->weightp()->width() > maxBits || !isDistState(itemp->weightp())
+                || !isDistState(itemp->rangep())) {
+                return false;
+            }
+        }
+        FileLine* const fl = distp->fileline();
+        AstNodeExpr* const gatep = newDistGate(exprp, randModeVarp, fl);
+        // A value that is never drawn has only its membership
+        if (VN_IS(gatep, Const) && VN_AS(gatep, Const)->isZero()) {
+            VL_DO_DANGLING(pushDeletep(gatep), gatep);
+            return false;
+        }
+        int width;
+        std::vector<DistBucket> buckets = collectDistBuckets(distp, width);
+        // A bucket of no value of the expression has no weight
+        const auto drawnEnd = std::remove_if(buckets.begin(), buckets.end(), [&](DistBucket& b) {
+            if (!b.pieces.empty()) return false;
+            VL_DO_DANGLING(pushDeletep(b.weightExprp), b.weightExprp);
+            return true;
+        });
+        buckets.erase(drawnEnd, buckets.end());
+        if (buckets.empty()) {
+            VL_DO_DANGLING(pushDeletep(gatep), gatep);
+            return false;
+        }
+        AstNodeModule* const genModp = VN_AS(genp->user2p(), NodeModule);
+        const auto newCallp = [&](VCMethod method, AstNodeExpr* argp) {
+            AstCMethodHard* const callp = new AstCMethodHard{
+                fl, new AstVarRef{fl, genModp, genp, VAccess::READWRITE}, method, argp};
+            callp->dtypeSetVoid();
+            return callp;
+        };
+        // Each bucket with its values, one or two pieces (see newDistPieces), the second empty
+        // if absent, registered after the dist (see visit(AstDist*)) to follow it
+        AstNodeStmt* drawsp = nullptr;
+        for (DistBucket& bucket : buckets) {
+            UASSERT_OBJ(bucket.pieces.size() <= 2, distp, "Dist bucket of over two pieces");
+            AstCMethodHard* const callp
+                = newCallp(VCMethod::RANDOMIZER_DIST_BUCKET, bucket.weightExprp);
+            for (DistPiece& piece : bucket.pieces) {
+                AstNodeExpr* countp = piece.countp;
+                const AstConst* const constp = VN_CAST(countp, Const);
+                if (constp && constp->isZero()) {
+                    // All 2^64 values, see newDistPieces
+                    V3Number all{fl, VL_QUADSIZE + 1, 0};
+                    all.setBit(VL_QUADSIZE, 1);
+                    VL_DO_DANGLING(pushDeletep(countp), countp);
+                    countp = new AstConst{fl, all};
+                }
+                callp->addPinsp(piece.firstp);
+                callp->addPinsp(countp);
+            }
+            if (bucket.pieces.size() == 1) {
+                callp->addPinsp(new AstConst{fl, AstConst::WidthedValue{}, exprp->width(), 0});
+                callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0});
+            }
+            drawsp = AstNode::addNext(drawsp, callp->makeStmt());
+        }
+        if (VN_IS(gatep, Const)) {
+            VL_DO_DANGLING(pushDeletep(gatep), gatep);
+        } else {
+            // A constraint 'if' condition is boolean, and the gate may be a wider mode word
+            drawsp = new AstIf{fl, new AstRedOr{fl, gatep}, drawsp};
+        }
+        distp->addDrawsp(drawsp);
+        distp->membershipp(newDistMembershipp(distp, buckets));
+        V3Stats::addStatSum("Constraint DIST, Independent sites", 1);
+        return true;
+    }
+
     // Replace AstDist with weighted bucket selection via AstConstraintIf chain.
-    // Supports both constant and variable weight expressions.
+    // Supports both constant and variable weight expressions. An independent dist, in items
+    // allowIndependent allows, is kept, see lowerIndependentDist.
     void lowerDistConstraints(AstNodeFTask* taskp, AstNodeConstraintItem* constrItemsp,
-                              AstVar* randModeVarp, AstConstraintForeach* foreachp = nullptr) {
+                              AstVar* randModeVarp, AstVar* genp, bool allowIndependent,
+                              AstConstraintForeach* foreachp = nullptr) {
         // When inside a foreach, bucket preamble stmts are stored in foreachp->user3p()
         // (as a linked list) so visit(AstConstraintForeach*) can inject them into the
         // real AstForeach body. Recursive branches share and append to the same list. The
@@ -13723,14 +14031,19 @@ class SolverSmtLowering final : public V3SolverLowering {
         for (AstNodeConstraintItem* const itemp : VNList<AstNodeConstraintItem>{constrItemsp}) {
             // dist can appear inside an if/else or foreach constraint.
             if (AstConstraintIf* const cifp = VN_CAST(itemp, ConstraintIf)) {
-                lowerDistConstraints(taskp, cifp->thensp(), randModeVarp, foreachp);
+                // A guard known at setup formats only the items in force
+                const bool independent = allowIndependent && isDistState(cifp->condp());
+                lowerDistConstraints(taskp, cifp->thensp(), randModeVarp, genp, independent,
+                                     foreachp);
                 if (cifp->elsesp()) {
-                    lowerDistConstraints(taskp, cifp->elsesp(), randModeVarp, foreachp);
+                    lowerDistConstraints(taskp, cifp->elsesp(), randModeVarp, genp, independent,
+                                         foreachp);
                 }
                 continue;
             }
             if (AstConstraintForeach* const cfep = VN_CAST(itemp, ConstraintForeach)) {
-                lowerDistConstraints(taskp, cfep->bodyp(), randModeVarp, cfep);
+                lowerDistConstraints(taskp, cfep->bodyp(), randModeVarp, genp, allowIndependent,
+                                     cfep);
                 continue;
             }
 
@@ -13746,17 +14059,26 @@ class SolverSmtLowering final : public V3SolverLowering {
                 while (AstLogIf* const innerp = VN_CAST(chainEndp, LogIf)) {
                     chainEndp = innerp->rhsp();
                 }
-                if (VN_IS(chainEndp, Dist)) {
+                if (AstDist* const distp = VN_CAST(chainEndp, Dist)) {
+                    bool independent = allowIndependent;
+                    for (AstLogIf* guardp = topLogIfp; independent && guardp;
+                         guardp = VN_CAST(guardp->rhsp(), LogIf)) {
+                        independent = isDistState(guardp->lhsp());
+                    }
+                    if (lowerIndependentDist(distp, independent, randModeVarp, genp)) continue;
                     AstConstraintIf* const liftedp = liftLogIfChainToConstraintIf(topLogIfp);
                     constrExprp->replaceWith(liftedp);
                     VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
-                    lowerDistConstraints(taskp, liftedp->thensp(), randModeVarp, foreachp);
+                    lowerDistConstraints(taskp, liftedp->thensp(), randModeVarp, genp, false,
+                                         foreachp);
                     continue;
                 }
             }
 
             AstDist* const distp = VN_CAST(constrExprp->exprp(), Dist);
-            if (!distp) continue;
+            if (!distp || lowerIndependentDist(distp, allowIndependent, randModeVarp, genp)) {
+                continue;
+            }
 
             FileLine* const fl = distp->fileline();
 
@@ -13772,15 +14094,19 @@ class SolverSmtLowering final : public V3SolverLowering {
             };
 
             if (buckets.empty()) {
-                // All weights are zero: dist is vacuously true (unconstrained)
-                AstConstraintExpr* const truep
-                    = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitTrue{}}};
-                constrExprp->replaceWith(truep);
+                // No item has a weight, or a value of the expression: no value is a member
+                // (IEEE 1800-2023 18.5.3), as for weights zero only at runtime
+                AstConstraintExpr* const falsep
+                    = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitFalse{}}};
+                falsep->isSoft(constrExprp->isSoft());
+                constrExprp->replaceWith(falsep);
                 VL_DO_DANGLING(pushDeletep(constrExprp), constrExprp);
                 continue;
             }
 
-            AstConstraintExpr* const membershipp = buildDistMembership(distp, buckets);
+            // The dist value is in a range with a nonzero weight
+            AstConstraintExpr* const membershipp
+                = new AstConstraintExpr{distp->fileline(), newDistMembershipp(distp, buckets)};
             // A soft dist's membership is a soft constraint, as the dist (IEEE 1800-2023 18.5.13)
             const bool softDist = constrExprp->isSoft();
             membershipp->isSoft(softDist);
@@ -15488,6 +15814,7 @@ public:
                 }
             }
         });
+        SolverSmtDistSetupVisitor::apply(v3Global.rootp(), m_derivedClasses, m_phasedDistClasses);
     }
     ~SolverSmtLowering() override {
         for (auto& sites : m_elemSizeSites) {
@@ -15912,7 +16239,9 @@ public:
                 }
                 if (constrp->itemsp()) {
                     ForeachSizeConjunctMover::apply(constrp->itemsp());
-                    lowerDistConstraints(taskp, constrp->itemsp(), randModeVarp);
+                    lowerDistConstraints(taskp, constrp->itemsp(), randModeVarp, genp,
+                                         !m_phasedDistClasses.count(classp)
+                                             && !m_cloneObjps.count(constrp));
                 }
                 VInsertionSet<AstVar*>& sizeArrays = m_sizeConstrainedArrays[classp];
                 if (constrp->itemsp()) {
@@ -16364,7 +16693,9 @@ public:
         randomizeFuncp->addStmtsp(fastStmtsp);
         // Dist bucket draws go into the function, ahead of the constraints reading them
         lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem),
-                             randModeVarp);
+                             randModeVarp, localGenp,
+                             !m_phasedDistClasses.count(classp) && calls.empty()
+                                 && distSetupUnphased(holderp->declsp()));
         capturedTreep = holderp->declsp();
         randomizeFuncp->addStmtsp(setupBlockp);
         // With a class generator the class setup above added them
@@ -17037,8 +17368,8 @@ public:
             randomizeFuncp->addStmtsp(FastConstraintBuilder::apply(
                 holderp->declsp(), stdrandp, fastArgs, &m_fastDistGens, &m_uniqueNames));
         }
-        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem),
-                             nullptr);
+        lowerDistConstraints(randomizeFuncp, VN_AS(holderp->declsp(), NodeConstraintItem), nullptr,
+                             stdrandp, !sized && distSetupUnphased(holderp->declsp()));
         randomizeFuncp->addStmtsp(setupBlockp);
         const VInsertionSet<AstVar*> sizedArgs
             = sized ? replaceStdArgSizes(holderp->declsp(), randomizeFuncp)
