@@ -2964,9 +2964,11 @@ class StaticReachFuncs final {
             fl, condp,
             new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE}, callp}};
     }
-    AstNodeStmt* newElementsVisitp(AstFunc* funcp, AstVarRef* arrayRefp, AstNodeDType* elemDtp) {
+    // Statement visiting the objects of array arrayRefp, of handles or of arrays of them
+    AstNodeStmt* newElementsVisitp(AstFunc* funcp, AstNodeExpr* arrayRefp) {
         FileLine* const fl = arrayRefp->fileline();
         AstNodeDType* const dtypep = arrayRefp->dtypep()->skipRefp();
+        AstNodeDType* const elemDtp = dtypep->subDTypep();
         const AstAssocArrayDType* const assocDtp = VN_CAST(dtypep, AssocArrayDType);
         const AstUnpackArrayDType* const unpackDtp = VN_CAST(dtypep, UnpackArrayDType);
         const bool wildcard = VN_IS(dtypep, WildcardArrayDType);
@@ -2994,7 +2996,10 @@ class StaticReachFuncs final {
         }
         elemp->dtypep(elemDtp);
         AstForeachHeader* const headerp = new AstForeachHeader{fl, arrayRefp, idxVarp};
-        return new AstForeach{fl, headerp, newHandleVisitp(funcp, elemp)};
+        AstNodeStmt* const bodyp = elemDtp->skipRefp()->isNonPackedArray()
+                                       ? newElementsVisitp(funcp, elemp)
+                                       : newHandleVisitp(funcp, elemp);
+        return new AstForeach{fl, headerp, bodyp};
     }
     // The body of __Vstatic_members of classp: the object is of classp, and of the classes it
     // extends, which the walk tells reached, then the objects of its rand class handles
@@ -3021,13 +3026,14 @@ class StaticReachFuncs final {
             AstVar* const varp = VN_CAST(memberp, Var);
             if (!varp || !varp->rand().isRandomizable()) continue;
             AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-            AstNodeDType* const elemDtp
-                = dtypep->isNonPackedArray() ? dtypep->subDTypep()->skipRefp() : dtypep;
+            // Of every dimension of an array
+            AstNodeDType* elemDtp = dtypep;
+            while (elemDtp->isNonPackedArray()) elemDtp = elemDtp->subDTypep()->skipRefp();
             const AstClassRefDType* const refp = VN_CAST(elemDtp, ClassRefDType);
             if (!refp || refp->classp()->isInterfaceClass()) continue;
             AstVarRef* const varRefp = new AstVarRef{fl, classp, varp, VAccess::READ};
             funcp->addStmtsp(elemDtp == dtypep ? newHandleVisitp(funcp, varRefp)
-                                               : newElementsVisitp(funcp, varRefp, elemDtp));
+                                               : newElementsVisitp(funcp, varRefp));
         }
     }
     // The bodies of __Vstatic_members of classp and the classes derived from it
