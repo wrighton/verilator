@@ -2215,6 +2215,24 @@ public:
     bool m_nullable = false;  // Has an empty match, which no transition ends
 };
 
+// An s_eventually without a range of a boolean, also of s_eventually of one, or nullptr
+static const AstEventually* booleanEventuallyp(const AstNodeExpr* nodep) {
+    const AstEventually* const eventuallyp = VN_CAST(nodep, Eventually);
+    // Without a range, as only s_eventually is, so strong
+    if (!eventuallyp || eventuallyp->loBoundp()) return nullptr;
+    const AstNodeExpr* operandp = eventuallyp->exprp();
+    while (const AstEventually* const innerp = VN_CAST(operandp, Eventually)) {
+        if (innerp->loBoundp()) return nullptr;
+        operandp = innerp->exprp();
+    }
+    // Bounded by the operand of one s_eventually
+    const bool property = operandp->exists([](const AstNodeExpr* np) {
+        return np->isMultiCycleSva() || VN_IS(np, Until) || VN_IS(np, AbortOn)
+               || VN_IS(np, PropAlways) || VN_IS(np, Eventually) || VN_IS(np, Implication);
+    });
+    return property ? nullptr : eventuallyp;
+}
+
 class SvaGroupNfaBuilder final {
 public:
     // Most states of an automaton, the bits of a word of the threads of VlAssertAttempts
@@ -2680,6 +2698,22 @@ public:
     // `p until_with q` on p and q (IEEE 1800-2023 16.12.12). strongr: the attempts it leaves
     // pending at the end of simulation fail.
     bool buildUntilNfa(AstNodeExpr* nodep, Nfa& nfar, bool& strongr) {
+        // s_eventually p, as `1 s_until p` (IEEE 1800-2023 16.12.13): its state waits for p
+        if (const AstEventually* const eventuallyp = booleanEventuallyp(nodep)) {
+            AstNodeExpr* matchp = eventuallyp->exprp();
+            while (const AstEventually* const innerp = VN_CAST(matchp, Eventually)) {
+                matchp = innerp->exprp();
+            }
+            strongr = true;
+            const uint64_t matchGuard = atomBit(matchp, false);
+            if (m_failed) return false;  // Over the limit of atoms, as a branch
+            nfar = Nfa{};
+            nfar.m_states = 1;
+            nfar.m_init.push_back(0);
+            nfar.m_trans.push_back({0, matchGuard, Nfa::FINAL});
+            nfar.m_trans.push_back({0, 0, 0});
+            return true;
+        }
         AstUntil* const untilp = VN_CAST(nodep, Until);
         if (!untilp) return false;
         strongr = untilp->isStrong();
@@ -6321,6 +6355,13 @@ class AssertNfaVisitor final : public VNVisitor {
             // An until consequent, whose wait the merged automaton shares between the attempts,
             // which then fail once a tick (IEEE 1800-2023 16.12.12)
             if (VN_IS(parts.seqExprp, Until)) return true;
+            // An s_eventually consequent of a boolean after a multi-cycle or non-overlapped
+            // antecedent, whose wait the merged automaton shares between the attempts (IEEE
+            // 1800-2023 16.12.13)
+            if (booleanEventuallyp(parts.seqExprp)
+                && (!parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp))) {
+                return true;
+            }
             // The pass action or the cover of a consequent of matches of several lengths, as of a
             // repetition range, also of an empty match, which an attempt runs or counts once, at
             // its first match (IEEE 1800-2023 16.14.1, 16.14.3)
@@ -6440,32 +6481,20 @@ class AssertNfaVisitor final : public VNVisitor {
             replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
             return;
         }
-        // An s_eventually of a boolean after a multi-cycle or non-overlapped antecedent would be
-        // built as `1 s_until p`, whose automaton merges the passes of attempts on one tick
-        if (parts.hasImplication && !parts.isFollowedBy
-            && (!parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp))) {
+        // An s_eventually of a boolean after a multi-cycle or non-overlapped antecedent, also
+        // of implications, would be built as `1 s_until p`, whose automaton merges the passes of
+        // attempts on one tick; attempt groups tell them apart, see needsAttemptGroups
+        AstEventually* eventuallyGapp = nullptr;
+        if (parts.hasImplication && !parts.isFollowedBy) {
             AstNodeExpr* consp = parts.seqExprp;
+            bool nested = false;
             while (const AstImplication* const implp = VN_CAST(consp, Implication)) {
                 consp = implp->rhsp();
+                nested = true;
             }
-            AstEventually* const eventuallyp = VN_CAST(consp, Eventually);
-            AstNodeExpr* operandp = eventuallyp && !eventuallyp->loBoundp() ? consp : nullptr;
-            while (const AstEventually* const ep = VN_CAST(operandp, Eventually)) {
-                operandp = ep->exprp();
-            }
-            if (operandp && !operandp->exists([](const AstNodeExpr* np) {
-                    return np->isMultiCycleSva() || VN_IS(np, Until) || VN_IS(np, AbortOn)
-                           || VN_IS(np, PropAlways) || VN_IS(np, Eventually)
-                           || VN_IS(np, Implication);
-                })) {
-                eventuallyp->v3warn(E_UNSUPPORTED,
-                                    "Unsupported: 's_eventually' in the consequent of an"
-                                    " implication with a multi-cycle or non-overlapped"
-                                    " antecedent.");
-                AstPropSpec* const psp = VN_CAST(assertp->propp(), PropSpec);
-                UASSERT_OBJ(psp, assertp, "Concurrent assertion must have PropSpec");
-                replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
-                return;
+            if (booleanEventuallyp(consp)
+                && (nested || !parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp))) {
+                eventuallyGapp = VN_AS(consp, Eventually);
             }
         }
 
@@ -6526,7 +6555,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 if (implp->isFollowedBy()) break;
                 bodyp = implp->rhsp();
             }
-            if (VN_IS(bodyp, Until)) {
+            if (VN_IS(bodyp, Until) || booleanEventuallyp(bodyp)) {
                 flatTriggerp = fuseAntecedents(groupParts, [](const AstImplication* implp) {
                     return !implp->isFollowedBy();
                 });
@@ -6603,6 +6632,17 @@ class AssertNfaVisitor final : public VNVisitor {
             return;
         }
         if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
+        // Not of a cover without coverage and without a pass statement, which is removed
+        if (eventuallyGapp && !(coverp && !v3Global.opt.coverageUser() && !assertp->passsp())) {
+            eventuallyGapp->v3warn(E_UNSUPPORTED,
+                                   "Unsupported: 's_eventually' in the consequent of an"
+                                   " implication with a multi-cycle or non-overlapped"
+                                   " antecedent, whose attempts are not told apart.");
+            VL_DO_DANGLING(pushDeletep(senTreep), senTreep);
+            replaceBodyOnBuildError(flp, VN_AS(assertp->propp(), PropSpec),
+                                    /*errorEmitted=*/true);
+            return;
+        }
         // A negation of aborts of an assertion over a property its operands lower, as of one
         // operand negated, which the aborts end, an accept failing and a reject passing the
         // attempts (IEEE 1800-2023 16.12.3, 16.12.14)
