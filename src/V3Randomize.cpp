@@ -542,6 +542,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // References to the 'item' of an enclosing 'with' over a rand array, found in their scope
     std::unordered_set<const AstLambdaArgRef*> m_randItemRefps;
     ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
+    // A clone of the constraints of the objects of a rand handle array, see cloneElementClones
+    struct ElemClone final {
+        AstNodeExpr* arrRefp;  // The array, owned
+        std::string prefix;  // Name prefix of the clones
+        AstClass* targetClassp;  // The class the clones are of
+    };
+    std::vector<ElemClone> m_elemClones;
     // Member paths that constraints and 'with' clauses select through
     std::set<std::vector<const AstVar*>> m_selectedPaths;
     // Of each class, the declared classes of the non-rand class handles its constraints read
@@ -1635,11 +1642,60 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (!classp->user1()) continue;
             classp->foreachMember([&](AstClass* const ownerClassp, AstVar* const memberVarp) {
                 if (!memberVarp->rand().isRandomizable() || !isHandleArray(memberVarp)) return;
-                AstVarRef* const arrRefp = new AstVarRef{memberVarp->fileline(), ownerClassp,
-                                                         memberVarp, VAccess::READ};
-                cloneElementConstraints(arrRefp, memberVarp->name(), classp);
-                VL_DO_DANGLING(arrRefp->deleteTree(), arrRefp);
+                m_elemClones.push_back(
+                    {new AstVarRef{memberVarp->fileline(), ownerClassp, memberVarp, VAccess::READ},
+                     memberVarp->name(), classp});
             });
+        }
+        cloneElementClones();
+    }
+    // Make the clones of m_elemClones. The constraints of the objects' class include those it
+    // has cloned from its own rand objects and arrays, so they are made once every class has
+    // cloned those of its rand objects (above), and those cloned into a class, or into one of
+    // its bases, before those of the arrays of its objects. Each pass over the clones left
+    // makes those whose objects' class has its own made, or all left, in order, where the
+    // classes form a cycle, so the passes are at most the classes holding arrays nested in one
+    // another.
+    void cloneElementClones() {
+        // The clones still to make into each class
+        std::unordered_map<const AstClass*, size_t> pendingps;
+        for (const ElemClone& clone : m_elemClones) ++pendingps[clone.targetClassp];
+        const auto elemClassp = [](const ElemClone& clone) {
+            const AstMemberRef* const selp = VN_CAST(clone.arrRefp, MemberRef);
+            const AstVar* const arrVarp
+                = selp ? selp->varp() : VN_AS(clone.arrRefp, VarRef)->varp();
+            return VN_AS(RandomizeUtil::arrayElementDTypep(arrVarp->dtypep()), ClassRefDType)
+                ->classp();
+        };
+        const auto ready = [&](const ElemClone& clone) {
+            for (const AstClass* classp = elemClassp(clone); classp;
+                 classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
+                const auto it = pendingps.find(classp);
+                if (it != pendingps.end() && it->second) return false;
+            }
+            return true;
+        };
+        std::vector<ElemClone> pending = std::move(m_elemClones);
+        m_elemClones.clear();
+        while (!pending.empty()) {
+            std::vector<ElemClone> later;
+            for (ElemClone& clone : pending) {
+                if (ready(clone)) {
+                    cloneElementConstraints(clone.arrRefp, clone.prefix, clone.targetClassp);
+                    VL_DO_DANGLING(clone.arrRefp->deleteTree(), clone.arrRefp);
+                    --pendingps[clone.targetClassp];
+                } else {
+                    later.push_back(std::move(clone));
+                }
+            }
+            if (later.size() == pending.size()) {  // A cycle
+                for (ElemClone& clone : later) {
+                    cloneElementConstraints(clone.arrRefp, clone.prefix, clone.targetClassp);
+                    VL_DO_DANGLING(clone.arrRefp->deleteTree(), clone.arrRefp);
+                }
+                later.clear();
+            }
+            pending = std::move(later);
         }
     }
     void setPackageRefs() {
@@ -2181,10 +2237,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
             newPath.push_back(memberVarp);
             if (!memberClassRefp) {
                 if (!isHandleArray(memberVarp)) return;
-                AstNodeExpr* const arrRefp = buildMemberRefChain(rootVarRefp, newPath);
-                cloneElementConstraints(arrRefp, clonePathPrefix(rootVarRefp, newPath),
-                                        targetClassp);
-                VL_DO_DANGLING(arrRefp->deleteTree(), arrRefp);
+                m_elemClones.push_back({buildMemberRefChain(rootVarRefp, newPath),
+                                        clonePathPrefix(rootVarRefp, newPath), targetClassp});
                 return;
             }
 
