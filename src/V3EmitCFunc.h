@@ -1078,10 +1078,12 @@ public:
             if (comma) puts(", ");
             if ((nodep->method() == VCMethod::RANDOMIZER_HARD
                  || nodep->method() == VCMethod::RANDOMIZER_SOFT
-                 || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST)
+                 || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST
+                 || nodep->method() == VCMethod::RANDOMIZER_DIST_ADD)
                 && argNum == 2) {
                 // For the filename argument of RANDOMIZER_HARD/SOFT (after the constraint and
-                // the variables it names), apply protect() similar to VL_STOP for --protected
+                // the variables it names) and of RANDOMIZER_DIST_ADD (after its softness and
+                // target), apply protect() similar to VL_STOP for --protected
                 if (const AstCExpr* const cexprp = VN_CAST(subnodep, CExpr)) {
                     // Extract filename from the CExpr (which contains "filename")
                     std::string filename;
