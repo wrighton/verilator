@@ -1206,6 +1206,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 || std::find(onPath.begin(), onPath.end(), classRefp->classp()) != onPath.end()) {
                 return;
             }
+            // The objects of a merged handle are merged by their own class, not cloned
+            if (m_dispatch.mergesHandle(classp, classRefp->classp())) return;
             countr += clones ? constraintCount(classRefp->classp()) : 1;
             onPath.push_back(classRefp->classp());
             coupledObjectsRecurse(classRefp->classp(), onPath, most, clones, countr);
