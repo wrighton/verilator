@@ -15444,6 +15444,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                 // There is no need to update pointer to a static variable
                 continue;
             }
+            if (SmtUtil::holdsResizableArray(varRefp->dtypep())) {
+                // Its elements may differ from those registered, so it is registered again
+                updatep->addStmtsp(methodp->cloneTree(false)->makeStmt());
+                continue;
+            }
             AstCMethodHard* const updateMethodp = new AstCMethodHard{
                 methodp->fileline(), methodp->fromp()->cloneTreePure(false),
                 VCMethod::RANDOMIZER_UPDATE_VAR, varRefp->cloneTreePure(false)};
