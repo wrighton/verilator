@@ -13437,7 +13437,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                    RandomizeUtil::newMemberRefp(fl, objp, modeVarp), offsetp)}};
             VL_DO_DANGLING(offsetp->deleteTree(), offsetp);
         }
-        if (AstNodeExpr* const modep = newObjConstraintModep(elemp, it->second.origp)) {
+        if (AstNodeExpr* const modep = newElemConstraintModep(elemp, it->second.origp)) {
             condp = new AstLogAnd{fl, condp, modep};
         }
         VL_DO_DANGLING(elemp->deleteTree(), elemp);
@@ -13535,6 +13535,41 @@ class SolverSmtLowering final : public V3SolverLowering {
         });
         m_elemModePinPath.erase(classp);
         return stmtsp;
+    }
+    // Read of the constraint_mode() of constraint constrp of array element elemp, nullptr if never
+    // set. A constraint the element's class cloned from one of its own objects is that object's
+    // (IEEE 1800-2023 18.9), in force where the object is not null, as its items are (see
+    // guardMemberObjects in V3Randomize).
+    AstNodeExpr* newElemConstraintModep(AstNodeExpr* const elemp, AstConstraint* const constrp) {
+        const auto it = m_cloneObjps.find(constrp);
+        if (it == m_cloneObjps.end()) return newObjConstraintModep(elemp, constrp);
+        const AstNodeExpr* pathp = it->second.objp;
+        if (!VN_IS(pathp->dtypep()->skipRefp(), ClassRefDType)) return nullptr;  // Of an array
+        // The handles from the element to the object, innermost first
+        std::vector<AstVar*> handleps;
+        while (const AstMemberRef* const selp = VN_CAST(pathp, MemberRef)) {
+            handleps.push_back(selp->varp());
+            pathp = selp->fromp();
+        }
+        handleps.push_back(VN_AS(pathp, NodeVarRef)->varp());
+        FileLine* const fl = elemp->fileline();
+        AstNodeExpr* objp = elemp->cloneTree(false);
+        AstNodeExpr* nonNullp = nullptr;
+        for (auto handleIt = handleps.rbegin(); handleIt != handleps.rend(); ++handleIt) {
+            AstNodeExpr* const memberp = RandomizeUtil::newMemberRefp(fl, objp, *handleIt);
+            VL_DO_DANGLING(objp->deleteTree(), objp);
+            objp = memberp;
+            AstNodeExpr* const neqp
+                = new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+            nonNullp = nonNullp ? new AstLogAnd{fl, nonNullp, neqp} : neqp;
+        }
+        AstNodeExpr* const modep = newObjConstraintModep(objp, it->second.origp);
+        VL_DO_DANGLING(objp->deleteTree(), objp);
+        if (!modep) {
+            VL_DO_DANGLING(nonNullp->deleteTree(), nonNullp);
+            return nullptr;
+        }
+        return new AstLogOr{fl, new AstLogNot{fl, nonNullp}, modep};
     }
     // Read of the constraint_mode() of constraint constrp of objp, nullptr if never set
     AstNodeExpr* newObjConstraintModep(AstNodeExpr* const objp, AstConstraint* const constrp) {
