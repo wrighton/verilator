@@ -14511,10 +14511,10 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Non-zero-weight buckets, and in widthr the width of their weights, each the item weight
-    // times its range size, and of their sum. A sum of up to 64 bits keeps 64-bit weights; a
-    // wider one is computed with 64 bits more, so a draw of that many random bits picks a
-    // bucket biased by at most 2^-64.
-    std::vector<DistBucket> collectDistBuckets(AstDist* const distp, int& widthr) {
+    // times its range size, and of their sum, below 2^sumBitsr. A sum of up to 64 bits keeps
+    // 64-bit weights; a wider one is computed with 64 bits more, so a draw of that many random
+    // bits picks a bucket biased by at most 2^-64.
+    std::vector<DistBucket> collectDistBuckets(AstDist* const distp, int& widthr, int& sumBitsr) {
         FileLine* const fl = distp->fileline();
         struct Item final {
             AstDistItem* itemp;
@@ -14573,6 +14573,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         while ((1LL << (sumBits - itemBits)) < static_cast<long long>(items.size())) ++sumBits;
         const int width = sumBits <= VL_QUADSIZE ? VL_QUADSIZE : sumBits + VL_QUADSIZE;
         widthr = width;
+        sumBitsr = sumBits;
         std::vector<DistBucket> buckets;
         for (Item& item : items) {
             AstDistItem* const ditemp = item.itemp;
@@ -14811,6 +14812,45 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstConstraintIf{fl, new AstRedOr{fl, gatep}, chainp, nullptr};
     }
 
+    // A dist draw below a count of up to 2^this takes 64 random bits, see newRandBelow
+    static constexpr int DIST_DRAW_NARROW_BITS = 32;
+
+    // A random value below the 64-bit count countp, of at most 2^maxBits: 64 random bits
+    // modulo a count known to be at most 2^DIST_DRAW_NARROW_BITS, or a constant power of two,
+    // else a call of VL_RANDOM_BELOW_Q in that place, which does the same for such a count
+    // and takes 128 random bits modulo another, so a count near 2^64 is not picked mostly
+    // from its low values.
+    static AstNodeExpr* newRandBelow(FileLine* const fl, const int maxBits, AstNodeExpr* countp) {
+        // Folded now, as it would be later, so that a count folding to a constant, as of a
+        // range whose bounds are the same, is known as one; one with x bits is an error
+        // reported later, so is left as it is
+        AstNodeExpr* const foldedp = V3Const::constifyEdit(countp->cloneTreePure(false));
+        const AstConst* countConstp = VN_CAST(foldedp, Const);
+        if (countConstp && !countConstp->num().isFourState()) {
+            VL_DO_DANGLING(countp->deleteTree(), countp);
+            countp = foldedp;
+        } else {
+            countConstp = nullptr;
+            VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        }
+        const uint64_t count = countConstp ? countConstp->toUQuad() : 0;
+        if (maxBits <= DIST_DRAW_NARROW_BITS
+            || (countConstp
+                && (count <= (1ULL << DIST_DRAW_NARROW_BITS) || (count & (count - 1)) == 0))) {
+            AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+            randp->dtypeSetUInt64();
+            return new AstModDiv{fl, randp, countp};
+        }
+        // Pure as an AstRand is, only so that it is evaluated in place, not lifted ahead: a
+        // draw is not pure, but is emitted only in the setup functions of constraints, which
+        // no pass optimizing pure expressions (V3Gate, DFG) runs on
+        AstCExpr* const callp
+            = new AstCExpr{fl, AstCExpr::Pure{}, "VL_RANDOM_BELOW_Q(", VL_QUADSIZE};
+        callp->add(countp);
+        callp->add(")");
+        return callp;
+    }
+
     // A value of a piece: its first value and a random offset among its values
     AstNodeExpr* newPieceValue(AstDist* distp, const DistPiece& piece) {
         FileLine* const fl = distp->fileline();
@@ -14826,13 +14866,12 @@ class SolverSmtLowering final : public V3SolverLowering {
             offsetp = new AstModDiv{
                 fl, offsetp, new AstExtend{fl, piece.countp->cloneTreePure(false), randWidth}};
             offsetp = newResized(fl, offsetp, distWidth, false);
-        } else {
+        } else if (VN_IS(piece.countp, Const) && VN_AS(piece.countp, Const)->isZero()) {
+            // All 2^64 values, any random value is in the range
             offsetp->dtypeSetUInt64();
-            if (VN_IS(piece.countp, Const) && VN_AS(piece.countp, Const)->isZero()) {
-                // All 2^64 values, any random value is in the range
-            } else {
-                offsetp = new AstModDiv{fl, offsetp, piece.countp->cloneTreePure(false)};
-            }
+        } else {
+            VL_DO_DANGLING(pushDeletep(offsetp), offsetp);
+            offsetp = newRandBelow(fl, distWidth, piece.countp->cloneTreePure(false));
         }
         // Evaluate the offset once before wide expansion can duplicate operands.
         // A C cast is only to a basic C type; a wider result needs zero extension.
@@ -14899,7 +14938,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             // whose count wraps to 0 in 64 bits
             AstNodeExpr* const drawp = new AstCond{
                 fl, new AstEq{countFl, newTotalp(), new AstConst{fl, AstConst::Unsized64{}, 0}},
-                newRandp(), new AstModDiv{fl, newRandp(), newTotalp()}};
+                newRandp(), newRandBelow(fl, distp->exprp()->width(), newTotalp())};
             valuep = new AstCond{fl,
                                  new AstLt{countFl, drawp, pieces[0].countp->cloneTreePure(false)},
                                  valuep, newPieceValue(distp, pieces[1])};
@@ -15103,7 +15142,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             return false;
         }
         int width;
-        std::vector<DistBucket> buckets = collectDistBuckets(distp, width);
+        int sumBits;  // Not needed: the runtime draws below the total exactly (solveDist)
+        std::vector<DistBucket> buckets = collectDistBuckets(distp, width, sumBits);
         // A bucket of no value of the expression has no weight
         const auto drawnEnd = std::remove_if(buckets.begin(), buckets.end(), [&](DistBucket& b) {
             if (!b.pieces.empty()) return false;
@@ -15233,7 +15273,8 @@ class SolverSmtLowering final : public V3SolverLowering {
             FileLine* const fl = distp->fileline();
 
             int width;
-            std::vector<DistBucket> buckets = collectDistBuckets(distp, width);
+            int sumBits;  // The total weight is below 2^sumBits
+            std::vector<DistBucket> buckets = collectDistBuckets(distp, width, sumBits);
             // Weights, their sums and the bucket drawn: 64-bit, or wider (collectDistBuckets)
             const auto setWidth = [&](AstNode* nodep) {
                 if (width == VL_QUADSIZE) {
@@ -15287,7 +15328,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             addStmt(
                 new AstAssign{fl, new AstVarRef{fl, totalVarp, VAccess::WRITE}, totalWeightExprp});
 
-            // bucketVar = (rand64() % totalWeight) + 1
+            // bucketVar = (random % totalWeight) + 1, see newRandBelow
             const std::string bucketName = "__Vdist_bucket" + cvtToStr(distId);
             AstVar* const bucketVarp
                 = new AstVar{fl, VVarType::BLOCKTEMP, bucketName, taskp->findUInt64DType()};
@@ -15298,13 +15339,16 @@ class SolverSmtLowering final : public V3SolverLowering {
             bucketVarp->isInternal(true);
             taskp->addDeclsp(bucketVarp);
 
-            AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-            setWidth(randp);
-            addStmt(new AstAssign{
-                fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
-                new AstAdd{
-                    fl, newDistWeightConstp(distp, width, 1),
-                    new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}}}});
+            AstNodeExpr* drawp;
+            if (width == VL_QUADSIZE) {
+                drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
+            } else {
+                AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+                setWidth(randp);
+                drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
+            }
+            addStmt(new AstAssign{fl, new AstVarRef{fl, bucketVarp, VAccess::WRITE},
+                                  new AstAdd{fl, newDistWeightConstp(distp, width, 1), drawp}});
 
             // Build cumulative sum expressions forward: cumSum[i] = w[0]+...+w[i]
             std::vector<AstNodeExpr*> cumSums;
