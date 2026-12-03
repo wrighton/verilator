@@ -3226,7 +3226,8 @@ bool VlRandomizerState::emitFlat(std::ostream& os, const std::vector<std::string
 bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
                                  const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
-    if (spreads() && m_randcVarNames.empty() && !m_checkOnly && !hasFrozenVar()) {
+    // A weighted draw is taken in the session the solve leaves, not of UniGen2's samples
+    if (spreads() && m_randcVarNames.empty() && !m_checkOnly && !hasFrozenVar() && !distDraws()) {
         // Whether an earlier round of the call broke the solver
         const bool broke = sess.broke();
         if (unigen2(rngr, sess, uniqueExprs)) return true;
@@ -3277,12 +3278,24 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
         if (!applyModel(sess)) return false;
 
         if (!m_checkOnly) {
-            if (spreads()) {
-                sess.holdReplies(true);
-                solveDiversity(rngr, sess, nullptr, bounded.empty() ? &uniqueExprs : &bounded);
-                sess.holdReplies(false);
+            sess.holdReplies(true);
+            // The constraints asserted again by a solve after a reset, and the dist draws
+            std::vector<std::string> asserted;
+            const bool draws = distDraws();
+            // The values written stand if the draws fail, as they do if the spreading does
+            if (draws) asserted = bounded.empty() ? uniqueExprs : bounded;
+            if (draws && solveDist(rngr, sess, asserted) != VlSolverStatus::SAT) {
+                m_spreadFailed = true;
+            } else if (spreads()) {
+                solveDiversity(rngr, sess, nullptr,
+                               draws             ? &asserted
+                               : bounded.empty() ? &uniqueExprs
+                                                 : &bounded);
                 m_spreadFailed |= sess.failed();
+            } else if (draws && !applyModel(sess)) {
+                m_spreadFailed = true;
             }
+            sess.holdReplies(false);
             // Check-only must not advance randc cycle state.
             recordRandcValues();
         }
@@ -4216,6 +4229,334 @@ bool VlRandomizerState::readValues(VlSolverSession& sess, const std::vector<PinT
     return c == ')' && valuesr.size() == terms.size();
 }
 
+//======================================================================
+// Weighted draws of dists, see VlRandomizerState::solveDist
+
+// Uniform values tried in a bucket
+static constexpr int distPointTrials = 8;
+// Trials, each a solver check, all the dists of a solve share; and those each dist may use
+// beyond them: of its bucket and of each value tried
+static constexpr int distMaxTrials = 256;
+static constexpr int distSiteTrials = 1 + distPointTrials;
+
+using VlDistWords = std::vector<EData>;
+
+// A uniform value below limit, which is nonzero, of as many words: random words below its most
+// significant bit, each draw of them below it with a probability over a half
+static void vl_distBelow(VlRNG& rngr, const VlDistWords& limit, VlDistWords& valuer) {
+    const int words = static_cast<int>(limit.size());
+    const int bits = VL_MOSTSETBITP1_W(words, WDataInP::external(limit.data()));
+    const int used = VL_WORDS_I(bits);
+    valuer.assign(words, 0);
+    do {
+        for (int i = 0; i < used; ++i) valuer[i] = static_cast<EData>(rngr.rand64());
+        valuer[used - 1] &= VL_MASK_E(bits);
+    } while (!VL_LT_W(words, WDataInP::external(valuer.data()), WDataInP::external(limit.data())));
+}
+
+// The SMT-LIB literal of the low width bits of value, hexadecimal if whole digits; value may
+// have fewer words, of zeros
+static std::string vl_distLiteral(VlDistWords value, int width) {
+    value.resize(std::max<size_t>(value.size(), VL_WORDS_I(width)), 0);
+    std::ostringstream os;
+    if (width % 4 == 0) {
+        os << "#x" << std::hex;
+        for (int digit = width / 4 - 1; digit >= 0; --digit) {
+            os << ((value[VL_BITWORD_E(digit * 4)] >> VL_BITBIT_E(digit * 4)) & 0xf);
+        }
+    } else {
+        os << "#b";
+        for (int bit = width - 1; bit >= 0; --bit) {
+            os << (VL_BITISSET_E(value[VL_BITWORD_E(bit)], bit) ? '1' : '0');
+        }
+    }
+    return os.str();
+}
+
+bool VlRandomizerState::distDraws() const {
+    if (m_checkOnly || m_sizeSolve || funcPreRound()) return false;
+    // A soft one only while its soft constraint is, see disable_soft
+    const std::unordered_set<uint32_t> softIds{m_softIds.begin(), m_softIds.end()};
+    return std::any_of(m_dists.begin(), m_dists.end(), [&](const DistSite& site) {
+        return !site.soft || softIds.count(site.softId);
+    });
+}
+
+bool VlRandomizerState::distKept(const DistSite& site) const {
+    return !site.soft || (site.softId < m_softKept.size() && m_softKept[site.softId]);
+}
+
+void VlRandomizerState::dist_add(bool isSoft, std::string target, const char* filename,
+                                 uint32_t linenum, int width, bool rangeMass) {
+    DistSite site;
+    site.target = std::move(target);
+    site.width = width;
+    site.soft = isSoft;
+    site.rangeMass = rangeMass;
+    // Of the soft constraint added next
+    if (isSoft) site.softId = m_softIdNext;
+    site.filename = filename;
+    site.linenum = linenum;
+    m_dists.push_back(std::move(site));
+}
+
+// The buckets of a dist, as one draw takes them: their masses and the counts of their values,
+// of words holding each number of the dist and the sum of its masses
+class VlDistBuckets final {
+    const int m_words;  // Of each number
+    VlDistWords m_total;  // Of the masses
+    std::vector<VlDistWords> m_masses;  // Of each bucket, zero once it holds no solution
+    std::vector<VlDistWords> m_counts;  // Of the values of each bucket
+    VlDistWords m_draw;  // Scratch draw
+    static void resized(VlDistWords& valuer, int words) { valuer.resize(words, 0); }
+
+public:
+    template <typename T_Buckets>
+    VlDistBuckets(const T_Buckets& buckets, int width)
+        : m_words{[&] {
+            // Of the widest number, and a word of carry for the sums
+            size_t words = VL_WORDS_I(width + 1);
+            for (const auto& bucket : buckets) {
+                words = std::max(words, bucket.mass.size());
+                for (const auto& piece : bucket.pieces) {
+                    words = std::max({words, piece.first.size(), piece.count.size()});
+                }
+            }
+            return static_cast<int>(words) + 1;
+        }()} {
+        m_total.resize(m_words);
+        for (const auto& bucket : buckets) {
+            m_masses.push_back(bucket.mass);
+            resized(m_masses.back(), m_words);
+            VL_ADD_W(m_words, WDataOutP::external(m_total.data()),
+                     WDataInP::external(m_total.data()),
+                     WDataInP::external(m_masses.back().data()));
+            m_counts.emplace_back(m_words);
+            for (const auto& piece : bucket.pieces) {
+                VlDistWords count = piece.count;
+                resized(count, m_words);
+                VL_ADD_W(m_words, WDataOutP::external(m_counts.back().data()),
+                         WDataInP::external(m_counts.back().data()),
+                         WDataInP::external(count.data()));
+            }
+        }
+    }
+    bool empty() const { return !VL_MOSTSETBITP1_W(m_words, WDataInP::external(m_total.data())); }
+    // A bucket by mass
+    size_t choose(VlRNG& rngr) {
+        vl_distBelow(rngr, m_total, m_draw);
+        size_t chosen = 0;
+        while (!VL_LT_W(m_words, WDataInP::external(m_draw.data()),
+                        WDataInP::external(m_masses[chosen].data()))) {
+            VL_SUB_W(m_words, WDataOutP::external(m_draw.data()),
+                     WDataInP::external(m_draw.data()),
+                     WDataInP::external(m_masses[chosen].data()));
+            ++chosen;
+        }
+        return chosen;
+    }
+    // Draw the bucket no more
+    void remove(size_t bucket) {
+        VL_SUB_W(m_words, WDataOutP::external(m_total.data()), WDataInP::external(m_total.data()),
+                 WDataInP::external(m_masses[bucket].data()));
+        std::fill(m_masses[bucket].begin(), m_masses[bucket].end(), 0);
+    }
+    bool single(size_t bucket) const {
+        return VL_MOSTSETBITP1_W(m_words, WDataInP::external(m_counts[bucket].data())) == 1;
+    }
+    // A uniform value of a bucket, of its pieces, at width bits
+    template <typename T_Pieces>
+    VlDistWords value(VlRNG& rngr, size_t bucket, const T_Pieces& pieces, int width) {
+        vl_distBelow(rngr, m_counts[bucket], m_draw);
+        for (const auto& piece : pieces) {
+            VlDistWords count = piece.count;
+            resized(count, m_words);
+            if (VL_LT_W(m_words, WDataInP::external(m_draw.data()),
+                        WDataInP::external(count.data()))) {
+                VlDistWords first = piece.first;
+                resized(first, m_words);
+                VL_ADD_W(m_words, WDataOutP::external(m_draw.data()),
+                         WDataInP::external(m_draw.data()), WDataInP::external(first.data()));
+                break;
+            }
+            VL_SUB_W(m_words, WDataOutP::external(m_draw.data()),
+                     WDataInP::external(m_draw.data()), WDataInP::external(count.data()));
+        }
+        // Wrapping at the width
+        for (int i = VL_WORDS_I(width); i < m_words; ++i) m_draw[i] = 0;
+        m_draw[VL_WORDS_I(width) - 1] &= VL_MASK_E(width);
+        return m_draw;
+    }
+};
+
+// Check pred with the assertions kept, which it joins if it holds. It is asserted under a
+// literal assumed for the check, so that one that fails needs no scope to be taken back, as
+// deep scopes slow a solver such as z3 down: asserted for good, the literal keeps it.
+VlSolverStatus VlRandomizerState::distProbe(VlSolverSession& sess, const std::string& pred,
+                                            DistChecks& checksr) VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    --checksr.left;
+    const std::string lit = "__Vdist" + std::to_string(checksr.lits++);
+    os << "(declare-fun " << lit << " () Bool)\n(assert (=> " << lit << ' ' << pred << "))\n";
+    os << "(check-sat-assuming (" << lit << "))\n";
+    const VlSolverStatus status = sess.readStatus();
+    if (status == VlSolverStatus::SAT) os << "(assert " << lit << ")\n";
+    return status;
+}
+
+// That a dist's target equals value
+static std::string vl_distIs(const std::string& target, const VlDistWords& value, int width) {
+    return "(= " + target + ' ' + vl_distLiteral(value, width) + ')';
+}
+
+VlSolverStatus VlRandomizerState::distBatch(VlRNG& rngr, VlSolverSession& sess,
+                                            const std::vector<const DistSite*>& sites,
+                                            DistChecks& checksr, std::vector<DistPick>& picksr,
+                                            std::vector<std::string>& assertedr)
+    VL_REQUIRES(sess.m_mutex) {
+    std::string pred = "(and true";
+    for (const DistSite* const sitep : sites) {
+        VlDistBuckets buckets{sitep->buckets, sitep->width};
+        const size_t bucket = buckets.choose(rngr);
+        picksr.push_back(
+            {bucket, buckets.value(rngr, bucket, sitep->buckets[bucket].pieces, sitep->width)});
+        pred += ' ' + vl_distIs(sitep->target, picksr.back().value, sitep->width);
+    }
+    pred += ')';
+    const VlSolverStatus status = distProbe(sess, pred, checksr);
+    if (status == VlSolverStatus::SAT) assertedr.push_back("(__Vbv " + pred + ')');
+    return status;
+}
+
+VlSolverStatus VlRandomizerState::distSample(VlRNG& rngr, VlSolverSession& sess,
+                                             const DistSite& site, const DistPick* replayp,
+                                             DistChecks& checksr, DistCut& cutr,
+                                             std::vector<std::string>& assertedr)
+    VL_REQUIRES(sess.m_mutex) {
+    VlDistBuckets buckets{site.buckets, site.width};
+    const auto newValue = [&](size_t bucket) {
+        return buckets.value(rngr, bucket, site.buckets[bucket].pieces, site.width);
+    };
+    // Kept, the value tried
+    const auto keepValue = [&](const VlDistWords& value) {
+        assertedr.push_back("(__Vbv " + vl_distIs(site.target, value, site.width) + ')');
+    };
+    const auto cut = [&](DistCut kind) {
+        cutr = kind;
+        return VlSolverStatus::SAT;
+    };
+    // A bucket by mass, among those holding a solution, and a uniform value of it, a value
+    // tried first, which if it holds needs no check of the bucket. Weighing each value, a
+    // bucket and a value are drawn again while a few trials last, so each value by its weight.
+    size_t bucket = 0;
+    int trials = 0;  // Of values together with a bucket, weighing each value
+    while (true) {
+        // The constraints kept hold a solution, of the dist's membership
+        if (buckets.empty()) return VlSolverStatus::FAIL;
+        if (checksr.left < 1) return cut(DistCut::CHECKS);
+        bucket = replayp ? replayp->bucket : buckets.choose(rngr);
+        const VlDistWords value = replayp ? replayp->value : newValue(bucket);
+        replayp = nullptr;
+        VlSolverStatus status
+            = distProbe(sess, vl_distIs(site.target, value, site.width), checksr);
+        if (status == VlSolverStatus::SAT) {
+            keepValue(value);
+            return status;
+        }
+        if (status != VlSolverStatus::UNSAT) return status;
+        // A bucket of one value holds no solution then, which leaves the others' odds
+        if (!buckets.single(bucket)) {
+            if (!site.rangeMass && ++trials < distPointTrials) continue;
+            if (checksr.left < 1) return cut(DistCut::CHECKS);
+            std::string pred = "(or false";
+            for (const DistPiece& piece : site.buckets[bucket].pieces) {
+                if (VL_MOSTSETBITP1_W(piece.count.size(), WDataInP::external(piece.count.data()))
+                    > static_cast<IData>(site.width)) {
+                    pred += " true";  // Every value
+                } else {
+                    pred += " (bvult (bvsub " + site.target + ' '
+                            + vl_distLiteral(piece.first, site.width) + ") "
+                            + vl_distLiteral(piece.count, site.width) + ')';
+                }
+            }
+            pred += ')';
+            status = distProbe(sess, pred, checksr);
+            if (status == VlSolverStatus::SAT) {
+                assertedr.push_back("(__Vbv " + pred + ')');
+                break;
+            }
+            if (status != VlSolverStatus::UNSAT) return status;
+        }
+        // Each bucket rejected takes a check of the limited ones, so the draws walk the
+        // buckets fewer times than there are checks
+        buckets.remove(bucket);
+    }
+    // Further uniform values of the bucket kept, else the solver's
+    for (int trial = 1; trial < distPointTrials; ++trial) {
+        if (checksr.left < 1) return cut(DistCut::CHECKS);
+        const VlDistWords value = newValue(bucket);
+        const VlSolverStatus status
+            = distProbe(sess, vl_distIs(site.target, value, site.width), checksr);
+        if (status == VlSolverStatus::SAT) {
+            keepValue(value);
+            return status;
+        }
+        if (status != VlSolverStatus::UNSAT) return status;
+    }
+    return cut(DistCut::POINT);
+}
+
+// Each dist kept, a hard one or one of a soft constraint the relaxation kept, is drawn in
+// setup order from the solutions of the constraints and of the draws before it, which stay
+// asserted, so its odds are those of its weights among the values it can still take. One
+// weighing its items as a whole (IEEE 1800-2023 18.5.3) draws a bucket by mass among those
+// holding a solution, then a value of it by uniform trials, else lets the solver give one.
+// One weighing each value (IEEE 1800-2017) draws a bucket by mass and a uniform value of it
+// until a trial holds a solution, so each value by its weight, else falls back to the whole
+// bucket. A first trial of every dist is checked together, which, if it holds, draws them all
+// with one check; else they are tried again one by one, so this changes no probability. The
+// checks are limited, for each dist a share, after those the dists before it used, leaving a
+// first trial to each dist after it; a dist cut short keeps the bucket it holds, which the
+// debug output reports. The draws are asserted, also in assertedr for a solve asserting the
+// constraints again; the current model holds them unless the solver failed.
+VlSolverStatus VlRandomizerState::solveDist(VlRNG& rngr, VlSolverSession& sess,
+                                            std::vector<std::string>& assertedr)
+    VL_REQUIRES(sess.m_mutex) {
+    std::vector<const DistSite*> sites;
+    for (const DistSite& site : m_dists) {
+        if (distKept(site) && !site.buckets.empty()) sites.push_back(&site);
+    }
+    if (sites.empty()) return VlSolverStatus::SAT;
+    const int count = static_cast<int>(sites.size());
+    DistChecks checks{distMaxTrials + distSiteTrials * count, 0};
+    std::vector<DistPick> picks;
+    const VlSolverStatus batched = count > 1
+                                       ? distBatch(rngr, sess, sites, checks, picks, assertedr)
+                                       : VlSolverStatus::UNSAT;
+    if (batched != VlSolverStatus::SAT && batched != VlSolverStatus::UNSAT) return batched;
+    for (int i = 0; batched == VlSolverStatus::UNSAT && i < count; ++i) {
+        const DistSite& site = *sites[i];
+        const int left = checks.left;
+        checks.left = std::min(distMaxTrials + distSiteTrials, left - (count - 1 - i));
+        const int share = checks.left;
+        DistCut cut = DistCut::NONE;
+        const VlSolverStatus status = distSample(
+            rngr, sess, site, picks.empty() ? nullptr : &picks[i], checks, cut, assertedr);
+        if (status != VlSolverStatus::SAT) return status;
+        checks.left = left - (share - checks.left);
+        if (cut != DistCut::NONE) {
+            VL_DEBUG_IF(VL_DBG_MSGF("- randomize: %s:%" PRIu32 ": DIST weighting limited: %s\n",
+                                    site.filename, site.linenum,
+                                    cut == DistCut::POINT
+                                        ? "no uniform point found in the selected bucket"
+                                        : "sampling limit reached"););
+        }
+    }
+    // The model of the assertions kept, which the last of them followed
+    sess.os() << "(check-sat)\n";
+    return sess.readStatus();
+}
+
 // Re-add softs highest-priority first, dropping incompatible ones.
 VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     VL_REQUIRES(sess.m_mutex) {
@@ -4251,6 +4592,19 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
         }
         for (size_t i = 0; i < softps.size(); ++i) softps[i] = &names[i];
     }
+    // The number of each soft constraint tried (m_softIds), by its term, to mark those kept
+    std::unordered_map<const std::string*, uint32_t> softIdOf;
+    softIdOf.reserve(m_softConstraints.size());
+    for (size_t i = 0; i < m_softConstraints.size(); ++i) {
+        softIdOf.emplace(softps[i], m_softIds[m_softConstraints.size() - 1 - i]);
+    }
+    const auto markKept = [&](size_t from, size_t to) {
+        for (size_t i = from; i < to; ++i) {
+            const auto it = softIdOf.find(softps[i]);
+            if (it != softIdOf.end()) m_softKept[it->second] = true;
+        }
+    };
+    m_softKept.assign(m_softIdNext, false);
     size_t chunk = softps.size();  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
     for (size_t done = 0; done < softps.size();) {
@@ -4264,6 +4618,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
             VlSolverStatus status = sess.readStatus();
             if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return status;
             if (status == VlSolverStatus::SAT) {
+                markKept(done, done + chunk);
                 done += chunk;
                 if (!dropTried && done < softps.size()) {
                     dropTried = true;
@@ -4272,6 +4627,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
                     status = dropConflicting(sess, softps, done, allHold);
                     if (status != VlSolverStatus::SAT) return status;
                     if (allHold) {
+                        markKept(done, softps.size());
                         if (done < softps.size()) {
                             os << "(push 1)\n";
                             for (size_t i = done; i < softps.size(); ++i) {
@@ -5327,6 +5683,17 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     mergeSofts(from.m_distPicks, from.m_distPickIds, from.m_distPickVarNames,
                from.m_distPickVarEnds, m_distPicks, m_distPickIds, m_distPickVarNames,
                m_distPickVarEnds);
+    // Its dists, of its terms through the same binding, its soft ones of its soft constraints
+    // here, or of a number no soft constraint has if it disabled theirs
+    for (const DistSite& site : from.m_dists) {
+        m_dists.push_back(site);
+        DistSite& merged = m_dists.back();
+        merged.target = letBegin + site.target + letEnd;
+        if (site.soft) {
+            const auto it = mergedIds.find(site.softId);
+            merged.softId = it != mergedIds.end() ? it->second : m_softIdNext++;
+        }
+    }
     // Its directives under guards, on its soft constraints here, the guards under their names
     // here
     for (const GuardedDisable& disable : from.m_guardedDisables) {
@@ -5573,6 +5940,7 @@ void VlRandomizerState::clearConstraints() {
     m_candidates.clear();
     m_nestedIntop = nullptr;
     m_nestedPath.clear();
+    m_dists.clear();
     for (auto& hidden : m_nativeHidden) m_vars.emplace(std::move(hidden));
     m_nativeHidden.clear();
     m_nativeArrays.clear();
