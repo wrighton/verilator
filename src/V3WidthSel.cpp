@@ -308,15 +308,11 @@ class WidthSelVisitor final : public VNVisitor {
         return mulp;
     }
 
-    // Return self-determined index 'indexp' as a value of 'toWidth' bits, extended as it is read
-    // signed. The extension, or cast, is a boundary that keeps the index's own arithmetic at its
-    // width and signedness, which the width pass would otherwise take from around it.
-    static AstNodeExpr* newWidenedIndex(AstNodeExpr* indexp, int toWidth) {
-        const bool isSigned = indexSigned(indexp);
-        // Only operators take their width and signedness from around them
-        if (indexp->width() == toWidth && isSigned == indexp->isSigned()
-            && !VN_IS(indexp, NodeUniop) && !VN_IS(indexp, NodeBiop)
-            && !VN_IS(indexp, NodeTriop)) {
+    // Return self-determined index 'indexp' as a value of 'toWidth' bits, extended as signed if
+    // 'isSigned'. The extension, or cast, is a boundary that keeps the index's own arithmetic at
+    // its width and signedness, which the width pass would otherwise take from around it.
+    static AstNodeExpr* newWidenedIndex(AstNodeExpr* indexp, int toWidth, bool isSigned) {
+        if (indexp->width() == toWidth && isSigned == indexp->isSigned() && !isOperator(indexp)) {
             return indexp;
         }
         AstNodeExpr* extendp;
@@ -334,6 +330,10 @@ class WidthSelVisitor final : public VNVisitor {
         }
         extendp->dtypeSetLogicSized(toWidth, VSigning::fromBool(isSigned));
         return extendp;
+    }
+    // Whether 'nodep' is an operator, which takes its width and signedness from around it
+    static bool isOperator(const AstNodeExpr* nodep) {
+        return VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
     }
     // Whether index 'indexp' is read as signed. An index of up to 32 bits is an integer, so a
     // 32-bit unsigned index with its top bit set is negative, as other simulators take it.
@@ -366,7 +366,8 @@ class WidthSelVisitor final : public VNVisitor {
         const bool addendFits = addend > std::numeric_limits<int32_t>::min()
                                 && addend <= std::numeric_limits<int32_t>::max();
         if (VN_IS(indexp, Const) || (!isSigned && !wide && addendFits)) {
-            AstNodeExpr* const widenedp = newWidenedIndex(indexp, indexp->width());
+            AstNodeExpr* const widenedp
+                = newWidenedIndex(indexp, indexp->width(), indexSigned(indexp));
             AstNodeExpr* posp = negate ? newSubNeg(static_cast<int32_t>(addend), widenedp)
                                        : newSubNeg(widenedp, static_cast<int32_t>(-addend));
             if (scale != 1) posp = newMulConst(flp, scale, posp);
@@ -375,7 +376,7 @@ class WidthSelVisitor final : public VNVisitor {
         if (!negate && addend == 0 && scale == 1 && isSigned == indexp->isSigned()) {
             // A narrower signed index is an integer, so a negative one stays out of range
             if (isSigned && indexp->width() < VL_IDATASIZE) {
-                return newWidenedIndex(indexp, VL_IDATASIZE);
+                return newWidenedIndex(indexp, VL_IDATASIZE, indexSigned(indexp));
             }
             return indexp;
         }
@@ -400,7 +401,7 @@ class WidthSelVisitor final : public VNVisitor {
             num.width(posWidth, false);
             return new AstConst{flp, num};
         };
-        AstNodeExpr* posp = newWidenedIndex(indexp, posWidth);
+        AstNodeExpr* posp = newWidenedIndex(indexp, posWidth, indexSigned(indexp));
         // An unsigned index of a part-select below the value is made signed after extending
         if (isSigned && posp != indexp) posp->dtypeSetLogicSized(posWidth, VSigning::SIGNED);
         if (negate) {
@@ -537,7 +538,7 @@ class WidthSelVisitor final : public VNVisitor {
             return new AstConst{flp, num};
         };
         // The arithmetic and comparisons below are unsigned whatever the index's signedness
-        AstNodeExpr* offsetp = newWidenedIndex(indexp, indexWidth);
+        AstNodeExpr* offsetp = newWidenedIndex(indexp, indexWidth, indexSigned(indexp));
         if (negate || base != 0) {
             offsetp = negate ? new AstSub{flp, newConst(indexWidth, static_cast<uint64_t>(base)),
                                           offsetp}
@@ -646,6 +647,10 @@ class WidthSelVisitor final : public VNVisitor {
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
                 if (fromRange.lo() < 0 && !subp->isSigned() && subp->width() >= 32) {
                     subp = newIndexExtendp(subp);
+                } else if (isOperator(subp) && subp->width() < VL_IDATASIZE) {
+                    // The index is self-determined (IEEE 1800-2023 11.5.1), so extended to the
+                    // width of the subtraction below, which then does not widen its operators
+                    subp = newWidenedIndex(subp, VL_IDATASIZE, subp->isSigned());
                 }
                 // Signed for a signed index, as V3Width keeps the index's full value
                 AstNodeExpr* const extp = subp;
