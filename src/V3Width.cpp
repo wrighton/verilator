@@ -17319,6 +17319,8 @@ public:
         int driveLo = 0;
         int driveHi = -1;
         size_t chain;  // Union-find parent, of connections that are decided together
+        size_t fromi;  // The connection driving the port it is of, SIZE_MAX if a written port's
+        size_t writeri;  // The connection of the written port whose drive reaches it
         bool keep;  // Keeps driving the port, of the chain's root
         bool shared = false;  // Its net is also driven by another written port, see decide
     };
@@ -17338,12 +17340,13 @@ public:
         // Two such ports on the same bits, each connected by a hierarchical reference, as an
         // interface bound into the module of the net is, share the net: each drives it and
         // keeps its connection, so each sees the others' writes, and the net takes the last
-        // write of any. They are often one variable of an interface of several instances,
-        // written through a virtual interface, so which of them drive is not known, and
-        // V3Tristate does not resolve such writers: a net driven by several at once follows
-        // the last write, not x. Otherwise, or where one connects only part of its port, or a
-        // part of a concatenation, both keep their connection driving the port, as do all the
-        // connections decided together with theirs.
+        // write of any. One may reach the net through input ports of instances, each connected
+        // to a whole variable, so merged with it into one. They are often one variable of an
+        // interface of several instances, written through a virtual interface, so which of
+        // them drive is not known, and V3Tristate does not resolve such writers: a net driven
+        // by several at once follows the last write, not x. Otherwise, or where one connects
+        // only part of its port, or a part of a concatenation, both keep their connection
+        // driving the port, as do all the connections decided together with theirs.
         // Ports connected to driven nets, and nets connected to driven outputs, are driven,
         // in the bits of them so driven where a connection maps bits one to one
         std::vector<std::pair<const AstVar*, RangeList>> drivenWork;
@@ -17397,7 +17400,7 @@ public:
             for (const size_t j : netConns[conn.netp]) {
                 if (j != i && mayBeSameInstance(conns[j], conn)
                     && rangesOverlap(conns[j].ranges, conn.ranges)) {
-                    if (!netPath(conns[j].exprp).empty() && !netPath(conn.exprp).empty()) {
+                    if (sharesNet(conns, conns[j]) && sharesNet(conns, conn)) {
                         conns[j].shared = true;
                         conn.shared = true;
                     } else {
@@ -17456,6 +17459,8 @@ public:
             for (DriveConn& conn : pinConnList) {
                 const size_t i = conns.size();
                 conn.chain = i;
+                conn.fromi = fromi;
+                conn.writeri = fromi == SIZE_MAX ? i : conns[fromi].writeri;
                 conn.instanceps = ctx.instancePaths.chainsOf(conn.netp, netPath(conn.exprp));
                 // Reached from a port driving bits of this one, only the bits of the net those
                 // drive are, where the connection maps the bits
@@ -17467,6 +17472,15 @@ public:
                     conns[driveChain(conns, fromi)].chain = driveChain(conns, i);
                 }
                 decide(i);
+            }
+        }
+        // The ports a port sharing a net is reached through share it too: each keeps its
+        // connection and drives the net it merges with
+        for (size_t i = 0; i < conns.size(); ++i) {
+            if (!conns[i].shared) continue;
+            for (size_t k = conns[i].fromi; k != SIZE_MAX; k = conns[k].fromi) {
+                conns[k].shared = true;
+                if (conns[k].fromi != SIZE_MAX && !mergesWithNet(conns[k])) conns[k].keep = true;
             }
         }
         // A shared net is driven by whole connections only, see above
@@ -17499,6 +17513,8 @@ public:
                     conn.netp->fileline(netFlp);
                 }
                 sharingps.push_back(&conn);
+                // A port reached through ports is merged with its net, carrying the drive
+                if (conn.fromi != SIZE_MAX) continue;
                 AstNodeExpr* const exprp = conn.exprp->cloneTreePure(false);
                 linkCollapsedWrite(exprp);
                 conn.netp->icoMaybeWritten(true);
@@ -17560,7 +17576,16 @@ public:
         // Told where ASSIGNIN is already told of the ports, so whether it is reported is
         // unchanged
         for (const AstVar* const netp : sharedNetps) {
-            const std::vector<const DriveConn*>& sharingps = sharedConns[netp];
+            // The written ports whose drives reach the net
+            std::vector<const DriveConn*> sharingps;
+            for (const DriveConn* const connp : sharedConns[netp]) {
+                const DriveConn* const writerp = &conns[connp->writeri];
+                if (std::find(sharingps.begin(), sharingps.end(), writerp) == sharingps.end()) {
+                    sharingps.push_back(writerp);
+                }
+            }
+            // Of a net only merged with the shared one, told of there
+            if (sharingps.size() < 2) continue;
             if (std::none_of(sharingps.begin(), sharingps.end(), [&](const DriveConn* connp) {
                     return m_assigninVarps.count(connp->pinp->modVarp());
                 })) {
@@ -17629,8 +17654,8 @@ public:
                    && addDriveConns(cellp, pinp, catp->lhsp(), lsb + catp->rhsp()->width(), ctx,
                                     connsr);
         }
-        DriveConn conn{cellp, pinp, exprp, lsb, nullptr, {}, {}, {}, 0, exprp->width() - 1,
-                       0,     false};
+        DriveConn conn{cellp, pinp, exprp, lsb,  nullptr, {}, {}, {}, 0, exprp->width() - 1,
+                       0,     0,    0,     false};
         conn.netp = selectedNetp(exprp, conn.ranges, &ctx.procWrittenps);
         if (!conn.netp) return false;
         conn.partRanges = conn.ranges;
@@ -17674,6 +17699,20 @@ public:
                 return xrefp ? xrefp->dotted() : "";
             }
         }
+    }
+    // Whether a port connected to a whole variable is merged with it into one (see V3Inst), so
+    // a drive of the port reaches the variable
+    static bool mergesWithNet(const DriveConn& conn) {
+        const AstVarRef* const refp = VN_CAST(conn.pinp->exprp(), VarRef);
+        return refp && refp == conn.exprp && refp->width() == conn.pinp->modVarp()->width()
+               && !conn.pinp->modVarp()->delayp();
+    }
+    // Whether a connection may share its net with another, see driveConnections: of a written
+    // port connected by a hierarchical reference, or of a port reached from one merged with
+    // its net
+    static bool sharesNet(const std::vector<DriveConn>& conns, const DriveConn& conn) {
+        return !netPath(conns[conn.writeri].exprp).empty()
+               && (conn.fromi == SIZE_MAX || mergesWithNet(conn));
     }
     // Whether two connections of one net may be of the same instance of its module
     static bool mayBeSameInstance(const DriveConn& ar, const DriveConn& br) {
