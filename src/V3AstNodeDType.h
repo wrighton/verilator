@@ -1208,6 +1208,9 @@ class AstMemberDType final : public AstNodeDType {
     int m_lsb = -1;  // Within this level's packed struct, the LSB of the first bit of the member
     mutable uint64_t m_firstGrain = std::numeric_limits<uint64_t>::max();  // Cached 'firstGrain()'
     bool m_constrainedRand = false;  // Member has a constraint expression
+    // Id of the member, of a struct with no rand member, for the solver, as a constraint names
+    // it; else 0 (V3SolverSmt)
+    uint32_t m_solverId = 0;
     VRandAttr m_rand;  // Randomizability of this member (rand, randc, etc)
 
 public:
@@ -1274,6 +1277,8 @@ public:
     }
     bool isConstrainedRand() const { return m_constrainedRand; }
     void markConstrainedRand(bool flag) { m_constrainedRand = flag; }
+    uint32_t solverId() const { return m_solverId; }
+    void solverId(uint32_t id) { m_solverId = id; }
     VRandAttr rand() const { return m_rand; }
     void rand(const VRandAttr flag) { m_rand = flag; }
 };
