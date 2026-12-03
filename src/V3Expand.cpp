@@ -544,21 +544,12 @@ class ExpandVisitor final : public VNVisitor {
         } else {
             if (isImpure(nodep)) return;
             AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
-            AstNodeExpr* newp = lhsp;
-            if (nodep->isQuad()) {
-                if (lhsp->isQuad()) {
-                    lhsp->dtypeFrom(nodep);  // Just mark it, else nop
-                } else if (lhsp->isWide()) {
-                    nodep->v3fatalSrc("extending larger thing into smaller?");
-                } else {
-                    newp = new AstCCast{nodep->fileline(), lhsp, nodep};
-                }
-            } else {  // Long
-                UASSERT_OBJ(!(lhsp->isQuad() || lhsp->isWide()), nodep,
-                            "extending larger thing into smaller?");
-                // Cast, as C++ would promote a narrower value to signed int, e.g. under '~'
-                newp = new AstCCast{nodep->fileline(), lhsp, nodep};
-            }
+            UASSERT_OBJ(!lhsp->isWide() && (nodep->isQuad() || !lhsp->isQuad()), nodep,
+                        "extending larger thing into smaller?");
+            // Cast rather than retype the operand: C++ would promote a narrower value to signed
+            // int (e.g. under '~'), and an operand such as a string conversion depends on its
+            // own width
+            AstNodeExpr* const newp = new AstCCast{nodep->fileline(), lhsp, nodep};
             VL_DO_DANGLING(replaceWithDelete(nodep, newp), nodep);
         }
     }
