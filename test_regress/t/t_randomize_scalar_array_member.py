@@ -20,7 +20,9 @@ solver_log = test.obj_dir + '/solver.log'
 test.execute(all_run_flags=['+verilator+solver+file+' + solver_log])
 
 # The arrays of the merged objects, of the holder, and those the holder selects through them
-test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 7)
+test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 8)
+# Of elements wider than 64 bits too
+test.file_grep(solver_log, r'\(declare-fun m_in\.fid__Vs00000005 \(\) \(_ BitVec 1024\)\)')
 
 # So no solve declares an array
 test.file_grep_not(solver_log, r'\(Array ')
