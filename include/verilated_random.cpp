@@ -3816,10 +3816,11 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         }
         // A selector with a dist of its own takes the value the dist drew (see fast_dist_pick),
         // so each branch is taken as often as the dist's weights give (IEEE 1800-2023
-        // 18.5.3), not by the shares; with no single draw recorded, no branch is taken
+        // 18.5.3), not by the shares; with no single draw recorded, or of a chain whose
+        // shares are not counted, with its dist off, no branch is taken
         const auto distIt = dists.find(selp->datap);
-        if (distIt != dists.end()) {
-            const FastConstraint* const distp = distIt->second;
+        if (distIt != dists.end() || m_spreadGuards[begin].drawn) {
+            const FastConstraint* const distp = distIt != dists.end() ? distIt->second : nullptr;
             if (distp && distp->hasProposal && distp->viewWidth == selp->width
                 && distp->isSigned == selp->isSigned) {
                 tiedr[selp->datap] = selp->isSigned
@@ -4002,6 +4003,22 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
         drawGuards(rngr, terms, unguarded, tiedGuards);
         const std::vector<bool> active = activeGuards(tiedGuards);
         fastTargets(targets, large, &active);
+        // The variables the picks of dists of the branches taken hold are not tied
+        std::unordered_set<const void*> held;
+        for (const FastConstraint& constraint : m_spreadConstraints) {
+            if (constraint.held && constraint.guard >= 0
+                && static_cast<size_t>(constraint.guard) < active.size()
+                && active[constraint.guard]) {
+                held.insert(constraint.datap);
+            }
+        }
+        if (!held.empty()) {
+            terms.erase(std::remove_if(terms.begin(), terms.end(),
+                                       [&](const PinTerm& term) {
+                                           return held.count(term.varp->VlRandomVar::datap(0));
+                                       }),
+                        terms.end());
+        }
     } else {
         fastTargets(targets, large, nullptr);
     }
