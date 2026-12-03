@@ -13192,7 +13192,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             }
             if (elemp->isNonPackedArray()) return false;
         }
-        return elemp->isIntegralOrPacked() && elemp->width() <= VL_QUADSIZE;
+        return elemp->isIntegralOrPacked();
     }
     // Whether an index's value is known before the solve, or if 'solved', is an expression of
     // variables the solver may give
@@ -13540,6 +13540,7 @@ public:
             if (!v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()
                 || itemsIt == m_nativeItems.end() || m_notNatives.count(varp)
                 || VN_IS(varp->dtypep()->skipRefp()->subDTypep()->skipRefToEnump(), EnumDType)
+                || RandomizeUtil::arrayElementDTypep(varp->dtypep())->width() > VL_QUADSIZE
                 || !FastConstraintBuilder::nativeSupported(m_nativeRefps.at(varp),
                                                            itemsIt->second)) {
                 continue;
