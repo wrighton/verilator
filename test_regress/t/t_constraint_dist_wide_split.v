@@ -177,7 +177,8 @@ module t;
     return sum;
   endfunction
 
-  // Fails above the chi-square of probability 0.001
+  // Fails above the chi-square of probability 0.000001, so that a sweep of many seeds
+  // fails by chance at most rarely, as a bias fails it far above
   task automatic check(string name, int counts[], real probs[], real limit);
     real chi;
     chi = chiSquare(counts, probs);
@@ -251,18 +252,18 @@ module t;
       `checkd(ok, 1);
       ++cgf[gf.x[63:62]];
     end
-    check("split32", c32, '{0.25, 0.75}, 10.83);
-    check("split63", c63, '{0.25, 0.75}, 10.83);
-    check("split64", c64, '{0.25, 0.75}, 10.83);
-    check("three64", c3, '{1.0 / 6, 4.0 / 6, 1.0 / 6}, 13.82);
-    check("full64", cf, '{0.75, 0.25}, 10.83);
-    check("signed32", cg32, '{0.5, 0.5}, 10.83);
-    check("signed64", cg64, '{0.5, 0.5}, 10.83);
-    check("signedconst", cgc, '{11.0 / 12, 1.0 / 12}, 10.83);
-    check("fullpick", cfp, '{0.25, 0.25, 0.25, 0.25}, 16.27);
-    check("fullpick_rt", cfr, '{0.25, 0.25, 0.25, 0.25}, 16.27);
-    check("fullpick_rt_each", cfe, '{0.25, 0.25, 0.25, 0.25}, 16.27);
-    check("signed_fullpick_rt", cgf, '{0.25, 0.25, 0.25, 0.25}, 16.27);
+    check("split32", c32, '{0.25, 0.75}, 23.93);
+    check("split63", c63, '{0.25, 0.75}, 23.93);
+    check("split64", c64, '{0.25, 0.75}, 23.93);
+    check("three64", c3, '{1.0 / 6, 4.0 / 6, 1.0 / 6}, 27.64);
+    check("full64", cf, '{0.75, 0.25}, 23.93);
+    check("signed32", cg32, '{0.5, 0.5}, 23.93);
+    check("signed64", cg64, '{0.5, 0.5}, 23.93);
+    check("signedconst", cgc, '{11.0 / 12, 1.0 / 12}, 23.93);
+    check("fullpick", cfp, '{0.25, 0.25, 0.25, 0.25}, 30.67);
+    check("fullpick_rt", cfr, '{0.25, 0.25, 0.25, 0.25}, 30.67);
+    check("fullpick_rt_each", cfe, '{0.25, 0.25, 0.25, 0.25}, 30.67);
+    check("signed_fullpick_rt", cgf, '{0.25, 0.25, 0.25, 0.25}, 30.67);
     if (failed) `stop;
     $write("*-* All Finished *-*\n");
     $finish;
