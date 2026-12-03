@@ -252,6 +252,17 @@ class Test24_CascadingConstraint;
   }
 endclass
 
+// Test 27: Negative low bound, item.index is a negative int
+class Test27_NegativeLowBound;
+  rand bit [7:0] data[-2:1];
+
+  constraint c {
+    data.sum() with ((item.index < 0) ? int'(item) : 0) == 10;
+    data.sum() with ((item.index >= 0) ? int'(item) : 0) == 0;
+    data.sum() with ((item.index == -2) ? int'(item) : 0) == 3;
+  }
+endclass
+
 // Test 25: Nonzero low bound, item.index is the declared index
 class Test25_LowBound;
   rand bit [7:0] data[1:3];
@@ -315,6 +326,7 @@ module t;
     Test22_IndexPower t22;
     Test23_BoundaryElements t23;
     Test24_CascadingConstraint t24;
+    Test27_NegativeLowBound t27;
     Test25_LowBound t25;
     Test26_NarrowResult t26;
     int i;
@@ -438,6 +450,15 @@ module t;
     t24 = new;
     i = t24.randomize();
     `checkd(i, 1)
+
+    // Test 27: Negative low bound
+    t27 = new;
+    i = t27.randomize();
+    `checkd(i, 1)
+    `checkd(t27.data[-2], 3)
+    `checkd(t27.data[-1], 7)
+    `checkd(t27.data[0], 0)
+    `checkd(t27.data[1], 0)
 
     // Test 25: Nonzero low bound
     t25 = new;
