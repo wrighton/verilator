@@ -52,6 +52,7 @@
 
 #include "V3SolverBackend.h"
 
+#include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3UniqueNames.h"
 
@@ -675,10 +676,14 @@ std::vector<std::vector<AstVar*>> RandDispatch::mergedPaths(AstClass* classp) co
 // own variables too, and the code grows with the number of classes, not with the number of paths
 // to the objects. A flag of the object, set by copying and cleared by assigning back or
 // discarding, makes each object copied once, also if reached again through a cycle of handles.
+// The handles are copied too, and the objects assigned back or discarded are those of the
+// copies, so each object copied has its flag cleared, also if a callback detaches it during the
+// call, and an object a callback attaches is not assigned values copied by an earlier call.
 class RandomSaves final {
     VMemberMap& m_memberMap;  // Members of the classes
     const V3SolverLowering::DerivedClassMap& m_derived;  // Directly derived classes
     std::unordered_set<const AstClass*>& m_builtr;  // Classes with the methods
+    const std::unordered_set<const AstVar*>& m_stateVarps;  // Other members copied
 
     AstTask* getCreateTask(AstClass* classp, const char* name) {
         AstTask* taskp = VN_CAST(m_memberMap.findMember(classp, name), Task);
@@ -763,8 +768,11 @@ class RandomSaves final {
     void addMember(AstClass* declClassp, AstNode* memberp, AstTask* savep, AstTask* restorep,
                    AstTask* discardp) {
         AstVar* const varp = VN_CAST(memberp, Var);
-        if (varp && varp->rand().isRandomizable()) {
+        if (!varp) return;
+        if (varp->rand().isRandomizable()) {
             addVar(declClassp, varp, savep, restorep, discardp);
+        } else if (m_stateVarps.count(varp)) {
+            addValueCopy(declClassp, varp, savep, restorep);
         }
     }
     void addVar(AstClass* declClassp, AstVar* varp, AstTask* savep, AstTask* restorep,
@@ -778,21 +786,16 @@ class RandomSaves final {
         if (objDTypep) {
             // The objects of rand handles are kept too; randomize() does not change the
             // handles themselves
-            addObject(new AstVarRef{fl, declClassp, varp, VAccess::READ}, objDTypep->classp(),
+            AstVar* const copyp = addCopy(declClassp, varp, savep);
+            addObject(new AstVarRef{fl, declClassp, copyp, VAccess::READ}, objDTypep->classp(),
                       savep, restorep, discardp);
         } else if (elemDTypep) {
             // Of a fixed-size array of handles, each element's
-            addElements(declClassp, varp, arrDTypep->elementsConst(), elemDTypep->classp(), savep,
+            AstVar* const copyp = addCopy(declClassp, varp, savep);
+            addElements(declClassp, copyp, arrDTypep->elementsConst(), elemDTypep->classp(), savep,
                         restorep, discardp);
         } else if (!holdsClassHandles(dtypep) || isClearable(dtypep)) {
-            // A static variable is copied by each object, so whichever objects are null
-            AstVar* const copyp = getCreateCopyVarp(declClassp, varp);
-            savep->addStmtsp(new AstAssign{fl,
-                                           new AstVarRef{fl, declClassp, copyp, VAccess::WRITE},
-                                           new AstVarRef{fl, declClassp, varp, VAccess::READ}});
-            restorep->addStmtsp(
-                new AstAssign{fl, new AstVarRef{fl, declClassp, varp, VAccess::WRITE},
-                              new AstVarRef{fl, declClassp, copyp, VAccess::READ}});
+            AstVar* const copyp = addValueCopy(declClassp, varp, savep, restorep);
             // Of a dynamic array, queue or associative array of handles, the objects it holds
             // are kept too, as are those of a fixed-size array: the ones of the copy, which the
             // array holds again when restored. Kept at every call, also when their class cannot
@@ -818,8 +821,9 @@ class RandomSaves final {
             }
         } else if (arrDTypep && fixedHandleArrayClassp(arrDTypep)) {
             // Of a fixed-size array of fixed-size arrays of handles, each element's
-            addNestedElements(new AstVarRef{fl, declClassp, varp, VAccess::READ}, arrDTypep, savep,
-                              restorep, discardp);
+            AstVar* const copyp = addCopy(declClassp, varp, savep);
+            addNestedElements(new AstVarRef{fl, declClassp, copyp, VAccess::READ}, arrDTypep,
+                              savep, restorep, discardp);
         } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
             // Of an unpacked struct, its rand members, so as not to hold copies of the handles
             std::vector<AstMemberDType*> path;
@@ -847,9 +851,9 @@ class RandomSaves final {
             if (!memberp->rand().isRandomizable()) continue;
             const AstNodeDType* const subp = memberp->subDTypep()->skipRefp();
             path.push_back(memberp);
+            std::string name = "__Vsaved_" + varp->name();
+            for (const AstMemberDType* const pathp : path) name += "__" + pathp->name();
             if (!holdsClassHandles(subp)) {
-                std::string name = "__Vsaved_" + varp->name();
-                for (const AstMemberDType* const pathp : path) name += "__" + pathp->name();
                 AstVar* const copyp
                     = getCreateCopyVarp(declClassp, name, memberp->subDTypep(), fl);
                 savep->addStmtsp(
@@ -859,8 +863,13 @@ class RandomSaves final {
                     new AstAssign{fl, newMemberPathp(declClassp, varp, path, VAccess::WRITE),
                                   new AstVarRef{fl, declClassp, copyp, VAccess::READ}});
             } else if (const AstClassRefDType* const objDTypep = VN_CAST(subp, ClassRefDType)) {
-                addObject(newMemberPathp(declClassp, varp, path, VAccess::READ),
-                          objDTypep->classp(), savep, restorep, discardp);
+                AstVar* const copyp
+                    = getCreateCopyVarp(declClassp, name, memberp->subDTypep(), fl);
+                savep->addStmtsp(
+                    new AstAssign{fl, new AstVarRef{fl, declClassp, copyp, VAccess::WRITE},
+                                  newMemberPathp(declClassp, varp, path, VAccess::READ)});
+                addObject(new AstVarRef{fl, declClassp, copyp, VAccess::READ}, objDTypep->classp(),
+                          savep, restorep, discardp);
             } else if (const AstStructDType* const subStructp = VN_CAST(subp, StructDType)) {
                 addStructMembers(declClassp, varp, subStructp, path, savep, restorep, discardp);
             }
@@ -912,7 +921,7 @@ class RandomSaves final {
             elemp = new AstDynArraySel{fl, fromp, idxp};
         }
         elemp->dtypep(dtypep->subDTypep());
-        AstNodeStmt* const callp = newObjectCallp(elemp, elemClassp, name);
+        AstNodeStmt* const callp = newObjectCallp(elemp, elemClassp, name, false);
         VL_DO_DANGLING(elemp->deleteTree(), elemp);
         AstForeachHeader* const headerp = new AstForeachHeader{
             fl, new AstVarRef{fl, declClassp, copyp, VAccess::READ}, idxVarp};
@@ -965,25 +974,50 @@ class RandomSaves final {
         addObject(new AstArraySel{fl, new AstVarRef{fl, declClassp, varp, VAccess::READ}, i},
                   elemClassp, savep, restorep, discardp);
     }
-    // Call the methods of the object objp, of objClassp or a derived class, if not null, and
-    // delete objp
+    // The copy of varp of declClassp, assigned when copying. A static variable is copied by each
+    // object, so whichever objects are null
+    AstVar* addCopy(AstClass* declClassp, AstVar* varp, AstTask* savep) {
+        FileLine* const fl = varp->fileline();
+        AstVar* const copyp = getCreateCopyVarp(declClassp, varp);
+        savep->addStmtsp(new AstAssign{fl, new AstVarRef{fl, declClassp, copyp, VAccess::WRITE},
+                                       new AstVarRef{fl, declClassp, varp, VAccess::READ}});
+        return copyp;
+    }
+    // As addCopy, and the copy assigned back to varp
+    AstVar* addValueCopy(AstClass* declClassp, AstVar* varp, AstTask* savep, AstTask* restorep) {
+        FileLine* const fl = varp->fileline();
+        AstVar* const copyp = addCopy(declClassp, varp, savep);
+        restorep->addStmtsp(new AstAssign{fl, new AstVarRef{fl, declClassp, varp, VAccess::WRITE},
+                                          new AstVarRef{fl, declClassp, copyp, VAccess::READ}});
+        return copyp;
+    }
+    // Call the methods of the object of the handle copy objp, of objClassp or a derived class, if
+    // not null, then, when assigning back or discarding, null the copy, so it does not keep the
+    // object alive; delete objp
     void addObject(AstNodeExpr* objp, AstClass* objClassp, AstTask* savep, AstTask* restorep,
                    AstTask* discardp) {
         build(objClassp);
-        savep->addStmtsp(newObjectCallp(objp, objClassp, SAVE_FUNC_NAME));
-        restorep->addStmtsp(newObjectCallp(objp, objClassp, RESTORE_FUNC_NAME));
-        discardp->addStmtsp(newObjectCallp(objp, objClassp, DISCARD_FUNC_NAME));
+        savep->addStmtsp(newObjectCallp(objp, objClassp, SAVE_FUNC_NAME, false));
+        restorep->addStmtsp(newObjectCallp(objp, objClassp, RESTORE_FUNC_NAME, true));
+        discardp->addStmtsp(newObjectCallp(objp, objClassp, DISCARD_FUNC_NAME, true));
         VL_DO_DANGLING(objp->deleteTree(), objp);
     }
-    AstNodeStmt* newObjectCallp(AstNodeExpr* objp, AstClass* objClassp, const char* name) {
+    AstNodeStmt* newObjectCallp(AstNodeExpr* objp, AstClass* objClassp, const char* name,
+                                bool clear) {
         FileLine* const fl = objp->fileline();
         AstTask* const taskp = getCreateTask(objClassp, name);
         AstMethodCall* const callp = new AstMethodCall{fl, objp->cloneTree(false), name};
         callp->taskp(taskp);
         callp->dtypeSetVoid();
+        AstNodeStmt* const stmtsp = callp->makeStmt();
+        if (clear) {
+            AstNodeExpr* const lhsp = objp->cloneTree(false);
+            V3LinkLValue::linkLValueSet(lhsp);
+            stmtsp->addNext(new AstAssign{fl, lhsp, new AstConst{fl, AstConst::Null{}}});
+        }
         return new AstIf{
             fl, new AstNeq{fl, objp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
-            callp->makeStmt()};
+            stmtsp};
     }
 
 public:
@@ -993,10 +1027,12 @@ public:
     static constexpr const char* FLAG_VAR_NAME = "__VsavedRand";
 
     RandomSaves(VMemberMap& memberMap, const V3SolverLowering::DerivedClassMap& derived,
-                std::unordered_set<const AstClass*>& builtr)
+                std::unordered_set<const AstClass*>& builtr,
+                const std::unordered_set<const AstVar*>& stateVarps)
         : m_memberMap{memberMap}
         , m_derived{derived}
-        , m_builtr{builtr} {}
+        , m_builtr{builtr}
+        , m_stateVarps{stateVarps} {}
     // Build the methods of classp, once
     void build(AstClass* classp) {
         if (m_builtr.emplace(classp).second) buildMethods(classp);
@@ -1017,8 +1053,8 @@ AstNodeStmt* V3SolverLowering::addFailureRestore(AstFunc* funcp, AstClass* class
         m_derivedBuilt = true;
         v3Global.rootp()->foreach([&](AstClass* derivedp) { addDerivedClass(derivedp); });
     }
-    RandomSaves saves{m_memberMap, m_derivedClassps, m_savedClasses};
-    saves.build(classp);
+    RandomSaves saves{m_memberMap, m_derivedClassps, m_savedClasses, m_savedStateVarps};
+    m_restoreClassps.push_back(classp);
     // A randomize() of an object already copied by the call randomizing another one, as its
     // member, leaves its copies to that call
     FileLine* const fl = funcp->fileline();
@@ -1035,6 +1071,10 @@ AstNodeStmt* V3SolverLowering::addFailureRestore(AstFunc* funcp, AstClass* class
                      new AstIf{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::READ},
                                saves.newThisCallp(classp, RandomSaves::DISCARD_FUNC_NAME),
                                saves.newThisCallp(classp, RandomSaves::RESTORE_FUNC_NAME)}};
+}
+void V3SolverLowering::buildFailureRestores() {
+    RandomSaves saves{m_memberMap, m_derivedClassps, m_savedClasses, m_savedStateVarps};
+    for (AstClass* const classp : m_restoreClassps) saves.build(classp);
 }
 void V3SolverLowering::addDerivedClass(AstClass* classp) {
     // Also the classes implementing an interface class
