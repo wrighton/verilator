@@ -1036,6 +1036,11 @@ class VlRandomizerState VL_NOT_FINAL {
     bool generateSamples(VlSolverSession& sess, VlRNG& rngr);
     // The variables of the chains of guards
     std::set<std::string> chainVarNames() const;
+    // The variables no constraint couples to another
+    std::set<std::string> aloneVarNames() const;
+    // Move those's values from witness toward a uniform draw, the others kept
+    void moveAlone(VlRNG& rngr, VlSolverSession& sess, const std::vector<std::string>& uniqueExprs,
+                   Witness& witness);
     // Spread those again, the others kept at the values of witness
     void respreadChains(VlRNG& rngr, VlSolverSession& sess,
                         const std::vector<std::string>& uniqueExprs, const Witness& witness);
