@@ -2645,6 +2645,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
             m_stdRandCallp = nullptr;
             for (AstArg* const argp : nodep->argspList()) {
                 handleRandomizeArgument(argp->exprp(), nullptr, true);
+                // An argument is random (IEEE 1800-2023 18.12): a handle has its object
+                // randomized, as a rand handle's
+                markStructHandleClasses(argp->exprp()->dtypep(), true);
             }
             return;
         }
@@ -3373,6 +3376,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::vector<OncePerCall> m_oncePerCallFuncps;
     // Stamp owners (stampOwnerp) of the classes of objects of rand handles
     std::unordered_set<const AstClass*> m_randTargets;
+    bool m_stdHandleCalls = false;  // The std::randomize() call randomizes objects of handles
     // Part of randomize() called on the objects of an array of handles not in a cycle
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
@@ -4381,6 +4385,32 @@ class RandomizeVisitor final : public VNVisitor {
             }
             VL_DO_DANGLING(exprp->deleteTree(), exprp);
             return stmtsp;
+        }
+        // A rand class handle, of an unpacked struct, has its object randomized by its own
+        // randomize(), as on the class path (IEEE 1800-2023 18.4); each element of an array of
+        // them too
+        if (AstClassRefDType* const classRefDtp
+            = VN_CAST(RandomizeUtil::arrayElementDTypep(dtypep), ClassRefDType)) {
+            if (dtypep->isNonPackedArray()) {
+                return createArrayForeachLoop(fl, dtypep, exprp, [&](AstNodeExpr* elemp) {
+                    return newBasicStdRandStmtsp(fl, stdrandp, fvarp, elemp->cloneTree(false));
+                });
+            }
+            AstFunc* const funcp
+                = V3Randomize::newRandomizeFunc(m_memberMap, classRefDtp->classp());
+            AstMethodCall* const callp = new AstMethodCall{fl, exprp, funcp->name()};
+            callp->taskp(funcp);
+            callp->dtypeFrom(funcp);
+            // An object of several handles is randomized once in the call, as on the class path
+            // (IEEE 1800-2023 18.6.2): the call is an outermost call, see m_stdHandleCalls
+            m_stdHandleCalls = true;
+            return new AstIf{
+                fl, new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
+                AstNode::addNext(
+                    newMemberCallp(fl),
+                    new AstAssign{
+                        fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                        new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, callp}})};
         }
         // An enum gets one of its values, as on the class path (IEEE 1800-2023 18.12, 6.19),
         // so each element of an array of enums too
@@ -7465,6 +7495,8 @@ class RandomizeVisitor final : public VNVisitor {
             std::vector<std::pair<AstVar*, AstVar*>> structRandcPosps;
             m_structRandcRootp = randomizeFuncp->fvarp();
             m_structRandcPosps = &structRandcPosps;
+            VL_RESTORER(m_stdHandleCalls);
+            m_stdHandleCalls = false;
             for (const AstArg* const argp : nodep->argspList()) {
                 AstNodeExpr* const exprp = argp->exprp();
                 AstVar* const refvarp
@@ -7558,6 +7590,13 @@ class RandomizeVisitor final : public VNVisitor {
                 }
                 // Remove With nodes as processed
                 VL_DO_DANGLING(withp->unlinkFrBack()->deleteTree(), withp);
+            }
+            // The objects it randomizes take its stamp (see applyOnceGuard)
+            if (m_stdHandleCalls) {
+                randomizeFuncp->stmtsp()->addHereThisAsNext(
+                    new AstCStmt{nodep->fileline(), "VlRandomizeCall::enter();"});
+                randomizeFuncp->addStmtsp(
+                    new AstCStmt{nodep->fileline(), "VlRandomizeCall::exit();"});
             }
             // Replace the node with a call to that function
             nodep->name(randomizeFuncp->name());
@@ -7783,6 +7822,25 @@ public:
                 heldClassps.push_back(classRefp->classp());
             } else if (VN_IS(elemDtp->skipRefp(), NodeUOrStructDType)) {
                 addStructHandles(elemDtp, heldClassps);
+            }
+        });
+        // Also of rand handles of unpacked structs wherever declared, as of a std::randomize()
+        // argument, and of handle arguments of std::randomize(); the set below takes each once
+        nodep->foreach([&](AstMemberDType* const memberp) {
+            if (!memberp->rand().isRandomizable()) return;
+            if (const AstClassRefDType* const classRefp = VN_CAST(
+                    RandomizeUtil::arrayElementDTypep(memberp->subDTypep()), ClassRefDType)) {
+                heldClassps.push_back(classRefp->classp());
+            }
+        });
+        nodep->foreach([&](const AstNodeFTaskRef* const refp) {
+            if (!refp->classOrPackagep() || refp->classOrPackagep()->name() != "std") return;
+            for (const AstArg* const argp : refp->argspList()) {
+                if (const AstClassRefDType* const classRefp
+                    = VN_CAST(RandomizeUtil::arrayElementDTypep(argp->exprp()->dtypep()),
+                              ClassRefDType)) {
+                    heldClassps.push_back(classRefp->classp());
+                }
             }
         });
         const std::unordered_set<const AstClass*> handleClassps{heldClassps.begin(),
