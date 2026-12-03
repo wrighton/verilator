@@ -1,0 +1,7 @@
+%Warning-NONSTD: t/t_interface_virtual_unused2.v:149:27: Non-standard hierarchical reference 'hpdma.clk' outside interface 'HBus__C1', which is used as a virtual interface (IEEE 1800-2023 25.9).
+                                                       : ... note: In instance 't'
+  149 |   SubIf u_sub (.clk(hpdma.clk));
+      |                           ^~~
+                 ... For warning description see https://verilator.org/warn/NONSTD?v=latest
+                 ... Use "/* verilator lint_off NONSTD */" and lint_on around source to disable this message.
+%Error: Exiting due to
