@@ -25,6 +25,7 @@ class Inner;
   rand int unsigned quota[4];
   rand int extra[4];
   rand bit [7:0] grid[3][5];
+  rand bit [1023:0] wide[6];  // Elements wider than 64 bits
   constraint c_level {foreach (level[i]) level[i] dist {L0 := 30, L1 := 40, L2 := 25, L3 := 5};}
   constraint c_amount {
     foreach (amount[i, j]) {
@@ -65,6 +66,7 @@ class Holder;
     foreach (base[i]) base[i] < 100;
     foreach (m_in.quota[i]) m_in.quota[i] == base[i] * 4;
     m_in.grid[1][2] > 50;
+    foreach (m_in.wide[q]) m_in.wide[q] == 1024'(q + 1) << 1000;
   }
   function new;
     m_in = new;
@@ -115,6 +117,7 @@ module t;
       h.m_in.check();
       foreach (h.base[i]) `check_range(h.m_in.quota[i], h.base[i] * 4, h.base[i] * 4)
       `check_range(h.m_in.grid[1][2], 51, 99)
+      foreach (h.m_in.wide[q]) if (h.m_in.wide[q] != 1024'(q + 1) << 1000) `stop;
       if (hx.randomize() != 1) `stop;
       x.check();
       `check_range(x.extra[0], 26, 40)
