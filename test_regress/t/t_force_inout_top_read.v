@@ -36,7 +36,7 @@ module t (
   initial begin
     force forced.q = 4'h5;
     #1;
-    `checkh(reader.q, 4'b0010);
+    `checkh(reader.q, 4'bzz10);
     `checkh(reader.isz, 4'b1100);
     `checkh(inner, 4'h5);
     driver.oe = 1;
@@ -49,7 +49,7 @@ module t (
     `checkh(reader.isz, 4'b0000);
     driver.oe = 0;
     #1;
-    `checkh(reader.q, 4'b0010);
+    `checkh(reader.q, 4'bzz10);
     `checkh(reader.isz, 4'b1100);
     $write("*-* All Finished *-*\n");
     $finish;
