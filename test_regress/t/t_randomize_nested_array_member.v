@@ -13,6 +13,18 @@
 // dimension, apply when a constraint of the class holding the array, directly or through member
 // objects, reads the object's fields (IEEE 1800-2023 18.5.8)
 
+typedef class Blk;
+
+// Declared before the classes of the objects, whose clones of their member objects'
+// constraints it reads
+class Early3;
+  rand Blk b;
+  constraint c {foreach (b.r[i]) soft b.r[i].f.value > 3;}
+  function new();
+    b = new;
+  endfunction
+endclass
+
 class Fld;
   rand bit [63:0] value;
   rand bit [7:0] other;
@@ -208,6 +220,7 @@ module t;
     automatic Queue3 q3 = new;
     automatic Assoc3 a3 = new;
     automatic Assoc2 a2 = new;
+    automatic Early3 e3 = new;
     automatic ModeNested mn = new;
     automatic ModeTop2 m2 = new;
     automatic ModeTop1 m1 = new;
@@ -235,6 +248,8 @@ module t;
       `checkd(res, 1);
       res = a2.randomize();
       `checkd(res, 1);
+      res = e3.randomize();
+      `checkd(res, 1);
       for (int i = 0; i < 4; ++i) begin
         `checkd(s3.b.r[i].f.value < 256, 1'b1);
         `checkd(s3.b.r[i].f.value > 3, 1'b1);
@@ -255,6 +270,8 @@ module t;
         `checkd(q3.b.r[i].f.value > 3, 1'b1);
         `checkd(a3.b.r[i * 3].f.value < 256, 1'b1);
         `checkd(a3.b.r[i * 3].f.value > 3, 1'b1);
+        `checkd(e3.b.r[i].f.value < 256, 1'b1);
+        `checkd(e3.b.r[i].f.value > 3, 1'b1);
       end
       foreach (a2.r[k]) begin
         `checkd(a2.r[k].f.value < 256, 1'b1);
