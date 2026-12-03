@@ -24,12 +24,8 @@ module t;
   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (s_always [1:2] cyc[2]));
   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] or s_eventually cyc[3]));
 
-  // Under a multi-cycle or non-overlapped antecedent, whose passes on a tick are not counted
-  // apart
-  assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually cyc[2]);
-  assert property (@(posedge clk) cyc[0] |=> s_eventually cyc[2]);
-  assert property (@(posedge clk) cyc[0] ##1 1 |-> (cyc[1] |-> s_eventually cyc[2]));
-  assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually s_eventually cyc[2]);
+  // Over the limits of attempt groups, whose passes on a tick are not counted apart
+  assert property (@(posedge clk) cyc[0] [* 1:100] ##1 cyc[1] |-> s_eventually cyc[2]);
 
   always @(posedge clk) begin
     ++cyc;

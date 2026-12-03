@@ -27,22 +27,10 @@
                                                            : ... note: In instance 't'
    25 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually (cyc[2] or s_eventually cyc[3]));
       |                                                         ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:29:57: Unsupported: 's_eventually' in the consequent of an implication with a multi-cycle or non-overlapped antecedent.
+%Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:28:67: Unsupported: 's_eventually' in the consequent of an implication with a multi-cycle or non-overlapped antecedent, whose attempts are not told apart.
                                                            : ... note: In instance 't'
-   29 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually cyc[2]);
-      |                                                         ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:30:46: Unsupported: 's_eventually' in the consequent of an implication with a multi-cycle or non-overlapped antecedent.
-                                                           : ... note: In instance 't'
-   30 |   assert property (@(posedge clk) cyc[0] |=> s_eventually cyc[2]);
-      |                                              ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:31:64: Unsupported: 's_eventually' in the consequent of an implication with a multi-cycle or non-overlapped antecedent.
-                                                           : ... note: In instance 't'
-   31 |   assert property (@(posedge clk) cyc[0] ##1 1 |-> (cyc[1] |-> s_eventually cyc[2]));
-      |                                                                ^~~~~~~~~~~~
-%Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:32:57: Unsupported: 's_eventually' in the consequent of an implication with a multi-cycle or non-overlapped antecedent.
-                                                           : ... note: In instance 't'
-   32 |   assert property (@(posedge clk) cyc[0] ##1 cyc[1] |-> s_eventually s_eventually cyc[2]);
-      |                                                         ^~~~~~~~~~~~
+   28 |   assert property (@(posedge clk) cyc[0] [* 1:100] ##1 cyc[1] |-> s_eventually cyc[2]);
+      |                                                                   ^~~~~~~~~~~~
 %Error-UNSUPPORTED: t/t_property_s_eventually_unsup.v:14:35: Unsupported: property/sequence operator inside s_eventually
                                                            : ... note: In instance 't'
    14 |   assert property (@(posedge clk) s_eventually ##1 1);
