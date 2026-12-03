@@ -626,6 +626,7 @@ class VlRandomizerState VL_NOT_FINAL {
     // Arrays of the array elements that solve-before pairs name
     std::map<std::string, const VlRandomVar*> m_solveBeforeArrays;
     bool m_checkOnly = false;  // Set for randomize(null)
+    mutable bool m_persisted = false;  // This call solved over the persistent base
     bool m_spreadFailed = false;  // A solver failure cut this call's spreading short
     bool m_warnedSpreadFailed = false;  // Warned of a spreading cut short
     bool m_warnedSpreadBroke = false;  // Warned of a spreading that broke the solver
@@ -1003,6 +1004,22 @@ class VlRandomizerState VL_NOT_FINAL {
     // false if no randc exclusions were emitted
     bool emitFlat(std::ostream& os, const std::vector<std::string>& uniqueExprs,
                   bool randcExclusions = true) const;
+    // The constraints extras, asserted as emitAsserts does
+    void emitExtraAsserts(std::ostream& os, const std::vector<std::string>& extras) const;
+    // Whether this solve is made over the session's persistent base (+verilator+solver+persist)
+    bool persists(VlSolverSession& sess) const;
+    // A solve's logic, variables and constraints over the persistent base: (re)built if it does
+    // not fit them, then those it lacks in a new scope. Extras and randc exclusions follow.
+    void emitOverBase(VlSolverSession& sess, const char* logicp, bool constArrays) const;
+    // A flat solve built again from nothing, as after a (reset)
+    void emitFresh(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
+    // With +verilator+solver+persist+check, whether the values a solve over the persistent base
+    // wrote satisfy its constraints in a fresh solver, as a constraint left from another solve
+    // would not show in the solve's own status; warns if not
+    void checkPersisted(VlSolverSession& sess, const std::vector<std::string>& uniqueExprs);
+    // Solves over one persistent base before it is built again, which bounds what the solver
+    // keeps from them
+    static constexpr uint64_t persistBaseSolves = 4096;
     // Whether the constraints have constant arrays, outside the restricted logics
     bool usesConstArrays() const;
     // (set-logic logicp), after any option the solver needs for constant arrays, if
