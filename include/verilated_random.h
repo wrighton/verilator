@@ -2226,6 +2226,10 @@ public:
         m_frozenPins.emplace_back(varName, std::move(constraint));
         m_pendingTablesHash = 0;
     }
+    // Keep at its value, as pin_frozen(), each variable registered by now whose name extends
+    // prefix, but the object's own scalars the compiler pins: its arrays, and the scalars and
+    // arrays of the objects the object named prefix holds (IEEE 1800-2023 18.8)
+    void pin_frozen_prefix(const std::string& prefix);
     // Record that smtName, named name in the source, is a member of a null handle, which a
     // constraint added after reads in an evaluation error that fails the next solve (IEEE
     // 1800-2023 18.5.12), unless a guard keeps it out. Return smtName, standing in for it.
@@ -2677,6 +2681,7 @@ public:
     VL_RANDOMIZER_FORWARD(next_size)
     VL_RANDOMIZER_FORWARD(null_read)
     VL_RANDOMIZER_FORWARD(pin_frozen)
+    VL_RANDOMIZER_FORWARD(pin_frozen_prefix)
     VL_RANDOMIZER_FORWARD(pin_var)
     VL_RANDOMIZER_FORWARD(process_key)
     VL_RANDOMIZER_FORWARD(quiet_unsat)
