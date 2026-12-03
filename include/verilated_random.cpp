@@ -5997,6 +5997,7 @@ void VlRandomizerState::clearConstraints() {
         }
     }
     m_elemVarsCleared.clear();
+    m_arraysRegistered.clear();
     m_tables.clear();
     m_tableHeads.clear();
     m_tableNames.clear();
@@ -6927,6 +6928,7 @@ bool VlRandomizerState::parsePhaseValues(std::istream& is, const std::string& te
 std::atomic<uint64_t> VlRandomizer::s_pendingAdded{0};
 std::atomic<uint64_t> VlRandomizer::s_statesCreated{0};
 std::atomic<uint64_t> VlRandomStringKeys::s_held{0};
+std::atomic<uint64_t> VlRandomizerState::s_arrayElemsRecorded{0};
 #endif
 
 void VlRandomizer::createState() {
