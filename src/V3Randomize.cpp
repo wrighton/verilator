@@ -905,8 +905,24 @@ class RandomizeMarkVisitor final : public VNVisitor {
         m_inStdWith = false;
     }
 
-    // A comparison of class handles, as 'p != null' of a constraint, compares their values,
-    // which the solver does not choose, even when p is a rand handle
+    // Whether the handle, or array of handles, that exprp reads depends on a random variable
+    // through what selects it: a random index of a select, or a node other than a select with
+    // a state index, a member or the variable, that depends on one
+    static bool handleRandDependent(const AstNode* const exprp) {
+        for (const AstNode* curp = exprp; curp; curp = curp->op1p()) {
+            if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
+                if (selp->bitp()->user1()) return true;
+            } else if (!VN_IS(curp, MemberRef) && !VN_IS(curp, StructSel)) {
+                return !VN_IS(curp, NodeVarRef) && curp->user1();
+            }
+        }
+        return false;
+    }
+    // A comparison of class handles, as 'p != null' of a constraint, or of arrays of them, as
+    // 'a == b' of 'Item a[3], b[3]', compares their values, which the solver does not choose,
+    // even when p or a is rand. Not a handle whose value depends on a random variable through
+    // what selects it: a random index, as 'a[k] == p' with rand k, a slice at a random index,
+    // a function of a random argument, or any other read of one.
     static bool isHandleCompare(const AstNodeExpr* nodep) {
         if (!VN_IS(nodep, Eq) && !VN_IS(nodep, Neq) && !VN_IS(nodep, EqCase)
             && !VN_IS(nodep, NeqCase)) {
@@ -914,7 +930,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         const auto isHandle = [](const AstNodeExpr* opp) {
             if (const AstConst* const constp = VN_CAST(opp, Const)) return constp->num().isNull();
-            return VN_IS(opp->dtypep()->skipRefp(), ClassRefDType);
+            const AstNodeDType* dtypep = opp->dtypep()->skipRefp();
+            while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+            return VN_IS(dtypep, ClassRefDType) && !handleRandDependent(opp);
         };
         const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
         return isHandle(biopp->lhsp()) && isHandle(biopp->rhsp());
