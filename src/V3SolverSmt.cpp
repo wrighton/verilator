@@ -7228,9 +7228,13 @@ private:
     }
     void visit(AstCvtUnpackToUnpack* nodep) override {
         if (editFormat(nodep)) return;
-        nodep->v3warn(E_UNSUPPORTED,
-                      "Unsupported: Unpacked array converted to the opposite range direction in "
-                      "constraint");
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: Conversion of a randomized unpacked array to "
+                                     "the opposite range direction in a constraint.");
+        // Continue with the unconverted operand, so the enclosing expression still lowers;
+        // under --bbox-unsup the elements are then not reversed
+        iterateChildren(nodep);
+        nodep->replaceWith(nodep->fromp()->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     // An x or z in index or key indexp of a select, written or of a 4-state parameter, is an
     // error (IEEE 1800-2023 18.3); the index is then 0, so it is formatted as a value
