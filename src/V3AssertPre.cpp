@@ -1522,6 +1522,17 @@ private:
         m_negated = !m_negated;
         iterateChildren(nodep);
     }
+    // An abort property operator V3AssertNfa left, as of a property of several ticks through a
+    // named property or the clock of its procedure; V3AssertNfa lowers one of one tick
+    void visit(AstAbortOn* nodep) override {
+        UASSERT_OBJ(nodep->propp()->isMultiCycleSva() || nodep->condp()->isMultiCycleSva(), nodep,
+                    "Abort property operator of one tick should be lowered by V3AssertNfa");
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: abort property operator over a property"
+                                     " of several ticks through a named property or the"
+                                     " clock of its procedure.");
+        nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstImplication* nodep) override {
         if (nodep->sentreep()) return;  // Already processed
 
