@@ -74,6 +74,7 @@ public:
         bool m_isExternal = false;  // Synthetic force for the public force controls
         bool m_skipRdRefresh = false;  // finalizeRhsVars's force-rd-update block refreshes forceRd
         AstVarScope* m_rhsVarVscp = nullptr;  // Scope of the var containing RHSID
+        AstVarScope* m_activeVscp = nullptr;  // Enables evaluation of a live function RHS
         AstNodeExpr* m_rhsExprp = nullptr;  // Expression on RHS of this force assignment
         bool m_hasOpaquePath = false;  // Forces a member of a variable that is not bitwise
         // Owner index of the public force value bits this force keeps in sync with its RHS;
@@ -787,6 +788,9 @@ public:
                                                     hasArraySel, nullptr, rhsExprp});
         ForceInfo& finfo = pair.first->second;
         finfo.m_isExternal = forceStmtp->user2();
+        if (AstVarRef* const activep = forceStmtp->activep()) {
+            finfo.m_activeVscp = activep->varScopep();
+        }
         finfo.m_hasOpaquePath
             = !isBitwiseDType(varp) && !hasArraySel && !VN_IS(forceStmtp->lhsp(), VarRef);
         finfo.m_skipRdRefresh = skipRdRefresh;
@@ -882,9 +886,13 @@ public:
         return resultp;
     }
 
-    static AstNodeExpr* buildRhsDataExpr(FileLine* flp, const ForceInfo& finfo) {
+    static AstCExpr* newRhsAddrp(FileLine* flp, const ForceInfo& finfo) {
         UASSERT(finfo.m_rhsVarVscp, "RHS var scope not assigned");
-        return new AstVarRef{flp, finfo.m_rhsVarVscp, VAccess::READ};
+        AstCExpr* const addrp = new AstCExpr{flp, AstCExpr::Pure{}};
+        addrp->add("&(");
+        addrp->add(new AstVarRef{flp, finfo.m_rhsVarVscp, VAccess::READ});
+        addrp->add(")");
+        return addrp;
     }
 
     // A variable of the scope of 'info', named after its variable
@@ -1001,6 +1009,70 @@ public:
         return stmtsp;
     }
 
+    // For each block temporary, the forces whose RHS reads it, each with the information of the
+    // variable that force targets
+    using ForceReaders
+        = std::unordered_map<const AstVarScope*,
+                             std::vector<std::pair<const VarForceInfo*, const ForceInfo*>>>;
+    // Whether force 'finfo' of 'info' still owns some of its range
+    static AstNodeExpr* newOwnsRangep(FileLine* flp, const VarForceInfo& info,
+                                      const ForceInfo& finfo) {
+        AstCMethodHard* const hasp
+            = new AstCMethodHard{flp, new AstVarRef{flp, info.m_forceVecVscp, VAccess::READ},
+                                 VCMethod::FORCE_HAS, makeConst32(flp, finfo.m_forceId)};
+        hasp->addPinsp(makeConst32(flp, finfo.m_rangeLsb));
+        hasp->addPinsp(makeConst32(flp, finfo.m_rangeMsb));
+        hasp->dtypeSetBit();
+        return hasp;
+    }
+    // Whether the live RHS of the forces of 'info' that 'ownsp' tests is evaluated: while one of
+    // them owns some of its range, as its RHS then acts as a continuous assignment (IEEE 1800-2023
+    // 10.6). A forced block temporary holds the value of a concatenation split into forces of its
+    // parts that read it (V3Const), so its value is also only needed while one of those owns some
+    // bits. Takes 'ownsp'.
+    static AstNodeExpr* newActivep(FileLine* flp, const VarForceInfo& info, AstNodeExpr* ownsp,
+                                   const ForceReaders& readers) {
+        if (info.m_varp->varType() != VVarType::BLOCKTEMP) return ownsp;
+        AstNodeExpr* readp = new AstConst{flp, AstConst::BitFalse{}};
+        const auto it = readers.find(info.m_varVscp);
+        if (it != readers.end()) {
+            for (const auto& reader : it->second) {
+                readp
+                    = new AstLogOr{flp, readp, newOwnsRangep(flp, *reader.first, *reader.second)};
+            }
+        }
+        return new AstLogAnd{flp, ownsp, readp};
+    }
+
+    // Replace the reads of each variable of 'enableps' by the processes of its scope with its
+    // expression; 'enableIds' is the index of each variable in 'enableps'
+    static void
+    replaceEnableReads(const std::vector<std::pair<AstVarScope*, AstNodeExpr*>>& enableps,
+                       const std::unordered_map<const AstVarScope*, size_t>& enableIds) {
+        std::vector<AstScope*> scopeps;
+        std::unordered_set<const AstScope*> seenps;
+        for (const auto& it : enableps) {
+            if (seenps.emplace(it.first->scopep()).second) scopeps.push_back(it.first->scopep());
+        }
+        for (AstScope* const scopep : scopeps) {
+            std::vector<AstVarRef*> refps;
+            for (AstNode* blockp = scopep->blocksp(); blockp; blockp = blockp->nextp()) {
+                const AstActive* const activep = VN_CAST(blockp, Active);
+                if (!activep || !activep->procsp()) continue;
+                activep->procsp()->foreachAndNext([&](AstVarRef* refp) {
+                    if (refp->access().isReadOnly() && enableIds.count(refp->varScopep())) {
+                        refps.push_back(refp);
+                    }
+                });
+            }
+            for (AstVarRef* const refp : refps) {
+                const size_t id = enableIds.at(refp->varScopep());
+                refp->replaceWith(enableps[id].second->cloneTreePure(false));
+                VL_DO_DANGLING(refp->deleteTree(), refp);
+            }
+        }
+    }
+
     void finalizeRhsVars() {
         if (!doingAssign()) {
             for (VarForceInfo& info : m_varInfos) createForceOwners(info);
@@ -1009,6 +1081,21 @@ public:
                 if (!vpiVarp) continue;
                 info.m_forceVpiVscp = new AstVarScope{vpiVarp->fileline(), info.m_scopep, vpiVarp};
                 info.m_scopep->addVarsp(info.m_forceVpiVscp);
+            }
+        }
+        ForceReaders readers;
+        // The variable enabling each live function RHS (V3Task) with its expression, and the
+        // index of each variable
+        std::vector<std::pair<AstVarScope*, AstNodeExpr*>> enableps;
+        std::unordered_map<const AstVarScope*, size_t> enableIds;
+        std::vector<const VarForceInfo*> enableInfops;  // The forced variable of each enable
+        for (const VarForceInfo& info : m_varInfos) {
+            for (const ForceInfo* const finfop : forceInfosInIdOrder(info)) {
+                finfop->m_rhsExprp->foreach([&](const AstVarRef* refp) {
+                    if (refp->varp()->varType() == VVarType::BLOCKTEMP) {
+                        readers[refp->varScopep()].emplace_back(&info, finfop);
+                    }
+                });
             }
         }
         for (VarForceInfo& info : m_varInfos) {
@@ -1041,6 +1128,21 @@ public:
                 varp->addNextHere(rhsVarp);
                 finfo.m_rhsVarVscp = new AstVarScope{rhsFlp, scopep, rhsVarp};
                 scopep->addVarsp(finfo.m_rhsVarVscp);
+
+                // The RHS expression may call a method on a receiver that only exists
+                // while the force owns some of its original range. The copies of a force
+                // statement unrolled from a loop share the updater of its RHS.
+                if (finfo.m_activeVscp) {
+                    AstNodeExpr* const ownsp = newOwnsRangep(flp, info, finfo);
+                    const auto pair = enableIds.emplace(finfo.m_activeVscp, enableps.size());
+                    if (pair.second) {
+                        enableps.emplace_back(finfo.m_activeVscp, ownsp);
+                        enableInfops.push_back(&info);
+                    } else {
+                        AstNodeExpr*& exprp = enableps[pair.first->second].second;
+                        exprp = new AstLogOr{flp, exprp, ownsp};
+                    }
+                }
 
                 // always_comb forceRHS[id] = rhsExpr;
                 AstAssign* const rhsAssignp = new AstAssign{
@@ -1141,6 +1243,27 @@ public:
                 }
             }
         }
+        for (size_t i = 0; i < enableps.size(); ++i) {
+            AstNodeExpr*& exprp = enableps[i].second;
+            exprp = newActivep(exprp->fileline(), *enableInfops[i], exprp, readers);
+        }
+        for (const auto& it : enableps) {
+            FileLine* const flp = it.first->fileline();
+            AstActive* const activep
+                = new AstActive{flp, "force-rhs-active",
+                                new AstSenTree{flp, new AstSenItem{flp, AstSenItem::Combo{}}}};
+            activep->senTreeStorep(activep->sentreep());
+            activep->addProcsp(
+                new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr,
+                              new AstAssign{flp, new AstVarRef{flp, it.first, VAccess::WRITE},
+                                            it.second->cloneTreePure(false)}});
+            it.first->scopep()->addBlocksp(activep);
+        }
+        // The updater of the RHS (V3Task) can run before the block above after a release in the
+        // same time step, so it computes the enable itself; the variable stays for the
+        // sensitivities reading it
+        replaceEnableReads(enableps, enableIds);
+        for (const auto& it : enableps) it.second->deleteTree();
     }
 
     AstNode* createRhsUpdatesForWrite(FileLine* flp, AstVar* writtenVarp) const {
@@ -1576,16 +1699,11 @@ class ForceConvertVisitor final : public VNVisitor {
             = info.m_hasArraySel && selLhsp && ForceState::getArraySelInfo(lhsp).m_hasBitSel
               && ForceState::isBitwiseDType(selLhsp->fromp())
               && (info.m_padMsb - info.m_padLsb + 1) < selLhsp->fromp()->width();
-        AstNodeExpr* const rhsDatap = ForceState::buildRhsDataExpr(flp, info);
-        AstCExpr* const rhsAddrp = new AstCExpr{flp};
-        rhsAddrp->add("&(");
-        rhsAddrp->add(rhsDatap);
-        rhsAddrp->add(")");
         AstCMethodHard* const addForceCallp = new AstCMethodHard{
             flp, new AstVarRef{flp, varInfop->m_forceVecVscp, VAccess::WRITE}, VCMethod::FORCE_ADD,
             ForceState::makeConst32(flp, info.m_rangeLsb)};
         addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_rangeMsb));
-        addForceCallp->addPinsp(rhsAddrp);
+        addForceCallp->addPinsp(ForceState::newRhsAddrp(flp, info));
         addForceCallp->addPinsp(
             ForceState::makeConst32(flp, arrayBitSel ? info.m_padLsb : info.m_rangeLsb));
         if (arrayBitSel) {
@@ -1593,6 +1711,7 @@ class ForceConvertVisitor final : public VNVisitor {
             addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_padMsb));
             addForceCallp->addPinsp(ForceState::makeConst32(flp, selLhsp->fromp()->width()));
         }
+        addForceCallp->addPinsp(ForceState::makeConst32(flp, info.m_forceId));
         addForceCallp->dtypeSetVoid();
         AstNodeStmt* const stmtp = addForceCallp->makeStmt();
 
