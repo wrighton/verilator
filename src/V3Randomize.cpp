@@ -54,6 +54,7 @@
 #include "V3Stats.h"
 #include "V3UniqueNames.h"
 
+#include <algorithm>
 #include <array>
 #include <queue>
 #include <set>
@@ -2025,17 +2026,41 @@ class RandomizeMarkVisitor final : public VNVisitor {
         // RandDispatch), for an array of this class of one dimension, not an associative one;
         // and so the objects of the objects' rand class handles that dispatch, whose
         // constraints the clones leave out (see cloneNestedConstraintsRecurse)
+        // An array of a member object is merged so too, through the path of rand class handles
+        // to it from a member of targetClassp
+        std::vector<AstVar*> pathps;
+        for (const AstNodeExpr* exprp = arrSelp ? arrRefp : nullptr; exprp;) {
+            if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+                pathps.push_back(selp->varp());
+                exprp = selp->fromp();
+            } else {
+                const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+                if (refp) {
+                    pathps.push_back(refp->varp());
+                } else {
+                    pathps.clear();
+                }
+                break;
+            }
+        }
+        std::reverse(pathps.begin(), pathps.end());
         const AstNodeDType* const arrDtp = arrVarp->dtypep()->skipRefp();
-        const bool mergeable = !arrSelp && VN_IS(arrDtp->subDTypep()->skipRefp(), ClassRefDType)
+        const bool mergeable = (!arrSelp || !pathps.empty())
+                               && VN_IS(arrDtp->subDTypep()->skipRefp(), ClassRefDType)
                                && !VN_IS(arrDtp, AssocArrayDType)
                                && !VN_IS(arrDtp, WildcardArrayDType);
+        const auto mergeElements = [&]() {
+            if (arrSelp) {
+                m_dispatch.mergePathElements(targetClassp, pathps);
+            } else {
+                m_dispatch.mergeElements(targetClassp, arrVarp);
+            }
+        };
         if (mergeable && m_dispatch.dispatches(elemDtp->classp())) {
-            m_dispatch.mergeElements(targetClassp, arrVarp);
+            mergeElements();
             return;
         }
-        if (mergeable && !m_dispatch.mergedPaths(elemDtp->classp()).empty()) {
-            m_dispatch.mergeElements(targetClassp, arrVarp);
-        }
+        if (mergeable && !m_dispatch.mergedPaths(elemDtp->classp()).empty()) mergeElements();
         // The paths of the scalar fields through member objects of the elements that
         // targetClassp's constraints read
         std::set<std::string> solvedPaths;
