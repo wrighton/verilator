@@ -3053,7 +3053,7 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
             for (int j = 0;; ++j) {
                 const auto it = m_arr_vars.find({var.first, j});
                 if (it == m_arr_vars.end()) break;
-                const std::string& name = var.second->elementName(it->second->m_indices[0]);
+                const std::string name = var.second->elementName(it->second->m_indices);
                 os << "(declare-fun " << name << " () (_ BitVec " << var.second->width() << "))\n";
                 m_scalarElems[name] = std::make_pair(var.second.get(), it->second);
             }
@@ -6454,6 +6454,45 @@ const std::string& VlRandomizerState::elemTerm(const std::string& name, IData in
     return m_ghostElems.emplace(ghost, GhostElem{var.width(), name, index}).first->first;
 }
 
+const std::string& VlRandomizerState::elemTermAt(const std::string& name,
+                                                 const std::vector<IData>& indices) {
+    const auto varIt = m_vars.find(name);
+    if (VL_UNCOVERABLE(varIt == m_vars.end())) {
+        VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                    "Internal: elemTerm of an unregistered array");
+    }
+    const VlRandomVar& var = *varIt->second;
+    var.scalar(true);
+    // Elements are registered in row-major order of a fixed-size array, so the last one has
+    // the largest index of each dimension, and an element at indices within those is the
+    // one of its row-major ordinal
+    const auto lastIt = m_arr_vars.lower_bound({name, std::numeric_limits<int>::max()});
+    if (lastIt != m_arr_vars.begin() && std::prev(lastIt)->first.first == name) {
+        const std::vector<IData>& lasts = std::prev(lastIt)->second->m_indices;
+        if (lasts.size() == indices.size()) {
+            uint64_t ordinal = 0;
+            bool within = true;
+            for (size_t level = 0; level < indices.size() && within; ++level) {
+                within = indices[level] <= lasts[level];
+                ordinal *= static_cast<uint64_t>(lasts[level]) + 1;
+                ordinal += indices[level];
+            }
+            const auto it
+                = within && ordinal <= static_cast<uint64_t>(std::numeric_limits<int>::max())
+                      ? m_arr_vars.find({name, static_cast<int>(ordinal)})
+                      : m_arr_vars.end();
+            if (it != m_arr_vars.end() && it->second->m_indices == indices) {
+                std::string term = var.elementName(indices);
+                return *m_elemTerms.emplace(std::move(term)).first;
+            }
+        }
+    }
+    std::string ghost;
+    VlRandomVar::elementNameOf(ghost, name, indices, "__Vg");
+    // Of no index a chain reads (see elemChain): no solver index selects such an array
+    return m_ghostElems.emplace(ghost, GhostElem{var.width(), name, 0}).first->first;
+}
+
 const std::string& VlRandomizerState::elemChain(const std::string& name,
                                                 const std::string& index) {
     const auto varIt = m_vars.find(name);
@@ -6532,6 +6571,7 @@ void VlRandomizerState::clearConstraints() {
     m_nativeOrder.clear();
     m_nativeLastp = nullptr;
     m_ghostElems.clear();
+    m_elemTerms.clear();
     m_chainElems.clear();
     m_nullReads.clear();
     m_failPending.clear();
