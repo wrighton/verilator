@@ -295,6 +295,31 @@ class StructWide95KeyTest;
   endfunction
 endclass
 
+// Arrays whose names differ only by trailing digits
+class NameDigitsTest;
+  rand bit [6:0] v[int];
+  rand bit [6:0] v1[];
+  rand bit [6:0] v12[3:1];
+
+  function new();
+    for (int i = 0; i < 13; i++) v[i - 5] = 0;
+    v1 = new[13];
+  endfunction
+
+  constraint c {
+    v[-5] == 7'd3;
+    foreach (v1[i]) v1[i] == 7'(i + 20);
+    foreach (v12[i]) v12[i] == 7'(i + 40);
+  }
+
+  function void self_check();
+    `checkd(v.size(), 13);
+    `checkd(v[-5], 7'd3);
+    foreach (v1[i]) `checkd(v1[i], 7'(i + 20));
+    foreach (v12[i]) `checkd(v12[i], 7'(i + 40));
+  endfunction
+endclass
+
 module t_constraint_assoc_arr_basic;
 
   constrained_associative_array_basic my_array;
@@ -407,6 +432,16 @@ module t_constraint_assoc_arr_basic;
       `checkd(success, 1);
       copy_obj.self_check();
       struct_obj.self_check();
+    end
+
+    begin
+      NameDigitsTest digits_obj;
+      digits_obj = new();
+      repeat (2) begin
+        success = digits_obj.randomize();
+        `checkd(success, 1);
+        digits_obj.self_check();
+      end
     end
 
     // my_1d_array.debug_display();
