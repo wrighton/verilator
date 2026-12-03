@@ -730,6 +730,8 @@ protected:
         std::string m_solverProgram;  // SMT solver program
         VerilatedRandSampler m_randSampler
             = VerilatedRandSampler::SAMPLER_DEFAULT;  // Who samples randomize() results
+        bool m_solverPersist = false;  // +verilator+solver+persist
+        bool m_solverPersistCheck = false;  // +verilator+solver+persist+check
         bool m_warnUnsatConstr = true;  // Warn on unsatisfied constraints
         VlOs::DeltaCpuTime m_cpuTimeStart{false};  // CPU time, starts when create first model
         VlOs::DeltaWallTime m_wallTimeStart{false};  // Wall time, starts when create first model
@@ -927,6 +929,16 @@ public:
     /// Select which component samples randomize() results; default from
     /// $VERILATOR_RAND_SAMPLER, else as configured at build time, else `default`
     void randSampler(VerilatedRandSampler sampler) VL_MT_SAFE { m_ns.m_randSampler = sampler; }
+    /// Return whether randomize() keeps the constraints shared by its calls asserted in the
+    /// solver across calls (+verilator+solver+persist), with z3, in a run with one randomizing
+    /// thread. A call's results then depend on the calls before it.
+    bool solverPersist() const VL_MT_SAFE;
+    /// Select whether randomize() keeps shared constraints asserted across calls
+    void solverPersist(bool flag) VL_MT_SAFE;
+    /// Return whether solverPersist() also checks each solve against a fresh solver, for testing
+    bool solverPersistCheck() const VL_MT_SAFE;
+    /// Select whether solverPersist() also checks each solve, for testing
+    void solverPersistCheck(bool flag) VL_MT_SAFE;
     /// Return default random seed
     int randSeed() const VL_MT_SAFE { return m_s.m_randSeed; }
     /// Set default random seed, 0 = seed it automatically
