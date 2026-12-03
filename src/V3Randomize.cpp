@@ -3307,6 +3307,12 @@ class RandomizeVisitor final : public VNVisitor {
     AstDynArrayDType* m_dynarrayDtp = nullptr;  // Dynamic array type (for rand mode)
     int m_randCaseNum = 0;  // Randcase number within a module for var naming
     std::map<std::string, AstCDType*> m_randcDtypes;  // RandC data type deduplication
+    // The cycles of the randc members of unpacked structs, see newStructRandcStmtsp: of each
+    // member, in each variable randomized, with the counter of the positions of its instances
+    // in the current randomization of the variable. Only looked up, never iterated.
+    std::map<std::pair<const AstVar*, const AstMemberDType*>, AstVar*> m_structRandcVars;
+    const AstVar* m_structRandcRootp = nullptr;  // Variable whose members are randomized
+    std::vector<std::pair<AstVar*, AstVar*>>* m_structRandcPosps = nullptr;  // Cycles, counter
     // The class-static cycle state of each static randc variable
     std::unordered_map<const AstVar*, AstVar*> m_staticRandcVars;
     bool m_hasStaticRandc = false;  // The design has a static randc variable
@@ -4086,6 +4092,141 @@ class RandomizeVisitor final : public VNVisitor {
         return pair.first->second;
     }
 
+    // Whether memberp, of an unpacked struct, is randc and cycles: as for a randc variable, the
+    // implemented cycles have at most 32 bits (see newRandcVarsp); a wider one is rand
+    static bool isCyclingMember(AstMemberDType* const memberp) {
+        if (!memberp->rand().isRandC()) return false;
+        AstNodeDType* const dtypep = RandomizeUtil::arrayElementDTypep(memberp->subDTypep());
+        return VN_IS(dtypep->skipRefToEnump(true), EnumDType)
+               || dtypep->skipRefp()->width() <= VL_IDATASIZE;
+    }
+    // The number of values of a randc variable or element of type dtypep, an enum or integral
+    static uint64_t randcValues(AstNodeDType* const dtypep) {
+        if (const AstEnumDType* const enumDtp = VN_CAST(dtypep->skipRefToEnump(true), EnumDType)) {
+            return static_cast<uint64_t>(enumDtp->itemCount());
+        }
+        return 1ULL << dtypep->skipRefp()->width();
+    }
+    // Statements randomizing exprp, randc member memberp of an unpacked struct, or each element
+    // of it if an array, by a cycle for each instance of the member (IEEE 1800-2023 18.4): of
+    // the variable randomized, m_structRandcRootp, whose instances are numbered in the order they
+    // are randomized, by a counter starting at 0 in each randomization of the variable. With
+    // stdrandp, of a std::randomize() call, m_structRandcRootp its result, whose cycles are
+    // static: the arguments may be automatic, and IEEE 1800-2023 18.12 has no other state.
+    AstNodeStmt* newStructRandcStmtsp(FileLine* const fl, AstNodeExpr* const exprp,
+                                      AstMemberDType* const memberp, AstVar* const outputVarp,
+                                      AstVar* const stdrandp = nullptr) {
+        // Only class handles are randomized in this pass (see newRandStmtsp)
+        if (m_handlesOnly) return nullptr;
+        AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(memberp->subDTypep());
+        const auto pair
+            = m_structRandcVars.emplace(std::make_pair(m_structRandcRootp, memberp), nullptr);
+        if (pair.second) {
+            AstVar* const cyclesp = new AstVar{
+                fl, stdrandp ? VVarType::MODULETEMP : VVarType::MEMBER,
+                m_uniqueNames.get(m_structRandcRootp->name() + "__Vrandc_" + memberp->name()),
+                findVlRandCDType(fl, randcValues(elemDtp), true)};
+            cyclesp->isInternal(true);
+            if (AstClass* const classp = VN_CAST(m_modp, Class)) {
+                if (stdrandp) {
+                    // V3Class moves it to the class package
+                    cyclesp->lifetime(VLifetime::STATIC_EXPLICIT);
+                    cyclesp->user2p(classp);
+                }
+                classp->addMembersp(cyclesp);
+            } else {
+                m_modp->addStmtsp(cyclesp);
+            }
+            pair.first->second = cyclesp;
+        }
+        AstVar* const cyclesp = pair.first->second;
+        AstVar* posp = nullptr;
+        for (const auto& itr : *m_structRandcPosps) {
+            if (itr.first == cyclesp) posp = itr.second;
+        }
+        if (!posp) {
+            posp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VrandcPos"),
+                              elemDtp->findBasicDType(VBasicDTypeKwd::UINT64)};
+            posp->funcLocal(true);
+            posp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            m_structRandcPosps->emplace_back(cyclesp, posp);
+        }
+        const auto newDrawp = [&](AstNodeExpr* const elemp) {
+            AstNodeStmt* const stmtsp
+                = stdrandp
+                      ? newStdRandcStmtsp(fl, elemp, elemDtp, cyclesp, posp, stdrandp, outputVarp)
+                      : newRandStmtsp(fl, elemp, cyclesp, outputVarp, 0, nullptr, true,
+                                      new AstVarRef{fl, posp, VAccess::READ});
+            stmtsp->addNext(new AstAssign{fl, new AstVarRef{fl, posp, VAccess::WRITE},
+                                          new AstAdd{fl, new AstVarRef{fl, posp, VAccess::READ},
+                                                     new AstConst{fl, AstConst::Unsized64{}, 1}}});
+            return stmtsp;
+        };
+        AstNodeDType* const dtypep = memberp->subDTypep()->skipRefp();
+        if (!dtypep->isNonPackedArray()) return newDrawp(exprp);
+        return createArrayForeachLoop(fl, dtypep, exprp, newDrawp);
+    }
+    // The generator keeping the solver randc cycles of std::randomize() call nodep, static as
+    // the cycles of its basic randomization (see newStructRandcStmtsp)
+    AstVar* newStdRandcHistoryp(FileLine* const fl, const AstNodeFTaskRef* const nodep) {
+        AstVar* const varp
+            = new AstVar{fl, VVarType::MODULETEMP, m_uniqueNames.get("__Vrandc_history_std"),
+                         nodep->findBasicDType(VBasicDTypeKwd::RANDOM_GENERATOR)};
+        varp->isInternal(true);
+        if (AstClass* const classp = VN_CAST(m_modp, Class)) {
+            // V3Class moves it to the class package
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            varp->user2p(classp);
+            classp->addMembersp(varp);
+        } else {
+            m_modp->addStmtsp(varp);
+        }
+        return varp;
+    }
+    // Statement continuing the randc cycles of generator fromGenp in generator toGenp
+    static AstNodeStmt* newRandcHistoryFromp(FileLine* const fl, AstVar* const toGenp,
+                                             AstVar* const fromGenp) {
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl,
+            new AstVarRef{fl, VN_CAST(toGenp->user2p(), NodeModule), toGenp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_RANDC_HISTORY_FROM,
+            new AstVarRef{fl, VN_CAST(fromGenp->user2p(), NodeModule), fromGenp, VAccess::READ}};
+        callp->dtypeSetVoid();
+        return callp->makeStmt();
+    }
+    // Statement setting exprp, of type dtypep, from its cycle at the position in posp in cyclesp,
+    // by the std::randomize() generator stdrandp; an enum gets the value at that index
+    AstNodeStmt* newStdRandcStmtsp(FileLine* const fl, AstNodeExpr* const exprp,
+                                   AstNodeDType* const dtypep, AstVar* const cyclesp,
+                                   AstVar* const posp, AstVar* const stdrandp,
+                                   AstVar* const fvarp) {
+        AstEnumDType* const enumDtp = VN_CAST(dtypep->skipRefToEnump(true), EnumDType);
+        AstVar* idxVarp = nullptr;
+        if (enumDtp) {
+            idxVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__VenumIdx"),
+                                 exprp->findUInt32DType()};
+            idxVarp->funcLocal(true);
+            idxVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        }
+        AstCMethodHard* const callp
+            = new AstCMethodHard{fl, new AstVarRef{fl, stdrandp, VAccess::READWRITE},
+                                 VCMethod::RANDOMIZER_BASIC_STD_RANDC,
+                                 enumDtp ? new AstVarRef{fl, idxVarp, VAccess::READWRITE} : exprp};
+        callp->addPinsp(new AstVarRef{fl, VN_CAST(cyclesp->user2p(), NodeModule), cyclesp,
+                                      VAccess::READWRITE});
+        callp->addPinsp(new AstVarRef{fl, posp, VAccess::READ});
+        callp->dtypeSetBit();
+        AstNodeStmt* const stmtsp
+            = new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE},
+                            new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, callp}};
+        if (!enumDtp) return stmtsp;
+        stmtsp->addNext(new AstAssign{fl, exprp,
+                                      new AstArraySel{fl, enumValueTabRefp(enumDtp),
+                                                      new AstVarRef{fl, idxVarp, VAccess::READ}}});
+        AstBegin* const beginp = new AstBegin{fl, "", stmtsp, false};
+        beginp->addDeclsp(idxVarp);
+        return beginp;
+    }
     AstVar* newRandcVarsp(AstVar* const varp, AstClass* const classp, AstClass* const varClassp) {
         // Might be called multiple times on same var, if var is referenced in class extends,
         // If so, each is randomized separately, so the select lands in the extending class
@@ -4102,8 +4243,8 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeDType* elemDtp = varp->dtypep();
         while (elemDtp->skipRefp()->isNonPackedArray()) elemDtp = elemDtp->skipRefp()->subDTypep();
         uint64_t items = 0;
-        if (AstEnumDType* const enumDtp = VN_CAST(elemDtp->skipRefToEnump(true), EnumDType)) {
-            items = static_cast<uint64_t>(enumDtp->itemCount());
+        if (VN_IS(elemDtp->skipRefToEnump(true), EnumDType)) {
+            items = randcValues(elemDtp);
         } else if (AstBasicDType* const basicp = elemDtp->skipRefp()->basicp()) {
             if (basicp->width() > 32) {
                 // Real/chandle/string/event are rejected by type upstream already;
@@ -4115,7 +4256,7 @@ class RandomizeVisitor final : public VNVisitor {
                 varp->rand(VRandAttr::RAND);
                 return nullptr;
             }
-            items = 1ULL << basicp->width();
+            items = randcValues(elemDtp);
         } else if (AstStructDType* const dtp = VN_CAST(elemDtp->skipRefp(), StructDType)) {
             UASSERT_OBJ(!dtp->packed(), dtp, "skipRef should have hidden packed before got here");
             dtp->v3error("Unpacked structs shall not be declared as randc"
@@ -4233,8 +4374,10 @@ class RandomizeVisitor final : public VNVisitor {
                 if (!memberp->rand().isRandomizable()) continue;
                 AstStructSel* const selp = new AstStructSel{fl, exprp->cloneTree(false), memberp};
                 selp->dtypep(memberp->subDTypep());
-                stmtsp = AstNode::addNextNull(stmtsp,
-                                              newBasicStdRandStmtsp(fl, stdrandp, fvarp, selp));
+                stmtsp = AstNode::addNextNull(
+                    stmtsp, isCyclingMember(memberp) && m_structRandcPosps
+                                ? newStructRandcStmtsp(fl, selp, memberp, fvarp, stdrandp)
+                                : newBasicStdRandStmtsp(fl, stdrandp, fvarp, selp));
             }
             VL_DO_DANGLING(exprp->deleteTree(), exprp);
             return stmtsp;
@@ -4385,6 +4528,12 @@ class RandomizeVisitor final : public VNVisitor {
     AstNodeStmt* newMemberRandStmtsp(FileLine* fl, AstVar* memberVarp, AstVarRef* refp,
                                      AstVar* randcVarp, AstVar* const outputVarp) {
         AstVar* const modeVarp = elemModeVarp(memberVarp);
+        VL_RESTORER(m_structRandcRootp);
+        VL_RESTORER(m_structRandcPosps);
+        std::vector<std::pair<AstVar*, AstVar*>> structRandcPosps;
+        m_structRandcRootp = memberVarp;
+        // A static variable is shared by the objects of its class, whose cycles are not kept
+        m_structRandcPosps = memberVarp->lifetime().isStatic() ? nullptr : &structRandcPosps;
         AstNodeStmt* stmtp;
         if (modeVarp && randcVarp) {
             stmtp = newRandcArrayStmtsp(fl, memberVarp->dtypep()->skipRefp(), refp, randcVarp,
@@ -4398,7 +4547,17 @@ class RandomizeVisitor final : public VNVisitor {
             stmtp = newRandStmtsp(fl, refp, randcVarp, outputVarp);
         }
         if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
-        return stmtp;
+        // The counters newStructRandcStmtsp added through m_structRandcPosps
+        if (!m_structRandcPosps || m_structRandcPosps->empty()) return stmtp;
+        // The counters of the instances of randc struct members start at 0 in each call
+        AstBegin* const beginp = new AstBegin{fl, "", nullptr, false};
+        for (const auto& itr : *m_structRandcPosps) {
+            beginp->addDeclsp(itr.second);
+            beginp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, itr.second, VAccess::WRITE},
+                                            new AstConst{fl, AstConst::Unsized64{}, 0}});
+        }
+        beginp->addStmtsp(stmtp);
+        return beginp;
     }
     // randcKeyp: the key of the cycle in randcVarp of an element of a randc array, consumed
     AstNodeStmt* newRandStmtsp(FileLine* fl, AstNodeExpr* exprp, AstVar* randcVarp,
@@ -4425,7 +4584,9 @@ class RandomizeVisitor final : public VNVisitor {
                     // randomized if its own declaration carries rand/randc.
                     AstStructSel* structSelp
                         = new AstStructSel{fl, exprp->cloneTree(false), smemberp};
-                    randp = newRandStmtsp(fl, structSelp, nullptr, outputVarp);
+                    randp = isCyclingMember(smemberp) && m_structRandcPosps
+                                ? newStructRandcStmtsp(fl, structSelp, smemberp, outputVarp)
+                                : newRandStmtsp(fl, structSelp, nullptr, outputVarp);
                     // A nested struct's members select their own copies
                     if (!structSelp->backp()) VL_DO_DANGLING(pushDeletep(structSelp), structSelp);
                 }
@@ -7299,6 +7460,11 @@ class RandomizeVisitor final : public VNVisitor {
             // any basic randomization, and restore them if the solver fails.
             AstNodeStmt* restoreStmtsp = nullptr;
             AstNodeStmt* basicStmtsp = nullptr;
+            VL_RESTORER(m_structRandcRootp);
+            VL_RESTORER(m_structRandcPosps);
+            std::vector<std::pair<AstVar*, AstVar*>> structRandcPosps;
+            m_structRandcRootp = randomizeFuncp->fvarp();
+            m_structRandcPosps = &structRandcPosps;
             for (const AstArg* const argp : nodep->argspList()) {
                 AstNodeExpr* const exprp = argp->exprp();
                 AstVar* const refvarp
@@ -7345,6 +7511,17 @@ class RandomizeVisitor final : public VNVisitor {
                         nodep->fileline(), stdrandp, randomizeFuncp->fvarp(),
                         new AstVarRef{exprp->fileline(), refvarp, VAccess::READWRITE}));
             }
+            // The counters of the instances of randc struct members start at 0 in each call;
+            // newStructRandcStmtsp added them through m_structRandcPosps
+            const bool hasStructRandc = !m_structRandcPosps->empty();
+            for (const auto& itr : *m_structRandcPosps) {
+                randomizeFuncp->addDeclsp(itr.second);
+                randomizeFuncp->addStmtsp(
+                    new AstAssign{nodep->fileline(),
+                                  new AstVarRef{nodep->fileline(), itr.second, VAccess::WRITE},
+                                  new AstConst{nodep->fileline(), AstConst::Unsized64{}, 0}});
+            }
+            m_structRandcPosps = nullptr;
             if (basicStmtsp) randomizeFuncp->addStmtsp(basicStmtsp);
             if (withp) {
                 FileLine* const fl = nodep->fileline();
@@ -7356,11 +7533,24 @@ class RandomizeVisitor final : public VNVisitor {
                         return newBasicStdRandStmtsp(fl, stdrandp, okVarp, exprp);
                     });
                 AstVar* const fvarp = randomizeFuncp->fvarp();
+                // The solver cycles of the randc struct members the call solves continue
+                // across its calls, in a generator of the call, as their basic cycles do
+                AstVar* const randcHistoryp
+                    = hasStructRandc ? newStdRandcHistoryp(fl, nodep) : nullptr;
+                if (randcHistoryp) {
+                    randomizeFuncp->addStmtsp(newRandcHistoryFromp(fl, stdrandp, randcHistoryp));
+                }
                 AstNodeExpr* const andExprp
                     = new AstAnd{fl, new AstVarRef{fl, fvarp, VAccess::READ}, solverCallp};
                 randomizeFuncp->addStmtsp(
                     new AstAssign{fl, new AstVarRef{fl, fvarp, VAccess::WRITE}, andExprp});
                 m_solverp->finishStdRandomizeWith(randomizeFuncp, stdrandp);
+                // A failed call leaves the cycles alone
+                if (randcHistoryp) {
+                    randomizeFuncp->addStmtsp(
+                        new AstIf{fl, new AstVarRef{fl, fvarp, VAccess::READ},
+                                  newRandcHistoryFromp(fl, randcHistoryp, stdrandp)});
+                }
                 if (restoreStmtsp) {
                     randomizeFuncp->addStmtsp(
                         new AstIf{fl, new AstLogNot{fl, new AstVarRef{fl, fvarp, VAccess::READ}},
