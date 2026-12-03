@@ -380,7 +380,7 @@ class WidthVisitor final : public VNVisitor {
     V3TaskConnectState m_taskConnectState;  // State to cache V3Task::taskConnects
     WidthVP* m_vup = nullptr;  // Current node state
     bool m_underFork = false;  // Visiting under a fork
-    bool m_underCast = false;  // Visiting the expression of a size or integral type cast
+    bool m_underCast = false;  // Visiting a cast's expression or a production argument
     bool m_underSExpr = false;  // Visiting under a sequence expression
     bool m_underPackedArray = false;  // Visiting under a AstPackArrayDType
     bool m_underMemberRef = false;  // Viting under a MemberRef
@@ -8210,6 +8210,31 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->weightp()) iterateCheckUInt32(nodep, "weight", nodep->weightp(), BOTH);
         userIterateAndNext(nodep->prodlistsp(), nullptr);
         userIterateAndNext(nodep->weightStmtsp(), nullptr);
+    }
+    void visit(AstRSProdItem* nodep) override {
+        // Input arguments convert to their formals (IEEE 1800-2023 18.17.7) without conversion
+        // warnings
+        std::unordered_set<const AstArg*> convertedps;
+        for (const V3TaskConnect& tconnect : V3Task::taskConnects(nodep)) {
+            AstVar* const portp = tconnect.first;
+            AstArg* const argp = tconnect.second;
+            if (!argp || !argp->exprp() || portp->isWritable()) continue;
+            if (!portp->didWidth()) userIterate(portp, nullptr);
+            AstNodeDType* const portDTypep = portp->dtypep()->skipRefToEnump();
+            VL_RESTORER(m_underCast);
+            m_underCast = true;
+            FileLine* const flp = new FileLine{argp->exprp()->fileline()};
+            flp->warnOff(V3ErrorCode::REALCVT, true);
+            argp->exprp()->fileline(flp);
+            userIterate(argp->exprp(), WidthVP{portDTypep, PRELIM}.p());
+            iterateCheckAssign(nodep, "Function Argument", argp->exprp(), FINAL, portDTypep);
+            convertedps.emplace(argp);
+        }
+        for (AstArg* const argp : nodep->argspList()) {
+            if (!convertedps.count(argp)) {
+                userIterateAndNext(argp->exprp(), WidthVP{SELF, BOTH}.p());
+            }
+        }
     }
 
     void visit(AstRelease* nodep) override {
