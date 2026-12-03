@@ -90,6 +90,13 @@ module t;
   always_comb begin
     b11 <= #1 a;
   end
+  event e_comb;
+  task t_fire_later();
+    ->> #1 e_comb;
+  endtask
+  always_comb begin
+    t_fire_later();
+  end
   always_comb begin : blk_disabled
     t_no_timing(b15);  // A task call, so the disable makes a process of the block
   end
