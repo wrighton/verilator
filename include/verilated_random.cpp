@@ -3783,6 +3783,13 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         if (it != unguarded.end() && it->second.width == width) return it->second.ranges;
         return FastRanges{{0, VL_MASK_Q(width), 1, 1}};
     };
+    // The scalars of rand_mode off
+    std::unordered_set<const void*> frozen;
+    for (const auto& var : m_vars) {
+        if (!var.second->dimension() && isFrozenVar(var.first, *var.second)) {
+            frozen.emplace(var.second->datap(0));
+        }
+    }
     // The dist of each variable dists constrain, if one (see fast_dist_pick), else nullptr
     std::unordered_map<const void*, const FastConstraint*> dists;
     for (const FastConstraint& constraint : m_fastConstraints) {
@@ -3808,6 +3815,15 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
             }
         }
         const auto widthIt = selp ? scalarWidths.find(selp->datap) : scalarWidths.end();
+        // A selector of rand_mode off keeps its value (IEEE 1800-2023 18.8), which takes its
+        // branch
+        if (selp && single && widthIt == scalarWidths.end() && selp->width < VL_QUADSIZE
+            && frozen.count(selp->datap)) {
+            tiedr[selp->datap]
+                = readVarValueU64(selp->datap, selp->width) & VL_MASK_Q(selp->width);
+            begin = end;
+            continue;
+        }
         if (!selp || !single || widthIt == scalarWidths.end() || widthIt->second != selp->width
             || selp->width == VL_QUADSIZE || tiedr.count(selp->datap)) {
             // Else no branch is taken, and none of its targets applies
