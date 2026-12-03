@@ -2035,6 +2035,8 @@ private:
         }
         return condp;
     }
+
+public:
     // Whether an operand of 'or' is a property rather than a sequence (IEEE 1800-2023 16.12)
     static bool isPropertyOperand(const AstNode* const nodep) {
         return nodep->exists([](const AstNodeExpr* const np) {
@@ -2044,6 +2046,8 @@ private:
                    || (notp && hasMultiCycleExpr(notp->lhsp()));
         });
     }
+
+private:
     // Describe an asserted 'or' that buildFixedSeqOrProp does not handle
     static std::string orUnsupportedContext(AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                             bool wantBoolLeaf) {
@@ -5620,6 +5624,8 @@ class SvaNfaLowering final {
         // The ends of the operands of an 'and' the walk of runMatchItemsOnce does not reach, with
         // their final conditions with their match items, owned, see runLinkItems
         std::vector<std::pair<const SvaStateVertex*, AstNodeExpr*>> andItems{};
+        // The sources of the Links whose match items runLinkItems runs, which read their state
+        std::vector<const SvaStateVertex*> linkItemSrcps{};
         bool itemsOnly = false;  // See m_itemsOnly
         // A cover sequence's count of matches runs the match items of its final condition,
         // see hasOperandMatchItems
@@ -8522,6 +8528,8 @@ private:
         for (const SvaStateVertex* const vtxp : c.graph.m_vacuousVertices) {
             pinned[vtxp->color()] = true;
         }
+        // Of a vertex after an unbounded delay too, which its Links would otherwise fold
+        for (const SvaStateVertex* const vtxp : c.linkItemSrcps) pinned[vtxp->color()] = true;
         for (const V3GraphVertex& vtxr : c.graph.m_graph.vertices()) {
             const SvaStateVertex* const vtxp = static_cast<const SvaStateVertex*>(&vtxr);
             if (c.trackAntecedentEnd && vtxp->m_isAntecedent) pinned[vtxp->color()] = true;
@@ -9382,6 +9390,7 @@ public:
                         continue;
                     }
                     linkItems.emplace_back(tedger.fromVtxp(), tedger.m_condp);
+                    c.linkItemSrcps.push_back(tedger.fromVtxp());
                     tedger.m_condp = withoutMatchItemsp(tedger.m_condp);
                 }
             }
@@ -13816,25 +13825,74 @@ class AssertNfaVisitor final : public VNVisitor {
         return any && !other;
     }
     enum class ItemsLowering : uint8_t { NONE, LOWERED, ERRORED };
+    // Whether nodep has an 'and' of sequences at the end of the property with match items, see
+    // tailAndsAsOrs
+    static bool hasTailAndItems(const AstNodeExpr* nodep) {
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return hasTailAndItems(implp->rhsp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            return hasTailAndItems(sexprp->exprp());
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return hasTailAndItems(orp->lhsp()) || hasTailAndItems(orp->rhsp());
+        }
+        if (const AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            return !andp->propertyControl() && !SvaNfaBuilder::isPropertyOperand(andp)
+                   && andp->exists([](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
+        }
+        return false;
+    }
+    // nodep, owned, or the node replacing it: its 'and' of sequences at the end of the
+    // property, whose match nothing after it takes, as the 'or' of its operands, for their
+    // match items only, which run at the end points of their operand also where the other
+    // operand fails (IEEE 1800-2023 16.11)
+    static AstNodeExpr* tailAndsAsOrs(AstNodeExpr* nodep) {
+        if (AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            tailAndsAsOrs(implp->rhsp());
+        } else if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            tailAndsAsOrs(sexprp->exprp());
+        } else if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            tailAndsAsOrs(orp->lhsp());
+            tailAndsAsOrs(orp->rhsp());
+        } else if (AstSAnd* const andp = VN_CAST(nodep, SAnd)) {
+            if (andp->propertyControl() || SvaNfaBuilder::isPropertyOperand(andp)) return nodep;
+            tailAndsAsOrs(andp->lhsp());
+            tailAndsAsOrs(andp->rhsp());
+            AstSOr* const newp = new AstSOr{andp->fileline(), andp->lhsp()->unlinkFrBack(),
+                                            andp->rhsp()->unlinkFrBack()};
+            newp->dtypeFrom(andp);
+            if (andp->backp()) andp->replaceWith(newp);
+            VL_DO_DANGLING(andp->deleteTree(), andp);
+            return newp;
+        }
+        return nodep;
+    }
     // Lower the property of assertp for its sequence match items only, the automaton of its
     // attempts running them (see SvaNfaLowering::runMatchItemsOnce), its outputs unused, as the
-    // lowering per attempt computes them. As in the merged automaton, the match items of an
-    // operand of an asserted 'or', or of an 'and' of operands of fixed lengths, run only while
-    // the attempt is undecided: not those of an operand of an 'or' whose other operand has
-    // matched, nor of an 'and' whose other operand has failed, though IEEE 1800-2023 16.11 runs
-    // them at each end point of their subsequence (a limit)
+    // lowering per attempt computes them. The match items of an operand of an 'or', or of an
+    // 'and' at the end of the property, run at each end point of their subsequence (IEEE
+    // 1800-2023 16.11), also after the attempt is decided: of an 'or' whose other operand has
+    // matched, or of an 'and' whose other operand has failed
     ItemsLowering lowerMatchItemsOnly(AstNodeCoverOrAssert* assertp, AstSenTree* senTreep,
                                       AstNodeExpr* disableExprp) {
         FileLine* const flp = assertp->fileline();
-        AstNodeExpr* const bodyp
-            = VN_AS(assertp->propp(), PropSpec)->propp()->cloneTreePure(false);
+        AstNodeExpr* bodyp = VN_AS(assertp->propp(), PropSpec)->propp()->cloneTreePure(false);
         // The copies of a match item the builder makes are told from those of others by it
         tagMatchItems(bodyp);
+        bodyp = tailAndsAsOrs(bodyp);
         const PropertyParts parts = decomposeProperty(bodyp);
         SvaGraph graph;
-        SvaNfaBuilder builder{graph, m_modp, m_propTempNames,
-                              false, false,  VN_IS(assertp, Cover),
-                              false, false,  false};
+        // Of an assertion too, an 'or' whose operand matched goes on with its other operands, as
+        // of a cover, as the outcomes are not used; but not with a match item in a repetition
+        // range, which the builder of a cover leaves in combinational logic its calls change
+        const bool asCover = VN_IS(assertp, Cover) || !bodyp->exists([](const AstSConsRep* repp) {
+            return repp->maxCountp() && repp->exprp()->exists([](const AstExprStmt* itemp) {
+                return itemp->matchItems();
+            });
+        });
+        SvaNfaBuilder builder{graph,   m_modp, m_propTempNames, false, false,
+                              asCover, false,  false,           false};
         const BuildResult result = buildAssertionGraph(builder, graph, parts.seqExprp, parts, flp);
         if (!result.valid()) {
             VL_DO_DANGLING(pushDeletep(bodyp), bodyp);
@@ -14127,13 +14185,22 @@ class AssertNfaVisitor final : public VNVisitor {
             && callMatchItemsOnly(propp->propp())) {
             AstNodeExpr* const freep = withoutMatchItemsp(propp->propp()->cloneTreePure(false));
             attemptTreep = attemptTree(assertp, freep, attemptErrored, m_passOverLimit);
-            const ItemsLowering items = attemptTreep
+            // Also of an 'and' at the end of the property with match items, which the merged
+            // automaton runs only while the 'and' is undecided, the outcomes the merged
+            // automaton computes without them
+            const bool tailAnd
+                = !attemptTreep && !attemptErrored && hasTailAndItems(propp->propp());
+            const ItemsLowering items = attemptTreep || tailAnd
                                             ? lowerMatchItemsOnly(assertp, senTreep, disableExprp)
                                             : ItemsLowering::NONE;
             if (items == ItemsLowering::LOWERED) {
                 AstNodeExpr* const oldp = propp->propp();
                 oldp->replaceWith(freep);
                 VL_DO_DANGLING(pushDeletep(oldp), oldp);
+                // The outcomes are lowered from the property without its match items
+                parts = decomposeProperty(propp);
+                seqBodyp = parts.seqExprp;
+                while (AstLogNot* const notp = propertyNotp(seqBodyp)) seqBodyp = notp->lhsp();
             } else {
                 attemptTreep.reset();
                 VL_DO_DANGLING(freep->deleteTree(), freep);
