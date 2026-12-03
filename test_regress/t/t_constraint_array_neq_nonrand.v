@@ -456,7 +456,8 @@ class frame_randmode_off_randidx;
   endfunction
 endclass
 
-// Frozen queue rows the frozen table cannot follow: randomize() fails.
+// Frozen queue rows, compared element by element, each from a table of the
+// frozen elements.
 class frame_randmode_off_queue_rows;
   rand bit [7:0] frame[2];
   rand bit [7:0] target[$][2];
@@ -1080,7 +1081,9 @@ module t;
     rmodeq_obj = new;
     rmodeq_obj.target.rand_mode(0);
     randomize_result = rmodeq_obj.randomize();
-    `checkd(randomize_result, 0);
+    `checkd(randomize_result, 1);
+    `checkd(rmodeq_obj.frame[0], 8'hab);
+    `checkd(rmodeq_obj.frame[1], 8'hcd);
 
     rmodequ_obj = new;
     rmodequ_obj.target.rand_mode(0);
