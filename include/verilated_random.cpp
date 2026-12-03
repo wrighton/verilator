@@ -1579,6 +1579,11 @@ size_t VlRandomizerState::hashConstraints(const std::vector<std::string>& extras
         h ^= std::hash<std::string>{}(elem.first.first) + 0x9e3779b9 + (h << 6) + (h >> 2);
         h ^= std::hash<int>{}(elem.first.second) + 0x9e3779b9 + (h << 6) + (h >> 2);
     }
+    // The reads through non-rand class handles, whose values and storage are not in the text
+    for (const Candidate& cand : m_candidates) {
+        h ^= std::hash<std::string>{}(cand.value) + 0x9e3779b9 + (h << 6) + (h >> 2);
+        h ^= std::hash<const void*>{}(cand.datap) + 0x9e3779b9 + (h << 6) + (h >> 2);
+    }
     return h;
 }
 
@@ -1603,10 +1608,19 @@ void VlRandomizerState::restartChangedRandc(const std::vector<std::string>& extr
     // element, so only which constraints name the array tells that those on an element changed.
     // In name order, so that each var combines those of its names in one order.
     std::map<std::string, std::pair<size_t, size_t>> nameHashes;
+    // Of each constraint, the reads through non-rand class handles it has (see candidate()),
+    // as their values and storage are not in its text
+    std::vector<size_t> candidateHashes(m_constraints.size(), 0);
+    for (const Candidate& cand : m_candidates) {
+        if (cand.constraint >= candidateHashes.size()) continue;
+        mix(candidateHashes[cand.constraint], std::hash<std::string>{}(cand.value));
+        mix(candidateHashes[cand.constraint], std::hash<const void*>{}(cand.datap));
+    }
     for (size_t i = 0; i < m_constraints.size(); ++i) {
         const size_t beginj = i ? m_constraintVarEnds[i - 1] : 0;
         size_t textHash = std::hash<std::string>{}(m_constraints[i]);
         mix(textHash, m_constraintTablesHash[i]);
+        mix(textHash, candidateHashes[i]);
         size_t namesHash = 0;
         for (size_t j = beginj; j < m_constraintVarEnds[i]; ++j) {
             mix(namesHash, std::hash<std::string>{}(m_constraintVarNames[j]));
@@ -3016,6 +3030,15 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
             os << "(assert (= " << pair.first->second->name() << ' ' << var.first << "))\n";
         }
     }
+    // The reads through non-rand class handles: of the variable for the same storage, unless
+    // its rand_mode is off, else of the value read (see candidate())
+    for (const Candidate& cand : m_candidates) {
+        const auto it = scalars.find(cand.datap);
+        const bool random = it != scalars.end() && it->second->width() == cand.width
+                            && !isFrozenVar(it->second->name(), *it->second);
+        os << "(define-fun " << cand.name << " () (_ BitVec " << cand.width << ") "
+           << (random ? it->second->name() : cand.value) << ")\n";
+    }
     // After the variables, which a table may read
     for (size_t j = 0; j < m_tables.size(); ++j) {
         os << "(define-fun " << m_tableNames[j] << ' ' << m_tableHeads[j] << m_tables[j] << ")\n";
@@ -3103,8 +3126,11 @@ std::string VlRandomizerState::table_end(const std::string& otherwise) {
     return m_tableNames.back();
 }
 
-void VlRandomizerState::table_prefix_from(VlRandomizerState& into) {
-    m_tablePrefix = into.m_tablePrefix + '.' + std::to_string(into.m_tablesMerged++);
+void VlRandomizerState::nested_into(VlRandomizerState& into, const std::string& path) {
+    VlRandomizerState& rootr = into.m_nestedIntop ? *into.m_nestedIntop : into;
+    m_tablePrefix = rootr.m_tablePrefix + '.' + std::to_string(rootr.m_tablesMerged++);
+    m_nestedPath = into.m_nestedIntop ? into.m_nestedPath + '.' + path : path;
+    m_nestedIntop = &rootr;
 }
 
 void VlRandomizerState::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
@@ -5068,12 +5094,19 @@ void VlRandomizerState::set_nested_busy(bool flag) {
 }
 
 void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::string& path) {
+    // Into the randomizer all objects of the solve merge into, see nested_into
+    if (m_nestedIntop) {
+        m_nestedIntop->merge_nested(from, m_nestedPath + '.' + path);
+        return;
+    }
     m_fastDisabled = true;  // The merged constraints are solved, not sampled
     auto& nested = m_nested[path];
     // The constraints of 'from' are kept as they are, in an SMT let binding the names of its
     // variables to their names here: those registered here for the same storage, else the
     // names prefixed by the path. All its variables are bound, as the names each constraint
-    // records (for randc) are not complete, e.g. not those formatted at runtime.
+    // records (for randc) are not complete, e.g. not those formatted at runtime. They are its
+    // own and those of the objects it reads, as the objects it holds merge here, not into it
+    // (see nested_into), so each object's constraints are bound once.
     std::string bindings;
     std::unordered_map<std::string, std::string> renames;  // Its variable names to names here
     for (const auto& pair : from.m_vars) {
@@ -5098,6 +5131,14 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         const std::string name = "__Vf" + std::to_string(m_freshVars.size());
         m_freshVars.push_back(name);
         bindings += " (" + fresh + " " + name + ")";
+    }
+    // Its reads through non-rand class handles are reads here, resolved when the whole solve
+    // is known (see emitDeclares), never binding or disabling a variable
+    for (const Candidate& cand : from.m_candidates) {
+        std::string name = "__Vq" + std::to_string(m_candidates.size());
+        bindings += " (" + cand.name + " " + name + ")";
+        m_candidates.push_back(Candidate{std::move(name), cand.datap, cand.width, cand.value,
+                                         m_constraints.size() + cand.constraint});
     }
     const std::string letBegin = bindings.empty() ? "" : "(let (" + bindings + ") ";
     const std::string letEnd = bindings.empty() ? "" : ")";
@@ -5199,6 +5240,13 @@ VlRandomizerState::renamedVar(const std::unordered_map<std::string, std::string>
 }
 
 void VlRandomizerState::clear_nested(const std::string& path) {
+    // What was merged for it is in the randomizer all objects of the solve merge into (see
+    // nested_into); the reads through the path are here
+    if (m_nestedIntop) {
+        m_nestedIntop->clear_nested(m_nestedPath + '.' + path);
+        clearNestedReads(path);
+        return;
+    }
     const auto it = m_nested.find(path);
     if (it == m_nested.end()) return;
     for (const std::string& name : it->second.first) {
@@ -5213,11 +5261,16 @@ void VlRandomizerState::clear_nested(const std::string& path) {
     }
     for (const std::string& name : it->second.second) m_disabledVars.erase(name);
     // Before the erase, as 'path' may be the key erased (see clearConstraints)
-    const std::string prefix = path + ".";
+    const std::string pathCopy = path;
     m_nested.erase(it);
-    // So are the holder's own reads through the path, as its handles may hold other objects
-    // now: the holder registers them again with its constraints, after the merges, whose
-    // names they would otherwise give (see set_nested_busy)
+    clearNestedReads(pathCopy);
+}
+
+void VlRandomizerState::clearNestedReads(const std::string& path) {
+    // The holder's own reads through the path, as its handles may hold other objects now: the
+    // holder registers them again with its constraints, after the merges, whose names they
+    // would otherwise give (see set_nested_busy)
+    const std::string prefix = path + ".";
     auto varIt = m_vars.lower_bound(prefix);
     while (varIt != m_vars.end() && varIt->first.compare(0, prefix.size(), prefix) == 0) {
         if (!varIt->second->isArray()) m_nestedNames.erase(varIt->second->datap(0));
@@ -5337,7 +5390,19 @@ void VlRandomizerState::emitChainDefines(std::ostream& os) const {
     }
 }
 
+std::string VlRandomizerState::addCandidate(const void* datap, int width,
+                                            const std::string& value) {
+    // Solved, the constraints read the variable the solve has for it, if any
+    m_fastDisabled = true;
+    std::string name = "__Vq" + std::to_string(m_candidates.size());
+    m_candidates.push_back(Candidate{name, datap, width, value, m_constraints.size()});
+    return name;
+}
+
 void VlRandomizerState::clearConstraints() {
+    m_candidates.clear();
+    m_nestedIntop = nullptr;
+    m_nestedPath.clear();
     for (auto& hidden : m_nativeHidden) m_vars.emplace(std::move(hidden));
     m_nativeHidden.clear();
     m_nativeArrays.clear();
