@@ -11901,6 +11901,13 @@ class SolverSmtLowering final : public V3SolverLowering {
         bool keepSolution = false;  // See lowerClassRandomize
     };
     std::map<const AstClass*, ClassSolve> m_classSolves;  // Per class
+    // The last statement of the setup of the class's constraints in a randomize() function, in
+    // the class's randomizer, where the setup runs once, see addSetupMerges
+    struct SetupEnd final {
+        AstNodeStmt* setupEndp;
+        AstVar* genp;
+    };
+    std::unordered_map<const AstFunc*, SetupEnd> m_setupEnds;
     // The solve lowerStdRandomizeWith added, for finishStdRandomizeWith
     struct StdFuncRounds final {
         AstNodeStmt* firstp = nullptr;  // First statement of the solve
@@ -11984,6 +11991,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     VDouble0 m_statNestedMerges;  // Statistic tracking
     VDouble0 m_statElemSizes;  // Statistic tracking, sizes of elements of arrays solved
     VDouble0 m_statJointSolves;  // Statistic tracking
+    VDouble0 m_statOwnJoins;  // Statistic tracking
     // The task merging an object of a class into a randomizer (see addNestedMergeBody)
     struct NestedMergeTask final {
         AstTask* taskp = nullptr;  // The task
@@ -15387,6 +15395,7 @@ public:
         V3Stats::addStatSum("Randomize, Merged rand class handles", m_statNestedMerges);
         V3Stats::addStatSum("Randomize, Solved sizes of elements of arrays", m_statElemSizes);
         V3Stats::addStatSum("Randomize, Joint solves of objects reached twice", m_statJointSolves);
+        V3Stats::addStatSum("Randomize, Own solves joining objects reached twice", m_statOwnJoins);
         for (auto& classEntry : m_gatedMemberPaths) {
             for (auto& pathEntry : classEntry.second)
                 VL_DO_DANGLING(pathEntry.second->deleteTree(), pathEntry.second);
@@ -15733,6 +15742,7 @@ public:
         VL_RESTORER(m_solveClassp);
         m_solveClassp = nodep;
         m_distNum = 0;
+        m_setupEnds.erase(randomizep);
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* beginValp = nullptr;
         bool sizePhase = false;  // Sizes are solved and arrays resized before the final solve
@@ -15951,6 +15961,9 @@ public:
 
             addFrozenSizePins(pinnedArrays, memberArrays, randomizep, genp, randModeVarp);
             if (retained.pinsp) randomizep->addStmtsp(retained.pinsp);
+            if (!ConstraintFuncRounds{classFuncCalls(nodep)}.lastRound()) {
+                m_setupEnds[randomizep] = SetupEnd{lastStmtp(randomizep), genp};
+            }
 
             // A member object array is randomized with the outer object, after its resize
             sizePhase = !sizeArrayVars.empty() || !memberArrays.empty() || !elemSizeArrays.empty();
@@ -16072,7 +16085,30 @@ public:
         }
         m_classSolves[nodep]
             = ClassSolve{sizePhase, roundsFirstp, genp, undoResizep, keepSolution};
+        if (sizePhase) m_setupEnds.erase(randomizep);
         return beginValp;
+    }
+    bool addSetupMerges(AstClass* nodep, AstFunc* randomizep, AstNodeExpr* condp,
+                        const std::function<AstNodeStmt*(AstVar*)>& newMergesp) override {
+        const auto it = m_setupEnds.find(randomizep);
+        if (it == m_setupEnds.end()) {
+            VL_DO_DANGLING(condp->deleteTree(), condp);
+            return false;
+        }
+        const SetupEnd solve = it->second;
+        m_setupEnds.erase(it);
+        ++m_statOwnJoins;
+        FileLine* const fl = nodep->fileline();
+        AstNodeStmt* const stmtsp
+            = newGenMethodp(fl, solve.genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                            new AstConst{fl, AstConst::BitTrue{}})
+                  ->makeStmt();
+        stmtsp->addNext(newMergesp(solve.genp));
+        stmtsp->addNext(newGenMethodp(fl, solve.genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
+                                      new AstConst{fl, AstConst::BitFalse{}})
+                            ->makeStmt());
+        solve.setupEndp->addNextHere(new AstIf{fl, condp, stmtsp});
+        return true;
     }
     void finishClassRandomize(AstClass* nodep, AstFunc* randomizep, AstFunc* basicRandomizep,
                               AstNodeStmt* afterp, AstNodeStmt* failp) override {
@@ -16129,6 +16165,7 @@ public:
                               AstNodeStmt* failp) override {
         VL_RESTORER(m_solveClassp);
         m_solveClassp = classp;
+        m_setupEnds.erase(randomizeFuncp);
         AstVar* const classGenp = SmtUtil::getRandomGenerator(classp);
         StagedFieldGroup& classStaged = stagedFields(classp);
         StagedFieldGroup inlineStaged;
@@ -16774,6 +16811,11 @@ public:
             calls.insert(calls.end(), classCalls.begin(), classCalls.end());
             const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
             calls.insert(calls.end(), newCalls.begin(), newCalls.end());
+            // The class setup runs once, so the objects merged there are merged into the
+            // class's generator before it is copied (see addSetupMerges)
+            if (classSetupCallp && !needsSizePhase && !ConstraintFuncRounds{calls}.lastRound()) {
+                m_setupEnds[randomizeFuncp] = SetupEnd{classSetupCallp, classGenp};
+            }
             addFuncRounds(randomizeFuncp, VN_AS(solveAfterp->nextp(), NodeStmt),
                           classGenp ? classGenp : localGenp, localGenp, retVarp, calls,
                           classGenp ? nullptr : implementConstraintsClear(fl, localGenp));
