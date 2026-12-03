@@ -162,6 +162,22 @@ Options:
    the default would sample without the solver (see
    :vlopt:`-fno-constraint-fast`) are also given to the solver.
 
+   A ``dist`` constraint given to the solver whose weights, bounds and
+   guards read no random variable, and whose class solves in one phase (no
+   ``solve before``, random array size, or function of random arguments),
+   is drawn by its weights against the solver, before the other values are
+   picked: an item by its weight among the items holding a value the other
+   constraints allow, then a value of the item by uniform trials (see
+   :ref:`SystemVerilog 2023 (IEEE 1800-2023) Support` for files of earlier
+   editions). Other ``dist`` constraints keep their bucket drawn before the
+   solve, which other constraints may override. The solver checks a draw
+   takes are limited, as are the values it tries in the item drawn, so a
+   draw that is unusually hard to satisfy may stop early, keeping the item
+   drawn: the constraint still holds, but its values may not follow its
+   weights. :option:`+verilator+debug` reports such a draw. With
+   ``solver``, the draw is still taken, and the other values are left to
+   the solver.
+
    The default sampler can also be specified using the
    :option:`VERILATOR_RAND_SAMPLER` environment variable.
 
