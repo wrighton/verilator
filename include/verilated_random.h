@@ -2042,10 +2042,13 @@ public:
         // Use the indices to access each member via std::get
         const std::vector<std::string> names = obj.memberNames();
         const std::vector<const char*> domains = obj.memberEnumDomains();
+        // A randc member cycles in each instance of the struct (IEEE 1800-2023 18.4.2)
+        const std::vector<int> randcs = obj.memberRandc();
         (void)std::initializer_list<int>{
             (write_var(std::get<I>(obj.getMembers(obj)), obj.memberWidth()[I],
                        (baseName + "." + names[I]).c_str(), obj.memberDimension()[I], randmodeIdx),
-             domains[I] ? enum_domain(baseName + "." + names[I], domains[I]) : void(), 0)...};
+             domains[I] ? enum_domain(baseName + "." + names[I], domains[I]) : void(),
+             randcs[I] ? markRandc(baseName + "." + names[I]) : void(), 0)...};
     }
 
     template <typename T, std::size_t... I>
@@ -2773,6 +2776,12 @@ public:
         for (int exists = value.first(key); exists; exists = value.next(key)) {
             basicStdRandomization(value.atWrite(key), width);
         }
+        return true;
+    }
+    // Randc member of an unpacked struct: the value of its instance 'key' in 'cycles'
+    template <typename T, typename T_Cycles>
+    bool basicStdRandc(T& value, T_Cycles& cycles, uint64_t key) {
+        value = cycles.randomize(m_rng, key);
         return true;
     }
     bool next() { return VlRandomizer::next(m_rng); }

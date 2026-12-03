@@ -4144,8 +4144,8 @@ private:
         if (!structp || structp->packed()) return;
         structp->markConstrainedRand(true);
         for (AstMemberDType* const memberp : structp->memberspList()) {
-            // Non-rand members keep their value. TODO: randc members are solved as
-            // plain rand (uniform); per-member cyclic state is not generated for structs.
+            // Non-rand members keep their value. A randc member cycles by its name in
+            // each instance of the struct (VlRandomizerState::modifyMembers).
             if (!memberp->rand().isRandomizable() || isClassHandleMember(memberp)) continue;
             memberp->markConstrainedRand(true);
             markStructConstrainedRandRecurse(memberp->subDTypep());
