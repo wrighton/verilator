@@ -30,6 +30,7 @@ module t (
   bit_t ldata[4];
   quad_t qdata[4];
   wide_t wdata[4];
+  bit [255:0] wide256;
 
   initial begin
     str0 = "sm";
@@ -87,6 +88,7 @@ module t (
       str1 = "zmedi";
       str2 = "ziggylonglonglongtruncate";
       str3 = "";
+      wide256 = 256'h7a;
     end
     else if (cyc == 2) begin
       bdata[0] = bit_t'(str0);
@@ -123,6 +125,8 @@ module t (
       `checks(wdata[1], "zmedi");
       `checks(wdata[2], "ongtruncate");
       `checks(wdata[3], "");
+      if (!(256'(1'(str0)) != wide256)) $stop;
+      if (256'(7'(str0)) != wide256) $stop;
     end
     //
     else if (cyc == 99) begin
