@@ -3813,6 +3813,12 @@ public:
     }
 };
 
+// Counters of the unique ids of the lowering, shared by its visitors
+struct SolverUniqueIds final {
+    uint32_t m_constraint = 0;  // Of unique constraint calls
+    uint32_t m_member = 0;  // Of members of structs with no rand member (AstMemberDType::solverId)
+};
+
 class ConstraintExprVisitor final : public VNVisitor {
 public:
     struct MemberSizeBindings final {
@@ -3900,7 +3906,7 @@ private:
     const AstArraySel* m_inRangeSelp = nullptr;  // Select already guarded by its range check
     const AstNodeExpr* m_heldSelp = nullptr;  // Select already split by its rand_mode()
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
-    uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
+    SolverUniqueIds* m_uniqueIdsp = nullptr;  // Current ids of unique calls and of members
     VDouble0 m_statUniqueTerms;  // Statistic tracking
     VDouble0 m_statNameCloneNodes;  // Statistic tracking: nodes of member reads cloned to name
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
@@ -4130,6 +4136,28 @@ private:
                 return nullptr;
             }
         }
+    }
+    // Of a struct with no rand or randc member, tell the solver this randomize() names memberp:
+    // as registered for the struct type, it is solved only where named (see
+    // VlRandomizerState::findUnnamedMembers)
+    void nameNoRandMember(FileLine* const fl, AstMemberDType* const memberp) {
+        const AstStructDType* const structp = VN_CAST(memberp->parentp(), StructDType);
+        if (!structp) return;
+        for (const AstMemberDType* const itemp : structp->memberspList()) {
+            if (itemp->rand().isRandomizable()) return;
+        }
+        if (!memberp->solverId()) memberp->solverId(++m_uniqueIdsp->m_member);
+        AstBegin* initp = m_inlineInitBlockp;
+        if (!initp) {
+            UASSERT_OBJ(m_classp, memberp, "Constraint without class or inline block");
+            initp = newInitBlockp(VN_AS(m_memberMap.findMember(m_classp, "new"), NodeFTask));
+        }
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_NAME_MEMBER,
+            new AstConst{fl, AstConst::WidthedValue{}, 32, memberp->solverId()}};
+        callp->dtypeSetVoid();
+        initp->addStmtsp(callp->makeStmt());
     }
     // Whether memberp is a class handle, or an array of them, which the object holding its
     // struct does not solve: its object is randomized by its own randomize() (V3Randomize)
@@ -9455,8 +9483,10 @@ private:
             AstNodeExpr* const fromp = nodep->fromp();
             // The directly-referenced member must reach the solver even when it carries no rand
             // qualifier (the constraint refers to it), but for a class handle
-            if (!isClassHandleMember(nodep->memberp()))
+            if (!isClassHandleMember(nodep->memberp())) {
                 nodep->memberp()->markConstrainedRand(true);
+                nameNoRandMember(nodep->fileline(), nodep->memberp());
+            }
             if (isRandQualifiedPath(fromp)) {
                 markStructConstrainedRandRecurse(fromp->dtypep());
             } else {
@@ -11836,10 +11866,10 @@ private:
             AstCMethodHard* const randUniqueCallp = new AstCMethodHard{
                 fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE, namep};
             randUniqueCallp->dtypep(nodep->findVoidDType());
-            randUniqueCallp->addPinsp(new AstConst{fl, *m_uniqueConstraintIdp});
+            randUniqueCallp->addPinsp(new AstConst{fl, m_uniqueIdsp->m_constraint});
             setupStmtsp = AstNode::addNext(setupStmtsp, new AstStmtExpr{fl, randUniqueCallp});
         }
-        ++(*m_uniqueConstraintIdp);
+        ++m_uniqueIdsp->m_constraint;
         if (setupStmtsp) nodep->addHereThisAsNext(setupStmtsp);
         nodep->unlinkFrBack();
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -12738,7 +12768,7 @@ public:
         AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
         const ElementBounds& elementBounds, const FreeBits& freeBits,
         const MemberSizeBindings& memberSizes, AstNode* nodep, AstBegin* inlineInitp, AstVar* genp,
-        AstVar* randModeVarp, std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        AstVar* randModeVarp, std::set<std::string>& writtenVars, SolverUniqueIds* uniqueIdsp,
         V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
         VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
         AstNodeFTask* prepareConstrainedArraysp = nullptr,
@@ -12768,7 +12798,7 @@ public:
         , m_newWrittenVarsp{newWrittenVarsp}
         , m_sizeConstrainedArraysp{sizeConstrainedArraysp}
         , m_prepareConstrainedArraysp{prepareConstrainedArraysp}
-        , m_uniqueConstraintIdp{uniqueConstraintIdp}
+        , m_uniqueIdsp{uniqueIdsp}
         , m_uniqueNames{uniqueNames}
         , m_stagedFieldsp{stagedFieldsp} {
         iterateAndNextNull(nodep);
@@ -13833,7 +13863,7 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::map<AstClass*, std::map<std::string, AstMemberRef*>> m_gatedMemberPaths;
     // Arrays of member objects, by SMT name, each with its member select
     using MemberArrays = std::map<std::string, const AstMemberRef*>;
-    uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
+    SolverUniqueIds m_uniqueIds;  // Current ids of unique calls and of members
     AstClass* m_solveClassp = nullptr;  // Class whose solve is lowered, naming foreign statics
     // Array size references of each class constraint, in order
     std::unordered_map<const AstConstraint*, std::vector<ConstraintSizeRef>> m_sizeRefs;
@@ -14784,7 +14814,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                               genp,
                               randModeVarp,
                               m_writtenVars,
-                              &m_uniqueConstraintId,
+                              &m_uniqueIds,
                               m_uniqueNames,
                               randomizep,
                               nullptr,
@@ -18132,7 +18162,7 @@ public:
                         genp,
                         randModeVarp,
                         m_writtenVars,
-                        &m_uniqueConstraintId,
+                        &m_uniqueIds,
                         m_uniqueNames,
                         taskp,
                         &sizeArrays,
@@ -18728,7 +18758,7 @@ public:
             localGenp,
             randModeVarp,
             m_writtenVars,
-            &m_uniqueConstraintId,
+            &m_uniqueIds,
             m_uniqueNames,
             nullptr,
             &allSizeArrays,
@@ -19032,7 +19062,7 @@ public:
                                   localGenp,
                                   randModeVarp,
                                   m_writtenVars,
-                                  &m_uniqueConstraintId,
+                                  &m_uniqueIds,
                                   m_uniqueNames,
                                   nullptr,
                                   nullptr,
@@ -19259,7 +19289,7 @@ public:
                                                 stdrandp,
                                                 nullptr,
                                                 m_writtenVars,
-                                                &m_uniqueConstraintId,
+                                                &m_uniqueIds,
                                                 m_uniqueNames,
                                                 nullptr,
                                                 &elemArgs,
@@ -19372,7 +19402,7 @@ public:
                               stdrandp,
                               nullptr,
                               m_writtenVars,
-                              &m_uniqueConstraintId,
+                              &m_uniqueIds,
                               m_uniqueNames,
                               nullptr,
                               nullptr,
