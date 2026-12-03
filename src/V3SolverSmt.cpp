@@ -744,6 +744,55 @@ struct SpreadCoupling final {
     // of every conditional reading it reads, else nullptr: found before any constraint is
     // lowered, by variable, not by conditional node
     std::unordered_map<const AstVar*, const AstVar*> soleSelectors;
+    // Of the rand variables read by a constraint other than in a conditional, those that are
+    // not the array of a foreach read only as the element of each iteration, against
+    // constants, in a hard constraint either described for spreading (see elemDescribed) or a
+    // dist: what the shares of a row chain do not count (see
+    // FastConstraintBuilder::buildRowSpread)
+    std::unordered_set<const AstVar*> elemCoupled;
+    std::unordered_map<const AstVar*, int> elemDists;  // Hard dists of such elements
+    // Whether the item of a foreach, constraining its array's element alone, is described
+    std::function<bool(AstConstraintForeach*, AstConstraintExpr*)> elemDescribed;
+    const ElemRandModes* elemModesp = nullptr;  // Arrays with per-element rand_mode()
+    // Whether an array's element of each iteration of foreachp, the only variable exprp
+    // reads, is all it reads of the array, by the foreach's only index
+    static bool foreachElementOnly(const AstConstraintForeach* foreachp,
+                                   const AstNodeExpr* exprp) {
+        const AstNodeVarRef* const arrayRefp = VN_CAST(foreachp->headerp()->fromp(), NodeVarRef);
+        const AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
+        if (!arrayRefp || !idxVarp || idxVarp->nextp()) return false;
+        // Each reference of the array is selected by the index
+        int refs = 0;
+        int elements = 0;
+        exprp->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->varp() == arrayRefp->varp()) ++refs;
+        });
+        exprp->foreach([&](const AstArraySel* selp) {
+            const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef);
+            if (refp && refp->varp() == arrayRefp->varp()
+                && isForeachIndex(selp->bitp(), idxVarp)) {
+                ++elements;
+            }
+        });
+        return refs == elements;
+    }
+    // Record an item read other than in a conditional, of foreachp if under one
+    void coupleElements(AstNode* itemp, AstConstraintForeach* foreachp) {
+        const std::unordered_set<const AstVar*> varps = randVars(itemp);
+        AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+        const AstNodeVarRef* const arrayRefp
+            = foreachp ? VN_CAST(foreachp->headerp()->fromp(), NodeVarRef) : nullptr;
+        if (exprp && arrayRefp && varps.size() == 1 && varps.count(arrayRefp->varp())
+            && !exprp->isSoft() && !exprp->isDisableSoft()
+            && foreachElementOnly(foreachp, exprp->exprp())) {
+            if (VN_IS(exprp->exprp(), Dist)) {
+                ++elemDists[arrayRefp->varp()];
+                return;
+            }
+            if (elemDescribed && elemDescribed(foreachp, exprp)) { return; }
+        }
+        elemCoupled.insert(varps.begin(), varps.end());
+    }
     // The next branch of the if / else if chain of branchp, else nullptr: an 'else' holding
     // only a conditional reading no rand variable is the last branch, holding that conditional
     static AstConstraintIf* nextBranch(const AstConstraintIf* branchp) {
@@ -777,7 +826,7 @@ struct SpreadCoupling final {
         if (always || varps.size() > 1) coupled.insert(varps.begin(), varps.end());
     }
     // Record the constraint items itemsp, of a constraint or of a foreach in one
-    void addItems(AstNode* itemsp) {
+    void addItems(AstNode* itemsp, AstConstraintForeach* foreachp = nullptr) {
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
                 const AstVar* const selp = chainSelector(ifp);
@@ -786,9 +835,14 @@ struct SpreadCoupling final {
                     const auto pair = soleSelectors.emplace(varp, selp);
                     if (!pair.second && pair.first->second != selp) pair.first->second = nullptr;
                 }
-            } else if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
-                addItems(foreachp->bodyp());
-            } else if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+                continue;
+            }
+            if (AstConstraintForeach* const innerp = VN_CAST(itemp, ConstraintForeach)) {
+                addItems(innerp->bodyp(), innerp);
+                continue;
+            }
+            coupleElements(itemp, foreachp);
+            if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
                 const AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
                 const AstNodeVarRef* const distRefp
                     = distp && !exprp->isSoft() ? VN_CAST(distp->exprp(), NodeVarRef) : nullptr;
@@ -1715,12 +1769,10 @@ private:
     // The descriptions of the items of foreach 'foreachp' over an array of integral elements,
     // own or a member through class handles, that constrain the element of each iteration
     // against constants: targets of spreading only, as a non-native array is solved
-    static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
-                                         V3UniqueNames& names, bool guarded = false,
-                                         bool* allp = nullptr, bool dists = false) {
-        // Whether every item is described, which an early return leaves false
-        if (allp) *allp = false;
-        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+    // Of foreach 'foreachp' over an array of integral elements, own or a member through class
+    // handles, by one index, the element type, else nullptr
+    static const AstNodeDType* spreadArrayElement(const AstConstraintForeach* foreachp) {
+        const AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
         const AstVar* const idxVarp = VN_CAST(foreachp->headerp()->elementsp(), Var);
         if (!idxVarp || idxVarp->nextp()) return nullptr;
         const AstMemberRef* const memberp = VN_CAST(arrayp, MemberRef);
@@ -1733,6 +1785,59 @@ private:
         if (!VN_IS(elemDtp, BasicDType) || !elemDtp->isIntegralOrPacked()
             || elemDtp->width() > VL_QUADSIZE)
             return nullptr;
+        return elemDtp;
+    }
+    // Whether item exprp of such a foreach constrains the element of each iteration, the
+    // only one it reads, against constants, as described by builder, with into rangesr its
+    // ranges, those of a dist whatever their weights
+    static bool describeElementItem(AstConstraintForeach* foreachp, const AstNodeDType* elemDtp,
+                                    AstConstraintExpr* exprp, FastConstraintBuilder& builder,
+                                    Ranges& rangesr) {
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        const AstVar* const idxVarp = VN_AS(foreachp->headerp()->elementsp(), Var);
+        AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
+        builder.m_spreadArrayp = arrayp;
+        builder.m_spreadOnly = true;
+        builder.m_viewWidth = elemDtp->width();
+        builder.m_viewSigned = elemDtp->isSigned();
+        // The element of each iteration, the only one the item reads
+        exprp->exprp()->foreach([&](AstNodeExpr* const nodep) {
+            const AstNodeExpr* fromp = nullptr;
+            const AstNodeExpr* indexp = nullptr;
+            if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
+                fromp = selp->fromp();
+                indexp = selp->bitp();
+            } else if (const AstDynArraySel* const selp = VN_CAST(nodep, DynArraySel)) {
+                fromp = selp->fromp();
+                indexp = selp->bitp();
+            } else if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
+                if (selp->fromBack()) builder.m_supported = false;
+                fromp = selp->fromp();
+                indexp = selp->bitp();
+            }
+            if (!fromp || !fromp->sameTree(arrayp)) return;
+            if (!isForeachIndex(indexp, idxVarp)
+                || (builder.m_targetp && !builder.m_targetp->sameTree(nodep))) {
+                builder.m_supported = false;
+            }
+            builder.m_targetp = nodep;
+        });
+        if (!builder.m_targetp || !builder.m_supported) return false;
+        builder.m_viewp = builder.m_targetp;
+        rangesr = distp ? builder.distribution(distp) : builder.parse(exprp->exprp());
+        return builder.m_supported;
+    }
+    // The descriptions of the items of foreach 'foreachp' over an array of integral elements,
+    // own or a member through class handles, that constrain the element of each iteration
+    // against constants: targets of spreading only, as a non-native array is solved
+    static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
+                                         V3UniqueNames& names, bool guarded = false,
+                                         bool* allp = nullptr, bool dists = false) {
+        // Whether every item is described, which an early return leaves false
+        if (allp) *allp = false;
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        const AstNodeDType* const elemDtp = spreadArrayElement(foreachp);
+        if (!elemDtp) return nullptr;
         AstNodeStmt* stmtsp = nullptr;
         bool all = true;
         for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
@@ -1743,44 +1848,12 @@ private:
                 continue;
             }
             FastConstraintBuilder builder{genp, names};
-            builder.m_spreadArrayp = arrayp;
-            builder.m_spreadOnly = true;
             builder.m_guarded = guarded;
-            builder.m_viewWidth = elemDtp->width();
-            builder.m_viewSigned = elemDtp->isSigned();
-            // The element of each iteration, the only one the item reads
-            exprp->exprp()->foreach([&](AstNodeExpr* const nodep) {
-                const AstNodeExpr* fromp = nullptr;
-                const AstNodeExpr* indexp = nullptr;
-                if (const AstArraySel* const selp = VN_CAST(nodep, ArraySel)) {
-                    fromp = selp->fromp();
-                    indexp = selp->bitp();
-                } else if (const AstDynArraySel* const selp = VN_CAST(nodep, DynArraySel)) {
-                    fromp = selp->fromp();
-                    indexp = selp->bitp();
-                } else if (const AstQueueSel* const selp = VN_CAST(nodep, QueueSel)) {
-                    if (selp->fromBack()) builder.m_supported = false;
-                    fromp = selp->fromp();
-                    indexp = selp->bitp();
-                }
-                if (!fromp || !fromp->sameTree(arrayp)) return;
-                if (!isForeachIndex(indexp, idxVarp)
-                    || (builder.m_targetp && !builder.m_targetp->sameTree(nodep))) {
-                    builder.m_supported = false;
-                }
-                builder.m_targetp = nodep;
-            });
-            if (!builder.m_targetp || !builder.m_supported) {
-                all = false;
-                continue;
-            }
-            builder.m_viewp = builder.m_targetp;
-            // A dist's ranges, whatever their weights, are the values it allows
-            const Ranges ranges
-                = distp ? builder.distribution(distp) : builder.parse(exprp->exprp());
+            Ranges ranges;
+            const bool described = describeElementItem(foreachp, elemDtp, exprp, builder, ranges);
             // A soft one, which may be dropped, does not count as a hard range would
             if (exprp->isSoft()) all = false;
-            if (!builder.m_supported) {
+            if (!described) {
                 all = false;
                 continue;
             }
@@ -1898,7 +1971,7 @@ private:
     // the class, of up to 63 bits, against constants, the guard of each branch followed by the
     // descriptions of its items (see branchTargets): targets of spreading of many terms under
     // the branch its selector is tied to (see spread_guard). Only if the ranges of the branches
-    // count their solutions (IEEE 1800-2023 18.5.10): each item is such a range, and neither
+    // count their solutions (IEEE 1800-2023 18.5.9): each item is such a range, and neither
     // the selector nor a variable of a branch is read elsewhere, but alone (see
     // SpreadCoupling), save the selector by one dist of its own, which then draws the branch;
     // else nullptr, and spreading is as before.
@@ -1978,6 +2051,326 @@ private:
         }
         return stmtsp;
     }
+    // Whether nodep selects the element of array varp of each iteration of the foreachs of
+    // idxVarps, one index each, outermost first: of the first levels of the array if levels
+    static bool rowElement(const AstNodeExpr* nodep, const AstVar* varp,
+                           const std::vector<const AstVar*>& idxVarps, size_t levels) {
+        for (size_t level = levels; level > 0; --level) {
+            const AstArraySel* const selp = VN_CAST(nodep, ArraySel);
+            if (!selp || !isForeachIndex(selp->bitp(), idxVarps[level - 1])) return false;
+            nodep = selp->fromp();
+        }
+        const AstVarRef* const refp = VN_CAST(nodep, VarRef);
+        return refp && refp->varp() == varp;
+    }
+    // The selects of array varp exprp reads, each an element of the foreachs of idxVarps, the
+    // same one, into elemr: false if it reads the array otherwise, or none. The expression is
+    // walked twice, once for its references and once for its selects.
+    static bool soleRowElement(AstNodeExpr* exprp, const AstVar* varp,
+                               const std::vector<const AstVar*>& idxVarps, size_t levels,
+                               AstArraySel*& elemr) {
+        elemr = nullptr;
+        int refs = 0;
+        int elements = 0;
+        bool same = true;
+        exprp->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->varp() == varp) ++refs;
+        });
+        exprp->foreach([&](AstArraySel* selp) {
+            if (!rowElement(selp, varp, idxVarps, levels)) return;
+            ++elements;
+            if (elemr && !elemr->sameTree(selp)) same = false;
+            elemr = selp;
+        });
+        return elemr && same && refs == elements;
+    }
+    // The shape of a row chain (see buildRowSpread)
+    struct RowShape final {
+        AstVar* arrVarp = nullptr;  // The array of the targets
+        std::vector<const AstUnpackArrayDType*> dims;  // Its dimensions, outermost first
+        const AstNodeDType* leafp = nullptr;  // Its elements' type
+        int count = 1;  // Elements of a row
+        std::vector<const AstVar*> idxVarps;  // The foreach indices, outermost first
+        AstConstraintIf* ifp = nullptr;  // The chain
+        AstVar* selVarp = nullptr;  // The selector array
+        const AstNodeDType* selBasicp = nullptr;  // Its elements' type
+        bool drawn = false;  // Whether a dist draws the selector
+    };
+    // The descriptions of a row chain being built: of each row, at the loop's index, the
+    // selector and the row
+    struct RowBuild final {
+        AstVar* const genp;
+        V3UniqueNames& names;
+        const RowShape& shape;
+        AstVarRef* const arrayp;
+        AstNodeExpr* const rowElemp;
+        AstVarRef* const selArrayp;
+        AstNodeExpr* const selElemp;
+        AstNodeStmt* stmtsp = nullptr;  // The descriptions
+    };
+    // Whether exprp reads a foreach index of idxVarps
+    static bool readsIndex(const AstNodeExpr* exprp, const std::vector<const AstVar*>& idxVarps) {
+        return exprp->exists([&](const AstNodeVarRef* refp) {
+            return std::find(idxVarps.begin(), idxVarps.end(), refp->varp()) != idxVarps.end();
+        });
+    }
+    // Whether foreach 'foreachp' is of a row chain (see buildRowSpread), into shaper
+    static bool rowShape(AstConstraintForeach* foreachp, const SpreadCoupling& coupling,
+                         RowShape& shaper) {
+        const AstVarRef* const arrRefp = VN_CAST(foreachp->headerp()->fromp(), VarRef);
+        if (!arrRefp) return false;
+        shaper.arrVarp = arrRefp->varp();
+        // The dimensions of the array, all fixed-size unpacked; skipRefp() skips an enum to
+        // its base, so its elements' enum is found before
+        const AstNodeDType* leafp = shaper.arrVarp->dtypep()->skipRefp();
+        bool leafEnum = false;
+        while (const AstUnpackArrayDType* const dimp = VN_CAST(leafp, UnpackArrayDType)) {
+            shaper.dims.push_back(dimp);
+            leafEnum = VN_IS(dimp->subDTypep()->skipRefToEnump(), EnumDType);
+            leafp = dimp->subDTypep()->skipRefp();
+        }
+        if (shaper.dims.empty() || !VN_IS(leafp, BasicDType) || !leafp->isIntegralOrPacked()
+            || leafp->width() > VL_QUADSIZE || leafEnum || shaper.dims[0]->declRange().lo()) {
+            return false;
+        }
+        shaper.leafp = leafp;
+        for (size_t level = 1; level < shaper.dims.size(); ++level) {
+            shaper.count *= shaper.dims[level]->elementsConst();
+        }
+        // The foreach indices, outermost first, down to the chain
+        AstConstraintForeach* innerp = foreachp;
+        while (true) {
+            if (!rowElement(innerp->headerp()->fromp(), shaper.arrVarp, shaper.idxVarps,
+                            shaper.idxVarps.size())) {
+                return false;
+            }
+            for (AstNode* elemp = innerp->headerp()->elementsp(); elemp; elemp = elemp->nextp()) {
+                const AstVar* const idxVarp = VN_CAST(elemp, Var);
+                if (!idxVarp) return false;
+                shaper.idxVarps.push_back(idxVarp);
+            }
+            AstNode* const bodyp = innerp->bodyp();
+            if (!bodyp || bodyp->nextp()) return false;
+            AstConstraintForeach* const nextp = VN_CAST(bodyp, ConstraintForeach);
+            if (!nextp) break;
+            innerp = nextp;
+        }
+        shaper.ifp = VN_CAST(innerp->bodyp(), ConstraintIf);
+        if (!shaper.ifp || shaper.idxVarps.size() != shaper.dims.size()) return false;
+        // The selector, sel[i] of every condition, i the outermost index
+        AstArraySel* selp = nullptr;
+        const AstVar* const chainSelp = SpreadCoupling::chainSelector(shaper.ifp);
+        if (!chainSelp || chainSelp == shaper.arrVarp
+            || !soleRowElement(shaper.ifp->condp(), chainSelp, {shaper.idxVarps[0]}, 1, selp)) {
+            return false;
+        }
+        shaper.selVarp = VN_AS(selp->fromp(), VarRef)->varp();
+        const AstUnpackArrayDType* const selDtp
+            = VN_CAST(shaper.selVarp->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!selDtp) return false;
+        const bool selEnum = VN_IS(selDtp->subDTypep()->skipRefToEnump(), EnumDType);
+        shaper.selBasicp = selDtp->subDTypep()->skipRefp();
+        if (!VN_IS(shaper.selBasicp, BasicDType) || !shaper.selBasicp->isIntegralOrPacked()
+            || shaper.selBasicp->width() >= VL_QUADSIZE
+            || selDtp->declRange().left() != shaper.dims[0]->declRange().left()
+            || selDtp->declRange().right() != shaper.dims[0]->declRange().right()) {
+            return false;
+        }
+        // Read by no other conditional, nor otherwise than counted, nor of a rand_mode
+        for (AstVar* const varp : {shaper.arrVarp, shaper.selVarp}) {
+            const auto it = coupling.conditionals.find(varp);
+            const RandomizeMode rmode = {.asUQuad = varp->user1()};
+            if (coupling.elemCoupled.count(varp) || it == coupling.conditionals.end()
+                || it->second.size() != 1 || !it->second.count(shaper.ifp) || rmode.usesMode
+                || (coupling.elemModesp && coupling.elemModesp->hasModes(varp))) {
+                return false;
+            }
+        }
+        const auto distsIt = coupling.elemDists.find(shaper.selVarp);
+        const int dists = distsIt == coupling.elemDists.end() ? 0 : distsIt->second;
+        shaper.drawn = dists == 1;
+        return !coupling.elemDists.count(shaper.arrVarp) && dists <= 1
+               && (!shaper.drawn || shaper.selVarp->solverScalar()) && (shaper.drawn || !selEnum);
+    }
+    // The descriptions of the items of a branch of a row chain (see buildRowSpread), into
+    // stmtsr: of each hard constraint of the element of each iteration alone against
+    // constants, a dist's too if the selector is drawn, as a target of its row; and those
+    // under the branch a conditional on state takes. Unless the selector is drawn, false if
+    // any other item, as the targets count the branch's solutions; also if an item reads the
+    // selector, or a condition a foreach index.
+    static bool rowTargets(RowBuild& rowBuild, AstNode* itemsp, AstNodeStmt*& stmtsr) {
+        const RowShape& shape = rowBuild.shape;
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            const std::unordered_set<const AstVar*> varps = SpreadCoupling::randVars(itemp);
+            if (varps.count(shape.selVarp)) return false;
+            AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
+            if (ifp && stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())
+                && !readsIndex(ifp->condp(), shape.idxVarps)) {
+                AstNodeStmt* thensp = nullptr;
+                AstNodeStmt* elsesp = nullptr;
+                if (!rowTargets(rowBuild, ifp->thensp(), thensp)
+                    || (ifp->elsesp() && !rowTargets(rowBuild, ifp->elsesp(), elsesp))) {
+                    if (thensp) VL_DO_DANGLING(thensp->deleteTree(), thensp);
+                    if (elsesp) VL_DO_DANGLING(elsesp->deleteTree(), elsesp);
+                    return false;
+                }
+                if (thensp || elsesp) {
+                    stmtsr = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                        stmtsr, new AstIf{ifp->fileline(), ifp->condp()->cloneTreePure(false),
+                                          thensp, elsesp});
+                }
+                continue;
+            }
+            AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+            AstDist* const distp = exprp ? VN_CAST(exprp->exprp(), Dist) : nullptr;
+            AstArraySel* elemp = nullptr;
+            const bool target = exprp && !exprp->isSoft() && !exprp->isDisableSoft()
+                                && (!distp || shape.drawn) && varps.size() == 1
+                                && soleRowElement(exprp->exprp(), shape.arrVarp, shape.idxVarps,
+                                                  shape.idxVarps.size(), elemp);
+            // Under a selector a dist draws, which no share counts, an item undescribed
+            // narrows nothing
+            if (!target) {
+                if (shape.drawn) continue;
+                return false;
+            }
+            FastConstraintBuilder builder{rowBuild.genp, rowBuild.names};
+            builder.m_spreadOnly = true;
+            builder.m_viewWidth = shape.leafp->width();
+            builder.m_viewSigned = shape.leafp->isSigned();
+            builder.m_targetp = elemp;
+            builder.m_viewp = elemp;
+            const Ranges ranges
+                = distp ? builder.distribution(distp) : builder.parse(exprp->exprp());
+            if (!builder.m_supported) {
+                if (shape.drawn) continue;
+                return false;
+            }
+            FileLine* const fl = exprp->fileline();
+            AstCMethodHard* const beginp
+                = builder.newCallp(fl, VCMethod::RANDOMIZER_SPREAD_ROW_BEGIN);
+            beginp->addPinsp(rowBuild.arrayp->cloneTreePure(false));
+            beginp->addPinsp(rowBuild.rowElemp->cloneTreePure(false));
+            beginp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.count)});
+            beginp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.leafp->width())});
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.leafp->isSigned()});
+            beginp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, distp != nullptr});
+            AstNodeStmt* const stmtp = beginp->makeStmt();
+            if (AstNodeStmt* const rangesp = builder.newRangesp(fl, ranges)) {
+                stmtp->addNext(rangesp);
+            }
+            stmtsr = AstNode::addNext(stmtsr, stmtp);
+        }
+        return true;
+    }
+    // The fast_range calls of ranges, of a row guard or target
+    AstNodeStmt* newRangesp(FileLine* fl, const Ranges& ranges) const {
+        AstNodeStmt* stmtsp = nullptr;
+        for (const Range& range : ranges) {
+            AstCMethodHard* const callp = newCallp(fl, VCMethod::RANDOMIZER_FAST_RANGE);
+            for (const uint64_t value : {range.lo, range.hi, uint64_t{1}, uint64_t{1}}) {
+                callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, value});
+            }
+            stmtsp = AstNode::addNext(stmtsp, callp->makeStmt());
+        }
+        return stmtsp;
+    }
+    // Add to rowBuild the guard of a branch of a row chain, the selector's values taking it (see
+    // spread_row_guard) unless otherwise, and its targets: whether it is described
+    static bool rowBranch(RowBuild& rowBuild, AstConstraintIf* branchp, AstNode* itemsp,
+                          bool first, bool otherwise) {
+        const RowShape& shape = rowBuild.shape;
+        FastConstraintBuilder guard{rowBuild.genp, rowBuild.names};
+        guard.m_viewWidth = shape.selBasicp->width();
+        guard.m_viewSigned = shape.selBasicp->isSigned();
+        Ranges ranges;
+        if (!otherwise) {
+            AstArraySel* selp = nullptr;
+            if (!soleRowElement(branchp->condp(), shape.selVarp, {shape.idxVarps[0]}, 1, selp)) {
+                return false;
+            }
+            guard.m_targetp = selp;
+            guard.m_viewp = selp;
+            ranges = guard.parse(branchp->condp());
+            if (!guard.m_supported) return false;
+        }
+        FileLine* const fl = branchp->fileline();
+        AstCMethodHard* const guardp = guard.newCallp(fl, VCMethod::RANDOMIZER_SPREAD_ROW_GUARD);
+        guardp->addPinsp(rowBuild.selArrayp->cloneTree(false));
+        guardp->addPinsp(rowBuild.selElemp->cloneTree(false));
+        guardp->addPinsp(
+            new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(shape.selVarp->name())});
+        guardp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.selBasicp->width())});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.selBasicp->isSigned()});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, first});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, otherwise});
+        guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.drawn});
+        AstNodeStmt* const stmtp = guardp->makeStmt();
+        if (AstNodeStmt* const rangesp = guard.newRangesp(fl, ranges)) stmtp->addNext(rangesp);
+        rowBuild.stmtsp = AstNode::addNext(rowBuild.stmtsp, stmtp);
+        AstNodeStmt* targetsp = nullptr;
+        const bool described = rowTargets(rowBuild, itemsp, targetsp);
+        if (targetsp) rowBuild.stmtsp = AstNode::addNext(rowBuild.stmtsp, targetsp);
+        return described;
+    }
+    // Of a foreach 'foreachp', or nested foreachs, over every dimension of a fixed-size rand
+    // array arr, one index each, whose only item is an if / else if chain of constraints whose
+    // conditions read only sel[i], an element of a fixed-size rand array sel, at the outermost
+    // index i, of the same declared range as arr's first dimension, against constants, and
+    // whose branches constrain only the element of each iteration, arr[i][...], against
+    // constants: a loop over the rows, arr[i], each with its chain on sel[i] as a guard of
+    // spreading many terms, as buildGuardedSpread describes a chain on a scalar, with its
+    // branches' targets those of the row (see spread_row_guard). Each row is a chain of its own
+    // (IEEE 1800-2023 18.5.9), of the selector its dist draws if it has one. Only where those
+    // ranges count the solutions: neither array is read by another conditional, nor other than
+    // as its element of each iteration of a foreach over it, alone, in a hard constraint
+    // described for spreading or a dist of the selector's (see SpreadCoupling), nor has a
+    // rand_mode; neither is an enum but a drawn selector, which is one declared element by
+    // element (see SolverScalarArrayVisitor). A condition reading a foreach index is not of
+    // such a chain. Else nullptr: its terms are spread as others are.
+    static AstNodeStmt* buildRowSpread(AstConstraintForeach* foreachp, AstVar* genp,
+                                       V3UniqueNames& names, const SpreadCoupling& coupling) {
+        RowShape shape;
+        if (!rowShape(foreachp, coupling, shape)) return nullptr;
+        FileLine* const fl = foreachp->fileline();
+        // The loop over the rows, its index the position of each in storage
+        AstVar* const loopVarp = new AstVar{fl, VVarType::BLOCKTEMP, names.get("__Vrow"),
+                                            shape.idxVarps[0]->dtypep()};
+        loopVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstVarRef* const arrayp = new AstVarRef{fl, shape.arrVarp, VAccess::READWRITE};
+        AstVarRef* const selArrayp = new AstVarRef{fl, shape.selVarp, VAccess::READWRITE};
+        RowBuild rowBuild{genp,
+                          names,
+                          shape,
+                          arrayp,
+                          new AstArraySel{fl, arrayp->cloneTree(false),
+                                          new AstVarRef{fl, loopVarp, VAccess::READ}},
+                          selArrayp,
+                          new AstArraySel{fl, selArrayp->cloneTree(false),
+                                          new AstVarRef{fl, loopVarp, VAccess::READ}}};
+        bool described = true;
+        for (AstConstraintIf* branchp = shape.ifp; branchp && described;) {
+            AstConstraintIf* const nextp = SpreadCoupling::nextBranch(branchp);
+            described
+                = rowBranch(rowBuild, branchp, branchp->thensp(), branchp == shape.ifp, false);
+            if (described && branchp->elsesp() && !nextp) {
+                described = rowBranch(rowBuild, branchp, branchp->elsesp(), false, true);
+            }
+            branchp = nextp;
+        }
+        VL_DO_DANGLING(rowBuild.rowElemp->deleteTree(), rowBuild.rowElemp);
+        VL_DO_DANGLING(rowBuild.selElemp->deleteTree(), rowBuild.selElemp);
+        VL_DO_DANGLING(selArrayp->deleteTree(), selArrayp);
+        if (!described) {
+            if (rowBuild.stmtsp) VL_DO_DANGLING(rowBuild.stmtsp->deleteTree(), rowBuild.stmtsp);
+            VL_DO_DANGLING(arrayp->deleteTree(), arrayp);
+            VL_DO_DANGLING(loopVarp->deleteTree(), loopVarp);
+            return nullptr;
+        }
+        V3Stats::addStatSum("Optimizations, Randomize row-guarded spreading rows",
+                            shape.dims[0]->elementsConst());
+        return new AstForeach{fl, new AstForeachHeader{fl, arrayp, loopVarp}, rowBuild.stmtsp};
+    }
     AstNodeStmt* build(AstConstraintExpr* exprp) {
         findTarget(exprp->exprp());
         if (m_spreadOnly) return buildSpread(exprp);
@@ -2022,6 +2415,17 @@ public:
     }
     // Record in boundsr the bound the hard items of foreach 'foreachp', an item of a
     // constraint, keep the elements of an array of the class at or below, if they keep them
+    // Whether exprp, a hard item of foreachp, is described by buildSpreadArray
+    static bool describesElement(AstConstraintForeach* foreachp, AstConstraintExpr* exprp,
+                                 V3UniqueNames& names) {
+        const AstNodeDType* const elemDtp = spreadArrayElement(foreachp);
+        if (!elemDtp || exprp->isSoft() || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) {
+            return false;
+        }
+        FastConstraintBuilder builder{nullptr, names};
+        Ranges ranges;
+        return describeElementItem(foreachp, elemDtp, exprp, builder, ranges);
+    }
     // within non-negative constants
     static void elementBound(AstConstraintForeach* foreachp, V3UniqueNames& names,
                              ElementBounds& boundsr) {
@@ -2151,6 +2555,12 @@ public:
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 if (AstNodeStmt* const spreadp = buildSpreadArray(foreachp, genp, *namesp)) {
                     stmtp->addNext(spreadp);
+                }
+                if (couplingp) {
+                    if (AstNodeStmt* const rowp
+                        = buildRowSpread(foreachp, genp, *namesp, *couplingp)) {
+                        stmtp->addNext(rowp);
+                    }
                 }
             }
             AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
@@ -16187,6 +16597,11 @@ public:
         // A chain's constraints are counted from those of every class, which are unlinked as
         // they are lowered, so all are read first, in one walk, with those of 'with' clauses,
         // as of an inline randomize(), whose variables are as those of the class
+        m_spreadCoupling.elemModesp = &m_elemModes;
+        m_spreadCoupling.elemDescribed
+            = [this](AstConstraintForeach* foreachp, AstConstraintExpr* exprp) {
+                  return FastConstraintBuilder::describesElement(foreachp, exprp, m_uniqueNames);
+              };
         v3Global.rootp()->foreach(
             [&](AstConstraint* const constrp) { m_spreadCoupling.addItems(constrp->itemsp()); });
         // Array method 'with' clauses are read too: that can only leave a chain spread as before
