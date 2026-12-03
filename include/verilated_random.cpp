@@ -5765,10 +5765,15 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         }
     }
     // A phase whose variables are all scalars is sampled from a base kept from the previous
-    // phase (see sampleLayer). A phase with an array, a phase sampling took nothing for, and
-    // the phase after a phase that kept no base build a fresh base as before.
+    // phase (see sampleLayer). One that is not sampled, as sampling took nothing for it or
+    // would rarely take anything, is solved in a scope of the kept base when its values are
+    // spread, as building the base again would pay again the relaxation and first check of
+    // all the constraints, most of a call when they are many. A phase with an array, one
+    // whose values are not spread, and the phase after a phase that kept no base build a
+    // fresh base as before.
     bool keepBase = false;
-    bool rebuild = false;  // Sampling took no assignment, so solve this phase afresh
+    bool rebuild = false;  // Sampling took no assignment, so do not sample this phase again
+    bool scopeFailed = false;  // A scope of the kept base had no model: build afresh instead
     std::vector<std::string> bounded;  // uniqueExprs and the sizes kept, if any
     bool sizesKept = false;  // The first build chose them
     const auto emitPhase = [&]() {
@@ -5781,15 +5786,29 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         emitAsserts(os, bounded.empty() ? uniqueExprs : bounded, false);
     };
     bool restarted = false;  // This phase restarted the exhausted randc cycles
-
+    // The final phase writes the model, spread with the earlier layers' variables fixed
     size_t phase = 0;
+    const auto solveFinal = [&]() VL_REQUIRES(sess.m_mutex) {
+        if (!applyModel(sess)) return false;
+        if (spreads()) {
+            std::set<std::string> fixed;  // Variables of the earlier layers
+            for (size_t i = 0; i < phase; ++i) fixed.insert(layers[i].begin(), layers[i].end());
+            sess.holdReplies(true);
+            solveDiversity(rngr, sess, &fixed);
+            sess.holdReplies(false);
+            m_spreadFailed |= sess.failed();
+        }
+        return true;
+    };
+
     while (true) {
         const bool isFinalPhase = (phase == layers.size() - 1);
         const std::vector<std::string>& phaseVars = isFinalPhase ? finalVars : layers[phase];
         // The solver sampler seeds each phase, so it always rebuilds
-        const bool sampled = !solverSamples() && !rebuild && !layerHasArray(phaseVars)
-                             && sampleWorthwhile(phaseVars);
-        if (keepBase && !sampled) {
+        const bool scalars = !solverSamples() && !layerHasArray(phaseVars);
+        const bool sampled = scalars && !rebuild && sampleWorthwhile(phaseVars);
+        const bool scoped = scalars && !sampled && spreads() && !scopeFailed;
+        if (keepBase && !sampled && !scoped) {
             os << "(reset)\n";
             keepBase = false;
         }
@@ -5822,7 +5841,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 sizesKept = true;
                 if (!boundSizes(sess, uniqueExprs, bounded)) return false;
             }
-            keepBase = sampled;
+            keepBase = sampled || scoped;
         }
 
         // Initial check-sat WITHOUT diversity (guaranteed sat if constraints are consistent)
@@ -5843,23 +5862,35 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         }
 
         std::map<std::string, std::string> layerValues;
-        if (keepBase) {
+        if (keepBase && sampled) {
             const VlSolverStatus status
                 = sampleLayer(sess, rngr, phaseVars, isFinalPhase ? nullptr : &layerValues);
             rebuild = status == VlSolverStatus::UNSAT || status == VlSolverStatus::UNKNOWN;
             if (rebuild) continue;
             if (status != VlSolverStatus::SAT) return false;
-        } else if (isFinalPhase) {
-            if (!applyModel(sess)) return false;
-            if (spreads()) {
-                std::set<std::string> fixed;  // Variables of the earlier layers
-                for (size_t i = 0; i < phase; ++i)
-                    fixed.insert(layers[i].begin(), layers[i].end());
-                sess.holdReplies(true);
-                solveDiversity(rngr, sess, &fixed);
-                sess.holdReplies(false);
-                m_spreadFailed |= sess.failed();
+        } else if (keepBase) {
+            // In a scope, which the checks spreading the values leave the base as it was in;
+            // checked again in it, as a model need not outlast the push
+            os << "(push 1)\n";
+            os << "(check-sat)\n";
+            const VlSolverStatus status = sess.readStatus();
+            if (status != VlSolverStatus::SAT) {
+                if (status != VlSolverStatus::UNSAT && status != VlSolverStatus::UNKNOWN) {
+                    return false;
+                }
+                os << "(pop 1)\n";
+                scopeFailed = true;
+                rebuild = true;
+                continue;
             }
+            if (isFinalPhase) {
+                if (!solveFinal()) return false;
+                break;
+            }
+            if (!solvePhaseValues(sess, rngr, layers[phase], layerValues)) return false;
+            os << "(pop 1)\n";
+        } else if (isFinalPhase) {
+            if (!solveFinal()) return false;
         } else if (!solvePhaseValues(sess, rngr, layers[phase], layerValues)) {
             return false;
         }
@@ -6101,8 +6132,8 @@ bool VlRandomizerState::solvePhaseValues(VlSolverSession& sess, VlRNG& rngr,
                 m_spreadFailed = true;
             }
         } else if (unanswered) {
-            // Only the diversity commands can be unanswered, and the next phase starts with a
-            // (reset), so get back in step here and keep the baseline values
+            // Only the diversity commands can be unanswered, and the next phase starts afresh
+            // or out of their scope, so get back in step here and keep the baseline values
             m_spreadFailed |= sess.failed();
             sess.resync();
         }
