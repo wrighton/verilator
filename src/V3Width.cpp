@@ -8259,6 +8259,11 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->prodlistsp(), nullptr);
         userIterateAndNext(nodep->weightStmtsp(), nullptr);
     }
+    void visit(AstRSProdItem* nodep) override {
+        for (AstArg* const argp : nodep->argspList()) {
+            userIterateAndNext(argp->exprp(), WidthVP{SELF, BOTH}.p());
+        }
+    }
 
     void visit(AstRelease* nodep) override {
         {
