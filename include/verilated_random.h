@@ -1034,6 +1034,11 @@ class VlRandomizerState VL_NOT_FINAL {
     void unigenXors(std::iostream& os, VlRNG& rngr, int bits);
     // Draw a cell and refill the batch of solutions from it
     bool generateSamples(VlSolverSession& sess, VlRNG& rngr);
+    // The variables of the chains of guards
+    std::set<std::string> chainVarNames() const;
+    // Spread those again, the others kept at the values of witness
+    void respreadChains(VlRNG& rngr, VlSolverSession& sess,
+                        const std::vector<std::string>& uniqueExprs, const Witness& witness);
     // Copy one solution into the SV variables
     void writeBackWitness(const Witness& witness);
 
