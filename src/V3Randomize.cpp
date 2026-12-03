@@ -2253,8 +2253,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         const AstNodeDType* const dtypep = VN_AS(nodep, NodeExpr)->dtypep()->skipRefp();
         if (dtypep->isIntegralOrPacked()) return true;
         // Or a fixed-size array of values, of one or more dimensions, read by its elements:
-        // one selected, or each by a foreach over it, as its elements are variables of the
-        // solve too
+        // one selected, each by a foreach over it, or all by a reduction method, as its
+        // elements are variables of the solve too
         const AstNodeDType* elemDtp = dtypep;
         while (const AstUnpackArrayDType* const arrp = VN_CAST(elemDtp, UnpackArrayDType)) {
             elemDtp = arrp->subDTypep()->skipRefp();
@@ -2262,6 +2262,13 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (elemDtp == dtypep || !elemDtp->isIntegralOrPacked()) return false;
         if (const AstArraySel* const selp = VN_CAST(nodep->backp(), ArraySel)) {
             return selp->fromp() == nodep;
+        }
+        if (const AstCMethodHard* const callp = VN_CAST(nodep->backp(), CMethodHard)) {
+            const VCMethod method = callp->method();
+            return callp->fromp() == nodep
+                   && (method == VCMethod::ARRAY_R_SUM || method == VCMethod::ARRAY_R_PRODUCT
+                       || method == VCMethod::ARRAY_R_AND || method == VCMethod::ARRAY_R_OR
+                       || method == VCMethod::ARRAY_R_XOR);
         }
         const AstForeachHeader* const headerp = VN_CAST(nodep->backp(), ForeachHeader);
         return headerp && headerp->fromp() == nodep;
