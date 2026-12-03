@@ -3969,6 +3969,10 @@ private:
     AstVar* m_randModeVarp;  // Relevant randmode state variable
     bool m_wantSingle = false;  // Whether to merge constraint expressions with LOGAND
     bool m_ignoreConstraint = false;  // Current constraint is ignored, as unsupported
+    // What the current constraint item reads that it is not lowered for, where, which makes
+    // randomize() fail while the item is active (see unsupportedAtRuntime)
+    FileLine* m_unsupRuntimeFlp = nullptr;
+    std::string m_unsupRuntimeMsg;
     bool m_inSoftItem = false;  // Keep soft payload/name grouping when deferring array layouts
     AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
@@ -4857,7 +4861,11 @@ private:
         // Replace incomputable (result-dependent) expression with SMT expression
         if (smtExpr.empty()) smtExpr = nodep->emitSMT();  // Might need child width (AstExtend)
         if (smtExpr == "") {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported expression inside constraint");
+            if (readsStateRandIndex(nodep)) {
+                unsupportedAtRuntime(nodep, "Unsupported expression inside constraint");
+            } else {
+                nodep->v3warn(E_UNSUPPORTED, "Unsupported expression inside constraint");
+            }
             return nullptr;
         }
 
@@ -6068,10 +6076,34 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         return true;
     }
+    // Report what nodep reads that a constraint item is not lowered for. The item makes
+    // randomize() fail while its constraint is active, as a solver would reject it, so a class
+    // with such a constraint compiles, and may disable it (IEEE 1800-2023 18.9); outside an
+    // item it is an error.
+    void unsupportedAtRuntime(AstNode* const nodep, const std::string& msg) {
+        if (!m_guardItemp) {
+            nodep->v3warn(E_UNSUPPORTED, msg);
+        } else if (!m_unsupRuntimeFlp) {
+            m_unsupRuntimeFlp = nodep->fileline();
+            m_unsupRuntimeMsg = msg;
+        }
+    }
+    // Report what an earlier item recorded for unsupportedAtRuntime that no item took over,
+    // as an error, before a new item starts
+    void flushUnsupRuntime() {
+        if (m_unsupRuntimeFlp) m_unsupRuntimeFlp->v3warn(E_UNSUPPORTED, m_unsupRuntimeMsg);
+        m_unsupRuntimeFlp = nullptr;
+    }
+    // Whether nodep reads through a random index into an array not randomized
+    static bool readsStateRandIndex(AstNode* const nodep) {
+        return nodep->exists([](const AstNodeSel* const selp) {
+            return !selp->fromp()->user1() && isRandIndex(selp->bitp());
+        });
+    }
     // Report a random index into a non-random array not read as an integral value
     void unsupportedStateArraySel(AstNodeExpr* selp) {
-        selp->v3warn(E_UNSUPPORTED, "Unsupported: Randomized index into a non-random array "
-                                    "selecting a non-integral value");
+        unsupportedAtRuntime(selp, "Unsupported: Randomized index into a non-random array "
+                                   "selecting a non-integral value");
         selp->user1(false);
         editFormat(selp);
     }
@@ -7912,9 +7944,10 @@ private:
         blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp});
         return refp;
     }
-    // Whether exprp is a row of integral elements, or of rows of them, of a non-random array
-    // that a random index selects, also a row of such a row, as in 'frame == target[idx]'
-    // with 'bit [7:0] target[8][2]' not randomized, or of a rand array whose rand_mode is used,
+    // Whether exprp is a fixed-size row of integral elements, or of rows of them, of a
+    // non-random fixed-size, dynamic or queue array that a random index selects, also a row of
+    // such a row, as in 'frame == target[idx]' with 'bit [7:0] target[8][2]' or
+    // 'bit [7:0] target[$][2]' not randomized, or of a rand array whose rand_mode is used,
     // which may be state when the solver reads it, as with rand_mode(0) or when a
     // randomize(args) call leaves it out (IEEE 1800-2023 18.8, 18.11). A member of a struct
     // element is a term of its own, see lowerRandIndexedStructSel.
@@ -7925,8 +7958,9 @@ private:
             dtypep = rowDtp->subDTypep()->skipRefp();
         }
         if (!dtypep->isIntegralOrPacked()) return false;
-        for (const AstArraySel* selp = VN_CAST(exprp, ArraySel); selp;
-             selp = VN_CAST(selp->fromp(), ArraySel)) {
+        for (const AstNodeSel* selp = VN_CAST(exprp, NodeSel);
+             selp && (VN_IS(selp, ArraySel) || VN_IS(selp, QueueSel) || VN_IS(selp, DynArraySel));
+             selp = VN_CAST(selp->fromp(), NodeSel)) {
             if ((!selp->fromp()->user1() || isModeArray(selp->fromp()))
                 && isRandIndex(selp->bitp())) {
                 return true;
@@ -11387,7 +11421,10 @@ private:
         const bool foldOwner = !m_wantSingle;
         VL_RESTORER(m_guardItemp);
         GuardItem item;
-        if (foldOwner) m_guardItemp = &item;
+        if (foldOwner) {
+            m_guardItemp = &item;
+            flushUnsupRuntime();
+        }
         UASSERT_OBJ(!foldOwner
                         || (m_constraintVars.empty() && m_foldElemNames.namesp.empty()
                             && m_foldSizeGuardVars.empty()),
@@ -11824,7 +11861,10 @@ private:
         const bool foldOwner = !m_wantSingle;
         VL_RESTORER(m_guardItemp);
         GuardItem item;
-        if (foldOwner) m_guardItemp = &item;
+        if (foldOwner) {
+            m_guardItemp = &item;
+            flushUnsupRuntime();
+        }
         VL_RESTORER(m_constraintVarsp);
         m_constraintVarsp = &m_constraintVars;
         VL_RESTORER(m_sizeGuardVarsp);
@@ -12307,6 +12347,7 @@ private:
         ElemNames elemNames;  // Like vars
         ElemNames softElemNames;  // Like softVars
         const bool foldTaker = nodep == m_foldTakerp;
+        if (!m_wantSingle && !foldTaker) flushUnsupRuntime();
         if (!m_wantSingle) {
             if (foldTaker) {
                 vars.swap(m_constraintVars);
@@ -12381,6 +12422,7 @@ private:
             if (!m_wantSingle) {
                 m_funcArgNames.clear();
                 m_itemVarNames.clear();
+                m_unsupRuntimeFlp = nullptr;  // The ignored item constrains nothing
             }
             // The 'disable soft' of an ignored guard is ignored with it
             const auto carrierIt = m_disableCarriers.find(nodep);
@@ -12411,6 +12453,34 @@ private:
             return;
         }
         const auto carrierIt = m_disableCarriers.find(nodep);
+        if (m_unsupRuntimeFlp) {
+            // Each set up of the item makes randomize() fail, in place of the solve
+            FileLine* const flp = m_unsupRuntimeFlp;
+            m_unsupRuntimeFlp = nullptr;
+            AstCMethodHard* const failp
+                = new AstCMethodHard{flp,
+                                     new AstVarRef{flp, VN_AS(m_genp->user2p(), NodeModule),
+                                                   m_genp, VAccess::READWRITE},
+                                     VCMethod::RANDOMIZER_FAIL_PENDING,
+                                     new AstConst{flp, AstConst::String{},
+                                                  "randomize() returns 0: " + m_unsupRuntimeMsg}};
+            failp->addPinsp(new AstCExpr{flp, AstCExpr::Pure{}, "\"" + flp->filename() + "\""});
+            failp->addPinsp(new AstConst{flp, static_cast<uint32_t>(flp->lineno())});
+            failp->dtypeSetVoid();
+            if (carrierIt != m_disableCarriers.end()) {
+                // The carrier of a 'disable soft' guard still passes its text to the calls
+                nodep->addHereThisAsNext(failp->makeStmt());
+                lowerDisableCarrier(nodep, carrierIt->second, item.errorVarp);
+                m_disableCarriers.erase(carrierIt);
+                return;
+            }
+            if (item.errorVarp) VL_DO_DANGLING(pushDeletep(item.errorVarp), item.errorVarp);
+            m_funcArgNames.clear();
+            m_itemVarNames.clear();
+            nodep->replaceWith(failp->makeStmt());
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
         if (carrierIt != m_disableCarriers.end()) {
             lowerDisableCarrier(nodep, carrierIt->second, item.errorVarp);
             m_disableCarriers.erase(carrierIt);
@@ -13100,6 +13170,7 @@ public:
         , m_uniqueNames{uniqueNames}
         , m_stagedFieldsp{stagedFieldsp} {
         iterateAndNextNull(nodep);
+        flushUnsupRuntime();
     }
     ~ConstraintExprVisitor() override {
         V3Stats::addStatSum("Randomize, Null read name nodes cloned", m_statNameCloneNodes);
