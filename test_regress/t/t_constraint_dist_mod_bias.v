@@ -101,7 +101,8 @@ module t;
   localparam int N = 1000;
   bit failed;
 
-  // Fails above the chi-square of probability 0.001 for k equally likely counts of N
+  // Fails above the chi-square of probability 0.000001 for k equally likely counts of N, so
+  // that a sweep of many seeds fails by chance at most rarely, as a bias fails it far above
   task automatic check(string name, int counts[4], int k);
     real chi;
     real limit;
@@ -110,7 +111,7 @@ module t;
       if (i < k) chi += (counts[i] - real'(N) / k) ** 2 / (real'(N) / k);
       else `checkd(counts[i], 0);
     end
-    limit = k == 2 ? 10.83 : 13.82;
+    limit = k == 2 ? 23.93 : 27.64;
     if (chi >= limit) begin
       $write("%%Error: %s: chi-square %0.1f of counts %p\n", name, chi, counts);
       failed = 1;
