@@ -465,6 +465,76 @@ std::unordered_set<const AstClass*> RandDispatch::reachedClasses(const AstClass*
     return reachedps;
 }
 
+void RandDispatch::findOwnJoin(AstClass* classp, const std::vector<AstVar*>& candidateps,
+                               const std::unordered_map<const AstClass*, size_t>& reachCounts,
+                               const JointFind& find) {
+    if (candidateps.empty()) return;
+    // The rand class handles whose objects classp's own solve solves, as its constraints, or
+    // the constraints cloned into it, read through them
+    std::unordered_set<const AstVar*> readps;
+    classp->foreachMember([&](const AstClass*, AstConstraint* constrp) {
+        constrp->foreach([&](AstMemberRef* refp) {
+            if (const AstNodeVarRef* const varRefp = VN_CAST(refp->baseFromp(true), NodeVarRef)) {
+                readps.insert(varRefp->varp());
+            }
+        });
+    });
+    std::vector<AstVar*> globalps;
+    std::unordered_set<const AstClass*> globalReachps;
+    bool cycle = false;
+    classp->foreachMember([&](const AstClass*, AstVar* varp) {
+        if (!varp->globalConstrained() || !readps.count(varp)) return;
+        const AstClass* const handleClassp = randHandleClassp(varp);
+        if (!handleClassp || handleClassp->isInterfaceClass()) return;
+        for (const AstClass* const reachedp : find.reachOf(handleClassp)) {
+            if (reachedp == classp || AstClass::isClassExtendedFrom(reachedp, classp)
+                || AstClass::isClassExtendedFrom(classp, reachedp)) {
+                cycle = true;
+            }
+            globalReachps.insert(reachedp);
+        }
+        globalps.push_back(varp);
+    });
+    if (cycle || globalps.empty()) return;
+    // Those that may reach an object the solve solves, or that another of them does
+    std::vector<AstVar*> memberps;
+    bool meetsGlobal = false;
+    for (AstVar* const varp : candidateps) {
+        const std::unordered_set<const AstClass*>& reachedps
+            = find.reachOf(randHandleClassp(varp));
+        const bool global
+            = std::any_of(reachedps.begin(), reachedps.end(),
+                          [&](const AstClass* reachedp) { return globalReachps.count(reachedp); });
+        if (global
+            || std::any_of(reachedps.begin(), reachedps.end(), [&](const AstClass* reachedp) {
+                   const auto it = reachCounts.find(reachedp);
+                   return it != reachCounts.end() && it->second > 1;
+               })) {
+            memberps.push_back(varp);
+        }
+        meetsGlobal |= global;
+    }
+    if (!meetsGlobal) return;
+    std::unordered_set<const AstClass*> closureps;
+    for (AstVar* const varp : memberps) {
+        const std::unordered_set<const AstClass*>& reachedps
+            = find.reachOf(randHandleClassp(varp));
+        closureps.insert(reachedps.begin(), reachedps.end());
+    }
+    if (!std::all_of(closureps.begin(), closureps.end(), find.joinable)) return;
+    for (const AstClass* const reachedp : closureps) {
+        m_jointReachps.insert(reachedp);
+        std::unordered_set<const AstClass*> familyps;
+        addDerived(reachedp, familyps);
+        if (std::any_of(familyps.begin(), familyps.end(), find.constrained)) {
+            m_jointMergedps.insert(reachedp);
+        }
+    }
+    // Walked only, to find an object reached twice
+    m_jointReachps.insert(globalReachps.begin(), globalReachps.end());
+    m_ownJoinps.emplace(classp, OwnJoin{std::move(globalps), std::move(memberps)});
+}
+
 void RandDispatch::findJointSolves(AstNetlist* netlistp) {
     std::unordered_map<const AstClass*, std::unordered_set<const AstClass*>> reaches;
     const auto reachOf
@@ -515,6 +585,7 @@ void RandDispatch::findJointSolves(AstNetlist* netlistp) {
         }
         return false;
     };
+    const JointFind find{reachOf, joinable, constrained};
     netlistp->foreach([&](AstClass* classp) {
         if (classp->isInterfaceClass()) return;
         std::vector<AstVar*> candidateps;
@@ -539,6 +610,7 @@ void RandDispatch::findJointSolves(AstNetlist* netlistp) {
                 ++reachCounts[reachedp];
             }
         }
+        findOwnJoin(classp, candidateps, reachCounts, find);
         std::vector<AstVar*> memberps;
         for (AstVar* const varp : candidateps) {
             const std::unordered_set<const AstClass*>& reachedps = reachOf(randHandleClassp(varp));
