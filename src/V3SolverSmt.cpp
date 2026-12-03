@@ -3911,6 +3911,7 @@ private:
     const AstNodeExpr* m_freshIndexp = nullptr;  // Fresh element index, see newFreshInsidep
     VDouble0 m_statFreshInsides;  // Statistic tracking
     VDouble0 m_statElemGuardNames;  // Guards named once for all elements, see newTableTermp
+    VDouble0 m_statStateMembersAtIndex;  // See editStateMemberAtIndex
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
     struct ForeachDim final {
@@ -4089,6 +4090,42 @@ private:
         return true;
     }
 
+    // Whether memberp, of an unpacked struct, lacks rand and randc while another member has one:
+    // a struct with no rand or randc member has all its members solved when named
+    static bool isStateMember(const AstMemberDType* const memberp) {
+        const AstStructDType* const structp = VN_CAST(memberp->parentp(), StructDType);
+        if (!structp || memberp->rand().isRandomizable()) return false;
+        for (const AstMemberDType* const itemp : structp->memberspList()) {
+            if (itemp->rand().isRandomizable()) return true;
+        }
+        return false;
+    }
+    // The reference to the variable of nodep, a member of an unpacked struct, if nodep is state:
+    // it, or a struct member it is of, is a state member (see isStateMember), and the variable
+    // is declared rand (IEEE 1800-2023 18.4: only the rand and randc members of a rand unpacked
+    // struct are random variables); else nullptr. *randSelpr is set to the outermost select
+    // of an element at a random index on the way, or nullptr.
+    static const AstNodeExpr* structMemberStateRootp(const AstStructSel* const nodep,
+                                                     AstNodeSel*& randSelpr) {
+        randSelpr = nullptr;
+        bool nonRand = false;
+        AstNodeExpr* exprp = const_cast<AstStructSel*>(nodep);
+        while (true) {
+            if (AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+                if (isStateMember(selp->memberp())) nonRand = true;
+                exprp = selp->fromp();
+            } else if (AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                if (isRandIndex(selp->bitp())) randSelpr = selp;
+                exprp = selp->fromp();
+            } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+                return nonRand && refp->varp()->rand().isRandomizable() ? refp : nullptr;
+            } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                return nonRand && refp->varp()->rand().isRandomizable() ? refp : nullptr;
+            } else {
+                return nullptr;
+            }
+        }
+    }
     // Whether memberp is a class handle, or an array of them, which the object holding its
     // struct does not solve: its object is randomized by its own randomize() (V3Randomize)
     static bool isClassHandleMember(const AstMemberDType* memberp) {
@@ -5764,6 +5801,12 @@ private:
         if (!nodep->dtypep()->skipRefp()->isIntegralOrPacked()) return false;
         AstNodeExpr* const selp = RandomizeUtil::randIndexSelp(nodep, isRandIndex);
         if (!selp) return false;
+        editStateArraySel(nodep, selp);
+        return true;
+    }
+    // Lower nodep, reading through element select selp at a random index a value that is
+    // state for each element, to the element of a table of those values at the index
+    void editStateArraySel(AstNodeExpr* nodep, AstNodeExpr* selp) {
         AstSFormatF* const valuep = newIndexedArrayp(nodep, selp, true);
         // A member read through a null handle of an element, or of an element that does not
         // exist, has no value, so a comparison reading it requires the index to select an
@@ -5810,6 +5853,26 @@ private:
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         if (handlesp) editStateInRange(newp, handlesp, width, nullTextp);
+    }
+    // Lower nodep, a state member (see structMemberStateRootp), to its value: of the element at
+    // a random index, read from a table of the values of the elements, as of a non-random
+    // array; the rand members of the struct variable are still solved. False if nodep is not
+    // such a member, or one of a non-integral type at a random index, which is solved as before.
+    bool editStateMember(AstStructSel* nodep) {
+        AstNodeSel* randSelp;
+        const AstNodeExpr* const rootp = structMemberStateRootp(nodep, randSelp);
+        if (!rootp) return false;
+        const bool integral = nodep->dtypep()->skipRefp()->isIntegralOrPacked();
+        if (randSelp && !integral) return false;
+        markStructConstrainedRandRecurse(rootp->dtypep());
+        if (randSelp) {
+            ++m_statStateMembersAtIndex;
+            editStateArraySel(nodep, randSelp);
+            return true;
+        }
+        VNRelinker handle;
+        nodep->unlinkFrBack(&handle);
+        handle.relink(getConstFormat(nodep));
         return true;
     }
     // Whether nodep, a comparison with null of the object a random index selects from an array
@@ -9373,6 +9436,7 @@ private:
         VL_RESTORER(m_allowFieldStaging);
         m_allowFieldStaging = m_allowFieldStaging && normalizeName;
         if (editFormat(nodep)) return;
+        if (editStateMember(nodep)) return;
         if (randIndexedArraySel(nodep->fromp())) {
             lowerRandIndexedStructSel(nodep);
             return;
@@ -12715,6 +12779,8 @@ public:
                             m_statFreshInsides);
         V3Stats::addStatSum("Optimizations, Constraint guards named for all elements",
                             m_statElemGuardNames);
+        V3Stats::addStatSum("Randomize, Members without rand read at random indexes",
+                            m_statStateMembersAtIndex);
     }
     // Constraint items calling functions with random arguments
     const std::vector<ConstraintFuncCall>& funcCalls() const { return m_funcCalls; }
