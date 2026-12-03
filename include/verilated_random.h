@@ -29,6 +29,7 @@
 #include "verilated.h"
 
 #include <atomic>
+#include <deque>
 #include <functional>
 #include <initializer_list>
 #include <iomanip>
@@ -430,6 +431,7 @@ class VlRandomizerState VL_NOT_FINAL {
         m_constraints_line;  // fileline content of the constraint for unsat constraints
     std::vector<uint32_t> m_constraintsColumn;  // Per m_constraints_line, its item's column
     std::vector<std::string> m_softConstraints;  // Soft constraints, lowest priority first
+    std::vector<uint32_t> m_softIds;  // Per soft constraint, its number in this setup
     // Solver variables the soft constraints are disabled by, flattened in m_softConstraints
     // order; copied, as the name of an object in an array is formatted at runtime
     std::vector<std::string> m_softVarNames;
@@ -438,6 +440,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // The picks of dists (soft_dist), lowest priority first, all of a lower priority than
     // m_softConstraints, and their names likewise
     std::vector<std::string> m_distPicks;
+    std::vector<uint32_t> m_distPickIds;  // Like m_softIds
+    uint32_t m_softIdNext = 0;  // Number of the next soft constraint or dist pick
     std::vector<std::string> m_distPickVarNames;
     std::vector<size_t> m_distPickVarEnds;
     uint64_t m_softNamings = 0;  // Relaxations that named their softs (relaxSoftConstraints)
@@ -475,6 +479,19 @@ class VlRandomizerState VL_NOT_FINAL {
     std::string m_uniqueDomainName;  // Of the array unique_range() adds values to
     // Variable name and constraint of each pin_frozen()
     std::vector<std::pair<std::string, std::string>> m_frozenPins;
+    // Of each disable_soft_guarded() of this setup, in order: the hidden solver variable of
+    // whether its soft constraints are kept, and the numbers of those, soft constraints and dist
+    // picks
+    struct GuardedDisable final {
+        std::string guardVar;
+        std::vector<uint32_t> softIds;
+    };
+    std::vector<GuardedDisable> m_guardedDisables;
+    std::unordered_map<std::string, std::string> m_guardedVars;  // Text kept by to its variable
+    // Bit of the hidden solver variable of the guard of each, kept across setups as the variables
+    // stay registered
+    std::deque<CData> m_guardedBits;
+    std::vector<std::string> m_guardedPins;  // Their pins, see nextGuarded
     std::vector<std::string> m_tables;  // Body of each table
     std::vector<std::string> m_tableHeads;  // Head of each definition: parameter, value sort
     std::vector<std::string> m_tableNames;  // Name of each, kept by merge_nested()
@@ -852,6 +869,8 @@ class VlRandomizerState VL_NOT_FINAL {
     void randcTerms(const std::string& name, std::vector<std::string>& termsr) const;
     bool nextRandomize(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve = false);
     bool nextSolve(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve);
+    // nextSolve() of a final solve after disable_soft_guarded()
+    bool nextGuarded(VlRNGReseeds& rngr);
     // "(distinct ...)" expression per unique-constrained array
     std::vector<std::string>
     buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp) const;
@@ -1769,6 +1788,11 @@ public:
         hard(std::move(constraint), {name});
     }
     void disable_soft(const std::string& varName);
+    // A disable_soft() under a guard reading random variables, keep the SMT text of a constraint
+    // that holds where the guard does not: the soft constraints the variable directly appears
+    // in, registered before, are dropped only in a solution where the guard holds, the guard
+    // being decided as without the directive (IEEE 1800-2023 18.5.13.2, see nextGuarded)
+    void disable_soft_guarded(const std::string& varName, const std::string& keep);
 
     // Add a hard constraint that applies only while variable varName is registered
     void pin_frozen(const std::string& varName, std::string&& constraint) {
@@ -2148,6 +2172,7 @@ public:
     VL_RANDOMIZER_FORWARD(clear_var)
     VL_RANDOMIZER_FORWARD(clear_var_disabled)
     VL_RANDOMIZER_FORWARD(disable_soft)
+    VL_RANDOMIZER_FORWARD(disable_soft_guarded)
     VL_RANDOMIZER_FORWARD(elemChain)
     VL_RANDOMIZER_FORWARD(elemTerm)
     VL_RANDOMIZER_FORWARD(end_prior)
