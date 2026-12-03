@@ -132,6 +132,32 @@ class WidthSelVisitor final : public VNVisitor {
             return newp;
         }
     }
+    // Return slice position 'posp' as a value of at least an integer, extended as it is signed.
+    // The position is self-determined (IEEE 1800-2023 11.5.1), and the extension, or for a wider
+    // signed operator a cast, is a boundary that keeps its arithmetic at its own width and
+    // signedness, which the unsigned 32-bit subtraction of the array's low bound around it would
+    // otherwise take. A negative position so stays below the array.
+    static AstNodeExpr* newSelfDeterminedPosition(AstNodeExpr* posp) {
+        FileLine* const flp = posp->fileline();
+        const bool isSigned = posp->isSigned();
+        AstNodeExpr* newp;
+        if (posp->width() < VL_IDATASIZE) {
+            if (isSigned) {
+                newp = new AstExtendS{flp, posp, VL_IDATASIZE};
+            } else {
+                newp = new AstExtend{flp, posp, VL_IDATASIZE};
+            }
+        } else if (isSigned
+                   && (VN_IS(posp, NodeUniop) || VN_IS(posp, NodeBiop)
+                       || VN_IS(posp, NodeTriop))) {
+            newp = new AstSigned{flp, posp};
+        } else {
+            return posp;
+        }
+        newp->dtypeSetLogicSized(std::max(posp->width(), VL_IDATASIZE),
+                                 VSigning::fromBool(isSigned));
+        return newp;
+    }
     AstNodeExpr* newSubNeg(int32_t lhs, AstNodeExpr* rhsp) {
         // Return lhs-rhs
         // We must make sure sub gets sign of original value
@@ -541,7 +567,8 @@ class WidthSelVisitor final : public VNVisitor {
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             } else {  // Slice with a variable position (IEEE 1800-2023 7.4.6)
                 AstNodeExpr* const lsbp
-                    = newSubNeg(rhsp, (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo());
+                    = newSubNeg(newSelfDeterminedPosition(rhsp),
+                                (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo());
                 AstSliceSel* const newp
                     = new AstSliceSel{nodep->fileline(), fromp,
                                       VNumRange{width - 1, 0, fromRange.ascending()}, lsbp};
