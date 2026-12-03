@@ -126,14 +126,16 @@ module t;
     // Free arrays: randomized
     `checkd(changes > 3, 1);
 
-    // verilator lint_off CONSTRAINTIGN
-    // Inline as a whole: ignored, the others solved
+    // Inline unique on the array as a whole: solved, with the others
     randomize_result = f.randomize() with {
       unique {arr[1].vals};
       arr[1].vals[0] == 8'd7;
     };
     `checkd(randomize_result, 1);
     `checkd(f.arr[1].vals[0], 7);
+    `checkd(f.arr[1].vals[0] != f.arr[1].vals[1] && f.arr[1].vals[0] != f.arr[1].vals[2]
+            && f.arr[1].vals[1] != f.arr[1].vals[2], 1);
+    // verilator lint_off CONSTRAINTIGN
     // Inline as a whole only: as randomize()
     randomize_result = f.randomize() with {arr[0].vals.sum() with (int'(item)) < 1;};
     `checkd(randomize_result, 1);
