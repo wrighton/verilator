@@ -49,19 +49,20 @@ def run(name, tamper, flags=()):
     return solver_log
 
 
-# The picks that conflict are dropped at once, in a few checks a call, rather than each in
-# checks of its own; so too with values written as indexed literals, (_ bv1 1)
-for tamper in ('none', 'bv_literals'):
-    count = checks(run(tamper, tamper))
+# Dists of elements the constraints pin take a few checks a call; softs that conflict are
+# dropped at once, rather than each in checks of its own, also with values written as
+# indexed literals, (_ bv1 1)
+for tamper, flags in (('none', []), ('bv_literals', ['+class=mixed'])):
+    count = checks(run(tamper, tamper, flags))
     if not 0 < count <= 60:
         test.error("With " + tamper + ", the solver log has " + str(count) + " checks")
 
 # A check of them that is unknown drops none, and the relaxation goes on as before
-test.file_grep(run('unknown_or', 'unknown_or'),
+test.file_grep(run('unknown_or', 'unknown_or', ['+class=mixed']),
                r'^  \(assert \(or false .*\n  \(check-sat\)\n< unknown$')
 
 # An error answering their values drops none either, and is warned of as such
-run('err_reply', 'err_reply TAMPER_AT=1')
+run('err_reply', 'err_reply TAMPER_AT=1', ['+class=mixed'])
 test.file_grep(test.obj_dir + '/sim_err_reply.log',
                r'Solver answered the values of soft constraints with an error')
 test.file_grep_not(test.obj_dir + '/sim_err_reply.log', r'returns 0')
@@ -72,7 +73,7 @@ latch = test.obj_dir + '/garbage_values.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 solver_log = run('garbage_values', 'garbage_values TAMPER_AT=1 TAMPER_ONCE="' + latch + '"',
-                 ['+first_result=0'])
+                 ['+first_result=0', '+class=mixed'])
 test.file_grep(test.obj_dir + '/sim_garbage_values.log', r'Solver died or replied unreadably')
 test.file_grep(solver_log, r'^< junk\n(?:< .*\n)*# Open: ')
 
