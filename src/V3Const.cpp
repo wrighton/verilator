@@ -1432,6 +1432,7 @@ class ConstVisitor final : public VNVisitor {
     const AstNodeExpr* m_extendp = nullptr;  // Last Extend/ExtendS made by replaceExtend
     uint64_t m_extendEditCnt = 0;  // AstNode::editCountGbl() when m_extendp was made
     VDouble0 m_statBitOpReduction;  // Ops reduced in ConstBitOpTreeVisitor
+    VDouble0 m_statConcatAssignSplits;  // Assignments to concatenations split
     VDouble0 m_statConcatMerge;  // Concat merges
     VDouble0 m_statAndOrVisits;  // Visits of bitwise And and Or
     VDouble0 m_statCondExprRedundant;  // Conditional repeated expressions
@@ -3372,6 +3373,7 @@ class ConstVisitor final : public VNVisitor {
                 delayp->lhsp(new AstVarRef{flp, tempp, VAccess::READ});
             }
             UINFOTREE(9, nodep, "", "Ass_old");
+            ++m_statConcatAssignSplits;
             // Unlink the stuff
             AstNodeExpr* const lc1p = VN_AS(nodep->lhsp(), Concat)->lhsp()->unlinkFrBack();
             AstNodeExpr* const lc2p = VN_AS(nodep->lhsp(), Concat)->rhsp()->unlinkFrBack();
@@ -3390,7 +3392,34 @@ class ConstVisitor final : public VNVisitor {
             // Make new assigns of same flavor as old one
             //*** Not cloneTree; just one node.
             AstNodeAssign* newp = nullptr;
-            if (!need_temp) {
+            if (!need_temp && VN_IS(rhsp, VarRef)) {
+                // Assign each part of the LHS its bits of the variable at once: splitting one part
+                // off at a time would revisit the rest of a long concatenation for each part
+                std::vector<AstNodeExpr*> partps;  // LHS parts, most significant first
+                std::vector<AstNodeExpr*> stack{lc2p, lc1p};
+                while (!stack.empty()) {
+                    AstNodeExpr* const partp = stack.back();
+                    stack.pop_back();
+                    if (AstConcat* const catp = VN_CAST(partp, Concat)) {
+                        stack.push_back(catp->rhsp()->unlinkFrBack());
+                        stack.push_back(catp->lhsp()->unlinkFrBack());
+                        VL_DO_DANGLING(pushDeletep(catp), catp);
+                    } else {
+                        partps.push_back(partp);
+                    }
+                }
+                int lsb = conp->width();
+                for (AstNodeExpr* const partp : partps) {
+                    lsb -= partp->width();
+                    AstSel* const selp = new AstSel{conp->fileline(), rhsp->cloneTreePure(false),
+                                                    lsb, partp->width()};
+                    AstNodeAssign* const asnp = nodep->cloneType(partp, selp);
+                    asnp->dtypeFrom(selp);
+                    newp = AstNode::addNext(newp, asnp);
+                }
+                VL_DO_DANGLING(pushDeletep(sel1p), sel1p);
+                VL_DO_DANGLING(pushDeletep(sel2p), sel2p);
+            } else if (!need_temp) {
                 AstNodeAssign* const asn1ap = nodep->cloneType(lc1p, sel1p);
                 AstNodeAssign* const asn2ap = nodep->cloneType(lc2p, sel2p);
                 asn1ap->dtypeFrom(sel1p);
@@ -6341,6 +6370,7 @@ public:
         V3Stats::addStatSum("Optimizations, If cond redundant expressions",
                             m_statIfCondExprRedundant);
         V3Stats::addStatSum("Optimizations, Const logic purities computed", m_statLogicPurities);
+        V3Stats::addStatSum("Optimizations, Concat assignments split", m_statConcatAssignSplits);
         V3Stats::addStatSum("Optimizations, Concat merges", m_statConcatMerge);
         V3Stats::addStatSum("Optimizations, Member access predicate node visits",
                             m_statMemberAccessVisits);
