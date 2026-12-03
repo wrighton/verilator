@@ -71,7 +71,7 @@ class Holder;
   rand Inner h;
   rand bit [7:0] v;
   // A constraint on a member of h merges h's own constraints into this solve, where its
-  // arrays stay SMT arrays
+  // arrays are declared element by element under h
   constraint c {
     v == 8'd9;
     h.k == v + 8'd1;
