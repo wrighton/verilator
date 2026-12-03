@@ -2909,6 +2909,8 @@ public:
 
     VMemberMap& memberMap() { return m_memberMap; }
 
+    // The default clone of interface 'ifacep', made if needed
+    AstIface* ifaceDefaultClone(AstIface* ifacep) { return VN_AS(defaultClone(ifacep), Iface); }
     // Clone every root, keeping its specialization as the live root.
     void cloneRoots(AstNetlist* netlistp) {
         std::vector<AstNodeModule*> rootps;
@@ -4446,6 +4448,25 @@ class ParamVisitor final : public VNVisitor {
 
     void visit(AstNode* nodep) override { iterateChildren(nodep); }
 
+    // A virtual interface type V3Width moved into the type table before this visitor reached it
+    // still names the interface definition, which is retired, so make it name the default clone
+    void specializeTypeTableIfaceRefs(AstNetlist* netlistp) {
+        std::vector<AstIfaceRefDType*> refps;
+        netlistp->typeTablep()->foreach([&](AstIfaceRefDType* refp) {
+            if (!refp->cellp() && !refp->paramsp() && refp->ifacep()
+                && refp->ifacep()->parameterizedTemplate()) {
+                refps.push_back(refp);
+            }
+        });
+        if (refps.empty()) return;
+        for (AstIfaceRefDType* const refp : refps) {
+            AstIface* const clonep = m_processor.ifaceDefaultClone(refp->ifacep());
+            refp->ifacep(clonep);
+            m_state.m_workQueueNext.emplace(ParamState::WQKey{false, clonep->level()}, clonep);
+        }
+        processWorkQ();
+    }
+
 public:
     // CONSTRUCTORS
     explicit ParamVisitor(ParamState& state, AstNetlist* netlistp)
@@ -4456,6 +4477,7 @@ public:
         m_processor.cloneRoots(netlistp);
         // Relies on modules already being in top-down-order
         iterate(netlistp);
+        specializeTypeTableIfaceRefs(netlistp);
     }
     ~ParamVisitor() override = default;
     ParamProcessor& processor() { return m_processor; }
