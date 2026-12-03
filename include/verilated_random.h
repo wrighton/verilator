@@ -530,6 +530,8 @@ class VlRandomizerState VL_NOT_FINAL {
     std::unordered_set<std::string> m_roundKept;  // Variables in m_roundValues
     // Array size variables, by registered name, which a solve of array sizes alone sets
     std::unordered_set<std::string> m_sizeVars;
+    // Of each variable, the bits no constraint reads, (lsb, width), see freeBits()
+    std::map<std::string, std::vector<std::pair<int, int>>> m_freeBits;
     std::unordered_set<std::string> m_heldLookups;  // See markHeldLookup
     // Size assignments the size solves of this call exclude (see exclude_sizes)
     std::vector<std::string> m_sizeExclusions;
@@ -841,6 +843,8 @@ class VlRandomizerState VL_NOT_FINAL {
     static void nativeDomain(const NativeArray& array, FastRanges& rangesr,
                              const FastConstraint*& distpr);
     void nativeFill(VlRNG& rngr);
+    // Give the bits freeBits() registered random values, after a solve
+    void freeFill(VlRNG& rngr);
     bool nativeCheck() const;
     template <typename T, size_t N_MaxSize>
     static T& nativeElem(VlQueue<T, N_MaxSize>& array, size_t index) {
@@ -2152,6 +2156,15 @@ public:
     void markRandc(const std::string& name);  // Mark variable as randc for cyclic tracking
     void markRandcStatic(const std::string& name);  // Mark a static randc variable
     void markSizeVar(const std::string& name) { m_sizeVars.insert(name); }  // Of array size
+    // Register bits lsb to lsb + width - 1 of variable 'name' as read by no constraint, which
+    // the compiler found (V3SolverSmt SolverFreeBitsVisitor)
+    void freeBits(const std::string& name, int lsb, int width) {
+        std::vector<std::pair<int, int>>& ranges = m_freeBits[name];
+        const std::pair<int, int> range{lsb, width};
+        if (std::find(ranges.begin(), ranges.end(), range) == ranges.end()) {
+            ranges.push_back(range);
+        }
+    }
     // Mark 'name' as the size variable of an array this randomize() resizes
     void markResized(const std::string& name) { m_resized.insert(name); }
     // Of an array whose element reads by a random index name it only while it is solved
@@ -2227,8 +2240,8 @@ class VlRandomizer VL_NOT_FINAL {
         void* m_varp;  // The variable, of write_var(); the rand_mode state, of set_randmode()
         std::string m_name;  // Of the variable
         const char* m_textp;  // The domain, of enum_domain()
-        int m_width;  // Of write_var()
-        int m_dimension;  // Of write_var()
+        int m_width;  // Of write_var(); the lsb, of freeBits()
+        int m_dimension;  // Of write_var(); the width, of freeBits()
         std::uint32_t m_randmodeIdx;  // Of write_var()
     };
     // Whether write_var() of a variable of type T registers only its address
@@ -2371,6 +2384,22 @@ public:
     }
     void markScalar(const std::string& name) {
         pend([](VlRandomizerState& state, const Pending& p) { state.markScalar(p.m_name); }, name);
+    }
+    void freeBits(const std::string& name, IData lsb, IData width) {
+        const Pending pending{[](VlRandomizerState& state, const Pending& p) {
+                                  state.freeBits(p.m_name, p.m_width, p.m_dimension);
+                              },
+                              nullptr,
+                              name,
+                              nullptr,
+                              static_cast<int>(lsb),
+                              static_cast<int>(width),
+                              0};
+        if (m_statep) {
+            pending.m_makep(*m_statep, pending);
+        } else {
+            addPending(Pending{pending});
+        }
     }
     void enum_domain(const std::string& name, const char* domain) {
         pend([](VlRandomizerState& state,
