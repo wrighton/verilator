@@ -729,6 +729,9 @@ static bool isForeachIndex(const AstNodeExpr* indexp, const AstVar* idxVarp) {
 // deleted and its address reused, the new variable could get a wrong bound, which only costs
 // the solver time: a sum is narrowed under a test that its values are within the bound.
 using ElementBounds = std::unordered_map<const AstVar*, uint64_t>;
+// The bits of each rand variable no constraint reads, as (lsb, width) ranges from the least
+// significant, see SolverFreeBitsVisitor. Looked up only, as ElementBounds.
+using FreeBits = std::unordered_map<const AstVar*, std::vector<std::pair<uint32_t, uint32_t>>>;
 
 // Of the rand variables of all constraints, those read with another rand variable, as in
 // 'x < y', or in a soft, dist, uniqueness or ordering constraint, and of each the top-level
@@ -3543,6 +3546,7 @@ private:
     const ElementBounds& m_elementBounds;  // Bounds of the elements of arrays
     // Variables constraints read (V3Randomize::constraintReadVars), or nullptr
     const std::unordered_set<const AstVar*>* m_constraintReadps = nullptr;
+    const FreeBits& m_freeBits;  // Bits of variables no constraint reads
     const std::map<const AstVar*, AstVar*>& m_memberSizeVars;  // Existing member SIZE proxies
     const std::set<std::string>& m_sizedMemberPaths;  // Paths resized by this solve
     std::map<std::string, AstMemberRef*>* const m_gatedMemberPathsp;  // Gated, see bindings
@@ -6025,6 +6029,23 @@ private:
             new AstIf{fl, clearp, nonNullp ? new AstIf{fl, nonNullp, stmtsp} : stmtsp});
     }
 
+    // Register with the randomizer the bits of varp no constraint reads, see
+    // SolverFreeBitsVisitor, for the runtime to give random values after the solve
+    void addFreeBits(const AstVar* varp, const std::string& smtName, AstBegin* initp) {
+        const auto it = m_freeBits.find(varp);
+        if (it == m_freeBits.end()) return;
+        FileLine* const fl = varp->fileline();
+        for (const auto& range : it->second) {
+            AstCMethodHard* const callp = new AstCMethodHard{
+                fl,
+                new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_FREE_BITS, new AstConst{fl, AstConst::String{}, smtName}};
+            callp->addPinsp(new AstConst{fl, range.first});
+            callp->addPinsp(new AstConst{fl, range.second});
+            callp->dtypeSetVoid();
+            initp->addStmtsp(callp->makeStmt());
+        }
+    }
     void createSolverVarHandle(AstVar* const varp, const bool structSelOrCMeth,
                                const bool isGlobalConstrained, const bool foreignStatic,
                                const RandomizeMode randMode, AstMemberRef* const memberRefp,
@@ -6701,6 +6722,8 @@ private:
                                           getInitp(varp, true, classp));
                 }
             }
+            // Its bits no constraint reads, which a path formatted at runtime cannot name
+            if (!m_nestedAccessp && !runtimeIndexPath) addFreeBits(varp, smtName, initp);
         } else {
             // Variable already written, clean up cloned memberRefp if any; a nested access
             // path's own is freed with it
@@ -12311,9 +12334,9 @@ public:
     // CONSTRUCTORS
     explicit ConstraintExprVisitor(
         AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
-        const ElementBounds& elementBounds, const MemberSizeBindings& memberSizes, AstNode* nodep,
-        AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
-        std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        const ElementBounds& elementBounds, const FreeBits& freeBits,
+        const MemberSizeBindings& memberSizes, AstNode* nodep, AstBegin* inlineInitp, AstVar* genp,
+        AstVar* randModeVarp, std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
         V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
         VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
         AstNodeFTask* prepareConstrainedArraysp = nullptr,
@@ -12332,6 +12355,7 @@ public:
         , m_staticReaches{staticReaches}
         , m_elementBounds{elementBounds}
         , m_constraintReadps{constraintReadps}
+        , m_freeBits{freeBits}
         , m_memberSizeVars{memberSizes.vars}
         , m_sizedMemberPaths{memberSizes.paths}
         , m_gatedMemberPathsp{memberSizes.gatedp}
@@ -12952,16 +12976,162 @@ public:
     ~SolverScalarArrayVisitor() override = default;
 };
 
+//######################################################################
+// Bits of rand variables no constraint reads
+//
+// A bit of a rand variable that no constraint reads, of any class or 'with' of randomize(),
+// is in no solver assertion, so any value of it is a solution's whatever the values of the
+// others: the runtime gives it a uniform random value after the solve (IEEE 1800-2023 18.5.9),
+// which the spreading of a solution's values may not reach within its checks. Only a packed
+// variable every reference of which is a part select at a constant position is considered:
+// any other reference reads all its bits, as a whole-variable read, a concatenation, a cast,
+// a function call argument, a select at a position not known before the solve, a randomize()
+// argument or solve-before; a part select of a part select reads all of the inner part. Not
+// considered are a variable of or holding an enum type, whose values are of its domain, randc
+// variables and statics. A variable whose rand_mode is off when randomize() is called, as for
+// the variables not named by a randomize() with arguments, is not filled (see
+// VlRandomizerState::freeFill).
+
+class SolverFreeBitsVisitor final : public VNVisitorConst {
+    // STATE
+    std::unordered_set<const AstVar*> m_candidates;  // Rand members of a shape considered
+    std::unordered_set<const AstVar*> m_wholeps;  // Variables a reference reads all bits of
+    // Part selects of candidates, (lsb, width)
+    std::unordered_map<const AstVar*, std::vector<std::pair<uint32_t, uint32_t>>> m_reads;
+    std::unordered_set<const AstNode*> m_selectedRefs;  // References a part select reads
+    bool m_collecting = true;  // First walk: the candidates
+    bool m_inConstraint = false;  // Under a constraint, or a 'with' of one
+
+    // METHODS
+    static bool holdsEnum(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefToEnump();
+        if (VN_IS(dtypep, EnumDType)) return true;
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (holdsEnum(memberp->subDTypep())) return true;
+            }
+            return false;
+        }
+        if (const AstNodeArrayDType* const arrayp = VN_CAST(dtypep, NodeArrayDType)) {
+            return holdsEnum(arrayp->subDTypep());
+        }
+        return false;
+    }
+    static bool candidateShape(const AstVar* varp) {
+        if (!varp->isRand() || varp->isRandC() || varp->lifetime().isStatic()) return false;
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        if (!dtypep->isIntegralOrPacked() || dtypep->isNonPackedArray() || dtypep->width() < 2) {
+            return false;
+        }
+        return !holdsEnum(dtypep);
+    }
+    void readWhole(const AstNode* nodep) {
+        nodep->foreach([this](const AstNodeVarRef* refp) { m_wholeps.insert(refp->varp()); });
+        nodep->foreach([this](const AstMemberRef* refp) { m_wholeps.insert(refp->varp()); });
+    }
+    void visitConstraint(AstNode* nodep) {
+        VL_RESTORER(m_inConstraint);
+        m_inConstraint = true;
+        iterateChildrenConst(nodep);
+    }
+
+    // VISITORS
+    void visit(AstClass* nodep) override {
+        if (m_collecting) {
+            for (AstNode* itemp = nodep->membersp(); itemp; itemp = itemp->nextp()) {
+                const AstVar* const varp = VN_CAST(itemp, Var);
+                if (varp && candidateShape(varp)) m_candidates.insert(varp);
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstConstraint* nodep) override { visitConstraint(nodep); }
+    void visit(AstWith* nodep) override { visitConstraint(nodep); }
+    void visit(AstNodeConstraintItem* nodep) override { visitConstraint(nodep); }
+    void visit(AstConstraintBefore* nodep) override {
+        if (!m_collecting) readWhole(nodep);
+    }
+    void visit(AstNodeFTaskRef* nodep) override {
+        // Arguments of randomize(), of std:: or of an object, are random however declared
+        if (!m_collecting && nodep->name() == "randomize") {
+            for (const AstNode* argp = nodep->argsp(); argp; argp = argp->nextp()) readWhole(argp);
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstSel* nodep) override {
+        if (!m_collecting && m_inConstraint) {
+            const AstConst* const lsbp = VN_CAST(nodep->lsbp(), Const);
+            const AstNodeExpr* const fromp = nodep->fromp();
+            const AstVar* varp = nullptr;
+            if (const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef)) varp = refp->varp();
+            if (const AstMemberRef* const refp = VN_CAST(fromp, MemberRef)) varp = refp->varp();
+            if (varp && lsbp && lsbp->num().fitsInUInt() && m_candidates.count(varp)
+                && static_cast<uint64_t>(lsbp->toUInt()) + nodep->widthConst()
+                       <= static_cast<uint64_t>(varp->width())) {
+                m_reads[varp].emplace_back(lsbp->toUInt(), nodep->widthConst());
+                m_selectedRefs.insert(fromp);
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        if (!m_collecting && m_inConstraint && !m_selectedRefs.count(nodep)) {
+            m_wholeps.insert(nodep->varp());
+        }
+    }
+    void visit(AstMemberRef* nodep) override {
+        if (!m_collecting && m_inConstraint && !m_selectedRefs.count(nodep)) {
+            m_wholeps.insert(nodep->varp());
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    // CONSTRUCTORS
+    SolverFreeBitsVisitor(AstNetlist* netlistp, FreeBits& freeBits) {
+        iterateConst(netlistp);
+        m_collecting = false;
+        iterateConst(netlistp);
+        for (const auto& pair : m_reads) {
+            const AstVar* const varp = pair.first;
+            if (m_wholeps.count(varp)) continue;
+            std::vector<bool> read(varp->width(), false);
+            for (const auto& range : pair.second) {
+                std::fill(read.begin() + range.first, read.begin() + range.first + range.second,
+                          true);
+            }
+            std::vector<std::pair<uint32_t, uint32_t>> ranges;
+            for (uint32_t lsb = 0; lsb < read.size();) {
+                if (read[lsb]) {
+                    ++lsb;
+                    continue;
+                }
+                uint32_t end = lsb;
+                while (end < read.size() && !read[end]) ++end;
+                ranges.emplace_back(lsb, end - lsb);
+                lsb = end;
+            }
+            if (!ranges.empty()) freeBits.emplace(varp, std::move(ranges));
+        }
+        V3Stats::addStat("Randomize, variables with bits no constraint reads", freeBits.size());
+    }
+    ~SolverFreeBitsVisitor() override = default;
+};
+
 class SolverSmtLowering final : public V3SolverLowering {
     // STATE
     StaticReachFuncs m_staticReaches{m_memberMap, m_uniqueNames};
     ElementBounds m_elementBounds;  // Found before any constraint is lowered
     SpreadCoupling m_spreadCoupling;  // Found before any constraint is lowered
+    FreeBits m_freeBits;  // Found before any constraint is lowered, see decideScalars
     FastDistGens m_fastDistGens;  // Original eligible dist -> generator recording its draw
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::unordered_set<AstClass*> m_phasedDistClasses;  // See SolverSmtDistSetupVisitor
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     bool m_scalarsDecided = false;  // SolverScalarArrayVisitor ran, see prepareClass
+    bool m_freeBitsDecided = false;  // SolverFreeBitsVisitor ran, see decideScalars
     // m_writtenVars of each class, with those of its base classes
     std::map<const AstClass*, std::set<std::string>> m_classWrittenVars;
     // Classes whose randomization may randomize a randc variable
@@ -13904,6 +14074,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                               m_memberMap,
                               m_staticReaches,
                               m_elementBounds,
+                              m_freeBits,
                               {m_memberSizeVars, paths},
                               holderp->declsp(),
                               nullptr,
@@ -16789,11 +16960,16 @@ public:
     }
 
     // Decide, once, before the first constraint, of a class or of a 'with' of randomize(), is
-    // lowered, which arrays are declared element by element and which are sampled natively
+    // lowered, which arrays are declared element by element and which are sampled natively,
+    // and which bits of variables no constraint reads
     void decideScalars() {
         if (!m_scalarsDecided && v3Global.opt.fConstraintScalar()) {
             m_scalarsDecided = true;
             SolverScalarArrayVisitor{v3Global.rootp(), m_elemModes, m_dispatch, m_spreadCoupling};
+        }
+        if (!m_freeBitsDecided) {
+            m_freeBitsDecided = true;
+            SolverFreeBitsVisitor{v3Global.rootp(), m_freeBits};
         }
     }
 
@@ -17215,6 +17391,7 @@ public:
                         m_memberMap,
                         m_staticReaches,
                         m_elementBounds,
+                        m_freeBits,
                         {m_memberSizeVars, paths, &m_gatedMemberPaths[classp], &m_elemSizesVars},
                         holderp->declsp(),
                         nullptr,
@@ -17804,6 +17981,7 @@ public:
             m_memberMap,
             m_staticReaches,
             m_elementBounds,
+            m_freeBits,
             {m_memberSizeVars, memberSizePaths, nullptr, &m_elemSizesVars},
             holderp->declsp(),
             setupBlockp,
@@ -18107,6 +18285,7 @@ public:
                                   m_memberMap,
                                   m_staticReaches,
                                   m_elementBounds,
+                                  m_freeBits,
                                   {m_memberSizeVars, memberSizePaths, nullptr, &m_elemSizesVars},
                                   capturedClonep->declsp(),
                                   elementSetupBlockp,
@@ -18333,6 +18512,7 @@ public:
                                                 m_memberMap,
                                                 m_staticReaches,
                                                 m_elementBounds,
+                                                m_freeBits,
                                                 {m_memberSizeVars, memberSizePaths},
                                                 holderp->declsp(),
                                                 setupBlockp,
@@ -18445,6 +18625,7 @@ public:
                               m_memberMap,
                               m_staticReaches,
                               m_elementBounds,
+                              m_freeBits,
                               {m_memberSizeVars, memberSizePaths},
                               finalHolderp->declsp(),
                               setupBlockp,
