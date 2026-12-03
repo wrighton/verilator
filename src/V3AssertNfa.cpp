@@ -1643,6 +1643,39 @@ private:
         return {waitCp, acceptCondp, {}};
     }
 
+    // s_eventually p per IEEE 1800-2023 16.12.13, built as the equivalent `1 s_until p`
+    BuildResult buildSEventually(AstEventually* nodep, SvaStateVertex* entryVtxp,
+                                 bool isTopLevelStep) {
+        // s_eventually s_eventually p is s_eventually p
+        AstNodeExpr* exprp = nodep->exprp();
+        while (AstEventually* const innerp = VN_CAST(exprp, Eventually)) exprp = innerp->exprp();
+        if (exprp->exists([](const AstNodeExpr* np) {
+                return VN_IS(np, Until) || VN_IS(np, AbortOn) || VN_IS(np, PropAlways)
+                       || VN_IS(np, Eventually) || VN_IS(np, Implication);
+            })) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: property operand of 's_eventually'.");
+            return BuildResult::failWithError();
+        }
+        // Leave a sequence operand to V3AssertPre, which reports it
+        if (exprp->exists([](const AstNodeExpr* np) { return np->isMultiCycleSva(); })) {
+            return {entryVtxp, nodep, {}};
+        }
+        if (!isTopLevelStep) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: 's_eventually' in complex property expression.");
+            return BuildResult::failWithError();
+        }
+        // buildUntil only uses clones of the operands, so build from a temporary
+        FileLine* const flp = nodep->fileline();
+        AstUntil* const untilp
+            = new AstUntil{flp, new AstConst{flp, AstConst::BitTrue{}},
+                           exprp->cloneTreePure(false), /*strong=*/true, /*overlapping=*/false};
+        untilp->dtypeSetBit();
+        const BuildResult result = buildUntil(untilp, entryVtxp, isTopLevelStep);
+        VL_DO_DANGLING(untilp->deleteTree(), untilp);
+        return result;
+    }
+
     // IEEE 1800-2023 16.12.14 property abort operators. Sync and async share
     // the same NFA encoding: AstSampled already gives matured values at every
     // maturing clocking event, and async firing "between clocks" is not
@@ -2059,6 +2092,9 @@ public:
         }
         if (AstUntil* const untilp = VN_CAST(nodep, Until)) {
             return buildUntil(untilp, entryVtxp, isTopLevelStep);
+        }
+        if (AstEventually* const evp = VN_CAST(nodep, Eventually)) {
+            return buildSEventually(evp, entryVtxp, isTopLevelStep);
         }
         // Boolean leaf (including LogAnd): return as finalCond
         return {entryVtxp, nodep, {}};
@@ -6403,6 +6439,34 @@ class AssertNfaVisitor final : public VNVisitor {
             UASSERT_OBJ(psp, assertp, "Concurrent assertion must have PropSpec");
             replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
             return;
+        }
+        // An s_eventually of a boolean after a multi-cycle or non-overlapped antecedent would be
+        // built as `1 s_until p`, whose automaton merges the passes of attempts on one tick
+        if (parts.hasImplication && !parts.isFollowedBy
+            && (!parts.isOverlapped || hasMultiCycleExpr(parts.triggerExprp))) {
+            AstNodeExpr* consp = parts.seqExprp;
+            while (const AstImplication* const implp = VN_CAST(consp, Implication)) {
+                consp = implp->rhsp();
+            }
+            AstEventually* const eventuallyp = VN_CAST(consp, Eventually);
+            AstNodeExpr* operandp = eventuallyp && !eventuallyp->loBoundp() ? consp : nullptr;
+            while (const AstEventually* const ep = VN_CAST(operandp, Eventually)) {
+                operandp = ep->exprp();
+            }
+            if (operandp && !operandp->exists([](const AstNodeExpr* np) {
+                    return np->isMultiCycleSva() || VN_IS(np, Until) || VN_IS(np, AbortOn)
+                           || VN_IS(np, PropAlways) || VN_IS(np, Eventually)
+                           || VN_IS(np, Implication);
+                })) {
+                eventuallyp->v3warn(E_UNSUPPORTED,
+                                    "Unsupported: 's_eventually' in the consequent of an"
+                                    " implication with a multi-cycle or non-overlapped"
+                                    " antecedent.");
+                AstPropSpec* const psp = VN_CAST(assertp->propp(), PropSpec);
+                UASSERT_OBJ(psp, assertp, "Concurrent assertion must have PropSpec");
+                replaceBodyOnBuildError(assertp->fileline(), psp, /*errorEmitted=*/true);
+                return;
+            }
         }
 
         AstCover* const coverp = VN_CAST(assertp, Cover);

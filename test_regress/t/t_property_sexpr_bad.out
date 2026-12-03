@@ -7,4 +7,8 @@
                                       : ... note: In instance 't'
    19 |   assert property (@(posedge clk) (@(posedge clk) not val) ##1 val);
       |                                                   ^~~
+%Error: t/t_property_sexpr_bad.v:20:47: Unexpected 's_eventually' in sequence expression context (IEEE 1800-2023 16.12.13).
+                                      : ... note: In instance 't'
+   20 |   assert property (@(posedge clk) val |-> ##1 s_eventually val);
+      |                                               ^~~~~~~~~~~~
 %Error: Exiting due to

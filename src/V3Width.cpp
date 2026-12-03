@@ -2100,6 +2100,17 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstEventually* nodep) override {
         // IEEE 1800-2023 16.12.13
         assertAtExpr(nodep);
+        // IEEE 1800-2023 A.2.10: a property operator is not a sequence operand, but the
+        // parser accepts a property expression for some sequence operands
+        if (!nodep->loBoundp() && m_underSExpr) {
+            nodep->v3error("Unexpected 's_eventually' in sequence expression context"
+                           " (IEEE 1800-2023 16.12.13).");
+            AstConst* const newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
+            newp->dtypeSetBit();
+            nodep->replaceWith(newp);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return;
+        }
         if (!m_vup->prelim()) return;
 
         nodep->dtypeSetBit();
