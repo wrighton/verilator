@@ -100,6 +100,7 @@ class LiftExprVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstNodeFTask* m_ftaskp = nullptr;  // Current function/task
     bool m_lift = false;  // Lift encountered expressions
+    bool m_forceRhs = false;  // Keep random draws in the force's RHS evaluation
     AstNodeStmt* m_newStmtps = nullptr;  // Statements lifted out of current node
     // Expressions in some special locations need not, or should not be lifted
     AstNodeExpr* m_doNotLiftp = nullptr;
@@ -296,10 +297,22 @@ class LiftExprVisitor final : public VNVisitor {
     void visit(AstNodeAssign* nodep) override {
         if (nodep->user1SetOnce()) return;
         VL_RESTORER(m_doNotLiftp);
-        // Do not lift the RHS if this is already a simple assignment to a variable
-        m_doNotLiftp = VN_IS(nodep->lhsp(), NodeVarRef) ? nodep->rhsp() : nullptr;
-        if (AstNode* const newStmtps = lift(nodep->rhsp())) {
-            nodep->addHereThisAsNext(newStmtps);
+        const bool isForce = VN_IS(nodep, AssignForce);
+        AstNodeExpr* const rhsp = nodep->rhsp();
+        m_doNotLiftp = !isForce && VN_IS(nodep->lhsp(), NodeVarRef) ? rhsp : nullptr;
+        AstNodeStmt* rhsStmtps;
+        {
+            VL_RESTORER(m_forceRhs);
+            m_forceRhs = isForce;
+            rhsStmtps = lift(rhsp);
+        }
+        if (rhsStmtps) {
+            if (isForce) {
+                AstNodeExpr* const resultp = nodep->rhsp()->unlinkFrBack();
+                nodep->rhsp(new AstExprStmt{nodep->fileline(), rhsStmtps, resultp});
+            } else {
+                nodep->addHereThisAsNext(rhsStmtps);
+            }
         }
 
         // Lifting from NBA LHS is safe as it evaluates at the same time as the RHS
@@ -334,8 +347,11 @@ class LiftExprVisitor final : public VNVisitor {
         if (m_doNotLiftp == nodep) return;
         // No need to lift void expressions, these should be under StmtExpr, but just in case ...
         if (VN_IS(nodep->dtypep()->skipRefp(), VoidDType)) return;
-        // Do not lift if pure
-        if (nodep->isPure()) return;
+        // A force RHS is copied for immediate and scheduled evaluation. Sample random
+        // draws in the enclosing process even when their AST nodes are marked pure.
+        if (nodep->isPure() && !(m_forceRhs && (VN_IS(nodep, Rand) || VN_IS(nodep, RandRNG)))) {
+            return;
+        }
         // Do not lift if LValue
         if (nodep->isLValue()) return;
 
