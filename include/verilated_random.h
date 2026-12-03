@@ -308,6 +308,22 @@ class VlRandomizeCall final {
     // does not take an object as randomized
     static thread_local uint64_t s_stamp;
     static thread_local bool s_memberCall;  // The next call is by an object holding the object
+    // The objects a walk of rand class handles reached, see reach()
+    static thread_local std::unordered_set<const void*>* s_reachedp;
+    static thread_local bool s_reachedTwice;  // The walk reached an object twice
+    // A solve of the objects reached by an object's rand class handles in one solve, see
+    // jointBegin()
+    struct JointFrame final {
+        std::unordered_set<const void*> visited;  // The objects walked, see jointVisit()
+        // The objects and parts of their basic randomization run, see basicOnce(): the address
+        // of an object with the part in its low bits, which an object's alignment leaves clear
+        std::unordered_set<uintptr_t> basics;
+        // The stamps taken, and their values before, see jointTake()
+        std::vector<std::pair<uint64_t*, uint64_t>> stamps;
+    };
+    // The solves in progress, innermost last, as one may run in the basic randomization of
+    // the objects of another's (that of the objects of an array of rand class handles)
+    static std::vector<JointFrame>& jointFrames() VL_MT_SAFE;
 
 public:
     // Taken before, so a member call flag left by a call not taking it does not apply
@@ -322,6 +338,45 @@ public:
         const bool taken = s_memberCall;
         s_memberCall = false;
         return taken;
+    }
+    // A walk of the objects of rand class handles, from an object randomizing them each by its
+    // own randomize(), finding whether one is reached along two handles, so is solved once
+    // with the others (IEEE 1800-2023 18.4)
+    static void reachBegin() VL_MT_SAFE;
+    // Whether objp is reached first, so its handles are walked
+    static bool reach(const void* objp) VL_MT_SAFE {
+        if (s_reachedp->insert(objp).second) return true;
+        s_reachedTwice = true;
+        return false;
+    }
+    // Whether the walk reached an object twice
+    static bool reachEnd() VL_MT_SAFE;
+    // A solve, then, of the objects such handles reach in one solve, each object walked,
+    // randomized and merged once: begin it, and end it, restoring the stamps taken unless ok
+    static void jointBegin() VL_MT_SAFE { jointFrames().emplace_back(); }
+    static void jointEnd(bool ok) VL_MT_SAFE;
+    // Whether objp is walked first in the solve
+    static bool jointVisit(const void* objp) VL_MT_SAFE {
+        return jointFrames().back().visited.insert(objp).second;
+    }
+    // Whether the object of the stamp of randomization stampr is randomized in the solve, not
+    // in the call already: then it takes the stamp of the call
+    static bool jointTake(uint64_t& stampr) VL_MT_SAFE {
+        if (stampr == s_stamp) return false;
+        jointMark(stampr);
+        return true;
+    }
+    // Give stampr, of an object solved in the solve, the stamp of the call
+    static void jointMark(uint64_t& stampr) VL_MT_SAFE {
+        jointFrames().back().stamps.emplace_back(&stampr, stampr);
+        stampr = s_stamp;
+    }
+    // Whether part 'part' of the basic randomization of objp runs: once in such a solve, else
+    // always
+    static bool basicOnce(const void* objp, int part) VL_MT_SAFE {
+        std::vector<JointFrame>& frames = jointFrames();
+        return frames.empty()
+               || frames.back().basics.insert(reinterpret_cast<uintptr_t>(objp) | part).second;
     }
 };
 enum class VlSolverStatus : uint8_t;
@@ -536,6 +591,31 @@ class VlRandomizerState VL_NOT_FINAL {
     static constexpr uint32_t s_mergedUniqueKey = 1U << 31;
     // While merging, the names of the variables registered here, by their storage
     std::unordered_map<const void*, std::string> m_nestedNames;
+    // An array, by the storage of its first element and its shape, so a struct member array
+    // is not taken for an array of the structs it is the first element of
+    struct NestedArrayKey final {
+        const void* datap;
+        int width;
+        int dimension;
+        bool operator==(const NestedArrayKey& other) const {
+            return datap == other.datap && width == other.width && dimension == other.dimension;
+        }
+    };
+    struct NestedArrayKeyHash final {
+        size_t operator()(const NestedArrayKey& key) const {
+            size_t h = std::hash<const void*>{}(key.datap);
+            h ^= std::hash<int>{}(key.width) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            h ^= std::hash<int>{}(key.dimension) + 0x9e3779b9 + (h << 6) + (h >> 2);
+            return h;
+        }
+    };
+    // Likewise of the arrays (see nestedArrayKey)
+    std::unordered_map<NestedArrayKey, std::string, NestedArrayKeyHash> m_nestedArrayNames;
+    // Whether array 'name', registered here as var, has an element, then its key in keyr
+    bool nestedArrayKey(const std::string& name, const VlRandomVar& var,
+                        NestedArrayKey& keyr) const;
+    // Forget the name here of variable 'name', var, see m_nestedNames
+    void eraseNestedName(const std::string& name, const VlRandomVar& var);
     // The name here of variable 'fromName' of a merged randomizer, registered if new
     std::string mergeVar(const VlRandomizerState& from, const std::string& fromName,
                          const std::string& path, std::vector<std::string>& addedr);
