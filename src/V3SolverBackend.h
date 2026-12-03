@@ -204,8 +204,23 @@ class RandDispatch final {
     // Classes solving the objects of their arrays of class handles of dispatching classes, and
     // the arrays: the objects are merged, not solved by clones (see V3SolverSmt)
     mutable std::set<std::pair<const AstClass*, const AstVar*>> m_elemMergeps;
+    // Of each class, the rand class handles whose objects it randomizes each by its own
+    // randomize() and that may reach one object along two of them, see findJointSolves
+    std::unordered_map<const AstClass*, std::vector<AstVar*>> m_jointps;
+    // The classes of the objects such handles reach that declare or inherit constraints, or
+    // have a derived class that does, merged by their own class into one solve
+    std::unordered_set<const AstClass*> m_jointMergedps;
+    // The classes of the objects such handles reach, whose objects are walked to find one
+    // reached twice, then to merge them, randomizing their basic members once
+    std::unordered_set<const AstClass*> m_jointReachps;
 
     // METHODS
+    // The classes an object of classp may reach through rand class handles, with its own
+    std::unordered_set<const AstClass*>
+    reachedClasses(const AstClass* classp) const VL_MT_DISABLED;
+    // classp and the classes derived from it
+    void addDerived(const AstClass* classp,
+                    std::unordered_set<const AstClass*>& classesr) const VL_MT_DISABLED;
     static bool declaresDispatch(const AstClass* classp) VL_MT_DISABLED;
     static bool isMergeable(const AstClass* classp) VL_MT_DISABLED;
     static void addDispatchBases(const AstClass* classp,
@@ -245,6 +260,22 @@ public:
     // The paths of rand class handles, from classp through the handles of unmerged objects, to
     // the handles of merged objects, which classp's randomizer merges
     std::vector<std::vector<AstVar*>> mergedPaths(AstClass* classp) const VL_MT_DISABLED;
+    // Find the classes randomizing objects of rand class handles each by its own randomize(),
+    // as no constraint of theirs reads them (IEEE 1800-2023 18.5.8), where two such handles
+    // may reach one object: as the objects are solved together (18.4), a call reaching one
+    // twice solves them, and all the objects they reach, in one solve. Once the handles are
+    // marked globally constrained.
+    void findJointSolves(AstNetlist* netlistp) VL_MT_DISABLED;
+    // The handles of classp solved in one solve when they reach an object twice, else nullptr
+    const std::vector<AstVar*>* jointMembers(const AstClass* classp) const {
+        const auto it = m_jointps.find(classp);
+        return it == m_jointps.end() ? nullptr : &it->second;
+    }
+    // Whether objects of classp are merged into such a solve, so have __Vnested_merge
+    bool jointMerges(const AstClass* classp) const { return m_jointMergedps.count(classp); }
+    // Whether objects of classp are reached by such handles, so have __VreachObjs and
+    // __VjointObjs
+    bool jointReaches(const AstClass* classp) const { return m_jointReachps.count(classp); }
 };
 
 class V3SolverLowering VL_NOT_FINAL {
@@ -319,6 +350,18 @@ public:
     // Class randomize(): add statements that must follow the solver result,
     // after the front end has emitted the assignment that evaluates it
     virtual void addAfterClassSolve(AstClass* classp, AstFunc* randomizep) = 0;
+    // The randomizer of classp solving the objects of its rand class handles in one solve (see
+    // RandDispatch::findJointSolves), with the statements beginning the solve, before the
+    // objects are merged into it (see newJointMergep), in beginpr, and those ending it, clearing
+    // fvarp if it fails, in endpr
+    virtual AstVar* newJointRandomizerp(AstClass* classp, AstVar* fvarp, AstNodeStmt*& beginpr,
+                                        AstNodeStmt*& endpr)
+        = 0;
+    // Statements merging objp, an object of classp or a derived class, into the randomizer of
+    // intop at the path pathp, by its own class
+    virtual AstNodeStmt* newJointMergep(FileLine* fl, AstNodeExpr* objp, AstClass* classp,
+                                        AstNodeExpr* intop, AstNodeExpr* pathp)
+        = 0;
     // Complete class solver lowering after the result assignment, before the front end emits
     // post_randomize callbacks, then call basicRandomizep only if the solve succeeded:
     // __VBasicRand, or __VBasicRandVars of a class whose member objects are randomized after
