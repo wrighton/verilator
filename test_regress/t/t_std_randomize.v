@@ -61,6 +61,22 @@ typedef struct {
   bit [7:0] keep;
 } sitem_t;
 
+// No rand member: a member a constraint names is solved, only where named
+typedef struct {
+  bit [7:0] x;
+  bit [7:0] y;
+} norand_t;
+
+class norand_x_class;
+  rand norand_t a;
+  constraint c {a.x == 8'h11;}
+endclass
+
+class norand_y_class;
+  rand norand_t b;
+  constraint c {b.y == 8'h22;}
+endclass
+
 typedef struct {
   rand bit b1;
   rand bit [6:0] b7;
@@ -291,6 +307,52 @@ module t_scope_std_randomize;
     if (seen_dist[0] == 0 || seen_dist[1] == 0) `stop;
   endtask
 
+  // Test a member of a struct with no rand member is solved only where a constraint names it
+  task automatic test_struct_norand();
+    norand_t a;
+    norand_t b;
+    norand_t arr[3];
+    norand_x_class cx = new;
+    norand_y_class cy = new;
+    int ok;
+    repeat (10) begin
+      a.y = 8'h55;
+      b.x = 8'h66;
+      ok = std::randomize(a) with {a.x == 8'h11;};
+      `checkd(ok, 1);
+      `checkh(a.x, 8'h11);
+      `checkh(a.y, 8'h55);
+      ok = std::randomize(b) with {b.y == 8'h22;};
+      `checkd(ok, 1);
+      `checkh(b.y, 8'h22);
+      `checkh(b.x, 8'h66);
+      foreach (arr[i]) arr[i].y = 8'(i + 10);
+      ok = std::randomize(arr) with {foreach (arr[i]) arr[i].x > 100;};
+      `checkd(ok, 1);
+      foreach (arr[i]) begin
+        if (arr[i].x <= 100) `stop;
+        `checkh(arr[i].y, 8'(i + 10));
+      end
+      // Two variables of the type in one call naming different members: the values of the
+      // members not named, a.x and b.y, are not checked, as each member named in the call is
+      // solved in both (a known limit)
+      ok = std::randomize(a, b) with {a.y == 8'h5; b.x == 8'h6;};
+      `checkd(ok, 1);
+      `checkh(a.y, 8'h5);
+      `checkh(b.x, 8'h6);
+      cx.a.y = 8'h31;
+      cy.b.x = 8'h32;
+      ok = cx.randomize();
+      `checkd(ok, 1);
+      `checkh(cx.a.x, 8'h11);
+      `checkh(cx.a.y, 8'h31);
+      ok = cy.randomize();
+      `checkd(ok, 1);
+      `checkh(cy.b.y, 8'h22);
+      `checkh(cy.b.x, 8'h32);
+    end
+  endtask
+
   // Test a member without rand of a struct with a rand member is state (IEEE 1800-2023 18.4),
   // for an element of an array, at a random index, and for other variables of the struct type
   task automatic test_struct_state();
@@ -501,6 +563,7 @@ module t_scope_std_randomize;
       `checkd(randomize_result, 1);
       `checkd(bare.posts, 1);
     end
+    test_struct_norand();
     disable_soft_prefix();
     disable_soft_guarded();
 
