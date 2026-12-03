@@ -720,6 +720,12 @@ class VlRandomizerState VL_NOT_FINAL {
         QData proposal = 0;  // Ordered coordinate of the original procedural draw
         bool hasProposal = false;
         bool always = false;  // A target of any spreading, else of one of many terms
+        // Of a target, the index in m_spreadGuards of the guard it is under, else -1; of a
+        // guard, whether it starts its chain, and whether it is taken when no guard of the
+        // chain before it is, as an 'else' (see spread_guard)
+        int guard = -1;
+        bool chainStart = false;
+        bool otherwise = false;
     };
     struct FastDomain final {
         const VlRandomVar* varp = nullptr;
@@ -740,11 +746,17 @@ class VlRandomizerState VL_NOT_FINAL {
         bool isSigned;
         QData count;  // Values in ranges
     };
-    void fastTargets(std::unordered_map<const void*, FastTarget>& targetsr, bool many) const;
+    void fastTargets(std::unordered_map<const void*, FastTarget>& targetsr, bool many,
+                     const std::vector<bool>* activeGuardsp) const;
+    // Of each of m_spreadGuards, whether the values its scalar is tied to, in tied, select it
+    std::vector<bool> activeGuards(const std::unordered_map<const void*, QData>& tied) const;
     static QData fastTargetValue(VlRNG& rngr, const FastTarget& target);
     std::vector<FastConstraint> m_fastConstraints;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
-    bool m_fastLastSpread = false;  // Whether fast_range adds to m_spreadConstraints
+    std::vector<FastConstraint> m_spreadGuards;  // See spread_guard
+    // The constraints fast_range adds to the last of
+    enum class FastLast : uint8_t { FAST, SPREAD, GUARD };
+    FastLast m_fastLast = FastLast::FAST;
     // A rand array whose elements its constraints read only one at a time, each against
     // constants, so they are sampled here rather than solved (see native_begin)
     struct NativeArray final {
@@ -770,6 +782,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // Return -1 for fallback, 0 for an empty domain, 1 for a sampled solution.
     int nextFast(VlRNG& rngr);
     static FastRanges fastIntersect(const FastRanges& a, const FastRanges& b);
+    // The values of a not in b, both sorted and disjoint
+    static FastRanges fastSubtract(const FastRanges& a, const FastRanges& b);
     static FastRanges fastUnion(FastRanges ranges);
     static bool solverSamplesOn();
     // A native array's domain and retained distribution, as nextFast forms a scalar's
@@ -995,6 +1009,13 @@ class VlRandomizerState VL_NOT_FINAL {
         int root;  // Index of the whole variable or element it is part of
         int value0 = 0;  // Lowest bit of the value it is pinned to
     };
+    // Into tiedr, the values the selectors of the chains of m_spreadGuards that are whole
+    // terms of 'terms' are tied to, drawn so that each branch is taken as often as its share
+    // of the solutions: the selector's values taking it, times, for each variable a branch
+    // targets, the values allowed it, by unguarded outside the chain, to the power of its terms
+    void drawGuards(VlRNG& rngr, const std::vector<PinTerm>& terms,
+                    const std::unordered_map<const void*, FastTarget>& unguarded,
+                    std::unordered_map<const void*, QData>& tiedr) const;
     // Move the solution towards random values the constraints allow; uniqueExprsp, for a
     // flat solve, lets the solution be found again in a fresh session
     void solveDiversity(VlRNG& rngr, VlSolverSession& sess,
@@ -1114,28 +1135,48 @@ public:
             {&var, width, isSigned, isSoft, isDist, rangeMass, isEnum, {}});
         m_fastConstraints.back().viewLsb = viewLsb;
         m_fastConstraints.back().viewWidth = viewWidth;
-        m_fastLastSpread = false;
+        m_fastLast = FastLast::FAST;
     }
     /// Start one univariate constraint, as fast_begin, of a member through class handles, or
     /// of each element of an array, var, which is not sampled, but whose ranges narrow the
-    /// values spreading ties it to: of any spreading if always, else of one of many terms
+    /// values spreading ties it to: of any spreading if always, else of one of many terms;
+    /// if guarded, only under the last guard started (see spread_guard)
     template <typename T>
-    void spread_begin(T& var, int width, bool isSigned, bool isSoft, bool always, int viewLsb,
-                      int viewWidth) {
+    void spread_begin(T& var, int width, bool isSigned, bool isSoft, bool always, bool guarded,
+                      int viewLsb, int viewWidth) {
         m_spreadConstraints.push_back({&var, width, isSigned, isSoft, false, false, false, {}});
         m_spreadConstraints.back().viewLsb = viewLsb;
         m_spreadConstraints.back().viewWidth = viewWidth;
         m_spreadConstraints.back().always = always;
-        m_fastLastSpread = true;
+        // A guarded target with no guard started is under none taken
+        if (guarded) {
+            m_spreadConstraints.back().guard
+                = m_spreadGuards.empty() ? -2 : static_cast<int>(m_spreadGuards.size()) - 1;
+        }
+        m_fastLast = FastLast::SPREAD;
+    }
+    /// Start the condition of a branch of an if / else if chain of constraints on the scalar
+    /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
+    /// the branch taken when no branch before it is, as an 'else', if otherwise. Spreading of
+    /// many terms ties var first, to a value taking each branch as often as its share of the
+    /// solutions, and the targets started under the branch it takes (see spread_begin).
+    template <typename T>
+    void spread_guard(T& var, int width, bool isSigned, bool first, bool otherwise) {
+        m_spreadGuards.push_back({&var, width, isSigned, false, false, false, false, {}});
+        m_spreadGuards.back().chainStart = first;
+        m_spreadGuards.back().otherwise = otherwise;
+        m_fastLast = FastLast::GUARD;
     }
     /// Add an interval, its weight and the weight's scale to the current constraint.
     void fast_range(QData lo, QData hi, QData weight, QData scale) {
         if (lo <= hi && weight) {
-            FastConstraint& constraint
-                = m_fastLastSpread ? m_spreadConstraints.back() : m_fastConstraints.back();
+            FastConstraint& constraint = m_fastLast == FastLast::FAST ? m_fastConstraints.back()
+                                         : m_fastLast == FastLast::SPREAD
+                                             ? m_spreadConstraints.back()
+                                             : m_spreadGuards.back();
             if (!scale && !constraint.rangeMass) {
                 // An original :/ cardinality of 2^64, which a spreading target does without
-                if (!m_fastLastSpread) m_fastDisabled = true;
+                if (m_fastLast == FastLast::FAST) m_fastDisabled = true;
             } else {
                 constraint.ranges.push_back({lo, hi, weight, scale});
             }
@@ -2315,6 +2356,7 @@ public:
     VL_RANDOMIZER_FORWARD(set_var_disabled)
     VL_RANDOMIZER_FORWARD(solveBefore)
     VL_RANDOMIZER_FORWARD(spread_begin)
+    VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
