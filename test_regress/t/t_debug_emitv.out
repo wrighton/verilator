@@ -1765,6 +1765,12 @@ module t;
     assign dump_net = (clk ? in : 1'bz);
     assign __Vcellinp__dump_value__p = in;
     logic __Vcellinp__dump_value__p;
+    wire logic dump_forced_net;
+    wire logic [1:0]  dump_force_bus;
+    assign dump_force_bus = {32'h1{{clk, in}}};
+    initial begin
+        force dump_forced.p = 1'h0;
+    end
     assert property (@(posedge clk) first_match(in##
                                                 1 sum[0])##
                      1 in
@@ -2292,6 +2298,10 @@ endpackage
 module dump_value_input;
     input logic p;
     input logic value;
+endmodule
+module dump_forced_inout;
+    inout logic p;
+    assign p = 1'h1;
 endmodule
 module sub__Zz461fae86;
     input logic clk;
