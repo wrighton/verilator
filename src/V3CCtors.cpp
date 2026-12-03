@@ -138,10 +138,8 @@ class CCtorsVisitor final : public VNVisitor {
     AstNodeModule* m_modp = nullptr;  // Current module
     AstCFunc* m_cfuncp = nullptr;  // Current function
     V3CCtorsBuilder* m_varResetp = nullptr;  // Builder of _ctor_var_reset
-    // Resets of the current class, each with whether it is made again after super.new
-    std::vector<std::pair<AstNodeStmt*, bool>>* m_classResetsp = nullptr;
+    std::vector<AstNodeStmt*>* m_classResetsp = nullptr;  // Resets of the current class
     std::vector<AstCStmt*>* m_classCallsp = nullptr;  // Its calls to _ctor_var_reset
-    std::vector<AstCStmt*>* m_classAgainCallsp = nullptr;  // Its calls after super.new
     std::map<AstCStmt*, const AstNodeModule*> m_ctorCalls;  // Calls to _ctor_var_reset
 
     // METHODS
@@ -153,56 +151,33 @@ class CCtorsVisitor final : public VNVisitor {
         cstmtp->add(txtAndFlp.first);
         cfuncp->addStmtsp(cstmtp);
     }
-    // Add a statement of the reset of the current module or class; of a class, 'again' if also
-    // made after super.new
-    void addReset(AstNodeStmt* stmtp, bool again) {
+    // Add a statement of the reset of the current module or class
+    void addReset(AstNodeStmt* stmtp) {
         if (m_classResetsp) {
-            m_classResetsp->emplace_back(stmtp, again);
+            m_classResetsp->push_back(stmtp);
         } else {
             m_varResetp->add(stmtp);
         }
     }
-    // Put the resets of class 'modp' in place of the calls of its _ctor_var_reset in its
+    // Put the resets of the current class in place of the calls of its _ctor_var_reset in its
     // constructor, so the C++ compiler can drop a reset its initial value overwrites before it
-    // can be read, and those to be made again in place of the calls after super.new. Where too
-    // many, those go in _ctor_var_reset and _ctor_var_reset_again, which the calls call.
-    void placeClassResets(AstNodeModule* modp, const std::vector<AstCStmt*>& callps,
-                          const std::vector<AstCStmt*>& againCallps,
-                          const std::vector<std::pair<AstNodeStmt*, bool>>& resetps) {
+    // can be read. Where too many, those go in _ctor_var_reset, which the calls call.
+    void placeClassResets(const std::vector<AstCStmt*>& callps,
+                          const std::vector<AstNodeStmt*>& resetps) {
         const int splitLimit = v3Global.opt.outputSplitCFuncs();
         if (!callps.empty()
             && (!splitLimit || resetps.size() <= static_cast<size_t>(splitLimit))) {
             for (AstCStmt* const callp : callps) {
                 m_ctorCalls.erase(callp);
                 const bool first = callp == callps.front();
-                for (const auto& pair : resetps) {
-                    callp->addHereThisAsNext(first ? pair.first : pair.first->cloneTree(false));
-                }
-                VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
-            }
-            for (AstCStmt* const callp : againCallps) {
-                for (const auto& pair : resetps) {
-                    if (pair.second) callp->addHereThisAsNext(pair.first->cloneTree(false));
+                for (AstNodeStmt* const resetp : resetps) {
+                    callp->addHereThisAsNext(first ? resetp : resetp->cloneTree(false));
                 }
                 VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
             }
             return;
         }
-        for (const auto& pair : resetps) m_varResetp->add(pair.first);
-        bool again = false;
-        if (!againCallps.empty()) {
-            V3CCtorsBuilder againBuilder{modp, "_ctor_var_reset_again", VCtorType::CLASS};
-            for (const auto& pair : resetps) {
-                if (!pair.second) continue;
-                againBuilder.add(pair.first->cloneTree(false));
-                again = true;
-            }
-        }
-        if (!again) {
-            for (AstCStmt* const callp : againCallps) {
-                VL_DO_DANGLING(callp->unlinkFrBack()->deleteTree(), callp);
-            }
-        }
+        for (AstNodeStmt* const resetp : resetps) m_varResetp->add(resetp);
     }
     static AstAssign* newResetp(AstVar* varp) {
         FileLine* const flp = varp->fileline();
@@ -226,18 +201,15 @@ class CCtorsVisitor final : public VNVisitor {
         m_varResetp = &var_reset;
         VL_RESTORER(m_classResetsp);
         VL_RESTORER(m_classCallsp);
-        VL_RESTORER(m_classAgainCallsp);
-        std::vector<std::pair<AstNodeStmt*, bool>> classResetps;
+        std::vector<AstNodeStmt*> classResetps;
         std::vector<AstCStmt*> classCallps;
-        std::vector<AstCStmt*> classAgainCallps;
         const bool isClass = VN_IS(nodep, Class);
         m_classResetsp = isClass ? &classResetps : nullptr;
         m_classCallsp = isClass ? &classCallps : nullptr;
-        m_classAgainCallsp = isClass ? &classAgainCallps : nullptr;
         iterateChildren(nodep);
         if (isClass) {
             m_classResetsp = nullptr;
-            placeClassResets(nodep, classCallps, classAgainCallps, classResetps);
+            placeClassResets(classCallps, classResetps);
         }
         // After the resets, set primary inputs to their default values
         AstCFunc* const initp = v3Global.rootp()->ctorInitp();
@@ -316,9 +288,6 @@ class CCtorsVisitor final : public VNVisitor {
             UASSERT_OBJ(m_modp, nodep, "ctor_var_reset call not under module");
             m_ctorCalls.emplace(nodep, m_modp);
             if (m_classCallsp) m_classCallsp->push_back(nodep);
-        } else if (nodep->stmtType() == VCStmtType::CTOR_VAR_RESET_AGAIN_CALL) {
-            UASSERT_OBJ(m_classAgainCallsp, nodep, "ctor_var_reset_again call not under class");
-            m_classAgainCallsp->push_back(nodep);
         }
         iterateChildren(nodep);
     }
@@ -331,13 +300,12 @@ class CCtorsVisitor final : public VNVisitor {
             stmtp->add(refp);
             stmtp->add(".configure(vlSymsp->_vm_contextp__, "
                        + std::to_string(nodep->assertCtlMask()) + ");\n");
-            addReset(stmtp, false);
+            addReset(stmtp);
         }
         if (nodep->needsCReset()) {
             AstAssign* const crstp = newResetp(nodep);
             if (m_varResetp) {
-                // After super.new, IEEE 1800-2023 8.7 sets an initial value, or else the default
-                addReset(crstp, !nodep->hasUserInit());
+                addReset(crstp);
             } else if (m_cfuncp) {
                 nodep->addNextHere(crstp);
             } else {
