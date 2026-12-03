@@ -721,11 +721,14 @@ class VlRandomizerState VL_NOT_FINAL {
         bool hasProposal = false;
         bool always = false;  // A target of any spreading, else of one of many terms
         // Of a target, the index in m_spreadGuards of the guard it is under, else -1; of a
-        // guard, whether it starts its chain, and whether it is taken when no guard of the
-        // chain before it is, as an 'else' (see spread_guard)
+        // guard, whether it starts its chain, whether it is taken when no guard of the chain
+        // before it is, as an 'else', and whether only a dist draws its selector (see
+        // spread_guard)
         int guard = -1;
         bool chainStart = false;
         bool otherwise = false;
+        bool drawn = false;
+        bool held = false;  // Of a spreading target of a dist, whose pick holds it
     };
     struct FastDomain final {
         const VlRandomVar* varp = nullptr;
@@ -1155,16 +1158,21 @@ public:
         }
         m_fastLast = FastLast::SPREAD;
     }
+    /// Mark the last spreading target started as of a dist, whose kept pick holds its
+    /// variable: under its guard taken, spreading many terms does not tie the variable
+    void spread_held() { m_spreadConstraints.back().held = true; }
     /// Start the condition of a branch of an if / else if chain of constraints on the scalar
     /// var, whose ranges (fast_range) select the branch: the first of the chain if first, and
     /// the branch taken when no branch before it is, as an 'else', if otherwise. Spreading of
     /// many terms ties var first, to a value taking each branch as often as its share of the
-    /// solutions, and the targets started under the branch it takes (see spread_begin).
+    /// solutions, and the targets started under the branch it takes (see spread_begin). If
+    /// drawn, only a dist of var draws it, as the shares do not count the solutions.
     template <typename T>
-    void spread_guard(T& var, int width, bool isSigned, bool first, bool otherwise) {
+    void spread_guard(T& var, int width, bool isSigned, bool first, bool otherwise, bool drawn) {
         m_spreadGuards.push_back({&var, width, isSigned, false, false, false, false, {}});
         m_spreadGuards.back().chainStart = first;
         m_spreadGuards.back().otherwise = otherwise;
+        m_spreadGuards.back().drawn = drawn;
         m_fastLast = FastLast::GUARD;
     }
     /// Add an interval, its weight and the weight's scale to the current constraint.
@@ -2357,6 +2365,7 @@ public:
     VL_RANDOMIZER_FORWARD(solveBefore)
     VL_RANDOMIZER_FORWARD(spread_begin)
     VL_RANDOMIZER_FORWARD(spread_guard)
+    VL_RANDOMIZER_FORWARD(spread_held)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
