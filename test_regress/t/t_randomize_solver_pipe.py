@@ -169,14 +169,17 @@ test.execute(logfile=logfile,
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 
 # A command rejected at the first status of the sampler's cell enumeration fails it.
-# Every randomize still succeeds, and the solver is not restarted
+# Every randomize still succeeds, and the solver is not restarted. The tamper counts the
+# statuses from the first scope that finds a solution and runs out, which a solve-before
+# phase solved in a scope of its kept base opens earlier, so the cell enumeration's first
+# status is the second it counts
 logfile = test.obj_dir + '/sim_ug2_error.log'
 latch = test.obj_dir + '/ug2_error.latch'
 if os.path.exists(latch):
     os.unlink(latch)
 test.execute(logfile=logfile,
              run_env='VERILATOR_SOLVER="' + tamper +
-             '" TAMPER=err_cell TAMPER_AT=1 TAMPER_ONCE="' + latch + '" ')
+             '" TAMPER=err_cell TAMPER_AT=2 TAMPER_ONCE="' + latch + '" ')
 test.file_grep(logfile, r'NPASS=(\d+)', 12)
 test.file_grep(logfile, r'Solver did not answer with a status')
 test.file_grep_not(logfile, r'Solver died')
