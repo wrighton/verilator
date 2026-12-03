@@ -729,6 +729,24 @@ class VlRandomizerState VL_NOT_FINAL {
         bool otherwise = false;
         bool drawn = false;
         bool held = false;  // Of a spreading target of a dist, whose pick holds it
+        // Of a row guard or row target (see spread_row_guard), the array, the ordinal of its
+        // first element in the array's storage, and of a row target its elements' count
+        const void* base = nullptr;
+        int ordinal = -1;
+        int count = 0;
+    };
+    // An element of an array: its storage, and its ordinal in it
+    struct ElemKey final {
+        const void* base;
+        int ordinal;
+        bool operator==(const ElemKey& other) const {
+            return base == other.base && ordinal == other.ordinal;
+        }
+    };
+    struct ElemKeyHash final {
+        size_t operator()(const ElemKey& key) const {
+            return std::hash<const void*>{}(key.base) ^ (static_cast<size_t>(key.ordinal) << 1);
+        }
     };
     struct FastDomain final {
         const VlRandomVar* varp = nullptr;
@@ -757,8 +775,13 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<FastConstraint> m_fastConstraints;
     std::vector<FastConstraint> m_spreadConstraints;  // See spread_begin
     std::vector<FastConstraint> m_spreadGuards;  // See spread_guard
+    std::vector<FastConstraint> m_rowGuards;  // See spread_row_guard
+    std::vector<std::string> m_rowGuardNames;  // Of the selector array of each of m_rowGuards
+    std::vector<FastConstraint> m_rowTargets;  // See spread_row_begin
+    // The values the dists drew (see solveDist), by the solver term of each dist expression
+    std::unordered_map<std::string, QData> m_distValues;
     // The constraints fast_range adds to the last of
-    enum class FastLast : uint8_t { FAST, SPREAD, GUARD };
+    enum class FastLast : uint8_t { FAST, SPREAD, GUARD, ROW_GUARD, ROW_TARGET };
     FastLast m_fastLast = FastLast::FAST;
     // A rand array whose elements its constraints read only one at a time, each against
     // constants, so they are sampled here rather than solved (see native_begin)
@@ -1011,7 +1034,50 @@ class VlRandomizerState VL_NOT_FINAL {
         int width;  // Number of bits
         int root;  // Index of the whole variable or element it is part of
         int value0 = 0;  // Lowest bit of the value it is pinned to
+        // Of a row chain's selector or a target of the branch it takes, the chain's number
+        // (see RowTies), and whether it is the selector, else -1
+        int row = -1;
+        bool rowSelector = false;
     };
+    // Of the row chains of m_rowGuards (see spread_row_guard): the value each selector that is
+    // a whole term is tied to, and the range each element of a row a branch it takes targets
+    // is, each with the number of its chain, its first guard
+    struct RowTie final {
+        QData value;
+        int chain;
+    };
+    struct RowTarget final {
+        FastTarget target;
+        int chain;
+        bool dist;  // Of a dist, whose pick holds it, so not tied
+    };
+    struct RowTies final {
+        std::unordered_map<ElemKey, RowTie, ElemKeyHash> selectors;
+        std::unordered_map<ElemKey, RowTarget, ElemKeyHash> targets;
+    };
+    // The element of an array a whole term of it is, by the ordinal of its storage, which
+    // the elements' registration order need not be; false for a term of no such element
+    static bool termElement(const PinTerm& term, ElemKey& keyr);
+    // Of each term of a row chain, its chain, and whether it is the selector; a target of a
+    // dist is held at the value the dist's pick keeps, so is not tied, and leaves termsr
+    static void markRowTerms(std::vector<PinTerm>& termsr, const RowTies& ties);
+    // Into tiesr, the selector of each row chain tied, drawn as drawGuards draws a scalar one,
+    // but with each element of a row a branch targets counted, and by the value a dist drew
+    // for a selector only a dist draws, and the targets of the branch it takes
+    void drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& terms,
+                       const std::unordered_map<const void*, FastTarget>& unguarded,
+                       RowTies& tiesr) const;
+    // Number of values of ranges, sorted and disjoint, of a variable of at most 63 bits
+    static QData rangesCount(const FastRanges& ranges);
+    // The values the unguarded targets of the array at basep allow each element, else all
+    static FastRanges rowDomain(const std::unordered_map<const void*, FastTarget>& unguarded,
+                                const void* basep, int width);
+    // Of a row chain whose selector no dist draws, its guards chainBegin to end, the branch
+    // taken into branchr, each by its share of the solutions; false if none has any
+    bool pickRowShare(VlRNG& rngr, const std::vector<FastRanges>& branchValues, size_t chainBegin,
+                      size_t end, const std::vector<std::vector<size_t>>& guardTargets,
+                      const std::unordered_map<const void*, FastTarget>& unguarded,
+                      size_t& branchr) const;
     // Into tiedr, the values the selectors of the chains of m_spreadGuards that are whole
     // terms of 'terms' are tied to, drawn so that each branch is taken as often as its share
     // of the solutions: the selector's values taking it, times, for each variable a branch
@@ -1028,6 +1094,8 @@ class VlRandomizerState VL_NOT_FINAL {
     bool distDraws() const;
     // Whether the dist is drawn after the last relaxation of the soft constraints
     bool distKept(const DistSite& site) const;
+    // Record, into m_distValues, the value of site a dist drew
+    void recordDistValue(const DistSite& site, const DistWords& value);
     // Draw the dists by weight against the solver (see solveDist)
     VlSolverStatus solveDist(VlRNG& rngr, VlSolverSession& sess,
                              std::vector<std::string>& assertedr);
@@ -1055,7 +1123,7 @@ class VlRandomizerState VL_NOT_FINAL {
     // Draw one dist, first trying replayp if given, see solveDist
     static VlSolverStatus distSample(VlRNG& rngr, VlSolverSession& sess, const DistSite& site,
                                      const DistPick* replayp, DistChecks& checksr, DistCut& cutr,
-                                     std::vector<std::string>& assertedr);
+                                     std::vector<std::string>& assertedr, DistWords& keptr);
     // Moves the current model's values of terms towards random ones (see solveDiversity);
     // true if the model current after it holds them, still to be read
     bool spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
@@ -1064,10 +1132,13 @@ class VlRandomizerState VL_NOT_FINAL {
     void resolveFresh(VlRNG& rngr, VlSolverSession& sess,
                       const std::vector<std::string>& uniqueExprs, uint64_t limit);
     // Assume literals __Va<first>... (one per term) with keep, dropping conflicting ones until SAT
+    // A row chain's selector dropped drops the targets of its row with it, and the chain's
+    // number into droppedRowsp
     bool assumeDropping(VlRNG& rngr, VlSolverSession& sess, const std::string& keep, int first,
                         const std::vector<PinTerm>& terms, std::vector<bool>& droppedr,
                         int& checksLeftr, std::vector<bool>* guessedp = nullptr,
-                        std::vector<int>* slotIdsp = nullptr, int* satisfiedLeftp = nullptr);
+                        std::vector<int>* slotIdsp = nullptr, int* satisfiedLeftp = nullptr,
+                        std::unordered_set<int>* droppedRowsp = nullptr);
     // Values of a (get-value) reply asking for terms, in order, each of its term's width and in
     // either SMT-LIB 2.6 literal notation; an error reply is warned of, or with errorp given
     // left there
@@ -1175,13 +1246,53 @@ public:
         m_spreadGuards.back().drawn = drawn;
         m_fastLast = FastLast::GUARD;
     }
+    /// Start the condition of a branch of an if / else if chain of constraints, under a foreach,
+    /// on elem, the element of the row of the foreach of array, named name, whose ranges
+    /// (fast_range) select the branch, as spread_guard: the first of the chain if first, and
+    /// the branch taken when no branch before it is, as an 'else', if otherwise. Its targets
+    /// are those of the row started under it (see spread_row_begin). If drawn, only a dist of
+    /// each element draws it, the value of which it is tied to.
+    template <typename T_Array, typename T>
+    void spread_row_guard(T_Array& array, T& elem, const std::string& name, int width,
+                          bool isSigned, bool first, bool otherwise, bool drawn) {
+        m_rowGuards.push_back({&elem, width, isSigned, false, false, false, false, {}});
+        FastConstraint& guard = m_rowGuards.back();
+        guard.chainStart = first;
+        guard.otherwise = otherwise;
+        guard.drawn = drawn;
+        guard.base = &array;
+        guard.ordinal = static_cast<int>(
+            (reinterpret_cast<const char*>(&elem) - reinterpret_cast<const char*>(&array))
+            / sizeof(T));
+        m_rowGuardNames.push_back(name);
+        m_fastLast = FastLast::ROW_GUARD;
+    }
+    /// Start one univariate constraint of each of the count elements of row, of array, under
+    /// the last row guard started (see spread_row_guard), which narrows the values spreading
+    /// many terms ties them to, if the selector takes that branch; of a dist if isDist, whose
+    /// pick holds the elements, which are then not tied
+    template <typename T_Array, typename T_Row>
+    void spread_row_begin(T_Array& array, T_Row& row, int count, int width, bool isSigned,
+                          bool isDist) {
+        m_rowTargets.push_back({&row, width, isSigned, false, isDist, false, false, {}});
+        FastConstraint& target = m_rowTargets.back();
+        target.guard = m_rowGuards.empty() ? -2 : static_cast<int>(m_rowGuards.size()) - 1;
+        target.base = &array;
+        target.ordinal = static_cast<int>(
+            (reinterpret_cast<const char*>(&row) - reinterpret_cast<const char*>(&array))
+            / (sizeof(T_Row) / count));
+        target.count = count;
+        m_fastLast = FastLast::ROW_TARGET;
+    }
     /// Add an interval, its weight and the weight's scale to the current constraint.
     void fast_range(QData lo, QData hi, QData weight, QData scale) {
         if (lo <= hi && weight) {
             FastConstraint& constraint = m_fastLast == FastLast::FAST ? m_fastConstraints.back()
                                          : m_fastLast == FastLast::SPREAD
                                              ? m_spreadConstraints.back()
-                                             : m_spreadGuards.back();
+                                         : m_fastLast == FastLast::GUARD ? m_spreadGuards.back()
+                                         : m_fastLast == FastLast::ROW_GUARD ? m_rowGuards.back()
+                                                                             : m_rowTargets.back();
             if (!scale && !constraint.rangeMass) {
                 // An original :/ cardinality of 2^64, which a spreading target does without
                 if (m_fastLast == FastLast::FAST) m_fastDisabled = true;
@@ -2366,6 +2477,8 @@ public:
     VL_RANDOMIZER_FORWARD(spread_begin)
     VL_RANDOMIZER_FORWARD(spread_guard)
     VL_RANDOMIZER_FORWARD(spread_held)
+    VL_RANDOMIZER_FORWARD(spread_row_begin)
+    VL_RANDOMIZER_FORWARD(spread_row_guard)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
