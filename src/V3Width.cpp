@@ -9568,9 +9568,9 @@ class WidthVisitor final : public VNVisitor {
                 FileLine* const fl = nodep->fileline();
                 VNRelinker relinker;
                 nodep->unlinkFrBack(&relinker);
-                AstNodeExpr* const newp = new AstAdd{
-                    fl, nodep,
-                    new AstConst{fl, AstConst::WidthedValue{}, 32, static_cast<uint32_t>(lo)}};
+                // A signed offset, as the sum is widthed again, and keeps the int signed
+                AstNodeExpr* const newp
+                    = new AstAdd{fl, nodep, new AstConst{fl, AstConst::Signed32{}, lo}};
                 newp->dtypeFrom(nodep);
                 relinker.relink(newp);
             }
