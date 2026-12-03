@@ -7439,6 +7439,12 @@ private:
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->srcp());
     }
+    void visit(AstCvtUnpackToUnpack* nodep) override {
+        if (editFormat(nodep)) return;
+        nodep->v3warn(E_UNSUPPORTED,
+                      "Unsupported: Unpacked array converted to the opposite range direction in "
+                      "constraint");
+    }
     void visit(AstSel* nodep) override {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
