@@ -740,6 +740,27 @@ struct SpreadCoupling final {
     std::unordered_set<const AstVar*> coupled;
     std::unordered_map<const AstVar*, std::unordered_set<const AstConstraintIf*>> conditionals;
     std::unordered_map<const AstVar*, int> soleDists;  // Dists of each scalar alone
+    // Of each rand variable, the one rand variable every condition of the if / else if chain
+    // of every conditional reading it reads, else nullptr: found before any constraint is
+    // lowered, by variable, not by conditional node
+    std::unordered_map<const AstVar*, const AstVar*> soleSelectors;
+    // The next branch of the if / else if chain of branchp, else nullptr: an 'else' holding
+    // only a conditional reading no rand variable is the last branch, holding that conditional
+    static AstConstraintIf* nextBranch(const AstConstraintIf* branchp) {
+        AstNode* const elsesp = branchp->elsesp();
+        AstConstraintIf* const nextp
+            = elsesp && !elsesp->nextp() ? VN_CAST(elsesp, ConstraintIf) : nullptr;
+        return nextp && !randVars(nextp->condp()).empty() ? nextp : nullptr;
+    }
+    static const AstVar* chainSelector(const AstConstraintIf* ifp) {
+        const AstVar* selp = nullptr;
+        for (const AstConstraintIf* branchp = ifp; branchp; branchp = nextBranch(branchp)) {
+            const std::unordered_set<const AstVar*> varps = randVars(branchp->condp());
+            if (varps.size() != 1 || (selp && !varps.count(selp))) return nullptr;
+            selp = *varps.begin();
+        }
+        return selp;
+    }
     // The rand variables nodep reads
     static std::unordered_set<const AstVar*> randVars(const AstNode* nodep) {
         std::unordered_set<const AstVar*> varps;
@@ -759,7 +780,12 @@ struct SpreadCoupling final {
     void addItems(AstNode* itemsp) {
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
-                for (const AstVar* const varp : randVars(ifp)) conditionals[varp].insert(ifp);
+                const AstVar* const selp = chainSelector(ifp);
+                for (const AstVar* const varp : randVars(ifp)) {
+                    conditionals[varp].insert(ifp);
+                    const auto pair = soleSelectors.emplace(varp, selp);
+                    if (!pair.second && pair.first->second != selp) pair.first->second = nullptr;
+                }
             } else if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 addItems(foreachp->bodyp());
             } else if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
@@ -1691,7 +1717,7 @@ private:
     // against constants: targets of spreading only, as a non-native array is solved
     static AstNodeStmt* buildSpreadArray(AstConstraintForeach* foreachp, AstVar* genp,
                                          V3UniqueNames& names, bool guarded = false,
-                                         bool* allp = nullptr) {
+                                         bool* allp = nullptr, bool dists = false) {
         // Whether every item is described, which an early return leaves false
         if (allp) *allp = false;
         AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
@@ -1711,7 +1737,8 @@ private:
         bool all = true;
         for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
             AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
-            if (!exprp || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)) {
+            AstDist* const distp = exprp ? VN_CAST(exprp->exprp(), Dist) : nullptr;
+            if (!exprp || exprp->isDisableSoft() || (distp && !dists)) {
                 all = false;
                 continue;
             }
@@ -1748,16 +1775,24 @@ private:
                 continue;
             }
             builder.m_viewp = builder.m_targetp;
-            const Ranges ranges = builder.parse(exprp->exprp());
+            // A dist's ranges, whatever their weights, are the values it allows
+            const Ranges ranges
+                = distp ? builder.distribution(distp) : builder.parse(exprp->exprp());
             // A soft one, which may be dropped, does not count as a hard range would
             if (exprp->isSoft()) all = false;
             if (!builder.m_supported) {
                 all = false;
                 continue;
             }
-            stmtsp = AstNode::addNext(
-                stmtsp, newIfNonNullp(arrayp, builder.newDomainp(exprp->fileline(), ranges,
-                                                                 exprp->isSoft(), nullptr)));
+            AstNodeStmt* const domainp
+                = builder.newDomainp(exprp->fileline(), ranges, exprp->isSoft(), nullptr);
+            // An element a dist constrains is held at its kept pick (see spread_held)
+            if (distp) {
+                domainp->addNext(
+                    builder.newCallp(exprp->fileline(), VCMethod::RANDOMIZER_SPREAD_HELD)
+                        ->makeStmt());
+            }
+            stmtsp = AstNode::addNext(stmtsp, newIfNonNullp(arrayp, domainp));
             V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
         }
         if (allp) *allp = all;
@@ -1765,8 +1800,10 @@ private:
     }
     // The condition of a branch of an if / else if chain of constraints, on the target, as the
     // guard of the spreading targets described after it (see spread_guard): the first of the
-    // chain if first, and the 'else' if otherwise, which ranges do not describe
-    AstNodeStmt* newGuardp(FileLine* fl, const Ranges& ranges, bool first, bool otherwise) const {
+    // chain if first, and the 'else' if otherwise, which ranges do not describe; of a chain
+    // whose branch only its selector's dist draws, if drawn, into drawnsp
+    AstNodeStmt* newGuardp(FileLine* fl, const Ranges& ranges, bool first, bool otherwise,
+                           bool drawn, std::vector<AstConst*>* drawnsp = nullptr) const {
         AstCMethodHard* const guardp = newCallp(fl, VCMethod::RANDOMIZER_SPREAD_GUARD);
         AstNodeExpr* const targetp = m_targetp->cloneTreePure(false);
         if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
@@ -1775,6 +1812,9 @@ private:
         guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, m_viewSigned});
         guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, first});
         guardp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, otherwise});
+        AstConst* const drawnp = new AstConst{fl, AstConst::BitTrue{}, drawn};
+        if (drawnsp) drawnsp->push_back(drawnp);
+        guardp->addPinsp(drawnp);
         AstNodeStmt* const stmtp = guardp->makeStmt();
         for (const Range& range : ranges) {
             AstCMethodHard* const callp = newCallp(fl, VCMethod::RANDOMIZER_FAST_RANGE);
@@ -1786,30 +1826,53 @@ private:
         return stmtp;
     }
     // The descriptions of the items of a branch, under its guard: of each foreach over an
-    // array (see buildSpreadArray), and of each hard constraint of a scalar against constants.
-    // Each variable they read is added to varpsr, and countabler is cleared unless they are
-    // all of these, so their ranges count the solutions of the branch, and none reads the
-    // selector selp, whose values taking the branch are counted from the condition alone.
+    // array (see buildSpreadArray), and of each hard constraint of a scalar against constants,
+    // and those under the branch a conditional on state takes. Each variable they read is
+    // added to varpsr, and countabler is cleared unless they are all of these, so their ranges
+    // count the solutions of the branch, and none reads the selector selp, whose values taking
+    // the branch are counted from the condition alone. Of a selector its own dist draws,
+    // selDist, the branch is the dist's draw, so the items described need not be all: the
+    // others only narrow no ties, and describedr is cleared; a dist of each element of an
+    // array narrows them by its ranges.
     static AstNodeStmt* branchTargets(AstNode* itemsp, AstVar* genp, V3UniqueNames& names,
-                                      const AstVar* selp,
-                                      std::unordered_set<const AstVar*>& varpsr,
-                                      bool& countabler) {
+                                      const AstVar* selp, bool selDist,
+                                      std::unordered_set<const AstVar*>& varpsr, bool& countabler,
+                                      bool& describedr) {
         AstNodeStmt* stmtsp = nullptr;
         for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
             const std::unordered_set<const AstVar*> varps = SpreadCoupling::randVars(itemp);
             if (varps.count(selp)) countabler = false;
             varpsr.insert(varps.begin(), varps.end());
+            // A conditional on state is constant in the call: only the items of the branch it
+            // takes are described, so only those count
+            AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf);
+            if (ifp && stateExpression(ifp->condp()) && !checkedReceiver(ifp->condp())) {
+                AstNodeStmt* const thensp = branchTargets(ifp->thensp(), genp, names, selp,
+                                                          selDist, varpsr, countabler, describedr);
+                AstNodeStmt* const elsesp
+                    = ifp->elsesp() ? branchTargets(ifp->elsesp(), genp, names, selp, selDist,
+                                                    varpsr, countabler, describedr)
+                                    : nullptr;
+                if (thensp || elsesp) {
+                    stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                        stmtsp, new AstIf{ifp->fileline(), ifp->condp()->cloneTreePure(false),
+                                          thensp, elsesp});
+                }
+                continue;
+            }
             if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 bool all = false;
-                stmtsp = AstNode::addNext(stmtsp,
-                                          buildSpreadArray(foreachp, genp, names, true, &all));
-                if (!all) countabler = false;
+                stmtsp = AstNode::addNext(
+                    stmtsp, buildSpreadArray(foreachp, genp, names, true, &all, selDist));
+                if (!all) describedr = false;
+                if (!all && !selDist) countabler = false;
                 continue;
             }
             AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
             if (!exprp || exprp->isSoft() || exprp->isDisableSoft()
                 || VN_IS(exprp->exprp(), Dist)) {
-                countabler = false;
+                describedr = false;
+                if (!selDist) countabler = false;
                 continue;
             }
             FastConstraintBuilder builder{genp, names};
@@ -1818,7 +1881,8 @@ private:
                                       ? builder.parse(exprp->exprp())
                                       : Ranges{};
             if (!builder.m_supported || builder.m_varp->isRandSizeVar()) {
-                countabler = false;
+                describedr = false;
+                if (!selDist) countabler = false;
                 continue;
             }
             builder.m_spreadOnly = true;
@@ -1844,6 +1908,9 @@ private:
         bool countable = true;
         std::unordered_set<const AstVar*> varps;  // Read by the chain
         const AstVar* selp = nullptr;  // The selector
+        bool selDist = false;  // Whether a dist of its own draws the selector (see branchTargets)
+        bool described = true;  // Whether every item is described (see branchTargets)
+        std::vector<AstConst*> drawns;  // The drawn pins of the guards
         for (AstConstraintIf* branchp = ifp; branchp && countable;) {
             FastConstraintBuilder guard{genp, names};
             guard.findTarget(branchp->condp());
@@ -1856,17 +1923,20 @@ private:
             }
             selp = guard.m_varp;
             varps.insert(selp);
+            const auto selDistIt = coupling.soleDists.find(selp);
+            selDist = selDistIt != coupling.soleDists.end() && selDistIt->second == 1;
             FileLine* const fl = branchp->fileline();
-            stmtsp = AstNode::addNext(stmtsp, guard.newGuardp(fl, ranges, branchp == ifp, false));
             stmtsp = AstNode::addNext(
-                stmtsp, branchTargets(branchp->thensp(), genp, names, selp, varps, countable));
+                stmtsp, guard.newGuardp(fl, ranges, branchp == ifp, false, selDist, &drawns));
+            stmtsp = AstNode::addNext(stmtsp, branchTargets(branchp->thensp(), genp, names, selp,
+                                                            selDist, varps, countable, described));
             AstNode* const elsesp = branchp->elsesp();
-            AstConstraintIf* const nextp
-                = elsesp && !elsesp->nextp() ? VN_CAST(elsesp, ConstraintIf) : nullptr;
+            AstConstraintIf* const nextp = SpreadCoupling::nextBranch(branchp);
             if (elsesp && !nextp) {
-                stmtsp = AstNode::addNext(stmtsp, guard.newGuardp(fl, {}, false, true));
-                stmtsp = AstNode::addNext(
-                    stmtsp, branchTargets(elsesp, genp, names, selp, varps, countable));
+                stmtsp = AstNode::addNext(stmtsp,
+                                          guard.newGuardp(fl, {}, false, true, selDist, &drawns));
+                stmtsp = AstNode::addNext(stmtsp, branchTargets(elsesp, genp, names, selp, selDist,
+                                                                varps, countable, described));
             }
             branchp = nextp;
         }
@@ -1877,15 +1947,35 @@ private:
             // (see spread_guard)
             const auto distIt = coupling.soleDists.find(varp);
             const int dists = distIt == coupling.soleDists.end() ? 0 : distIt->second;
+            // A selector its own dist draws ties every chain on it alike, whose targets then
+            // narrow the same variables together (see fastTargets), so those may share them
+            const auto selsIt = coupling.soleSelectors.find(varp);
+            const bool alone = it == coupling.conditionals.end()
+                               || (it->second.size() == 1 && it->second.count(ifp));
             countable = !coupling.coupled.count(varp) && (!dists || (varp == selp && dists == 1))
-                        && (it == coupling.conditionals.end()
-                            || (it->second.size() == 1 && it->second.count(ifp)));
+                        && (alone
+                            || (selDist && selsIt != coupling.soleSelectors.end()
+                                && selsIt->second == selp));
+            if (!alone) described = false;
         }
         if (!countable) {
             if (stmtsp) VL_DO_DANGLING(stmtsp->deleteTree(), stmtsp);
             return nullptr;
         }
+        // Of a selector a dist draws, with that dist off, the shares count the solutions
+        // (IEEE 1800-2023 18.5.9) only if every item is described and no other chain shares
+        // the targets: else no branch is taken, as a tie by the shares could only conflict
+        if (selDist && described) {
+            for (AstConst* const drawnp : drawns) {
+                drawnp->replaceWith(new AstConst{drawnp->fileline(), AstConst::BitTrue{}, false});
+                VL_DO_DANGLING(drawnp->deleteTree(), drawnp);
+            }
+        }
         V3Stats::addStatSum("Optimizations, Randomize guarded spreading targets", 1);
+        if (selDist) {
+            V3Stats::addStatSum("Optimizations, Randomize guarded spreading of drawn selectors",
+                                1);
+        }
         return stmtsp;
     }
     AstNodeStmt* build(AstConstraintExpr* exprp) {
