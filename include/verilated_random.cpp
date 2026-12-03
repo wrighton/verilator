@@ -25,6 +25,7 @@
 
 #include <cassert>
 #include <cctype>
+#include <cmath>
 #include <cstring>
 #include <fstream>
 #include <iomanip>
@@ -2205,6 +2206,26 @@ VlRandomizerState::FastRanges VlRandomizerState::fastIntersect(const FastRanges&
     return result;
 }
 
+VlRandomizerState::FastRanges VlRandomizerState::fastSubtract(const FastRanges& a,
+                                                              const FastRanges& b) {
+    FastRanges result;
+    for (const FastRange& range : a) {
+        QData lo = range.lo;
+        bool left = true;  // Whether values from lo on remain
+        for (const FastRange& cut : b) {
+            if (cut.hi < lo || cut.lo > range.hi) continue;
+            if (cut.lo > lo) result.push_back({lo, cut.lo - 1, range.weight, range.scale});
+            if (cut.hi >= range.hi) {
+                left = false;
+                break;
+            }
+            lo = cut.hi + 1;
+        }
+        if (left) result.push_back({lo, range.hi, range.weight, range.scale});
+    }
+    return result;
+}
+
 // Uniform bounded draws without modulo bias. The finite 64-bit bound is
 // nonzero. This does not touch the solver or the thread's global RNG.
 static QData vl_fastBelow(VlRNG& rngr, QData bound) {
@@ -3661,10 +3682,17 @@ void VlRandomizerState::solveDiversity(VlRNG& rngr, VlSolverSession& sess,
 // spread anyway. Also those of members through class handles and of the elements of arrays
 // (see spread_begin): of arrays of the class only if many, for spreading many terms.
 void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>& targetsr,
-                                    bool many) const {
+                                    bool many, const std::vector<bool>* activeGuardsp) const {
     const auto add = [&](const FastConstraint& constraint) {
         if (constraint.isSoft || constraint.isDist || constraint.viewLsb
             || constraint.viewWidth != constraint.width) {
+            return;
+        }
+        // Under a guard, only if the tied selector takes its branch
+        if (constraint.guard != -1
+            && (!activeGuardsp || constraint.guard < 0
+                || static_cast<size_t>(constraint.guard) >= activeGuardsp->size()
+                || !(*activeGuardsp)[constraint.guard])) {
             return;
         }
         const auto it = targetsr.find(constraint.datap);
@@ -3691,6 +3719,187 @@ void VlRandomizerState::fastTargets(std::unordered_map<const void*, FastTarget>&
         }
         if (target.width < 64) narrows = narrows && target.count < (QData{1} << target.width);
         it = narrows ? std::next(it) : targetsr.erase(it);
+    }
+}
+
+std::vector<bool>
+VlRandomizerState::activeGuards(const std::unordered_map<const void*, QData>& tied) const {
+    std::vector<bool> active(m_spreadGuards.size(), false);
+    bool decided = true;  // Whether a guard of the current chain was taken, or none can be
+    for (size_t i = 0; i < m_spreadGuards.size(); ++i) {
+        const FastConstraint& guard = m_spreadGuards[i];
+        if (guard.chainStart) decided = false;
+        if (decided) continue;
+        if (guard.otherwise) {
+            active[i] = true;
+            decided = true;
+            continue;
+        }
+        // A selector not tied here leaves the chain's branch unknown
+        const auto it = tied.find(guard.datap);
+        if (it == tied.end()) {
+            decided = true;
+        } else {
+            // In the ordered coordinates of the ranges
+            const QData key
+                = guard.isSigned ? it->second ^ (QData{1} << (guard.width - 1)) : it->second;
+            for (const FastRange& range : guard.ranges) {
+                if (range.lo <= key && key <= range.hi) {
+                    active[i] = true;
+                    decided = true;
+                    break;
+                }
+            }
+        }
+    }
+    return active;
+}
+
+void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& terms,
+                                   const std::unordered_map<const void*, FastTarget>& unguarded,
+                                   std::unordered_map<const void*, QData>& tiedr) const {
+    // Number of values of ranges, sorted and disjoint, of a variable of at most 63 bits
+    const auto fastCount = [](const FastRanges& ranges) {
+        QData count = 0;
+        for (const FastRange& range : ranges) count += range.hi - range.lo + 1;
+        return count;
+    };
+    // The whole scalars and whole elements spread, by storage (see fastTargets)
+    std::unordered_map<const void*, size_t> termCounts;
+    std::unordered_map<const void*, int> scalarWidths;
+    for (const PinTerm& term : terms) {
+        if (term.lsb || term.width != term.varp->width()) continue;
+        if (term.varp->dimension()) {
+            ++termCounts[term.varp->VlRandomVar::datap(0)];
+        } else {
+            ++termCounts[term.varp->datap(0)];
+            scalarWidths[term.varp->datap(0)] = term.width;
+        }
+    }
+    // The values a variable's unguarded targets allow, else all its values, which width of
+    // 64 bits leaves uncounted
+    const auto domainOf = [&](const void* datap, int width) {
+        const auto it = unguarded.find(datap);
+        if (it != unguarded.end() && it->second.width == width) return it->second.ranges;
+        return FastRanges{{0, VL_MASK_Q(width), 1, 1}};
+    };
+    for (size_t begin = 0; begin < m_spreadGuards.size();) {
+        size_t end = begin + 1;
+        while (end < m_spreadGuards.size() && !m_spreadGuards[end].chainStart) ++end;
+        // The selector, the one scalar all conditions of the chain read (see
+        // FastConstraintBuilder::buildGuardedSpread), spread here
+        const FastConstraint* selp = nullptr;
+        bool single = true;
+        for (size_t i = begin; i < end; ++i) {
+            const FastConstraint& guard = m_spreadGuards[i];
+            if (guard.otherwise) continue;
+            if (!selp) {
+                selp = &guard;
+            } else if (guard.datap != selp->datap || guard.width != selp->width
+                       || guard.isSigned != selp->isSigned) {
+                single = false;
+            }
+        }
+        const auto widthIt = selp ? scalarWidths.find(selp->datap) : scalarWidths.end();
+        if (!selp || !single || widthIt == scalarWidths.end() || widthIt->second != selp->width
+            || selp->width == VL_QUADSIZE || tiedr.count(selp->datap)) {
+            // Else no branch is taken, and none of its targets applies
+            begin = end;
+            continue;
+        }
+        // Each branch: the selector's values taking it, and the log2 of the number of its
+        // solutions: those values times, for each variable a branch targets, the values its
+        // targets there allow to the power of its terms
+        const FastRanges domain = domainOf(selp->datap, selp->width);
+        std::vector<FastRanges> branchValues;
+        std::vector<double> logs;
+        FastRanges before;  // Values taking a branch before
+        for (size_t i = begin; i < end; ++i) {
+            const FastConstraint& guard = m_spreadGuards[i];
+            FastRanges taking
+                = guard.otherwise
+                      ? fastSubtract(domain, before)
+                      : fastSubtract(fastIntersect(domain, fastUnion(guard.ranges)), before);
+            if (!guard.otherwise) {
+                FastRanges all = before;
+                all.insert(all.end(), guard.ranges.begin(), guard.ranges.end());
+                before = fastUnion(std::move(all));
+            }
+            const QData count = fastCount(taking);
+            logs.push_back(count ? std::log2(static_cast<double>(count))
+                                 : -std::numeric_limits<double>::infinity());
+            branchValues.push_back(std::move(taking));
+        }
+        // The variables the branches target, with their values in each
+        struct Targeted final {
+            int width;
+            std::vector<FastRanges> ranges;  // Per branch, of its targets, else empty
+            std::vector<bool> targeted;  // Per branch
+        };
+        std::unordered_map<const void*, Targeted> targeted;
+        std::vector<const void*> order;  // Of targeted, in the order registered, as sums depend
+        for (const FastConstraint& constraint : m_spreadConstraints) {
+            if (constraint.guard < static_cast<int>(begin)
+                || constraint.guard >= static_cast<int>(end) || constraint.isDist
+                || constraint.viewLsb || constraint.viewWidth != constraint.width
+                || constraint.width > VL_QUADSIZE || !termCounts.count(constraint.datap)) {
+                continue;
+            }
+            const size_t branch = constraint.guard - begin;
+            auto pair = targeted.emplace(constraint.datap, Targeted{});
+            Targeted& target = pair.first->second;
+            if (pair.second) {
+                order.push_back(constraint.datap);
+                target.width = constraint.width;
+                target.ranges.resize(end - begin);
+                target.targeted.resize(end - begin, false);
+            }
+            if (target.width != constraint.width) continue;
+            const FastRanges ranges = fastUnion(constraint.ranges);
+            target.ranges[branch]
+                = target.targeted[branch] ? fastIntersect(target.ranges[branch], ranges) : ranges;
+            target.targeted[branch] = true;
+        }
+        for (const void* const datap : order) {
+            const Targeted& target = targeted.at(datap);
+            const FastRanges base = domainOf(datap, target.width);
+            const double power = static_cast<double>(termCounts.at(datap));
+            for (size_t branch = 0; branch < logs.size(); ++branch) {
+                const FastRanges allowed
+                    = target.targeted[branch] ? fastIntersect(base, target.ranges[branch]) : base;
+                // All 2^64 values of a 64-bit variable count as 2^64
+                const QData count = fastCount(allowed);
+                const double bits
+                    = allowed.size() == 1 && allowed[0].lo == 0 && allowed[0].hi == ~QData{0}
+                          ? 64.0
+                      : count ? std::log2(static_cast<double>(count))
+                              : -std::numeric_limits<double>::infinity();
+                logs[branch] += power * bits;
+            }
+        }
+        // A branch by its share of the solutions, then the selector uniform within it
+        const double top = *std::max_element(logs.begin(), logs.end());
+        if (std::isinf(top)) {
+            begin = end;
+            continue;
+        }
+        double total = 0;
+        for (double& weight : logs) {
+            weight = std::exp2(weight - top);
+            total += weight;
+        }
+        double pick = static_cast<double>(VL_RANDOM_RNG_Q(rngr) >> 11)
+                      * (total / static_cast<double>(QData{1} << 53));
+        size_t branch = 0;
+        while (branch + 1 < logs.size() && (pick >= logs[branch] || logs[branch] <= 0)) {
+            pick -= logs[branch];
+            ++branch;
+        }
+        while (logs[branch] <= 0) --branch;  // Past the last branch with solutions by rounding
+        const FastRanges& taking = branchValues[branch];
+        tiedr[selp->datap] = fastTargetValue(
+            rngr, FastTarget{taking, selp->width, selp->isSigned, fastCount(taking)});
+        begin = end;
     }
 }
 
@@ -3762,7 +3971,18 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     // A whole scalar is tied first to a value its range constraints allow, if they narrow it
     std::unordered_map<const void*, FastTarget> targets;
     const bool large = terms.size() > diversityLargeTerms;
-    fastTargets(targets, large);
+    // Of the selector of each chain of guards (see spread_guard), its value drawn first, by
+    // the share of the solutions of each branch, when spreading many terms
+    std::unordered_map<const void*, QData> tiedGuards;
+    if (large && !m_spreadGuards.empty()) {
+        std::unordered_map<const void*, FastTarget> unguarded;
+        fastTargets(unguarded, large, nullptr);
+        drawGuards(rngr, terms, unguarded, tiedGuards);
+        const std::vector<bool> active = activeGuards(tiedGuards);
+        fastTargets(targets, large, &active);
+    } else {
+        fastTargets(targets, large, nullptr);
+    }
     bool chunked = false;  // The terms not kept are tied again in chunks, see pending
     std::vector<PinTerm> pending;  // Terms to tie in chunks, the next last
     while ((!terms.empty() || !pending.empty()) && checksLeft > 0) {
@@ -3782,7 +4002,14 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
                                   : term.varp->dimension()
                                       ? targets.find(term.varp->VlRandomVar::datap(0))
                                       : targets.find(term.varp->datap(0));
-            if (targetIt != targets.end() && targetIt->second.width == term.width) {
+            const auto tiedIt = term.lsb || term.varp->dimension()
+                                    ? tiedGuards.end()
+                                    : tiedGuards.find(term.varp->datap(0));
+            if (tiedIt != tiedGuards.end() && term.width == term.varp->width()) {
+                const QData value = tiedIt->second;
+                for (int b = term.width - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
+                term.value0 = (value >> (term.width - 1)) & 1;
+            } else if (targetIt != targets.end() && targetIt->second.width == term.width) {
                 const QData value = fastTargetValue(rngr, targetIt->second);
                 for (int b = term.width - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
                 term.value0 = (value >> (term.width - 1)) & 1;
@@ -5953,6 +6180,7 @@ void VlRandomizerState::clearConstraints() {
     m_failFilename = nullptr;
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
+    m_spreadGuards.clear();
     m_fastDisabled = false;
     m_constraints.clear();
     m_freshVars.clear();
@@ -6006,6 +6234,7 @@ void VlRandomizerState::clearConstraints() {
 void VlRandomizerState::clearAll() {
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
+    m_spreadGuards.clear();
     m_fastDisabled = false;
     clearConstraints();
     m_vars.clear();
