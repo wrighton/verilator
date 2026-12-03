@@ -4017,6 +4017,22 @@ std::string VerilatedContext::profVltFilename() const VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     return m_ns.m_profVltFilename;
 }
+bool VerilatedContext::solverPersist() const VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    return m_ns.m_solverPersist;
+}
+void VerilatedContext::solverPersist(bool flag) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    m_ns.m_solverPersist = flag;
+}
+bool VerilatedContext::solverPersistCheck() const VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    return m_ns.m_solverPersistCheck;
+}
+void VerilatedContext::solverPersistCheck(bool flag) VL_MT_SAFE {
+    const VerilatedLockGuard lock{m_mutex};
+    m_ns.m_solverPersistCheck = flag;
+}
 void VerilatedContext::solverLogFilename(const std::string& flag) VL_MT_SAFE {
     const VerilatedLockGuard lock{m_mutex};
     m_ns.m_solverLogFilename = flag;
@@ -4351,6 +4367,11 @@ void VerilatedContextImp::commandArgVl(const std::string& arg) {
                                m_ns.m_randSampler);
         } else if (commandArgVlString(arg, "+verilator+solver+file+", str)) {
             solverLogFilename(str);
+        } else if (arg == "+verilator+solver+persist") {
+            solverPersist(true);
+        } else if (arg == "+verilator+solver+persist+check") {
+            solverPersist(true);
+            solverPersistCheck(true);
         } else if (commandArgVlUint64(arg, "+verilator+wno+unsatconstr+", u64, 0, 1)) {
             warnUnsatConstr(u64 == 0);  // wno means disable, so invert
         } else if (commandArgVlUint64(arg, "+verilator+seed+", u64, 0,
