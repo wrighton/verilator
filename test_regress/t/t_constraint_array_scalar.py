@@ -16,9 +16,9 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=['--stats', '-Wno-UNSATCONSTR', '-Wno-WIDTH'])
 
-# idx, y, fixed_a, grow, and of Last and Ordered idx, y and q; not arr of a merged object, nor
+# idx, y, fixed_a, grow, arr of a merged object, and of Last and Ordered idx, y and q; not
 # whole and elems solved together
-test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 7)
+test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 8)
 
 log = test.obj_dir + "/solver.log"
 test.execute(all_run_flags=['+verilator+solver+file+' + log])
@@ -32,7 +32,7 @@ test.file_grep(log, r'\(declare-fun whole \(\) \(Array')
 test.file_grep(log, r'\(declare-fun elems \(\) \(Array')
 test.file_grep_not(log, r'\(declare-fun (idx|y|fixed_a|grow) \(\) \(Array')
 test.file_grep_not(log, r'elems__V[sg]')
-test.file_grep(log, r'\(select h\.arr ')
+test.file_grep(log, r'\(declare-fun h\.arr__Vs00000003 \(\) \(_ BitVec 8\)\)')
 # The table lookups are solved without arrays
 test.file_grep(log, r'\(set-logic QF_BV\)')
 # q[$] of a queue whose size is solved is the element at the solver's index

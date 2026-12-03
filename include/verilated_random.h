@@ -844,6 +844,11 @@ class VlRandomizerState VL_NOT_FINAL {
     // The name here of variable 'fromName' of a merged randomizer, registered if new
     std::string mergeVar(const VlRandomizerState& from, const std::string& fromName,
                          const std::string& path, std::vector<std::string>& addedr);
+    // Into bindingsr, the binding of each element of from's scalar array fromName, as its
+    // constraints name it under path, to that of the array registered here as name
+    void mergeScalarBindings(const VlRandomizerState& from, const std::string& fromName,
+                             const std::string& path, const std::string& name,
+                             std::string& bindingsr);
     // Register the elements of array 'fromName' of a merged randomizer as of array 'name'
     void mergeArrayElements(const VlRandomizerState& from, const std::string& fromName,
                             const std::string& name);
@@ -2285,6 +2290,9 @@ public:
                                 T_Indices... indices) {
         return elemTermAt(name, {index0, index1, static_cast<IData>(indices)...});
     }
+    // The term of an element of array name not registered, at indices (see elemTerm)
+    const std::string& unregisteredTerm(const std::string& name,
+                                        const std::vector<IData>& indices);
     const std::string& elemTermAt(const std::string& name, const std::vector<IData>& indices);
     // The term of the element of scalar array 'name' at index term 'index' the solver gives
     const std::string& elemChain(const std::string& name, const std::string& index);
