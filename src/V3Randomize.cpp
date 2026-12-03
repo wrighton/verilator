@@ -40,12 +40,14 @@
 #include "V3Ast.h"
 #include "V3ConstPool.h"
 #include "V3Error.h"
+#include "V3File.h"
 #include "V3FileLine.h"
 #include "V3Global.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
 #include "V3UniqueNames.h"
 
+#include <cctype>
 #include <queue>
 #include <set>
 #include <tuple>
@@ -2891,6 +2893,146 @@ public:
 };
 
 //######################################################################
+// Protect the names of variables in the randomizer's strings
+
+// Under --protect-ids, the names of variables in the strings the randomizer is given, as the
+// names of the solver's variables in write_var() and the constraints of hard(), are protected
+// as the C++ names are, so that the generated code holds none of them. The randomizer reads
+// the names only as given, but for the members of a constrained struct, whose names it is
+// given protected too (see V3EmitCHeaders).
+class RandomizeProtectNames final {
+    // Of each variable and member of a struct or union, its name
+    std::unordered_set<std::string> m_names;
+
+    // Whether the word of text at pos, of length len, is not a name but part of a solver
+    // literal, format or symbol
+    static bool notName(const std::string& text, size_t pos, size_t len) {
+        static const std::unordered_set<std::string> s_reserved{
+            "_",           "and",    "or",          "not",          "xor",     "ite",
+            "distinct",    "select", "store",       "concat",       "extract", "zero_extend",
+            "sign_extend", "repeat", "rotate_left", "rotate_right", "true",    "false",
+            "let",         "forall", "exists",      "as",           "Array",   "BitVec",
+            "Bool",        "Int",    "Real",        "assert",       "bv2nat",  "nat2bv",
+            "int2bv",      "bv2int", "bvnot",       "bvand",        "bvor",    "bvneg",
+            "bvadd",       "bvmul",  "bvudiv",      "bvurem",       "bvshl",   "bvlshr",
+            "bvult",       "bvnand", "bvnor",       "bvxor",        "bvxnor",  "bvcomp",
+            "bvsub",       "bvsdiv", "bvsrem",      "bvsmod",       "bvashr",  "bvule",
+            "bvugt",       "bvuge",  "bvslt",       "bvsle",        "bvsgt",   "bvsge"};
+        const std::string word = text.substr(pos, len);
+        if (std::isdigit(static_cast<unsigned char>(word[0]))) return true;
+        // A format's conversion, a literal's base, or a solver theory symbol
+        if (pos && (text[pos - 1] == '%' || text[pos - 1] == '#')) return true;
+        // A bit-vector literal, as bv5 of (_ bv5 8)
+        if (word.size() > 2 && word.compare(0, 2, "bv") == 0
+            && word.find_first_not_of("0123456789", 2) == std::string::npos) {
+            return true;
+        }
+        // The head of an indexed identifier
+        if (pos >= 3 && text.compare(pos - 3, 3, "(_ ") == 0) return true;
+        return s_reserved.count(word) > 0;
+    }
+    // Text with the names in it protected
+    std::string protect(const std::string& text) const {
+        std::string out;
+        size_t pos = 0;
+        while (pos < text.size()) {
+            const char c = text[pos];
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_' && c != '$') {
+                out += c;
+                ++pos;
+                continue;
+            }
+            size_t end = pos;
+            while (end < text.size()
+                   && (std::isalnum(static_cast<unsigned char>(text[end])) || text[end] == '_'
+                       || text[end] == '$')) {
+                ++end;
+            }
+            const std::string word = text.substr(pos, end - pos);
+            if (notName(text, pos, end - pos)) {
+                out += word;
+            } else if (m_names.count(word)) {
+                out += VIdProtect::protect(word);
+            } else if (word.size() > 8 && word.compare(0, 3, "__V") == 0
+                       && word.compare(word.size() - 5, 5, "_size") == 0
+                       && m_names.count(word.substr(3, word.size() - 8))) {
+                // The size of a dynamic array or queue (see SmtUtil::sizeVarName)
+                out += "__V" + VIdProtect::protect(word.substr(3, word.size() - 8)) + "_size";
+            } else {
+                out += word;
+            }
+            pos = end;
+        }
+        return out;
+    }
+    // Protect the names in the strings of pinp
+    void protectPin(AstNode* pinp) const {
+        // Collected first, as a node replaced in foreach() would end its walk
+        std::vector<AstNode*> nodeps;
+        pinp->foreach([&](AstNode* nodep) {
+            if (VN_IS(nodep, Const) || VN_IS(nodep, SFormatF) || VN_IS(nodep, Text)) {
+                nodeps.push_back(nodep);
+            }
+        });
+        for (AstNode* const nodep : nodeps) {
+            if (AstConst* const constp = VN_CAST(nodep, Const)) {
+                if (!constp->num().isString()) continue;
+                const std::string text = constp->num().toString();
+                const std::string newText = protect(text);
+                if (newText == text) continue;
+                constp->replaceWith(new AstConst{constp->fileline(), AstConst::String{}, newText});
+                VL_DO_DANGLING(constp->deleteTree(), constp);
+            } else if (AstSFormatF* const formatp = VN_CAST(nodep, SFormatF)) {
+                formatp->text(protect(formatp->text()));
+            } else if (AstText* const textp = VN_CAST(nodep, Text)) {
+                // Of C++ text, only the string literals
+                const std::string& text = textp->text();
+                std::string newText;
+                bool quoted = false;
+                size_t start = 0;
+                for (size_t i = 0; i <= text.size(); ++i) {
+                    if (i < text.size() && (text[i] != '"' || (i && text[i - 1] == '\\'))) {
+                        continue;
+                    }
+                    const std::string part = text.substr(start, i - start);
+                    newText += quoted ? protect(part) : part;
+                    if (i < text.size()) newText += '"';
+                    quoted = !quoted;
+                    start = i + 1;
+                }
+                if (newText == text) continue;
+                textp->replaceWith(new AstText{textp->fileline(), newText});
+                VL_DO_DANGLING(textp->deleteTree(), textp);
+            }
+        }
+    }
+
+public:
+    explicit RandomizeProtectNames(AstNetlist* netlistp) {
+        netlistp->foreach([&](const AstVar* varp) { m_names.insert(varp->name()); });
+        netlistp->foreach([&](const AstMemberDType* itemp) { m_names.insert(itemp->name()); });
+        std::vector<AstCMethodHard*> callps;
+        netlistp->foreach([&](AstCMethodHard* callp) {
+            const AstBasicDType* const basicp
+                = VN_CAST(callp->fromp()->dtypep()->skipRefp(), BasicDType);
+            if (basicp && (basicp->isRandomGenerator() || basicp->isStdRandomGenerator())) {
+                callps.push_back(callp);
+            }
+        });
+        for (AstCMethodHard* const callp : callps) {
+            // Collected first, as a pin protected may be replaced
+            std::vector<AstNode*> pinps;
+            for (AstNode* pinp = callp->pinsp(); pinp; pinp = pinp->nextp()) pinps.push_back(pinp);
+            for (size_t pin = 0; pin < pinps.size(); ++pin) {
+                // The file name of hard() is protected as a file name (see V3EmitCFunc)
+                if (callp->method() == VCMethod::RANDOMIZER_HARD && pin == 2) continue;
+                protectPin(pinps[pin]);
+            }
+        }
+    }
+};
+
+//######################################################################
 // Randomize method class functions
 
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
@@ -2899,6 +3041,7 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
         const RandomizeMarkVisitor markVisitor{nodep};
         const RandomizeVisitor randomizeVisitor{nodep};
     }
+    if (v3Global.opt.protectIds()) RandomizeProtectNames{nodep};
     V3Global::dumpCheckGlobalTree("randomize", 0, dumpTreeEitherLevel() >= 3);
 }
 
