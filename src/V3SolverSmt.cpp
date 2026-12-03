@@ -2863,6 +2863,10 @@ private:
         AstVar* errorVarp = nullptr;  // Out-of-band ERROR of this active constraint item
     };
     GuardItem* m_guardItemp = nullptr;  // Shared by nested formatting within one item
+    // The carrier of the guard of the 'disable soft' newGuardedDisableSoftp set up last, for its
+    // caller to place after it, and by the item of each, its calls to make pass its text
+    AstConstraintIf* m_disableCarrierp = nullptr;
+    std::unordered_map<const AstConstraintExpr*, AstNodeStmt*> m_disableCarriers;
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
     bool m_inSum = false;  // Within a sum whether to narrow was decided for, see editNarrowSum
@@ -9791,6 +9795,14 @@ private:
                 hoistp = newGuardedDisableSoftp(condp, exprp);
                 VL_DO_DANGLING(pushDeletep(exprp), exprp);
                 if (!hoistp) continue;  // Reported unsupported
+                if (m_disableCarrierp) {
+                    // The carrier of the guard's text follows, see newGuardedDisableSoftp
+                    lastp->addNextHere(hoistp);
+                    hoistp->addNextHere(m_disableCarrierp);
+                    lastp = m_disableCarrierp;
+                    m_disableCarrierp = nullptr;
+                    continue;
+                }
             } else if (foreachp) {
                 // 'if (c) foreach (...) body' is 'foreach (...) if (c) body'
                 foreachp->addBodyp(new AstConstraintIf{fl, condp->cloneTreePure(false),
@@ -9808,8 +9820,8 @@ private:
     // Setup statements applying a 'disable soft' under guard condp, which is sampled like a
     // constraint guard (IEEE 1800-2023 18.5.12): ERROR fails randomize(), TRUE applies the
     // directive and FALSE drops it. With random variables in the guard and neither proven, the
-    // guard is read before solving, as it was before its state parts were sampled. Return
-    // nullptr if the directive is unsupported.
+    // solve decides the guard (see m_disableCarrierp). Return nullptr if the directive is
+    // unsupported.
     AstBegin* newGuardedDisableSoftp(AstNodeExpr* const condp, AstConstraintExpr* const exprp) {
         FileLine* const fl = exprp->fileline();
         AstNodeStmt* const disablep = buildDisableSoftCallStmt(exprp);
@@ -9820,7 +9832,18 @@ private:
         GuardResult result = newGuardResult(condp, blockp, flags);
         AstNodeStmt* stmtp = nullptr;
         if (condp->user1()) {
-            stmtp = new AstIf{fl, newGuardResidualp(condp, flags), disablep->cloneTree(false)};
+            // A guard reading random variables is decided in the solve (IEEE 1800-2023
+            // 18.5.13.2, see VlRandomizerState::disable_soft_guarded). These calls pass the text
+            // of 'if (guard) soft 0', true where the guard is not, formatted as a soft item under
+            // the guard is, with the proofs of its state parts: from a carrier placed after this
+            // block
+            stmtp = disablep->cloneTree(false);
+            AstConstraintExpr* const keepp
+                = new AstConstraintExpr{fl, new AstConst{fl, AstConst::BitFalse{}}};
+            keepp->isSoft(true);
+            m_disableCarrierp
+                = new AstConstraintIf{fl, condp->cloneTreePure(false), keepp, nullptr};
+            m_disableCarriers.emplace(keepp, stmtp);
             if (result.falsep) stmtp = new AstIf{fl, new AstLogNot{fl, result.falsep}, stmtp};
         } else {
             VL_DO_DANGLING(result.falsep->deleteTree(), result.falsep);
@@ -9841,42 +9864,6 @@ private:
         }
         blockp->addStmtsp(stmtp);
         return blockp;
-    }
-    // Value of guard exprp read before solving, from the proofs newGuardResult recorded in
-    // flags: a part proven TRUE or FALSE, or of state only, is its sampled truth, so a receiver
-    // that the proofs made irrelevant is not read again (IEEE 1800-2023 18.5.12). Only the
-    // parts depending on random variables are read natively, as their current values. A part
-    // decided by its proofs selects its constant with a Cond, which does not read the rest.
-    static AstNodeExpr* newGuardResidualp(AstNodeExpr* const exprp, const GuardFlagsMap& flags) {
-        FileLine* const fl = exprp->fileline();
-        const auto it = flags.find(exprp);
-        UASSERT_OBJ(it != flags.end(), exprp, "Missing guard proofs for guard part");
-        const GuardFlags& proof = it->second;
-        if (proof.state) {
-            UASSERT_OBJ(proof.trueVarp, exprp, "State guard part without a truth proof");
-            return newGuardRefp(proof.trueVarp);
-        }
-        AstNodeExpr* valuep;
-        if (AstLogNot* const notp = VN_CAST(exprp, LogNot)) {
-            valuep = new AstLogNot{fl, newGuardResidualp(notp->lhsp(), flags)};
-        } else if (AstLogAnd* const andp = VN_CAST(exprp, LogAnd)) {
-            valuep = new AstLogAnd{fl, newGuardResidualp(andp->lhsp(), flags),
-                                   newGuardResidualp(andp->rhsp(), flags)};
-        } else if (AstLogOr* const orp = VN_CAST(exprp, LogOr)) {
-            valuep = new AstLogOr{fl, newGuardResidualp(orp->lhsp(), flags),
-                                  newGuardResidualp(orp->rhsp(), flags)};
-        } else {
-            valuep = new AstLogNot{fl, new AstLogNot{fl, exprp->cloneTreePure(false)}};
-        }
-        if (proof.falseVarp) {
-            valuep = new AstCond{fl, newGuardRefp(proof.falseVarp),
-                                 new AstConst{fl, AstConst::BitFalse{}}, valuep};
-        }
-        if (proof.trueVarp) {
-            valuep = new AstCond{fl, newGuardRefp(proof.trueVarp),
-                                 new AstConst{fl, AstConst::BitTrue{}}, valuep};
-        }
-        return valuep;
     }
     // Negated condition of a constraint 'if'
     static AstNodeExpr* newNotCond(const AstConstraintIf* ifp) {
@@ -9913,6 +9900,16 @@ private:
         // As the gate of a dist's picks makes (see gateFrozenDist)
         const bool isDistPick = isSoft && softp->isDistPick();
         const bool isSoftDistPick = isSoft && softp->isSoftDistPick();
+        // The calls of a 'disable soft' whose guard this is the carrier of, made to pass the
+        // text of the item replacing it (see newGuardedDisableSoftp)
+        AstNodeStmt* disablesp = nullptr;
+        if (isSoft) {
+            const auto it = m_disableCarriers.find(softp);
+            if (it != m_disableCarriers.end()) {
+                disablesp = it->second;
+                m_disableCarriers.erase(it);
+            }
+        }
         if (foldOwner && !isSoft) {
             AstNode* lastp = nodep;
             hoistGuardedSofts(lastp, nodep, nullptr);
@@ -9945,6 +9942,7 @@ private:
             exprp->isSoft(isSoft);
             exprp->isDistPick(isDistPick);
             exprp->isSoftDistPick(isSoftDistPick);
+            if (disablesp) m_disableCarriers.emplace(exprp, disablesp);
             nodep->replaceWith(exprp);
             // Iterated next (AstNode::iterateAndNext), and takes over the folded names
             if (foldOwner) {
@@ -10680,6 +10678,46 @@ private:
         blockp->addStmtsp(new AstIf{fl, newGuardRefp(errorVarp), failp->makeStmt(), stmtp});
         return blockp;
     }
+    // Replace the item nodep of a carrier of the guard of a 'disable soft' (see
+    // newGuardedDisableSoftp), its expression the text of the carrier, by nothing, making the
+    // calls disablesp of the directive pass the text. A guard that cannot be read, as of a null
+    // handle, fails randomize(), as in wrapGuardItemCall.
+    void lowerDisableCarrier(AstConstraintExpr* nodep, AstNodeStmt* disablesp, AstVar* errorVarp) {
+        FileLine* const fl = nodep->fileline();
+        AstNodeExpr* textp = nodep->exprp()->unlinkFrBack();
+        AstBegin* blockp = nullptr;
+        if (errorVarp) {
+            blockp = new AstBegin{fl, m_uniqueNames.get("__VguardItem"), nullptr, true};
+            blockp->addDeclsp(errorVarp);
+            blockp->addStmtsp(new AstAssign{fl, newGuardRefp(errorVarp, VAccess::WRITE),
+                                            new AstConst{fl, AstConst::BitFalse{}}});
+            AstVar* const textVarp = newGuardVarp(fl, blockp, blockp->findStringDType());
+            blockp->addStmtsp(new AstAssign{fl, newGuardRefp(textVarp, VAccess::WRITE), textp});
+            textp = newGuardRefp(textVarp);
+        }
+        disablesp->foreachAndNext([&](AstCMethodHard* const callp) {
+            if (callp->method() != VCMethod::RANDOMIZER_DISABLE_SOFT) return;
+            callp->method(VCMethod::RANDOMIZER_DISABLE_SOFT_GUARDED);
+            callp->addPinsp(textp->cloneTree(false));
+        });
+        VL_DO_DANGLING(pushDeletep(textp), textp);
+        if (blockp) {
+            AstCMethodHard* const failp = new AstCMethodHard{
+                fl,
+                new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_HARD, new AstSFormatF{fl, "#b0", false, nullptr}};
+            failp->addPinsp(new AstCExpr{fl, AstCExpr::Pure{}, "{}"});
+            failp->dtypeSetVoid();
+            VNRelinker relinker;
+            disablesp->unlinkFrBack(&relinker);
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(errorVarp), failp->makeStmt(), disablesp});
+            relinker.relink(blockp);
+        }
+        m_funcArgNames.clear();
+        m_itemVarNames.clear();
+        VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
+    }
     void visit(AstConstraintExpr* nodep) override {
         // IEEE 1800-2023 18.5.13: 'disable soft' is a meta-level directive on
         // the constraint graph, lowered to a void RANDOMIZER_DISABLE_SOFT
@@ -10776,6 +10814,12 @@ private:
                 m_funcArgNames.clear();
                 m_itemVarNames.clear();
             }
+            // The 'disable soft' of an ignored guard is ignored with it
+            const auto carrierIt = m_disableCarriers.find(nodep);
+            if (carrierIt != m_disableCarriers.end()) {
+                VL_DO_DANGLING(pushDeletep(carrierIt->second->unlinkFrBack()), carrierIt->second);
+                m_disableCarriers.erase(carrierIt);
+            }
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
         }
@@ -10796,6 +10840,12 @@ private:
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
+        const auto carrierIt = m_disableCarriers.find(nodep);
+        if (carrierIt != m_disableCarriers.end()) {
+            lowerDisableCarrier(nodep, carrierIt->second, item.errorVarp);
+            m_disableCarriers.erase(carrierIt);
             return;
         }
         // Emit as soft or hard constraint per IEEE 1800-2023 18.5.13. The picks of a dist, whose
