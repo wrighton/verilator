@@ -71,11 +71,13 @@ module t;
   localparam int N = 1000;
   bit failed;
 
-  // Fails above the chi-square of probability 0.001 that 1 of N is drawn with probability 3/4
+  // Fails above the chi-square of probability 0.000001 that 1 of N is drawn with probability
+  // 3/4, so that a sweep of many seeds fails by chance at most rarely, as a bias fails it far
+  // above
   task automatic check(string name, int ones);
     real chi;
     chi = (ones - N * 0.75) ** 2 / (N * 0.75) + (ones - N * 0.75) ** 2 / (N * 0.25);
-    if (chi >= 10.83) begin
+    if (chi >= 23.93) begin
       $write("%%Error: %s: chi-square %0.1f of %0d ones\n", name, chi, ones);
       failed = 1;
     end
