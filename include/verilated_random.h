@@ -375,6 +375,7 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<std::string> m_distPicks;
     std::vector<std::string> m_distPickVarNames;
     std::vector<size_t> m_distPickVarEnds;
+    uint64_t m_softNamings = 0;  // Relaxations that named their softs (relaxSoftConstraints)
     std::map<std::string, std::shared_ptr<const VlRandomVar>> m_vars;  // Solver-dependent
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
