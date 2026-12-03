@@ -2992,7 +2992,23 @@ void VlRandomizerState::addAliasExprs(std::vector<std::string>& exprsr) const {
             datap = pair.second->datap(0);
         }
         const auto it = namesByData.emplace(datap, &pair.first);
-        if (!it.second) exprsr.push_back(aliasExpr(*it.first->second, pair.first));
+        if (it.second) continue;
+        const VlRandomVar& firstVar = *m_vars.at(*it.first->second);
+        if (!pair.second->scalar() && !firstVar.scalar()) {
+            exprsr.push_back(aliasExpr(*it.first->second, pair.first));
+            continue;
+        }
+        // Of an array declared element by element (see elemTerm), each element
+        std::ostringstream os;
+        os << "(__Vbv (and true";
+        for (int j = 0; m_arr_vars.count({pair.first, j}); ++j) {
+            os << " (=";
+            firstVar.emitElement(os, j);
+            pair.second->emitElement(os, j);
+            os << ')';
+        }
+        os << "))";
+        exprsr.push_back(os.str());
     }
 }
 
@@ -6566,13 +6582,15 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
             nested.second.push_back(name);
         }
         if (from.m_randcVarNames.count(pair.first)) m_randcVarNames.insert(name);
-        // The compiler keeps the arrays of a merged object whole (SolverScalarArrayVisitor)
-        // LCOV_EXCL_START
-        if (VL_UNCOVERABLE(var.scalar()))
-            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "Internal: Merged scalar array");
-        // LCOV_EXCL_STOP
-        bindings += " (" + pair.first + " " + name + ")";
         renames.emplace(pair.first, name);
+        if (var.scalar()) {
+            // Its constraints name its elements as under the path (see elemTerm): bound only
+            // where the array is named otherwise here, as of storage merged before
+            if (name != path + '.' + pair.first)
+                mergeScalarBindings(from, pair.first, path, name, bindings);
+            continue;
+        }
+        bindings += " (" + pair.first + " " + name + ")";
     }
     // Its fresh constants (see fresh_const()) are constants of their own here
     for (const std::string& fresh : from.m_freshVars) {
@@ -6701,6 +6719,24 @@ std::string VlRandomizerState::mergeVar(const VlRandomizerState& from, const std
     return pair.first->second;
 }
 
+void VlRandomizerState::mergeScalarBindings(const VlRandomizerState& from,
+                                            const std::string& fromName, const std::string& path,
+                                            const std::string& name, std::string& bindingsr) {
+    const VlRandomVar& var = *m_vars.at(name);
+    for (int idx = 0;; ++idx) {
+        const auto it = from.m_arr_vars.find(generateKey(fromName, idx));
+        if (it == from.m_arr_vars.end()) break;
+        const std::vector<IData>& indices = it->second->m_indices;
+        std::string fromElem;
+        if (indices.size() == 1) {
+            VlRandomVar::elementNameOf(fromElem, path + '.' + fromName, indices[0], "__Vs");
+        } else {
+            VlRandomVar::elementNameOf(fromElem, path + '.' + fromName, indices, "__Vs");
+        }
+        bindingsr += " (" + fromElem + " " + var.elementName(indices) + ")";
+    }
+}
+
 void VlRandomizerState::mergeArrayElements(const VlRandomizerState& from,
                                            const std::string& fromName, const std::string& name) {
     for (int idx = 0;; ++idx) {
@@ -6814,16 +6850,23 @@ std::string VlRandomizerState::termVarName(const std::string& term,
 
 const std::string& VlRandomizerState::elemTerm(const std::string& name, IData index) {
     const auto varIt = m_vars.find(name);
-    if (VL_UNCOVERABLE(varIt == m_vars.end())) {
-        VL_FATAL_MT(__FILE__, __LINE__, "randomize",
-                    "Internal: elemTerm of an unregistered array");
-    }
+    // Of an array not registered, as of an object through a null handle (IEEE 1800-2023
+    // 18.5.12), the select the solver rejects, as of an array declared whole
+    if (varIt == m_vars.end()) return unregisteredTerm(name, {index});
     const VlRandomVar& var = *varIt->second;
     var.scalar(true);
     // A one-dimensional array's element at an index is the one of that ordinal
-    if (m_arr_vars.find({name, static_cast<int>(index)}) != m_arr_vars.end()) {
-        return var.elementName(index);
+    const bool registered = m_arr_vars.find({name, static_cast<int>(index)}) != m_arr_vars.end();
+    if (m_nestedIntop) {
+        // Merged, named as the array is in the solve it merges into (see merge_nested)
+        const std::string merged = m_nestedPath + '.' + name;
+        std::string term;
+        VlRandomVar::elementNameOf(term, merged, index, registered ? "__Vs" : "__Vg");
+        if (registered) return *m_elemTerms.emplace(std::move(term)).first;
+        return m_nestedIntop->m_ghostElems.emplace(term, GhostElem{var.width(), merged, index})
+            .first->first;
     }
+    if (registered) return var.elementName(index);
     std::string ghost;
     VlRandomVar::elementNameOf(ghost, name, index, "__Vg");
     return m_ghostElems.emplace(ghost, GhostElem{var.width(), name, index}).first->first;
@@ -6832,10 +6875,7 @@ const std::string& VlRandomizerState::elemTerm(const std::string& name, IData in
 const std::string& VlRandomizerState::elemTermAt(const std::string& name,
                                                  const std::vector<IData>& indices) {
     const auto varIt = m_vars.find(name);
-    if (VL_UNCOVERABLE(varIt == m_vars.end())) {
-        VL_FATAL_MT(__FILE__, __LINE__, "randomize",
-                    "Internal: elemTerm of an unregistered array");
-    }
+    if (varIt == m_vars.end()) return unregisteredTerm(name, indices);
     const VlRandomVar& var = *varIt->second;
     var.scalar(true);
     // Elements are registered in row-major order of a fixed-size array, so the last one has
@@ -6857,15 +6897,36 @@ const std::string& VlRandomizerState::elemTermAt(const std::string& name,
                       ? m_arr_vars.find({name, static_cast<int>(ordinal)})
                       : m_arr_vars.end();
             if (it != m_arr_vars.end() && it->second->m_indices == indices) {
-                std::string term = var.elementName(indices);
+                std::string term;
+                if (m_nestedIntop) {
+                    // Merged, named as in the solve it merges into (see merge_nested)
+                    VlRandomVar::elementNameOf(term, m_nestedPath + '.' + name, indices, "__Vs");
+                } else {
+                    term = var.elementName(indices);
+                }
                 return *m_elemTerms.emplace(std::move(term)).first;
             }
         }
     }
-    std::string ghost;
-    VlRandomVar::elementNameOf(ghost, name, indices, "__Vg");
     // Of no index a chain reads (see elemChain): no solver index selects such an array
-    return m_ghostElems.emplace(ghost, GhostElem{var.width(), name, 0}).first->first;
+    const std::string array = m_nestedIntop ? m_nestedPath + '.' + name : name;
+    std::string ghost;
+    VlRandomVar::elementNameOf(ghost, array, indices, "__Vg");
+    std::map<std::string, GhostElem>& ghosts
+        = m_nestedIntop ? m_nestedIntop->m_ghostElems : m_ghostElems;
+    return ghosts.emplace(ghost, GhostElem{var.width(), array, 0}).first->first;
+}
+
+const std::string& VlRandomizerState::unregisteredTerm(const std::string& name,
+                                                       const std::vector<IData>& indices) {
+    std::string term = name;
+    for (const IData index : indices) {
+        std::ostringstream os;
+        os << "(select " << term << " #x" << std::hex << std::setw(8) << std::setfill('0') << index
+           << ')';
+        term = os.str();
+    }
+    return *m_elemTerms.emplace(std::move(term)).first;
 }
 
 const std::string& VlRandomizerState::elemChain(const std::string& name,
