@@ -327,6 +327,9 @@ public:
     using DerivedClassMap = std::unordered_map<const AstClass*, std::vector<AstClass*>>;
 
 protected:
+    // Variables the constraints read, before their lowering (see
+    // V3Randomize::constraintReadVars), which a back-end sets
+    std::unordered_set<const AstVar*> m_constraintReadps;
     DerivedClassMap m_derivedClassps;  // Directly derived classes, see addFailureRestore
     bool m_derivedBuilt = false;  // m_derivedClassps is built
     std::unordered_set<const AstClass*> m_savedClasses;  // Classes copying their variables
@@ -349,6 +352,10 @@ protected:
 
 public:
     virtual ~V3SolverLowering() = default;
+
+    const std::unordered_set<const AstVar*>& constraintReadps() const {
+        return m_constraintReadps;
+    }
 
     // Copy the random variables of the object of funcp, of classp or a derived class, also
     // those of the objects of its rand class handles, which a failed randomize() leaves
