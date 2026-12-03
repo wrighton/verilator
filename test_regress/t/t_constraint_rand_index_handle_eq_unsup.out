@@ -1,5 +1,4 @@
-%Error-UNSUPPORTED: t/t_constraint_rand_index_handle_eq_unsup.v:17:18: Unsupported: Randomized index into a non-random array selecting a non-integral value
-   17 |   constraint c {a[k] == h;}
-      |                  ^
-                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error: Exiting due to
+%Warning: t/t_constraint_rand_index_handle_eq_unsup.v:25: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+%Warning: t/t_constraint_rand_index_handle_eq_unsup.v:35: randomize() returns 0: Unsupported expression inside constraint
+%Warning: t/t_constraint_rand_index_handle_eq_unsup.v:54: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+*-* All Finished *-*
