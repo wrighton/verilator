@@ -205,7 +205,8 @@ class InstVisitor final : public VNVisitor {
         // read in any function or task counts, conservatively, as one might be called from
         // an initial block.
         if (modVarp->direction() == VDirection::INPUT && !m_cellp->modp()->verilatorLib()
-            && !VN_IS(m_cellp->modp(), Iface) && !modVarp->user3() && !modVarp->user4()) {
+            && !VN_IS(m_cellp->modp(), Iface) && !modVarp->user3() && !modVarp->user4()
+            && !nodep->forceNet()) {
             modVarp->keepPort(true);
             // A port connected to anything but a whole variable needs an assignment, and
             // stays kept; the port of a module instantiated once is otherwise aliased as
@@ -218,8 +219,8 @@ class InstVisitor final : public VNVisitor {
         AstVar* const exprVarp = refp->varp();
         // A virtual interface port connected to a real interface can't be an alias
         if (exprVarp->isIfaceRef()) return false;
-        // A ref port must become an alias
-        if (!modVarp->direction().isRef()) {
+        // A ref port must become an alias, and so must one net V3Tristate proved
+        if (!modVarp->direction().isRef() && !nodep->forceNet()) {
             // V3FsmDetect recognizes the registers of an fsm_register_wrapper instance via
             // the assignments of its pins, so leave those as assignments
             AstNodeModule* const cellModp = m_cellp->modp();
@@ -359,7 +360,8 @@ class InstVisitor final : public VNVisitor {
             V3Inst::pinReconnectSimple(nodep, m_cellp, false);
         }
         UINFOTREE(9, nodep, "", "Pin_oldb");
-        if (!nodep->exprp()) return;  // No-connect
+        // A no-connect may already be an expression-free diagnostic shell.
+        if (!nodep->exprp()) return;
         V3Inst::checkOutputShort(nodep);
         if (!nodep->exprp()) return;  // Connection removed by checkOutputShort
         // Use user1p on the PIN to indicate we created an assign for this pin
@@ -383,7 +385,9 @@ class InstVisitor final : public VNVisitor {
                 if (refp && refp->varp()->isPrimaryIO()) {
                     addPrimaryDefault(refp->varp(), nodep->modVarp());
                 }
-                if (!tryAliasPin(nodep, exprp)) {
+                const bool aliased = tryAliasPin(nodep, exprp);
+                UASSERT_OBJ(aliased || !nodep->forceNet(), nodep, "One net pin not aliased");
+                if (!aliased) {
                     // Don't bother moving constants now,
                     // we'll be pushing the const down to the cell soon enough.
                     AstVarXRef* const lhsp = new AstVarXRef{exprp->fileline(), nodep->modVarp(),
@@ -409,8 +413,13 @@ class InstVisitor final : public VNVisitor {
             }
         }
 
-        // We're done with the pin
-        VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+        if (nodep->unsupportedForceConnection()) {
+            // Scoped LinkDot needs this original DATA pin, but not its connection expression.
+            AstNode* const exprp = nodep->exprp();
+            VL_DO_DANGLING(pushDeletep(exprp->unlinkFrBack()), exprp);
+        } else {
+            VL_DO_DANGLING(nodep->unlinkFrBack()->deleteTree(), nodep);
+        }
     }
 
     // Save some time
