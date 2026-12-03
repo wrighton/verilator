@@ -1992,7 +1992,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // handle array (see createWriteVarForClassFields), so the items of the elements' constraints
     // on them are ignored. This includes the constraints the element class has cloned from its
     // own rand objects, which those objects' randomize() solves, but for the scalar fields in
-    // solvedPathsp.
+    // solvedPathsp, and the fixed-size arrays of values (see V3Randomize::isSolverElemArray), read
+    // by their elements.
     static bool readsIgnoredField(const AstNode* const nodep,
                                   const std::set<std::string>* solvedPathsp) {
         return nodep->exists([&](const AstVarRef* const refp) {
@@ -2001,12 +2002,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
             // A static member is one variable for all the objects, not a field of each. An
             // object's scalar field, through member objects, is a variable of the solver,
             // by its path.
-            return varp->isClassMember() && !varp->lifetime().isStatic()
-                   && varp->rand().isRandomizable()
-                   && (VN_IS(dtypep, ClassRefDType)
-                           ? !(solvedPathsp
-                               && (isScalarMemberChain(refp, *solvedPathsp) || isNullCheck(refp)))
-                           : dtypep->isNonPackedArray());
+            if (!varp->isClassMember() || varp->lifetime().isStatic()
+                || !varp->rand().isRandomizable()) {
+                return false;
+            }
+            if (VN_IS(dtypep, ClassRefDType)) {
+                return !(solvedPathsp
+                         && (isScalarMemberChain(refp, *solvedPathsp) || isNullCheck(refp)));
+            }
+            if (!dtypep->isNonPackedArray()) return false;
+            // Not as a whole, as unique or the array's methods read it
+            const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel);
+            return !(selp && selp->fromp() == refp && V3Randomize::isSolverElemArray(dtypep));
         });
     }
     // Make itemp, a clone of an item of an element's constraint, apply only where the member
@@ -3175,7 +3182,6 @@ class RandomizeVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
         m_implementsIface;
     VDouble0 m_statIfaceSteps;  // Statistic tracking: extends entries looked at by implementsIface
-    std::unordered_set<const AstVar*> m_constraintReadps;  // Variables constraints read
     const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     const ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
     // Number of modes of each static constraint_mode array, and of each static rand_mode array
@@ -5506,7 +5512,8 @@ class RandomizeVisitor final : public VNVisitor {
                     const AstNodeDType* const dtypep = elemMemberp->dtypep()->skipRefp();
                     if (!VN_IS(dtypep, ClassRefDType) && !dtypep->isNonPackedArray()) return;
                     // An array that a constraint reads is not randomized here
-                    if (!VN_IS(dtypep, ClassRefDType) && m_constraintReadps.count(elemMemberp)) {
+                    if (!VN_IS(dtypep, ClassRefDType)
+                        && m_solverp->constraintReadps().count(elemMemberp)) {
                         return;
                     }
                     AstMemberRef* const memberRefp
@@ -6941,23 +6948,6 @@ public:
                 });
             if (handled) m_randTargets.insert(stampOwnerp(classp));
         });
-        // The variables constraints read, before the lowering moves the constraints, inline ones
-        // included, which read the members of the object randomized through its lambda argument
-        nodep->foreach([&](const AstConstraint* const constrp) {
-            constrp->foreach(
-                [&](const AstNodeVarRef* const refp) { m_constraintReadps.insert(refp->varp()); });
-            constrp->foreach(
-                [&](const AstMemberRef* const refp) { m_constraintReadps.insert(refp->varp()); });
-        });
-        nodep->foreach([&](const AstNodeFTaskRef* const refp) {
-            if (const AstWith* const withp = refp->withp()) {
-                withp->foreach([&](const AstMemberRef* const memberRefp) {
-                    if (VN_IS(pathRootp(memberRefp), LambdaArgRef)) {
-                        m_constraintReadps.insert(memberRefp->varp());
-                    }
-                });
-            }
-        });
         iterate(nodep);
         // The classes implementing an interface class whose handles read the flag provide it
         for (AstClass* const ifacep : m_randomizingIfaces) {
@@ -7052,6 +7042,28 @@ static void addEnumDomains(AstNetlist* nodep) {
         domainp->dtypeSetVoid();
         VN_AS(writeVarp->backp(), StmtExpr)->addNextHere(domainp->makeStmt());
     }
+}
+
+void V3Randomize::constraintReadVars(AstNetlist* nodep,
+                                     std::unordered_set<const AstVar*>& readpsr) {
+    nodep->foreach([&](const AstConstraint* const constrp) {
+        constrp->foreach([&](const AstNodeVarRef* const refp) { readpsr.insert(refp->varp()); });
+        constrp->foreach([&](const AstMemberRef* const refp) { readpsr.insert(refp->varp()); });
+    });
+    // Inline ones too, which read the members of the object randomized through its lambda
+    // argument
+    nodep->foreach([&](const AstNodeFTaskRef* const refp) {
+        if (const AstWith* const withp = refp->withp()) {
+            withp->foreach([&](const AstMemberRef* const memberRefp) {
+                if (VN_IS(pathRootp(memberRefp), LambdaArgRef)) readpsr.insert(memberRefp->varp());
+            });
+        }
+    });
+}
+
+bool V3Randomize::isSolverElemArray(const AstNodeDType* dtypep) {
+    const AstUnpackArrayDType* const arrp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
+    return arrp && arrp->subDTypep()->skipRefp()->isIntegralOrPacked();
 }
 
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
