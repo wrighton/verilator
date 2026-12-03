@@ -2802,6 +2802,8 @@ private:
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
     StaticReachFuncs& m_staticReaches;  // Methods telling whether the object reaches statics
     const ElementBounds& m_elementBounds;  // Bounds of the elements of arrays
+    // Variables constraints read (V3Randomize::constraintReadVars), or nullptr
+    const std::unordered_set<const AstVar*>* m_constraintReadps = nullptr;
     const std::map<const AstVar*, AstVar*>& m_memberSizeVars;  // Existing member SIZE proxies
     const std::set<std::string>& m_sizedMemberPaths;  // Paths resized by this solve
     std::map<std::string, AstMemberRef*>* const m_gatedMemberPathsp;  // Gated, see bindings
@@ -4947,8 +4949,12 @@ private:
         // Resolve the hierarchy-owned instance mode array once, not once per field.
         AstVar* const modeVarp = RandModeVars::randModeVarp(elemClassp);
 
-        foreachSolverElemField(elemClassp, [&](AstVar* const memberVarp) {
-            const int memberWidth = memberVarp->dtypep()->skipRefp()->width();
+        // Register memberVarp, a scalar field, or if isArray an array of values (see
+        // V3Randomize::isSolverElemArray), of the elements
+        const auto registerField = [&](AstVar* const memberVarp, bool isArray) {
+            const AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
+            const int memberWidth
+                = isArray ? memberDtp->subDTypep()->skipRefp()->width() : memberDtp->width();
 
             AstNodeExpr* const arrayWrRefp = arrayRefp->cloneTree(false);
             if (AstVarRef* const varRefp = VN_CAST(arrayWrRefp, VarRef)) {
@@ -4983,7 +4989,7 @@ private:
                 disablesp = AstNode::addNext(disablesp, disablep->makeStmt());
             }
             writeVarp->addPinsp(namep);
-            writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, 0ULL});
+            writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, isArray ? 1ULL : 0ULL});
             ifNonNullp->addThensp(writeVarp->makeStmt());
             // A randc field cycles in each object (IEEE 1800-2023 18.4.2)
             if (memberVarp->isRandC()) {
@@ -4997,7 +5003,7 @@ private:
             // Keep the existing static and structured-field registration protocols unchanged.
             AstNodeExpr* const modep
                 = !memberVarp->lifetime().isStatic()
-                          && memberVarp->dtypep()->skipRefp()->isIntegralOrPacked()
+                          && (isArray || memberVarp->dtypep()->skipRefp()->isIntegralOrPacked())
                       ? newMemberModep(memberVarp, modeVarp, elemReadp)
                       : nullptr;
             if (modep) {
@@ -5012,12 +5018,27 @@ private:
                     clearp->method(VCMethod::RANDOMIZER_CLEAR_VAR_DISABLED);
                     enablep = clearp->makeStmt();
                 }
-                // The frozen scalar remains a solver symbol, pinned to its current value.
+                // The frozen scalar remains a solver symbol, pinned to its current value; a
+                // frozen array, each element of it, at its position, as the solver indexes it
+                AstVar* const kVarp
+                    = isArray ? new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vk"),
+                                           memberVarp->findUInt32DType()}
+                              : nullptr;
+                AstNodeExpr* const valuep
+                    = new AstMemberRef{fl, elemReadp->cloneTree(false), memberVarp};
+                AstNodeExpr* argsp = namep->cloneTree(false);
+                if (isArray) {
+                    argsp = AstNode::addNext(
+                        argsp, RandomizeUtil::newElemOffsetp(
+                                   fl, memberDtp, new AstVarRef{fl, kVarp, VAccess::READ}));
+                    argsp = AstNode::addNext(
+                        argsp, getConstFormat(RandomizeUtil::newIdxSelp(fl, valuep, kVarp)));
+                } else {
+                    argsp = AstNode::addNext(argsp, getConstFormat(valuep));
+                }
                 AstSFormatF* const pinTextp = new AstSFormatF{
-                    fl, "(__Vbv (= %s %s))", false,
-                    AstNode::addNext(namep->cloneTree(false),
-                                     getConstFormat(new AstMemberRef{
-                                         fl, elemReadp->cloneTree(false), memberVarp}))};
+                    fl, isArray ? "(__Vbv (= (select %s #x%8x) %s))" : "(__Vbv (= %s %s))", false,
+                    argsp};
                 AstCMethodHard* const pinp = new AstCMethodHard{
                     fl, writeVarp->fromp()->cloneTree(false), VCMethod::RANDOMIZER_HARD, pinTextp};
                 // Runtime-formatted names are not borrowed as constraint-name pointers.
@@ -5031,11 +5052,41 @@ private:
                 pinp->addPinsp(new AstConst{pinFlp, 0U});  // Implicit
                 pinp->dtypeSetVoid();
                 AstNodeStmt* const frozenp = disablep->makeStmt();
-                frozenp->addNext(pinp->makeStmt());
+                if (isArray) {
+                    // In a block, so the loop variable is moved out of the enclosing 'if'
+                    frozenp->addNext(new AstBegin{
+                        fl, m_uniqueNames.get("__VrandBlock"),
+                        new AstForeach{
+                            fl,
+                            new AstForeachHeader{
+                                fl, new AstMemberRef{fl, elemReadp->cloneTree(false), memberVarp},
+                                kVarp},
+                            pinp->makeStmt()},
+                        false});
+                } else {
+                    frozenp->addNext(pinp->makeStmt());
+                }
                 fieldModesp
                     = AstNode::addNext(fieldModesp, new AstIf{fl, modep, enablep, frozenp});
             }
-        });
+        };
+        foreachSolverElemField(
+            elemClassp, [&](AstVar* const memberVarp) { registerField(memberVarp, false); });
+        // The fixed-size arrays of values of the objects that a constraint reads, by their
+        // elements (see V3Randomize::isSolverElemArray); others keep their values, which the
+        // solve reads, or are randomized as basic values
+        for (const AstClass* cp = elemClassp; cp;
+             cp = cp->extendsp() ? cp->extendsp()->classp() : nullptr) {
+            for (AstNode* const mnodep : cp->memberspList()) {
+                AstVar* const memberVarp = VN_CAST(mnodep, Var);
+                if (memberVarp && memberVarp->rand().isRandomizable()
+                    && !memberVarp->lifetime().isStatic()
+                    && V3Randomize::isSolverElemArray(memberVarp->dtypep()) && m_constraintReadps
+                    && m_constraintReadps->count(memberVarp)) {
+                    registerField(memberVarp, true);
+                }
+            }
+        }
         // The static members of the objects, one variable for all of them, registered as a
         // static member of another class, when an object of the class is not null
         for (const AstClass* cp = elemClassp; cp;
@@ -11381,19 +11432,18 @@ private:
 
 public:
     // CONSTRUCTORS
-    explicit ConstraintExprVisitor(AstClass* classp, VMemberMap& memberMap,
-                                   StaticReachFuncs& staticReaches,
-                                   const ElementBounds& elementBounds,
-                                   const MemberSizeBindings& memberSizes, AstNode* nodep,
-                                   AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
-                                   std::set<std::string>& writtenVars,
-                                   uint32_t* uniqueConstraintIdp, V3UniqueNames& uniqueNames,
-                                   AstNodeFTask* memberrefInitTaskp = nullptr,
-                                   VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
-                                   AstNodeFTask* prepareConstrainedArraysp = nullptr,
-                                   std::set<const AstVar*>* newWrittenVarsp = nullptr,
-                                   StagedFieldGroup* stagedFieldsp = nullptr,
-                                   bool ownHolders = false, bool candidates = false)
+    explicit ConstraintExprVisitor(
+        AstClass* classp, VMemberMap& memberMap, StaticReachFuncs& staticReaches,
+        const ElementBounds& elementBounds, const MemberSizeBindings& memberSizes, AstNode* nodep,
+        AstBegin* inlineInitp, AstVar* genp, AstVar* randModeVarp,
+        std::set<std::string>& writtenVars, uint32_t* uniqueConstraintIdp,
+        V3UniqueNames& uniqueNames, AstNodeFTask* memberrefInitTaskp = nullptr,
+        VInsertionSet<AstVar*>* sizeConstrainedArraysp = nullptr,
+        AstNodeFTask* prepareConstrainedArraysp = nullptr,
+        std::set<const AstVar*>* newWrittenVarsp = nullptr,
+        StagedFieldGroup* stagedFieldsp = nullptr, bool ownHolders = false,
+        bool candidates = false,
+        const std::unordered_set<const AstVar*>* constraintReadps = nullptr)
         : m_classp{classp}
         , m_ownHolders{ownHolders}
         , m_candidates{candidates}
@@ -11404,6 +11454,7 @@ public:
         , m_memberMap{memberMap}
         , m_staticReaches{staticReaches}
         , m_elementBounds{elementBounds}
+        , m_constraintReadps{constraintReadps}
         , m_memberSizeVars{memberSizes.vars}
         , m_sizedMemberPaths{memberSizes.paths}
         , m_gatedMemberPathsp{memberSizes.gatedp}
@@ -12779,7 +12830,11 @@ class SolverSmtLowering final : public V3SolverLowering {
                               randomizep,
                               nullptr,
                               nullptr,
-                              &m_newWrittenVars};
+                              &m_newWrittenVars,
+                              nullptr,
+                              false,
+                              false,
+                              &m_constraintReadps};
         SmtUtil::replaceWithLowered(holderp);
         addSizeDefaultsCall(randomizep, genp, defaults);
         return defaults;
@@ -15369,6 +15424,7 @@ public:
         : V3SolverLowering{memberMap,  uniqueNames, modeVars, elemModes,
                            cloneObjps, dispatch,    deleter} {
         findRandcClasses(v3Global.rootp());
+        V3Randomize::constraintReadVars(v3Global.rootp(), m_constraintReadps);
         v3Global.rootp()->foreach([&](AstClass* const classp) {
             if (classp->extendsp())
                 m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
@@ -15845,7 +15901,8 @@ public:
                         &m_newWrittenVars,
                         &stagedFields(classp),
                         ownHolders,
-                        m_dispatch.isMerged(classp)};
+                        m_dispatch.isMerged(classp),
+                        &m_constraintReadps};
                     std::vector<ConstraintFuncCall>& calls = m_constraintFuncCalls[constrp];
                     const std::vector<ConstraintFuncCall>& newCalls = exprVisitor.funcCalls();
                     calls.insert(calls.end(), newCalls.begin(), newCalls.end());
@@ -16429,7 +16486,10 @@ public:
             &allSizeArrays,
             nullptr,
             nullptr,
-            &inlineStaged};
+            &inlineStaged,
+            false,
+            false,
+            &m_constraintReadps};
         SmtUtil::replaceWithLowered(holderp);
 
         // A with-block touching a size-constrained array (class-level, or made so by
@@ -16725,7 +16785,14 @@ public:
                                   m_writtenVars,
                                   &m_uniqueConstraintId,
                                   m_uniqueNames,
-                                  nullptr};
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  nullptr,
+                                  false,
+                                  false,
+                                  &m_constraintReadps};
             SmtUtil::replaceWithLowered(capturedClonep);
 
             // Pin the sizes so the final solve can't move them
@@ -16945,7 +17012,13 @@ public:
                                                 &m_uniqueConstraintId,
                                                 m_uniqueNames,
                                                 nullptr,
-                                                &elemArgs};
+                                                &elemArgs,
+                                                nullptr,
+                                                nullptr,
+                                                nullptr,
+                                                false,
+                                                false,
+                                                &m_constraintReadps};
         SmtUtil::replaceWithLowered(holderp);
         m_stdFuncRounds[randomizeFuncp] = StdFuncRounds{roundsFirstp, exprVisitor.funcCalls()};
         if (sized) {
@@ -17050,7 +17123,14 @@ public:
                               m_writtenVars,
                               &m_uniqueConstraintId,
                               m_uniqueNames,
-                              nullptr};
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              nullptr,
+                              false,
+                              false,
+                              &m_constraintReadps};
         SmtUtil::replaceWithLowered(finalHolderp);
         // The sizes stay those of the resized arguments
         const auto addSizePin = [&](AstVar* const argVarp) {
