@@ -7384,7 +7384,10 @@ class WidthVisitor final : public VNVisitor {
         std::vector<AstClass*> classps;
         memberClassesRecurse(first_classp, classps);
         for (AstClass* const classp : classps) {
-            if (AstNode* const foundp = m_memberMap.findMember(classp, nodep->name())) {
+            // A variable linked earlier may be a base class member hidden by a derived one
+            AstNode* const foundp
+                = nodep->varp() ? nodep->varp() : m_memberMap.findMember(classp, nodep->name());
+            if (foundp) {
                 if (AstVar* const varp = VN_CAST(foundp, Var)) {
                     if (!varp->didWidth()) userIterate(varp, nullptr);
                     // A randomize() argument keeps its object, whose member it names

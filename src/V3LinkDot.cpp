@@ -6885,6 +6885,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
         const AstParseRef* const refp = localp ? VN_CAST(localp->rhsp(), ParseRef) : nullptr;
         return refp && localp->lhsp()->name() == "local::" && (refp->isThis() || refp->isSuper());
     }
+    // Base class object member named by 'super.' in 'randomize() with' on this object
+    VSymEnt* superMemberOfThisRandomize(const string& name) const {
+        if (!m_ds.m_super || m_randMethodCallp) return nullptr;
+        VSymEnt* const symp = m_ds.m_dotSymp->findIdFlat(name);
+        return symp && isObjectMember(symp->nodep()) ? symp : nullptr;
+    }
 
     void visit(AstDot* nodep) override {
         // Legal under a DOT: AstDot, AstParseRef, AstPackageRef, AstNodeSel, AstPackArrayDType
@@ -7345,6 +7351,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     lambdaRefp->randomizeTarget(true);
                     AstMemberRef* newp = new AstMemberRef{nodep->fileline(), lambdaRefp,
                                                           VFlagChildDType{}, nodep->name()};
+                    // The base class member wins over a derived member of the same name
+                    if (const VSymEnt* const baseSymp
+                        = superMemberOfThisRandomize(nodep->name())) {
+                        newp->varp(VN_CAST(baseSymp->nodep(), Var));
+                    }
                     nodep->replaceWith(newp);
                     VL_DO_DANGLING(pushDeletep(nodep), nodep);
                     return;
@@ -8852,7 +8863,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 }
             }
             // Restricted 'with (id_list)': only id_list names bind into target class.
-            if (m_randSymp
+            // A 'super.' member, or a 'super.' call without arguments, binds in the base class
+            if (m_randSymp && (nodep->argsp() || !superMemberOfThisRandomize(nodep->name()))
                 && (!m_currentWithp || m_currentWithp->nameResolvesToTarget(nodep->name()))) {
                 VSymEnt* const foundp = m_randSymp->findIdFlat(nodep->name());
                 if (foundp && m_currentWithp) {
