@@ -546,13 +546,8 @@ class ExpandVisitor final : public VNVisitor {
             AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
             AstNodeExpr* newp = lhsp;
             if (nodep->isQuad()) {
-                if (lhsp->isQuad()) {
-                    lhsp->dtypeFrom(nodep);  // Just mark it, else nop
-                } else if (lhsp->isWide()) {
-                    nodep->v3fatalSrc("extending larger thing into smaller?");
-                } else {
-                    newp = new AstCCast{nodep->fileline(), lhsp, nodep};
-                }
+                UASSERT_OBJ(!lhsp->isWide(), nodep, "extending larger thing into smaller?");
+                newp = new AstCCast{nodep->fileline(), lhsp, nodep};
             } else {  // Long
                 UASSERT_OBJ(!(lhsp->isQuad() || lhsp->isWide()), nodep,
                             "extending larger thing into smaller?");

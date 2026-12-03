@@ -127,6 +127,7 @@ module t (
       `checks(wdata[3], "");
       if (!(256'(1'(str0)) != wide256)) $stop;
       if (256'(7'(str0)) != wide256) $stop;
+      if (64'(33'(str1)) != 64'h6d656469) $stop;
     end
     //
     else if (cyc == 99) begin
