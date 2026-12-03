@@ -6448,10 +6448,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
     // Whether a reference that does not resolve is in code of an interface that is not
     // elaborated, see vifOnly. Such code is never executed, as virtual interfaces of the
     // interface can only be null, so the statements of its task or function, or process (also
-    // of a continuous assignment or assertion), are removed instead of reporting the reference.
+    // of a continuous assignment or assertion), or the connection of a port of an instance,
+    // are removed instead of reporting the reference.
     bool unelaborated() {
         if (!m_statep->vifOnly(m_modp)) return false;
-        AstNode* const unelabp = m_ftaskp ? static_cast<AstNode*>(m_ftaskp) : m_procp;
+        AstNode* const unelabp = m_ftaskp                     ? static_cast<AstNode*>(m_ftaskp)
+                                 : m_procp                    ? static_cast<AstNode*>(m_procp)
+                                 : m_pinp && !m_pinp->param() ? static_cast<AstNode*>(m_pinp)
+                                                              : nullptr;
         if (!unelabp) return false;
         // References in one are visited together, so it is last if already found
         if (m_unelabps.empty() || m_unelabps.back() != unelabp) {
@@ -6508,6 +6512,10 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 // A function's return value is no longer set
                 ftaskp->fileline(new FileLine{ftaskp->fileline()});
                 ftaskp->fileline()->warnOff(V3ErrorCode::NORETURN, true);
+            } else if (AstPin* const pinp = VN_CAST(nodep, Pin)) {
+                // Left unconnected
+                AstNode* const exprp = pinp->exprp()->unlinkFrBack();
+                VL_DO_DANGLING(pushDeletep(exprp), exprp);
             } else {
                 AstNodeProcedure* const procp = VN_AS(nodep, NodeProcedure);
                 if (AstAlways* const alwaysp = VN_CAST(procp, Always)) {
