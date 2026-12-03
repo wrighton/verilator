@@ -39,6 +39,37 @@ module lin (
 );
 endmodule
 
+// An inout port passed through nets assigned in turn to an instance's input
+module chain (
+    inout [2:0] io
+);
+  wire [2:0] f = io;
+  wire [2:0] g = f;
+  lin u_lin (.i(g));
+endmodule
+
+// An input passed through nets assigned in turn, and read directly too
+module opfol (
+    input [2:0] p
+);
+  wire [2:0] g = p;
+  wire [2:0] g2 = g;
+  lin u_f (.i(g2));
+  lin u_d (.i(p));
+endmodule
+
+// Nets assigned only from each other, connected to an instance's input, which the enable does
+// not follow
+module loop;
+  // verilator lint_off UNOPTFLAT
+  wire [2:0] a;
+  wire [2:0] b;
+  assign a = {b[0], b[2:1]};
+  assign b = a;
+  // verilator lint_on UNOPTFLAT
+  lin u_lin (.i(b));
+endmodule
+
 module t (
     input clk
 );
@@ -63,6 +94,23 @@ module t (
   pad u_pad (.io(w));
   pad u_pad_v (.io(v));
   lin u_lin (.i(v));
+  chain u_chain (.io(w));
+  // Pulled after the instance, so never z
+  wire [2:0] pw;
+  assign pw = en ? v : 3'bz;
+  chain u_pulled (.io(pw));
+  pullup (pw[2]);
+  pulldown (pw[1]);
+  pulldown (pw[0]);
+  // An operator gives x, never z, for z operands
+  wire [2:0] wn;
+  assign wn = en ? ~v : 3'bz;
+  opfol u_opfol (.p(w | wn));
+  opfol u_opmul (.p(w * wn));
+  // A shift passes z bits: driven for the nets following the port, as before, whatever the
+  // port's direct reads take
+  opfol u_opshl (.p(w << 1));
+  loop u_loop ();
 
   // Compared from another module, a port has the drive state of its connection
   bit pad_bit_z;
@@ -99,6 +147,15 @@ module t (
     `checkh(u_pad_v.io[1] === 1'bz, 1'b0);
     `checkh(u_lin.i === 3'bzzz, 1'b0);
     `checkh(u_lin.i[0] === 1'bz, 1'b0);
+    `checkh(u_chain.u_lin.i === 3'bzzz, !en);
+    `checkh(u_chain.u_lin.i[0] === 1'bz, !en);
+    `checkh(u_opfol.u_f.i === 3'bzzz, 1'b0);
+    `checkh(u_opfol.u_d.i[0] === 1'bz, 1'b0);
+    `checkh(u_opmul.u_f.i === 3'bzzz, 1'b0);
+    `checkh(u_opmul.u_d.i === 3'bzzz, 1'b0);
+    `checkh(u_opshl.u_f.i === 3'bzzz, 1'b0);
+    `checkh(u_pulled.u_lin.i[0] === 1'bz, 1'b0);
+    `checkh(u_pulled.u_lin.i[2] === 1'bz, 1'b0);
     check_pad_bit();
     `checkh(pad_bit_z, !en);
     `checkh(pad_case(), en ? 2 : 1);
