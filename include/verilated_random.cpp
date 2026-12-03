@@ -2725,6 +2725,8 @@ int VlRandomizerState::nextFast(VlRNG& rngr) {
 bool VlRandomizerState::spreads() const { return !solverSamples() && !m_spreadPause.now; }
 
 static constexpr uint64_t ug2MaxBits = 1024;  // Most solver variable bits to sample with UniGen2
+static constexpr size_t ug2MoveChecks = 16;  // Most checks of moves of a large space's sample
+static constexpr int ug2MoveMinBits = 4;  // Narrowest block of such a move but an element
 // A uniqueness group of whole arrays with more elements than this is solved without its
 // 'distinct', which a solver bit-blasts into a disequality for each pair of elements, and then
 // has only the elements found equal constrained to differ, see refineUnique
@@ -3456,11 +3458,17 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
     m_ug2.loThreshWitnesses.pop_back();
     writeBackWitness(witness);
     // A large space's cells are too large to enumerate, so its samples are the solver's choice
-    // in one cell, not a uniform draw (IEEE 1800-2023 18.5.9), which takes the branches of a
-    // chain of guards far from their shares of the solutions. The chains' variables are spread
-    // again, which draws each chain by those shares, the others kept.
-    if (m_ug2.isLargeSpace && (!m_spreadGuards.empty() || !m_rowGuards.empty())) {
-        respreadChains(rngr, sess, uniqueExprs, witness);
+    // in one cell, not a uniform draw (IEEE 1800-2023 18.5.9): neighbours of a solution of
+    // values mostly zero, which takes the branches of a chain of guards far from their shares
+    // of the solutions, and the bits of a wide variable its constraints leave free far from
+    // random. The values of the variables no constraint couples to another are moved toward a
+    // uniform draw, and the chains' variables are spread again, which draws each chain by
+    // those shares, the others kept.
+    if (m_ug2.isLargeSpace) {
+        moveAlone(rngr, sess, uniqueExprs, witness);
+        if (!m_spreadGuards.empty() || !m_rowGuards.empty()) {
+            respreadChains(rngr, sess, uniqueExprs, witness);
+        }
     }
     return true;
 }
@@ -3481,6 +3489,192 @@ std::set<std::string> VlRandomizerState::chainVarNames() const {
         if (chainps.count(var.second->VlRandomVar::datap(0))) names.insert(var.first);
     }
     return names;
+}
+
+// The variables no constraint names with another, nor of a size or a uniqueness group: each a
+// part of the space of its own, whatever the values of the others. A constraint names the
+// variables of a class handle or of an array by their root, which is what is compared.
+std::set<std::string> VlRandomizerState::aloneVarNames() const {
+    const auto rootOf = [](const std::string& name) { return name.substr(0, name.find('.')); };
+    std::unordered_set<std::string> coupled;  // Roots
+    size_t begin = 0;
+    for (const size_t end : m_constraintVarEnds) {
+        const std::string first = begin < end ? rootOf(m_constraintVarNames[begin]) : "";
+        bool several = false;
+        for (size_t i = begin + 1; i < end; ++i) {
+            several |= rootOf(m_constraintVarNames[i]) != first;
+        }
+        if (several) {
+            for (size_t i = begin; i < end; ++i) coupled.insert(rootOf(m_constraintVarNames[i]));
+        }
+        begin = end;
+    }
+    for (const auto& group : m_uniqueArrays) {
+        for (const std::string& name : group.second) coupled.insert(rootOf(name));
+    }
+    std::set<std::string> names;
+    for (const auto& var : m_vars) {
+        if (!coupled.count(rootOf(var.first)) && !m_sizeVars.count(var.first)) {
+            names.insert(var.first);
+        }
+    }
+    return names;
+}
+
+// Of the literal lit of a value width bits wide, as the solver writes it, #b or #x, its bits,
+// the most significant first; false if of another notation or width
+static bool smtLiteralBits(const std::string& lit, int width, std::string& bitsr) {
+    bitsr.clear();
+    if (lit.size() == static_cast<size_t>(width) + 2 && !lit.compare(0, 2, "#b")) {
+        bitsr = lit.substr(2);
+        return bitsr.find_first_not_of("01") == std::string::npos;
+    }
+    if (width % 4 || lit.size() != static_cast<size_t>(width / 4) + 2 || lit.compare(0, 2, "#x")) {
+        return false;
+    }
+    for (size_t i = 2; i < lit.size(); ++i) {
+        const char c = static_cast<char>(std::tolower(static_cast<unsigned char>(lit[i])));
+        const int digit = std::isdigit(static_cast<unsigned char>(c)) ? c - '0'
+                          : c >= 'a' && c <= 'f'                      ? c - 'a' + 10
+                                                                      : -1;
+        if (digit < 0) return false;
+        for (int b = 3; b >= 0; --b) bitsr += (digit >> b) & 1 ? '1' : '0';
+    }
+    return true;
+}
+
+// Move the values of the variables alone (see aloneVarNames), but those of the chains of
+// guards, from witness toward a uniform draw of the solutions (IEEE 1800-2023 18.5.9), by
+// moves of blocks of the bits of their elements: a block is given a random value, every other
+// bit and variable kept, and keeps it if the constraints hold. Each move keeps a uniform draw
+// uniform, as the value proposed is of the same chance whatever the block's, so the moves
+// leave the sample no farther from a uniform draw than witness, whatever the constraints. The
+// blocks are fixed before any move, so which are tried does not depend on the values: each
+// element, then the halves of each block of the last level, in a random order of the elements,
+// down to ug2MoveMinBits, within ug2MoveChecks checks. witness takes the values moved.
+void VlRandomizerState::moveAlone(VlRNG& rngr, VlSolverSession& sess,
+                                  const std::vector<std::string>& uniqueExprs, Witness& witness)
+    VL_REQUIRES(sess.m_mutex) {
+    std::set<std::string> names = aloneVarNames();
+    for (const std::string& name : chainVarNames()) names.erase(name);
+    struct MoveElem final {
+        const std::string* namep;  // Of the variable
+        int index;  // Of the element
+        std::string bits;  // Its value, the most significant bit first
+        int lit;  // Number of the assumption of its value, -1 until declared
+    };
+    std::vector<MoveElem> elems;
+    std::vector<std::pair<const std::string*, int>> keptElems;  // Of those, of no known value
+    for (const std::string& name : names) {
+        const auto it = witness.find(name);
+        if (it == witness.end()) continue;
+        const int width = m_vars.at(name)->width();
+        for (const auto& elem : it->second) {
+            std::string bits;
+            if (smtLiteralBits(elem.second, width, bits)) {
+                elems.push_back({&it->first, elem.first, std::move(bits), -1});
+            } else {
+                keptElems.emplace_back(&it->first, elem.first);
+            }
+        }
+    }
+    if (elems.empty()) return;
+    // The blocks, of an element, its bits msb to lsb, as numbered from the least significant
+    struct MoveBlock final {
+        size_t elem;
+        int msb;
+        int lsb;
+    };
+    std::vector<MoveBlock> blocks;
+    std::vector<MoveBlock> level;
+    for (size_t e = 0; e < elems.size(); ++e) {
+        level.push_back({e, static_cast<int>(elems[e].bits.size()) - 1, 0});
+    }
+    for (size_t i = level.size(); i > 1; --i) {
+        std::swap(level[i - 1], level[VL_RANDOM_RNG_I(rngr) % i]);
+    }
+    while (!level.empty() && blocks.size() < ug2MoveChecks) {
+        const size_t take = std::min(level.size(), ug2MoveChecks - blocks.size());
+        blocks.insert(blocks.end(), level.begin(), level.begin() + take);
+        std::vector<MoveBlock> halves;
+        for (const MoveBlock& block : level) {
+            const int width = block.msb - block.lsb + 1;
+            if (width < 2 * ug2MoveMinBits) continue;
+            const int mid = block.lsb + width / 2;
+            halves.push_back({block.elem, block.msb, mid});
+            halves.push_back({block.elem, mid - 1, block.lsb});
+        }
+        level.swap(halves);
+    }
+    VlSolverTxn txn{sess};
+    if (!txn.ok()) return;
+    std::iostream& os = sess.os();
+    emitFlat(os, uniqueExprs);
+    // Every other variable is kept at the witness
+    for (const auto& var : witness) {
+        if (names.count(var.first)) continue;
+        for (const auto& elem : var.second) {
+            os << "(assert (= ";
+            m_vars.at(var.first)->emitElement(os, elem.first);
+            os << ' ' << elem.second << "))\n";
+        }
+    }
+    for (const auto& kept : keptElems) {
+        os << "(assert (= ";
+        m_vars.at(*kept.first)->emitElement(os, kept.second);
+        os << ' ' << witness.at(*kept.first).at(kept.second) << "))\n";
+    }
+    int lits = 0;
+    // The literal of value bits of element elem, numbered num
+    const auto declareLit = [&](const MoveElem& elem, const std::string& bits, int num) {
+        os << "(declare-fun __Vm" << num << " () Bool)\n";
+        os << "(assert (= __Vm" << num << " (= ";
+        m_vars.at(*elem.namep)->emitElement(os, elem.index);
+        os << " #b" << bits << ")))\n";
+    };
+    std::vector<bool> moved(elems.size(), false);
+    for (const MoveBlock& block : blocks) {
+        MoveElem& elem = elems[block.elem];
+        std::string bits = elem.bits;
+        const int width = static_cast<int>(bits.size());
+        IData random = 0;
+        for (int b = block.lsb; b <= block.msb; ++b) {
+            if (!((b - block.lsb) & VL_SIZEBITS_I)) random = VL_RANDOM_RNG_I(rngr);
+            bits[width - 1 - b]
+                = VL_BITISSET_I(random, (b - block.lsb) & VL_SIZEBITS_I) ? '1' : '0';
+        }
+        for (MoveElem& other : elems) {
+            if (other.lit < 0 && &other != &elem) {
+                other.lit = lits++;
+                declareLit(other, other.bits, other.lit);
+            }
+        }
+        const int moveLit = lits++;
+        declareLit(elem, bits, moveLit);
+        os << "(check-sat-assuming (";
+        for (const MoveElem& other : elems) {
+            if (&other != &elem) os << " __Vm" << other.lit;
+        }
+        os << " __Vm" << moveLit << "))\n";
+        const VlSolverStatus status = sess.readStatus();
+        if (status == VlSolverStatus::SAT) {
+            elem.bits = std::move(bits);
+            elem.lit = moveLit;
+            moved[block.elem] = true;
+        } else if (status != VlSolverStatus::UNSAT) {
+            // Not answered, as by a solver without assumptions: the values moved so far stand
+            if (status == VlSolverStatus::FAIL) sess.resync();
+            break;
+        }
+    }
+    Witness changed;
+    for (size_t e = 0; e < elems.size(); ++e) {
+        if (!moved[e]) continue;
+        const std::string value = "#b" + elems[e].bits;
+        witness[*elems[e].namep][elems[e].index] = value;
+        changed[*elems[e].namep][elems[e].index] = value;
+    }
+    writeBackWitness(changed);
 }
 
 // Spread again the variables of the chains of guards (see chainVarNames), the others kept at the
