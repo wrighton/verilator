@@ -487,6 +487,34 @@ public:
 };
 
 //######################################################################
+// Whether a process has a timing control of its own, outside the processes it forks
+
+class ActiveHasTimingVisitor final : public VNVisitorConst {
+    // STATE
+    bool m_found = false;  // Found a timing control
+
+    // VISITORS
+    void visit(AstFork* nodep) override { m_found |= nodep->isTimingControl(); }
+    void visit(AstNode* nodep) override {
+        if (m_found) return;  // Accelerate, nothing left to find
+        if (nodep->isTimingControl()) {
+            m_found = true;
+            return;
+        }
+        iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    explicit ActiveHasTimingVisitor(AstNodeProcedure* nodep) {
+        iterateAndNextConstNull(nodep->stmtsp());
+    }
+    ~ActiveHasTimingVisitor() override = default;
+
+public:
+    static bool apply(AstNodeProcedure* nodep) { return ActiveHasTimingVisitor{nodep}.m_found; }
+};
+
+//######################################################################
 // Active class functions
 
 class ActiveVisitor final : public VNVisitor {
@@ -619,6 +647,12 @@ class ActiveVisitor final : public VNVisitor {
             ActiveLatchCheckVisitor{nodep, true};
             return;
         case VAlwaysKwd::ALWAYS_STAR:
+            // A timing control that does not suspend, as a nonblocking update's in an inlined
+            // task, still makes the process not combinational
+            if (ActiveHasTimingVisitor::apply(nodep)) {
+                moveUnderSpecial<AstSenItem::Initial>(nodep);
+                break;
+            }
             moveUnderSpecial<AstSenItem::Combo>(nodep);
             ActiveDlyVisitor{nodep, ActiveDlyVisitor::CT_COMB};
             return;
