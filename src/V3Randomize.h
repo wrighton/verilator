@@ -20,11 +20,14 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+#include <unordered_set>
+
 class AstClass;
 class AstFunc;
 class AstNetlist;
 class AstNodeExpr;
 class AstNodeDType;
+class AstVar;
 class AstNodeModule;
 
 class VMemberMap;
@@ -45,6 +48,13 @@ public:
                                   const AstNodeExpr* fromp) VL_MT_DISABLED;
     // SMT Bool term over '__Ve' restricting an element of dtypep to its enum values, or empty
     static std::string enumDomain(AstNodeDType* dtypep) VL_MT_DISABLED;
+    // Whether a rand member of this type of the objects of a rand handle array is a variable of
+    // the solve of an object holding the array that solves the objects, where a constraint reads
+    // its elements: a fixed-size unpacked array of one dimension of integral values
+    static bool isSolverElemArray(const AstNodeDType* dtypep) VL_MT_DISABLED;
+    // The variables the constraints of nodep read, inline ones included, before their lowering
+    static void constraintReadVars(AstNetlist* nodep,
+                                   std::unordered_set<const AstVar*>& readpsr) VL_MT_DISABLED;
 };
 
 #endif  // Guard
