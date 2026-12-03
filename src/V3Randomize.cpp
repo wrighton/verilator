@@ -28,6 +28,11 @@
 //        functions
 // The constraints of each randomize() are lowered by the constraint solver
 // back-end (V3SolverBackend.h); this file is the solver-neutral front end.
+// Classes reached along many more paths of rand class handles than the distinct handles on
+// them (a class graph of many paths to the same classes, or a tree of objects of the same
+// classes) are merged at runtime: their objects' constraints are set up by their own class
+// and merged into the solve one object at a time (see RandDispatch), rather than cloned
+// along every path.
 //
 //*************************************************************************
 
@@ -521,7 +526,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // The class declaring each static member of a class
     std::unordered_map<const AstVar*, const AstClass*> m_staticDeclClassps;
     size_t m_staticReachSteps = 0;  // Statistic tracking
-    const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
+    RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -552,6 +557,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::set<RandomizeUtil::HolderPath> m_comparedReaderPaths;
     size_t m_statCoupledHandles = 0;  // Rand class handles coupled, see coupleStateReads()
     size_t m_statCoupledLimit = 0;  // Couplings over RAND_COUPLED_OBJECTS, not made
+    size_t m_statMergedClasses = 0;  // Classes merged at runtime, see mergeReconvergent()
+    size_t m_statMergedReaders = 0;  // Merged reading objects coupled, see coupleMergedReader()
+    // The paths per distinct handle, and the clones, past which a class is merged at runtime,
+    // see mergeReconvergent()
+    static constexpr size_t RAND_MERGE_PATHS = 4;
+    static constexpr size_t RAND_MERGE_CLONES = 256;
     // The most objects coupled handles add to those a randomize() solves together, and the
     // most of those counted before
     static constexpr size_t RAND_COUPLED_OBJECTS = 16;
@@ -559,6 +570,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // Of each randomized class, the objects a randomize() of it solves together before any
     // coupling, see coupleHolders()
     std::unordered_map<const AstClass*, size_t> m_uncoupledObjects;
+    std::unordered_map<const AstClass*, size_t> m_constraintCounts;  // See constraintCount()
     // Of each class, of each class read through, see holdersComplete()
     std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
         m_holdersComplete;
@@ -1168,15 +1180,22 @@ class RandomizeMarkVisitor final : public VNVisitor {
     }
     // The objects whose constraints a randomize() of classp clones, through globally
     // constrained rand class handles not through a class twice (see
-    // cloneNestedConstraintsRecurse), counted up to most + 1
-    size_t coupledObjects(AstClass* classp, size_t most) {
+    // cloneNestedConstraintsRecurse), counted up to most + 1; or, if clones, the constraints
+    // it so clones
+    size_t coupledObjects(AstClass* classp, size_t most, bool clones = false) {
         size_t count = 0;
         std::vector<const AstClass*> onPath{classp};
-        coupledObjectsRecurse(classp, onPath, most, count);
+        coupledObjectsRecurse(classp, onPath, most, clones, count);
         return count;
     }
+    // The constraints of an object of classp, see constraints()
+    size_t constraintCount(AstClass* classp) {
+        const auto pair = m_constraintCounts.emplace(classp, 0);
+        if (pair.second) pair.first->second = constraints(classp).size();
+        return pair.first->second;
+    }
     void coupledObjectsRecurse(AstClass* classp, std::vector<const AstClass*>& onPath, size_t most,
-                               size_t& countr) {
+                               bool clones, size_t& countr) {
         classp->foreachMember([&](AstClass* const, AstVar* const varp) {
             if (countr > most || !varp->rand().isRandomizable() || !varp->globalConstrained()) {
                 return;
@@ -1187,9 +1206,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 || std::find(onPath.begin(), onPath.end(), classRefp->classp()) != onPath.end()) {
                 return;
             }
-            ++countr;
+            countr += clones ? constraintCount(classRefp->classp()) : 1;
             onPath.push_back(classRefp->classp());
-            coupledObjectsRecurse(classRefp->classp(), onPath, most, countr);
+            coupledObjectsRecurse(classRefp->classp(), onPath, most, clones, countr);
             onPath.pop_back();
         });
     }
@@ -1333,6 +1352,33 @@ class RandomizeMarkVisitor final : public VNVisitor {
         }
         return false;
     }
+    // Couple readerPath, to an object merged into the solve, with the holders of the objects of
+    // each class its constraints read through non-rand class handles
+    template <typename T_HoldersOf>
+    void coupleMergedReader(const RandomizeUtil::HolderPath& readerPath,
+                            const T_HoldersOf& holdersOf) {
+        const AstClassRefDType* const classRefp
+            = VN_AS(RandomizeUtil::arrayElementDTypep(readerPath.back()->dtypep())->skipRefp(),
+                    ClassRefDType);
+        std::vector<const RandomizeUtil::HolderPath*> pathps;
+        for (const AstClass* const readClassp : stateReadClasses(classRefp->classp())) {
+            for (const RandomizeUtil::HolderPath& path : holdersOf(readClassp)) {
+                if (path == readerPath) continue;
+                // Objects both held through the same handle are solved together by
+                // randomize() of that handle's object
+                if (!path.empty() && path.front() == readerPath.front()) continue;
+                pathps.push_back(&path);
+            }
+        }
+        if (pathps.empty()) return;
+        AstVar* const readerp = readerPath.back();
+        const bool array = RandomizeUtil::isClassHandleArray(readerp);
+        if (!array) pathps.push_back(&readerPath);
+        if (!coupleHolders(pathps)) return;
+        ++m_statMergedReaders;
+        // The elements of an array are solved with the holder too (see m_coupledArrayps)
+        if (array) m_coupledArrayps.emplace(readerp);
+    }
     // A constraint reads a rand member through a non-rand class handle as a state variable,
     // unless the solve also randomizes the object, through rand class handles or as the object
     // randomized, when it reads that random variable (IEEE 1800-2023 18.4), see V3SolverSmt. So
@@ -1367,7 +1413,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         // The holders of the objects classp's constraints read
         for (const AstClass* const readClassp : stateReadClasses(classp)) {
             for (const RandomizeUtil::HolderPath& path : holdersOf(readClassp)) {
-                if (path.size() > 1 && mergesPath(classp, path)) continue;
+                // Unless classp's objects are merged, reading what the solve has by storage
+                if (path.size() > 1 && mergesPath(classp, path) && !m_dispatch.isMerged(classp)) {
+                    continue;
+                }
                 coupleHolders({&path});
             }
         }
@@ -1388,7 +1437,12 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
         });
         for (const RandomizeUtil::HolderPath& readerPath : readerps) {
-            if (mergesPath(classp, readerPath)) continue;
+            // A reading object merged into the solve reads by storage what the solve has (see
+            // VlRandomizer::candidate), so is solved with all the objects it may read
+            if (mergesPath(classp, readerPath)) {
+                coupleMergedReader(readerPath, holdersOf);
+                continue;
+            }
             AstVar* const readerp = readerPath.back();
             const bool array = RandomizeUtil::isClassHandleArray(readerp);
             bool complete = true;
@@ -1421,6 +1475,87 @@ class RandomizeMarkVisitor final : public VNVisitor {
             if (array) m_coupledArrayps.emplace(readerp);
         }
     }
+    // Make the classes a randomize() would clone the constraints of along many more paths than
+    // the distinct rand class handles on them, as on a class graph of many paths to the same
+    // classes, or a tree of objects of the same classes, and the classes on the paths to them,
+    // merged by their own class at runtime (see RandDispatch), one object at a time, rather
+    // than cloned along every path: those reached by more than RAND_MERGE_PATHS paths per
+    // distinct handle on them, from a class cloning more than RAND_MERGE_CLONES constraints.
+    // Each path is walked once, up to RAND_UNCOUPLED_OBJECTS of them for each randomized class.
+    void mergeReconvergent() {
+        std::vector<const AstClass*> mergeps;  // In the order found
+        std::unordered_set<const AstClass*> foundps;
+        for (AstClass* const rootp : m_classps) {
+            if (!rootp->user1()) continue;
+            if (coupledObjects(rootp, RAND_MERGE_CLONES, true) <= RAND_MERGE_CLONES) continue;
+            ReachWalk walk;
+            walk.onPath.push_back(rootp);
+            reachRecurse(rootp, walk);
+            std::unordered_set<const AstClass*> rootMergeps;
+            for (const AstClass* const classp : walk.orderps) {
+                const Reach& reach = walk.reaches.at(classp);
+                if (reach.paths > RAND_MERGE_PATHS * reach.handleps.size()) {
+                    rootMergeps.insert(classp);
+                }
+            }
+            if (rootMergeps.empty()) continue;
+            // And the classes on the paths to those, so the root merges its own objects only,
+            // rather than one object for each path to them
+            for (const AstClass* const classp : walk.orderps) {
+                if (rootMergeps.count(classp) || walk.reaches.at(classp).leadsTo(rootMergeps)) {
+                    if (foundps.insert(classp).second) mergeps.push_back(classp);
+                }
+            }
+        }
+        if (!mergeps.empty()) m_statMergedClasses += m_dispatch.addDispatch(mergeps).size();
+    }
+    // Of a class reached by the walk of mergeReconvergent(), the paths to it, the distinct
+    // handles on them, and the classes reached through it
+    struct Reach final {
+        size_t paths = 0;
+        std::unordered_set<const AstVar*> handleps;
+        std::unordered_set<const AstClass*> belowps;
+        bool leadsTo(const std::unordered_set<const AstClass*>& classps) const {
+            return std::any_of(belowps.begin(), belowps.end(),
+                               [&](const AstClass* classp) { return classps.count(classp); });
+        }
+    };
+    struct ReachWalk final {
+        std::unordered_map<const AstClass*, Reach> reaches;
+        std::vector<const AstClass*> orderps;  // Classes in the order first reached
+        std::vector<const AstClass*> onPath;  // Classes on the path walked
+        std::vector<const AstVar*> handlePath;  // Handles on the path walked
+        size_t visits = 0;  // Handles visited
+    };
+    void reachRecurse(AstClass* classp, ReachWalk& walk) {
+        classp->foreachMember([&](AstClass* const, AstVar* const varp) {
+            if (walk.visits >= RAND_UNCOUPLED_OBJECTS || !varp->rand().isRandomizable()
+                || !varp->globalConstrained()) {
+                return;
+            }
+            const AstClassRefDType* const classRefp
+                = VN_CAST(varp->dtypep()->skipRefp(), ClassRefDType);
+            if (!classRefp) return;
+            AstClass* const toClassp = classRefp->classp();
+            if (std::find(walk.onPath.begin(), walk.onPath.end(), toClassp) != walk.onPath.end()) {
+                return;
+            }
+            ++walk.visits;
+            walk.handlePath.push_back(varp);
+            const auto pair = walk.reaches.emplace(toClassp, Reach{});
+            if (pair.second) walk.orderps.push_back(toClassp);
+            Reach& reach = pair.first->second;
+            ++reach.paths;
+            reach.handleps.insert(walk.handlePath.begin(), walk.handlePath.end());
+            for (size_t i = 1; i < walk.onPath.size(); ++i) {
+                walk.reaches.at(walk.onPath[i]).belowps.insert(toClassp);
+            }
+            walk.onPath.push_back(toClassp);
+            reachRecurse(toClassp, walk);
+            walk.onPath.pop_back();
+            walk.handlePath.pop_back();
+        });
+    }
     // Mark the globally constrained members, and clone the constraints of their objects
     void cloneMemberConstraints() {
         // __VBasicRand does not randomize the solver variables of such an object, so every
@@ -1446,6 +1581,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         for (AstClass* const classp : m_classps) {
             if (classp->user1()) coupleStateReads(classp);
         }
+        mergeReconvergent();
         std::vector<std::pair<AstClass*, AstVar*>> handles;  // Owner class and handle
         // Handles through which a constraint selects members, or array sizes
         std::unordered_set<const AstVar*> elemHandleps;
@@ -2594,7 +2730,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
 public:
     // CONSTRUCTORS
     RandomizeMarkVisitor(AstNode* nodep, ClonedConstraints& cloneObjps,
-                         std::unordered_set<AstVar*>& elemModeArrays, const RandDispatch& dispatch)
+                         std::unordered_set<AstVar*>& elemModeArrays, RandDispatch& dispatch)
         : m_dispatch{dispatch}
         , m_cloneObjps{cloneObjps}
         , m_elemModeArrays{elemModeArrays} {
@@ -2621,6 +2757,9 @@ public:
         V3Stats::addStat("Randomize, Rand class handles coupled by state reads",
                          m_statCoupledHandles);
         V3Stats::addStat("Randomize, State read couplings over object limit", m_statCoupledLimit);
+        V3Stats::addStat("Randomize, Classes merged at runtime for their paths",
+                         m_statMergedClasses);
+        V3Stats::addStat("Randomize, Merged reading objects coupled", m_statMergedReaders);
         V3Stats::addStat("Randomize, static rand member reachability steps", m_staticReachSteps);
         V3Stats::addStatSum("Randomize, Element index nodes visited", m_statElementIndexNodes);
         V3Stats::addStat("Randomize, Constraint name search steps", m_statConstraintNameSteps);
@@ -6411,7 +6550,7 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
         ClonedConstraints cloneObjps;
         std::unordered_set<AstVar*> elemModeArrays;
         // Before constraints are cloned, which would declare more in their classes
-        const RandDispatch dispatch{nodep};
+        RandDispatch dispatch{nodep};
         const RandomizeMarkVisitor markVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
         const RandomizeVisitor randomizeVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
         for (const auto& it : cloneObjps) it.second.objp->deleteTree();
