@@ -32,7 +32,7 @@ test.file_grep(log, r'\(declare-fun whole \(\) \(Array')
 test.file_grep(log, r'\(declare-fun elems \(\) \(Array')
 test.file_grep_not(log, r'\(declare-fun (idx|y|fixed_a|grow) \(\) \(Array')
 test.file_grep_not(log, r'elems__V[sg]')
-test.file_grep(log, r'\(let \(.*\(arr h\.arr\)')
+test.file_grep(log, r'\(select h\.arr ')
 # The table lookups are solved without arrays
 test.file_grep(log, r'\(set-logic QF_BV\)')
 # q[$] of a queue whose size is solved is the element at the solver's index
