@@ -16,9 +16,10 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=['--stats', '-Wno-UNSATCONSTR', '-Wno-WIDTH'])
 
-# idx, y, fixed_a, grow, arr of a merged object, and of Last and Ordered idx, y and q; not
-# whole and elems solved together
-test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 8)
+# idx, y, fixed_a, grow, arr of a merged object, big of 1024-bit elements, a, b and s of odd
+# and signed wide elements, and of Last and Ordered idx, y and q; not whole and elems solved
+# together
+test.file_grep(test.stats, r'Randomize, scalarized arrays\s+(\d+)', 12)
 
 log = test.obj_dir + "/solver.log"
 test.execute(all_run_flags=['+verilator+solver+file+' + log])
@@ -27,6 +28,9 @@ test.execute(all_run_flags=['+verilator+solver+file+' + log])
 # read whole is an SMT array
 test.file_grep(log, r'\(declare-fun idx__Vs0000000f \(\) \(_ BitVec 8\)\)')
 test.file_grep(log, r'\(declare-fun fixed_a__Vs00000003 \(\) \(_ BitVec 7\)\)')
+test.file_grep(log, r'\(declare-fun big__Vs00000002 \(\) \(_ BitVec 1024\)\)')
+test.file_grep(log, r'\(declare-fun b__Vs00000001 \(\) \(_ BitVec 65\)\)')
+test.file_grep(log, r'\(declare-fun s__Vs00000002 \(\) \(_ BitVec 130\)\)')
 test.file_grep(log, r'\(declare-fun grow__Vg00000005 \(\) \(_ BitVec 8\)\)')
 test.file_grep(log, r'\(declare-fun whole \(\) \(Array')
 test.file_grep(log, r'\(declare-fun elems \(\) \(Array')
