@@ -733,10 +733,13 @@ using ElementBounds = std::unordered_map<const AstVar*, uint64_t>;
 // Of the rand variables of all constraints, those read with another rand variable, as in
 // 'x < y', or in a soft, dist, uniqueness or ordering constraint, and of each the top-level
 // conditionals of constraints it is read in: what an if / else if chain's share of the
-// solutions of each branch does not count (see FastConstraintBuilder::buildGuardedSpread)
+// solutions of each branch does not count (see FastConstraintBuilder::buildGuardedSpread).
+// A dist of a rand scalar alone, as 'x dist {...}', is counted apart: the one of a chain's
+// selector draws the branch instead of the shares.
 struct SpreadCoupling final {
     std::unordered_set<const AstVar*> coupled;
     std::unordered_map<const AstVar*, std::unordered_set<const AstConstraintIf*>> conditionals;
+    std::unordered_map<const AstVar*, int> soleDists;  // Dists of each scalar alone
     // The rand variables nodep reads
     static std::unordered_set<const AstVar*> randVars(const AstNode* nodep) {
         std::unordered_set<const AstVar*> varps;
@@ -760,6 +763,14 @@ struct SpreadCoupling final {
             } else if (AstConstraintForeach* const foreachp = VN_CAST(itemp, ConstraintForeach)) {
                 addItems(foreachp->bodyp());
             } else if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+                const AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
+                const AstNodeVarRef* const distRefp
+                    = distp && !exprp->isSoft() ? VN_CAST(distp->exprp(), NodeVarRef) : nullptr;
+                const std::unordered_set<const AstVar*> varps = randVars(exprp);
+                if (distRefp && varps.size() == 1 && varps.count(distRefp->varp())) {
+                    ++soleDists[distRefp->varp()];
+                    continue;
+                }
                 couple(exprp, exprp->isSoft() || exprp->isDisableSoft()
                                   || exprp->exists([](const AstDist*) { return true; }));
             } else {
@@ -1825,7 +1836,8 @@ private:
     // the branch its selector is tied to (see spread_guard). Only if the ranges of the branches
     // count their solutions (IEEE 1800-2023 18.5.10): each item is such a range, and neither
     // the selector nor a variable of a branch is read elsewhere, but alone (see
-    // SpreadCoupling); else nullptr, and spreading is as before.
+    // SpreadCoupling), save the selector by one dist of its own, which then draws the branch;
+    // else nullptr, and spreading is as before.
     static AstNodeStmt* buildGuardedSpread(AstConstraintIf* ifp, AstVar* genp,
                                            V3UniqueNames& names, const SpreadCoupling& coupling) {
         AstNodeStmt* stmtsp = nullptr;
@@ -1861,7 +1873,11 @@ private:
         for (const AstVar* const varp : varps) {
             if (!countable) break;
             const auto it = coupling.conditionals.find(varp);
-            countable = !coupling.coupled.count(varp)
+            // Only the selector may have a dist of its own, which then draws the branch
+            // (see spread_guard)
+            const auto distIt = coupling.soleDists.find(varp);
+            const int dists = distIt == coupling.soleDists.end() ? 0 : distIt->second;
+            countable = !coupling.coupled.count(varp) && (!dists || (varp == selp && dists == 1))
                         && (it == coupling.conditionals.end()
                             || (it->second.size() == 1 && it->second.count(ifp)));
         }
@@ -13958,6 +13974,23 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstAdd{fl, piece.firstp->cloneTreePure(false), offsetp};
     }
 
+    // The statement recording, to the generator genp, valuep as the value the dist distp
+    // drew (see fast_dist_pick)
+    static AstNodeStmt* newDistPickRecordp(AstDist* distp, AstVar* genp, AstNodeExpr* valuep) {
+        FileLine* const fl = distp->fileline();
+        AstCMethodHard* const recordp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_FAST_DIST_PICK};
+        AstNodeExpr* const targetp = distp->exprp()->cloneTreePure(false);
+        if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
+        if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef))
+            refp->access(VAccess::READWRITE);
+        recordp->addPinsp(targetp);
+        recordp->addPinsp(valuep);
+        recordp->dtypeSetVoid();
+        return recordp->makeStmt();
+    }
+
     // Soft pick of a value uniformly among the pieces of a range: a piece by its share of
     // the values, then a value within it, from independent draws
     AstNodeExpr* newUniformRangePick(AstDist* distp, const std::vector<DistPiece>& pieces,
@@ -14002,24 +14035,71 @@ class SolverSmtLowering final : public V3SolverLowering {
             blockp->addDeclsp(pickVarp);
             blockp->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, pickVarp, VAccess::WRITE}, valuep});
-            AstVar* const genp = fastIt->second;
-            AstCMethodHard* const recordp = new AstCMethodHard{
-                fl,
-                new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
-                VCMethod::RANDOMIZER_FAST_DIST_PICK};
-            AstNodeExpr* const targetp = distp->exprp()->cloneTreePure(false);
-            if (AstVarRef* const refp = VN_CAST(targetp, VarRef)) refp->access(VAccess::READWRITE);
-            if (AstMemberRef* const refp = VN_CAST(targetp, MemberRef))
-                refp->access(VAccess::READWRITE);
-            recordp->addPinsp(targetp);
-            recordp->addPinsp(new AstVarRef{fl, pickVarp, VAccess::READ});
-            recordp->dtypeSetVoid();
-            blockp->addStmtsp(recordp->makeStmt());
+            blockp->addStmtsp(newDistPickRecordp(distp, fastIt->second,
+                                                 new AstVarRef{fl, pickVarp, VAccess::READ}));
             valuep = new AstExprStmt{fl, blockp, new AstVarRef{fl, pickVarp, VAccess::READ}};
         }
         AstNodeExpr* const eqp = new AstEq{fl, distExprCopyp, valuep};
         eqp->user1(true);
         return eqp;
+    }
+
+    // Of a dist given a draw recorder (see m_fastDistGens) of the only dist of a scalar that
+    // conditionals read, whose items are all single constant values, record the value its
+    // bucket draw picks, where the bucket is drawn (see fast_dist_pick): a selector of
+    // guarded spreading takes that value. The bucket's rest past the weights of the items
+    // before each, in a temporary from newRestVar, takes the item it is within: of a constant
+    // size per item, where comparing with each item's running sum would copy the sum.
+    template <typename T_AddStmt, typename T_NewVar, typename T_SetWidth>
+    void recordBucketPick(AstDist* distp, const std::vector<DistBucket>& buckets,
+                          AstVar* bucketVarp, T_AddStmt& addStmt, T_NewVar& newRestVar,
+                          T_SetWidth& setWidth) {
+        const auto fastIt = m_fastDistGens.find(distp);
+        if (fastIt == m_fastDistGens.end() || buckets.size() < 2) return;
+        const AstNodeVarRef* const refp = VN_CAST(distp->exprp(), NodeVarRef);
+        const auto distsIt = refp ? m_spreadCoupling.soleDists.find(refp->varp())
+                                  : m_spreadCoupling.soleDists.end();
+        if (distsIt == m_spreadCoupling.soleDists.end() || distsIt->second != 1
+            || !m_spreadCoupling.conditionals.count(refp->varp())) {
+            return;
+        }
+        if (!std::all_of(buckets.begin(), buckets.end(),
+                         [](const DistBucket& bucket) { return VN_IS(bucket.rangep, Const); })) {
+            return;
+        }
+        FileLine* const fl = distp->fileline();
+        const int width = distp->exprp()->width();
+        AstVar* const restVarp = newRestVar();
+        const auto newRestp = [&](VAccess access) { return new AstVarRef{fl, restVarp, access}; };
+        const auto newZerop = [&]() {
+            AstConst* const zerop = new AstConst{fl, AstConst::WidthedValue{}, 1, 0};
+            AstNodeExpr* const resizedp = new AstExtend{fl, zerop};
+            setWidth(resizedp);
+            return resizedp;
+        };
+        V3Stats::addStatSum("Optimizations, Randomize spreading dist-drawn selectors", 1);
+        addStmt(new AstAssign{fl, newRestp(VAccess::WRITE),
+                              new AstVarRef{fl, bucketVarp, VAccess::READ}});
+        for (size_t i = 0; i < buckets.size(); ++i) {
+            AstNodeExpr* const itemp
+                = newResized(fl, buckets[i].rangep->cloneTreePure(false), width, false);
+            AstNodeExpr* const takenp
+                = new AstLogAnd{fl, new AstNeq{fl, newRestp(VAccess::READ), newZerop()},
+                                new AstLte{fl, newRestp(VAccess::READ),
+                                           buckets[i].weightExprp->cloneTreePure(false)}};
+            addStmt(new AstIf{fl, takenp, newDistPickRecordp(distp, fastIt->second, itemp)});
+            if (i + 1 == buckets.size()) break;
+            AstNodeExpr* const pastp = new AstSub{fl, newRestp(VAccess::READ),
+                                                  buckets[i].weightExprp->cloneTreePure(false)};
+            setWidth(pastp);
+            AstNodeExpr* const nextp
+                = new AstCond{fl,
+                              new AstGt{fl, newRestp(VAccess::READ),
+                                        buckets[i].weightExprp->cloneTreePure(false)},
+                              pastp, newZerop()};
+            setWidth(nextp);
+            addStmt(new AstAssign{fl, newRestp(VAccess::WRITE), nextp});
+        }
     }
 
     // Soft weighted bucket chain: select a bucket by bucketVar against cumulative weights.
@@ -14374,6 +14454,19 @@ class SolverSmtLowering final : public V3SolverLowering {
                 pushDeletep(rangeCumSums.back());  // Unused, as the last of cumSums
                 rangeChainp = gateFrozenDist(rangeChainp, distp, randModeVarp);
             }
+            const auto newRestVar = [&]() {
+                AstVar* const restVarp
+                    = new AstVar{fl, VVarType::BLOCKTEMP, "__Vdist_rest" + cvtToStr(distId),
+                                 taskp->findUInt64DType()};
+                setWidth(restVarp);
+                restVarp->noSubst(true);
+                restVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                restVarp->funcLocal(true);
+                restVarp->isInternal(true);
+                taskp->addDeclsp(restVarp);
+                return restVarp;
+            };
+            recordBucketPick(distp, buckets, bucketVarp, addStmt, newRestVar, setWidth);
             AstNodeConstraintItem* chainp
                 = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true, softDist);
 
