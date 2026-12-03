@@ -30,17 +30,24 @@ class Rows;
   }
 endclass
 
-// A row of a non-random array a random index selects, of the opposite direction
+// A row of a non-random array a random index selects, of the opposite direction, also with
+// that of a rand array whose rand_mode is off
 class Indexed;
   rand bit [7:0] frame[0:1];
   bit [7:0] target[4][1:0];
+  rand bit [7:0] g[0:1];
+  rand bit [7:0] rt[4][1:0];
   rand int idx;
+  rand int j;
   constraint c {
     idx inside {[0 : 3]};
+    j inside {[0 : 3]};
     frame == target[idx];
+    g == rt[j];
   }
   function new();
     foreach (target[i, k]) target[i][k] = 8'(i * 16 + k);
+    foreach (rt[i, k]) rt[i][k] = 8'(i * 16 + k + 128);
   endfunction
 endclass
 
@@ -59,12 +66,15 @@ module t;
       `checkd(r.d[0][0], 4'h3);
       `checkd(r.d[1][0] != 4'h7, 1);
     end
+    x.rt.rand_mode(0);
     repeat (40) begin
       ok = x.randomize();
       `checkd(ok, 1);
       seen[x.idx] = 1'b1;
       `checkd(x.frame[0], x.target[x.idx][1]);
       `checkd(x.frame[1], x.target[x.idx][0]);
+      `checkd(x.g[0], x.rt[x.j][1]);
+      `checkd(x.g[1], x.rt[x.j][0]);
     end
     foreach (seen[i]) `checkd(seen[i], 1'b1);
     $write("*-* All Finished *-*\n");
