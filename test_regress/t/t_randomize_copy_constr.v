@@ -86,6 +86,20 @@ class Derv2 extends Derv;
 endclass
 
 
+// A natively sampled array of a copy of an object that solved it
+class NativeCopy;
+  rand bit [6:0] q[$];
+  rand bit [6:0] x;
+  constraint c1 {foreach (q[i]) q[i] inside {[10 : 20]};}
+  constraint c2 {x < 50;}
+endclass
+
+// A natively sampled fixed-size array of a copy of an object that sampled it
+class NativeFixedCopy;
+  rand bit [6:0] a[3];
+  constraint c1 {foreach (a[i]) a[i] inside {[30 : 40]};}
+endclass
+
 // Unique arrays grown after the object was randomized, then copied
 class GrownCopy;
   rand bit [6:0] q[$];
@@ -175,6 +189,33 @@ module t;
     $cast(derv, copied);
     void'(derv.randomize());
     if (derv.z != 1) $stop;
+
+    begin
+      automatic NativeCopy native_orig = new;
+      automatic NativeCopy native_copy;
+      native_orig.q = '{0, 0, 0};
+      native_orig.c1.constraint_mode(0);
+      if (!bit'(native_orig.randomize())) $stop;
+      native_orig.q = '{0, 0, 0};
+      native_copy = new native_orig;
+      native_copy.c1.constraint_mode(1);
+      if (!bit'(native_copy.randomize())) $stop;
+      foreach (native_copy.q[i]) if (!(native_copy.q[i] inside {[10 : 20]})) $stop;
+      if (native_orig.q != '{0, 0, 0}) $stop;
+    end
+
+    begin
+      automatic NativeFixedCopy fixed_orig = new;
+      automatic NativeFixedCopy fixed_copy;
+      if (!bit'(fixed_orig.randomize())) $stop;
+      fixed_orig.a = '{0, 0, 0};
+      fixed_copy = new fixed_orig;
+      if (!bit'(fixed_copy.randomize())) $stop;
+      foreach (fixed_copy.a[i]) if (!(fixed_copy.a[i] inside {[30 : 40]})) $stop;
+      fixed_copy.c1.constraint_mode(0);
+      if (!bit'(fixed_copy.randomize())) $stop;
+      if (fixed_orig.a != '{0, 0, 0}) $stop;
+    end
 
     begin
       automatic GrownCopy grown_orig = new;
