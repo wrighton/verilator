@@ -89,11 +89,57 @@ class AssocStringWide;
 
 endclass
 
+typedef struct {rand bit [6:0] x;} long_elem_t;
+
+class LongKeyObj;
+  rand bit [6:0] x;
+endclass
+
+class AssocStringLong;
+
+  rand bit [6:0] scalars[string];
+  rand long_elem_t elems[string];
+  rand bit [6:0] lengths[string];
+  rand LongKeyObj objs[string];
+
+  constraint valid_entries {
+    foreach (scalars[k]) scalars[k] == 7'(k[k.len() - 1]);
+    foreach (elems[k]) elems[k].x == 7'(k[k.len() - 1]);
+    foreach (lengths[k]) lengths[k] == 7'(k.len());
+    foreach (objs[k]) objs[k].x == 7'(k[k.len() - 1]);
+  }
+
+  function new();
+    // Keys longer than 16 characters sharing their first 16
+    scalars["abcdefghijklmnop_1"] = 7'd0;
+    scalars["abcdefghijklmnop_2"] = 7'd0;
+    scalars["abcdefghijklmnop"] = 7'd0;
+    scalars["ab"] = 7'd0;
+    elems["abcdefghijklmnop_1"] = '{x: 7'd0};
+    elems["abcdefghijklmnop_2"] = '{x: 7'd0};
+    // Keys of different lengths sharing their first 16 characters
+    lengths["a"] = 7'd0;
+    lengths["abcdefghijklmnop"] = 7'd0;
+    lengths["abcdefghijklmnopq"] = 7'd0;
+    objs["abcdefghijklmnop_1"] = new;
+    objs["abcdefghijklmnop_2"] = new;
+  endfunction
+
+  function void self_check();
+    foreach (scalars[k]) if (scalars[k] != 7'(k[k.len() - 1])) $stop;
+    foreach (elems[k]) if (elems[k].x != 7'(k[k.len() - 1])) $stop;
+    if (lengths.num() != 3) $stop;
+    foreach (lengths[k]) if (lengths[k] != 7'(k.len())) $stop;
+    foreach (objs[k]) if (objs[k].x != 7'(k[k.len() - 1])) $stop;
+  endfunction
+
+endclass
 
 module t_constraint_assoc_arr_wide;
 
   AssocIntegralWide integral_wide;
   AssocStringWide string_wide;
+  AssocStringLong string_long;
 
   int success;
   initial begin
@@ -108,6 +154,11 @@ module t_constraint_assoc_arr_wide;
     success = string_wide.randomize();
     if (success != 1) $stop;
     string_wide.self_check();
+
+    string_long = new();
+    success = string_long.randomize();
+    if (success != 1) $stop;
+    string_long.self_check();
 
     $write("*-* All Finished *-*\n");
     $finish;
