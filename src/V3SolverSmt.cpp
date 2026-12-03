@@ -16531,22 +16531,30 @@ class SolverSmtLowering final : public V3SolverLowering {
         return stmtsp;
     }
     // Merge into the randomizer genp, in classp's setup setupTaskp, each object of the array
-    // arrVarp (see addElementMerges)
-    void addElementMerge(AstClass* classp, AstTask* setupTaskp, AstVar* genp, AstVar* arrVarp) {
+    // arrVarp, of this object or of the member object the rand class handles prefixps reach
+    // (see addElementMerges)
+    void addElementMerge(AstClass* classp, AstTask* setupTaskp, AstVar* genp, AstVar* arrVarp,
+                         const std::vector<AstVar*>& prefixps) {
         FileLine* const fl = classp->fileline();
         ++m_statNestedMerges;
         AstNodeModule* const ownerp = VN_AS(arrVarp->user2p(), NodeModule);
         AstNodeDType* const arrDtp = arrVarp->dtypep()->skipRefp();
         AstNodeDType* const elemDtp = arrDtp->subDTypep();
         AstClass* const elemClassp = VN_AS(elemDtp->skipRefp(), ClassRefDType)->classp();
+        NestedPath prefix;
+        for (AstVar* const varp : prefixps) addPathHandle(fl, prefix, varp);
+        const auto arrRefp = [&]() -> AstNodeExpr* {
+            if (prefix.objp) return newPathRefp(fl, prefix, arrVarp);
+            return new AstVarRef{fl, ownerp, arrVarp, VAccess::READ};
+        };
+        const std::string arrName
+            = (prefix.name.empty() ? "" : prefix.name + ".") + arrVarp->name();
         AstVar* const idxVarp = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vmerge"),
                                            classp->findIntDType()};
         idxVarp->funcLocal(true);
-        AstForeachHeader* const headerp
-            = new AstForeachHeader{fl, new AstVarRef{fl, ownerp, arrVarp, VAccess::READ}, idxVarp};
+        AstForeachHeader* const headerp = new AstForeachHeader{fl, arrRefp(), idxVarp};
         const auto elemAtp = [&]() {
-            AstNodeExpr* const elemp = RandomizeUtil::newIdxSelp(
-                fl, new AstVarRef{fl, ownerp, arrVarp, VAccess::READ}, idxVarp);
+            AstNodeExpr* const elemp = RandomizeUtil::newIdxSelp(fl, arrRefp(), idxVarp);
             elemp->dtypep(elemDtp);
             return elemp;
         };
@@ -16557,7 +16565,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                                         new AstVarRef{fl, idxVarp, VAccess::READ})
                         : new AstVarRef{fl, idxVarp, VAccess::READ};
             AstSFormatF* const namep = new AstSFormatF{
-                fl, arrVarp->name() + (fixed ? ".%0x" : ".%x") + suffix, false, idxNamep};
+                fl, arrName + (fixed ? ".%0x" : ".%x") + suffix, false, idxNamep};
             namep->dtypeSetString();
             return namep;
         };
@@ -16592,15 +16600,20 @@ class SolverSmtLowering final : public V3SolverLowering {
         const RandomizeMode randMode = {.asUQuad = arrVarp->user1()};
         if (AstVar* const modeVarp
             = randMode.usesMode ? RandModeVars::randModeVarp(VN_AS(ownerp, Class)) : nullptr) {
-            AstDynArraySel* const atp = new AstDynArraySel{
-                fl,
-                new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp, VAccess::READ},
-                new AstConst{fl, randMode.index}};
+            AstNodeExpr* const modeRefp
+                = prefix.objp ? newPathRefp(fl, prefix, modeVarp)
+                              : new AstVarRef{fl, VN_AS(modeVarp->user2p(), NodeModule), modeVarp,
+                                              VAccess::READ};
+            AstDynArraySel* const atp
+                = new AstDynArraySel{fl, modeRefp, new AstConst{fl, randMode.index}};
             atp->dtypeSetUInt32();
             AstNodeExpr* const onp = new AstNeq{fl, atp, new AstConst{fl, 0}};
             onp->dtypeSetBit();
             loopp = new AstIf{fl, onp, loopp};
         }
+        // Of a member object, while the handles to it are not null and have rand_mode on
+        if (prefix.condp) loopp = new AstIf{fl, prefix.condp, loopp};
+        if (prefix.objp) VL_DO_DANGLING(prefix.objp->deleteTree(), prefix.objp);
         setupTaskp->addStmtsp(loopp);
     }
     // Merge into the randomizer genp each object of the arrays of class handles that classp's
@@ -16634,12 +16647,27 @@ class SolverSmtLowering final : public V3SolverLowering {
         classp->foreachMember([&](AstClass*, AstVar* const varp) {
             if (m_dispatch.mergesElements(classp, varp)) arrVarps.push_back(varp);
         });
-        if (arrVarps.empty()) return;
+        // And those of the arrays of member objects, by the paths of rand class handles from
+        // members of classp or of its base classes, whose clones it inherits
+        std::vector<const std::vector<AstVar*>*> pathps;
+        for (const AstClass* basep = classp; basep;
+             basep = basep->extendsp() ? basep->extendsp()->classp() : nullptr) {
+            for (const std::vector<AstVar*>& path : m_dispatch.pathElementMerges(basep)) {
+                pathps.push_back(&path);
+            }
+        }
+        if (arrVarps.empty() && pathps.empty()) return;
         FileLine* const fl = classp->fileline();
         setupTaskp->addStmtsp(newGenMethodp(fl, genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
                                             new AstConst{fl, AstConst::BitTrue{}})
                                   ->makeStmt());
-        for (AstVar* const arrVarp : arrVarps) addElementMerge(classp, setupTaskp, genp, arrVarp);
+        for (AstVar* const arrVarp : arrVarps) {
+            addElementMerge(classp, setupTaskp, genp, arrVarp, {});
+        }
+        for (const std::vector<AstVar*>* const pathp : pathps) {
+            const std::vector<AstVar*> prefixps{pathp->begin(), pathp->end() - 1};
+            addElementMerge(classp, setupTaskp, genp, pathp->back(), prefixps);
+        }
         setupTaskp->addStmtsp(newGenMethodp(fl, genp, VCMethod::RANDOMIZER_SET_NESTED_BUSY,
                                             new AstConst{fl, AstConst::BitFalse{}})
                                   ->makeStmt());
