@@ -40,6 +40,7 @@
 #include "V3Graph.h"
 #include "V3LanguageWords.h"
 #include "V3LinkLValue.h"
+#include "V3SenExprBuilder.h"
 #include "V3SharedTmps.h"
 #include "V3Stats.h"
 
@@ -2925,39 +2926,148 @@ class TaskVisitor final : public VNVisitor {
         }
     }
     void visit(AstAssignForce* nodep) override {
-        // Force statements cannot be converted to always blocks outside of a logic block
-        // This causes function calls on RHS of force assignments to be improperly inlined and
-        // called just once. To prevent this, we create a temporary variable for each function
-        // reference on RHS. This variable is declared in the nearest scope and gets a continuous
-        // assignment of the function, so it can be converted to always and properly inlined This
-        // temporary variable becomes the RHS of the force assignment
-        std::vector<AstNodeFTaskRef*> refs;
-        nodep->rhsp()->foreach([&refs](AstNodeFTaskRef* refp) { refs.push_back(refp); });
-        for (AstNodeFTaskRef* const refp : refs) {
+        AstExprStmt* const rhsp = VN_CAST(nodep->rhsp(), ExprStmt);
+        if (!rhsp) return;
 
-            // Create the temporary variable and its scope. Every function call gets its own
-            // variable in each scope, which is shared with the same call in other instances.
-            AstVarScope* const interVscp
-                = m_forceTmps.make(refp->fileline(), m_scopep, refp->dtypep(), refp->name());
+        FileLine* const flp = nodep->fileline();
+        AstVarScope* const vscp = m_forceTmps.make(flp, m_scopep, rhsp->dtypep());
+        // Use the variables read by the source RHS, rather than the temporaries written by
+        // lifting or the implementation state of called functions.
+        std::unordered_set<const AstVarScope*> written;
+        rhsp->foreach([&](const AstVarRef* const refp) {
+            if (refp->access().isWriteOrRW()) written.insert(refp->varScopep());
+        });
+        AstNodeStmt* storep = nullptr;
+        AstNodeStmt* resetp = nullptr;
+        AstNodeExpr* changedp = nullptr;
+        AstSenItem* itemsp = nullptr;
+        AstVarScope* activeVscp = nullptr;
+        const auto activeRef = [&]() { return new AstVarRef{flp, activeVscp, VAccess::READ}; };
+        const auto addInput = [&](AstNodeExpr* const inputp) {
+            AstNodeDType* const dtypep = inputp->dtypep()->skipRefp();
+            if (!SenExprBuilder::isSupportedDType(dtypep)) {
+                inputp->v3warn(E_UNSUPPORTED, "Unsupported: force RHS change tracking for a "
+                                              "whole value of type "
+                                                  << dtypep->prettyDTypeNameQ() << ".");
+                inputp->deleteTree();
+                return;
+            }
+            if (!activeVscp) activeVscp = m_forceTmps.make(flp, m_scopep, 1, "active");
+            AstVarScope* const prevp = m_forceTmps.make(flp, m_scopep, inputp->dtypep(), "prev");
+            const AstNodeDType* elementp = inputp->dtypep()->skipRefp();
+            while (VN_IS(elementp, UnpackArrayDType)) elementp = elementp->subDTypep()->skipRefp();
+            const bool ownsClass = VN_IS(elementp, ClassRefDType);
+            const auto newEmpty = [&]() -> AstNodeExpr* {
+                if (VN_IS(inputp->dtypep()->skipRefp(), ClassRefDType)) {
+                    return new AstConst{flp, AstConst::Null{}};
+                }
+                AstCExpr* const emptyp = new AstCExpr{flp, AstCExpr::Pure{}};
+                emptyp->add("std::decay_t<decltype(");
+                emptyp->add(new AstVarRef{flp, prevp, VAccess::READ});
+                emptyp->add(")>{}");
+                emptyp->dtypeFrom(inputp);
+                return emptyp;
+            };
+            const auto clear = [&]() {
+                return new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE}, newEmpty()};
+            };
+            AstNodeExpr* sensep = inputp->cloneTreePure(false);
+            AstNodeExpr* termp = SenExprBuilder::newChangedp(
+                flp, inputp->cloneTreePure(false), new AstVarRef{flp, prevp, VAccess::READ});
+            AstNodeStmt* assignp
+                = new AstAssign{flp, new AstVarRef{flp, prevp, VAccess::WRITE}, inputp};
+            AstNodeExpr* const validp = SenExprBuilder::newNullGuard(inputp);
+            if (validp) {
+                termp = new AstLogAnd{flp, validp->cloneTreePure(false), termp};
+                assignp = new AstIf{flp, validp, assignp, ownsClass ? clear() : nullptr};
+            }
+            if (ownsClass) {
+                // The trigger kit also saves its observed value. While this site owns no
+                // bits (or its receiver is invalid), that value must not own a class object.
+                AstNodeExpr* livep = activeRef();
+                if (validp) livep = new AstLogAnd{flp, livep, validp->cloneTreePure(false)};
+                sensep = new AstCond{flp, livep, sensep, newEmpty()};
+                resetp = AstNode::addNext(resetp, clear());
+            }
+            itemsp = AstNode::addNext(itemsp, new AstSenItem{flp, VEdgeType::ET_CHANGED, sensep});
+            changedp = changedp ? new AstLogOr{flp, changedp, termp} : termp;
+            storep = AstNode::addNext(storep, assignp);
+        };
+        const auto isExternalRead = [&](AstNodeExpr* const exprp) {
+            return exprp->isRepeatable() && exprp->forall([&](AstNode* const childp) {
+                if (const AstVarRef* const refp = VN_CAST(childp, VarRef)) {
+                    return refp->access().isReadOnly() && !written.count(refp->varScopep());
+                }
+                return childp->isPure() && !VN_IS(childp, NodeFTaskRef)
+                       && !VN_IS(childp, CExprUser);
+            });
+        };
+        // Observe a read projection's result rather than its backing container. The
+        // indices and other method arguments remain independent dependencies.
+        std::unordered_set<const AstNodeExpr*> covered;
+        rhsp->foreach([&](AstNodeExpr* const exprp) {
+            AstNodeExpr* fromp;
+            if (AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+                if (selp->isLValue()) return;
+                fromp = selp->fromp();
+            } else if (AstCMethodHard* const methodp = VN_CAST(exprp, CMethodHard)) {
+                fromp = methodp->fromp();
+                // Container reads, including element selection and size queries, are
+                // not dependencies on the entire dynamically-sized value.
+                if (!fromp->dtypep()->skipRefp()->isDynamicallySized()
+                    || !SenExprBuilder::isSupportedDType(methodp->dtypep())) {
+                    return;
+                }
+            } else {
+                return;
+            }
+            if (!isExternalRead(exprp)) return;
+            covered.insert(fromp);
+            if (covered.count(exprp) == 0) addInput(exprp->cloneTreePure(false));
+        });
+        rhsp->foreach([&](AstMemberRef* const refp) {
+            if (covered.count(refp) || !refp->access().isReadOnly()) return;
+            if (!isExternalRead(refp)) {
+                refp->v3warn(E_UNSUPPORTED, "Unsupported: force RHS member with a receiver that "
+                                            "cannot be observed independently.");
+                return;
+            }
+            addInput(refp->cloneTreePure(false));
+        });
+        rhsp->foreach([&](const AstVarRef* const refp) {
+            AstVarScope* const inputp = refp->varScopep();
+            if (!covered.count(refp) && refp->access().isReadOrRW()
+                && written.insert(inputp).second) {
+                addInput(new AstVarRef{flp, inputp, VAccess::READ});
+            }
+        });
 
-            // Recompute the helper in a combo block so any inlined function body stays
-            // inside schedulable logic rather than spilling statements at module scope.
-            AstAssign* const assignp = new AstAssign{
-                nodep->fileline(), new AstVarRef{nodep->fileline(), interVscp, VAccess::WRITE},
-                nodep->rhsp()->cloneTreePure(false)};
-            AstSenTree* const senTreep = new AstSenTree{
-                nodep->fileline(), new AstSenItem{nodep->fileline(), AstSenItem::Combo{}}};
-            AstActive* const activep
-                = new AstActive{nodep->fileline(), "force-func-update", senTreep};
+        if (activeVscp) {
+            nodep->activep(new AstVarRef{flp, activeVscp, VAccess::WRITE});
+            if (resetp) {
+                itemsp->addNext(new AstSenItem{flp, VEdgeType::ET_NEGEDGE, activeRef()});
+            }
+            // Ownership alone is not a dependency change. Record the current inputs before
+            // both evaluations so activation cannot repeat a side effect or a random draw.
+            AstNodeStmt* const updatep = storep->cloneTree(true);
+            updatep->addNext(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE},
+                                           rhsp->cloneTree(false)});
+            AstIf* const ifp
+                = resetp ? new AstIf{flp, activeRef(), new AstIf{flp, changedp, updatep}, resetp}
+                         : new AstIf{flp, new AstLogAnd{flp, activeRef(), changedp}, updatep};
+            AstSenTree* const sentreep = new AstSenTree{flp, itemsp};
+            AstActive* const activep = new AstActive{flp, "force-func-update", sentreep};
             activep->senTreeStorep(activep->sentreep());
-            activep->addProcsp(
-                new AstAlways{nodep->fileline(), VAlwaysKwd::ALWAYS, nullptr, assignp});
+            activep->addProcsp(new AstAlways{flp, VAlwaysKwd::ALWAYS, nullptr, ifp});
             m_scopep->addBlocksp(activep);
-
-            // Replace RHS of force assignment with the temporary variable
-            refp->replaceWith(new AstVarRef{nodep->fileline(), interVscp, VAccess::READ});
-            VL_DO_DANGLING(refp->deleteTree(), refp);
         }
+
+        // Sample before returning to the process that executed the force.
+        rhsp->replaceWith(new AstVarRef{flp, vscp, VAccess::READ});
+        AstAssign* const samplep
+            = new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, rhsp};
+        nodep->addHereThisAsNext(AstNode::addNext(storep, samplep));
+        iterate(samplep);
     }
     void visit(AstForeach* nodep) override {  // LCOV_EXCL_LINE
         nodep->v3fatalSrc(
