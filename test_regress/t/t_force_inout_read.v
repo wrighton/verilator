@@ -740,6 +740,8 @@ module t;
   chain_inhop inhop_h (chain_inhop_net);
   initial begin
     #1.5;
+    `checkh(stream_h.leaf.p === 2'bzz, 1'b1);
+    `checkh(inhop_h.relay.leaf.p === 1'bz, 1'b1);
     #0.3;
     `checkh(stream_h.leaf.p, 2'b01);
     `checkh(inhop_h.relay.leaf.p, 1'b1);
@@ -939,6 +941,8 @@ module t;
     carry_en = 0;
     #0.1;
     check_local(1'b0);
+    `checkh(`CARRIED_Z, 6'b111111);
+    `checkh(`DOMAIN_Z, 2'b11);
   end
   bit multi_en = 1, multi_d = 1;
   wire [69:0] multi_net = multi_en ? {70{1'b1}} : 'z;
@@ -966,6 +970,10 @@ module t;
     release multi.zext_leaf.p;
     #0.1;
     `checkh(`MULTI, {80{1'b1}});
+    multi_en = 0;
+    #0.1;
+    `checkh({multi.wide_leaf.p === {70{1'bz}}, multi.rep_leaf.p === 6'bz,
+             multi.ovl_leaf.p === 4'bz}, 3'b111);
   end
   bit [64:0] bounds_s = '0;
   carry_bounds bounds (
@@ -1008,6 +1016,9 @@ module t;
   endtask
   initial begin
     #1.5;
+    `checkh(hops.inout_leaf.p === 1'bz, 1'b1);
+    `checkh(out_inout_leaf.p === 1'bz, 1'b1);
+    `checkh(xref_inout_leaf.p === 1'bz, 1'b1);
     #0.3;
     `checkh(hops.inout_leaf.p, 1'b1);
     `checkh(out_inout_leaf.p, 1'b1);
@@ -1015,7 +1026,9 @@ module t;
   end
   initial begin
     #1.5;
+    `checkh(hops.leaf.p === 1'bz, 1'b1);
     `checkh(out_leaf.p === 1'bz, 1'b1);
+    `checkh(xref_leaf.p === 1'bz, 1'b1);
     force hops.leaf.p = 1'b0;
     force out_leaf.p = 1'b0;
     force xref_leaf.p = 1'b0;
@@ -1027,7 +1040,9 @@ module t;
     release out_leaf.p;
     release xref_leaf.p;
     #0.1;
+    `checkh(hops.leaf.p === 1'bz, 1'b1);
     `checkh(out_leaf.p === 1'bz, 1'b1);
+    `checkh(xref_leaf.p === 1'bz, 1'b1);
     chain_en = 1;
     #0.1;
     `checkh(hops.leaf.p, 1'b1);
