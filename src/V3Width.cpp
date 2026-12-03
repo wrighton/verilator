@@ -5284,7 +5284,10 @@ class WidthVisitor final : public VNVisitor {
         UASSERT_OBJ(first_classp, nodep, "Unlinked");
         if (first_classp->isCovergroup() && memberRefCoverItem(nodep, first_classp)) return true;
         for (AstClass* classp = first_classp; classp;) {
-            if (AstNode* const foundp = m_memberMap.findMember(classp, nodep->name())) {
+            // A variable linked earlier may be a base class member hidden by a derived one
+            AstNode* const foundp
+                = nodep->varp() ? nodep->varp() : m_memberMap.findMember(classp, nodep->name());
+            if (foundp) {
                 if (AstVar* const varp = VN_CAST(foundp, Var)) {
                     if (!varp->didWidth()) userIterate(varp, nullptr);
                     if (varp->lifetime().isStatic()) {
