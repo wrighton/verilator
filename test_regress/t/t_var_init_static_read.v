@@ -90,7 +90,7 @@ class Derived extends Base;
 endclass
 
 // A derived object's members written by a virtual method its base's constructor calls, which
-// then take their initial values, or their default values where they have none
+// then take their initial values where they have them, else keep what it wrote
 class SetBase;
   virtual function void set();
   endfunction
@@ -203,8 +203,8 @@ module t;
     begin
       SetDerived sd;
       sd = new;
-      `checkd(sd.k, 0);
-      if (!($isunknown(sd.q) || sd.q == 4'h0)) `stop;
+      `checkd(sd.k, 7);
+      `checkd(sd.q, 4'h9);
       `checkd(sd.j, 5);
     end
     begin
