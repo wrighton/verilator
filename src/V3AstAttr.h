@@ -212,6 +212,11 @@ constexpr const char* assertCtlQueryName(VAssertCtlQuery query) {
     return "";
 }
 
+// ######################################################################
+
+// How a pin participates in a force domain; unsupported statuses apply to original DATA pins.
+enum class VForcePin : uint8_t { NONE, ALIAS, UNSUPPORTED_CONNECTION, UNSUPPORTED_OPEN_DRIVER };
+
 class VAssertDirectiveType final {
 public:
     // IEEE 1800-2023 Table 20-7

@@ -133,6 +133,21 @@
 // There is a possible problem with equally strong assignments, because multiple assignments with
 // the same strength, but different values should result in x value, but these values are
 // unsupported.
+//
+//----------------------------------------------------------------------
+//
+// Force and release of tristate nets (IEEE 1800-2023 10.6.2) use these terms:
+//
+// A force domain is the set of names one force or release of a net affects: a forced INOUT net
+// port below the design top and its whole plain-wire connection, or an eligible forced INPUT
+// net port and its connections, collapsed by optional port coercion (IEEE 1800-2023 23.3.3.7).
+// A domain pin shares the DATA and ENABLE of its connection instead of adding a driver.
+//
+// A read enable is the resolved ENABLE of a net, received through an extra input port by a
+// module that does not resolve that net itself: __en of an INPUT, __ren of a forced INOUT, or
+// __VpinReadEn of an INOUT relay. Readers of the port and force values taken from it use it to
+// see which bits are high impedance. The __en output of an INOUT instead carries only the
+// module's own drive contribution.
 //*************************************************************************
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
@@ -145,6 +160,9 @@
 #include "V3Inst.h"
 #include "V3Stats.h"
 #include "V3VNUserAllocator.h"
+
+#include <optional>
+#include <tuple>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -627,6 +645,1337 @@ public:
 
 //######################################################################
 
+// Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
+// packed and of the same type, with no delay, drive strength, or public access, the net not
+// forceable or folded to a constant, else nullptr
+static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
+    const auto plainNet = [](const AstVar* varp) {
+        return (varp->varType().isWireNet() || varp->varType() == VVarType::TRIWIRE)
+               && !varp->delayp() && !varp->hasStrengthAssignment() && !varp->isSigPublic();
+    };
+    const AstVar* const portp = pinp->modVarp();
+    const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
+    AstVar* const netp = refp ? refp->varp() : nullptr;
+    // A port of modp, as a pin references only variables of its module
+    const bool inputChain = netp && netp->isInput() && netp->declDirection() == VDirection::INPUT
+                            && !netp->isPrimaryIO() && !netp->isFuncLocalSticky()
+                            && !modp->isTop();
+    const bool plain = netp && plainNet(netp) && plainNet(portp) && (!netp->isIO() || inputChain)
+                       && portp->dtypep()->skipRefp()->isIntegralOrPacked()
+                       && netp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())
+                       && !netp->isForceable() && !netp->isConst();
+    return plain ? netp : nullptr;
+}
+
+// Bounds of the search for ports fed from inout ports, which past any of them finds fewer ports:
+// runs of a value, bits a run needs, and steps, fixed plus a number per node of the netlist.
+constexpr size_t FORCE_MAX_PIECES = 4096;
+constexpr size_t FORCE_MAX_REQS = 64;
+constexpr size_t FORCE_WORK_FIXED = 1 << 17;
+constexpr size_t FORCE_WORK_SCALE = 8;
+
+// Steps of the search; each loop takes its steps before their work and stops once past the limit
+class ForceWork final {
+    size_t m_used = 0;  // Steps taken
+    size_t m_limit = 0;  // Steps allowed
+
+public:
+    explicit ForceWork(size_t limit)
+        : m_limit{limit} {}
+    // Take n steps; false once past the limit, as is every later call
+    bool charge(size_t n = 1) {
+        m_used += n;
+        return m_used <= m_limit;
+    }
+    bool over() const { return m_used > m_limit; }
+    size_t used() const { return m_used; }
+    size_t limit() const { return m_limit; }
+};
+
+// A run of bits lo + i of a value, carrying bit reqLo + i * step (step 1, -1, or 0 for one bit
+// copied) of each requirement's variable; it carries an inout port's value when all of them do
+struct ForceReq final {
+    const AstVar* varp;
+    uint32_t lo;
+    int32_t step;
+    bool operator<(const ForceReq& rhs) const {
+        return std::tie(varp, lo, step) < std::tie(rhs.varp, rhs.lo, rhs.step);
+    }
+    bool operator==(const ForceReq& rhs) const {
+        return varp == rhs.varp && lo == rhs.lo && step == rhs.step;
+    }
+    // Bit of the variable carried to offset `offset` of the run
+    uint32_t at(uint64_t offset) const {
+        return static_cast<uint32_t>(lo + static_cast<int64_t>(offset) * step);
+    }
+};
+// Sort requirements and remove duplicates
+static void forceNormalizeReqs(std::vector<ForceReq>& reqs) {
+    std::sort(reqs.begin(), reqs.end());
+    reqs.erase(std::unique(reqs.begin(), reqs.end()), reqs.end());
+}
+struct ForcePiece final {
+    uint32_t lo = 0;
+    uint32_t len = 0;
+    std::vector<ForceReq> reqs;  // Sorted, without duplicates
+};
+// The runs of a value, disjoint and sorted by lo, at most FORCE_MAX_PIECES once merged, else it
+// carries none; each sub-expression has an allowance of its own, which can be conservative
+class ForcePieces final {
+    ForceWork* m_workp;  // Steps of the search
+    size_t m_budget;  // Runs that may still be added
+    bool m_overflowed = false;  // Past its runs, so carries none
+
+public:
+    std::vector<ForcePiece> runs;
+    explicit ForcePieces(ForceWork& work, size_t budget = FORCE_MAX_PIECES)
+        : m_workp{&work}
+        , m_budget{budget} {}
+    // Pieces for a sub-expression, with an allowance of their own
+    ForcePieces sub() const { return ForcePieces{*m_workp}; }
+    ForceWork& work() const { return *m_workp; }
+    // Whether no more runs can be found, by overflow or the search's limit
+    bool stopped() const { return m_overflowed || m_workp->over(); }
+    bool overflowed() const { return m_overflowed; }
+    void overflow() { m_overflowed = true; }
+    // Add a run, taking its steps unless the caller took them
+    void push(ForcePiece&& piece, bool charged = false) {
+        if (stopped() || (!charged && !m_workp->charge(1 + piece.reqs.size()))) return;
+        if (!piece.len || piece.reqs.empty()) return;
+        if (piece.reqs.size() > FORCE_MAX_REQS) return;  // Carries none
+        // Merge with the previous run where it continues each requirement
+        if (!runs.empty() && uint64_t{runs.back().lo} + runs.back().len == piece.lo
+            && runs.back().reqs.size() == piece.reqs.size()) {
+            ForcePiece& last = runs.back();
+            std::vector<int32_t> steps;
+            for (size_t i = 0; i < last.reqs.size(); ++i) {
+                const ForceReq& a = last.reqs[i];
+                const ForceReq& b = piece.reqs[i];
+                const int64_t delta = int64_t{b.lo} - a.lo;
+                const int32_t step = last.len > 1                ? a.step
+                                     : delta == 1 || delta == -1 ? static_cast<int32_t>(delta)
+                                                                 : 0;
+                if (a.varp != b.varp || !step || (last.len > 1 && b.lo != a.at(last.len))
+                    || (piece.len > 1 && b.step != step)) {
+                    steps.clear();
+                    break;
+                }
+                steps.push_back(step);
+            }
+            if (!steps.empty()) {
+                for (size_t i = 0; i < steps.size(); ++i) last.reqs[i].step = steps[i];
+                forceNormalizeReqs(last.reqs);
+                last.len += piece.len;
+                return;
+            }
+        }
+        if (!m_budget) {
+            m_overflowed = true;
+            return;
+        }
+        --m_budget;
+        runs.push_back(std::move(piece));
+    }
+};
+
+// Number of bits of varp whose drive state is tracked: its packed width, else none
+static uint32_t forceCarryWidth(const AstVar* varp) {
+    return varp->dtypep()->skipRefp()->isIntegralOrPacked() ? varp->width() : 0;
+}
+
+// Constant LSB of a select, or false
+static bool forceSelLsb(const AstSel* selp, uint64_t& lsb) {
+    const AstConst* const lsbp = VN_CAST(selp->lsbp(), Const);
+    if (!lsbp || lsbp->num().isFourState() || !lsbp->num().fitsInUInt()) return false;
+    lsb = lsbp->toUInt();
+    return true;
+}
+
+// Append to outp the parts of runs in bits [lo, lo + len), moved to start at offset
+static void forceCopyPieces(const ForcePieces& pieces, uint64_t lo, uint64_t len, uint64_t offset,
+                            ForcePieces& outp) {
+    if (pieces.overflowed()) outp.overflow();
+    const std::vector<ForcePiece>& runs = pieces.runs;
+    auto it = std::upper_bound(runs.begin(), runs.end(), lo,
+                               [](uint64_t bit, const ForcePiece& piece) {
+                                   return bit < uint64_t{piece.lo} + piece.len;
+                               });
+    for (; it != runs.end() && it->lo < lo + len; ++it) {
+        if (outp.stopped() || !outp.work().charge(1 + it->reqs.size())) return;
+        const uint64_t start = std::max<uint64_t>(it->lo, lo);
+        const uint64_t end = std::min<uint64_t>(uint64_t{it->lo} + it->len, lo + len);
+        ForcePiece copy{static_cast<uint32_t>(offset + start - lo),
+                        static_cast<uint32_t>(end - start), it->reqs};
+        for (ForceReq& req : copy.reqs) req.lo = req.at(start - it->lo);
+        outp.push(std::move(copy), true);
+    }
+}
+
+// Append to outp, at [lo, lo + len), the runs of one bit in pieces, each copying its bit
+static void forceFillPieces(ForcePieces& pieces, uint64_t lo, uint64_t len, ForcePieces& outp) {
+    for (ForcePiece& piece : pieces.runs) {
+        if (outp.stopped() || !outp.work().charge(1 + piece.reqs.size())) return;
+        for (ForceReq& req : piece.reqs) req.step = 0;
+        forceNormalizeReqs(piece.reqs);
+        outp.push({static_cast<uint32_t>(lo), static_cast<uint32_t>(len), std::move(piece.reqs)},
+                  true);
+    }
+}
+
+// Append to outp, at offset, the runs of nodep's value carrying variable bits (IEEE
+// 1800-2023 11.4, 11.5.1): constant selects, concatenations, replications, extensions, streams,
+// conditionals
+static void forceCarryPieces(const AstNode* nodep, ForcePieces& outp, uint64_t offset) {
+    if (outp.stopped() || !outp.work().charge()) return;
+    const uint64_t width = std::max(nodep->width(), 0);
+    if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+        const uint64_t len = std::min<uint64_t>(width, forceCarryWidth(refp->varp()));
+        outp.push(
+            {static_cast<uint32_t>(offset), static_cast<uint32_t>(len), {{refp->varp(), 0, 1}}});
+    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        uint64_t lsb;
+        if (!forceSelLsb(selp, lsb)) return;
+        ForcePieces fromPieces = outp.sub();
+        forceCarryPieces(selp->fromp(), fromPieces, 0);
+        forceCopyPieces(fromPieces, lsb, width, offset, outp);
+    } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+        forceCarryPieces(concatp->rhsp(), outp, offset);
+        forceCarryPieces(concatp->lhsp(), outp, offset + std::max(concatp->rhsp()->width(), 0));
+    } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+        const uint64_t srcWidth = std::max(repp->srcp()->width(), 0);
+        if (!srcWidth) return;
+        ForcePieces srcPieces = outp.sub();
+        forceCarryPieces(repp->srcp(), srcPieces, 0);
+        if (srcPieces.overflowed()) outp.overflow();
+        if (srcPieces.runs.empty()) return;
+        if (srcWidth == 1) {
+            forceFillPieces(srcPieces, offset, width, outp);
+            return;
+        }
+        for (uint64_t start = 0; start < width; start += srcWidth) {
+            if (outp.stopped() || !outp.work().charge()) return;
+            forceCopyPieces(srcPieces, 0, std::min(srcWidth, width - start), offset + start, outp);
+        }
+    } else if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+        forceCarryPieces(extendp->lhsp(), outp, offset);
+    } else if (const AstExtendS* const extendsp = VN_CAST(nodep, ExtendS)) {
+        const uint64_t lhsWidth = std::max(extendsp->lhsp()->width(), 0);
+        if (!lhsWidth) return;
+        ForcePieces lhsPieces = outp.sub();
+        forceCarryPieces(extendsp->lhsp(), lhsPieces, 0);
+        forceCopyPieces(lhsPieces, 0, lhsWidth, offset, outp);
+        if (width <= lhsWidth) return;
+        // The sign bits copy the MSB
+        ForcePieces signPieces = outp.sub();
+        forceCopyPieces(lhsPieces, lhsWidth - 1, 1, 0, signPieces);
+        forceFillPieces(signPieces, offset + lhsWidth, width - lhsWidth, outp);
+    } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+        ForcePieces thenPieces = outp.sub();
+        ForcePieces elsePieces = outp.sub();
+        forceCarryPieces(condp->thenp(), thenPieces, 0);
+        forceCarryPieces(condp->elsep(), elsePieces, 0);
+        if (thenPieces.overflowed() || elsePieces.overflowed()) outp.overflow();
+        // Runs where both carry, needing what both need, in one sweep of both
+        auto thenIt = thenPieces.runs.begin();
+        auto elseIt = elsePieces.runs.begin();
+        while (thenIt != thenPieces.runs.end() && elseIt != elsePieces.runs.end()) {
+            if (outp.stopped() || !outp.work().charge()) return;
+            const uint64_t thenEnd = uint64_t{thenIt->lo} + thenIt->len;
+            const uint64_t elseEnd = uint64_t{elseIt->lo} + elseIt->len;
+            const uint64_t start = std::max(thenIt->lo, elseIt->lo);
+            const uint64_t end = std::min(thenEnd, elseEnd);
+            if (start < end) {
+                if (!outp.work().charge(thenIt->reqs.size() + elseIt->reqs.size())) return;
+                ForcePiece piece{
+                    static_cast<uint32_t>(offset + start), static_cast<uint32_t>(end - start), {}};
+                for (const ForceReq& req : thenIt->reqs) {
+                    piece.reqs.push_back({req.varp, req.at(start - thenIt->lo), req.step});
+                }
+                for (const ForceReq& req : elseIt->reqs) {
+                    piece.reqs.push_back({req.varp, req.at(start - elseIt->lo), req.step});
+                }
+                forceNormalizeReqs(piece.reqs);
+                outp.push(std::move(piece), true);
+            }
+            if (thenEnd <= elseEnd) {
+                ++thenIt;
+            } else {
+                ++elseIt;
+            }
+        }
+    } else if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+        const AstConst* const slicep = VN_CAST(streamp->rhsp(), Const);
+        if (static_cast<uint64_t>(std::max(streamp->lhsp()->width(), 0)) != width) return;
+        ForcePieces srcPieces = outp.sub();
+        forceCarryPieces(streamp->lhsp(), srcPieces, 0);
+        if (VN_IS(streamp, StreamR)) {
+            forceCopyPieces(srcPieces, 0, width, offset, outp);
+            return;
+        }
+        if (srcPieces.overflowed()) outp.overflow();
+        if (!slicep || slicep->num().isFourState() || !slicep->num().fitsInUInt()) return;
+        // Slices from the LSB, the last one short, in reverse order, as V3Number::opStreamL
+        const uint64_t slice = std::min<uint64_t>(slicep->toUInt(), width);
+        if (!slice) return;
+        std::vector<ForcePiece> moved;
+        for (const ForcePiece& piece : srcPieces.runs) {
+            if (outp.stopped()) return;
+            if (slice == 1) {
+                // Reversed bits: one run reversing each requirement
+                if (!outp.work().charge(1 + piece.reqs.size())) return;
+                ForcePiece reversed{
+                    static_cast<uint32_t>(width - piece.lo - piece.len), piece.len, {}};
+                for (const ForceReq& req : piece.reqs) {
+                    reversed.reqs.push_back({req.varp, req.at(piece.len - 1), -req.step});
+                }
+                forceNormalizeReqs(reversed.reqs);
+                moved.push_back(std::move(reversed));
+                continue;
+            }
+            // Each slice of the run moves whole
+            for (uint64_t start = piece.lo / slice * slice; start < uint64_t{piece.lo} + piece.len;
+                 start += slice) {
+                if (moved.size() == FORCE_MAX_PIECES) {
+                    outp.overflow();
+                    return;
+                }
+                if (!outp.work().charge(1 + piece.reqs.size())) return;
+                const uint64_t outStart = width >= slice + start ? width - slice - start : 0;
+                const uint64_t from = std::max<uint64_t>(start, piece.lo);
+                const uint64_t to = std::min<uint64_t>(std::min(start + slice, width),
+                                                       uint64_t{piece.lo} + piece.len);
+                ForcePiece part{static_cast<uint32_t>(outStart + from - start),
+                                static_cast<uint32_t>(to - from), piece.reqs};
+                for (ForceReq& req : part.reqs) req.lo = req.at(from - piece.lo);
+                moved.push_back(std::move(part));
+            }
+        }
+        if (!outp.work().charge(moved.size())) return;
+        std::sort(moved.begin(), moved.end(),
+                  [](const ForcePiece& a, const ForcePiece& b) { return a.lo < b.lo; });
+        for (ForcePiece& piece : moved) {
+            if (outp.stopped()) return;
+            piece.lo += static_cast<uint32_t>(offset);
+            outp.push(std::move(piece));
+        }
+    }
+}
+
+// Bits [lo, lo + len) of a variable a writer writes
+struct ForceRun final {
+    const AstVar* varp;
+    uint32_t lo;
+    uint32_t len;
+};
+
+// Whether nodep is a target of module variables, constant selects wholly in range, or
+// concatenations; if so, the runs it writes, LSB first, into runsp if given
+static bool forceTargetRuns(const AstNode* nodep, std::vector<ForceRun>* runsp,
+                            ForceWork* workp = nullptr) {
+    if (workp && !workp->charge()) return false;
+    // A concatenation may come wrapped in a replication of one
+    while (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+        const AstConst* const countp = VN_CAST(repp->countp(), Const);
+        if (!countp || countp->num().isFourState() || countp->toUInt() != 1) break;
+        nodep = repp->srcp();
+    }
+    if (const AstVarRef* const refp = VN_CAST(nodep, VarRef)) {
+        const uint32_t width = forceCarryWidth(refp->varp());
+        if (!width) return false;
+        if (runsp) runsp->push_back({refp->varp(), 0, width});
+        return true;
+    } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+        const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+        uint64_t lsb;
+        if (!refp || !forceSelLsb(selp, lsb)
+            || lsb + selp->widthConst() > forceCarryWidth(refp->varp())) {
+            return false;
+        }
+        if (runsp) {
+            runsp->push_back({refp->varp(), static_cast<uint32_t>(lsb),
+                              static_cast<uint32_t>(selp->widthConst())});
+        }
+        return true;
+    } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+        return forceTargetRuns(concatp->rhsp(), runsp, workp)
+               && forceTargetRuns(concatp->lhsp(), runsp, workp);
+    }
+    return false;
+}
+
+// Disjoint, sorted ranges [first, second) of bits
+using ForceRanges = std::vector<std::pair<uint32_t, uint32_t>>;
+
+// A set of bits of one variable, as disjoint ranges. Each range visited takes a step of work.
+class ForceBitSet final {
+    std::map<uint32_t, uint32_t> m_ranges;  // Start of each range, and its end
+    // First range ending after bit
+    std::map<uint32_t, uint32_t>::const_iterator after(uint32_t bit) const {
+        auto it = m_ranges.upper_bound(bit);
+        if (it != m_ranges.begin() && std::prev(it)->second > bit) --it;
+        return it;
+    }
+
+public:
+    bool empty() const { return m_ranges.empty(); }
+    // Add [lo, hi), appending to newp the ranges not already in the set
+    void add(uint32_t lo, uint32_t hi, ForceRanges& newp, ForceWork& work) {
+        if (lo >= hi || !work.charge()) return;
+        auto it = m_ranges.upper_bound(lo);
+        if (it != m_ranges.begin() && std::prev(it)->second >= lo) --it;
+        uint32_t newLo = lo;
+        uint32_t newHi = hi;
+        uint32_t at = lo;
+        while (it != m_ranges.end() && it->first <= hi && work.charge()) {
+            if (it->first > at) newp.emplace_back(at, it->first);
+            at = std::max(at, it->second);
+            newLo = std::min(newLo, it->first);
+            newHi = std::max(newHi, it->second);
+            it = m_ranges.erase(it);
+        }
+        if (at < hi) newp.emplace_back(at, hi);
+        m_ranges.emplace(newLo, newHi);
+    }
+    // Append to outp the parts of [lo, hi) in the set
+    void intersect(uint32_t lo, uint32_t hi, ForceRanges& outp, ForceWork& work) const {
+        if (!work.charge()) return;
+        for (auto it = after(lo); it != m_ranges.end() && it->first < hi && work.charge(); ++it) {
+            outp.emplace_back(std::max(it->first, lo), std::min(it->second, hi));
+        }
+    }
+    // Whether every bit of [lo, hi) is in the set
+    bool covers(uint32_t lo, uint32_t hi) const {
+        const auto it = after(lo);
+        return it != m_ranges.end() && it->first <= lo && it->second >= hi;
+    }
+};
+
+// For each bit of one variable, the number of writes of it, and of those carrying a value of an
+// inout port, as runs of equal counts. Each run visited takes a step of work.
+class ForceBitCounts final {
+    // Start of each run, its writes and carrying writes, up to the next start
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> m_runs;
+    void split(uint32_t at) {
+        auto it = m_runs.upper_bound(at);
+        --it;
+        if (it->first != at) m_runs.emplace(at, it->second);
+    }
+
+public:
+    ForceBitCounts() { m_runs.emplace(0, std::make_pair(0, 0)); }
+    void add(uint32_t lo, uint32_t hi, uint32_t writes, uint32_t carrying, ForceWork& work) {
+        if (lo >= hi || !work.charge()) return;
+        split(lo);
+        split(hi);
+        for (auto it = m_runs.find(lo); it->first < hi && work.charge(); ++it) {
+            it->second.first += writes;
+            it->second.second += carrying;
+        }
+    }
+    // Append to outp the parts of [lo, hi) written, every write of which carries one, and, if
+    // writes is given, with that many writes
+    void carried(uint32_t lo, uint32_t hi, std::optional<uint32_t> writes, ForceRanges& outp,
+                 ForceWork& work) const {
+        if (!work.charge()) return;
+        auto it = m_runs.upper_bound(lo);
+        --it;
+        for (; it != m_runs.end() && it->first < hi && work.charge(); ++it) {
+            const auto next = std::next(it);
+            const uint32_t end = next == m_runs.end() ? hi : std::min(next->first, hi);
+            const uint32_t start = std::max(it->first, lo);
+            const std::pair<uint32_t, uint32_t>& counts = it->second;
+            if (start >= end || !counts.first || counts.second != counts.first
+                || (writes && counts.first != *writes)) {
+                continue;
+            }
+            if (!outp.empty() && outp.back().second == start) {
+                outp.back().second = end;
+            } else {
+                outp.emplace_back(start, end);
+            }
+        }
+    }
+};
+
+//######################################################################
+// Forced input net ports that may be one net with all their connections
+
+// A port whose read state can be supplied by its parent without resolving local drivers.
+static bool isForceRhsReadInput(const AstVar* varp) {
+    return varp->isInput() && varp->declDirection() == VDirection::INPUT
+           && varp->dtypep()->skipRefp()->isIntegralOrPacked() && !varp->isFuncLocalSticky()
+           && !varp->isPrimaryIO() && !varp->resolveWrittenInput() && !varp->isForced()
+           && !varp->isForceable() && !varp->isSigPublic();
+}
+
+// Read-only module input used as a whole force value, a candidate for Eligible::rhsInputps
+static AstVar* forceInputRhsVarp(const AstNodeExpr* exprp) {
+    const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+    return refp && isForceRhsReadInput(refp->varp()) ? refp->varp() : nullptr;
+}
+
+class TristateForcedInputVisitor final : public VNVisitorConst {
+    const AstNodeModule* m_modp = nullptr;  // Current module
+    // Forced input net port, and whether each connection of it is a plain wire.
+    std::unordered_map<const AstVar*, bool> m_plainps;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_netps;  // Its connections
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_rhsInputps;  // Force RHS ports
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>>
+        m_rhsVarps;  // Local RHS variables
+    std::unordered_set<const AstVar*> m_cellOutputps;  // Variables written by instance outputs
+    // Pulls on a formal propagate to the nets connected to its instances.
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
+    // Written other than by a force or release, or forced with a value of an enable not known
+    // before V3Tristate processes the module
+    std::unordered_set<const AstVar*> m_writtenps;
+    std::unordered_set<const AstVar*> m_pulledps;  // Nets with a pull
+    // Written through a hierarchical reference, which a tristate net cannot resolve
+    std::unordered_set<const AstVar*> m_xrefWrittenps;
+    // Input or inout ports reading each variable through a connection of theirs
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_readerps;
+    // Four-state input actuals whose read state a downstream port may need.
+    std::unordered_map<const AstVar*, std::vector<AstVar*>> m_readInputActualps;
+    std::unordered_set<const AstVar*> m_unsafeReadps;
+    std::unordered_set<const AstVar*> m_aliasedps;  // Variables of an alias
+    // Whether to find the ports fed from inout ports, see findRemote
+    bool m_findRemote = false;
+    // A continuous assignment or a connection, whose runs are found once an inout's value reaches
+    // it
+    struct Writer final {
+        const AstNode* nodep;  // AstAssignW or AstPin
+        bool counted;  // Its writes are counted in m_bitCounts
+        bool expanded;  // Its carry pieces are added
+    };
+    std::vector<Writer> m_writers;
+    // Writers reading each variable, and writing each variable
+    std::unordered_map<const AstVar*, std::vector<uint32_t>> m_varReaders;
+    std::unordered_map<const AstVar*, std::vector<uint32_t>> m_varWriters;
+    // A run a writer writes, or of an inout port a connection reads, and the part of it known to
+    // carry a value of an inout port
+    struct CarryPiece final {
+        const AstVar* destp;  // Variable written, nullptr for an inout connection
+        uint32_t conn = 0;  // Index of the inout connection in m_connCarried
+        ForcePiece piece;  // In the bits of destp or the inout port
+        ForceBitSet carried;
+    };
+    std::vector<CarryPiece> m_carryPieces;
+    // Requirements reading each variable: carry piece and requirement indices
+    std::unordered_map<const AstVar*, std::vector<std::pair<uint32_t, uint32_t>>> m_pieceReaders;
+    std::unordered_map<const AstVar*, ForceBitCounts> m_bitCounts;  // Writes of each variable
+    // Variables written other than by writers, a force or an inout connection
+    std::unordered_set<const AstVar*> m_otherWrittenps;
+    // Bits [lo, hi) of a variable an inout connection may write
+    struct InoutWrite final {
+        const AstPin* pinp;  // The connection
+        const AstVar* varp;  // The variable
+        uint32_t lo;  // First bit
+        uint32_t hi;  // One past the last bit
+    };
+    // The bits inout connections may write, of each variable and by each connection
+    std::unordered_map<const AstVar*, std::vector<InoutWrite>> m_varInoutWrites;
+    std::unordered_map<const AstPin*, std::vector<InoutWrite>> m_pinInoutWrites;
+    bool m_inoutPinTarget = false;  // The inout connection being visited is a target
+    // Inout ports written or forced in their module other than by an inout connection, then also
+    // those an inout connection of theirs to a driven inout port may drive; inout ports forced in
+    // their module, and those forced only through hierarchical references, of some instances; and
+    // the inout ports of each module each inout port is connected to
+    std::unordered_set<const AstVar*> m_drivenInoutps;
+    std::unordered_set<const AstVar*> m_localForcedps;
+    std::unordered_set<const AstVar*> m_xrefForcedps;
+    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_inoutParentps;
+    // A run of bits of a variable that inout connections write, see findDrivenInouts
+    struct DrivenRun final {
+        // cppcheck-suppress unusedStructMember  // Read through the iterators of the runs
+        uint32_t hi;  // One past the last bit, from the key
+        const void* whop;  // The connection, or port, writing it, nullptr if more than one
+    };
+    using DrivenRuns = std::unordered_map<const AstVar*, std::map<uint32_t, DrivenRun>>;
+    // Of each variable, the runs connections of driven inout ports write, by connection; those
+    // connections of inout ports forced only through hierarchical references write, by port; and
+    // the bits either write
+    DrivenRuns m_drivenRuns;
+    DrivenRuns m_forcedRuns;
+    std::unordered_map<const AstVar*, ForceBitSet> m_drivenBits;
+    std::unordered_set<const AstNodeVarRef*> m_carryWriteps;  // Writes of writers
+    // Connections of each inout port an inout's value may reach, and for each its pin and the
+    // number of bits of the port it carries one to
+    std::unordered_map<const AstVar*, std::vector<uint32_t>> m_inoutConnps;
+    std::vector<const AstPin*> m_connPins;
+    std::vector<uint64_t> m_connCarried;
+    std::unordered_map<const AstNodeModule*, size_t> m_cellCounts;  // Instances of each module
+    std::unordered_map<const AstVar*, const AstNodeModule*> m_portModps;  // Module of each port
+    const AstPin* m_inoutPinp = nullptr;  // Connection of an inout port being visited
+    ForceWork m_work{0};  // Steps of the search for ports fed from inout ports
+    // Variables an inout's value may reach, those reached in order, the bits of each carrying
+    // one, those not yet passed to their readers, and the variables with such bits
+    std::unordered_set<const AstVar*> m_reachedps;
+    std::vector<const AstVar*> m_reachedOrderps;
+    // Bits carrying an inout's value, other than those an inout connection may drive; those, which
+    // only inout connections may read; and those of input ports, which a force may stop
+    std::unordered_map<const AstVar*, ForceBitSet> m_carriedBits;
+    std::unordered_map<const AstVar*, ForceBitSet> m_heldBits;
+    std::unordered_map<const AstVar*, ForceBitSet> m_inputBits;
+    // Of those carried and held bits, those not yet passed on, and their variables
+    std::unordered_map<const AstVar*, ForceBitSet> m_pendingBits;
+    std::unordered_map<const AstVar*, ForceBitSet> m_pendingHeld;
+    std::vector<const AstVar*> m_carryQueue;
+
+    void addWriter(const AstNode* nodep, const std::vector<const AstVar*>& readps,
+                   const std::vector<const AstVar*>& writtenps) {
+        const uint32_t id = m_writers.size();
+        m_writers.push_back({nodep, false, false});
+        for (const AstVar* const varp : readps) m_varReaders[varp].push_back(id);
+        for (const AstVar* const varp : writtenps) m_varWriters[varp].push_back(id);
+    }
+    static std::vector<const AstVar*> readVars(const AstNode* nodep) {
+        std::vector<const AstVar*> varps;
+        nodep->foreach([&](const AstNodeVarRef* refp) { varps.push_back(refp->varp()); });
+        return varps;
+    }
+    static bool isFourstate(const AstVar* varp) {
+        return varp->dtypep()->skipRefp()->isFourstate();
+    }
+    // The runs a writer writes, LSB first, and of its value the runs carrying variable bits
+    void writerRuns(const Writer& writer, std::vector<ForceRun>& targetRuns,
+                    ForcePieces* srcPiecesp) {
+        if (const AstAssignW* const assignp = VN_CAST(writer.nodep, AssignW)) {
+            forceTargetRuns(assignp->lhsp(), &targetRuns, &m_work);
+            if (srcPiecesp) forceCarryPieces(assignp->rhsp(), *srcPiecesp, 0);
+            return;
+        }
+        const AstPin* const pinp = VN_AS(writer.nodep, Pin);
+        const AstVar* const portp = pinp->modVarp();
+        const uint32_t width = forceCarryWidth(portp);
+        if (portp->declDirection() == VDirection::OUTPUT) {
+            forceTargetRuns(pinp->exprp(), &targetRuns, &m_work);
+            if (!srcPiecesp || !width) return;
+            // Bits of the connection beyond the port extend it, by its sign if signed
+            srcPiecesp->push({0, width, {{portp, 0, 1}}});
+            uint64_t targetWidth = 0;
+            if (m_work.over()) return;
+            // Each run took its step in forceTargetRuns
+            for (const ForceRun& run : targetRuns) targetWidth += run.len;
+            if (portp->isSigned() && targetWidth > width) {
+                srcPiecesp->push(
+                    {width, static_cast<uint32_t>(targetWidth - width), {{portp, width - 1, 0}}});
+            }
+            return;
+        }
+        if (!portp->isInout() && width) targetRuns.push_back({portp, 0, width});
+        if (srcPiecesp) forceCarryPieces(pinp->exprp(), *srcPiecesp, 0);
+    }
+    void countWrites(Writer& writer) {
+        if (writer.counted || !m_work.charge()) return;
+        writer.counted = true;
+        std::vector<ForceRun> targetRuns;
+        writerRuns(writer, targetRuns, nullptr);
+        for (const ForceRun& run : targetRuns) {
+            if (m_work.over()) return;
+            m_bitCounts[run.varp].add(run.lo, run.lo + run.len, 1, 0, m_work);
+        }
+    }
+    void addCarryPiece(const AstVar* destp, uint32_t conn, ForcePiece&& piece) {
+        if (!m_work.charge(1 + piece.reqs.size())) return;
+        const uint32_t id = m_carryPieces.size();
+        for (uint32_t index = 0; index < piece.reqs.size(); ++index) {
+            m_pieceReaders[piece.reqs[index].varp].emplace_back(id, index);
+        }
+        m_carryPieces.push_back({destp, conn, std::move(piece), {}});
+    }
+    // Add the carry pieces of a writer a value of an inout port may reach, and return the
+    // variables it writes
+    std::vector<const AstVar*> expand(Writer& writer) {
+        std::vector<const AstVar*> destps;
+        if (writer.expanded) return destps;
+        writer.expanded = true;
+        countWrites(writer);
+        std::vector<ForceRun> targetRuns;
+        ForcePieces srcPieces{m_work};
+        writerRuns(writer, targetRuns, &srcPieces);
+        const AstPin* const pinp = VN_CAST(writer.nodep, Pin);
+        if (pinp && pinp->modVarp()->isInout()) {
+            const AstVar* const portp = pinp->modVarp();
+            const uint32_t conn = m_connCarried.size();
+            m_connPins.push_back(pinp);
+            m_connCarried.push_back(0);
+            m_inoutConnps[portp].push_back(conn);
+            ForcePieces pieces{m_work};
+            forceCopyPieces(srcPieces, 0, forceCarryWidth(portp), 0, pieces);
+            if (pieces.stopped()) return destps;  // Carries none
+            for (ForcePiece& piece : pieces.runs) {
+                if (m_work.over()) break;
+                addCarryPiece(nullptr, conn, std::move(piece));
+            }
+            return destps;
+        }
+        uint64_t position = 0;
+        for (const ForceRun& run : targetRuns) {
+            if (!m_work.charge()) break;
+            destps.push_back(run.varp);
+            // A two-state variable is never z, so carries no drive state
+            if (isFourstate(run.varp)) {
+                ForcePieces pieces{m_work};
+                forceCopyPieces(srcPieces, position, run.len, run.lo, pieces);
+                if (!pieces.stopped()) {
+                    for (ForcePiece& piece : pieces.runs) {
+                        if (m_work.over()) break;
+                        addCarryPiece(run.varp, 0, std::move(piece));
+                    }
+                }
+            }
+            position += run.len;
+        }
+        return destps;
+    }
+
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_modp);
+        m_modp = nodep;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAssignForce* nodep) override {
+        AstNodeExpr* lhsp = nodep->lhsp();
+        while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+        // A constant, or a variable of the module of the force
+        const AstNodeExpr* rhsp = nodep->rhsp();
+        bool constantSelect = true;
+        while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
+            constantSelect &= VN_IS(selp->lsbp(), Const);
+            rhsp = selp->fromp();
+        }
+        const AstVarRef* const rhsRefp = VN_CAST(rhsp, VarRef);
+        AstVar* const inputRhsp = forceInputRhsVarp(nodep->rhsp());
+        // Inout ports this module forces, through any target
+        nodep->lhsp()->foreach([&](const AstVarRef* refp) {
+            if (refp->access().isWriteOrRW() && refp->varp()->isInout()) {
+                m_localForcedps.emplace(refp->varp());
+            }
+        });
+        const bool localVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isNet()
+                              && !rhsRefp->varp()->isIO() && !rhsRefp->varp()->isForced();
+        const bool known
+            = constantSelect
+              && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || localVar);
+        if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
+            if (!known) m_writtenps.emplace(refp->varp());
+            if (inputRhsp) m_rhsInputps[refp->varp()].push_back(inputRhsp);
+            if (localVar) m_rhsVarps[refp->varp()].push_back(rhsRefp->varp());
+        }
+        iterateAndNextConstNull(nodep->rhsp());
+    }
+    void visit(AstRelease*) override {}
+    void visit(AstAssignW* nodep) override {
+        // A strength may drop the inout's value, so such an assignment is another writer
+        if (m_findRemote && !nodep->strengthSpecp() && forceTargetRuns(nodep->lhsp(), nullptr)) {
+            std::vector<const AstVar*> writtenps;
+            nodep->lhsp()->foreach([&](const AstNodeVarRef* refp) {
+                m_carryWriteps.emplace(refp);
+                writtenps.push_back(refp->varp());
+            });
+            addWriter(nodep, readVars(nodep->rhsp()), writtenps);
+        }
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstCell* nodep) override {
+        ++m_cellCounts[nodep->modp()];
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstAlias* nodep) override {
+        nodep->foreach([&](const AstNodeVarRef* refp) { m_aliasedps.emplace(refp->varp()); });
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstPull* nodep) override {
+        nodep->lhsp()->foreach(
+            [&](const AstNodeVarRef* refp) { m_pulledps.emplace(refp->varp()); });
+    }
+    void visit(AstVar* nodep) override {
+        if (nodep->isPullup() || nodep->isPulldown()) m_pulledps.emplace(nodep);
+        if (nodep->isIO()) m_portModps.emplace(nodep, m_modp);
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeVarRef* nodep) override {
+        // A connection that is not a target may write the whole of each variable it names
+        if (m_findRemote && m_inoutPinp && !m_inoutPinTarget) {
+            addInoutWrite({m_inoutPinp, nodep->varp(), 0,
+                           std::max<uint32_t>(forceCarryWidth(nodep->varp()), 1)});
+        }
+        if (!nodep->access().isWriteOrRW()) return;
+        if (!m_inoutPinp) {
+            if (!m_carryWriteps.count(nodep)) m_otherWrittenps.emplace(nodep->varp());
+            if (nodep->varp()->isInout()) m_drivenInoutps.emplace(nodep->varp());
+        }
+        m_writtenps.emplace(nodep->varp());
+        if (VN_IS(nodep, VarXRef)) m_xrefWrittenps.emplace(nodep->varp());
+    }
+    void addPullActuals(const AstNodeExpr* exprp, const AstVar* portp) {
+        if (const AstReplicate* const repp = VN_CAST(exprp, Replicate)) {
+            // A concatenation may come wrapped in a replication of one
+            const AstConst* const countp = VN_CAST(repp->countp(), Const);
+            if (countp && !countp->num().isFourState() && countp->toUInt() == 1) {
+                addPullActuals(repp->srcp(), portp);
+            }
+        } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+            if (refp->varp()->isNet()) m_pullActualps[portp].push_back(refp->varp());
+        } else if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+            addPullActuals(selp->fromp(), portp);
+        } else if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            addPullActuals(concatp->lhsp(), portp);
+            addPullActuals(concatp->rhsp(), portp);
+        } else if (const AstNodeBiop* const streamp = VN_CAST(exprp, NodeBiop)) {
+            if (VN_IS(streamp, StreamL) || VN_IS(streamp, StreamR)) {
+                addPullActuals(streamp->lhsp(), portp);
+            }
+        }
+    }
+    void addPinWriter(const AstPin* nodep) {
+        const AstVar* const portp = nodep->modVarp();
+        if (portp->declDirection() == VDirection::OUTPUT) {
+            if (!forceTargetRuns(nodep->exprp(), nullptr)) return;
+            std::vector<const AstVar*> writtenps;
+            nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                m_carryWriteps.emplace(refp);
+                writtenps.push_back(refp->varp());
+            });
+            addWriter(nodep, {portp}, writtenps);
+        } else if ((portp->declDirection() == VDirection::INPUT || portp->isInout())
+                   && isFourstate(portp)) {
+            addWriter(nodep, readVars(nodep->exprp()),
+                      portp->isInout() ? std::vector<const AstVar*>{}
+                                       : std::vector<const AstVar*>{portp});
+        }
+    }
+    void visit(AstPin* nodep) override {
+        const AstVar* const portp = nodep->modVarp();
+        if (portp && nodep->exprp()) {
+            if (portp->declDirection().isWritable()) {
+                nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                    if (refp->access().isWriteOrRW()) m_cellOutputps.emplace(refp->varp());
+                });
+            }
+            if (m_findRemote) addPinWriter(nodep);
+            addPullActuals(VN_AS(nodep->exprp(), NodeExpr), portp);
+            if (portp->isNonOutput()) {
+                nodep->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                    AstVar* const actualp = refp->varp();
+                    m_readerps[actualp].push_back(portp);
+                    if (!isForceRhsReadInput(portp) || !actualp->isIO()
+                        || !actualp->dtypep()->skipRefp()->isFourstate()) {
+                        return;
+                    }
+                    if (VN_IS(refp, VarRef) && isForceRhsReadInput(actualp)) {
+                        m_readInputActualps[portp].push_back(actualp);
+                    } else {
+                        m_unsafeReadps.emplace(portp);
+                    }
+                });
+            }
+        }
+        if (portp && portp->isInput() && portp->isNet() && !portp->isForceable()) {
+            const AstVar* const netp = forceNetp(nodep, m_modp);
+            const auto pair = m_plainps.emplace(portp, true);
+            pair.first->second &= netp != nullptr;
+            if (netp) m_netps[portp].push_back(netp);
+        }
+        VL_RESTORER(m_inoutPinp);
+        VL_RESTORER(m_inoutPinTarget);
+        m_inoutPinp = portp && portp->isInout() && nodep->exprp() ? nodep : nullptr;
+        m_inoutPinTarget = false;
+        if (m_findRemote && m_inoutPinp) {
+            // The bits of a target the connection may write, else see visit(AstNodeVarRef)
+            std::vector<ForceRun> runs;
+            m_inoutPinTarget = forceTargetRuns(nodep->exprp(), &runs);
+            if (m_inoutPinTarget) {
+                for (const ForceRun& run : runs) {
+                    addInoutWrite({nodep, run.varp, run.lo, run.lo + run.len});
+                }
+            }
+        }
+        iterateChildrenConst(nodep);
+    }
+    void addInoutWrite(const InoutWrite& write) {
+        m_varInoutWrites[write.varp].push_back(write);
+        m_pinInoutWrites[write.pinp].push_back(write);
+        if (write.varp->isInout()) m_inoutParentps[write.pinp->modVarp()].push_back(write.varp);
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+    // Ports fed from inout ports, whose drive state is resolved outside their module, so a force
+    // domain would read only the local one; the search stops, finding none, past m_work's limit
+    V3TristateForcePorts findRemote(size_t nodes) {
+        m_work = ForceWork{FORCE_WORK_FIXED + FORCE_WORK_SCALE * nodes};
+        V3TristateForcePorts remote = findRemoteWithin();
+        UINFO(4, "Force remote search: " << m_work.used() << " steps of " << m_work.limit()
+                                         << (m_work.over() ? ", over" : ""));
+        if (m_work.over()) return V3TristateForcePorts{};
+        if (debug() >= 4) {
+            for (const AstVar* const varp : remote.inputps) {
+                UINFO(4, "Force remote port: " << m_portModps[varp]->prettyName() << "."
+                                               << varp->prettyName());
+            }
+            for (const AstVar* const varp : remote.inoutps) {
+                UINFO(4, "Force remote port: " << m_portModps[varp]->prettyName() << "."
+                                               << varp->prettyName());
+            }
+        }
+        return remote;
+    }
+    static bool isInput(const AstVar* varp) {
+        return varp->isIO() && varp->declDirection() == VDirection::INPUT;
+    }
+    size_t instances(const AstVar* portp) {
+        const auto it = m_portModps.find(portp);
+        return it == m_portModps.end() ? 0 : m_cellCounts[it->second];
+    }
+    // Find the inout ports a driven or forced inout port connected to them may drive, and of each
+    // variable the runs those connections write. A port forced only through hierarchical
+    // references may be forced in one instance only, so does not drive the connections of its
+    // other instances, see otherInoutWriter.
+    void findDrivenInouts() {
+        for (const auto& pair : m_portModps) {
+            if (!m_work.charge()) return;
+            const AstVar* const varp = pair.first;
+            if (!varp->isInout() || !varp->isForced()) continue;
+            (m_localForcedps.count(varp) ? m_drivenInoutps : m_xrefForcedps).emplace(varp);
+        }
+        std::vector<const AstVar*> drivenps{m_drivenInoutps.begin(), m_drivenInoutps.end()};
+        drivenps.insert(drivenps.end(), m_xrefForcedps.begin(), m_xrefForcedps.end());
+        for (size_t index = 0; index < drivenps.size(); ++index) {
+            if (!m_work.charge()) return;
+            const auto it = m_inoutParentps.find(drivenps[index]);
+            if (it == m_inoutParentps.end()) continue;
+            for (const AstVar* const parentp : it->second) {
+                if (!m_work.charge()) return;
+                if (m_drivenInoutps.emplace(parentp).second) drivenps.push_back(parentp);
+            }
+        }
+        // The runs of each variable but an inout port, whose value is resolved with all of its
+        // connections
+        for (const auto& pair : m_varInoutWrites) {
+            if (pair.first->isInout()) continue;
+            std::vector<std::tuple<uint32_t, bool, const void*>> drivenEdges;
+            std::vector<std::tuple<uint32_t, bool, const void*>> forcedEdges;
+            ForceRanges unused;
+            for (const InoutWrite& write : pair.second) {
+                if (!m_work.charge()) return;
+                const AstVar* const portp = write.pinp->modVarp();
+                if (m_drivenInoutps.count(portp)) {
+                    drivenEdges.emplace_back(write.lo, true, write.pinp);
+                    drivenEdges.emplace_back(write.hi, false, write.pinp);
+                } else if (m_xrefForcedps.count(portp)) {
+                    forcedEdges.emplace_back(write.lo, true, portp);
+                    forcedEdges.emplace_back(write.hi, false, portp);
+                } else {
+                    continue;
+                }
+                m_drivenBits[pair.first].add(write.lo, write.hi, unused, m_work);
+            }
+            if (!addRuns(drivenEdges, m_drivenRuns[pair.first])
+                || !addRuns(forcedEdges, m_forcedRuns[pair.first])) {
+                return;
+            }
+        }
+    }
+    // Add to runs those of the writes starting and ending at edges, merging adjacent runs by the
+    // same writer; false past the limit
+    bool addRuns(std::vector<std::tuple<uint32_t, bool, const void*>>& edges,
+                 std::map<uint32_t, DrivenRun>& runs) {
+        if (!m_work.charge(edges.size())) return false;
+        std::sort(edges.begin(), edges.end());
+        std::map<const void*, uint32_t> active;  // Writes in progress by each writer
+        for (size_t index = 0; index < edges.size(); ++index) {
+            if (!m_work.charge()) return false;
+            const uint32_t at = std::get<0>(edges[index]);
+            const void* const whop = std::get<2>(edges[index]);
+            if (std::get<1>(edges[index])) {
+                ++active[whop];
+            } else if (!--active[whop]) {
+                active.erase(whop);
+            }
+            if (active.empty() || index + 1 == edges.size()) continue;
+            const uint32_t next = std::get<0>(edges[index + 1]);
+            if (next == at) continue;
+            const DrivenRun run{next, active.size() > 1 ? nullptr : active.begin()->first};
+            if (!runs.empty() && runs.rbegin()->second.hi == at
+                && runs.rbegin()->second.whop == run.whop) {
+                runs.rbegin()->second.hi = next;
+            } else {
+                runs.emplace(at, run);
+            }
+        }
+        return true;
+    }
+    // Whether no run of varp in runs overlapping [lo, hi) is by another writer than whop
+    bool onlyWriter(const DrivenRuns& allRuns, const AstVar* varp, uint32_t lo, uint32_t hi,
+                    const void* whop) {
+        const auto runsIt = allRuns.find(varp);
+        if (runsIt == allRuns.end()) return true;
+        const std::map<uint32_t, DrivenRun>& runs = runsIt->second;
+        auto it = runs.upper_bound(lo);
+        if (it != runs.begin() && std::prev(it)->second.hi > lo) --it;
+        for (; it != runs.end() && it->first < hi; ++it) {
+            if (!m_work.charge() || it->second.whop != whop) return false;
+        }
+        return true;
+    }
+    // Whether an inout connection other than pinp may drive bits [lo, hi) of varp; one of a port
+    // forced only through hierarchical references not if it is of the port of pinp
+    bool otherInoutWriter(const AstVar* varp, const AstPin* pinp, uint32_t lo, uint32_t hi) {
+        return !onlyWriter(m_drivenRuns, varp, lo, hi, pinp)
+               || !onlyWriter(m_forcedRuns, varp, lo, hi, pinp->modVarp());
+    }
+    // Count the writes of the writers of a variable an inout's value may reach
+    void reach(const AstVar* varp) {
+        if (!m_work.charge() || !m_reachedps.emplace(varp).second) return;
+        m_reachedOrderps.push_back(varp);
+        const auto it = m_varWriters.find(varp);
+        if (it == m_varWriters.end()) return;
+        for (const uint32_t id : it->second) {
+            if (!m_work.charge()) return;
+            countWrites(m_writers[id]);
+        }
+    }
+    // Add bits [lo, hi) of varp carrying an inout's value. A forced variable or input port holds
+    // its forced value instead, so passes nothing on, though an input port is still classified
+    // from them; a forced inout port passes them on, as it resolves its force with its other
+    // drivers. Bits a driven inout connection writes are held: only inout connections read them,
+    // see connCarries.
+    void carry(const AstVar* varp, uint32_t lo, uint32_t hi) {
+        const bool passes = !varp->isForced() || varp->isInout();
+        ForceRanges held;
+        const auto it = m_drivenBits.find(varp);
+        if (it != m_drivenBits.end()) it->second.intersect(lo, hi, held, m_work);
+        uint32_t at = lo;
+        for (const auto& range : held) {
+            if (m_work.over()) return;
+            if (at < range.first) addCarried(varp, at, range.first, passes);
+            if (passes) addPending(varp, range.first, range.second, true);
+            at = range.second;
+        }
+        if (at < hi) addCarried(varp, at, hi, passes);
+    }
+    void addCarried(const AstVar* varp, uint32_t lo, uint32_t hi, bool passes) {
+        if (isInput(varp)) {
+            ForceRanges unused;
+            m_inputBits[varp].add(lo, hi, unused, m_work);
+        }
+        if (passes) addPending(varp, lo, hi, false);
+    }
+    // Add carried or held bits [lo, hi) of varp, and the new ones to those to pass on
+    void addPending(const AstVar* varp, uint32_t lo, uint32_t hi, bool held) {
+        ForceRanges newRanges;
+        (held ? m_heldBits : m_carriedBits)[varp].add(lo, hi, newRanges, m_work);
+        if (newRanges.empty()) return;
+        ForceBitSet& pending = (held ? m_pendingHeld : m_pendingBits)[varp];
+        if (m_pendingBits[varp].empty() && m_pendingHeld[varp].empty()) {
+            m_carryQueue.push_back(varp);
+        }
+        ForceRanges unused;
+        for (const auto& range : newRanges) {
+            if (m_work.over()) return;
+            pending.add(range.first, range.second, unused, m_work);
+        }
+    }
+    // Whether an inout connection carries an inout's value to every bit of its port of width
+    // bits, with no other inout connection driving the bits of its actual it may drive
+    bool connCarries(uint32_t conn, uint32_t width) {
+        if (m_connCarried[conn] != width) return false;
+        const AstPin* const pinp = m_connPins[conn];
+        const auto it = m_pinInoutWrites.find(pinp);
+        if (it == m_pinInoutWrites.end()) return true;
+        for (const InoutWrite& write : it->second) {
+            if (!m_work.charge() || otherInoutWriter(write.varp, pinp, write.lo, write.hi)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Pass newly carried bits of srcp to the runs reading them, and held bits to inout connections
+    bool passOn(const AstVar* srcp) {
+        const ForceBitSet newBits = std::move(m_pendingBits[srcp]);
+        m_pendingBits[srcp] = ForceBitSet{};
+        const ForceBitSet newHeld = std::move(m_pendingHeld[srcp]);
+        m_pendingHeld[srcp] = ForceBitSet{};
+        const auto readersIt = m_pieceReaders.find(srcp);
+        if (readersIt == m_pieceReaders.end()) return true;
+        for (const auto& reader : readersIt->second) {
+            if (!m_work.charge()) return false;
+            CarryPiece& carryPiece = m_carryPieces[reader.first];
+            if (!passBits(carryPiece, reader.second, newBits)) return false;
+            // Held bits only to an inout connection
+            if (!carryPiece.destp && !newHeld.empty()
+                && !passBits(carryPiece, reader.second, newHeld)) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Pass newBits of requirement index of a carry piece to it, where its other requirements carry
+    bool passBits(CarryPiece& carryPiece, uint32_t index, const ForceBitSet& newBits) {
+        const ForcePiece& piece = carryPiece.piece;
+        const ForceReq& req = piece.reqs[index];
+        // Offsets of the run whose bit of this requirement newly carries one, and of those
+        // the offsets every other requirement carries one to
+        ForceRanges offsets;
+        reqOffsets(req, piece.len, newBits, offsets, {0, piece.len});
+        for (const ForceReq& otherReq : piece.reqs) {
+            if (offsets.empty()) break;
+            if (!m_work.charge(offsets.size())) return false;
+            if (&otherReq == &req) continue;
+            const auto otherIt = m_carriedBits.find(otherReq.varp);
+            if (otherIt == m_carriedBits.end()) {
+                offsets.clear();
+                break;
+            }
+            ForceRanges kept;
+            for (const auto& range : offsets) {
+                if (m_work.over()) return false;
+                reqOffsets(otherReq, piece.len, otherIt->second, kept, range);
+            }
+            offsets = std::move(kept);
+        }
+        for (const auto& range : offsets) {
+            if (!m_work.charge()) return false;
+            ForceRanges newRanges;
+            carryPiece.carried.add(piece.lo + range.first, piece.lo + range.second, newRanges,
+                                   m_work);
+            const AstVar* const destp = carryPiece.destp;
+            for (const auto& newRange : newRanges) {
+                if (!m_work.charge()) return false;
+                if (!destp) {
+                    m_connCarried[carryPiece.conn] += newRange.second - newRange.first;
+                    continue;
+                }
+                // A writable public variable may also be written through VPI
+                if (m_otherWrittenps.count(destp) || m_pulledps.count(destp)
+                    || m_aliasedps.count(destp) || destp->isSigUserRWPublic()) {
+                    continue;
+                }
+                ForceBitCounts& counts = m_bitCounts[destp];
+                counts.add(newRange.first, newRange.second, 0, 1, m_work);
+                // A bit of an input port carries one when every instance connects one
+                if (isInput(destp) && !instances(destp)) continue;
+                ForceRanges carriedRanges;
+                counts.carried(newRange.first, newRange.second,
+                               isInput(destp) ? std::optional<uint32_t>{instances(destp)}
+                                              : std::nullopt,
+                               carriedRanges, m_work);
+                for (const auto& carriedRange : carriedRanges) {
+                    if (m_work.over()) return false;
+                    carry(destp, carriedRange.first, carriedRange.second);
+                }
+            }
+        }
+        return true;
+    }
+    // A variable bit carries an inout's value when every writer of it carries one and it has no
+    // other writer, pull or alias; an input port bit when every instance connects one
+    V3TristateForcePorts findRemoteWithin() {
+        findDrivenInouts();
+        for (const auto& pair : m_portModps) {
+            if (!m_work.charge()) return {};
+            if (pair.first->isInout()) reach(pair.first);
+        }
+        for (size_t index = 0; index < m_reachedOrderps.size(); ++index) {
+            if (!m_work.charge()) return {};
+            const auto it = m_varReaders.find(m_reachedOrderps[index]);
+            if (it == m_varReaders.end()) continue;
+            for (const uint32_t id : it->second) {
+                if (!m_work.charge()) return {};
+                for (const AstVar* const destp : expand(m_writers[id])) {
+                    if (m_work.over()) return {};
+                    reach(destp);
+                }
+            }
+        }
+        for (const auto& pair : m_portModps) {
+            if (!m_work.charge()) return {};
+            if (pair.first->isInout()) carry(pair.first, 0, forceCarryWidth(pair.first));
+        }
+        for (size_t index = 0; index < m_carryQueue.size(); ++index) {
+            if (!m_work.charge() || !passOn(m_carryQueue[index])) return {};
+        }
+        V3TristateForcePorts remote;
+        for (const auto& pair : m_inputBits) {
+            if (!m_work.charge()) return {};
+            const uint32_t width = forceCarryWidth(pair.first);
+            if (width && pair.second.covers(0, width)) { remote.inputps.emplace(pair.first); }
+        }
+        for (const auto& pair : m_inoutConnps) {
+            if (!m_work.charge(1 + pair.second.size())) return {};
+            const uint32_t width = forceCarryWidth(pair.first);
+            if (width && pair.second.size() == instances(pair.first)
+                && std::all_of(pair.second.begin(), pair.second.end(),
+                               [&](uint32_t conn) { return connCarries(conn, width); })) {
+                remote.inoutps.emplace(pair.first);
+            }
+        }
+        return remote;
+    }
+    // Append to outp the offsets in window, within a run of len bits, whose bit of req is in bits
+    void reqOffsets(const ForceReq& req, uint32_t len, const ForceBitSet& bits, ForceRanges& outp,
+                    std::pair<uint32_t, uint32_t> window) {
+        const uint32_t from = window.first;
+        const uint32_t to = std::min(window.second, len);
+        if (from >= to || !m_work.charge()) return;
+        if (!req.step) {
+            if (bits.covers(req.lo, req.lo + 1)) outp.emplace_back(from, to);
+            return;
+        }
+        // The variable bits of the window, and back
+        const uint32_t first = req.at(from);
+        const uint32_t last = req.at(to - 1);
+        const uint32_t lo = std::min(first, last);
+        const uint32_t hi = std::max(first, last) + 1;
+        ForceRanges parts;
+        bits.intersect(lo, hi, parts, m_work);
+        // Each part took its step in intersect
+        if (m_work.over()) return;
+        if (req.step > 0) {
+            for (const auto& part : parts) {
+                outp.emplace_back(part.first - req.lo, part.second - req.lo);
+            }
+        } else {
+            for (auto it = parts.rbegin(); it != parts.rend(); ++it) {
+                outp.emplace_back(req.lo + 1 - it->second, req.lo + 1 - it->first);
+            }
+        }
+    }
+
+public:
+    struct Eligible final {
+        // Input net ports nothing but a force writes, each connection of which is a plain wire
+        // with no pull, alias or hierarchical writer, forced in their module with a constant, a
+        // variable of the module, or an input of rhsInputps, and from another module with a
+        // constant. Collapsing them is optional coercion (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
+        std::unordered_set<const AstVar*> inputps;
+        // Whole force values of inputs nothing writes, reading no pull through any connection,
+        // so their incoming enable is their drive state
+        std::unordered_set<const AstVar*> rhsInputps;
+        std::unordered_set<const AstVar*>
+            aliasps;  // Explicit alias membership for RHS preparation
+        std::unordered_map<const AstVar*, std::vector<AstVar*>> rhsInputActualps;
+        std::unordered_set<const AstVar*> pulledps;  // Direct and propagated pulls for INOUT
+        std::unordered_set<const AstVar*> xrefWrittenps;  // Written through a hierarchical ref
+        V3TristateForcePorts remote;  // Ports fed from inout ports
+    };
+    static Eligible eligible(AstNetlist* netlistp, const V3TristateForcePorts* knownp = nullptr) {
+        TristateForcedInputVisitor visitor;
+        visitor.m_findRemote = !knownp;
+        visitor.iterateConst(netlistp);
+        size_t nodes = 0;
+        if (!knownp) netlistp->foreach([&](const AstNode*) { ++nodes; });
+        // Visit each pulled net once; repeated instances or port chains need no rescans.
+        std::vector<const AstVar*> pulledps{visitor.m_pulledps.begin(), visitor.m_pulledps.end()};
+        for (size_t index = 0; index < pulledps.size(); ++index) {
+            for (const AstVar* const actualp : visitor.m_pullActualps[pulledps[index]]) {
+                if (visitor.m_pulledps.emplace(actualp).second) pulledps.push_back(actualp);
+            }
+        }
+        // Pulls, aliases and locally driven inputs need resolution, not just an incoming mask.
+        pulledps.insert(pulledps.end(), visitor.m_aliasedps.begin(), visitor.m_aliasedps.end());
+        pulledps.insert(pulledps.end(), visitor.m_unsafeReadps.begin(),
+                        visitor.m_unsafeReadps.end());
+        for (const AstVar* const varp : visitor.m_writtenps) {
+            if (isForceRhsReadInput(varp)) pulledps.push_back(varp);
+        }
+        std::unordered_set<const AstVar*> unsafeReadps{pulledps.begin(), pulledps.end()};
+        for (size_t index = 0; index < pulledps.size(); ++index) {
+            for (const AstVar* const portp : visitor.m_readerps[pulledps[index]]) {
+                if (unsafeReadps.emplace(portp).second) pulledps.push_back(portp);
+            }
+        }
+        const V3TristateForcePorts remote = knownp ? *knownp : visitor.findRemote(nodes);
+        Eligible result;
+        for (const auto& pair : visitor.m_rhsInputps) {
+            for (const AstVar* const rhsp : pair.second) {
+                if (!visitor.m_writtenps.count(rhsp) && !unsafeReadps.count(rhsp)) {
+                    result.rhsInputps.emplace(rhsp);
+                }
+            }
+        }
+        for (const auto& pair : visitor.m_plainps) {
+            bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
+                      && !visitor.m_pulledps.count(pair.first)
+                      && !visitor.m_aliasedps.count(pair.first)
+                      && !remote.inputps.count(pair.first);
+            for (const AstVar* const netp : visitor.m_netps[pair.first]) {
+                if (visitor.m_pulledps.count(netp) || visitor.m_aliasedps.count(netp)
+                    || visitor.m_xrefWrittenps.count(netp)) {
+                    ok = false;
+                }
+            }
+            for (const AstVar* const rhsp : visitor.m_rhsInputps[pair.first]) {
+                if (!result.rhsInputps.count(rhsp)) ok = false;
+            }
+            for (const AstVar* const rhsp : visitor.m_rhsVarps[pair.first]) {
+                if (rhsp->dtypep()->skipRefp()->isFourstate()
+                    && visitor.m_cellOutputps.count(rhsp)) {
+                    ok = false;
+                }
+            }
+            if (ok) result.inputps.emplace(pair.first);
+        }
+        result.remote = std::move(remote);
+        result.aliasps = std::move(visitor.m_aliasedps);
+        result.rhsInputActualps = std::move(visitor.m_readInputActualps);
+        result.pulledps = std::move(visitor.m_pulledps);
+        result.xrefWrittenps = std::move(visitor.m_xrefWrittenps);
+        return result;
+    }
+};
+
+//######################################################################
+// Preserve typed force-domain connections before constants erase net identities.
+class TristatePrepareForceVisitor final : public VNVisitor {
+    const TristateForcedInputVisitor::Eligible m_eligible;  // INPUT eligibility and INOUT pulls
+    const AstNodeModule* m_modp = nullptr;  // Current module
+    std::unordered_map<AstVar*, std::vector<AstVar*>> m_actualps;  // Typed port-to-actual edges
+    std::vector<AstVar*> m_pendingps;  // Force propagation worklist
+
+    void visit(AstPin* nodep) override {
+        AstVar* const portp = nodep->modVarp();
+        if (portp && !portp->isForceable()
+            && ((portp->isInout() && !m_eligible.remote.inoutps.count(portp))
+                || m_eligible.inputps.count(portp))) {
+            if (AstVar* const actualp = forceNetp(nodep, m_modp)) {
+                if (!portp->isInout() || !m_eligible.pulledps.count(actualp)) {
+                    m_actualps[portp].push_back(actualp);
+                    if (portp->isForced()) m_pendingps.push_back(portp);
+                }
+            }
+        }
+        iterateChildren(nodep);
+    }
+    void visit(AstNodeModule* nodep) override {
+        VL_RESTORER(m_modp);
+        m_modp = nodep;
+        iterateChildren(nodep);
+    }
+    void visit(AstNode* nodep) override { iterateChildren(nodep); }
+
+    TristatePrepareForceVisitor(AstNetlist* nodep, V3TristateForcePorts& forcePorts)
+        : m_eligible{TristateForcedInputVisitor::eligible(nodep)} {
+        forcePorts = m_eligible.remote;
+        iterate(nodep);
+        std::unordered_set<AstVar*> expandedps;
+        for (size_t index = 0; index < m_pendingps.size(); ++index) {
+            AstVar* const portp = m_pendingps[index];
+            if (!expandedps.emplace(portp).second) continue;
+            for (AstVar* const actualp : m_actualps[portp]) {
+                actualp->setForcedByCode();
+                m_pendingps.push_back(actualp);
+            }
+        }
+    }
+
+public:
+    static void apply(AstNetlist* nodep, V3TristateForcePorts& forcePorts) {
+        TristatePrepareForceVisitor{nodep, forcePorts};
+    }
+};
+
+//######################################################################
+
 class TristateVisitor final : public TristateBaseVisitor {
     // NODE STATE
     //   *::user1p              -> pointer to output enable __en expressions
@@ -642,6 +1991,10 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Input ports an instance connects to a constant with Z bits. Tristate in their module,
     // with only an enable input from the connections (see visit(AstPin)).
     std::unordered_set<const AstVar*> m_zInputs;
+
+    // V3LinkLevel puts the wrapper at level 1 and the wrapped design tops at level 2. These
+    // retain their primary-INOUT ABI.
+    static constexpr int DESIGN_TOP_LEVEL = 2;
 
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)
@@ -663,16 +2016,27 @@ class TristateVisitor final : public TristateBaseVisitor {
         VStrength cellStrength = VStrength::HIGHZ;  // Strength of the cells' ports writing it
         bool cellStrengthMixed = false;  // Cells' ports write it with differing strengths
         bool assigned = false;  // Written as a whole other than by a cell's port connection
+        bool hasLocalInoutDriver = false;  // INOUT has a driver before adding a floating default
         std::vector<bool> selBits;  // Bits written by constant selects
         int selBitCount = 0;  // Number of bits set in selBits
         bool cellOutput = false;  // Written by a cell's port connection, so may carry a z the
                                   // cell's module did not recognise as tristate
+        bool resolvedTristate = false;  // This variable has undergone tristate resolution
         bool elemZ = false;  // An element or member procedurally written with z, stored as x
         AstVar* renVarp = nullptr;  // Input __ren: enable of the net an input port connects to
         bool caseEnBeforeGraph = false;  // A comparison requested an enable before graphing
         bool hierCaseEn = false;  // A hierarchical case comparison needs the resolved enable
         bool xrefCaseEn = false;  // A port compared through a hierarchical reference
         bool pulled = false;  // Has a pull, known once graphed
+        bool inIface = false;  // Variable of an interface
+        bool forceRhsReadEn = false;  // Direct force RHS whose resolved read enable is prepared
+        // Forced port: the enable of the net it connects to, which its force also forces
+        AstVar* resolvedEnVarp = nullptr;
+        // Ordinary INOUT relays read the parent resolver for a downstream prepared pin.
+        AstVar* inoutReadRelayp = nullptr;
+        // Pull-aware read enable of a pulled net read by INOUT pins or, forced, by case
+        // equality, forced with the net
+        AstVar* pullReadEnVarp = nullptr;
     };
 
     VNUser3Allocator<AstVar, AuxAstVar> m_varAux;
@@ -748,7 +2112,18 @@ class TristateVisitor final : public TristateBaseVisitor {
     VarMap m_lhsmap;  // Tristate left-hand-side driver map
     VarToAssignsMap m_assigns;  // Assigns in current module
     // Variables the assignments in current module forward each variable's value to
-    std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_valueReaders;
+    std::unordered_map<const AstVar*, std::vector<AstVar*>> m_valueReaders;
+    // Ordinary INOUT read-enable leaves receive pull masks after pull propagation.
+    std::vector<std::pair<AstVar*, AstNodeExpr*>> m_inoutReadEnps;
+    // Pulled actuals cannot share the raw driver enable of an INOUT force alias.
+    std::unordered_set<const AstVar*> m_inoutPulledps;
+    // Nets with an alias or a hierarchical writer, which tristate resolution cannot represent
+    std::unordered_set<const AstVar*> m_unresolvedWriterps;
+    // Inout ports kept off force domains, see TristateForcedInputVisitor::findRemote
+    std::unordered_set<const AstVar*> m_remoteInoutps;
+    // Forced pulled nets with a pull-aware read enable, and the mask of its pulled bits, which
+    // is set once the pulls of all modules are known, see newForcedReadEnp
+    std::vector<std::pair<AstVar*, AstConst*>> m_forcedPullMasks;
     // Wired net, or element of an unpacked array of wired nets, by net and unpacked indices
     using WiredElem = std::pair<AstVar*, std::vector<int>>;
     std::map<WiredElem, Assigns> m_wiredAssigns;  // Continuous drivers of wired elements
@@ -758,7 +2133,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     bool m_alhs = false;  // On LHS of assignment
     bool m_inAlias = false;  // Inside alias statement
     bool m_inForceLhs = false;  // On LHS of force or release
-    // Force or release of an interface strength net, and the enable of a constant force value
+    // Force or release of a net whose enable is forced with it, and the enable of a constant
+    // force value
     std::vector<std::pair<AstNodeStmt*, AstNodeExpr*>> m_forceEnables;
     bool m_processedIfaces = false;  // Interface modules already processed (interfaces-first pass)
     VStrength m_currentStrength = VStrength::STRONG;  // Current strength of assignment,
@@ -802,6 +2178,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Case equalities and case statements reading interface variables, by the variable they
     // read, to compare its enable when it is resolved (compareIfaceCaseEnables)
     std::unordered_map<const AstNode*, AstVar*> m_ifaceCaseVarps;
+    std::unordered_map<const AstNodeFTask*, bool> m_forceFuncNoZ;  // Cached return-state proofs
 
     // STATS
     VDouble0 m_statTriSigs;  // stat tracking
@@ -811,6 +2188,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     VDouble0 m_statIfaceOwnContribs;  // Stat: own drivers of interface nets made contributions
     VDouble0 m_statIfaceCaseEnables;  // Stat: interface variable enables compared
     VDouble0 m_statSharedDrivers;  // Stat: continuous select drivers sharing variables
+    VDouble0 m_statForceDomainPins;  // Stat: pins sharing a force domain with their connection
+    VDouble0 m_statReadEnPins;  // Stat: INOUT read enable pins added
 
     // METHODS
     string dbgState() const {
@@ -862,9 +2241,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     AstNodeExpr* getEnp(AstNode* nodep) {
         if (nodep->user1p()) {
             if (AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-                if (refp->varp()->isIO()) {
-                    // When reading a tri-state port, we can always use the value
-                    // because such port will have resolution logic in upper module.
+                const AuxAstVar& aux = m_varAux(refp->varp());
+                if (refp->varp()->isIO() && !aux.resolvedEnVarp && !aux.forceRhsReadEn) {
+                    // Unprepared ports retain their value-only path, without the enable built
+                    // for the port
+                    if (!nodep->user1p()->backp()) pushDeletep(nodep->user1p());
+                    nodep->user1p(nullptr);
                     return newAllZerosOrOnes(nodep, true);
                 }
             }
@@ -912,7 +2294,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
         }
     }
-    AstVar* getCreateEnVarp(AstVar* invarp, bool isTop) {
+    AstVar* getCreateEnVarp(AstVar* invarp, bool isTop, AstNodeModule* knownOwnerp = nullptr) {
         // Return the master __en for the specified input variable
         if (!invarp->user1p()) {
             AstVar* const newp
@@ -922,7 +2304,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             UINFO(9, "       newenv " << newp);
             // If the variable belongs to a different module (e.g. interface),
             // create __en in that module so VarXRefs with the same dotted path can reach it.
-            AstNodeModule* const ownerModp = varModulep(invarp);
+            AstNodeModule* const ownerModp = knownOwnerp ? knownOwnerp : varModulep(invarp);
             if (ownerModp && ownerModp != m_modp) {
                 ownerModp->addStmtsp(newp);
                 addEnModportVarRefs(ownerModp, invarp, newp);
@@ -934,22 +2316,25 @@ class TristateVisitor final : public TristateBaseVisitor {
         return VN_AS(invarp->user1p(), Var);
     }
     AstVarRef* newEnVarRefp(const AstVarRef* origp) {
-        // Read of the __en variable of origp, which lives beside the original, e.g. in a package
-        AstVarRef* const refp = new AstVarRef{
-            origp->fileline(), getCreateEnVarp(origp->varp(), false), VAccess::READ};
+        // Read of the enable of origp, which lives beside the original, e.g. in a package; of a
+        // forced inout port, the enable of the net it connects to
+        AstVarRef* const refp
+            = new AstVarRef{origp->fileline(), getCreateForceEnVarp(origp->varp()), VAccess::READ};
         refp->classOrPackagep(origp->classOrPackagep());
         return refp;
     }
     // Whether reads of varp in this module take its enable from the instance's connection: an
     // input or inout port of a module instantiated by another module. Its __en is otherwise
     // only the enable of drivers in this module, such as a pull, not of what drives the port.
-    bool readsConnectionEn(const AstNodeVarRef* refp) const {
+    // A forced port with a resolved enable already reads the enable of its connection.
+    bool readsConnectionEn(const AstNodeVarRef* refp) {
         return VN_IS(refp, VarRef) && readsConnectionEn(refp->varp());
     }
-    bool readsConnectionEn(const AstVar* varp) const {
+    bool readsConnectionEn(AstVar* varp) {
         return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
                && (!varp->declDirection().isWritable()
-                   || varp->declDirection() == VDirection::INOUT);
+                   || varp->declDirection() == VDirection::INOUT)
+               && !m_varAux(varp).resolvedEnVarp;
     }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
@@ -1079,6 +2464,43 @@ class TristateVisitor final : public TristateBaseVisitor {
         });
         return canBeZ ? nullptr : newAllZerosOrOnes(exprp, true);
     }
+    // Enable of a read of a forced net with a pull: the pulled bits of an undriven net are not z
+    // (IEEE 1800-2023 6.6.5, 28.10), but a force overrides the pull (10.6.2), so the read takes
+    // the net's pull-aware read enable, which a force or release of the net forces or releases
+    AstNodeExpr* newForcedReadEnp(const AstNodeVarRef* refp, AstNodeExpr* enp) {
+        AstVar* const varp = refp->varp();
+        if (!varp->isForced() || varp->isIO() || !m_inoutPulledps.count(varp)) return enp;
+        AuxAstVar& aux = m_varAux(varp);
+        if (!aux.pullReadEnVarp) {
+            AstVar* const enVarp = getCreateEnVarp(varp, false);
+            FileLine* const flp = varp->fileline();
+            AstVar* const readEnp
+                = new AstVar{flp, VVarType::MODULETEMP, varp->name() + "__VpullReadEn", enVarp};
+            readEnp->isContinuously(true);
+            AstNodeModule* const modp = findParentModule(varp);
+            modp->addStmtsp(readEnp);
+            AstConst* const maskp = newAllZerosOrOnes(varp, false);
+            AstAssignW* const assignp
+                = new AstAssignW{flp, new AstVarRef{flp, readEnp, VAccess::WRITE},
+                                 new AstOr{flp, new AstVarRef{flp, enVarp, VAccess::READ}, maskp}};
+            assignp->user2Or(U2_BOTH);
+            modp->addStmtsp(new AstAlways{assignp});
+            aux.pullReadEnVarp = readEnp;
+            m_forcedPullMasks.emplace_back(varp, maskp);
+        }
+        FileLine* const flp = enp->fileline();
+        AstNodeExpr* newp;
+        if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
+            newp = newVarXRef(flp, aux.pullReadEnVarp, xrefp->dotted(), VAccess::READ,
+                              xrefp->inlinedDots());
+        } else {
+            AstVarRef* const newRefp = new AstVarRef{flp, aux.pullReadEnVarp, VAccess::READ};
+            newRefp->classOrPackagep(VN_AS(refp, VarRef)->classOrPackagep());
+            newp = newRefp;
+        }
+        VL_DO_DANGLING(enp->deleteTree(), enp);
+        return newp;
+    }
     AstConst* getNonZConstp(AstConst* const constp) {
         FileLine* const fl = constp->fileline();
         V3Number numz{constp, constp->width()};
@@ -1116,7 +2538,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                     return new AstConst{nodep->fileline(), num};
                 }
             }
-            return newReadEnp(varrefp, newEnVarRefp(varrefp));
+            return newForcedReadEnp(varrefp, newReadEnp(varrefp, newEnVarRefp(varrefp)));
         } else if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
             AstVar* const varp = xrefp->varp();
             // A port of another instance has the resolved enable of its connection, not just
@@ -1135,9 +2557,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                     return newAllZerosOrOnes(xrefp, true);
                 }
             }
-            AstVar* const enVarp = getCreateEnVarp(varp, false);
-            return newReadEnp(xrefp, newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(),
-                                                VAccess::READ, xrefp->inlinedDots()));
+            AstVar* const enVarp = getCreateForceEnVarp(varp);
+            return newForcedReadEnp(
+                xrefp, newReadEnp(xrefp, newVarXRef(xrefp->fileline(), enVarp, xrefp->dotted(),
+                                                    VAccess::READ, xrefp->inlinedDots())));
         } else if (AstConst* const constp = VN_CAST(nodep, Const)) {
             return getNonZConstp(constp);
         } else if (AstExtend* const extendp = VN_CAST(nodep, Extend)) {
@@ -1448,7 +2871,10 @@ class TristateVisitor final : public TristateBaseVisitor {
         for (auto varp : vars) {
             if (!m_tgraph.isTristate(varp)) continue;
             const auto it = m_lhsmap.find(varp);
-            if (it != m_lhsmap.end()) continue;
+            if (it != m_lhsmap.end()) {
+                if (varp->isInout()) m_varAux(varp).hasLocalInoutDriver = true;
+                continue;
+            }
             // Such an input drives nothing, unless it has a pull
             if (m_zInputs.count(varp) && !m_varAux(varp).pullp
                 && m_varAux(varp).bitPulls.empty()) {
@@ -1456,6 +2882,12 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             // A top-level input with no driver has the value the caller writes
             if (nodep->isTop() && varp->isIO() && varp->direction() == VDirection::INPUT) {
+                continue;
+            }
+            // A prepared read-only input gets its resolved enable from its parent.
+            const AuxAstVar& aux = m_varAux(varp);
+            if (varp->isInput() && varp->declDirection() == VDirection::INPUT
+                && (aux.resolvedEnVarp || aux.forceRhsReadEn)) {
                 continue;
             }
             // This variable is floating, set output enable to always be off on this assign.
@@ -2005,6 +3437,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                                AstModport* ifaceModportp) {
         UINFO(8, "  TRISTATE EXPANDING:" << invarp);
         ++m_statTriSigs;
+        m_varAux(invarp).resolvedTristate = true;
         m_tgraph.didProcess(invarp);
         AstDelay* const netDelayp = invarp->delayp();
         if (netDelayp && netDelayp->fallDelay()) {
@@ -2235,20 +3668,79 @@ class TristateVisitor final : public TristateBaseVisitor {
     // carry a z from another module, and not a net with bits no driver writes
     bool isNeverZVar(AstVar* varp) {
         const AuxAstVar& aux = m_varAux(varp);
-        return !isTristateVar(varp) && !varp->isIO() && !aux.cellOutput
+        return !isTristateVar(varp) && !aux.resolvedTristate && !varp->isIO() && !aux.cellOutput
                && (aux.assigned || !varp->isNet());
     }
-    // Reference under the constant selects of a force/release target that is an interface
-    // strength net, else nullptr. V3Const already split concatenated targets.
-    AstNodeVarRef* forcedStrengthNetRefp(AstNodeExpr* lhsp) {
-        while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
-        AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef);
-        return refp && isIfaceStrengthNet(refp->varp()) ? refp : nullptr;
+    // Net a force or release of which overrides its drivers rather than driving it (IEEE
+    // 1800-2023 10.6.2): an interface strength net, a net of a module that is not a port, or a
+    // forced port with the enable of the net it connects to
+    bool isForceOverrideNet(AstVar* varp) {
+        const AuxAstVar& aux = m_varAux(varp);
+        return isIfaceStrengthNet(varp) || (varp->isNet() && !varp->isIO() && !aux.inIface)
+               || aux.resolvedEnVarp;
     }
-    // Clone of a reference under constant selects, with the reference retargeted to its __en
-    AstNodeExpr* newEnSelp(AstNodeExpr* exprp, AstNodeVarRef* refp, VAccess access) {
+    // A force value keeps the value-only lowering of a module net with an alias or a
+    // hierarchical writer, as making the net tristate would reject that writer
+    bool hasUnresolvedWriter(AstVar* varp) {
+        return !m_varAux(varp).inIface && m_unresolvedWriterps.count(varp);
+    }
+    // Enable forced with a net: of a forced port, the enable of the net it connects to
+    AstVar* getCreateForceEnVarp(AstVar* varp) {
+        AstVar* const resolvedEnVarp = m_varAux(varp).resolvedEnVarp;
+        return resolvedEnVarp ? resolvedEnVarp : getCreateEnVarp(varp, false);
+    }
+    // Whether a force of a net also forces its enable, known once every module is processed:
+    // an interface strength net, a net of a module that is not a port and has an enable, or a
+    // forced port with the enable of its connection
+    bool isForcedEnableNet(AstVar* varp) {
+        const AuxAstVar& aux = m_varAux(varp);
+        return isIfaceStrengthNet(varp) || aux.resolvedEnVarp
+               || (isForceOverrideNet(varp) && varp->user1p());
+    }
+    // Reference under the constant selects of a force/release target, else nullptr. V3Const
+    // already split concatenated targets.
+    static AstNodeVarRef* forceTargetRefp(AstNodeExpr* lhsp) {
+        while (AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
+        return VN_CAST(lhsp, NodeVarRef);
+    }
+    static bool isRepeatableForceIndex(AstNodeExpr* const indexp) {
+        return indexp->isRepeatable()
+               && !indexp->exists([](const AstNodeFTaskRef*) { return true; });
+    }
+    static AstNodeVarRef* forceRhsRefp(AstNodeExpr* rhsp) {
+        while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
+            // DATA and ENABLE each evaluate the index, so it must give the same value each
+            // time. A call is not followed into its function body, so none is accepted.
+            if (!isRepeatableForceIndex(selp->lsbp())) return nullptr;
+            rhsp = selp->fromp();
+        }
+        return VN_CAST(rhsp, NodeVarRef);
+    }
+    // Give a forced inout port a new input for the enable of the net it connects to, and a
+    // forced input net port that may be one net with its connections its own enable, which they
+    // drive
+    void createResolvedEnVarp(AstVar* varp, const std::unordered_set<const AstVar*>& inputps) {
+        if (inputps.count(varp)) {
+            m_varAux(varp).resolvedEnVarp = getCreateEnVarp(varp, false, m_modp);
+            return;
+        }
+        if (m_modp->level() <= DESIGN_TOP_LEVEL || !varp->isInout() || !varp->isForced()
+            || varp->isForceable() || !varp->dtypep()->skipRefp()->isIntegralOrPacked()
+            || m_remoteInoutps.count(varp)) {
+            return;
+        }
+        AstVar* const newp
+            = new AstVar{varp->fileline(), VVarType::MODULETEMP, varp->name() + "__ren", varp};
+        newp->varType2In();
+        m_modp->addStmtsp(newp);
+        m_varAux(varp).resolvedEnVarp = newp;
+    }
+    // Clone of a reference under selects, with the reference retargeted to enVarp, by default
+    // the enable forced with it
+    AstNodeExpr* newEnSelp(AstNodeExpr* exprp, AstNodeVarRef* refp, VAccess access,
+                           AstVar* enVarp = nullptr) {
         FileLine* const flp = refp->fileline();
-        AstVar* const enVarp = getCreateEnVarp(refp->varp(), false);
+        if (!enVarp) enVarp = getCreateForceEnVarp(refp->varp());
         AstNodeVarRef* enRefp;
         if (const AstVarXRef* const xrefp = VN_CAST(refp, VarXRef)) {
             enRefp = newVarXRef(flp, enVarp, xrefp->dotted(), access, xrefp->inlinedDots());
@@ -2554,33 +4046,6 @@ class TristateVisitor final : public TristateBaseVisitor {
         return biopp && (VN_IS(biopp, ShiftL) || VN_IS(biopp, ShiftR) || VN_IS(biopp, ShiftRS))
                && VN_IS(biopp->rhsp(), Const);
     }
-    static void valueReads(AstNode* nodep, std::vector<AstVar*>& varps) {
-        // Variables whose value, z included, nodep's value carries: a z read only as e.g. a
-        // condition or operator operand gives x, not z (IEEE 1800-2023 11.4)
-        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
-            varps.push_back(refp->varp());
-        } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
-            valueReads(selp->fromp(), varps);
-        } else if (const AstArraySel* const aselp = VN_CAST(nodep, ArraySel)) {
-            valueReads(aselp->fromp(), varps);
-        } else if (const AstStructSel* const sselp = VN_CAST(nodep, StructSel)) {
-            valueReads(sselp->fromp(), varps);
-        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
-            valueReads(concatp->lhsp(), varps);
-            valueReads(concatp->rhsp(), varps);
-        } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
-            valueReads(repp->srcp(), varps);
-        } else if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
-            valueReads(extendp->lhsp(), varps);
-        } else if (const AstExtendS* const extendsp = VN_CAST(nodep, ExtendS)) {
-            valueReads(extendsp->lhsp(), varps);
-        } else if (isConstShift(nodep)) {
-            valueReads(VN_AS(nodep, NodeBiop)->lhsp(), varps);
-        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
-            valueReads(condp->thenp(), varps);
-            valueReads(condp->elsep(), varps);
-        }
-    }
     // Variables whose value, z included, nodep's value carries, through the expressions whose
     // enables are built (see getEnExprBasedOnOriginalp); false if it also has other operands
     static bool enabledValueReads(const AstNode* nodep, std::vector<const AstVar*>& varps) {
@@ -2701,6 +4166,62 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         if (marked) m_tgraph.graphWalk(nodep);
     }
+    static void valueReads(AstNode* nodep, std::vector<AstVar*>& varps) {
+        // Variables whose value, z included, nodep's value carries: a z read only as e.g. a
+        // condition or operator operand gives x, not z (IEEE 1800-2023 11.4)
+        if (const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef)) {
+            varps.push_back(refp->varp());
+        } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+            valueReads(selp->fromp(), varps);
+        } else if (const AstArraySel* const aselp = VN_CAST(nodep, ArraySel)) {
+            valueReads(aselp->fromp(), varps);
+        } else if (const AstStructSel* const sselp = VN_CAST(nodep, StructSel)) {
+            valueReads(sselp->fromp(), varps);
+        } else if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+            valueReads(concatp->lhsp(), varps);
+            valueReads(concatp->rhsp(), varps);
+        } else if (const AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            valueReads(repp->srcp(), varps);
+        } else if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+            valueReads(extendp->lhsp(), varps);
+        } else if (const AstExtendS* const extendsp = VN_CAST(nodep, ExtendS)) {
+            valueReads(extendsp->lhsp(), varps);
+        } else if (isConstShift(nodep)) {
+            valueReads(VN_AS(nodep, NodeBiop)->lhsp(), varps);
+        } else if (const AstCond* const condp = VN_CAST(nodep, Cond)) {
+            valueReads(condp->thenp(), varps);
+            valueReads(condp->elsep(), varps);
+        }
+    }
+    void propagateResolvedInoutReads(AstNodeModule* modp) {
+        // A prepared INOUT can carry Z from the parent even when no local driver supplies it.
+        // Mark value-transparent forwarding destinations so the read enable follows the data.
+        // Create their enables now, which resolution drives; a hierarchical reader in a later
+        // module would otherwise create an undriven one. A net with a hierarchical writer
+        // keeps none, as the enable would make that writer an unsupported tristate driver.
+        std::vector<AstVar*> pendingps;
+        std::unordered_set<const AstVar*> visitedps;
+        for (AstNode* const itemp : modp->stmtspList()) {
+            AstVar* const varp = VN_CAST(itemp, Var);
+            if (varp && varp->isInout() && m_varAux(varp).resolvedEnVarp) {
+                pendingps.push_back(varp);
+                visitedps.emplace(varp);
+            }
+        }
+        for (size_t index = 0; index < pendingps.size(); ++index) {
+            const auto it = m_valueReaders.find(pendingps[index]);
+            if (it == m_valueReaders.end()) continue;
+            for (AstVar* const destp : it->second) {
+                if (!destp->isNet() || !destp->dtypep()->skipRefp()->isIntegralOrPacked())
+                    continue;
+                if (!visitedps.emplace(destp).second) continue;
+                m_tgraph.setTristate(destp);
+                if (!hasUnresolvedWriter(destp)) getCreateEnVarp(destp, false, modp);
+                pendingps.push_back(destp);
+            }
+        }
+    }
+
     std::unordered_set<const AstVar*> mayBeZVars() {
         // Tristate variables, and variables an assignment in the module forwards one of them
         // to. The graph does not propagate a tristate variable to the logic reading it.
@@ -3457,6 +4978,40 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return false;
     }
+    static bool forceExprNeverZ(const AstNodeExpr* exprp) {
+        if (!exprp->dtypep()->skipRefp()->isFourstate()) return true;
+        if (const AstConst* const constp = VN_CAST(exprp, Const)) return !constp->num().hasZ();
+        return VN_IS(exprp, NodeBiCom) || VN_IS(exprp, Not)
+               || (VN_IS(exprp, CReset) && VN_IS(exprp->dtypep()->skipRefp(), BasicDType));
+    }
+    bool forceFunctionNeverZ(const AstNodeFTaskRef* callp) {
+        AstNodeFTask* const taskp = callp->taskp();
+        if (!taskp || !taskp->isFunction() || taskp->dpiImport() || taskp->isVirtual()) {
+            return false;
+        }
+        const auto cached = m_forceFuncNoZ.find(taskp);
+        if (cached != m_forceFuncNoZ.end()) return cached->second;
+        bool sawValue = false;
+        bool unknown = false;
+        std::unordered_set<const AstNodeVarRef*> resultWrites;
+        taskp->foreach([&](const AstNodeAssign* assignp) {
+            const AstNodeVarRef* const refp = forceTargetRefp(assignp->lhsp());
+            if (refp && refp->varp() == taskp->fvarp()) {
+                sawValue = true;
+                unknown |= assignp->lhsp() != refp || !forceExprNeverZ(assignp->rhsp());
+                resultWrites.emplace(refp);
+            }
+        });
+        taskp->foreach([&](const AstNodeVarRef* refp) {
+            if (refp->varp() == taskp->fvarp() && refp->access().isWriteOrRW()
+                && !resultWrites.count(refp)) {
+                unknown = true;
+            }
+        });
+        const bool neverZ = sawValue && !unknown;
+        m_forceFuncNoZ.emplace(taskp, neverZ);
+        return neverZ;
+    }
     // Whether a force value may be z. A two-state value, and the result of an operator that
     // turns z into x, never is. Z bits not lowered here (in functions), calls and class members
     // may be; any other node passes on the z of its operands.
@@ -3468,9 +5023,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             return !isNeverZVar(refp->varp());
         }
         if (const AstConst* const constp = VN_CAST(nodep, Const)) return constp->num().hasZ();
-        if (VN_IS(nodep, NodeFTaskRef) || VN_IS(nodep, CMethodHard) || VN_IS(nodep, MemberRef)) {
-            return true;
+        if (const AstNodeFTaskRef* const callp = VN_CAST(nodep, NodeFTaskRef)) {
+            return !forceFunctionNeverZ(callp);
         }
+        if (VN_IS(nodep, CMethodHard) || VN_IS(nodep, MemberRef)) return true;
+        if (const AstSel* const selp = VN_CAST(nodep, Sel)) return mayBeZ(selp->fromp());
         if (VN_IS(nodep, NodeBiCom) || VN_IS(nodep, Not)) return false;
         for (const AstNode* const opp :
              {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
@@ -3480,37 +5037,77 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         return false;
     }
+    // Enable of a force value read from a net through selects. An out of range bit reads as x
+    // (IEEE 1800-2023 11.5.1), which the force drives, so the enable is selected from its
+    // 2-state inverse, whose out of range bits read as 0.
+    AstNodeExpr* newForceValueSelEnp(AstNodeExpr* rhsp, AstNodeVarRef* refp) {
+        AstNodeExpr* const enp = newEnSelp(rhsp, refp, VAccess::READ);
+        if (rhsp == refp) return enp;
+        AstNodeExpr* basep = enp;
+        while (AstSel* const selp = VN_CAST(basep, Sel)) {
+            selp->dtypeSetBitSized(selp->widthConst(), VSigning::UNSIGNED);
+            basep = selp->fromp();
+        }
+        FileLine* const flp = refp->fileline();
+        VNRelinker relinker;
+        basep->unlinkFrBack(&relinker);
+        AstNot* const invertedp = new AstNot{flp, basep};
+        invertedp->dtypeSetBitSized(basep->width(), VSigning::UNSIGNED);
+        relinker.relink(invertedp);
+        AstNot* const resultp = new AstNot{flp, enp};
+        resultp->dtypeSetBitSized(enp->width(), VSigning::UNSIGNED);
+        return resultp;
+    }
     // A forced net bit has the forced value, so it is driven unless that value is z (IEEE
-    // 1800-2023 10.6.2). A force of an interface strength net therefore also forces those bits
-    // of its enable to the enable of the value, and a release releases both. Returns the enable
+    // 1800-2023 10.6.2). A force of a tristate net therefore also forces those bits of its
+    // enable to the enable of the value, and a release releases both. Returns the enable
     // of the value, or nullptr when the value may be z in a way not tracked here.
     AstNodeExpr* newForceValueEnp(AstNodeExpr* rhsp, AstNodeExpr* lhsp) {
+        if (!mayBeZ(rhsp)) return newAllZerosOrOnes(lhsp, true);
         AstNodeExpr* basep = rhsp;
         while (AstSel* const selp = VN_CAST(basep, Sel)) basep = selp->fromp();
         AstNodeVarRef* const refp = VN_CAST(basep, NodeVarRef);
-        if (refp && isTristateVar(refp->varp()) && !refp->varp()->isIO()) {
+        if (refp && isTristateVar(refp->varp())) {
+            if (!forceRhsRefp(rhsp)) return nullptr;
             AstVar* const varp = refp->varp();
             const AuxAstVar& aux = m_varAux(varp);
-            // The enable of a net excludes its pull, which a force of the net overrides; only
-            // the enable of an interface strength net follows its own forces
+            if (varp->isIO()) {
+                return rhsp == basep && aux.forceRhsReadEn && !aux.outVarp
+                           ? newEnSelp(rhsp, refp, VAccess::READ)
+                           : nullptr;
+            }
+            // The enable of a net excludes its pull, which a force of the net overrides. Of a
+            // forced net, only the enable of an interface strength net is taken here
             if (!aux.bitPulls.empty()) return nullptr;
             if (!varp->isForced()) {
-                return aux.pullp ? newAllZerosOrOnes(lhsp, true)
-                                 : newEnSelp(rhsp, refp, VAccess::READ);
+                return aux.pullp ? newAllZerosOrOnes(lhsp, true) : newForceValueSelEnp(rhsp, refp);
             }
-            return !aux.pullp && isIfaceStrengthNet(varp) ? newEnSelp(rhsp, refp, VAccess::READ)
+            return !aux.pullp && isIfaceStrengthNet(varp) ? newForceValueSelEnp(rhsp, refp)
                                                           : nullptr;
         }
-        return mayBeZ(rhsp) ? nullptr : newAllZerosOrOnes(lhsp, true);
+        return nullptr;
     }
     void addForceEnable(AstNodeStmt* stmtp, AstNodeExpr* lhsp, AstNodeVarRef* refp,
                         AstNodeExpr* enValuep) {
         // The enable has a continuous driver, so its release restores the driven value; being
         // forced, it must not be folded into its readers
-        AstVar* const enVarp = getCreateEnVarp(refp->varp(), false);
+        AstVar* const enVarp = getCreateForceEnVarp(refp->varp());
         enVarp->isContinuously(true);
         enVarp->setForcedByCode();
+        // A release of a net restores the resolved value of its drivers.
+        refp->varp()->isContinuously(true);
         AstNodeExpr* const enLhsp = newEnSelp(lhsp, refp, refp->access());
+        // A force overrides a pull, so the pull-aware read enable is forced the same way
+        if (AstVar* const readEnVarp = m_varAux(refp->varp()).pullReadEnVarp) {
+            readEnVarp->setForcedByCode();
+            AstNodeExpr* const readEnLhsp = newEnSelp(lhsp, refp, refp->access(), readEnVarp);
+            if (enValuep) {
+                stmtp->addNextHere(new AstAssignForce{stmtp->fileline(), readEnLhsp,
+                                                      enValuep->cloneTreePure(false)});
+            } else {
+                stmtp->addNextHere(new AstRelease{stmtp->fileline(), readEnLhsp});
+            }
+        }
         if (enValuep) {
             stmtp->addNextHere(new AstAssignForce{stmtp->fileline(), enLhsp, enValuep});
         } else {
@@ -3523,12 +5120,17 @@ class TristateVisitor final : public TristateBaseVisitor {
         iterateAndNextNull(lhsp);
         checkUnhandled(nodep);
     }
-    // Queue a force or release of an interface strength net for pairForceEnables, with the
-    // enable of a constant force value, which this pass lowers in place
+    // Queue a force or release of a net whose enable may be forced with it for
+    // pairForceEnables, with the enable of a constant force value, which this pass lowers in
+    // place
     void queueForceEnable(AstNodeStmt* stmtp) {
         AstAssignForce* const forcep = VN_CAST(stmtp, AssignForce);
         AstNodeExpr* const lhsp = forcep ? forcep->lhsp() : VN_AS(stmtp, Release)->lhsp();
-        if (!forcedStrengthNetRefp(lhsp)) return;
+        AstNodeVarRef* const refp = forceTargetRefp(lhsp);
+        if (!refp || !isForceOverrideNet(refp->varp())) return;
+        AstVar* const varp = refp->varp();
+        // The resolution of a net of this module drives its enable only if it exists by then
+        if (m_tgraph.isTristate(varp)) getCreateEnVarp(varp, false);
         // Of a value lowered here, only a constant's enable is exactly its z bits
         AstNodeExpr* enp = forcep ? VN_AS(forcep->rhsp()->user1p(), NodeExpr) : nullptr;
         if (enp) {
@@ -3551,20 +5153,64 @@ class TristateVisitor final : public TristateBaseVisitor {
             AstNodeStmt* const stmtp = pair.first;
             AstAssignForce* const forcep = VN_CAST(stmtp, AssignForce);
             AstNodeExpr* const lhsp = forcep ? forcep->lhsp() : VN_AS(stmtp, Release)->lhsp();
-            AstNodeVarRef* const refp = forcedStrengthNetRefp(lhsp);
+            AstNodeVarRef* const refp = forceTargetRefp(lhsp);
             AstNodeExpr* enp = pair.second;
+            AstVar* const varp = refp->varp();
+            // A net with no enable, as neither its module drives it high impedance nor any
+            // module reads its high impedance state, cannot hold a forced z
+            if (!isForcedEnableNet(varp)) {
+                // A z constant, lowered or in a task
+                const AstConst* const enConstp = VN_CAST(enp, Const);
+                const AstConst* const constp = forcep ? VN_CAST(forcep->rhsp(), Const) : nullptr;
+                if ((enConstp && !enConstp->num().isEqAllOnes())
+                    || (constp && constp->num().hasZ())) {
+                    stmtp->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Force of high impedance bits of a net with no"
+                                  " tristate driver or high impedance read: "
+                                      << refp->prettyNameQ());
+                }
+                if (enp) VL_DO_DANGLING(enp->deleteTree(), enp);
+                continue;
+            }
+            if (AstConst* const constp = forcep ? VN_CAST(forcep->rhsp(), Const) : nullptr) {
+                if (constp->num().hasZ()) {
+                    // A z constant in a task is not lowered yet; its z bits drive 0
+                    enp = getNonZConstp(constp);
+                    V3Number num{constp, constp->width()};
+                    num.opAnd(constp->num(), VN_AS(enp, Const)->num());
+                    constp->replaceWith(new AstConst{constp->fileline(), num});
+                    VL_DO_DANGLING(pushDeletep(constp), constp);
+                }
+            }
             if (forcep && !enp) enp = newForceValueEnp(forcep->rhsp(), lhsp);
             if (forcep && !enp) {
-                forcep->rhsp()->v3warn(E_UNSUPPORTED,
-                                       "Unsupported: Force of interface strength net with a "
-                                       "value that may be high impedance: "
-                                           << refp->prettyNameQ());
+                if (isIfaceStrengthNet(refp->varp())) {
+                    forcep->rhsp()->v3warn(E_UNSUPPORTED,
+                                           "Unsupported: Force of interface strength net with a "
+                                           "value that may be high impedance: "
+                                               << refp->prettyNameQ());
+                } else {
+                    forcep->rhsp()->v3warn(E_UNSUPPORTED,
+                                           "Unsupported: Force of tristate net with a value that "
+                                           "may be high impedance: "
+                                               << refp->prettyNameQ());
+                }
                 continue;
             }
             addForceEnable(stmtp, lhsp, refp, enp);
         }
     }
     void visit(AstAssignForce* nodep) override {
+        if (m_graphing) {
+            const AstVarRef* const rhsRefp = VN_CAST(nodep->rhsp(), VarRef);
+            const AstVarRef* const targetp = VN_CAST(forceTargetRefp(nodep->lhsp()), VarRef);
+            if (rhsRefp && rhsRefp->varp()->isInput() && m_varAux(rhsRefp->varp()).forceRhsReadEn
+                && targetp && !targetp->varp()->isIO() && isForceOverrideNet(targetp->varp())
+                && !hasUnresolvedWriter(targetp->varp())) {
+                // The force can introduce Z even if all normal drivers are always driven.
+                m_tgraph.setTristate(targetp->varp());
+            }
+        }
         iterateAndNextNull(nodep->rhsp());
         if (!m_graphing) queueForceEnable(nodep);
         visitForceLhs(nodep, nodep->lhsp());
@@ -3917,9 +5563,25 @@ class TristateVisitor final : public TristateBaseVisitor {
                                            // to have this.
                                            && !nodep->modVarp()->declDirection().isWritable());
             const bool resolveWritten = nodep->modVarp()->resolveWrittenInput();
-            const bool bufferInput = inDeclProcessing && !nodep->returnWrittenInput();
-            AstVar* inVarp = nullptr;  // Tristate variable connected to an input port
-            if (!nodep->exprp()) {  // No-connect; covert to empty connection
+            // A forced port and a plain wire it connects to are one net, see connectForcedInout
+            const AuxAstVar& portAux = m_varAux(nodep->modVarp());
+            AstVar* forceNetVarp = portAux.resolvedEnVarp ? forceNetp(nodep, m_modp) : nullptr;
+            if (forceNetVarp && nodep->modVarp()->declDirection() == VDirection::INOUT
+                && m_inoutPulledps.count(forceNetVarp)) {
+                forceNetVarp = nullptr;
+            }
+            // Prevent constant folding before the force-domain aliases resolve.
+            if (inDeclProcessing && forceNetVarp) {
+                m_tgraph.setTristate(forceNetVarp);
+                forceNetVarp->setForcedByCode();
+                getCreateEnVarp(forceNetVarp, false, m_modp)->setForcedByCode();
+            }
+            const bool unconnected = !nodep->exprp();
+            const bool bufferInput
+                = inDeclProcessing && !nodep->returnWrittenInput() && !forceNetVarp;
+            // Tristate variable connected to an input port
+            AstVar* inVarp = inDeclProcessing ? forceNetVarp : nullptr;
+            if (unconnected) {  // No-connect; covert to empty connection
                 UINFO(5, "Unconnected pin terminate " << nodep);
                 AstVar* const ucVarp = getCreateUnconnVarp(nodep, nodep->modVarp()->dtypep());
                 // We converted, so use declaration output state
@@ -3949,7 +5611,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             // enable of its connection. At the top the enable is driven externally.
             const bool inOnly = inVarp && !outModVarp && !m_modp->isTop();
             AstVar* const enVarp = inOnly
-                                       ? getCreateEnVarp(inVarp, false)
+                                       ? getCreateEnVarp(inVarp, false, m_modp)
                                        : new AstVar{nodep->fileline(), VVarType::MODULETEMP,
                                                     nodep->name() + "__en" + cvtToStr(m_unique++),
                                                     VFlagBitPacked{}, enModVarp->width()};
@@ -3969,6 +5631,11 @@ class TristateVisitor final : public TristateBaseVisitor {
             enpinp->modVarp(enModVarp);
             UINFO(9, "       newpin " << enpinp);
             enpinp->user2Or(U2_BOTH);  // don't iterate the pin later
+            if (inDeclProcessing && forceNetVarp) {
+                nodep->setForceNet();
+                enpinp->setForceNet();
+                ++m_statForceDomainPins;
+            }
             nodep->addNextHere(enpinp);
             if (!inOnly) m_modp->addStmtsp(enVarp);
             UINFOTREE(9, enpinp, "", "pin-ena");
@@ -4023,6 +5690,13 @@ class TristateVisitor final : public TristateBaseVisitor {
             const TristatePinVisitor visitor{nodep->exprp(), m_tgraph, false};
             if (nodep->modVarp()->declDirection().isOutput()) {
                 TristateStreamReadVisitor::apply(VN_AS(nodep->exprp(), NodeExpr));
+            }
+            if (nodep->modVarp()->declDirection() == VDirection::INOUT) {
+                if (portAux.resolvedEnVarp) {
+                    connectForcedInout(nodep, forceNetVarp, enVarp, unconnected);
+                } else if (portAux.inoutReadRelayp) {
+                    connectOrdinaryInoutRead(nodep, portAux.inoutReadRelayp, enVarp);
+                }
             }
             const AstNode* const inAssignp = V3Inst::pinReconnectSimple(
                 nodep, m_cellp, true);  // Note may change nodep->exprp()
@@ -4141,12 +5815,149 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         own.otherDriver = true;
     }
+    AstVarRef* newInoutPinEnRefp(const AstVarRef* refp) {
+        if (refp->classOrPackagep()) return newEnVarRefp(refp);
+        AstVar* const varp = refp->varp();
+        AstVar* const resolvedp = m_varAux(varp).resolvedEnVarp;
+        return new AstVarRef{refp->fileline(),
+                             resolvedp ? resolvedp : getCreateEnVarp(varp, false, m_modp),
+                             VAccess::READ};
+    }
+
+    // A downstream ordinary pin needs the resolved value of its upstream INOUT, not that
+    // port's outbound contribution. This relay is never a force-domain endpoint.
+    AstNodeExpr* getInoutReadRelayp(const AstVarRef* refp) {
+        AstVar* const varp = refp->varp();
+        AuxAstVar& aux = m_varAux(varp);
+        if (!varp->isInout() || aux.resolvedEnVarp) return nullptr;
+        if (m_modp->level() <= DESIGN_TOP_LEVEL) {
+            // No upstream enable: the drivers and pulls of this module resolve the net. A
+            // primary input carries no enable, but a nonzero data bit cannot be Z.
+            AstNodeExpr* const enp = newInoutPinEnRefp(refp);
+            m_inoutReadEnps.emplace_back(varp, enp);
+            return new AstOr{refp->fileline(), enp,
+                             new AstVarRef{refp->fileline(), varp, VAccess::READ}};
+        }
+        if (!aux.inoutReadRelayp) {
+            aux.inoutReadRelayp = new AstVar{varp->fileline(), VVarType::MODULETEMP,
+                                             varp->name() + "__VpinReadEn", varp};
+            aux.inoutReadRelayp->varType2In();
+            m_modp->addStmtsp(aux.inoutReadRelayp);
+        }
+        return new AstVarRef{refp->fileline(), aux.inoutReadRelayp, VAccess::READ};
+    }
+
+    // Read back the parent resolver's drive state with the same bit mapping as DATA.
+    // The child contribution is already included in that resolution.
+    AstNodeExpr* newInoutPinReadEnp(AstNodeExpr* exprp) {
+        FileLine* const flp = exprp->fileline();
+        if (VN_IS(exprp, NodeVarRef) && exprp->dtypep()->skipRefp()->isIntegralOrPacked()) {
+            if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
+                if (AstNodeExpr* const relayp = getInoutReadRelayp(refp)) return relayp;
+                AstNodeExpr* const enp = newInoutPinEnRefp(refp);
+                AstVar* const varp = refp->varp();
+                if (!varp->isIO()) m_inoutReadEnps.emplace_back(varp, enp);
+                return enp;
+            }
+            return getEnExprBasedOnOriginalp(exprp);
+        }
+        if (const AstSel* const selp = VN_CAST(exprp, Sel)) {
+            AstNodeExpr* const enp = newInoutPinReadEnp(selp->fromp());
+            return enp ? new AstSel{flp, enp, selp->lsbp()->cloneTreePure(false),
+                                    selp->widthConst()}
+                       : nullptr;
+        }
+        if (const AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+            AstNodeExpr* const lhsp = newInoutPinReadEnp(concatp->lhsp());
+            if (!lhsp) return nullptr;
+            if (AstNodeExpr* const rhsp = newInoutPinReadEnp(concatp->rhsp())) {
+                return new AstConcat{flp, lhsp, rhsp};
+            }
+            VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+        }
+        // Other connections, such as unpacked array elements, are unsupported tristate pins.
+        return nullptr;
+    }
+
+    // An eligible port and its whole local connection share DATA and resolved ENABLE aliases
+    // (IEEE 1800-2023 23.3.3.7). Otherwise lower the ordinary pin and defer any rejection until
+    // the force or release target is bound to a concrete instance.
+    void connectForcedInout(AstPin* pinp, AstVar* forceNetVarp, AstVar* enVarp, bool unconnected) {
+        const AuxAstVar& aux = m_varAux(pinp->modVarp());
+        AstVar* const readVarp = aux.resolvedEnVarp;
+        if (forceNetVarp) {
+            const AstVarRef* const actualp = VN_AS(pinp->exprp(), VarRef);
+            AstVarRef* const enRefp
+                = new AstVarRef{pinp->fileline(),
+                                getCreateEnVarp(forceNetVarp, false,
+                                                actualp->classOrPackagep() ? nullptr : m_modp),
+                                VAccess::READ};
+            addInoutReadEnPin(pinp, readVarp, enRefp)->setForceNet();
+            pinp->setForceNet();
+            ++m_statForceDomainPins;
+            return;
+        }
+
+        if (!unconnected) {
+            pinp->forcePin(VForcePin::UNSUPPORTED_CONNECTION);
+        } else if (aux.hasLocalInoutDriver || aux.pullp || !aux.bitPulls.empty()) {
+            pinp->forcePin(VForcePin::UNSUPPORTED_OPEN_DRIVER);
+        } else {
+            addInoutReadEnPin(pinp, readVarp, newAllZerosOrOnes(pinp->modVarp(), false));
+            return;
+        }
+        connectOrdinaryInoutRead(pinp, readVarp, enVarp);
+    }
+    void connectOrdinaryInoutRead(AstPin* pinp, AstVar* readVarp, AstVar* enVarp) {
+        const size_t firstEnable = m_inoutReadEnps.size();
+        AstNodeExpr* enp = newInoutPinReadEnp(VN_AS(pinp->exprp(), NodeExpr));
+        if (!enp) {
+            // A partially built expression was discarded. Its leaves must not be revisited.
+            m_inoutReadEnps.resize(firstEnable);
+            enp = new AstVarRef{pinp->fileline(), enVarp, VAccess::READ};
+        }
+        addInoutReadEnPin(pinp, readVarp, enp);
+    }
+    void addInoutReadPullMasks() {
+        // Materialize one effective read enable per pulled source in this module. Do not
+        // change the raw driver enable, which is also used for port contributions.
+        for (const auto& entry : m_inoutReadEnps) {
+            AuxAstVar& aux = m_varAux(entry.first);
+            if (!aux.pullp && aux.bitPulls.empty()) continue;
+            AstNodeExpr* const enp = entry.second;
+            FileLine* const flp = enp->fileline();
+            AstVar*& readEnp = aux.pullReadEnVarp;
+            if (!readEnp) {
+                readEnp = new AstVar{flp, VVarType::MODULETEMP,
+                                     "__VinoutReadEn" + cvtToStr(m_unique++), enp->dtypep()};
+                readEnp->isContinuously(true);
+                m_modp->addStmtsp(readEnp);
+                AstConst* const maskp = newAllZerosOrOnes(enp, aux.pullp != nullptr);
+                for (const auto& pull : aux.bitPulls) maskp->num().setBit(pull.first, 1);
+                AstAssignW* const assignp
+                    = new AstAssignW{flp, new AstVarRef{flp, readEnp, VAccess::WRITE},
+                                     new AstOr{flp, enp->cloneTreePure(false), maskp}};
+                m_modp->addStmtsp(new AstAlways{assignp});
+            }
+            enp->replaceWith(new AstVarRef{flp, readEnp, VAccess::READ});
+            VL_DO_DANGLING(pushDeletep(enp), enp);
+        }
+    }
+    AstPin* addInoutReadEnPin(AstPin* pinp, AstVar* enVarp, AstNodeExpr* enExprp) {
+        AstPin* const enPinp
+            = new AstPin{pinp->fileline(), pinp->pinNum(), enVarp->name(), enExprp};
+        enPinp->modVarp(enVarp);
+        enPinp->user2Or(U2_BOTH);  // Don't iterate the pin later
+        pinp->addNextHere(enPinp);
+        ++m_statReadEnPins;
+        return enPinp;
+    }
+
     void handleNodeVarRef(AstNodeVarRef* nodep) {
         UINFO(9, dbgState() << nodep);
         UASSERT_OBJ(nodep->varp(), nodep, "Unlinked");
-        // Force and release override all drivers of a resolved interface strength net rather
-        // than adding a driver (IEEE 1800-2023 10.6.2); V3Force lowers them later.
-        if (m_inForceLhs && isIfaceStrengthNet(nodep->varp())) return;
+        // V3Force lowers a force or release that overrides the drivers of a net
+        if (m_inForceLhs && isForceOverrideNet(nodep->varp())) return;
         if (m_graphing) {
             if (nodep->access().isWriteOrRW()) associateLogic(nodep, nodep->varp());
             if (nodep->access().isWriteOrRW() && VN_IS(nodep, VarXRef) && isIfaceNetLhs(nodep)) {
@@ -4254,15 +6065,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                        && m_tgraph.isTristate(nodep->varp())
                        // and in a position where it feeds upstream to another tristate
                        && m_tgraph.feedsTri(nodep)) {
-                // Then propagate the enable from the original variable
+                // Reads follow the resolved force domain, not an outbound contribution.
                 UINFO(9, "     Ref-to-tri " << nodep);
                 FileLine* const fl = nodep->fileline();
-                AstVar* const enVarp = getCreateEnVarp(nodep->varp(), false);
+                AstVar* const enVarp = getCreateForceEnVarp(nodep->varp());
                 if (AstVarXRef* const xrefp = VN_CAST(nodep, VarXRef)) {
                     nodep->user1p(newVarXRef(fl, enVarp, xrefp->dotted(), VAccess::READ,
                                              xrefp->inlinedDots()));
                 } else {
-                    nodep->user1p(newReadEnp(nodep, new AstVarRef{fl, enVarp, VAccess::READ}));
+                    nodep->user1p(newForcedReadEnp(
+                        nodep, newReadEnp(nodep, new AstVarRef{fl, enVarp, VAccess::READ})));
                 }
             }
         }
@@ -4293,13 +6105,19 @@ class TristateVisitor final : public TristateBaseVisitor {
                 m_varAux(nodep).ifaceTristate = true;
                 m_tgraph.setTristate(nodep);
             }
-            if (nodep->isInout() || nodep->resolveWrittenInput() || m_zInputs.count(nodep)) {
-                // Resolve local drivers of an input without making its value actual writable.
+            if (nodep->isInout() || nodep->resolveWrittenInput() || m_zInputs.count(nodep)
+                || (nodep->isInput() && m_varAux(nodep).forceRhsReadEn)) {
+                // Resolve local port drivers or read the incoming drive state for a force.
                 UINFO(9, "  setTristate-port " << nodep);
                 m_tgraph.setTristate(nodep);
             }
         } else {  // !graphing
             if (m_tgraph.isTristate(nodep)) {
+                // A hierarchical force also needs the local resolver to drive its enable.
+                if ((nodep->isForced() && !nodep->isIO() && isForceOverrideNet(nodep))
+                    || (m_varAux(nodep).forceRhsReadEn && !nodep->isIO())) {
+                    getCreateEnVarp(nodep, false, m_modp);
+                }
                 // nodep->isPulldown() || nodep->isPullup() handled in TristateGraphVisitor
                 m_tgraph.didProcess(nodep);
             } else if (m_varAux(nodep).caseEnBeforeGraph) {
@@ -4325,6 +6143,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         VL_RESTORER_CLEAR(m_lhsmap);
         VL_RESTORER_CLEAR(m_assigns);
         VL_RESTORER_CLEAR(m_valueReaders);
+        VL_RESTORER_CLEAR(m_inoutReadEnps);
         VL_RESTORER_CLEAR(m_wiredAssigns);
         VL_RESTORER_CLEAR(m_assignEnps);
         VL_RESTORER_CLEAR(m_proceduralEnables);
@@ -4357,7 +6176,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         mergeWiredNetsAssignments();
         // Remove all assignments not stronger than the strongest uniform constant
         removeAssignmentsNotStrongerThanUniformConstant();
-        // Use graph to find tristate signals
+        // Use graph to find tristate signals, including forwards of a prepared INOUT read.
+        propagateResolvedInoutReads(nodep);
         m_tgraph.graphWalk(nodep);
         markTristateValueAssigns(nodep);
 
@@ -4367,6 +6187,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
         // Build the LHS drivers map for this module
         iterateChildren(nodep);
+        addInoutReadPullMasks();
         // Insert new logic for all tristates
         insertTristates(nodep);
         insertProceduralEnableAssignments(nodep);
@@ -4380,8 +6201,12 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
 
     void visit(AstClass* nodep) override {
-        // Classes are not otherwise processed
-        if (!m_graphing) recordVifCaseEqs(nodep);
+        // Classes are not otherwise processed, but a force of a net there still needs its
+        // enable
+        if (m_graphing) return;
+        nodep->foreach([this](AstAssignForce* forcep) { queueForceEnable(forcep); });
+        nodep->foreach([this](AstRelease* relp) { queueForceEnable(relp); });
+        recordVifCaseEqs(nodep);
     }
     void visit(AstNodeFTask* nodep) override {
         // Functions are not otherwise processed, but a force of a strength net there still
@@ -5073,7 +6898,7 @@ class TristateVisitor final : public TristateBaseVisitor {
 
 public:
     // CONSTRUCTORS
-    explicit TristateVisitor(AstNetlist* netlistp) {
+    TristateVisitor(AstNetlist* netlistp, const V3TristateForcePorts& forcePorts) {
         m_tgraph.clearAndCheck();
         // Resolve an enable in the variable's own module even when its first observer is
         // a case comparison in a module processed later. Do not make ordinary variables
@@ -5147,20 +6972,100 @@ public:
                 }
             });
         });
-        // Process interface modules first, so an interface tristate net is recorded
-        // (AuxAstVar::ifaceTristate) before any module that drives it across hierarchy is
-        // graphed. A module driving such a net with a plain (non-Z) assign has no Z in its
-        // own graph to mark the net tristate, so without this its driver would be dropped.
-        // Collect only the interfaces (reverse declaration order to match the pass below).
+        // Interface identity must be known while force RHS connections are classified.
         std::vector<AstNodeModule*> ifacesp;
-        for (AstNode* const modp : netlistp->modulespList()) {
-            if (VN_IS(modp, Iface)) ifacesp.push_back(VN_AS(modp, NodeModule));
+        for (AstNode* const nodep : netlistp->modulespList()) {
+            AstIface* const ifacep = VN_CAST(nodep, Iface);
+            if (!ifacep) continue;
+            ifacesp.push_back(ifacep);
+            for (AstNode* const stmtp : ifacep->stmtspList()) {
+                if (AstVar* const varp = VN_CAST(stmtp, Var)) {
+                    m_varAux(varp).inIface = true;
+                    if (isStrengthGroupNet(varp)) m_varAux(varp).ifaceTristate = true;
+                }
+            }
         }
+        // Before any module is processed, give each forced port the enable of its connection,
+        // so every reader finds it
+        const bool haveForce = netlistp->exists([](const AstNode* nodep) {
+            return VN_IS(nodep, AssignForce) || VN_IS(nodep, Release);
+        });
+        TristateForcedInputVisitor::Eligible eligible
+            = haveForce ? TristateForcedInputVisitor::eligible(netlistp, &forcePorts)
+                        : TristateForcedInputVisitor::Eligible{};
+        m_inoutPulledps = std::move(eligible.pulledps);
+        m_remoteInoutps = std::move(eligible.remote.inoutps);
+        m_unresolvedWriterps = std::move(eligible.xrefWrittenps);
+        m_unresolvedWriterps.insert(eligible.aliasps.begin(), eligible.aliasps.end());
+        std::unordered_set<const AstVar*> inputps;
+        for (const AstVar* const varp : eligible.inputps) {
+            if (varp->isForced()) inputps.emplace(varp);
+        }
+        for (AstNode* const nodep : netlistp->modulespList()) {
+            if (!haveForce || VN_IS(nodep, Iface)) continue;
+            VL_RESTORER(m_modp);
+            m_modp = VN_AS(nodep, NodeModule);
+            for (AstNode* const stmtp : m_modp->stmtspList()) {
+                if (AstVar* const varp = VN_CAST(stmtp, Var)) createResolvedEnVarp(varp, inputps);
+            }
+        }
+        // Seed read demand only for force targets that use the RHS drive state.
+        std::vector<AstVar*> inputReadps;
+        const std::unordered_set<const AstVar*>& aliasps = eligible.aliasps;
+        for (AstNode* const nodep : netlistp->modulespList()) {
+            if (!haveForce || VN_IS(nodep, Iface)) continue;
+            VL_RESTORER(m_modp);
+            m_modp = VN_AS(nodep, NodeModule);
+            m_modp->foreach(
+                [this, &eligible, &aliasps, &inputReadps](const AstAssignForce* forcep) {
+                    AstNodeVarRef* const targetp = forceTargetRefp(forcep->lhsp());
+                    if (!targetp || !isForceOverrideNet(targetp->varp())) return;
+                    const AstVarRef* const rhsRefp = VN_CAST(forcep->rhsp(), VarRef);
+                    if (rhsRefp && rhsRefp->dtypep()->skipRefp()->isFourstate()
+                        && eligible.rhsInputps.count(rhsRefp->varp())
+                        && !hasUnresolvedWriter(targetp->varp())) {
+                        inputReadps.push_back(rhsRefp->varp());
+                    }
+                    if (const AstNodeVarRef* const refp = forceRhsRefp(forcep->rhsp())) {
+                        AstVar* const varp = refp->varp();
+                        if (varp->isNet() && !varp->isIO() && !varp->isFuncLocalSticky()
+                            && !varp->isForced() && !varp->isForceable() && !aliasps.count(varp)) {
+                            m_varAux(varp).forceRhsReadEn = true;
+                        }
+                    }
+                });
+        }
+        // Walk upstream once per demanded input, then create enable ports in declaration order.
+        for (size_t index = 0; index < inputReadps.size(); ++index) {
+            AstVar* const varp = inputReadps[index];
+            if (m_varAux(varp).forceRhsReadEn) continue;
+            m_varAux(varp).forceRhsReadEn = true;
+            const auto it = eligible.rhsInputActualps.find(varp);
+            if (it != eligible.rhsInputActualps.end()) {
+                inputReadps.insert(inputReadps.end(), it->second.begin(), it->second.end());
+            }
+        }
+        for (AstNode* const nodep : netlistp->modulespList()) {
+            VL_RESTORER(m_modp);
+            m_modp = VN_AS(nodep, NodeModule);
+            for (AstNode* const stmtp : m_modp->stmtspList()) {
+                AstVar* const varp = VN_CAST(stmtp, Var);
+                if (varp && varp->isInput() && m_varAux(varp).forceRhsReadEn) {
+                    getCreateEnVarp(varp, false, m_modp);
+                }
+            }
+        }
+        // Process interfaces first, in reverse declaration order, before their external drivers.
         for (auto it = ifacesp.rbegin(); it != ifacesp.rend(); ++it) iterate(*it);
         m_processedIfaces = true;
         // Then the rest in the historical order; interfaces are skipped (already done).
         iterateChildrenBackwardsConst(netlistp);
 
+        for (const auto& pair : m_forcedPullMasks) {
+            const AuxAstVar& aux = m_varAux(pair.first);
+            if (aux.pullp) pair.second->num().setAllBits1();
+            for (const auto& pull : aux.bitPulls) pair.second->num().setBit(pull.first, 1);
+        }
         pairForceEnables();
         // Combine interface tristate contributions after all modules processed
         combineIfaceContribs();
@@ -5187,14 +7092,28 @@ public:
                          m_statIfaceOwnContribs);
         V3Stats::addStat("Tristate, Interface enables compared", m_statIfaceCaseEnables);
         V3Stats::addStat("Tristate, Select drivers sharing variables", m_statSharedDrivers);
+        V3Stats::addStat("Tristate, Force domain pins", m_statForceDomainPins);
+        V3Stats::addStat("Tristate, INOUT read enable pins", m_statReadEnPins);
     }
 };
 
 //######################################################################
 // Tristate class functions
 
-void V3Tristate::tristateAll(AstNetlist* nodep) {
+void V3Tristate::prepareForcePorts(AstNetlist* nodep, V3TristateForcePorts& forcePorts) {
+    // Without a forced port, no port is kept off force domains
+    forcePorts = V3TristateForcePorts{};
+    if (!nodep->exists([](const AstVar* varp) {
+            return varp->isIO() && varp->isForced() && !varp->isForceable()
+                   && !varp->isFuncLocalSticky();
+        })) {
+        return;
+    }
+    TristatePrepareForceVisitor::apply(nodep, forcePorts);
+}
+
+void V3Tristate::tristateAll(AstNetlist* nodep, const V3TristateForcePorts& forcePorts) {
     UINFO(2, __FUNCTION__ << ":");
-    { TristateVisitor{nodep}; }  // Destruct before checking
+    { TristateVisitor{nodep, forcePorts}; }  // Destruct before checking
     V3Global::dumpCheckGlobalTree("tristate", 0, dumpTreeEitherLevel() >= 3);
 }
