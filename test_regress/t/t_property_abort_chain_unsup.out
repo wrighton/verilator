@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_property_abort_chain_unsup.v:12:5: Unsupported: abort property operator over a property of several ticks through a named property or the clock of its procedure.
+                                                         : ... note: In instance 't'
+   12 |     sync_reject_on (r) (b [-> 1]);
+      |     ^~~~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_abort_chain_unsup.v:20:42: Unsupported: abort property operator over a property of several ticks through a named property or the clock of its procedure.
+                                                          : ... note: In instance 't'
+   20 |   always @(posedge clk) assert property (accept_on (r) (a ##1 b));
+      |                                          ^~~~~~~~~
+%Error: Exiting due to
