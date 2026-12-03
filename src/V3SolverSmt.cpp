@@ -14054,6 +14054,15 @@ class SolverSmtLowering final : public V3SolverLowering {
                     pinsp, newPinp(fieldFmt, fieldFmt,
                                    new AstMemberRef{fl, elemp->cloneTree(false), memberVarp}));
             });
+            // And its arrays, and the fields of the objects it holds, at any depth, as registered
+            // by the constraints reading them, under the element's name (see
+            // VlRandomizer::pin_frozen_prefix)
+            AstCMethodHard* const prefixPinp = new AstCMethodHard{
+                fl, new AstVarRef{fl, VN_AS(genp->user2p(), NodeModule), genp, VAccess::READWRITE},
+                VCMethod::RANDOMIZER_PIN_FROZEN_PREFIX,
+                new AstSFormatF{fl, elemFmt, false, offsetp->cloneTree(false)}};
+            prefixPinp->dtypeSetVoid();
+            pinsp = AstNode::addNextNull(pinsp, prefixPinp->makeStmt());
             pinsp
                 = new AstIf{fl, new AstNeq{fl, elemp, new AstConst{fl, AstConst::Null{}}}, pinsp};
         } else {
@@ -16569,10 +16578,26 @@ class SolverSmtLowering final : public V3SolverLowering {
             namep->dtypeSetString();
             return namep;
         };
+        // Of an element not null, and whose own rand_mode, if the array has them, is on (IEEE
+        // 1800-2023 18.8)
+        AstVar* const elemModeVarp = m_elemModes.modeVarp(arrVarp);
         const auto newNonNullp = [&]() {
-            AstNodeExpr* const nonNullp
-                = new AstNeq{fl, elemAtp(), new AstConst{fl, AstConst::Null{}}};
+            AstNodeExpr* nonNullp = new AstNeq{fl, elemAtp(), new AstConst{fl, AstConst::Null{}}};
             nonNullp->dtypeSetBit();
+            if (elemModeVarp) {
+                AstNodeExpr* const modesp
+                    = prefix.objp ? newPathRefp(fl, prefix, elemModeVarp)
+                                  : new AstVarRef{fl, VN_AS(elemModeVarp->user2p(), NodeModule),
+                                                  elemModeVarp, VAccess::READ};
+                AstNodeExpr* const offsetp = RandomizeUtil::newElemOffsetp(
+                    fl, arrDtp, new AstVarRef{fl, idxVarp, VAccess::READ});
+                AstNodeExpr* const onp
+                    = new AstNot{fl, RandomizeUtil::newElemModeOffp(modesp, offsetp)};
+                onp->dtypeSetBit();
+                VL_DO_DANGLING(offsetp->deleteTree(), offsetp);
+                nonNullp = new AstLogAnd{fl, nonNullp, onp};
+                nonNullp->dtypeSetBit();
+            }
             return nonNullp;
         };
         AstNodeStmt* stmtsp = nullptr;
