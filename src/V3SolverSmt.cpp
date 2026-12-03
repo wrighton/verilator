@@ -2565,19 +2565,24 @@ private:
             || selDtp->declRange().right() != shaper.dims[0]->declRange().right()) {
             return false;
         }
-        // Read by no other conditional, nor otherwise than counted, nor of a rand_mode
-        for (AstVar* const varp : {shaper.arrVarp, shaper.selVarp}) {
-            const auto it = coupling.conditionals.find(varp);
-            const RandomizeMode rmode = {.asUQuad = varp->user1()};
-            if (coupling.elemCoupled.count(varp) || it == coupling.conditionals.end()
-                || it->second.size() != 1 || !it->second.count(shaper.ifp) || rmode.usesMode
-                || (coupling.elemModesp && coupling.elemModesp->hasModes(varp))) {
-                return false;
-            }
-        }
         const auto distsIt = coupling.elemDists.find(shaper.selVarp);
         const int dists = distsIt == coupling.elemDists.end() ? 0 : distsIt->second;
         shaper.drawn = dists == 1;
+        // Read by no other conditional, nor otherwise than counted, nor of a rand_mode; but a
+        // selector its dist draws may be constrained otherwise too, as the dist draws it among
+        // the values all the constraints in force allow (IEEE 1800-2023 18.5.3)
+        for (AstVar* const varp : {shaper.arrVarp, shaper.selVarp}) {
+            const RandomizeMode rmode = {.asUQuad = varp->user1()};
+            if (rmode.usesMode || (coupling.elemModesp && coupling.elemModesp->hasModes(varp))) {
+                return false;
+            }
+            if (varp == shaper.selVarp && shaper.drawn) continue;
+            const auto it = coupling.conditionals.find(varp);
+            if (coupling.elemCoupled.count(varp) || it == coupling.conditionals.end()
+                || it->second.size() != 1 || !it->second.count(shaper.ifp)) {
+                return false;
+            }
+        }
         return !coupling.elemDists.count(shaper.arrVarp) && dists <= 1
                && (!shaper.drawn || !decided || shaper.selVarp->solverScalar())
                && (shaper.drawn || !selEnum);
@@ -2719,12 +2724,13 @@ private:
     // (IEEE 1800-2023 18.5.9), of the selector its dist draws if it has one. Only where those
     // ranges count the solutions: neither array is read by another conditional, nor other than
     // as its element of each iteration of a foreach over it, alone, in a hard constraint
-    // described for spreading or a dist of the selector's (see SpreadCoupling), nor has a
-    // rand_mode; neither is an enum but a drawn selector, which is one declared element by
-    // element (see SolverScalarArrayVisitor). A condition reading a foreach index is not of
-    // such a chain. Else nullptr: its terms are spread as others are. With no genp, nullptr,
-    // and into acceptedp only whether it is such a chain, for a selector not yet declared or
-    // not element by element (see rowShape).
+    // described for spreading or a dist of the selector's (see SpreadCoupling), but a drawn
+    // selector, which may be constrained otherwise too, nor has a rand_mode; neither is an enum
+    // but a drawn selector, which is one declared element by element (see
+    // SolverScalarArrayVisitor). A condition reading a foreach index is not of such a chain. Else
+    // nullptr: its terms are spread as others are. With no genp, nullptr, and into acceptedp only
+    // whether it is such a chain, for a selector not yet declared or not element by element (see
+    // rowShape).
     static AstNodeStmt* buildRowSpread(AstConstraintForeach* foreachp, AstVar* genp,
                                        V3UniqueNames& names, const SpreadCoupling& coupling,
                                        bool* acceptedp = nullptr) {
