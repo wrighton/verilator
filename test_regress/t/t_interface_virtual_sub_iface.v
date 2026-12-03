@@ -76,7 +76,8 @@ module t;
   arr_if #(3) arr_inst3 ();
   virtual arr_if #(3) arr3_vif;
   virtual arr_if arr_vifs[2];
-  virtual arr_if arr_vif;
+  // Not null when the process below first evaluates its event control
+  virtual arr_if arr_vif = arr_inst;
   virtual arr_if.mp arr_mp_vif;
   virtual leaf_if leaf_vif;
   virtual leaf_if leaf_vifs[2];
