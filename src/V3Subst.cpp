@@ -271,9 +271,11 @@ class SubstVisitor final : public VNVisitor {
     void substitute(AstNode* nodep, AstNodeExpr* substp) {
         AstNodeExpr* newp = substp->backp() ? substp->cloneTreePure(true) : substp;
         // A substitution must not change the width the consumer was built for, e.g. a
-        // whole word substituted for a narrower word select made by V3Expand. CCast can
-        // only express the non-wide C types.
-        if (newp->width() != nodep->width() && !newp->isWide() && !nodep->isWide()) {
+        // whole word substituted for a narrower word select made by V3Expand, nor the
+        // minimum width of an expression whose value depends on it, e.g. a string
+        // converted to a narrow integral. CCast can only express the non-wide C types.
+        if ((newp->width() != nodep->width() || newp->widthMin() != nodep->widthMin())
+            && !newp->isWide() && !nodep->isWide()) {
             newp = new AstCCast{newp->fileline(), newp, nodep};
         }
         newp->dtypeFrom(nodep);
