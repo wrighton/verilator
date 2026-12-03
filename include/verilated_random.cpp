@@ -3783,6 +3783,13 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         if (it != unguarded.end() && it->second.width == width) return it->second.ranges;
         return FastRanges{{0, VL_MASK_Q(width), 1, 1}};
     };
+    // The dist of each variable dists constrain, if one (see fast_dist_pick), else nullptr
+    std::unordered_map<const void*, const FastConstraint*> dists;
+    for (const FastConstraint& constraint : m_fastConstraints) {
+        if (!constraint.isDist) continue;
+        const auto pair = dists.emplace(constraint.datap, &constraint);
+        if (!pair.second) pair.first->second = nullptr;
+    }
     for (size_t begin = 0; begin < m_spreadGuards.size();) {
         size_t end = begin + 1;
         while (end < m_spreadGuards.size() && !m_spreadGuards[end].chainStart) ++end;
@@ -3804,6 +3811,21 @@ void VlRandomizerState::drawGuards(VlRNG& rngr, const std::vector<PinTerm>& term
         if (!selp || !single || widthIt == scalarWidths.end() || widthIt->second != selp->width
             || selp->width == VL_QUADSIZE || tiedr.count(selp->datap)) {
             // Else no branch is taken, and none of its targets applies
+            begin = end;
+            continue;
+        }
+        // A selector with a dist of its own takes the value the dist drew (see fast_dist_pick),
+        // so each branch is taken as often as the dist's weights give (IEEE 1800-2023
+        // 18.5.3), not by the shares; with no single draw recorded, no branch is taken
+        const auto distIt = dists.find(selp->datap);
+        if (distIt != dists.end()) {
+            const FastConstraint* const distp = distIt->second;
+            if (distp && distp->hasProposal && distp->viewWidth == selp->width
+                && distp->isSigned == selp->isSigned) {
+                tiedr[selp->datap] = selp->isSigned
+                                         ? distp->proposal ^ (QData{1} << (selp->width - 1))
+                                         : distp->proposal;
+            }
             begin = end;
             continue;
         }
