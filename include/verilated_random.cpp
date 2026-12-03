@@ -72,11 +72,12 @@ static constexpr int modelWholeRead = 64;
 static constexpr int diversityLayerTerms = 8;
 // Softs past which their relaxation tries to drop at once those that conflict with the
 // constraints and the softs kept (see dropConflicting), rather than each alone in checks
-// deep in the scopes kept; the checks it tries that in; and the share, one in so many, of
-// the softs the model leaves found to fit after all, past which it stops trying, as then
-// few would be dropped
+// deep in the scopes kept; the checks it tries that in, two, as each of many softs is of
+// a check of all those left, and one that sets aside few rarely is followed by one that
+// drops them; and the share, one in so many, of the softs the model leaves found to fit
+// after all, past which it stops trying, as then few would be dropped
 static constexpr size_t softModelMin = 64;
-static constexpr int softModelRounds = 16;
+static constexpr int softModelRounds = 2;
 static constexpr size_t softModelFitShare = 8;
 // Resource limit of each spreading check, in the solver's own units (SMT-LIB 2.6
 // :reproducible-resource-limit): diversityCheckLimit, plus diversityCheckLimitSquare times
@@ -4168,6 +4169,19 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     std::transform(m_distPicks.rbegin(), m_distPicks.rend(), std::back_inserter(softps),
                    addressOf);
     bool dropTried = softps.size() < softModelMin;
+    // Of many softs, each is named once, so that the checks below and those of
+    // dropConflicting, and the reads of which hold, send its name rather than its text,
+    // which may be long, each time; a name is a function of no arguments, as SMT-LIB defines
+    std::vector<std::string> names;
+    if (!dropTried) {
+        const std::string prefix = "__Vsoft" + std::to_string(m_softNamings++) + '_';
+        names.reserve(softps.size());
+        for (size_t i = 0; i < softps.size(); ++i) {
+            names.push_back(prefix + std::to_string(i));
+            os << "(define-fun " << names.back() << " () (_ BitVec 1) " << *softps[i] << ")\n";
+        }
+        for (size_t i = 0; i < softps.size(); ++i) softps[i] = &names[i];
+    }
     size_t chunk = softps.size();  // First try all of them
     size_t conflictEnd = 0;  // End of the last conflicting chunk, whose rest still conflicts
     for (size_t done = 0; done < softps.size();) {
