@@ -94,6 +94,7 @@ module t;
       `checkd(over(h, 1), 0);
       if (h.r[0].f.w[0] >= 1000) ++freed;
     end
+    `checkd(freed > 5, 1'b1);
     h.r[0].f.c_w.constraint_mode(1);
     repeat (10) begin
       res = h.randomize();
