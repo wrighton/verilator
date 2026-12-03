@@ -230,6 +230,61 @@ class RandSequenceVisitor final : public VNVisitor {
         return stmtsp;
     }
 
+    static bool prodMayLeave(const AstRSProd* prodp,
+                             std::unordered_set<const AstRSProd*>& visited) {
+        if (!visited.emplace(prodp).second) return false;
+        return prodp->rulesp()->existsAndNext([&](const AstNode* nodep) {
+            if (VN_IS(nodep, RSBreak) || VN_IS(nodep, RSReturn) || VN_IS(nodep, JumpGo))
+                return true;
+            const AstRSProdItem* const itemp = VN_CAST(nodep, RSProdItem);
+            return itemp && itemp->prodp() && itemp->prodp()->rulesp()
+                   && prodMayLeave(itemp->prodp(), visited);
+        });
+    }
+
+    static std::deque<AstNodeStmt*> ruleProds(const AstRSRule* rulep) {
+        std::deque<AstNodeStmt*> stmts;
+        for (AstNodeStmt* const stmtp : rulep->prodlistsp()->prodspList()) stmts.push_back(stmtp);
+        return stmts;
+    }
+
+    static AstNodeStmt* newJoinAltPick(FileLine* fl, const AstRSProd* prodp, AstVar* altVarp,
+                                       AstVar* nleftVarp) {
+        AstNodeStmt* const newp = new AstAssign{fl, new AstVarRef{fl, nleftVarp, VAccess::WRITE},
+                                                new AstConst{fl, AstConst::WidthedValue{}, 32, 0}};
+        AstRandCase* const randcasep = new AstRandCase{fl, nullptr};
+        uint32_t alt = 0;
+        for (const AstRSRule* const rulep : prodp->rulespList()) {
+            const uint32_t n = static_cast<uint32_t>(ruleProds(rulep).size());
+            AstNodeStmt* const stmtsp
+                = new AstAssign{fl, new AstVarRef{fl, altVarp, VAccess::WRITE},
+                                new AstConst{fl, AstConst::WidthedValue{}, 32, alt++}};
+            stmtsp->addNext(new AstAssign{fl, new AstVarRef{fl, nleftVarp, VAccess::WRITE},
+                                          new AstConst{fl, AstConst::WidthedValue{}, 32, n}});
+            AstNodeExpr* const weightp = rulep->weightp() ? rulep->weightp()->cloneTree(false)
+                                                          : new AstConst{rulep->fileline(), 1};
+            randcasep->addItemsp(new AstCaseItem{rulep->fileline(), weightp, stmtsp});
+        }
+        newp->addNext(randcasep);
+        return newp;
+    }
+
+    static void addJoinItems(FileLine* fl, AstIf* ifp, AstVar* nleftVarp,
+                             const std::deque<AstNodeStmt*>& stmts) {
+        // "switch (number left in the list) {"
+        //     "case 2 / * N(a)  * /: {statement}; break;"
+        //     "case 1 / * N(a) - 1 * /: {statement}; break;"
+        uint32_t j = static_cast<uint32_t>(stmts.size());
+        for (AstNodeStmt* iprodp : stmts) {
+            ifp->addThensp(
+                new AstIf{fl,
+                          new AstEq{fl, new AstConst{fl, AstConst::WidthedValue{}, 32, j},
+                                    new AstVarRef{fl, nleftVarp, VAccess::READ}},
+                          iprodp->cloneTree(false)});
+            --j;
+        }
+    }
+
     AstNodeStmt* newProdRandJoin(AstRSProd* /*prodp*/, AstRSProdList* prodlistp) {
         // For weight == 1.0 longer sequence (favor stay in a)
         // For weight == 0.0 shorter squence (favor change a/b)
@@ -276,6 +331,7 @@ class RandSequenceVisitor final : public VNVisitor {
         // "int _Vjoin_nleft_0 = N(items);"  // N(a) Number left to generate in list 0, starts at
         // N(list0)
         std::deque<AstVar*> nleftVarps;
+        std::unordered_map<AstRSProdItem*, AstVar*> altVarps;
         int i = 0;
         for (AstRSProdItem* proditemp : lists) {
             // 'rand join arule arule arule' is legal, so need numbered, not non-unique named
@@ -287,6 +343,21 @@ class RandSequenceVisitor final : public VNVisitor {
             m_breakVarp->addNextHere(varp);  // Add to function top, not newp
             nleftVarps.push_back(varp);
 
+            // Pick one alternative (IEEE 1800-2023 18.17.5); not with arguments, break or return
+            const AstRSProd* const subProdp = proditemp->prodp();
+            std::unordered_set<const AstRSProd*> visited;
+            if (subProdp && subProdp->rulesp() && subProdp->rulesp()->nextp()
+                && !subProdp->portsp() && !prodMayLeave(subProdp, visited)) {
+                AstVar* const altVarp
+                    = new AstVar{fl, VVarType::VAR, "_Vjoin_alt_" + std::to_string(i - 1),
+                                 VFlagBitPacked{}, 32};
+                altVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                altVarp->funcLocal(true);
+                m_breakVarp->addNextHere(altVarp);
+                altVarps.emplace(proditemp, altVarp);
+                newp = AstNode::addNext(newp, newJoinAltPick(fl, subProdp, altVarp, varp));
+                continue;
+            }
             newp = AstNode::addNext(
                 newp,
                 new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE},
@@ -403,17 +474,20 @@ class RandSequenceVisitor final : public VNVisitor {
                         nullptr, nullptr};
                     ifp->addThensp(jIfp);
                     {
-                        // "switch (_Vjoin_nleft_0) {"
-                        //     "case 2 / * N(a)  * /: {statement}; break;"
-                        //     "case 1 / * N(a) - 1 * /: {statement}; break;"
-                        uint32_t j = static_cast<uint32_t>(listStmts[proditemp].size());
-                        for (AstNodeStmt* iprodp : listStmts[proditemp]) {
-                            jIfp->addThensp(new AstIf{
-                                fl,
-                                new AstEq{fl, new AstConst{fl, AstConst::WidthedValue{}, 32, j},
-                                          new AstVarRef{fl, nleftVarps[i], VAccess::READ}},
-                                iprodp->cloneTree(false)});
-                            --j;
+                        const auto altIt = altVarps.find(proditemp);
+                        if (altIt == altVarps.end()) {
+                            addJoinItems(fl, jIfp, nleftVarps[i], listStmts[proditemp]);
+                        } else {
+                            uint32_t alt = 0;
+                            for (const AstRSRule* const rulep : proditemp->prodp()->rulespList()) {
+                                AstIf* const altIfp = new AstIf{
+                                    fl,
+                                    new AstEq{
+                                        fl, new AstConst{fl, AstConst::WidthedValue{}, 32, alt++},
+                                        new AstVarRef{fl, altIt->second, VAccess::READ}}};
+                                addJoinItems(fl, altIfp, nleftVarps[i], ruleProds(rulep));
+                                jIfp->addThensp(altIfp);
+                            }
                         }
 
                         // "--_Vjoin_nleft_0;"
