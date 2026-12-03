@@ -1,0 +1,17 @@
+%Error: t/t_gen_missing_xref_scope_bad.v:21:21: Can't find definition of variable/method: 'nosuch_m'
+   21 |         return this.nosuch_m + super.nosuch_s;
+      |                     ^~~~~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_gen_missing_xref_scope_bad.v:21:38: Can't find definition of variable/method: 'nosuch_s'
+   21 |         return this.nosuch_m + super.nosuch_s;
+      |                                      ^~~~~~~~
+%Error: t/t_gen_missing_xref_scope_bad.v:25:19: Can't find definition of scope/variable/func: 'nosuch_p'
+   25 |       seen = pkg::nosuch_p;
+      |                   ^~~~~~~~
+%Error: t/t_gen_missing_xref_scope_bad.v:26:15: Can't find definition of block/task: 'nosuch'
+   26 |       disable nosuch.blk;
+      |               ^~~~~~
+%Error: t/t_gen_missing_xref_scope_bad.v:26:22: Can't find definition of block/task: 'blk'
+   26 |       disable nosuch.blk;
+      |                      ^~~
+%Error: Exiting due to
