@@ -13413,17 +13413,26 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
         AstNodeExpr* valuep = newPieceValue(distp, pieces.front());
         if (pieces.size() > 1) {
-            AstNodeExpr* const rand64p = new AstRand{fl, nullptr, false};
-            rand64p->dtypeSetUInt64();
-            AstNodeExpr* const totalp = new AstAdd{fl, pieces[0].countp->cloneTreePure(false),
-                                                   pieces[1].countp->cloneTreePure(false)};
+            const auto newRandp = [fl]() {
+                AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+                randp->dtypeSetUInt64();
+                return randp;
+            };
+            const auto newTotalp = [&]() {
+                return new AstAdd{fl, pieces[0].countp->cloneTreePure(false),
+                                  pieces[1].countp->cloneTreePure(false)};
+            };
             // A count may be constant
             FileLine* const countFl = new FileLine{fl};
             countFl->modifyWarnOff(V3ErrorCode::UNSIGNED, true);
             countFl->modifyWarnOff(V3ErrorCode::CMPCONST, true);
+            // A draw below the values of both pieces, of all 64 random bits for 2^64 values,
+            // whose count wraps to 0 in 64 bits
+            AstNodeExpr* const drawp = new AstCond{
+                fl, new AstEq{countFl, newTotalp(), new AstConst{fl, AstConst::Unsized64{}, 0}},
+                newRandp(), new AstModDiv{fl, newRandp(), newTotalp()}};
             valuep = new AstCond{fl,
-                                 new AstLt{countFl, new AstModDiv{fl, rand64p, totalp},
-                                           pieces[0].countp->cloneTreePure(false)},
+                                 new AstLt{countFl, drawp, pieces[0].countp->cloneTreePure(false)},
                                  valuep, newPieceValue(distp, pieces[1])};
         }
         const auto fastIt = m_fastDistGens.find(distp);
