@@ -2595,6 +2595,57 @@ void VlRandomizerState::nativeFill(VlRNG& rngr) {
     }
 }
 
+// Set bits lsb to lsb + width - 1 of the variable of varWidth bits at datap to random values
+static void fillRandomBits(VlRNG& rngr, void* datap, int varWidth, int lsb, int width) {
+    if (varWidth <= VL_QUADSIZE) {
+        const QData mask = VL_MASK_Q(width) << lsb;
+        const QData bits = (VL_RANDOM_RNG_Q(rngr) << lsb) & mask;
+        if (varWidth <= VL_BYTESIZE) {
+            CData& valuer = *static_cast<CData*>(datap);
+            valuer = static_cast<CData>((valuer & ~mask) | bits);
+        } else if (varWidth <= VL_SHORTSIZE) {
+            SData& valuer = *static_cast<SData*>(datap);
+            valuer = static_cast<SData>((valuer & ~mask) | bits);
+        } else if (varWidth <= VL_IDATASIZE) {
+            IData& valuer = *static_cast<IData*>(datap);
+            valuer = static_cast<IData>((valuer & ~mask) | bits);
+        } else {
+            QData& valuer = *static_cast<QData*>(datap);
+            valuer = (valuer & ~mask) | bits;
+        }
+        return;
+    }
+    EData* const wordsp = static_cast<EData*>(datap);
+    for (int word = VL_BITWORD_E(lsb); word <= VL_BITWORD_E(lsb + width - 1); ++word) {
+        const int wordLsb = word * VL_EDATASIZE;
+        const int lo = std::max(lsb, wordLsb) - wordLsb;
+        const int hi = std::min(lsb + width, wordLsb + VL_EDATASIZE) - wordLsb;
+        const EData mask = VL_MASK_E(hi - lo) << lo;
+        wordsp[word] = (wordsp[word] & ~mask) | (VL_RANDOM_RNG_I(rngr) & mask);
+    }
+}
+
+// The bits no constraint reads are in no solver assertion, so any value of them is a
+// solution's whatever the values of the others: they are given uniform random values (IEEE
+// 1800-2023 18.5.9), as the spreading of the solution's values may not reach them within its
+// checks
+void VlRandomizerState::freeFill(VlRNG& rngr) {
+    for (const auto& entry : m_freeBits) {
+        const auto it = m_vars.find(entry.first);
+        if (it == m_vars.end()) continue;
+        const VlRandomVar& var = *it->second;
+        // Not of a variable the solve keeps, nor whose values the runtime restricts
+        if (var.dimension() || isFrozenVar(entry.first, var) || m_randcVarNames.count(entry.first)
+            || m_sizeVars.count(entry.first) || m_enumDomains.count(entry.first)) {
+            continue;
+        }
+        keepRoundValues(var);
+        for (const auto& range : entry.second) {
+            fillRandomBits(rngr, var.datap(0), var.width(), range.first, range.second);
+        }
+    }
+}
+
 bool VlRandomizerState::nativeCheck() const {
     for (const void* const keyp : m_nativeOrder) {
         const NativeArray& array = m_nativeArrays.at(keyp);
@@ -2691,7 +2742,10 @@ bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const 
     } else if (!nextSolve(rngr, checkOnly, sizeSolve)) {
         return false;
     }
-    if (!checkOnly && !sizeSolve) nativeFill(rngr);
+    if (!checkOnly && !sizeSolve) {
+        nativeFill(rngr);
+        freeFill(rngr);
+    }
     return true;
 }
 
@@ -6289,6 +6343,11 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     for (const auto& pin : from.m_frozenPins) {
         m_frozenPins.emplace_back(renamedVar(renames, pin.first), letBegin + pin.second + letEnd);
     }
+    for (const auto& entry : from.m_freeBits) {
+        for (const auto& range : entry.second) {
+            freeBits(renamedVar(renames, entry.first), range.first, range.second);
+        }
+    }
     // Arrays whose elements are to be distinct, under keys of their own here, above those the
     // holder's own constraints use
     uint32_t key = std::max(m_uniqueArrays.empty() ? 0 : m_uniqueArrays.rbegin()->first + 1,
@@ -6642,6 +6701,7 @@ void VlRandomizerState::clearAll() {
     m_fastDisabled = false;
     clearConstraints();
     m_vars.clear();
+    m_freeBits.clear();
     m_enumDomains.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
