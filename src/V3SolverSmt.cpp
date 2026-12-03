@@ -14528,7 +14528,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             // A weight is evaluated, not solved, so is checked here
             if (!checkTwoState(ditemp->weightp())) continue;
             const AstConst* const weightp = VN_CAST(ditemp->weightp(), Const);
-            if (weightp && weightp->toUQuad() == 0) continue;
+            if (weightp && weightp->num().isEqZero()) continue;
             std::vector<DistPiece> pieces = newDistPieces(distp, ditemp->rangep());
             int bits = weightp ? weightp->num().mostSetBitP1() : ditemp->weightp()->width();
             // A count wider than 64 bits already counts the values written (newDistPieces)
