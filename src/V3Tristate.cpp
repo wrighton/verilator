@@ -2088,6 +2088,8 @@ class TristateVisitor final : public TristateBaseVisitor {
     // Input ports an instance connects to a constant with Z bits. Tristate in their module,
     // with only an enable input from the connections (see visit(AstPin)).
     std::unordered_set<const AstVar*> m_zInputs;
+    // Wired-AND nets an input of m_zInputs drives, tristate so a z of the input is resolved
+    std::unordered_set<const AstVar*> m_zInputWiredps;
 
     // V3LinkLevel puts the wrapper at level 1 and the wrapped design tops at level 2. These
     // retain their primary-INOUT ABI.
@@ -6628,8 +6630,14 @@ class TristateVisitor final : public TristateBaseVisitor {
                         exprp->user1p(newWiredPartMaskp(exprp));
                     }
                 }
-                AstNodeExpr* const en1p = getEnp(expr1p);
-                AstNodeExpr* const en2p = getEnp(expr2p);
+                // A port read keeps its enable here, as its z takes no part in the merge
+                const auto mergeEnp = [&](AstNodeExpr* exprp) {
+                    return exprp->user1p() && VN_IS(exprp, NodeVarRef)
+                               ? VN_AS(exprp->user1p(), NodeExpr)
+                               : getEnp(exprp);
+                };
+                AstNodeExpr* const en1p = mergeEnp(expr1p);
+                AstNodeExpr* const en2p = mergeEnp(expr2p);
                 visitWiredMerge(nodep, isAnd, en1p, en2p);
                 return;
             }
@@ -8122,6 +8130,10 @@ class TristateVisitor final : public TristateBaseVisitor {
                 UINFO(9, "  setTristate-port " << nodep);
                 m_tgraph.setTristate(nodep);
             }
+            if (m_zInputWiredps.count(nodep)) {
+                UINFO(9, "  setTristate-wired " << nodep);
+                m_tgraph.setTristate(nodep);
+            }
         } else {  // !graphing
             if (m_tgraph.isTristate(nodep)) {
                 // A hierarchical force also needs the local resolver to drive its enable.
@@ -9067,6 +9079,26 @@ public:
                 && !varp->declDirection().isWritable() && constp && constp->num().hasZ()) {
                 m_zInputs.emplace(varp);
             }
+        });
+        // So are the inputs driving a wired-AND net, which a z of the connection takes no part
+        // in (IEEE 1800-2023 6.6.3), unlike a 0 (for a wired-OR net a z, read as 0, is the
+        // same as no part)
+        // Only of an instance, whose reads of the input take the enable of its connection
+        netlistp->foreach([&](const AstModule* modp) {
+            if (modp->level() <= 2 || modp->hierBlock()) return;
+            modp->foreach([&](const AstAssignW* assp) {
+                const AstVarRef* const lhsp = VN_CAST(assp->lhsp(), VarRef);
+                const AstVarRef* const rhsp = VN_CAST(assp->rhsp(), VarRef);
+                if (!lhsp || !rhsp || !lhsp->varp()->isWiredNet() || lhsp->varp()->isWor()) {
+                    return;
+                }
+                const AstVar* const varp = rhsp->varp();
+                if (varp->direction() == VDirection::INPUT
+                    && !varp->declDirection().isWritable()) {
+                    m_zInputs.emplace(varp);
+                    m_zInputWiredps.emplace(lhsp->varp());
+                }
+            });
         });
         // A z written across hierarchy to an interface net makes it tristate for every module
         // driving it, so record those nets before any module is processed; a module driving
