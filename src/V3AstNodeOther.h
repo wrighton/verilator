@@ -1936,6 +1936,7 @@ class AstPin final : public AstNode {
     bool m_explicitModport = false;  // Actual expression explicitly selected a modport
     bool m_returnWrittenInput = false;  // Width-proved original net destination for Tristate
     bool m_eventExpr = false;  // Connected to an event expression, which is not kept
+    VForcePin m_forcePin = VForcePin::NONE;  // [Tristate..LinkDotScope] Force-domain status
 public:
     AstPin(FileLine* fl, int pinNum, const string& name, AstNode* exprp)
         : ASTGEN_SUPER_Pin(fl)
@@ -1946,10 +1947,12 @@ public:
     ASTGEN_MEMBERS_AstPin;
     void cloneRelink() override {}  // TODO V3Param shouldn't require avoiding cloneRelinkGen
     bool sameNode(const AstNode* samep) const override {
-        return explicitModport() == VN_DBG_AS(samep, Pin)->explicitModport();
+        const AstPin* const asamep = VN_DBG_AS(samep, Pin);
+        return explicitModport() == asamep->explicitModport() && forcePin() == asamep->forcePin();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
+    static void selfTest();
     string name() const override VL_MT_STABLE { return m_name; }  // * = Pin name, ""=go by number
     void name(const string& name) override { m_name = name; }
     string prettyOperatorName() const override;
@@ -1980,6 +1983,16 @@ public:
     bool returnWrittenInput() const { return m_returnWrittenInput; }
     bool eventExpr() const { return m_eventExpr; }
     void eventExpr(bool flag) { m_eventExpr = flag; }
+    // V3Tristate proved the port, forced in its module, and the whole variable the pin connects
+    // to one net, or the enable of that net and the input for it, so V3Inst aliases them
+    void setForceNet() { m_forcePin = VForcePin::ALIAS; }
+    bool forceNet() const { return m_forcePin == VForcePin::ALIAS; }
+    VForcePin forcePin() const { return m_forcePin; }
+    void forcePin(VForcePin value) { m_forcePin = value; }
+    bool unsupportedForceConnection() const {
+        return m_forcePin == VForcePin::UNSUPPORTED_CONNECTION
+               || m_forcePin == VForcePin::UNSUPPORTED_OPEN_DRIVER;
+    }
 };
 class AstPort final : public AstNode {
     // A port (in/out/inout) on a module
