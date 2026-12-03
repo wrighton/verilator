@@ -2177,9 +2177,17 @@ class RandomizeMarkVisitor final : public VNVisitor {
                          && (isScalarMemberChain(refp, *solvedPathsp) || isNullCheck(refp)));
             }
             if (!dtypep->isNonPackedArray()) return false;
-            // Not as a whole, as unique or the array's methods read it
-            const AstArraySel* const selp = VN_CAST(refp->backp(), ArraySel);
-            return !(selp && selp->fromp() == refp && V3Randomize::isSolverElemArray(dtypep));
+            // Not as a whole or by a row, as unique or the array's methods read it, but by an
+            // element, selected in each dimension
+            const AstNode* elemp = refp;
+            uint32_t selects = 0;
+            while (const AstArraySel* const selp = VN_CAST(elemp->backp(), ArraySel)) {
+                if (selp->fromp() != elemp) break;
+                elemp = selp;
+                ++selects;
+            }
+            return !(selects && selects == dtypep->dimensions(false).second
+                     && V3Randomize::isSolverElemArray(dtypep));
         });
     }
     // Make itemp, a clone of an item of an element's constraint, apply only where the member
@@ -7766,8 +7774,13 @@ void V3Randomize::constraintReadVars(AstNetlist* nodep,
 }
 
 bool V3Randomize::isSolverElemArray(const AstNodeDType* dtypep) {
-    const AstUnpackArrayDType* const arrp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
-    return arrp && arrp->subDTypep()->skipRefp()->isIntegralOrPacked();
+    const AstUnpackArrayDType* arrp = VN_CAST(dtypep->skipRefp(), UnpackArrayDType);
+    if (!arrp) return false;
+    while (const AstUnpackArrayDType* const subp
+           = VN_CAST(arrp->subDTypep()->skipRefp(), UnpackArrayDType)) {
+        arrp = subp;
+    }
+    return arrp->subDTypep()->skipRefp()->isIntegralOrPacked();
 }
 
 void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
