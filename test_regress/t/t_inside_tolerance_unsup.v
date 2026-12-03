@@ -12,13 +12,13 @@
 module t;
   real r;
   bit b;
+  int v;
 
-  initial begin
-    r = 1492.4;
-    `checkh(r inside {[1492 +/- 2]}, 1'b1);
-    `checkh(r inside {[1482 +/- 2]}, 1'b0);
-    `checkh(r inside {[1490 +%- 10]}, 1'b1);
-    `checkh(r inside {[1090 +%- 10]}, 1'b0);
-  end
+  covergroup cg;
+    coverpoint v {
+      bins b1 = {[1492 +/- 2]};
+      bins b2 = {[1490 +%- 10]};
+    }
+  endgroup
 
 endmodule
