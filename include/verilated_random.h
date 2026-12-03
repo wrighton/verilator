@@ -776,6 +776,14 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<TableBuilder> m_tableBuilders;
     // Arrays clear_elem_vars() named since clearConstraints()
     std::set<std::string> m_elemVarsCleared;
+    // Associative and fixed-size arrays registered since clearConstraints(), each constraint
+    // naming one registering it. A solve does not resize an associative array (IEEE 1800-2023
+    // 18.4), and one resizing arrays of a fixed-size array is followed by clearConstraints().
+    // Ordered, as clear_struct_arr() drops the members of struct array elements by name prefix.
+    std::map<std::string, const void*> m_arraysRegistered;
+#ifdef VL_DEBUG
+    static std::atomic<uint64_t> s_arrayElemsRecorded;  // Array elements all states recorded
+#endif
     const VlQueue<CData>* m_randmodep = nullptr;  // rand_mode state;
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
@@ -1765,6 +1773,24 @@ public:
     // current elements does not keep members of elements that were removed or reallocated
     void clear_struct_arr(const std::string& name) {
         m_vars.erase(m_vars.lower_bound(name + "."), m_vars.lower_bound(name + "/"));
+        m_arraysRegistered.erase(m_arraysRegistered.lower_bound(name + "."),
+                                 m_arraysRegistered.lower_bound(name + "/"));
+    }
+
+    // Whether name registers array var itself, not the same-named array of the object a copy
+    // was made from, so that the registrations of a copy name only its own arrays
+    template <typename T>
+    bool isRegistered(const std::string& name, const T& var) const {
+        const auto it = m_vars.find(name);
+        return it != m_vars.end() && it->second->VlRandomVar::datap(0) == &var;
+    }
+
+    // Whether array var was registered as name since clearConstraints(), else record that it is
+    bool registeredThisCall(const std::string& name, const void* varp) {
+        const auto pair = m_arraysRegistered.emplace(name, varp);
+        if (!pair.second && pair.first->second == varp) return true;
+        pair.first->second = varp;
+        return false;
     }
 
     // ---  write_var to register variables  ---
@@ -1796,7 +1822,7 @@ public:
     write_var(VlQueue<T, N_MaxSize>& var, int width, const char* name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         if (native_on(var)) return;  // Sampled, not solved
-        if (m_vars.find(name) == m_vars.end()) {
+        if (!isRegistered(name, var)) {
             m_vars[name] = std::make_shared<const VlRandomArrayVarTemplate<VlQueue<T, N_MaxSize>>>(
                 name, width, &var, dimension, randmodeIdx);
         }
@@ -1822,7 +1848,8 @@ public:
               uint32_t dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
         if (native_on(var)) return;  // Sampled, not solved
-        if (m_vars.find(name) == m_vars.end()) {
+        if (registeredThisCall(name, &var)) return;
+        if (!isRegistered(name, var)) {
             m_vars[name]
                 = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
                     name, width, &var, dimension, randmodeIdx);
@@ -1849,7 +1876,8 @@ public:
     write_var(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, int width, const char* name,
               int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (m_vars.find(name) == m_vars.end()) {
+        if (registeredThisCall(name, &var)) return;
+        if (!isRegistered(name, var)) {
             std::vector<size_t> keyWidths;
             VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value, T_KeyLess>>::push(keyWidths);
             m_vars[name] = std::make_shared<
@@ -1869,6 +1897,7 @@ public:
     write_var(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, int /*width*/, const char* name,
               int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        if (registeredThisCall(name, &var)) return;
         clear_struct_arr(name);
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
@@ -1883,6 +1912,9 @@ public:
         m_arr_vars[generateKey(name, m_index)]
             = std::make_shared<ArrayInfo>(name, &var, m_index, indices, idxWidths);
         ++m_index;
+#ifdef VL_DEBUG
+        ++s_arrayElemsRecorded;
+#endif
     }
 
     template <typename T>
@@ -2345,6 +2377,10 @@ public:
     // as deep as the objects are many
     void nested_into(VlRandomizerState& into, const std::string& path, bool keyed = false);
     void clearConstraints();
+#ifdef VL_DEBUG
+    // For tests: elements of arrays recorded by all states
+    static uint64_t arrayElemsRecorded() { return s_arrayElemsRecorded; }
+#endif
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
     const std::string& elemTerm(const std::string& name, IData index);
