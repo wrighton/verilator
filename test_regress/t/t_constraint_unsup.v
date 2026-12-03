@@ -72,11 +72,18 @@ class RandIndexObject;
   endfunction
 endclass
 
+class ReversedRows;
+  rand bit [3:0] q[$][3];
+  rand bit [3:0] d[][2:0];
+  constraint c { d[0] == q[0]; }
+endclass
+
 module t;
   Packet p;
   Wildcard w;
   DisableRandIndex d;
   DisableStructHandle s;
+  ReversedRows r;
 
   initial begin
     p = new;
@@ -91,5 +98,7 @@ module t;
       automatic RandIndexObject o = new;
       void'(o.randomize());
     end
+    r = new;
+    void'(r.randomize());
   end
 endmodule
