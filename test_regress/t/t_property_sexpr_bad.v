@@ -17,4 +17,5 @@ module t (
 
   assert property (@(posedge clk) ##1 not val);
   assert property (@(posedge clk) (@(posedge clk) not val) ##1 val);
+  assert property (@(posedge clk) val |-> ##1 s_eventually val);
 endmodule
