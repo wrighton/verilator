@@ -1099,6 +1099,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_ELEM_TERM,               "elemTerm",               false,  CLEAN,  false,      "rr+") \
     macro(RANDOMIZER_END_PRIOR,               "end_prior",              false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_ENUM_DOMAIN,             "enum_domain",            false,  CLEAN,  false,      "rr") \
+    macro(RANDOMIZER_FAIL_PENDING,            "fail_pending",           false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_FAST_BEGIN,              "fast_begin",             false,  CLEAN,  false,      "mrrrrrrrr") \
     macro(RANDOMIZER_FAST_DISABLE,            "fast_disable",           false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_FAST_DIST_PICK,          "fast_dist_pick",         false,  CLEAN,  false,      "mr") \
@@ -1196,7 +1197,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
 
 class VCMethod final {
 public:
-    enum en : uint8_t {
+    enum en : uint16_t {
 #define VL_CMETHOD_ID(id, method, pure, clean, awaitable, args) id,
         FOR_EACH_CMETHOD(VL_CMETHOD_ID)
 #undef VL_CMETHOD_ID
