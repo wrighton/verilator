@@ -1681,6 +1681,8 @@ void VlRandomizerState::restartChangedRandc(const std::vector<std::string>& extr
             mix(hashes[elemIt - names.begin()], nameHash.second.second);
         }
     }
+    // One copy of the elements registered, which all the arrays read
+    std::shared_ptr<const ArrayInfoMap> arrVarsp;
     for (size_t k = 0; k < names.size(); ++k) {
         const auto varIt = m_vars.find(*names[k]);
         if (varIt == m_vars.end() || isFrozenVar(*names[k], *varIt->second)) continue;
@@ -1700,8 +1702,10 @@ void VlRandomizerState::restartChangedRandc(const std::vector<std::string>& extr
         inserted.first->second = hashes[k];
         if (keep) continue;
         // The elements registered for this solve, not those of the last one
-        if (var.dimension() > 0)
-            var.setArrayInfo(std::make_shared<const ArrayInfoMap>(m_arr_vars));
+        if (var.dimension() > 0) {
+            if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+            var.setArrayInfo(arrVarsp);
+        }
         for (int j = 0; j < var.elementCount(); ++j) {
             m_randcUsedValues.erase(randcElementTerm(var, j));
         }
@@ -3010,9 +3014,11 @@ void VlRandomizerState::emitDeclares(std::ostream& os, bool pinCurrent) const {
     for (const auto& ghost : m_ghostElems) {
         os << "(declare-fun " << ghost.first << " () (_ BitVec " << ghost.second.m_width << "))\n";
     }
+    // One copy of the elements registered, which all the arrays read
+    std::shared_ptr<const ArrayInfoMap> arrVarsp;
     for (const auto& var : m_vars) {
         if (var.second->dimension() > 0) {
-            auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+            if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
             var.second->setArrayInfo(arrVarsp);
         }
         if (var.second->scalar()) {
@@ -3358,6 +3364,8 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
 }
 
 void VlRandomizerState::writeBackWitness(const Witness& witness) {
+    // One copy of the elements registered, which all the arrays read
+    std::shared_ptr<const ArrayInfoMap> arrVarsp;
     for (const auto& varEntry : witness) {
         if (m_sizeSolve && !m_sizeVars.count(varEntry.first)) continue;
         const auto& varp = m_vars.at(varEntry.first);
@@ -3366,7 +3374,7 @@ void VlRandomizerState::writeBackWitness(const Witness& witness) {
             if (varp->dimension() > 0) {
                 // set() needs current array info, and a witness from the
                 // cached batch skips the solver, so nothing else sets it.
-                auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+                if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
                 varp->setArrayInfo(arrVarsp);
                 std::ostringstream idxStream;
                 idxStream << "#x" << std::hex << std::setw(8) << std::setfill('0')
@@ -4782,12 +4790,14 @@ bool VlRandomizerState::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
     // given: a solver can take time linear in the array for each of its elements asked
     const auto emitTerms = [&](std::ostream& termsr, std::unordered_set<std::string>* wholep) {
         size_t requested = 0;
+        // One copy of the elements registered, which all the arrays read
+        std::shared_ptr<const ArrayInfoMap> arrVarsp;
         for (const auto& var : m_vars) {
             // The solve of the array sizes writes only the sizes (parseModel), so asks only them
             if (m_sizeSolve && !m_sizeVars.count(var.first)) continue;
             const VlRandomVar& varr = *var.second;
             if (varr.dimension() > 0) {
-                auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+                if (!arrVarsp) arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
                 varr.setArrayInfo(arrVarsp);
                 const int count = varr.countMatchingElements(m_arr_vars, varr.name());
                 requested += count;
