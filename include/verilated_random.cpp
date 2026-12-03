@@ -314,6 +314,8 @@ public:
         }
     }
 
+    // Never log, as a second process beside the logged one
+    void noLog() { m_logTried = true; }
     bool open(const char* const* const cmd) {
         clear();
         setp(std::begin(m_writeBuf), std::end(m_writeBuf));
@@ -752,6 +754,26 @@ class VlSolverSession final {
     bool m_broke VL_GUARDED_BY(m_mutex) = false;  // A transaction of this call broke the solver
     bool m_holdReplies VL_GUARDED_BY(m_mutex) = false;  // Hold reply warnings (warnReply)
     std::string m_heldReply VL_GUARDED_BY(m_mutex);  // First reply warning held
+    // The persistent base (+verilator+solver+persist, z3 only): the declarations and the
+    // constraints of consecutive solves, kept at scope level 0 across transactions, so a solve
+    // asserts only its own other constraints in a scope above them instead of after a (reset).
+    // Solver answers then depend on earlier solves, so it is used only in a run with one
+    // randomizing thread, and is off by default (see persistOk).
+    bool m_persist VL_GUARDED_BY(m_mutex) = false;  // The base may be used in this run
+    bool m_isZ3 VL_GUARDED_BY(m_mutex) = false;  // The solver names itself z3
+    bool m_persistCheck VL_GUARDED_BY(m_mutex) = false;  // +verilator+solver+persist+check
+    VlRProcess m_checkProc VL_GUARDED_BY(m_mutex);  // Its solver, never one with the base
+    bool m_checkOpen VL_GUARDED_BY(m_mutex) = false;  // m_checkProc was started
+    const VerilatedContext* m_persistContextp VL_GUARDED_BY(m_mutex) = nullptr;  // Its context
+    std::thread::id m_persistThread VL_GUARDED_BY(m_mutex);  // The one thread randomizing
+    std::string m_baseHead VL_GUARDED_BY(m_mutex);  // Logic, defines and declarations; or none
+    std::vector<std::string> m_base VL_GUARDED_BY(m_mutex);  // Constraint asserts kept, in order
+    std::unordered_set<std::string> m_baseSet VL_GUARDED_BY(m_mutex);  // The same, to look up
+    uint64_t m_baseSolves VL_GUARDED_BY(m_mutex) = 0;  // Solves over the base since it was built
+    int m_depth VL_GUARDED_BY(m_mutex) = 0;  // Scopes pushed above level 0
+    // A reply was not the one asked for, as an error rejecting an assert, which may be one of
+    // the base: the base is not kept past this transaction
+    bool m_baseSuspect VL_GUARDED_BY(m_mutex) = false;
 
 public:
     std::iostream& os() VL_REQUIRES(m_mutex) { return m_proc; }
@@ -779,6 +801,7 @@ public:
     // is held, for nextRandomize() to give if the call returns 0: a call that keeps its
     // solution returns 1, and warns that the spreading failed instead.
     void warnReply(const std::string& reply) VL_REQUIRES(m_mutex) {
+        m_baseSuspect = true;
         if (!m_holdReplies) {
             warnSolverReply(reply);
         } else if (m_heldReply.empty()) {
@@ -786,6 +809,63 @@ public:
         }
     }
     void holdReplies(bool hold) VL_REQUIRES(m_mutex) { m_holdReplies = hold; }
+    // A scope, counted so the base is found again at level 0
+    void push() VL_REQUIRES(m_mutex) {
+        m_proc << "(push 1)\n";
+        ++m_depth;
+    }
+    void pop() VL_REQUIRES(m_mutex) {
+        m_proc << "(pop 1)\n";
+        --m_depth;
+    }
+    // A (reset) within a solve, which keeps the base: back to level 0 then
+    void restart() VL_REQUIRES(m_mutex) {
+        if (m_baseHead.empty()) {
+            m_proc << "(reset)\n";
+            m_depth = 0;
+        } else {
+            popToBase();
+        }
+    }
+    // A (reset), leaving any base
+    void reset() VL_REQUIRES(m_mutex) {
+        m_proc << "(reset)\n";
+        dropBase();
+    }
+    // The solver of +verilator+solver+persist+check, started at its first use; nullptr if it
+    // cannot be
+    std::iostream* checkSolver() VL_REQUIRES(m_mutex) {
+        if (!m_checkOpen) {
+            m_checkOpen = true;
+            m_checkProc.noLog();
+            // cppcheck-suppress knownConditionTrueFalse  // open() fails at runtime
+            if (!m_checkProc.open(m_argv.data())) m_persistCheck = false;
+        }
+        return m_persistCheck ? &m_checkProc : nullptr;
+    }
+    // Leave the base, for a solve that builds all it asserts itself, as after a (reset)
+    void leaveBase() VL_REQUIRES(m_mutex) {
+        if (m_baseHead.empty()) return;
+        m_proc << "(reset)\n";
+        dropBase();
+    }
+    // Whether a solve may be made over the base: in a run that persists, from its one thread.
+    // Another thread randomizing too breaks what the user asserted with the option; from then
+    // on, every solve is made afresh.
+    bool persistOk() VL_REQUIRES(m_mutex) {
+        if (!m_persist) return false;
+        if (std::this_thread::get_id() == m_persistThread
+            && Verilated::threadContextp() == m_persistContextp) {
+            return true;
+        }
+        m_persist = false;
+        leaveBase();
+        VL_WARN_MT("", 0, "randomize",
+                   "+verilator+solver+persist was given, but randomize() was called from more "
+                   "than one thread or context, so this run's random results are not "
+                   "reproducible; solving each call afresh from now on.");
+        return false;
+    }
     // The reply warning held, which is then cleared
     std::string takeHeldReply() VL_REQUIRES(m_mutex) {
         std::string reply;
@@ -827,16 +907,26 @@ public:
             VL_WARN_MT(__FILE__, __LINE__, "randomize",
                        "Solver failed repeatedly, so randomize() returns 0 from now on");
         }
-        if (m_state == State::UNSTARTED || m_state == State::BROKEN) spawn();
+        if (m_state == State::UNSTARTED || m_state == State::BROKEN) {
+            dropBase();
+            spawn();
+        }
         return m_state == State::LIVE;
     }
 
     // End a transaction; a solver left out of step or dead is replaced next time
     void end() VL_REQUIRES(m_mutex) {
         if (m_stale && !m_dirty) resync();
-        bool healthy = !m_dirty && !m_proc.fail();
+        bool healthy = !m_dirty && !m_proc.fail() && !m_stale;
+        if (healthy && !m_baseHead.empty() && !std::exchange(m_baseSuspect, false)
+            && depthChecked()) {
+            popToBase();
+        } else {
+            dropBase();
+            healthy = !m_dirty && !m_proc.fail();
+            if (healthy) m_proc << "(reset)\n";
+        }
         if (healthy) {
-            m_proc << "(reset)\n";
             m_proc.flush();
             healthy = !m_proc.fail();
         }
@@ -853,14 +943,47 @@ public:
     }
 
 private:
+    void dropBase() VL_REQUIRES(m_mutex) {
+        m_baseSuspect = false;
+        m_baseHead.clear();
+        m_base.clear();
+        m_baseSet.clear();
+        m_baseSolves = 0;
+        m_depth = 0;
+    }
+    // Whether the scopes counted are the solver's, as +verilator+solver+persist+check asks
+    bool depthChecked() VL_REQUIRES(m_mutex) {
+        if (!m_persistCheck) return true;
+        m_proc << "(get-info :assertion-stack-levels)\n";
+        std::string reply;
+        if (readSExpr(reply)
+            && reply.find(":assertion-stack-levels " + std::to_string(m_depth) + ')')
+                   != std::string::npos) {
+            return true;
+        }
+        VL_WARN_MT(__FILE__, __LINE__, "randomize",
+                   "Internal: +verilator+solver+persist+check: the solver's scopes are not those "
+                   "counted");
+        return false;
+    }
+    void popToBase() VL_REQUIRES(m_mutex) {
+        if (m_depth) m_proc << "(pop " << m_depth << ")\n";
+        m_depth = 0;
+    }
     // Skip queued replies up to an echoed marker, as resync(), and tell whether one was the
     // reply to (get-info :name) of the solver 'namep'
-    bool repliesName(const char* namep) VL_REQUIRES(m_mutex) {
+    bool repliesName(const char* namep, std::string* namerp) VL_REQUIRES(m_mutex) {
         m_proc << "(echo \"vl_resync\")\n";
         const std::string quoted = std::string{"\""} + namep + "\"";
         std::string line;
         bool named = false;
         while (readLine(m_proc, line) && line != "vl_resync" && line != "\"vl_resync\"") {
+            const size_t first = line.find(":name \"");
+            if (first != std::string::npos) {
+                const size_t start = first + std::strlen(":name \"");
+                const size_t closeq = line.find('"', start);
+                if (closeq != std::string::npos) *namerp = line.substr(start, closeq - start);
+            }
             named |= line.find(":name") != std::string::npos
                      && line.find(quoted) != std::string::npos;
             if (isSolverError(line)) finishErrorReply(m_proc, line);
@@ -910,7 +1033,18 @@ private:
             // takesArraysExp). Asked by name, as z3 also writes to its standard error, which is
             // the simulation's, when asked for an option it lacks.
             m_proc << "(get-info :name)\n";
-            s_takesArraysExp = repliesName("cvc5");
+            std::string name;
+            s_takesArraysExp = repliesName("cvc5", &name);
+            // cppcheck-suppress knownConditionTrueFalse  // repliesName() sets name
+            m_isZ3 = name == "Z3" || name == "z3";
+            if (m_state == State::UNSTARTED) {
+                // Decided once per run, from the thread making the first solve
+                m_persist = m_isZ3 && Verilated::threadContextp()->solverPersist()
+                            && Verilated::threadContextp()->threads() <= 1;
+                m_persistCheck = m_persist && Verilated::threadContextp()->solverPersistCheck();
+                m_persistThread = std::this_thread::get_id();
+                m_persistContextp = Verilated::threadContextp();
+            }
             m_state = State::LIVE;
             m_dirty = false;
             return;
@@ -2022,7 +2156,7 @@ bool VlRandomizerState::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES
     for (size_t i = 0; i < terms.size(); ++i) {
         if (restart[i]) m_randcSuppressed.insert(terms[i]);
     }
-    os << "(reset)\n";
+    sess.reset();
     return true;
 }
 
@@ -2905,6 +3039,12 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     }
     m_uniqueLazy = false;
     if (!result && !kept.empty()) setValues(kept);
+    // Only a final solve writes every variable: a size solve or an earlier function-call round
+    // leaves values to the solves after it
+    if (result && std::exchange(m_persisted, false) && sess.m_persistCheck && !sizeSolve
+        && !funcPreRound()) {
+        checkPersisted(sess, uniqueExprs);
+    }
     m_vars.insert(hidden.begin(), hidden.end());
     // The solution found before the spreading failed satisfies the constraints, so it is
     // returned (IEEE 1800-2023 18.6.3), though less random
@@ -3300,6 +3440,111 @@ bool VlRandomizerState::emitFlat(std::ostream& os, const std::vector<std::string
     return randcExclusions && !m_checkOnly && emitRandcExclusions(os);
 }
 
+void VlRandomizerState::emitExtraAsserts(std::ostream& os,
+                                         const std::vector<std::string>& extras) const {
+    for (const std::string& extra : extras) os << "(assert (= #b1 " << extra << "))\n";
+}
+
+bool VlRandomizerState::persists(VlSolverSession& sess) const VL_REQUIRES(sess.m_mutex) {
+    return spreads() && !m_checkOnly && sess.persistOk();
+}
+
+void VlRandomizerState::emitOverBase(VlSolverSession& sess, const char* logicp,
+                                     bool constArrays) const VL_REQUIRES(sess.m_mutex) {
+    std::ostringstream head;
+    emitSetLogic(head, logicp, constArrays);
+    emitDefines(head);
+    emitDeclares(head, false);
+    std::vector<std::string> asserts;
+    asserts.reserve(m_constraints.size());
+    for (const std::string& constraint : m_constraints) {
+        asserts.push_back("(assert (= #b1 " + constraint + "))\n");
+    }
+    const std::unordered_set<std::string> mine{asserts.begin(), asserts.end()};
+    const bool sameHead = head.str() == sess.m_baseHead && sess.m_baseSolves < persistBaseSolves;
+    size_t shared = 0;  // Of the base's constraints, those of this solve
+    for (const std::string& kept : sess.m_base) shared += mine.count(kept);
+    std::iostream& os = sess.os();
+    if (!sameHead || shared != sess.m_base.size()) {
+        // Keep the constraints shared with the solves before when they are most of this
+        // solve's: the others are likely those that change from call to call
+        const bool keepShared = sameHead && 2 * shared > asserts.size();
+        std::vector<std::string> base;
+        std::unordered_set<std::string> baseSet;
+        for (const std::string& text : asserts) {
+            if ((!keepShared || sess.m_baseSet.count(text)) && baseSet.insert(text).second) {
+                base.push_back(text);
+            }
+        }
+        os << "(reset)\n";
+        os << "(set-option :produce-models true)\n";
+        os << "(set-option :produce-unsat-assumptions true)\n";
+        os << head.str();
+        for (const std::string& text : base) os << text;
+        sess.m_baseHead = head.str();
+        sess.m_base.swap(base);
+        sess.m_baseSet.swap(baseSet);
+        sess.m_baseSolves = 0;
+        sess.m_depth = 0;
+    }
+    ++sess.m_baseSolves;
+    m_persisted = true;
+    sess.push();
+    for (const std::string& text : asserts) {
+        if (!sess.m_baseSet.count(text)) os << text;
+    }
+}
+
+void VlRandomizerState::checkPersisted(VlSolverSession& sess,
+                                       const std::vector<std::string>& uniqueExprs)
+    VL_REQUIRES(sess.m_mutex) {
+    std::iostream* const osp = sess.checkSolver();
+    if (!osp) return;
+    std::iostream& os = *osp;
+    os << "(reset)\n";
+    emitSetLogic(os, solverLogic(), usesConstArrays());
+    emitDefines(os);
+    emitDeclares(os, false);
+    // Each variable the solve wrote pinned to its value; a disabled one keeps its value, as it
+    // is not written, and is as free as in the solve
+    for (const auto& var : m_vars) {
+        if (m_disabledVars.count(var.first)) continue;
+        const int elements = var.second->dimension() ? var.second->elementCount() : 1;
+        for (int j = 0; j < elements; ++j) {
+            os << "(assert (=";
+            var.second->emitElement(os, j);
+            os << ' ';
+            var.second->emitConcreteValue(os, j);
+            os << "))\n";
+        }
+    }
+    emitAsserts(os, uniqueExprs, false);
+    os << "(check-sat)\n";
+    std::string reply;
+    // Not a failed check, which a broken solver gives
+    if (::readStatus(os, false, reply) == VlSolverStatus::UNSAT) {
+        VL_WARN_MT(__FILE__, __LINE__, "randomize",
+                   "Internal: +verilator+solver+persist+check: a solve over the persistent base "
+                   "gave values its constraints do not allow");
+    }
+}
+
+void VlRandomizerState::emitFresh(VlSolverSession& sess,
+                                  const std::vector<std::string>& uniqueExprs)
+    VL_REQUIRES(sess.m_mutex) {
+    std::iostream& os = sess.os();
+    if (persists(sess)) {
+        sess.restart();
+        emitOverBase(sess, solverLogic(), usesConstArrays());
+        emitExtraAsserts(os, uniqueExprs);
+        if (!m_checkOnly) emitRandcExclusions(os);
+        return;
+    }
+    sess.reset();
+    os << "(set-option :produce-models true)\n";
+    emitFlat(os, uniqueExprs);
+}
+
 bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
                                  const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
@@ -3319,23 +3564,32 @@ bool VlRandomizerState::nextFlat(VlRNG& rngr, VlSolverSession& sess,
     // Solved again, with the exhausted randc cycles restarted, if unsatisfiable with exclusions
     for (int attempt = 0; attempt < 2; ++attempt) {
         const FreeElements free = freeElements();
-        os << "(set-option :produce-models true)\n";
-        if (spreads() || !free.empty()) {
-            // Lets the diversity pins, or checkFree, learn which assumptions conflict.
-            os << "(set-option :produce-unsat-assumptions true)\n";
+        bool excluded = false;  // Randc exclusions were asserted
+        if (persists(sess)) {
+            emitOverBase(sess, solverLogic(), usesConstArrays());
+            emitExtraAsserts(os, uniqueExprs);
+            excluded = emitRandcExclusions(os);
+        } else {
+            sess.leaveBase();
+            os << "(set-option :produce-models true)\n";
+            if (spreads() || !free.empty()) {
+                // Lets the diversity pins, or checkFree, learn which assumptions conflict.
+                os << "(set-option :produce-unsat-assumptions true)\n";
+            }
+            if (!spreads() && !m_checkOnly) {
+                // Check-only results are not random, so leave the random state alone
+                emitSolverSeed(os, rngr);
+            }
+            excluded = emitFlat(os, uniqueExprs);
         }
-        if (!spreads() && !m_checkOnly) {
-            // Check-only results are not random, so leave the random state alone
-            emitSolverSeed(os, rngr);
-        }
-        const bool excluded = emitFlat(os, uniqueExprs);
         if (relaxSoftConstraints(sess) != VlSolverStatus::SAT) return false;
         if (!boundSizes(sess, uniqueExprs, bounded)) return false;
         const VlSolverStatus status = checkFree(rngr, sess, free);
 
         if (status != VlSolverStatus::SAT) {
             if (status != VlSolverStatus::UNSAT) return false;
-            os << "(reset)\n";
+            // Built again from nothing, without the base, to find the exhausted cycles
+            sess.reset();
             if (excluded && !attempt) {
                 os << "(set-option :produce-models true)\n";
                 os << "(set-option :produce-unsat-assumptions true)\n";
@@ -3435,6 +3689,7 @@ bool VlRandomizerState::unigen2(VlRNG& rngr, VlSolverSession& sess,
         if (!txn.ok()) return false;
         std::iostream& solver = sess.os();
 
+        sess.leaveBase();
         solver << "(set-option :produce-models true)\n";
         emitSetLogic(solver, solverLogic(), usesConstArrays());
         emitDefines(solver);
@@ -3609,6 +3864,7 @@ void VlRandomizerState::moveAlone(VlRNG& rngr, VlSolverSession& sess,
     VlSolverTxn txn{sess};
     if (!txn.ok()) return;
     std::iostream& os = sess.os();
+    sess.leaveBase();
     emitFlat(os, uniqueExprs);
     // Every other variable is kept at the witness
     for (const auto& var : witness) {
@@ -3690,6 +3946,7 @@ void VlRandomizerState::respreadChains(VlRNG& rngr, VlSolverSession& sess,
     VlSolverTxn txn{sess};
     if (!txn.ok()) return;
     std::iostream& os = sess.os();
+    sess.leaveBase();
     os << "(set-option :produce-models true)\n";
     os << "(set-option :produce-unsat-assumptions true)\n";
     emitFlat(os, uniqueExprs);
@@ -3869,10 +4126,10 @@ bool VlRandomizerState::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
 
     // A space so small can never reach loThresh, so enumerate it whole instead.
     // push/pop keeps bsat() blocking clauses out of that search.
-    solver << "(push 1)\n";
+    sess.push();
     std::vector<Witness> tinyWitnesses;
     const int tinyCellSize = bsat(sess, 61, tinyWitnesses);
-    solver << "(pop 1)\n";
+    sess.pop();
     if (tinyCellSize < 0) return false;
     if (tinyCellSize >= 1 && tinyCellSize <= 60) {
         m_ug2.hashBits = 0;
@@ -3890,22 +4147,22 @@ bool VlRandomizerState::estimateParameters(VlSolverSession& sess, VlRNG& rngr)
     const int iMax = totalBits < ug2HashBitsLargeSpace ? totalBits : ug2HashBitsLargeSpace;
     std::vector<Witness> witnesses;  // Reused across trials; bsat() clears it
     for (int i = 1; i <= iMax; ++i) {
-        solver << "(push 1)\n";
+        sess.push();
         unigenXors(solver, rngr, i);
         const int bound = 61;
         solCount = bsat(sess, bound, witnesses);
         if (solCount < 0) {
-            solver << "(pop 1)\n";
+            sess.pop();
             return false;
         }
         if (solCount >= 1 && solCount < bound) {
             m_ug2.hashBits
                 = static_cast<int>(round(log2(solCount) + i + log2(1.8)
                                          - log2(pivot)));  // formula taken from the Unigen2 paper
-            solver << "(pop 1)\n";
+            sess.pop();
             return true;
         }
-        solver << "(pop 1)\n";
+        sess.pop();
     }
     m_ug2.isLargeSpace = true;
     m_ug2.hashBits = ug2HashBitsLargeSpace;
@@ -3935,7 +4192,7 @@ bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
         const int i = candidates[t];
         if (i < 0) continue;  // hashBits below 2 leaves fewer than three counts to try
 
-        solver << "(push 1)\n";
+        sess.push();
         unigenXors(solver, rngr, i);
         const int solCount
             = bsat(sess, m_ug2.hiThresh, witnesses, m_ug2.isLargeSpace ? &rngr : nullptr);
@@ -3954,10 +4211,10 @@ bool VlRandomizerState::generateSamples(VlSolverSession& sess, VlRNG& rngr)
                 std::swap(indices[k], indices[pick]);
                 m_ug2.loThreshWitnesses.push_back(std::move(witnesses[indices[k]]));
             }
-            solver << "(pop 1)\n";
+            sess.pop();
             return true;
         }
-        solver << "(pop 1)\n";
+        sess.pop();
     }
     m_ug2.lastSuccessI = -1;
     return false;
@@ -4839,9 +5096,7 @@ void VlRandomizerState::resolveFresh(VlRNG& rngr, VlSolverSession& sess,
     std::iostream& os = sess.os();
     // Random hashes of the variables' bits make the solution a random one, as spreading
     // would have, at about the cost of the first check
-    os << "(reset)\n";
-    os << "(set-option :produce-models true)\n";
-    emitFlat(os, uniqueExprs);
+    emitFresh(sess, uniqueExprs);
     for (int i = 0; i < diversityFreshHashes; ++i) {
         os << "(assert ";
         randomConstraint(os, rngr, 1);
@@ -4857,9 +5112,7 @@ void VlRandomizerState::resolveFresh(VlRNG& rngr, VlSolverSession& sess,
         return;
     }
     // Hashed out, cut short or failed: solve without them as before, at the incremental cost
-    os << "(reset)\n";
-    os << "(set-option :produce-models true)\n";
-    emitFlat(os, uniqueExprs);
+    emitFresh(sess, uniqueExprs);
     os << "(check-sat-assuming ())\n";
     if (sess.readStatus() == VlSolverStatus::SAT) applyModel(sess);
 }
@@ -5507,7 +5760,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
     for (size_t done = 0; done < softps.size();) {
         chunk = std::min(chunk, softps.size() - done);
         if (done + chunk != conflictEnd) {
-            os << "(push 1)\n";
+            sess.push();
             for (size_t i = done; i < done + chunk; ++i) {
                 os << "(assert (= #b1 " << *softps[i] << "))\n";
             }
@@ -5526,7 +5779,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
                     if (allHold) {
                         markKept(done, softps.size());
                         if (done < softps.size()) {
-                            os << "(push 1)\n";
+                            sess.push();
                             for (size_t i = done; i < softps.size(); ++i) {
                                 os << "(assert (= #b1 " << *softps[i] << "))\n";
                             }
@@ -5543,7 +5796,7 @@ VlSolverStatus VlRandomizerState::relaxSoftConstraints(VlSolverSession& sess)
                 chunk = done < conflictEnd ? conflictEnd - done : chunk * 2;
                 continue;
             }
-            os << "(pop 1)\n";
+            sess.pop();
             conflictEnd = done + chunk;
         }
         if (chunk == 1) {
@@ -5844,6 +6097,7 @@ bool VlRandomizerState::reportUnsatSetup(VlSolverSession& sess,
                                          const std::vector<std::string>& uniqueExprs)
     VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
+    sess.leaveBase();
     os << "(set-option :produce-unsat-cores true)\n";
     const bool constArrays
         = constraintsUseConstArray(m_constraints) || tablesNeed(TABLE_CONST_ARRAY);
@@ -7368,7 +7622,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         const bool sampled = scalars && !rebuild && sampleWorthwhile(phaseVars);
         const bool scoped = scalars && !sampled && spreads() && !scopeFailed;
         if (keepBase && !sampled && !scoped) {
-            os << "(reset)\n";
+            sess.restart();
             keepBase = false;
         }
         // A kept base with the previous layer's sampled pins has a model by construction
@@ -7378,15 +7632,27 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         // The final phase solves the variables outside every layer too
         const FreeElements free = isFinalPhase ? freeElements() : FreeElements{};
         if (!keepBase) {
-            os << "(set-option :produce-models true)\n";
-            if (!spreads()) {
-                if (!free.empty()) os << "(set-option :produce-unsat-assumptions true)\n";
-                emitSolverSeed(os, rngr);
+            const bool persisting = persists(sess);
+            if (persisting) {
+                emitOverBase(sess, logicp, usesConstArrays());
             } else {
-                // Every phase's variables are spread (solvePhaseValues, solveDiversity)
-                os << "(set-option :produce-unsat-assumptions true)\n";
+                sess.leaveBase();
+                os << "(set-option :produce-models true)\n";
+                if (!spreads()) {
+                    if (!free.empty()) os << "(set-option :produce-unsat-assumptions true)\n";
+                    emitSolverSeed(os, rngr);
+                } else {
+                    // Every phase's variables are spread (solvePhaseValues, solveDiversity)
+                    os << "(set-option :produce-unsat-assumptions true)\n";
+                }
+                emitPhase();
             }
-            emitPhase();
+            if (persisting) {
+                for (const auto& entry : solvedValues) {
+                    os << "(assert (= " << entry.first << " " << entry.second << "))\n";
+                }
+                emitExtraAsserts(os, bounded.empty() ? uniqueExprs : bounded);
+            }
 
             // Randc: exclude previously used values
             excluded = emitRandcExclusions(os);
@@ -7409,7 +7675,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
             if (status != VlSolverStatus::SAT) {
                 if (status != VlSolverStatus::UNSAT || !excluded || restarted) return false;
                 // Built again with the exhausted randc cycles restarted, as nextFlat does
-                os << "(reset)\n";
+                sess.reset();
                 os << "(set-option :produce-models true)\n";
                 os << "(set-option :produce-unsat-assumptions true)\n";
                 emitPhase();
@@ -7430,14 +7696,14 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
         } else if (keepBase) {
             // In a scope, which the checks spreading the values leave the base as it was in;
             // checked again in it, as a model need not outlast the push
-            os << "(push 1)\n";
+            sess.push();
             os << "(check-sat)\n";
             const VlSolverStatus status = sess.readStatus();
             if (status != VlSolverStatus::SAT) {
                 if (status != VlSolverStatus::UNSAT && status != VlSolverStatus::UNKNOWN) {
                     return false;
                 }
-                os << "(pop 1)\n";
+                sess.pop();
                 scopeFailed = true;
                 rebuild = true;
                 continue;
@@ -7447,7 +7713,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
                 break;
             }
             if (!solvePhaseValues(sess, rngr, layers[phase], layerValues)) return false;
-            os << "(pop 1)\n";
+            sess.pop();
         } else if (isFinalPhase) {
             if (!solveFinal()) return false;
         } else if (!solvePhaseValues(sess, rngr, layers[phase], layerValues)) {
@@ -7460,7 +7726,7 @@ bool VlRandomizerState::solvePhases(VlRNG& rngr, VlSolverSession& sess,
             if (keepBase) os << "(assert (= " << entry.first << " " << entry.second << "))\n";
             solvedValues.emplace(entry);
         }
-        if (!keepBase) os << "(reset)\n";
+        if (!keepBase) sess.restart();
         ++phase;
         restarted = false;
     }
@@ -7510,7 +7776,7 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
     std::vector<std::string> trial(phaseVars.size());
     std::vector<IData> words;
     for (int i = 0; i < phaseSampleTries; ++i) {
-        os << "(push 1)\n";
+        sess.push();
         for (size_t v = 0; v < phaseVars.size(); ++v) {
             // A variable, a segment of one, or an array element
             const VlRandomVar* const varp = solveBeforeVarp(phaseVars[v]);
@@ -7535,7 +7801,7 @@ VlSolverStatus VlRandomizerState::sampleLayer(VlSolverSession& sess, VlRNG& rngr
             ++stats.accepts;
             if (!valuesp && !applyModel(sess)) status = VlSolverStatus::FAIL;
         }
-        os << "(pop 1)\n";
+        sess.pop();
         if (status != VlSolverStatus::UNSAT) {
             if (status == VlSolverStatus::SAT && valuesp) {
                 for (size_t v = 0; v < phaseVars.size(); ++v) {
