@@ -48,7 +48,10 @@ class MixBase;
 endclass
 class MixDerived extends MixBase;
   rand bit [3:0] d_sum[3];
-  constraint c_d {d_sum.sum() with (int'(item)) == 6;}
+  constraint c_d {
+    d_sum.sum() with (int'(item)) == 6;
+    unique {d_sum};
+  }
 endclass
 
 // Beside a non-random array read whole
