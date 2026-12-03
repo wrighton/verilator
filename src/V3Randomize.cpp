@@ -1952,9 +1952,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             // The cloned items are in the order of the original ones. The scalar fields of
             // member objects that targetClassp's constraints or the clone read are solver
-            // variables of the elements of a one-dimensional array.
+            // variables of the elements of a one-dimensional array, also of an associative one
+            // or one of a member object.
             const bool scalarsSolved
-                = !arrSelp && !assocDtp && idxVarps.size() == 1
+                = idxVarps.size() == 1
                   && !VN_IS(arrVarp->dtypep()->skipRefp(), WildcardArrayDType);
             // And those the clone reads, which it registers (see registerPathArray)
             addPathsp(cloneConstrp);
