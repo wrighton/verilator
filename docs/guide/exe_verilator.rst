@@ -290,8 +290,9 @@ Summary:
    Specifies the maximum array size for which array reduction methods
    (sum, product, and, or, xor) in constraint expressions will be
    expanded. Arrays larger than this limit will have their reduction
-   constraints ignored with a `CONSTRAINTIGN` warning. This prevents
-   excessive code generation for very large arrays.
+   constraints ignored with a `CONSTRAINTIGN` warning, so randomization
+   fails while a constraint reducing such a random array is enabled. This
+   prevents excessive code generation for very large arrays.
 
    Defaults to 64. Setting to 0 disables all array reduction constraint
    expansion.
