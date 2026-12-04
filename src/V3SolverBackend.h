@@ -420,6 +420,9 @@ protected:
     std::vector<std::pair<AstClass*, AstNodeFTask*>> m_registrationReaderps;
     // Per class, the function registering the variables of a copy of an object instead
     std::vector<std::pair<AstClass*, AstFunc*>> m_updateRandVarsFuncps;
+    // The randomize() calls of objects by the walks of objects holding them, see noteWalkCall
+    std::vector<std::pair<AstClass*, AstNodeStmt*>> m_walkCalls;
+    std::unordered_set<const AstClass*> m_walkedClasses;  // Classes leaving post phases
 
     // CONSTRUCTORS
     V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
@@ -466,6 +469,22 @@ public:
     // Build the methods the statements of addFailureRestore call, once every class is lowered,
     // so they also copy the state addSavedState registered
     void buildFailureRestores();
+    // The post-randomize phase of the class randomize() of classp, run if it succeeded by the
+    // statements of postIfp: of an object whose variables a call randomizing an object holding it
+    // copied, called by the walk of that call, as the local originVarp of the randomize() notes,
+    // it is left to that call, whose post-randomize phase reaches the object once all copies are
+    // discarded, so runs it only if it succeeded (IEEE 1800-2023 18.6.3); call after
+    // buildFailureRestores
+    void deferNestedPost(AstClass* classp, AstIf* postIfp, AstVar* originVarp);
+    // Note markp, VlRandomizeCall::memberCall() before a randomize() call of an object of
+    // classp, or a derived class, by the walk of an object holding it, which the phases of that
+    // object reach too
+    void noteWalkCall(AstClass* classp, AstNodeStmt* markp) {
+        m_walkCalls.emplace_back(classp, markp);
+    }
+    // Make the calls noteWalkCall noted, of the classes deferNestedPost left post phases of,
+    // set VlRandomizeCall::Origin::MEMBER_WALK; call after deferNestedPost for all classes
+    void markWalkCalls();
 
 private:
     void addDerivedClass(AstClass* classp);
