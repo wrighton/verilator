@@ -585,6 +585,12 @@ List Of Warnings
    from it, for the first 8 such handles of that class only; for the
    others, the read is a state value.
 
+   Or, when a constraint has an array reduction method with a ``with``
+   clause over a fixed-size array larger than
+   :vlopt:`--constraint-array-limit`, the reduction is evaluated on the
+   array's current values, so randomization fails unless they satisfy the
+   constraint, and when they do, the values it picks need not satisfy it.
+
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
 
