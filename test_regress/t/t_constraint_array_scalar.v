@@ -71,7 +71,7 @@ class Holder;
   rand Inner h;
   rand bit [7:0] v;
   // A constraint on a member of h merges h's own constraints into this solve, where its
-  // arrays stay SMT arrays
+  // arrays are declared element by element under h
   constraint c {
     v == 8'd9;
     h.k == v + 8'd1;
@@ -81,6 +81,34 @@ class Holder;
     d = new;
     h = d;
   endfunction
+endclass
+
+// Elements wider than 64 bits
+class Wide;
+  rand bit [1023:0] big[3];
+  constraint c {
+    big[0] > (1024'h1 << 1020);
+    big[1] < 1024'd10;
+    big[2] == big[1] + 1024'd1;
+  }
+endclass
+
+// Elements of odd widths above 64 bits, also signed, across a word boundary
+class WideOdd;
+  rand bit [99:0] a[4];
+  rand bit [64:0] b[2];
+  rand bit signed [129:0] s[3];
+  constraint c {
+    a[0] > (100'h1 << 96);
+    a[1] == a[0] + 100'd1;
+    a[2] < 100'd1000;
+    a[3] == ~a[2];
+    b[0] == {1'b1, 64'h0};
+    b[1] == b[0] - 65'd1;
+    s[0] < 0;
+    s[1] == s[0] - 130'sd5;
+    s[2] > 0;
+  }
 endclass
 
 // An array read whole keeps the arrays it is solved with whole too
@@ -134,6 +162,8 @@ module t;
     Last la;
     Ordered od;
     Both b;
+    Wide wd;
+    WideOdd wo;
     int ok;
     bit seen[int];
     tb = new;
@@ -186,6 +216,30 @@ module t;
       `checkd(hd.h.arr[3], 33);
       `checkd(hd.h.arr[2], 44);
       `checkd(hd.h.arr[1], 8'(hd.h.arr[0] + 1));
+    end
+
+    wd = new;
+    repeat (3) begin
+      ok = wd.randomize();
+      `checkd(ok, 1);
+      `checkd(wd.big[0] > (1024'h1 << 1020), 1);
+      `checkd(wd.big[1] < 1024'd10, 1);
+      `checkd(wd.big[2] == wd.big[1] + 1024'd1, 1);
+    end
+
+    wo = new;
+    repeat (3) begin
+      ok = wo.randomize();
+      `checkd(ok, 1);
+      `checkd(wo.a[0] > (100'h1 << 96), 1);
+      `checkd(wo.a[1] == wo.a[0] + 100'd1, 1);
+      `checkd(wo.a[2] < 100'd1000, 1);
+      `checkd(wo.a[3] == ~wo.a[2], 1);
+      `checkd(wo.b[0] == {1'b1, 64'h0}, 1);
+      `checkd(wo.b[1] == 65'h0_ffff_ffff_ffff_ffff, 1);
+      `checkd(wo.s[0] < 0, 1);
+      `checkd(wo.s[1] == wo.s[0] - 130'sd5, 1);
+      `checkd(wo.s[2] > 0, 1);
     end
 
     b = new;
