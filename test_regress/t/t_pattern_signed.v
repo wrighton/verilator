@@ -133,7 +133,10 @@ module t;
       iq = {csel ? iq_t'{1, 2} : '{0: cone, default: 1'b0}};
       `checkd(iq.size(), csel ? 2 : 1);
       `checkd(iq[0], 1);
+      id = {csel ? id_t'{1, 2} : '{default: cone}};
       // verilator lint_on NONSTD
+      `checkd(id.size(), csel ? 2 : 1);
+      `checkd(id[0], csel ? 1 : -1);
     end
   end
 

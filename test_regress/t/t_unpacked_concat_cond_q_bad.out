@@ -1,0 +1,86 @@
+%Error: t/t_unpacked_concat_cond_q_bad.v:23:13: Operator COND expects a numeric Conditional True operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   23 |     t3 = {s ? q : {x, x}, x};
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_cond_q_bad.v:23:13: Operator COND expects 32 bits on the Conditional False, but Conditional False's REPLICATE generates 64 bits.
+                                                           : ... note: In instance 't'
+   23 |     t3 = {s ? q : {x, x}, x};
+      |             ^
+                     ... For warning description see https://verilator.org/warn/WIDTHTRUNC?v=latest
+                     ... Use "/* verilator lint_off WIDTHTRUNC */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_cond_q_bad.v:23:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   23 |     t3 = {s ? q : {x, x}, x};
+      |          ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_cond_q_bad.v:24:13: Operator COND expects 32 bits on the Conditional True, but Conditional True's REPLICATE generates 64 bits.
+                                                           : ... note: In instance 't'
+   24 |     t3 = {s ? {x, x} : d, x};
+      |             ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:24:13: Operator COND expects a numeric Conditional False operand, but it has data type 'int$[]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   24 |     t3 = {s ? {x, x} : d, x};
+      |             ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:24:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   24 |     t3 = {s ? {x, x} : d, x};
+      |          ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:25:16: Operator COND expects a numeric Conditional True operand, but it has data type 'int$[$]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   25 |     t3 = {1'b1 ? q : {x, x}, x};
+      |                ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_cond_q_bad.v:25:16: Operator COND expects 32 bits on the Conditional False, but Conditional False's REPLICATE generates 64 bits.
+                                                           : ... note: In instance 't'
+   25 |     t3 = {1'b1 ? q : {x, x}, x};
+      |                ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:25:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   25 |     t3 = {1'b1 ? q : {x, x}, x};
+      |          ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_cond_q_bad.v:26:16: Operator COND expects 32 bits on the Conditional True, but Conditional True's REPLICATE generates 64 bits.
+                                                           : ... note: In instance 't'
+   26 |     t3 = {1'b0 ? {x, x} : d, x};
+      |                ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:26:16: Operator COND expects a numeric Conditional False operand, but it has data type 'int$[]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   26 |     t3 = {1'b0 ? {x, x} : d, x};
+      |                ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:26:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   26 |     t3 = {1'b0 ? {x, x} : d, x};
+      |          ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_q_bad.v:27:11: Operator PATTERNITEM expects 16 bits on the value, but value's VARREF 'c0' generates 8 bits.
+                                                            : ... note: In instance 't'
+   27 |     g0 = {c0, s ? lq : {c6, c0}};
+      |           ^~
+                      ... For warning description see https://verilator.org/warn/WIDTHEXPAND?v=latest
+                      ... Use "/* verilator lint_off WIDTHEXPAND */" and lint_on around source to disable this message.
+%Error: t/t_unpacked_concat_cond_q_bad.v:27:17: Operator COND expects a numeric Conditional True operand, but it has data type 'logic[15:0]$[$]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   27 |     g0 = {c0, s ? lq : {c6, c0}};
+      |                 ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:27:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   27 |     g0 = {c0, s ? lq : {c6, c0}};
+      |          ^
+%Warning-WIDTHEXPAND: t/t_unpacked_concat_cond_q_bad.v:28:11: Operator PATTERNITEM expects 16 bits on the value, but value's VARREF 'c0' generates 8 bits.
+                                                            : ... note: In instance 't'
+   28 |     g0 = {c0, 1'b0 ? ld : {c6, c0}};
+      |           ^~
+%Error: t/t_unpacked_concat_cond_q_bad.v:28:20: Operator COND expects a numeric Conditional True operand, but it has data type 'logic[15:0]$[]' (IEEE 1800-2023 11.3)
+                                              : ... note: In instance 't'
+   28 |     g0 = {c0, 1'b0 ? ld : {c6, c0}};
+      |                    ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:28:10: Unpacked array concatenation has 2 elements, but its target has 3 (IEEE 1800-2023 10.10)
+                                              : ... note: In instance 't'
+   28 |     g0 = {c0, 1'b0 ? ld : {c6, c0}};
+      |          ^
+%Error: t/t_unpacked_concat_cond_q_bad.v:30:13: Neither 'int$[0:1]' or 'bit[63:0]' is castable to the other one
+                                              : ... note: In instance 't'
+   30 |     t3 = {s ? fa : {x, x}, x};
+      |             ^
+%Warning-WIDTHTRUNC: t/t_unpacked_concat_cond_q_bad.v:30:13: Operator COND expects 32 bits on the Conditional False, but Conditional False's REPLICATE generates 64 bits.
+                                                           : ... note: In instance 't'
+   30 |     t3 = {s ? fa : {x, x}, x};
+      |             ^
+%Error: Exiting due to

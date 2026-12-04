@@ -61,10 +61,19 @@ module t (
 
   // A string's bytes regrouped, index 0 first, into elements of other than a byte, whose number
   // is known only at run time
+  typedef bit [5:0] six_t[];
   typedef shortint words_t[$];
   initial begin
     automatic string s;
+    automatic six_t six;
     automatic words_t words;
+    s = $sformatf("ab%c", 8'h63 + 8'($urandom_range(0, 0)));
+    six = six_t'(s);
+    `checkd(six.size(), 4);
+    `checkh(six[0], 6'b011000);
+    `checkh(six[1], 6'b010110);
+    `checkh(six[2], 6'b001001);
+    `checkh(six[3], 6'b100011);
     s = "cd";
     words = words_t'(s);
     `checkd(words.size(), 1);
@@ -74,6 +83,8 @@ module t (
     `checkd(words.size(), 2);
     `checkh(words[1], 16'h6566);
     s = "";
+    six = six_t'(s);
+    `checkd(six.size(), 0);
     words = words_t'(s);
     `checkd(words.size(), 0);
   end

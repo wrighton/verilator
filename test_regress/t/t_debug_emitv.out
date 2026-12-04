@@ -577,6 +577,11 @@ module t;
 
             ???? // CVTARRAYTOARRAY
             { >> 32'h1 {q} };
+            i = 
+            ???? // CVTARRAYTOPACKED
+
+            ???? // CVTARRAYTOARRAY
+            q;
             $display("%g", $log10(r));
             $display("%g", $ln(r));
             $display("%g", $exp(r));

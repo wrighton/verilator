@@ -1,4 +1,12 @@
-%Error: t/t_stream_cast_size.v:24: Bit-stream cast of 12 bits to a queue of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
--Info: t/t_stream_cast_size.v:24: Verilog $stop, ignored due to +verilator+error+limit
-%Error: t/t_stream_cast_size.v:28: Bit-stream cast of 12 bits to a queue of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:35: Bit-stream cast of 12 bits to a queue or dynamic array of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+-Info: t/t_stream_cast_size.v:35: Verilog $stop, ignored due to +verilator+error+limit
+%Error: t/t_stream_cast_size.v:39: Bit-stream cast of 12 bits to a queue or dynamic array of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:42: Bit-stream cast of 12 bits to a queue or dynamic array of 8-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:49: Bit-stream cast of 16 bits to a queue or dynamic array of 32-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:57: Bit-stream cast of 24 bits to a type of 32 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:58: Bit-stream cast of 24 bits to a type of 32 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:60: Bit-stream cast of 40 bits to a type of 32 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:62: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:63: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
+%Error: t/t_stream_cast_size.v:64: Bit-stream cast of 16 bits to a type of 24 bits does not match its size (IEEE 1800-2023 6.24.3).
 *-* All Finished *-*
