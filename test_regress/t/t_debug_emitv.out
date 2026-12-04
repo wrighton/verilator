@@ -87,8 +87,8 @@ module t;
                 $write("");
             end
             $display("%p", $_EXPRSTMT(
-                    __Venum_ha0f452be__0 = in;
-                    , __Venum_ha0f452be__0);
+                    __Venum_ha0f458d3__0 = in;
+                    , __Venum_ha0f458d3__0);
             );
             if ((| $value$plusargs("TEST=%d", i1))) begin
                 $display("value was %d", i1);
@@ -1693,11 +1693,20 @@ module t;
             $display("nested");
         end
     end : p_nested
+    typedef struct {
+        logic [3:0]  a;
+    } uarr_t[0:1];
+    typedef struct {
+        logic [3:0]  a;
+    } __typeimpmod1;
+    struct {
+        logic [3:0]  a;
+    } uarr[0:1];
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
         ONE = 3'h1
-    } __Venum_ha0f452be__0;
+    } __Venum_ha0f458d3__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
 endmodule
