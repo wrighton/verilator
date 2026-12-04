@@ -226,6 +226,13 @@ private:
     // Classes solving the objects of their arrays of class handles of dispatching classes, and
     // the arrays: the objects are merged, not solved by clones (see V3SolverSmt)
     mutable std::set<std::pair<const AstClass*, const AstVar*>> m_elemMergeps;
+    // Of each class, the arrays of class handles of member objects whose objects its solve
+    // merges so too, each by the path of rand class handles to it from a member of the class,
+    // ending with the array, in the order made
+    mutable std::unordered_map<const AstClass*, std::vector<std::vector<AstVar*>>>
+        m_pathElemMergeps;
+    // The same, to find whether made
+    mutable std::set<std::pair<const AstClass*, std::vector<AstVar*>>> m_pathElemMergeSet;
     // Of each class, the rand class handles whose objects it randomizes each by its own
     // randomize() and that may reach one object along two of them, see findJointSolves
     std::unordered_map<const AstClass*, std::vector<AstVar*>> m_jointps;
@@ -305,6 +312,23 @@ public:
     // Whether the solve of holderClassp merges the objects of its array arrVarp
     bool mergesElements(const AstClass* holderClassp, const AstVar* arrVarp) const {
         return m_elemMergeps.count({holderClassp, arrVarp});
+    }
+    // Make the solve of holderClassp merge each object of the array of class handles of a
+    // member object at the end of pathps, the rand class handles to it from a member of
+    // holderClassp
+    void mergePathElements(const AstClass* holderClassp,
+                           const std::vector<AstVar*>& pathps) const {
+        if (m_pathElemMergeSet.emplace(holderClassp, pathps).second) {
+            m_pathElemMergeps[holderClassp].push_back(pathps);
+        }
+    }
+    // The paths to the arrays of member objects whose objects the solve of holderClassp
+    // merges (see mergePathElements)
+    const std::vector<std::vector<AstVar*>>&
+    pathElementMerges(const AstClass* holderClassp) const {
+        static const std::vector<std::vector<AstVar*>> s_none;
+        const auto it = m_pathElemMergeps.find(holderClassp);
+        return it == m_pathElemMergeps.end() ? s_none : it->second;
     }
     // Class of a rand class handle member, else nullptr
     static AstClass* randHandleClassp(const AstVar* varp) VL_MT_DISABLED;
