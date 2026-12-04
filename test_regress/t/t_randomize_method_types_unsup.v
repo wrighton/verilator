@@ -59,6 +59,8 @@ class ElemSizes;
     foreach (m[i]) m[i].size() == 3;
     foreach (m[i]) foreach (m[i][j]) sb[j].size() == 3;
   }
+  // In the 'with' of a method other than a reduction
+  constraint c_locator {(m.find_first() with (item.size() == 2)).size() == 1;}
 endclass
 
 // Sizes of elements of an array selected by the index of a foreach over another array, other
