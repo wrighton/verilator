@@ -6569,6 +6569,69 @@ size_t VlRandomizerState::drawUnique(VlRNG& rngr,
     return exprsr.size() - start;
 }
 
+void VlRandomizerState::buildComponents() {
+    // Union-find of the variables, numbered in the order they are first named; a root is the
+    // least number of its set
+    m_components.clear();
+    std::vector<size_t> parent;
+    const auto find = [&](size_t node) {
+        while (parent[node] != node) {
+            parent[node] = parent[parent[node]];
+            node = parent[node];
+        }
+        return node;
+    };
+    // The root of the variables named since the last constraint started, see name()
+    size_t first = noComponent;
+    const auto name = [&](const std::string& varName) {
+        const auto pair = m_components.emplace(varName, parent.size());
+        if (pair.second) parent.push_back(pair.first->second);
+        const size_t root = find(pair.first->second);
+        if (first == noComponent) {
+            first = root;
+        } else if (root != first) {
+            parent[std::max(root, first)] = std::min(root, first);
+            first = std::min(root, first);
+        }
+    };
+    size_t start = 0;
+    for (const size_t end : m_constraintVarEnds) {
+        first = noComponent;
+        for (size_t i = start; i < end; ++i) name(m_constraintVarNames[i]);
+        start = end;
+    }
+    const auto nameEach
+        = [&](const std::vector<std::string>& names, const std::vector<size_t>& ends) {
+              size_t from = 0;
+              for (const size_t end : ends) {
+                  first = noComponent;
+                  for (size_t i = from; i < end; ++i) name(names[i]);
+                  from = end;
+              }
+          };
+    nameEach(m_softVarNames, m_softVarEnds);
+    nameEach(m_distPickVarNames, m_distPickVarEnds);
+    for (const DistSite& site : m_dists) {
+        std::vector<std::string> indices;
+        const std::string varName = termVarName(site.target, indices);
+        first = noComponent;
+        if (!varName.empty()) name(varName);
+    }
+    for (const auto& group : m_uniqueArrays) {
+        // Sorted, so the numbers do not depend on the order of the set
+        std::vector<std::string> names{group.second.begin(), group.second.end()};
+        std::sort(names.begin(), names.end());
+        first = noComponent;
+        for (const std::string& varName : names) name(varName);
+    }
+    for (const auto& pair : m_solveBefore) {
+        first = noComponent;
+        name(pair.first.name);
+        name(pair.second.name);
+    }
+    for (auto& entry : m_components) entry.second = find(entry.second);
+}
+
 // Whether a uniqueness group of whole arrays has more elements than values for them, as a
 // whole or in one of its arrays, warning of the constraints limiting the values. An array's
 // elements may take the values all its unique_domain() constraints allow, the group's those
