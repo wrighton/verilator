@@ -6246,6 +6246,7 @@ private:
             const AstNodeDType* const memberDtp = memberVarp->dtypep()->skipRefp();
             const int memberWidth
                 = isArray ? memberDtp->subDTypep()->skipRefp()->width() : memberDtp->width();
+            const uint32_t dimension = isArray ? memberDtp->dimensions(false).second : 0;
 
             AstNodeExpr* const arrayWrRefp = arrayRefp->cloneTree(false);
             if (AstVarRef* const varRefp = VN_CAST(arrayWrRefp, VarRef)) {
@@ -6280,7 +6281,7 @@ private:
                 disablesp = AstNode::addNext(disablesp, disablep->makeStmt());
             }
             writeVarp->addPinsp(namep);
-            writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, isArray ? 1ULL : 0ULL});
+            writeVarp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, uint64_t{dimension}});
             ifNonNullp->addThensp(writeVarp->makeStmt());
             // A randc field cycles in each object (IEEE 1800-2023 18.4.2)
             if (memberVarp->isRandC()) {
@@ -6310,26 +6311,32 @@ private:
                     enablep = clearp->makeStmt();
                 }
                 // The frozen scalar remains a solver symbol, pinned to its current value; a
-                // frozen array, each element of it, at its position, as the solver indexes it
-                AstVar* const kVarp
-                    = isArray ? new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vk"),
-                                           memberVarp->findUInt32DType()}
-                              : nullptr;
+                // frozen array, each element of it, at its position in each dimension, as the
+                // solver indexes it
+                std::vector<AstVar*> kVarps;
                 AstNodeExpr* const valuep
                     = new AstMemberRef{fl, elemReadp->cloneTree(false), memberVarp};
                 AstNodeExpr* argsp = namep->cloneTree(false);
+                std::string pinFmt = "%s";
                 if (isArray) {
+                    for (const AstNodeDType* dimDtp = memberDtp; VN_IS(dimDtp, UnpackArrayDType);
+                         dimDtp = dimDtp->subDTypep()->skipRefp()) {
+                        AstVar* const kVarp
+                            = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vk"),
+                                         memberVarp->findUInt32DType()};
+                        kVarps.push_back(kVarp);
+                        argsp = AstNode::addNext(
+                            argsp, RandomizeUtil::newElemOffsetp(
+                                       fl, dimDtp, new AstVarRef{fl, kVarp, VAccess::READ}));
+                        pinFmt = "(select " + pinFmt + " #x%8x)";
+                    }
                     argsp = AstNode::addNext(
-                        argsp, RandomizeUtil::newElemOffsetp(
-                                   fl, memberDtp, new AstVarRef{fl, kVarp, VAccess::READ}));
-                    argsp = AstNode::addNext(
-                        argsp, getConstFormat(RandomizeUtil::newIdxSelp(fl, valuep, kVarp)));
+                        argsp, getConstFormat(RandomizeUtil::newElemSelp(fl, valuep, kVarps)));
                 } else {
                     argsp = AstNode::addNext(argsp, getConstFormat(valuep));
                 }
-                AstSFormatF* const pinTextp = new AstSFormatF{
-                    fl, isArray ? "(__Vbv (= (select %s #x%8x) %s))" : "(__Vbv (= %s %s))", false,
-                    argsp};
+                AstSFormatF* const pinTextp
+                    = new AstSFormatF{fl, "(__Vbv (= " + pinFmt + " %s))", false, argsp};
                 AstCMethodHard* const pinp = new AstCMethodHard{
                     fl, writeVarp->fromp()->cloneTree(false), VCMethod::RANDOMIZER_HARD, pinTextp};
                 // Runtime-formatted names are not borrowed as constraint-name pointers.
@@ -6344,14 +6351,17 @@ private:
                 pinp->dtypeSetVoid();
                 AstNodeStmt* const frozenp = disablep->makeStmt();
                 if (isArray) {
-                    // In a block, so the loop variable is moved out of the enclosing 'if'
+                    // In a block, so the loop variables are moved out of the enclosing 'if'
+                    AstVar* loopVarsp = nullptr;
+                    for (AstVar* const kVarp : kVarps)
+                        loopVarsp = AstNode::addNext(loopVarsp, kVarp);
                     frozenp->addNext(new AstBegin{
                         fl, m_uniqueNames.get("__VrandBlock"),
                         new AstForeach{
                             fl,
                             new AstForeachHeader{
                                 fl, new AstMemberRef{fl, elemReadp->cloneTree(false), memberVarp},
-                                kVarp},
+                                loopVarsp},
                             pinp->makeStmt()},
                         false});
                 } else {
@@ -11815,12 +11825,20 @@ private:
         while (AstNodeExpr* const itemp = nodep->rangesp()) {
             itemp->unlinkFrBack();
             // An array of an object that is not a variable, e.g. of an element of an array
-            // of objects, has no solver variable path
+            // of objects, has no solver variable path, but for a fixed-size array of values of
+            // an element (see V3Randomize::isSolverElemArray): a variable of the solve where it
+            // randomizes the elements, and their state otherwise
             const AstNode* rootp = itemp;
             while (const AstMemberRef* const selp = VN_CAST(rootp, MemberRef)) {
                 rootp = selp->fromp();
             }
-            if (rootp != itemp && !VN_IS(rootp, VarRef) && isUniqueArrayDType(itemp->dtypep())) {
+            const AstMemberRef* const memberp = VN_CAST(itemp, MemberRef);
+            const AstNodeSel* const elemSelp
+                = memberp ? VN_CAST(memberp->fromp(), NodeSel) : nullptr;
+            const bool elemArray = elemSelp && VN_IS(elemSelp->dtypep()->skipRefp(), ClassRefDType)
+                                   && V3Randomize::isSolverElemArray(itemp->dtypep());
+            if (rootp != itemp && !VN_IS(rootp, VarRef) && !elemArray
+                && isUniqueArrayDType(itemp->dtypep())) {
                 itemp->v3warn(CONSTRAINTIGN, "Unsupported: Unique constraint on this expression");
                 VL_DO_DANGLING(pushDeletep(itemp), itemp);
                 continue;
