@@ -2909,9 +2909,11 @@ V3Number& V3Number::opConcatN(const V3Number& lhs, const V3Number& rhs) {
     NUM_ASSERT_STRING_ARGS2(lhs, rhs);
     return setString(lhs.toString() + rhs.toString());
 }
-V3Number& V3Number::opReplN(const V3Number& lhs, const V3Number& rhs) {
+V3Number& V3Number::opReplN(const V3Number& lhs, const V3Number& rhs, bool rhsSigned) {
     NUM_ASSERT_STRING_ARGS1(lhs);
     NUM_ASSERT_LOGIC_ARGS1(rhs);
+    // A negative, X or Z count is illegal (IEEE 1800-2023 6.16); no copies, as at runtime
+    if (rhs.isFourState() || (rhsSigned && rhs.isNegative())) return setString("");
     return opReplN(lhs, rhs.toUInt());
 }
 V3Number& V3Number::opReplN(const V3Number& lhs, uint32_t rhsval) {

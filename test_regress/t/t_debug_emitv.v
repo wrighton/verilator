@@ -742,6 +742,11 @@ module t (/*AUTOARG*/
     ProcessKiller killer;
     killer = new(process::self());
   end
+
+  initial begin
+    string repl;
+    repl = {sum{"x"}};  // AstReplicateN
+  end
 endmodule
 
 module param_mod #(

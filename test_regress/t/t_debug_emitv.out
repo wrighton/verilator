@@ -1585,6 +1585,13 @@ module t;
             killer = new(self());
         end
     end
+    initial begin
+        begin : unnamedblk6
+            string repl;
+            repl = /*CRESET*/;
+            repl = {sum{"x"}};
+        end
+    end
     Iface bound_iface ();
     enum logic [2:0] {
         ZERO = 3'h0,
