@@ -11562,6 +11562,76 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         return true;
     }
+    // A sequence of the nonempty matches of the sequence nodep (IEEE 1800-2023 16.9.2.1), or
+    // nullptr if not known: nodep itself if it matches no empty sequence, `r[*1:n]` for
+    // `r[*0:n]`, and an 'or' of those of its operands
+    static AstNodeExpr* newNonEmptyp(AstNodeExpr* nodep) {
+        if (!mayMatchEmpty(nodep)) return nodep->cloneTreePure(false);
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            AstNodeExpr* const lhsp = newNonEmptyp(orp->lhsp());
+            if (!lhsp) return nullptr;
+            AstNodeExpr* const rhsp = newNonEmptyp(orp->rhsp());
+            if (!rhsp) {
+                VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+                return nullptr;
+            }
+            AstSOr* const newp = new AstSOr{orp->fileline(), lhsp, rhsp};
+            newp->dtypeSetBit();
+            return newp;
+        }
+        AstSConsRep* const repp = VN_CAST(nodep, SConsRep);
+        const AstConst* const minp = repp ? VN_CAST(repp->countp(), Const) : nullptr;
+        const AstConst* const maxp
+            = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
+        if (!minp || !minp->isZero() || mayMatchEmpty(repp->exprp())
+            || !(repp->unbounded() || (maxp && !maxp->isZero()))) {
+            return nullptr;
+        }
+        AstSConsRep* const newp = repp->cloneTreePure(false);
+        AstNodeExpr* const countp = newp->countp();
+        countp->replaceWith(new AstConst{countp->fileline(), 1});
+        VL_DO_DANGLING(countp->deleteTree(), countp);
+        return newp;
+    }
+    // The antecedent prevp, of an implication overlapped or not, flattened with the antecedent
+    // s of the implication implp in its consequent, as `prevp ##0 s` into |-> and `prevp ##1 s`
+    // into |=> (IEEE 1800-2023 16.12.7); overlapped becomes the form the result is of. An empty
+    // match of s starts no consequent of |->, and one on its start tick of |=>, while
+    // `prevp ##0 empty` never matches and `prevp ##1 empty` is `prevp ##0 1` (16.9.2.1). So
+    // where the two forms differ, s is its nonempty matches t after a |=>, and the result is
+    // `(prevp ##0 t ##1 1) or prevp` into |-> after a |->, where t is known.
+    static AstNodeExpr* newFlatAntecedent(AstNodeExpr* prevp, bool& overlapped,
+                                          const AstImplication* implp) {
+        FileLine* const flp = implp->fileline();
+        const auto newCatp = [&](AstNodeExpr* lhsp, uint32_t cycles, AstNodeExpr* rhsp) {
+            AstSExpr* const catp = new AstSExpr{
+                flp, lhsp, new AstDelay{flp, new AstConst{flp, cycles}, true}, rhsp};
+            catp->dtypeSetBit();
+            return catp;
+        };
+        AstNodeExpr* const nonEmptyp
+            = overlapped != implp->isOverlapped() && mayMatchEmpty(implp->lhsp())
+                  ? newNonEmptyp(implp->lhsp())
+                  : nullptr;
+        if (!nonEmptyp) {
+            AstNodeExpr* const catp
+                = newCatp(prevp, overlapped ? 0 : 1, implp->lhsp()->cloneTreePure(false));
+            overlapped = implp->isOverlapped();
+            return catp;
+        }
+        if (!overlapped) {
+            // After a |=>, the empty match of s, into |->, starts no consequent
+            overlapped = true;
+            return newCatp(prevp, 1, nonEmptyp);
+        }
+        // After a |->, the empty match of s, into |=>, starts its consequent where prevp ends
+        AstNodeExpr* const delayedp = newCatp(newCatp(prevp->cloneTreePure(false), 0, nonEmptyp),
+                                              1, new AstConst{flp, AstConst::BitTrue{}});
+        AstSOr* const orp = new AstSOr{flp, delayedp, prevp};
+        orp->dtypeSetBit();
+        overlapped = true;
+        return orp;
+    }
     // True if each attempt of an implication of a waiting antecedent has one thread at a time,
     // so the merged automaton counts its failures, but not its passes
     // bodyp is the body of the property after the 'not's processAssertion took it to negate
@@ -12078,13 +12148,7 @@ class AssertNfaVisitor final : public VNVisitor {
                 flatTriggerp = parts.triggerExprp->cloneTreePure(false);
                 bool overlapped = parts.isOverlapped;
                 while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
-                    FileLine* const iflp = implp->fileline();
-                    AstDelay* const delayp
-                        = new AstDelay{iflp, new AstConst{iflp, overlapped ? 0U : 1U}, true};
-                    flatTriggerp = new AstSExpr{iflp, flatTriggerp, delayp,
-                                                implp->lhsp()->cloneTreePure(false)};
-                    flatTriggerp->dtypeSetBit();
-                    overlapped = implp->isOverlapped();
+                    flatTriggerp = newFlatAntecedent(flatTriggerp, overlapped, implp);
                     groupBodyp = implp->rhsp();
                 }
                 groupParts.triggerExprp = flatTriggerp;
