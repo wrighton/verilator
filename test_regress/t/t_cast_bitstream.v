@@ -115,6 +115,91 @@ module t (
     return us_t'(15'(next_bits()));
   endfunction
 
+  // To and from dynamically sized arrays, of which a destination is sized by the cast
+  typedef byte unsigned bytes_t[];
+  typedef byte unsigned byte_q_t[$];
+  typedef int unsigned int_q_t[$];
+  typedef bit [11:0] b12_t[];
+  typedef struct packed {
+    bit [3:0] hi;
+    bit [3:0] lo;
+  } nib_t;
+  typedef nib_t nibs_t[];
+  typedef bit [63:0] b64_t;
+  typedef byte unsigned bytes8_t[8];
+  initial begin
+    bit [31:0] d[];
+    bit [31:0] dq[$];
+    byte unsigned bq[$];
+    bytes_t b;
+    byte_q_t q;
+    int_q_t iq;
+    b12_t w;
+    nibs_t ns;
+    bytes8_t f;
+    d = '{32'h1234_5678, 32'h9abc_def0};
+    dq = d;
+    bq = '{8'h12, 8'h34, 8'h56, 8'h78, 8'h9a, 8'hbc, 8'hde, 8'hf0};
+    // A stream into a dynamic array, a left one reversing its blocks
+    b = bytes_t'({<<byte{d}});
+    `checkd(b.size(), 8);
+    `checkh(b[0], 8'hf0);
+    `checkh(b[7], 8'h12);
+    q = byte_q_t'({<<16{d}});
+    `checkd(q.size(), 8);
+    `checkh(q[0], 8'hde);
+    `checkh(q[1], 8'hf0);
+    `checkh(q[7], 8'h34);
+    q = byte_q_t'({>>byte{d}});
+    `checkh(q[0], 8'h12);
+    `checkh(q[7], 8'hf0);
+    // An array into a dynamic array of other elements, index 0 at the MSBs
+    b = bytes_t'(d);
+    `checkd(b.size(), 8);
+    `checkh(b[0], 8'h12);
+    `checkh(b[7], 8'hf0);
+    q = byte_q_t'(dq);
+    `checkd(q.size(), 8);
+    `checkh(q[3], 8'h78);
+    iq = int_q_t'(bq);
+    `checkd(iq.size(), 2);
+    `checkh(iq[0], 32'h1234_5678);
+    `checkh(iq[1], 32'h9abc_def0);
+    ns = nibs_t'(d);
+    `checkd(ns.size(), 8);
+    `checkh(ns[0].hi, 4'h1);
+    `checkh(ns[0].lo, 4'h2);
+    `checkh(ns[7].lo, 4'h0);
+    b = '{8'hab, 8'hcd, 8'hef};
+    w = b12_t'(b);
+    `checkd(w.size(), 2);
+    `checkh(w[0], 12'habc);
+    `checkh(w[1], 12'hdef);
+    // A fixed-size value into a dynamic array, and a dynamic array into fixed-size types
+    b = bytes_t'(d[1]);
+    `checkd(b.size(), 4);
+    `checkh(b[0], 8'h9a);
+    `checkh(b64_t'(d), 64'h1234_5678_9abc_def0);
+    f = bytes8_t'(dq);
+    `checkh(f[0], 8'h12);
+    `checkh(f[7], 8'hf0);
+    begin
+      typedef struct {
+        logic [7:0] a;
+        logic [7:0] b;
+      } us16_t;
+      us16_t s;
+      bq = '{8'h12, 8'h34};
+      s = us16_t'({<<8{bq}});
+      `checkh(s.a, 8'h34);
+      `checkh(s.b, 8'h12);
+    end
+    // An empty source
+    d.delete();
+    b = bytes_t'(d);
+    `checkd(b.size(), 0);
+  end
+
   initial begin
     for (int i = 0; i < 20; ++i) begin
       crc = {crc[97:0], crc[98] ^ crc[63] ^ crc[2]};
