@@ -555,9 +555,16 @@ public:
                                                  "VL_UNPACKED_DIRS")
                   : "";
         if (nodep->castWhole()) puts("VL_STREAM_WHOLE_Q(");
+        if (nodep->castBits()) puts("VL_STREAM_SIZED_Q(");
         if (!reverseCall.empty()) puts(reverseCall + "(");
         iterateAndNextConstNull(nodep->fromp());
         if (!reverseCall.empty()) puts(")");
+        if (nodep->castBits()) {
+            puts(", " + cvtToStr(nodep->srcElementBits()) + ", " + cvtToStr(nodep->castBits())
+                 + "U, ");
+            putsQuoted(protect(nodep->fileline()->filename()));
+            puts(", " + cvtToStr(nodep->fileline()->lineno()) + ")");
+        }
         if (nodep->castWhole()) {
             puts(", " + cvtToStr(nodep->srcElementBits()) + ", "
                  + cvtToStr(nodep->dstElementBits()) + ", ");
