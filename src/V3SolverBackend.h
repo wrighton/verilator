@@ -313,7 +313,7 @@ public:
     // Whether the merge of an object of classp is keyed, so the objects it reaches are merged
     // under keys in reach order (see VlRandomizer::nested_into), as it may be as deep as the
     // objects are many: of a merged class whose objects may reach objects of it, also through
-    // objects of derived classes, or which a self-reaching class merges
+    // objects of derived classes, or a class that such a dispatching class merges
     bool keysMerges(const AstClass* classp) const { return m_keyedps.count(classp); }
     // Why objects classp reaches cannot be merged into a solve by their own class, as a phrase
     // ending a message, or empty if they can
