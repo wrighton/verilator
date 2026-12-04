@@ -559,8 +559,18 @@ class TaskVisitor final : public VNVisitor {
         // Create input assignment to go in FRONT of function call
         AstNodeExpr* inPinp = pinp;
         if (AstResizeLValue* sinPinp = VN_CAST(inPinp, ResizeLValue)) inPinp = sinPinp->lhsp();
-        AstNodeExpr* inPinClonep
-            = pureCheck ? inPinp->cloneTreePure(true) : inPinp->cloneTree(true);
+        // Copied in as a value (IEEE 1800-2023 13.5.1), by a read, which does not insert an
+        // element of a queue or an associative array that the actual selects
+        AstNodeExpr* inPinClonep = inPinp->cloneTree(true);
+        inPinClonep->foreach([](AstNodeExpr* exprp) {
+            if (AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
+                refp->access(VAccess::READ);
+            } else if (AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
+                refp->access(VAccess::READ);
+            }
+        });
+        // Evaluated again by the copy-out
+        if (pureCheck) inPinClonep->foreach([](AstNode* nodep) { nodep->purityCheck(); });
         // A reversed array is assigned by the left-to-right order of elements (IEEE 1800-2023 7.6)
         const AstUnpackArrayDType* const arrayp
             = VN_CAST(newvscp->dtypep()->skipRefp(), UnpackArrayDType);
@@ -574,8 +584,7 @@ class TaskVisitor final : public VNVisitor {
         assp->fileline()->modifyWarnOff(V3ErrorCode::BLKSEQ, true);  // Ok if in <= block
         return assp;
     }
-    AstAssign* connectPortMakeOutAssign(AstVar* portp, AstNodeExpr* pinp, AstVarScope* newvscp,
-                                        bool pureCheck) {
+    AstAssign* connectPortMakeOutAssign(AstVar* portp, AstNodeExpr* pinp, AstVarScope* newvscp) {
         // If needed, remap size of function to caller's output size
         AstNodeExpr* outPinp = pinp;
         AstNodeExpr* postRhsp = new AstVarRef{newvscp->fileline(), newvscp, VAccess::READ};
@@ -627,8 +636,7 @@ class TaskVisitor final : public VNVisitor {
             postRhsp = new AstCvtUnpackToQueue{pinp->fileline(), postRhsp, outPinp->dtypep()};
         }
         // Put output assignment AFTER function call
-        AstNodeExpr* const outPinClonep
-            = pureCheck ? outPinp->cloneTreePure(true) : outPinp->cloneTree(true);
+        AstNodeExpr* const outPinClonep = outPinp->cloneTree(true);
         // A reversed array is assigned by the left-to-right order of elements (IEEE 1800-2023 7.6)
         const AstUnpackArrayDType* const arrayp
             = VN_CAST(outPinp->dtypep()->skipRefp(), UnpackArrayDType);
@@ -709,7 +717,7 @@ class TaskVisitor final : public VNVisitor {
                 AstAssign* const preassp = connectPortMakeInAssign(pinp, newvscp, true);
                 beginp->addNextHere(preassp);
 
-                AstAssign* const postassp = connectPortMakeOutAssign(portp, pinp, newvscp, true);
+                AstAssign* const postassp = connectPortMakeOutAssign(portp, pinp, newvscp);
                 beginp->addNext(postassp);
                 // if (debug() >= 9) beginp->dumpTreeAndNext(cout, "-pinrsize-out- ");
             } else if (portp->isWritable()) {
@@ -722,7 +730,7 @@ class TaskVisitor final : public VNVisitor {
                     pinp->replaceWith(new AstVarRef{newvscp->fileline(), newvscp, VAccess::WRITE});
                     pushDeletep(pinp);  // Cloned by connectPortMakeOutAssign
                 }
-                AstAssign* const postassp = connectPortMakeOutAssign(portp, pinp, newvscp, false);
+                AstAssign* const postassp = connectPortMakeOutAssign(portp, pinp, newvscp);
                 // Put assignment BEHIND of all other statements
                 beginp->addNext(postassp);
             } else if (inlineTask && portp->isNonOutput()) {
