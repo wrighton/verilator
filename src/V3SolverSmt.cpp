@@ -3960,10 +3960,69 @@ public:
     }
 };
 
-// Counters of the unique ids of the lowering, shared by its visitors
+// Counters of the unique ids of the lowering, and the arrays of its uniqueness constraints,
+// shared by its visitors
 struct SolverUniqueIds final {
     uint32_t m_constraint = 0;  // Of unique constraint calls
     uint32_t m_member = 0;  // Of members of structs with no rand member (AstMemberDType::solverId)
+    // Of the whole arrays named, the uniqueness constraints not lowered yet
+    using UniqueNodes
+        = std::unordered_map<const AstVar*, std::unordered_set<const AstConstraintUnique*>>;
+    // The whole arrays the uniqueness constraints of a class name, lowered or not (see
+    // ConstraintExprVisitor::isUniqueArray), as a walk of the class finds them: found by one
+    // walk, then kept current as constraints are lowered, rather than a walk for each array
+    struct UniqueArrays final {
+        bool walked = false;  // The class was walked
+        UniqueNodes nodes;  // Of constraints not lowered
+        std::unordered_set<std::string> names;  // Solver names of the calls lowered to
+    };
+    std::unordered_map<const AstClass*, UniqueArrays> m_classArrays;
+    // The class each constraint not lowered was found in by its walk
+    std::unordered_map<const AstConstraintUnique*, const AstClass*> m_walkedps;
+    uint32_t m_classWalks = 0;  // Of classes for their uniqueness constraints
+    // Add the whole arrays uniquep names to nodesr
+    static void addUnique(UniqueNodes& nodesr, const AstConstraintUnique* uniquep) {
+        for (const AstNode* itemp = uniquep->rangesp(); itemp; itemp = itemp->nextp()) {
+            if (const AstVarRef* const refp = VN_CAST(itemp, VarRef)) {
+                nodesr[refp->varp()].emplace(uniquep);
+            }
+        }
+    }
+    // Remove uniquep, being lowered, from nodesr
+    static void removeUnique(UniqueNodes& nodesr, const AstConstraintUnique* uniquep) {
+        for (const AstNode* itemp = uniquep->rangesp(); itemp; itemp = itemp->nextp()) {
+            if (const AstVarRef* const refp = VN_CAST(itemp, VarRef)) {
+                const auto it = nodesr.find(refp->varp());
+                if (it != nodesr.end()) it->second.erase(uniquep);
+            }
+        }
+    }
+    // The arrays of classp, walking it the first time
+    const UniqueArrays& arraysOf(const AstClass* classp) {
+        UniqueArrays& arrays = m_classArrays[classp];
+        if (arrays.walked) return arrays;
+        arrays.walked = true;
+        ++m_classWalks;
+        classp->foreach([&](const AstNode* nodep) {
+            if (const AstConstraintUnique* const uniquep = VN_CAST(nodep, ConstraintUnique)) {
+                addUnique(arrays.nodes, uniquep);
+                m_walkedps.emplace(uniquep, classp);
+            } else if (const AstCMethodHard* const callp = VN_CAST(nodep, CMethodHard)) {
+                const AstConst* const namep = VN_CAST(callp->pinsp(), Const);
+                if (callp->method() == VCMethod::RANDOMIZER_UNIQUE && namep) {
+                    arrays.names.emplace(namep->num().toString());
+                }
+            }
+        });
+        return arrays;
+    }
+    // Forget uniquep, being lowered, as a walk would no longer find it
+    void lowered(const AstConstraintUnique* uniquep) {
+        const auto it = m_walkedps.find(uniquep);
+        if (it == m_walkedps.end()) return;
+        removeUnique(m_classArrays[it->second].nodes, uniquep);
+        m_walkedps.erase(it);
+    }
 };
 
 class ConstraintExprVisitor final : public VNVisitor {
@@ -4073,7 +4132,11 @@ private:
     const AstNodeExpr* m_heldSelp = nullptr;  // Select already split by its rand_mode()
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     SolverUniqueIds* m_uniqueIdsp = nullptr;  // Current ids of unique calls and of members
+    // Of the whole arrays the uniqueness constraints to lower here name, those not lowered yet
+    // (see isUniqueArray)
+    SolverUniqueIds::UniqueNodes m_ownUniques;
     VDouble0 m_statUniqueTerms;  // Statistic tracking
+    VDouble0 m_statUniqueDomains;  // Values of unique arrays registered (newUniqueDomainp)
     VDouble0 m_statNameCloneNodes;  // Statistic tracking: nodes of member reads cloned to name
     VDouble0 m_statHolderLimitReads;  // State reads of more holders than compared
     VDouble0 m_statCandidateReads;  // Reads as candidates, see editCandidateRead()
@@ -11771,9 +11834,17 @@ private:
             return false;
         };
         if (!m_classp) return m_inlineInitBlockp && m_inlineInitBlockp->exists(namesp);
+        const auto notLowered = [&](const SolverUniqueIds::UniqueNodes& nodes) {
+            const auto it = nodes.find(varp);
+            return it != nodes.end() && !it->second.empty();
+        };
+        // Of the constraints lowered here, which may not be in the class yet
+        if (notLowered(m_ownUniques)) return true;
+        const std::string name = SmtUtil::smtSymbol(varp->name());
         for (const AstClass* classp = m_classp; classp;
              classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr) {
-            if (classp->exists(namesp)) return true;
+            const SolverUniqueIds::UniqueArrays& arrays = m_uniqueIdsp->arraysOf(classp);
+            if (notLowered(arrays.nodes) || arrays.names.count(name)) return true;
         }
         return false;
     }
@@ -11830,6 +11901,7 @@ private:
         if (!m_wantSingle) {
             if (AstNodeStmt* const domainp = newUniqueDomainp(nodep)) {
                 nodep->addHereThisAsNext(domainp);
+                ++m_statUniqueDomains;
             }
         }
         // Registrations referencing the index are appended to the holder of the body
@@ -12298,6 +12370,9 @@ private:
         return conjp;
     }
     void visit(AstConstraintUnique* nodep) override {
+        // Lowered now, so no longer found as it is (see isUniqueArray)
+        SolverUniqueIds::removeUnique(m_ownUniques, nodep);
+        m_uniqueIdsp->lowered(nodep);
         // Its members distinct pairwise, each comparison requiring its random object selects
         // to select objects (IEEE 1800-2023 18.5.4); iterated next
         if (AstNodeExpr* const pairsp = newUniquePairsp(nodep)) {
@@ -12445,6 +12520,8 @@ private:
             AstNodeExpr* const namep = new AstConst{fl, AstConst::String{}, smtName};
             AstCMethodHard* const randUniqueCallp = new AstCMethodHard{
                 fl, genVarRefp(VAccess::READ), VCMethod::RANDOMIZER_UNIQUE, namep};
+            // Of the class from now on, as a walk of it would find (see isUniqueArray)
+            if (m_classp) m_uniqueIdsp->m_classArrays[m_classp].names.emplace(smtName);
             randUniqueCallp->dtypep(nodep->findVoidDType());
             randUniqueCallp->addPinsp(new AstConst{fl, m_uniqueIdsp->m_constraint});
             setupStmtsp = AstNode::addNext(setupStmtsp, new AstStmtExpr{fl, randUniqueCallp});
@@ -13499,12 +13576,18 @@ public:
         , m_uniqueIdsp{uniqueIdsp}
         , m_uniqueNames{uniqueNames}
         , m_stagedFieldsp{stagedFieldsp} {
+        for (AstNode* itemp = nodep; itemp; itemp = itemp->nextp()) {
+            itemp->foreach([&](const AstConstraintUnique* uniquep) {
+                SolverUniqueIds::addUnique(m_ownUniques, uniquep);
+            });
+        }
         iterateAndNextNull(nodep);
         flushUnsupRuntime();
     }
     ~ConstraintExprVisitor() override {
         V3Stats::addStatSum("Randomize, Null read name nodes cloned", m_statNameCloneNodes);
         V3Stats::addStatSum("Randomize, Unique constraint term appends", m_statUniqueTerms);
+        V3Stats::addStatSum("Randomize, Unique array domains", m_statUniqueDomains);
         V3Stats::addStatSum("Randomize, State reads of more rand class handles than compared",
                             m_statHolderLimitReads);
         V3Stats::addStatSum("Randomize, Reads through non-rand handles as candidates",
@@ -18605,6 +18688,8 @@ public:
             if (arr.second.mselp) VL_DO_DANGLING(arr.second.mselp->deleteTree(), arr.second.mselp);
         }
         V3Stats::addStatSum("Randomize, Merged rand class handles", m_statNestedMerges);
+        V3Stats::addStatSum("Randomize, Classes walked for their uniqueness constraints",
+                            m_uniqueIds.m_classWalks);
         V3Stats::addStatSum("Randomize, Classes merging objects of their own class",
                             m_statKeyedMerges);
         V3Stats::addStatSum("Randomize, Solved sizes of elements of arrays", m_statElemSizes);
