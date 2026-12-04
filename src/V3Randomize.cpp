@@ -3523,6 +3523,18 @@ class RandomizeVisitor final : public VNVisitor {
     // Part of randomize() called on the objects of an array of handles not in a cycle
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
+    // Classes, the statements of their randomize() run if it succeeded, and its local holding
+    // the origin of the call, see deferNestedPost
+    std::vector<std::tuple<AstClass*, AstIf*, AstVar*>> m_classPostIfs;
+    // By rand class handle of a cycle, or array of them, the member of the object holding it
+    // that the walk of a call sets to the objects it randomizes through the handle, so the
+    // post-randomize phase of the call reaches those objects, see getCreateWalkedVarp
+    std::unordered_map<const AstVar*, AstVar*> m_walkedVarps;
+    // By such a member for an array, the static empty array that drops the objects it holds
+    std::unordered_map<const AstVar*, AstVar*> m_walkedNoneVarps;
+    // Building a post-randomize phase reaching the elements of an array the walk randomized,
+    // as their randomize() notes, whatever their modes are now
+    bool m_postParticipants = false;
     std::unordered_set<const AstClass*> m_globalOwnerClassps;  // Classes solving sub-objects
     // Of those, the ones randomizing other member objects before their solve, see
     // constraintsReadMemberObjs
@@ -5020,12 +5032,18 @@ class RandomizeVisitor final : public VNVisitor {
                 AstMethodCall* const callp = new AstMethodCall{fl, exprp, phasep->name()};
                 callp->taskp(phasep);
                 callp->dtypeSetVoid();
+                AstNodeExpr* condp
+                    = new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}};
+                if (m_postParticipants) {
+                    AstVar* const stampVarp = getCreateStampVar(classRefDtp->classp(), "rand");
+                    condp = new AstLogAnd{
+                        fl, condp,
+                        new AstEq{fl, new AstMemberRef{fl, exprp->cloneTree(false), stampVarp},
+                                  newCallStampp(fl)}};
+                }
                 AstNodeStmt* stmtsp = callp->makeStmt();
                 if (takesMemberCall(phasep)) stmtsp = AstNode::addNext(newMemberCallp(fl), stmtsp);
-                return new AstIf{
-                    fl,
-                    new AstNeq{fl, exprp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
-                    stmtsp};
+                return new AstIf{fl, condp, stmtsp};
             }
             AstFunc* const memberFuncp
                 = m_nullPhase != NullPhase::NONE
@@ -5049,7 +5067,14 @@ class RandomizeVisitor final : public VNVisitor {
                     new AstNot{fl, new AstMemberRef{fl, exprp->cloneTree(false), flagVarp}}};
             }
             if (!takesMemberCall(memberFuncp)) return new AstIf{fl, condp, assignp};
-            return new AstIf{fl, condp, AstNode::addNext(newMemberCallp(fl), assignp)};
+            AstNodeStmt* const markp = newMemberCallp(fl);
+            // The phases of an element of an array of handles reach it, unlike those of the
+            // object of a handle in a struct
+            if (m_nullPhase == NullPhase::NONE && m_elemPart != ElemPart::NOCB
+                && !VN_IS(exprp, StructSel) && isRandTarget(classRefDtp->classp())) {
+                m_solverp->noteWalkCall(classRefDtp->classp(), markp);
+            }
+            return new AstIf{fl, condp, AstNode::addNext(markp, assignp)};
         } else if (memberDtp->isNonPackedArray()) {
             if (randcVarp) {
                 return newRandcArrayStmtsp(fl, memberDtp, exprp, randcVarp, outputVarp, nullptr);
@@ -5180,11 +5205,14 @@ class RandomizeVisitor final : public VNVisitor {
         funcp->addStmtsp(callp);
     }
     // Add post_randomize statements, run only when randomize() succeeded
-    void addPostRandomizeStmts(AstFunc* const randomizeFuncp, AstNodeStmt* const stmtsp) {
-        if (!stmtsp) return;
+    // Add stmtsp, run if randomizeFuncp succeeded, returning the statement holding them
+    AstIf* addPostRandomizeStmts(AstFunc* const randomizeFuncp, AstNodeStmt* const stmtsp) {
+        if (!stmtsp) return nullptr;
         FileLine* const fl = stmtsp->fileline();
-        randomizeFuncp->addStmtsp(
-            new AstIf{fl, new AstVarRef{fl, randomizeFuncp->fvarp(), VAccess::READ}, stmtsp});
+        AstIf* const ifp
+            = new AstIf{fl, new AstVarRef{fl, randomizeFuncp->fvarp(), VAccess::READ}, stmtsp};
+        randomizeFuncp->addStmtsp(ifp);
+        return ifp;
     }
     // Call of classp's taskp on this object, so that of its class runs
     AstNodeStmt* newThisTaskCall(AstClass* const classp, AstTask* const taskp) {
@@ -5240,34 +5268,78 @@ class RandomizeVisitor final : public VNVisitor {
         const bool pre = cbName == "pre_randomize";
         if (pre) addPrePostCall(classp, phaseTaskp, cbName);
         FileLine* const fl = classp->fileline();
-        classp->foreachMember([&](AstClass* ownerClassp, AstVar* memberVarp) {
+        // The post-randomize phase takes the objects of m_walkedVarps into locals first, so a
+        // call a post_randomize() makes, which may set or drop them, does not change those this
+        // phase reaches
+        AstNodeStmt* takesp = nullptr;
+        const auto takeWalkedp = [&](AstClass* ownerClassp, AstVar* walkedVarp) {
+            AstVar* const localp = newOnceLocalp(
+                fl, phaseTaskp,
+                "__Vtaken_" + walkedVarp->name().substr(std::strlen(WALKED_PREFIX)),
+                walkedVarp->dtypep());
+            takesp = AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+                takesp, new AstAssign{fl, new AstVarRef{fl, localp, VAccess::WRITE},
+                                      new AstVarRef{fl, ownerClassp, walkedVarp, VAccess::READ}});
+            takesp->addNext(newWalkedClearp(fl, ownerClassp, walkedVarp));
+            return localp;
+        };
+        const auto addMemberPhase = [&](AstClass* ownerClassp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
-            // The objects of an array of handles too; of a cycle, only in the pre-randomize phase
+            // The objects of an array of handles too
             if (RandomizeUtil::isClassHandleArray(memberVarp)) {
-                if (!pre && classInRandHandleCycle(handleArrayClassp(memberVarp))) return;
                 VL_RESTORER(m_elemPart);
                 m_elemPart = pre ? ElemPart::PRE : ElemPart::POST;
-                AstNodeStmt* const stmtp = newMemberRandStmtsp(
-                    fl, memberVarp, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
-                    nullptr, nullptr);
-                phaseTaskp->addStmtsp(wrapIfRandMode(
-                    classp, memberVarp,
-                    new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false}));
+                // Of a cycle, of the objects the walk randomized, see m_walkedVarps, whatever
+                // the modes are now
+                const auto it = pre ? m_walkedVarps.end() : m_walkedVarps.find(memberVarp);
+                AstVar* const walkedVarp = it == m_walkedVarps.end() ? nullptr : it->second;
+                if (!pre && !walkedVarp && classInRandHandleCycle(handleArrayClassp(memberVarp))) {
+                    return;
+                }
+                AstNodeStmt* stmtp;
+                if (walkedVarp) {
+                    // Each element the walk randomized, whatever its mode is now
+                    VL_RESTORER(m_postParticipants);
+                    m_postParticipants = true;
+                    AstVarRef* const refp
+                        = new AstVarRef{fl, takeWalkedp(ownerClassp, walkedVarp), VAccess::READ};
+                    stmtp = newRandStmtsp(fl, refp, nullptr, nullptr);
+                    if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
+                } else {
+                    stmtp = newMemberRandStmtsp(
+                        fl, memberVarp, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
+                        nullptr, nullptr);
+                }
+                AstNodeStmt* const blockp
+                    = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false};
+                if (!walkedVarp) {
+                    phaseTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, blockp));
+                    return;
+                }
+                phaseTaskp->addStmtsp(blockp);
                 return;
             }
             const AstNodeDType* const dtypep = memberVarp->dtypep()->skipRefp();
             const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType);
             if (!classRefp) return;
             AstClass* const memberClassp = classRefp->classp();
+            const auto walkedIt = pre ? m_walkedVarps.end() : m_walkedVarps.find(memberVarp);
+            AstVar* const walkedVarp
+                = walkedIt == m_walkedVarps.end() ? nullptr : walkedIt->second;
             // The object of a handle merged into the solve (see RandDispatch), also of a cycle,
             // has its phase called here, once per call
             if (!mergedReachingHandle(memberVarp, classp)) {
                 if (memberClassp == classp) return;  // Avoid self-reference
-                // A cycle's objects are randomized by member.randomize(), which calls their
-                // post_randomize(); their pre_randomize() runs in this phase, before any solve,
-                // as for the other objects (IEEE 1800-2023 18.6.1), the once-per-call guard of
-                // the phases stopping at the cycle
-                if (!pre && inRandHandleCycle(memberVarp, classp)) return;
+                // A cycle's objects are randomized by member.randomize(); their pre_randomize()
+                // runs in this phase, before any solve, as for the other objects (IEEE 1800-2023
+                // 18.6.1), and their post_randomize() in this one, once the whole call succeeded
+                // (18.6.3), as their randomize() leaves it to this call (see deferNestedPost),
+                // the once-per-call guard of the phases stopping at the cycle. The
+                // post-randomize phase runs on the object the walk randomized, see
+                // m_walkedVarps, whatever the mode is now; an object a post_randomize() put in
+                // its place is not randomized, as the call computed and assigned all values
+                // before (18.6.2).
+                if (!pre && !walkedVarp && inRandHandleCycle(memberVarp, classp)) return;
             }
 
             // Force-visit member class if not yet processed
@@ -5282,16 +5354,19 @@ class RandomizeVisitor final : public VNVisitor {
             // Called on the object, so the phase of its dynamic type runs
             AstTask* const memberPhasep = getCreatePhaseTask(
                 memberClassp, pre ? PRE_RANDOMIZE_TASK_NAME : POST_RANDOMIZE_TASK_NAME);
+            AstVar* const takenVarp = walkedVarp ? takeWalkedp(ownerClassp, walkedVarp) : nullptr;
+            const auto newObjRefp = [&](VAccess access) -> AstVarRef* {
+                if (takenVarp) return new AstVarRef{fl, takenVarp, access};
+                return new AstVarRef{fl, ownerClassp, memberVarp, access};
+            };
             AstMethodCall* const callp
-                = new AstMethodCall{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE},
-                                    memberPhasep->name()};
+                = new AstMethodCall{fl, newObjRefp(VAccess::WRITE), memberPhasep->name()};
             callp->taskp(memberPhasep);
             callp->dtypeSetVoid();
             AstNodeExpr* condp
-                = new AstNeq{fl, new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ},
-                             new AstConst{fl, AstConst::Null{}}};
+                = new AstNeq{fl, newObjRefp(VAccess::READ), new AstConst{fl, AstConst::Null{}}};
             // Not of the object being randomized, reached again through a cycle
-            if (mergedReachingHandle(memberVarp, classp)
+            if (!takenVarp && mergedReachingHandle(memberVarp, classp)
                 && getRandomizingVarIfCycle(memberClassp)) {
                 condp
                     = new AstLogAnd{fl, condp,
@@ -5303,10 +5378,21 @@ class RandomizeVisitor final : public VNVisitor {
                 callStmtsp = AstNode::addNext(newMemberCallp(fl), callStmtsp);
             }
             AstIf* const nullCheckp = new AstIf{fl, condp, callStmtsp};
-
+            if (takenVarp) {
+                phaseTaskp->addStmtsp(nullCheckp);
+                return;
+            }
             // Wrap in rand_mode check
             phaseTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, nullCheckp));
-        });
+        };
+        classp->foreachMember(addMemberPhase);
+        if (takesp) {
+            if (AstNode* const firstp = phaseTaskp->stmtsp()) {
+                firstp->addHereThisAsNext(takesp);
+            } else {
+                phaseTaskp->addStmtsp(takesp);
+            }
+        }
         if (!pre) addPrePostCall(classp, phaseTaskp, cbName);
     }
     AstVar* getVarFromRef(AstNodeExpr* const exprp) {
@@ -5677,6 +5763,60 @@ class RandomizeVisitor final : public VNVisitor {
     static AstNodeStmt* newMemberCallp(FileLine* fl) {
         return new AstCStmt{fl, "VlRandomizeCall::memberCall();"};
     }
+    // Width of a VlRandomizeCall::Origin
+    static constexpr int ORIGIN_WIDTH = 8;
+    // Prefix of the name of a member of m_walkedVarps
+    static constexpr const char* WALKED_PREFIX = "__Vwalked_";
+    // The member of m_walkedVarps for rand class handle memberVarp, or array of them, declared
+    // by ownerClassp, which a failed call assigns back, as other state of the randomization
+    AstVar* getCreateWalkedVarp(AstClass* const ownerClassp, AstVar* const memberVarp) {
+        const auto pair = m_walkedVarps.emplace(memberVarp, nullptr);
+        if (pair.second) {
+            FileLine* const fl = memberVarp->fileline();
+            const string name = WALKED_PREFIX + memberVarp->name();
+            AstVar* const varp = new AstVar{fl, VVarType::MEMBER, name, memberVarp->dtypep()};
+            varp->isInternal(true);
+            ownerClassp->addMembersp(varp);
+            pair.first->second = varp;
+            if (RandomizeUtil::isClassHandleArray(memberVarp)) {
+                AstVar* const nonep
+                    = new AstVar{fl, VVarType::MODULETEMP, name + "__Vnone", memberVarp->dtypep()};
+                nonep->isInternal(true);
+                nonep->lifetime(VLifetime::STATIC_EXPLICIT);
+                nonep->user2p(ownerClassp);  // V3Class moves it to the class package
+                ownerClassp->addMembersp(nonep);
+                m_walkedNoneVarps.emplace(varp, nonep);
+            }
+            m_solverp->addSavedState(varp);
+        }
+        return pair.first->second;
+    }
+    // Assignment dropping the objects walkedVarp, a member of m_walkedVarps declared by
+    // ownerClassp, holds, so it keeps none alive
+    AstNodeStmt* newWalkedClearp(FileLine* const fl, AstClass* const ownerClassp,
+                                 AstVar* const walkedVarp) {
+        const auto it = m_walkedNoneVarps.find(walkedVarp);
+        UASSERT_OBJ(it != m_walkedNoneVarps.end()
+                        || !RandomizeUtil::isClassHandleArray(walkedVarp),
+                    walkedVarp, "Array of walked objects without its empty array");
+        AstNodeExpr* const nonep
+            = it == m_walkedNoneVarps.end()
+                  ? static_cast<AstNodeExpr*>(new AstConst{fl, AstConst::Null{}})
+                  : new AstVarRef{fl, ownerClassp, it->second, VAccess::READ};
+        return new AstAssign{fl, new AstVarRef{fl, ownerClassp, walkedVarp, VAccess::WRITE},
+                             nonep};
+    }
+    // Local of ftaskp holding the VlRandomizeCall::Origin of the call, which takes it
+    AstVar* newCallOriginLocalp(FileLine* fl, AstNodeFTask* ftaskp) {
+        return newOnceLocalp(fl, ftaskp, "__VcallOrigin",
+                             ftaskp->findBitDType(ORIGIN_WIDTH, ORIGIN_WIDTH, VSigning::UNSIGNED));
+    }
+    // Whether the call of the local originVarp of newCallOriginLocalp is by an object holding
+    // the object, not by user code
+    static AstNodeExpr* newMemberCalledp(FileLine* fl, AstVar* originVarp) {
+        return new AstNeq{fl, new AstVarRef{fl, originVarp, VAccess::READ},
+                          new AstConst{fl, AstConst::WidthedValue{}, ORIGIN_WIDTH, 0}};
+    }
     // Local of ftaskp of type dtypep
     AstVar* newOnceLocalp(FileLine* fl, AstNodeFTask* ftaskp, const string& name,
                           AstNodeDType* dtypep) {
@@ -5754,14 +5894,15 @@ class RandomizeVisitor final : public VNVisitor {
             = ftaskp->stmtsp() ? ftaskp->stmtsp()->unlinkFrBackWithNext() : nullptr;
         AstVar* takenVarp = guard.m_takenVarp;
         if (guard.m_take && !takenVarp && guard.m_phase == OncePhase::NONE && !guard.m_enter) {
-            // Only takes the flag, which nothing reads, so it never stays set (see addOnceGuard)
-            ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::takeMemberCall();"});
+            // Only takes the origin, which nothing reads, so it never stays set (see
+            // addOnceGuard)
+            ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::takeOrigin();"});
         } else if (guard.m_take && !takenVarp) {
-            takenVarp = newOnceLocalp(fl, ftaskp, "__VmemberCall", ftaskp->findBitDType());
+            takenVarp = newCallOriginLocalp(fl, ftaskp);
         }
         if (takenVarp) {
-            AstCExpr* const takep = new AstCExpr{fl, "VlRandomizeCall::takeMemberCall()", 1};
-            takep->dtypeSetBit();
+            AstCExpr* const takep = new AstCExpr{
+                fl, "static_cast<uint8_t>(VlRandomizeCall::takeOrigin())", ORIGIN_WIDTH};
             ftaskp->addStmtsp(
                 new AstAssign{fl, new AstVarRef{fl, takenVarp, VAccess::WRITE}, takep});
         }
@@ -5769,7 +5910,7 @@ class RandomizeVisitor final : public VNVisitor {
             // A call by an object holding the object keeps the call's stamps, so the objects
             // it reaches are randomized once in the call, see applyOncePerCall; whether it is
             // one is the flag the method took, not anything kept between methods
-            ftaskp->addStmtsp(new AstIf{fl, new AstVarRef{fl, takenVarp, VAccess::READ},
+            ftaskp->addStmtsp(new AstIf{fl, newMemberCalledp(fl, takenVarp),
                                         new AstCStmt{fl, "VlRandomizeCall::enterMember();"},
                                         new AstCStmt{fl, "VlRandomizeCall::enter();"}});
         } else if (guard.m_enter) {
@@ -5811,7 +5952,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeStmt* guardedp = nullptr;
         if (takenVarp && stampVarp) {
             AstNodeExpr* const condp
-                = new AstLogOr{fl, new AstLogNot{fl, new AstVarRef{fl, takenVarp, VAccess::READ}},
+                = new AstLogOr{fl, new AstLogNot{fl, newMemberCalledp(fl, takenVarp)},
                                new AstNeq{fl, stampRefp(VAccess::READ), newCallStampp(fl)}};
             guardedp = new AstIf{fl, condp, thenp, newSuccessp()};
         } else {
@@ -5857,9 +5998,8 @@ class RandomizeVisitor final : public VNVisitor {
             AstCExpr* const joinsp = newJoinsp();
             // Only a call by an object holding the object joins; a call by user code, as one of
             // the object's own callbacks, randomizes it as any call by user code
-            guardedp = new AstIf{
-                fl, new AstLogAnd{fl, new AstVarRef{fl, takenVarp, VAccess::READ}, joinsp},
-                newSuccessp(), guardedp};
+            guardedp = new AstIf{fl, new AstLogAnd{fl, newMemberCalledp(fl, takenVarp), joinsp},
+                                 newSuccessp(), guardedp};
         }
         if (guardedp) ftaskp->addStmtsp(guardedp);
         if (guard.m_enter) ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::exit();"});
@@ -6111,12 +6251,39 @@ class RandomizeVisitor final : public VNVisitor {
                 new AstNot{fl, newRandomizingSelp(fl, ownerClassp, memberVarp, VAccess::READ)}};
         }
         AstNodeStmt* stmtsp = newBasicAndAssignp(fl, funcp->fvarp(), callp);
-        if (takesMemberCall(memberFuncp)) stmtsp = AstNode::addNext(newMemberCallp(fl), stmtsp);
+        AstVar* walkedVarp = nullptr;
+        if (takesMemberCall(memberFuncp)) {
+            AstNodeStmt* const markp = newMemberCallp(fl);
+            // The phases of the object reach it through this handle; only an object whose
+            // randomize() takes the origin may have its post phase left
+            if (name == "randomize" && isRandTarget(memberClassp)) {
+                m_solverp->noteWalkCall(memberClassp, markp);
+                if (inCycle) walkedVarp = getCreateWalkedVarp(ownerClassp, memberVarp);
+            }
+            stmtsp = AstNode::addNext(markp, stmtsp);
+        }
+        // So is the object of a cycle merged into the solve, randomized with no callback, whose
+        // post_randomize() the post-randomize phase calls (see mergedReachingHandle)
+        if (inCycle && name == NOCB_RANDOMIZE_FUNC_NAME
+            && mergedReachingHandle(memberVarp, nodep)) {
+            walkedVarp = getCreateWalkedVarp(ownerClassp, memberVarp);
+        }
+        AstNodeStmt* resetp = nullptr;
+        if (walkedVarp) {
+            stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                new AstAssign{fl, new AstVarRef{fl, ownerClassp, walkedVarp, VAccess::WRITE},
+                              new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}},
+                stmtsp);
+            // Null unless this call's walk reaches the object
+            resetp = new AstAssign{fl, new AstVarRef{fl, ownerClassp, walkedVarp, VAccess::WRITE},
+                                   new AstConst{fl, AstConst::Null{}}};
+        }
         // An object of a class merged by its own class is stamped by the outermost call when its
         // basic randomization runs, so another handle holding it, also around a cycle, does not
         // run it again in the call (see applyOncePerCall)
         AstIf* const ifp = new AstIf{fl, condp, stmtsp};
-        return wrapIfRandMode(nodep, memberVarp, ifp);
+        return AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+            resetp, wrapIfRandMode(nodep, memberVarp, ifp));
     }
     // The task of classp walking the objects of its rand class handles, see
     // RandDispatch::findJointSolves
@@ -6897,8 +7064,17 @@ class RandomizeVisitor final : public VNVisitor {
                 AstVarRef* const refp
                     = new AstVarRef{memberVarp->fileline(), classp, memberVarp, VAccess::WRITE};
                 AstFunc* const funcp = handles ? elemsFuncp : varsFuncp;
-                AstNodeStmt* const stmtp
+                AstNodeStmt* stmtp
                     = newMemberRandStmtsp(fl, memberVarp, refp, randcVarp, funcp->fvarp());
+                // The objects of an array of a cycle the walk randomizes, for the
+                // post-randomize phase, see m_walkedVarps
+                if (inCycle && isRandTarget(handleArrayClassp(memberVarp))) {
+                    AstVar* const walkedVarp = getCreateWalkedVarp(classp, memberVarp);
+                    stmtp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                        new AstAssign{fl, new AstVarRef{fl, classp, walkedVarp, VAccess::WRITE},
+                                      new AstVarRef{fl, classp, memberVarp, VAccess::READ}},
+                        stmtp);
+                }
                 AstNodeStmt* blockp
                     = new AstBegin{fl, m_uniqueNames.get("__VrandBlock"), stmtp, false};
                 // Elements check the array's rand_mode themselves, unless they are objects
@@ -7543,12 +7719,10 @@ class RandomizeVisitor final : public VNVisitor {
         // Called by an object holding the object, randomize() calls its phases as such too, so
         // each runs once per outermost call
         AstVar* const takenVarp
-            = isRandTarget(nodep)
-                  ? newOnceLocalp(fl, userRandp, "__VmemberCall", userRandp->findBitDType())
-                  : nullptr;
+            = isRandTarget(nodep) ? newCallOriginLocalp(fl, userRandp) : nullptr;
         const auto newForwardp = [&]() -> AstNodeStmt* {
             if (!takenVarp) return nullptr;
-            return new AstIf{fl, new AstVarRef{fl, takenVarp, VAccess::READ}, newMemberCallp(fl)};
+            return new AstIf{fl, newMemberCalledp(fl, takenVarp), newMemberCallp(fl)};
         };
         addOnceGuard(userRandp, nodep, OncePhase::RAND, true, false, false, true, takenVarp);
         if (m_hasStaticRandc) userRandp->addStmtsp(new AstCStmt{fl, "++vlRandcCalls();"});
@@ -7625,9 +7799,14 @@ class RandomizeVisitor final : public VNVisitor {
         if (ownBeginp) addOwnJoin(fl, nodep, randomizep, *ownJoinp, ownBeginp);
         if (restoresp) randomizep->addStmtsp(restoresp);
 
-        addPostRandomizeStmts(userRandp,
-                              AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
-                                  newForwardp(), (new AstTaskRef{fl, postTaskp})->makeStmt()));
+        AstIf* const postIfp = addPostRandomizeStmts(
+            userRandp, AstNode::addNextNull<AstNodeStmt, AstNodeStmt>(
+                           newForwardp(), (new AstTaskRef{fl, postTaskp})->makeStmt()));
+        // Only an object of a cycle, randomized as a member by its own randomize(), has its post
+        // phase left to the object holding it, whose post-randomize phase reaches it
+        if (takenVarp && classInRandHandleCycle(nodep)) {
+            m_classPostIfs.emplace_back(nodep, postIfp, takenVarp);
+        }
         if (randomizingVarp) {
             randomizep->addStmtsp(
                 new AstAssign{fl,
@@ -8260,6 +8439,11 @@ public:
         // that order, so of an object both reach, the joint solve's check is the outer one: a
         // part runs once in the solve, and not again in the call if the solve ran it.
         for (const OncePerCall& once : m_oncePerCallFuncps) applyOncePerCall(once);
+        // The classes copying their variables are known once all are lowered
+        for (const auto& post : m_classPostIfs) {
+            m_solverp->deferNestedPost(std::get<0>(post), std::get<1>(post), std::get<2>(post));
+        }
+        m_solverp->markWalkCalls();
         addBasicOnceGuards(nodep);
         m_solverp->finish();
         addRandSetupGuards();
