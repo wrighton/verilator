@@ -138,6 +138,21 @@ module t;
       `check_within_30_percent(interleaved[2], COUNT / 2);
     end
 
+    // rand join of a production whose alternative recurses through another production
+    begin : join_recursive
+      string s;
+      for (int i = 0; i < COUNT; ++i) begin
+        s = "";
+        randsequence(main)
+          main: rand join ra rq;
+          ra: { s = {s, "x"}; } | rb;
+          rb: ra;
+          rq: { s = {s, "q"}; };
+        endsequence
+        if (s != "xq" && s != "qx") `stop;
+      end
+    end
+
     // rand join picks one alternative of a production by weight
     prep();
     for (int i = 0; i < COUNT; ++i) begin
