@@ -386,6 +386,7 @@ void RandDispatch::findSelfReaching(const std::vector<const AstClass*>& classps,
         for (const auto& pair : vertexps) {
             if (!pair.second->color()) continue;
             (derived ? m_reachingps : m_selfReachingps).emplace(pair.first);
+            if (derived) m_cycleps.emplace(pair.first, pair.second->color());
         }
     }
 }
