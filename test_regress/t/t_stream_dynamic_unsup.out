@@ -31,4 +31,20 @@
                                                     : ... note: In instance 't'
    35 |     {>>{sq}} = p32;
       |              ^
+%Error-UNSUPPORTED: t/t_stream_dynamic_unsup.v:53:13: Unsupported: Streaming concatenation as an input argument of dynamically sized type 'struct t.dyn_t'.
+                                                    : ... note: In instance 't'
+   53 |     in_dyn({>>{p16}});
+      |             ^~
+%Error-UNSUPPORTED: t/t_stream_dynamic_unsup.v:54:14: Unsupported: Streaming concatenation as an output argument of dynamically sized type 'struct t.dyn_t'.
+                                                    : ... note: In instance 't'
+   54 |     out_dyn({>>{p16}});
+      |              ^~
+%Error-UNSUPPORTED: t/t_stream_dynamic_unsup.v:55:16: Unsupported: Streaming concatenation as an inout argument of dynamically sized type 'struct t.dyn_t'.
+                                                    : ... note: In instance 't'
+   55 |     inout_dyn({<<8{p16}});
+      |                ^~
+%Error-UNSUPPORTED: t/t_stream_dynamic_unsup.v:56:18: Unsupported: Streaming concatenation as an output argument of dynamically sized type 'struct t.dyn_t$[0:1]'.
+                                                    : ... note: In instance 't'
+   56 |     out_dyn_arr({>>{p16}});
+      |                  ^~
 %Error: Exiting due to
