@@ -1,0 +1,18 @@
+%Warning-ASSERTEOSDLY: t/t_assert_eos_dly_warn.v:14:5: Timing control in action block of a strong property, which also runs at end of simulation, where it stops there
+   14 |     #1 $display("failed");
+      |     ^
+                       ... For warning description see https://verilator.org/warn/ASSERTEOSDLY?v=latest
+                       ... Use "/* verilator lint_off ASSERTEOSDLY */" and lint_on around source to disable this message.
+%Warning-ASSERTEOSDLY: t/t_assert_eos_dly_warn.v:20:5: Timing control in action block of a strong property, which also runs at end of simulation, where it stops there
+   20 |     #1;
+      |     ^
+%Warning-ASSERTEOSDLY: t/t_assert_eos_dly_warn.v:28:8: Timing control in action block of a strong property, which also runs at end of simulation, where it stops there
+   28 |   else waiter();
+      |        ^~~~~~
+%Warning-ASSERTEOSDLY: t/t_assert_eos_dly_warn.v:36:13: Timing control in action block of a strong property, which also runs at end of simulation, where it stops there
+   36 |   else base.run();
+      |             ^~~
+%Warning-ASSERTEOSDLY: t/t_assert_eos_dly_warn.v:39:5: Timing control in action block of a strong property, which also runs at end of simulation, where it stops there
+   39 |     #1 $display("covered");
+      |     ^
+%Error: Exiting due to

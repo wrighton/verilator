@@ -24,6 +24,8 @@
 
 #include "V3Assert.h"
 #include "V3Const.h"
+#include "V3Hasher.h"
+#include "V3Stats.h"
 #include "V3Timing.h"
 #include "V3UniqueNames.h"
 
@@ -99,6 +101,8 @@ private:
     AstIf* m_disableSeqIfp = nullptr;  // Used for handling disable iff in sequences
     AstPExpr* m_pexprp = nullptr;  // Last AstPExpr
     bool m_underCover = false;  // True if the enclosing assertion is a cover
+    bool m_negated = false;  // An s_until is under an odd number of property 'not'
+
     // Other:
     V3UniqueNames m_cycleDlyNames{"__VcycleDly"};  // Cycle delay counter name generator
     V3UniqueNames m_consRepNames{"__VconsRep"};  // Consecutive repetition counter name generator
@@ -107,6 +111,19 @@ private:
     V3UniqueNames m_disableCntNames{"__VdisableCnt"};  // Disable condition counter name generator
     V3UniqueNames m_blockNames{"__VassertBlock"};  // Names of blocks with temporaries
     V3UniqueNames m_activeNames{"__VassertsActive"};  // Active asserts map name generator
+    // Time of the last tick of each clock of an s_until in the module, by the process setting it,
+    // by its generate block, where its references resolve, and the hash of its clock
+    struct TickKeyHash final {
+        size_t operator()(const std::pair<const AstGenBlock*, uint32_t>& key) const {
+            return std::hash<const AstGenBlock*>{}(key.first) ^ key.second;
+        }
+    };
+    std::unordered_map<std::pair<const AstGenBlock*, uint32_t>,
+                       std::vector<std::pair<const AstSenTree*, AstVar*>>, TickKeyHash>
+        m_lastTickps;
+    size_t m_statTickProcs = 0;  // Processes keeping the time of the last tick of a clock
+    size_t m_statDecideProcs = 0;  // Processes finding the ticks deciding s_until attempts
+    AstGenBlock* m_genBlockp = nullptr;  // Generate block under the module, if any
     V3UniqueNames m_drivenNames{"__VclockingDriven"};  // Clockvar drive flag name generator
     bool m_inAssign = false;  // True if in an AssignNode
     bool m_inAssignDlyLhs = false;  // True if in AssignDly's LHS
@@ -246,6 +263,29 @@ private:
         return new AstIf{flp, new AstNot{flp, isTriggeredp}, waitp};
     }
 
+    // Whether each tick of the clock is an edge of a signal, which a process on it sees
+    // before a $finish on that tick
+    static bool edgeClocked(const AstSenTree* sentreep) {
+        if (!sentreep->sensesp()) return false;
+        for (const AstSenItem* itemp = sentreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (!itemp->edgeType().anEdge()) return false;
+        }
+        return true;
+    }
+    // Add a process of an assertion to its generate block, where the hierarchical references of
+    // its clock resolve, else to the module
+    void addProcessp(AstNode* nodep) {
+        if (m_genBlockp) {
+            m_genBlockp->addItemsp(nodep);
+        } else {
+            m_modp->addStmtsp(nodep);
+        }
+    }
+    // The simulation time in the precision of the design, exactly
+    static AstTime* newPrecisionTimep(FileLine* flp) {
+        return new AstTime{flp, v3Global.rootp()->timeprecision()};
+    }
     AstSenTree* newSenTree(AstNode* nodep, AstSenTree* useTreep = nullptr,
                            AstNodeCoverOrAssert* cassertp = nullptr) {
         // Create sentree based on clocked or default clock
@@ -944,6 +984,26 @@ private:
         sizep->dtypep(refp->findBasicDType(VBasicDTypeKwd::UINT32));
         return sizep;
     }
+    void visit(AstLogNot* nodep) override {
+        // An s_until under property 'not's takes their polarity into its pass and fail
+        bool negated = false;
+        AstNodeExpr* operandp = nodep;
+        while (const AstLogNot* const notp = VN_CAST(operandp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            negated = !negated;
+            operandp = notp->lhsp();
+        }
+        const AstUntil* const untilp = VN_CAST(operandp, Until);
+        if (!untilp || !untilp->isStrong()) {
+            iterateChildren(nodep);
+            return;
+        }
+        nodep->replaceWith(operandp->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        VL_RESTORER(m_negated);
+        m_negated = negated;
+        iterate(operandp);
+    }
     void visit(AstEventually* nodep) override {
         if (v3Global.opt.timing().isSetFalse() || !v3Global.opt.timing().isSetTrue()) {
             nodep->v3warn(E_NOTIMING, nodep->verilogKwd() << " requires --timing");
@@ -997,8 +1057,9 @@ private:
         AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
         bodyp->addStmtsp(incrementp);
         bodyp->addStmtsp(loopp);
-        bodyp->addStmtsp(clausep);
+        // Decided before its action runs, which may wait past the end of simulation
         bodyp->addStmtsp(deletep);
+        bodyp->addStmtsp(clausep);
 
         // Validate assertion condition for each active assert
         AstVar* const activeCountp = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
@@ -1447,6 +1508,8 @@ private:
             // p s_until q / p s_until_with q: q must eventually be true. Until then, p must
             // be true on every sampled tick. For s_until, check q first: when q is true on
             // this tick, p is not required. For s_until_with, p must be true on the q tick too.
+            // A 'not' of it passes where it fails and fails where it passes (16.12.3)
+            const bool negated = m_negated;
             AstNodeExpr* const rawLhsp = nodep->lhsp()->unlinkFrBack();
             AstNodeExpr* const rawRhsp = nodep->rhsp()->unlinkFrBack();
             AstSampled* const lhsp = new AstSampled{flp, rawLhsp, rawLhsp->dtypep(), true};
@@ -1461,6 +1524,82 @@ private:
                                                nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activep->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(activep);
+            // The time of the last tick, which a $finish on that tick ends the simulation
+            // before the attempts waiting for it check. A process on the clock sees such a tick
+            // first only of the edge of a signal; on another clock, as of an event, a pending
+            // attempt is decided at the end by the values sampled there.
+            AstSenTree* const clockp = newSenTree(nodep);
+            AstVar* tickp = nullptr;
+            // Or of an event, which is triggered in the time step of a tick at the end
+            AstVar* eventp = nullptr;
+            if (!edgeClocked(clockp)) {
+                const AstSenItem* const itemp = clockp->sensesp();
+                const AstVarRef* const refp = itemp ? VN_CAST(itemp->sensp(), VarRef) : nullptr;
+                if (refp && !itemp->nextp() && itemp->edgeType() == VEdgeType::ET_EVENT) {
+                    eventp = refp->varp();
+                }
+                VL_DO_DANGLING(clockp->deleteTree(), clockp);
+            } else {
+                // Of a clock of the same name in the same generate block, of the same variables
+                std::vector<std::pair<const AstSenTree*, AstVar*>>& tickps
+                    = m_lastTickps[{m_genBlockp, V3Hasher::uncachedHash(clockp).value()}];
+                for (const auto& itr : tickps) {
+                    if (itr.first->sameTree(clockp)) {
+                        tickp = itr.second;
+                        break;
+                    }
+                }
+                if (tickp) {
+                    VL_DO_DANGLING(clockp->deleteTree(), clockp);
+                } else {
+                    // In the time precision of the design, which a $finish within a time unit
+                    // does not round onto
+                    tickp = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vtick",
+                                       nodep->findUInt64DType()};
+                    tickp->lifetime(VLifetime::STATIC_EXPLICIT);
+                    m_modp->addStmtsp(tickp);
+                    addProcessp(
+                        new AstAlways{flp, VAlwaysKwd::ALWAYS, clockp,
+                                      new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                                    newPrecisionTimep(flp)}});
+                    tickps.emplace_back(clockp, tickp);
+                    ++m_statTickProcs;
+                }
+            }
+
+            // The attempts in flight, of the same sampled values, are decided on the same tick,
+            // which one process finds for them, so each attempt wakes there alone, not on each
+            // tick; not of operands of an automatic variable or a call, which it cannot read
+            const auto ownOperand = [](AstNodeExpr* exprp) {
+                return exprp->isPure() && !exprp->exists([](const AstVarRef* refp) {
+                    return refp->varp()->lifetime().isAutomatic() || refp->varp()->isFuncLocal();
+                });
+            };
+            AstVar* decidep = nullptr;
+            if (ownOperand(rawLhsp) && ownOperand(rawRhsp)) {
+                decidep = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vdecide",
+                                     m_modp->findBasicDType(VBasicDTypeKwd::EVENT)};
+                decidep->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->addStmtsp(decidep);
+                v3Global.setHasEvents();
+                AstNodeExpr* decidedp = rhsp->cloneTreePure(false);
+                if (nodep->isOverlapping()) {
+                    decidedp = new AstLogAnd{flp, lhsp->cloneTreePure(false), decidedp};
+                }
+                decidedp
+                    = new AstLogOr{flp, decidedp, new AstLogNot{flp, lhsp->cloneTreePure(false)}};
+                addProcessp(new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS, newSenTree(nodep),
+                    new AstIf{
+                        flp,
+                        new AstLogAnd{flp,
+                                      new AstNeq{flp, new AstVarRef{flp, activep, VAccess::READ},
+                                                 new AstConst{flp, 0}},
+                                      decidedp},
+                        new AstFireEvent{flp, new AstVarRef{flp, decidep, VAccess::WRITE},
+                                         false}}});
+                ++m_statDecideProcs;
+            }
 
             AstVar* const donep
                 = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertDone", nodep->findBitDType()};
@@ -1477,9 +1616,10 @@ private:
             loopp->addStmtsp(new AstLoopTest{
                 flp, loopp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}});
             {
-                AstNodeStmt* const passp = new AstPExprClause{flp};
-                passp->addNext(decrementVarp);
+                // Decided before its action runs, which may still wait at the end
+                AstNodeStmt* const passp = decrementVarp;
                 passp->addNext(setDone());
+                passp->addNext(new AstPExprClause{flp, !negated});
                 AstNodeExpr* passCondp = rhsp;
                 if (nodep->isOverlapping()) {
                     passCondp = new AstLogAnd{flp, lhsp->cloneTreePure(false), passCondp};
@@ -1487,9 +1627,9 @@ private:
                 loopp->addStmtsp(new AstIf{flp, passCondp, passp});
             }
             {
-                AstNodeStmt* const failp = new AstPExprClause{flp, false};
-                failp->addNext(decrementVarp->cloneTree(false));
+                AstNodeStmt* const failp = decrementVarp->cloneTree(false);
                 failp->addNext(setDone());
+                failp->addNext(new AstPExprClause{flp, negated});
                 loopp->addStmtsp(new AstIf{
                     flp,
                     new AstLogAnd{flp,
@@ -1497,16 +1637,72 @@ private:
                                   new AstLogNot{flp, lhsp}},
                     failp});
             }
-            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1}, false};
-            delayp->timeunit(m_modp->timeunit());
-            loopp->addStmtsp(new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}, delayp});
+            // Until the next clock tick, whose sampled values are checked next, or the one
+            // deciding it (IEEE 1800-2023 16.12.12)
+            AstSenTree* const waitp
+                = decidep
+                      ? new AstSenTree{flp,
+                                       new AstSenItem{flp, VEdgeType::ET_EVENT,
+                                                      new AstVarRef{flp, decidep, VAccess::READ}}}
+                      : newSenTree(nodep);
+            // Or until its disable iff holds, which ends it without an action (16.12), counted
+            // by a process, as the condition is not sampled, which wakes it after counting
+            AstVar* startCntp = nullptr;
+            AstVar* disableCntp = nullptr;
+            if (m_disablep) {
+                disableCntp
+                    = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vdisabled",
+                                 nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+                disableCntp->lifetime(VLifetime::STATIC_EXPLICIT);
+                m_modp->addStmtsp(disableCntp);
+                AstVar* wakep = decidep;
+                if (!wakep) {
+                    wakep = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vwake",
+                                       m_modp->findBasicDType(VBasicDTypeKwd::EVENT)};
+                    wakep->lifetime(VLifetime::STATIC_EXPLICIT);
+                    m_modp->addStmtsp(wakep);
+                    v3Global.setHasEvents();
+                    waitp->addSensesp(new AstSenItem{flp, VEdgeType::ET_EVENT,
+                                                     new AstVarRef{flp, wakep, VAccess::READ}});
+                }
+                AstNodeStmt* const countp
+                    = new AstAssign{flp, new AstVarRef{flp, disableCntp, VAccess::WRITE},
+                                    new AstAdd{flp, new AstVarRef{flp, disableCntp, VAccess::READ},
+                                               new AstConst{flp, 1}}};
+                countp->addNext(
+                    new AstFireEvent{flp, new AstVarRef{flp, wakep, VAccess::WRITE}, false});
+                addProcessp(new AstAlways{
+                    flp, VAlwaysKwd::ALWAYS,
+                    new AstSenTree{flp, new AstSenItem{flp, VEdgeType::ET_POSEDGE,
+                                                       m_disablep->cloneTreePure(false)}},
+                    countp});
+                startCntp = new AstVar{flp, VVarType::BLOCKTEMP, "__VdisabledStart",
+                                       nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
+                startCntp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            }
+            loopp->addStmtsp(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}},
+                          new AstEventControl{flp, waitp, nullptr}});
+            if (disableCntp) {
+                AstNodeStmt* const disabledp = decrementVarp->cloneTree(false);
+                disabledp->addNext(setDone());
+                loopp->addStmtsp(
+                    new AstIf{flp,
+                              new AstNeq{flp, new AstVarRef{flp, disableCntp, VAccess::READ},
+                                         new AstVarRef{flp, startCntp, VAccess::READ}},
+                              disabledp});
+            }
 
             // Main assertion block
             AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
             bodyp->addDeclsp(donep);
             bodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, donep, VAccess::WRITE},
                                            new AstConst{flp, AstConst::BitFalse{}}});
+            if (startCntp) {
+                bodyp->addDeclsp(startCntp);
+                bodyp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, startCntp, VAccess::WRITE},
+                                               new AstVarRef{flp, disableCntp, VAccess::READ}});
+            }
             FileLine* const flp = activep->fileline();
             bodyp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activep, VAccess::WRITE},
@@ -1527,8 +1723,44 @@ private:
                 new AstLoopTest{flp, finalLoopp,
                                 new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                            new AstConst{flp, 0}}});
-            finalLoopp->addStmtsp(new AstIf{flp, finalCondp, new AstPExprClause{flp},
-                                            new AstPExprClause{flp, false}});
+            // An attempt pending at the end passes there only on a tick at the end, by its
+            // sampled values, as no later tick lets its right operand hold
+            // (IEEE 1800-2023 16.12.12, F.5.3); otherwise only its failure is reported there
+            AstNodeExpr* tickEndp = nullptr;
+            if (tickp) {
+                tickEndp = new AstEq{flp, new AstVarRef{flp, tickp, VAccess::READ},
+                                     newPrecisionTimep(flp)};
+            } else if (eventp) {
+                AstCMethodHard* const triggeredp = new AstCMethodHard{
+                    flp, new AstVarRef{flp, eventp, VAccess::READ}, VCMethod::EVENT_IS_TRIGGERED};
+                triggeredp->dtypeSetBit();
+                tickEndp = triggeredp;
+            }
+            if (tickEndp) {
+                AstNodeExpr* const passEndp
+                    = new AstLogAnd{flp, tickEndp->cloneTreePure(false), finalCondp};
+                if (negated) {
+                    // A negation fails where the tick passes the attempt, and passes where it
+                    // fails it, but not where only the end fails it, which reports nothing
+                    finalLoopp->addStmtsp(new AstIf{
+                        flp, passEndp, new AstPExprClause{flp, false},
+                        new AstIf{flp,
+                                  new AstLogAnd{flp, tickEndp,
+                                                new AstLogNot{flp, lhsp->cloneTreePure(false)}},
+                                  new AstPExprClause{flp, true}}});
+                } else {
+                    VL_DO_DANGLING(tickEndp->deleteTree(), tickEndp);
+                    finalLoopp->addStmtsp(new AstIf{flp, passEndp, new AstPExprClause{flp, true},
+                                                    new AstPExprClause{flp, false}});
+                }
+            } else if (!negated && !m_underCover) {
+                // On another clock, as a sequence, by the values at the end, which do not decide
+                // a cover or a negation
+                finalLoopp->addStmtsp(new AstIf{flp, new AstLogNot{flp, finalCondp},
+                                                new AstPExprClause{flp, false}});
+            } else {
+                VL_DO_DANGLING(finalCondp->deleteTree(), finalCondp);
+            }
             finalLoopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
                               new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
@@ -1706,12 +1938,17 @@ private:
             m_defaultClkEvtVarp = nullptr;
         }
         m_defaultDisablep = nodep->defaultDisablep();
+        VL_RESTORER_CLEAR(m_lastTickps);
+        VL_RESTORER(m_genBlockp);
         m_modp = nodep;
+        m_genBlockp = nullptr;
         iterateChildren(nodep);
     }
     void visit(AstGenBlock* nodep) override {
         VL_RESTORER(m_defaultDisablep);
+        VL_RESTORER(m_genBlockp);
         m_defaultDisablep = nodep->defaultDisablep();
+        m_genBlockp = nodep;
         iterateChildren(nodep);
     }
     // Property and sequence declarations are removed here, after V3Undriven, which lints the
@@ -1746,7 +1983,10 @@ public:
             }
         }
     }
-    ~AssertPreVisitor() override = default;
+    ~AssertPreVisitor() override {
+        V3Stats::addStatSum("Assertions, s_until last tick processes", m_statTickProcs);
+        V3Stats::addStatSum("Assertions, s_until deciding tick processes", m_statDecideProcs);
+    }
 };
 
 //######################################################################
