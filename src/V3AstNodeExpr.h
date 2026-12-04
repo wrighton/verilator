@@ -1432,19 +1432,23 @@ private:
     // Reversed blocks are sliced from the left, the inverse of a pack, as an unpack into a left
     // stream (IEEE 1800-2023 11.4.14.3)
     const bool m_unpack;
+    // A bit-stream cast, whose source must be a whole number of the target's elements, checked
+    // at run time (IEEE 1800-2023 6.24.3)
+    const bool m_castWhole;
 
 public:
     // cppcheck-suppress constParameterPointer
     // cppcheck-suppress constParameterCallback
     AstCvtArrayToArray(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp, bool reverse,
                        uint32_t blockSize, int dstElementBits, int srcElementBits,
-                       bool unpack = false)
+                       bool unpack = false, bool castWhole = false)
         : ASTGEN_SUPER_CvtArrayToArray(fl)
         , m_reverse{reverse}
         , m_blockSize{blockSize}
         , m_dstElementBits{dstElementBits}
         , m_srcElementBits{srcElementBits}
-        , m_unpack{unpack} {
+        , m_unpack{unpack}
+        , m_castWhole{castWhole} {
         this->fromp(fromp);
         dtypeFrom(dtp);
     }
@@ -1453,18 +1457,22 @@ public:
         const AstCvtArrayToArray* const sp = VN_DBG_AS(samep, CvtArrayToArray);
         return reverse() == sp->reverse() && blockSize() == sp->blockSize()
                && dstElementBits() == sp->dstElementBits()
-               && srcElementBits() == sp->srcElementBits() && unpack() == sp->unpack();
+               && srcElementBits() == sp->srcElementBits() && unpack() == sp->unpack()
+               && castWhole() == sp->castWhole();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
+    bool isPure() override { return !castWhole(); }  // The check warns
+    bool isOutputter() override { return castWhole(); }  // The check warns
     bool reverse() const { return m_reverse; }
     uint32_t blockSize() const { return m_blockSize; }
     int dstElementBits() const { return m_dstElementBits; }
     int srcElementBits() const { return m_srcElementBits; }
     bool unpack() const { return m_unpack; }
+    bool castWhole() const { return m_castWhole; }
 };
 class AstCvtArrayToPacked final : public AstNodeExpr {
     // Cast from dynamic queue data type to packed array

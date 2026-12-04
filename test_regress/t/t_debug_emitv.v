@@ -268,6 +268,8 @@ module t (/*AUTOARG*/
   int i;
 
   int q[$];
+  typedef bit [23:0] b24_q_t[$];
+  b24_q_t q24;
   int qb[$ : 3];
   int stream_cont;
   assign stream_cont = {>>{q}};  // AstStreamCheck of a continuous assignment
@@ -501,6 +503,7 @@ module t (/*AUTOARG*/
     if (q[$] != q[$ - 1]) $write("");  // AstQueueSel from the back
     i = {>>{q}};  // AstStreamCheck of a queue streamed into a fixed-size target
     {>>{q}} = 40'h0;  // AstStreamCheck of a source that is not a whole number of elements
+    q24 = b24_q_t'({>>{q}});  // AstCvtArrayToArray of a checked bit-stream cast
 
     $display("%g", $log10(r));
     $display("%g", $ln(r));

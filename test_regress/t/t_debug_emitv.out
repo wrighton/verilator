@@ -166,6 +166,8 @@ module t;
     int fd;
     int i;
     int q[$];
+    typedef bit [23:0]  b24_q_t[$];
+    bit [23:0]  q24[$];
     int qb[$:32'sh3];
     int stream_cont;
     assign stream_cont = { >> 32'h1 {q} };
@@ -445,7 +447,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1c4, SUB_B, 2'h1);
+                               32'sh1c6, SUB_B, 2'h1);
                         $stop;
                     end
                 end
@@ -555,6 +557,11 @@ module t;
             i = { >> 32'h1 {q} };
             $stream_check(40);
             { >> 32'h1 {q} } = 40'h0;
+            q24 = 
+            ???? // CVTARRAYTOARRAY
+
+            ???? // CVTARRAYTOARRAY
+            { >> 32'h1 {q} };
             $display("%g", $log10(r));
             $display("%g", $ln(r));
             $display("%g", $exp(r));
@@ -1798,7 +1805,7 @@ module t;
     end : p_nested
     Iface bound_iface ();
     IData __VdisableCount_assert_observed_deferred_immediate__0;
-    QData __VstreamWarned_273__0;
+    QData __VstreamWarned_275__0;
     int __Vpropvar_h34541112__0;
     int __Vpropvar_h7c329738__0;
     time __Vpropvar_hb95cf39f__0;
