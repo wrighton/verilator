@@ -13,6 +13,6 @@ test.scenarios('vlt_all')
 
 test.compile(verilator_flags2=['--binary'])
 
-test.execute(all_run_flags=['+verilator+error+limit+3'], expect_filename=test.golden_filename)
+test.execute(all_run_flags=['+verilator+error+limit+20'], expect_filename=test.golden_filename)
 
 test.passes()
