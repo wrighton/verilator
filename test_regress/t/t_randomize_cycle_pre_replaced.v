@@ -98,6 +98,13 @@ module t;
       `checkd(top.branch.leaf != oldLeaf, 1'b1);
       `checkd(top.branch.leaf.pres, 1);
       `checkd(top.b != oldB, 1'b1);
+      // Without the cycles of handles, so the objects are freed
+      top.b.child.back = null;
+      oldB.child.back = null;
+      top.branch.leaf.back = null;
+      top.branch.leaf.owner = null;
+      oldLeaf.back = null;
+      top.change.owner = null;
     end
     $write("*-* All Finished *-*\n");
     $finish;
