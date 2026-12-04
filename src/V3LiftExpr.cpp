@@ -271,6 +271,13 @@ class LiftExprVisitor final : public VNVisitor {
     }
     void visit(AstAlias* nodep) override {}
     void visit(AstArg* nodep) override {
+        // An output or inout actual to a string formal, which V3Width converts to a string,
+        // is still written by the call: lift only from within the actual
+        AstCvtPackString* const cvtp = VN_CAST(nodep->exprp(), CvtPackString);
+        if (m_lift && cvtp && cvtp->lhsp()->isLValue()) {
+            iterate(cvtp->lhsp());
+            return;
+        }
         // Lift argument expressions
         iterateChildren(nodep);
     }
