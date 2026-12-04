@@ -15,6 +15,10 @@ module t;
   uu_t uu;
   logic [8:0] v;
   int n;
+  typedef byte bytes_t[];
+  typedef int int_q_t[$];
+  bytes_t b;
+  int_q_t iq;
   initial begin
     // Bit-stream types of different sizes
     a = pair_t'(v);
@@ -24,5 +28,9 @@ module t;
     sr = real_t'(64'h0);
     s = us_t'(1.0);
     uu = uu_t'(8'h1);
+    // Not a whole number of elements of a dynamically sized destination
+    b = bytes_t'(v);
+    b = bytes_t'({<<{v}});
+    iq = int_q_t'(16'h0);
   end
 endmodule

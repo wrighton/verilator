@@ -6,14 +6,18 @@
 
 module t;
 
-  typedef int da_t[];
-  // Typed formal of an aggregate type, of another type than the actual
-  let H(da_t a) = 30 + a[0];
+  typedef struct {string s;} str_t;
+  typedef struct {
+    byte hi;
+    byte lo;
+  } s16_t;
+  // Typed formal of an aggregate type holding a string, of another type than the actual
+  let H(str_t a) = a.s.len();
 
-  byte dyn[] = '{1, 2};
+  s16_t s16 = '{8'h41, 8'h42};
 
   initial begin
-    if (H(dyn) != (30 + 1)) $stop;
+    if (H(s16) != 2) $stop;
     $write("*-* All Finished *-*\n");
     $finish;
   end
