@@ -1,0 +1,11 @@
+%Error-UNSUPPORTED: t/t_randomize_self_unmerged_unsup.v:14:20: Unsupported: random member variable with the type of the containing class, as the class has a rand array of class handles
+   14 |   rand HandleArray next;
+      |                    ^~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randomize_self_unmerged_unsup.v:19:16: Unsupported: random member variable with the type of the containing class, as the class has a rand variable named as an SMT-LIB symbol
+   19 |   rand SmtName next;
+      |                ^~~~
+%Error-UNSUPPORTED: t/t_randomize_self_unmerged_unsup.v:29:21: Unsupported: random member variable with the type of the containing class, as the class reaches objects of class 'Sized', which constrains the size of an array
+   29 |   rand ReachesSized next;
+      |                     ^~~~
+%Error: Exiting due to

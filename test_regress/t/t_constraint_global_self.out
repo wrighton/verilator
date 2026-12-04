@@ -1,0 +1,4 @@
+%Warning: t/t_constraint_global_self.v:17: randomize() constraint reads 'next.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_global_self.v:17: Unsatisfied constraint: 'constraint c2 {next.v > v;}'
+%Warning: t/t_constraint_global_self.v:41: randomize() constraint reads 'next.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+*-* All Finished *-*
