@@ -1133,6 +1133,9 @@ class VlRandomizerState VL_NOT_FINAL {
     bool refineUnique(std::vector<std::pair<uint32_t, uint64_t>>& lazyr, int round,
                       std::vector<std::string>& exprsr, VlSolverSession& sess,
                       bool& refinedr) const;
+    // Pin the elements of each lazily solved uniqueness group, see drawUnique
+    size_t drawUnique(VlRNG& rngr, const std::vector<std::pair<uint32_t, uint64_t>>& lazy,
+                      std::vector<std::string>& exprsr) const;
     uint64_t solverBits() const;
     // Add constraints that the names of a variable registered under several have one value
     void addAliasExprs(std::vector<std::string>& exprsr) const;
