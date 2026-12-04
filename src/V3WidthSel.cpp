@@ -335,6 +335,13 @@ class WidthSelVisitor final : public VNVisitor {
     static bool isOperator(const AstNodeExpr* nodep) {
         return VN_IS(nodep, NodeUniop) || VN_IS(nodep, NodeBiop) || VN_IS(nodep, NodeTriop);
     }
+    // Return index 'indexp', extended to an integer as it is signed if it is an operator narrower
+    // than one. The index is self-determined (IEEE 1800-2023 11.5.1), so the 32-bit subtraction
+    // of an array's low bound from it must not widen its own arithmetic.
+    static AstNodeExpr* newSelfDeterminedIndex(AstNodeExpr* indexp) {
+        if (!isOperator(indexp) || indexp->width() >= VL_IDATASIZE) return indexp;
+        return newWidenedIndex(indexp, VL_IDATASIZE, indexp->isSigned());
+    }
     // Whether index 'indexp' is read as signed. An index of up to 32 bits is an integer, so a
     // 32-bit unsigned index with its top bit set is negative, as other simulators take it.
     static bool indexSigned(const AstNodeExpr* indexp) {
@@ -647,10 +654,8 @@ class WidthSelVisitor final : public VNVisitor {
             if (fromRange.lo() != 0 || fromRange.hi() < 0) {
                 if (fromRange.lo() < 0 && !subp->isSigned() && subp->width() >= 32) {
                     subp = newIndexExtendp(subp);
-                } else if (isOperator(subp) && subp->width() < VL_IDATASIZE) {
-                    // The index is self-determined (IEEE 1800-2023 11.5.1), so extended to the
-                    // width of the subtraction below, which then does not widen its operators
-                    subp = newWidenedIndex(subp, VL_IDATASIZE, subp->isSigned());
+                } else {
+                    subp = newSelfDeterminedIndex(subp);
                 }
                 // Signed for a signed index, as V3Width keeps the index's full value
                 AstNodeExpr* const extp = subp;
@@ -1056,8 +1061,10 @@ class WidthSelVisitor final : public VNVisitor {
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
             } else {  // Slice with a variable position (IEEE 1800-2023 7.4.6)
-                AstNodeExpr* const lsbp
-                    = newSubNeg(rhsp, (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo());
+                // Signed for a signed position, so a negative one stays out of range
+                AstNodeExpr* const lsbp = newSubNeg(
+                    newSelfDeterminedIndex(rhsp),
+                    (VN_IS(nodep, SelPlus) ? 0 : width - 1) + fromRange.lo(), rhsp->isSigned());
                 AstSliceSel* const newp
                     = new AstSliceSel{nodep->fileline(), fromp,
                                       VNumRange{width - 1, 0, fromRange.ascending()}, lsbp};
