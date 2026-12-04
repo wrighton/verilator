@@ -3321,23 +3321,25 @@ class ConstVisitor final : public VNVisitor {
     }
 
     // Whether evaluating the destination 'nodep' has a side effect, as an index that calls a
-    // function, other than its writes, e.g. of an element of a queue
-    static bool destinationHasSideEffect(AstNodeExpr* const nodep) {
-        bool found = false;
-        nodep->foreach([&](AstNodeExpr* const exprp) {
-            found = found || (!VN_IS(exprp, Concat) && !exprp->isPure() && !exprp->isLValue());
-        });
-        return found;
+    // function, other than its writes, e.g. of an element of a queue. Only impure nodes, whose
+    // purity is cached, are descended into.
+    static bool destinationHasSideEffect(AstNode* const nodep) {
+        if (nodep->isPure()) return false;
+        const AstNodeExpr* const exprp = VN_CAST(nodep, NodeExpr);
+        if (!VN_IS(nodep, Concat) && !(exprp && exprp->isLValue())) return true;
+        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+            for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
+                if (destinationHasSideEffect(itemp)) return true;
+            }
+        }
+        return false;
     }
     void splitConcatDestination(AstNodeAssign* nodep) {
         // A stream destination becomes a concatenation, which is split into assignments of its
         // parts now, as for a concatenation written as such, so a part outside its storage
         // writes nothing without skipping the others (IEEE 1800-2023 11.5.1)
-        // A stream of an unpacked source keeps its stream type, and is not split by part. A
-        // destination with a side effect, as an index that calls a function, is split later,
-        // after its side effect is taken out of the assignment, so its source is read once
-        // (IEEE 1800-2023 10.4.1)
-        if (VN_IS(nodep->lhsp(), Concat) && !destinationHasSideEffect(nodep->lhsp())
+        // A stream of an unpacked source keeps its stream type, and is not split by part
+        if (VN_IS(nodep->lhsp(), Concat)
             && !VN_IS(nodep->rhsp()->dtypep()->skipRefp(), StreamDType)) {
             replaceNodeAssign(nodep);
         }
@@ -3368,6 +3370,10 @@ class ConstVisitor final : public VNVisitor {
             const bool dynamicStream = VN_IS(nodep->rhsp()->dtypep(), StreamDType);
             const bool needTempPure = !nodep->rhsp()->isPure() || waits || dynamicStream
                                       || nodep->rhsp()->isLargerThan(CONCAT_ASSIGN_MAX_RHS_NODES);
+            // A destination with a side effect, as an index that calls a function, is split after
+            // the side effect is taken out of the assignment, so its source, if not read to a
+            // temporary first, is read once, after the side effect (IEEE 1800-2023 10.4.1)
+            if (!needTempPure && destinationHasSideEffect(nodep->lhsp())) return false;
             if (m_warn && !VN_IS(nodep, AssignDly)
                 && !needTempPure) {  // Is same var on LHS and RHS?
                 // If the rhs is not pure, we need a temporary variable anyway
