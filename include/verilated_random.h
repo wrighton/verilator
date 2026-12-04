@@ -325,6 +325,20 @@ class VlSolverSession;
 // The randomize() calls in progress on this thread. An object keeps, per phase, the stamp of
 // the outermost call that randomized it, or called its callbacks, so a call reaches it once,
 // however many rand handles lead to it.
+//
+// A call is either a member call, made by an object holding the object (the holder calls
+// memberCall() first, and the called method takes the flag with takeMemberCall()), or a user
+// call: the outermost call, or one by a callback or other user code during a call. Every call
+// begins with enter() or enterMember() and ends with exit():
+//  * The outermost call takes a fresh stamp(), kept by all the calls within it.
+//  * A user call takes a fresh userStamp(); a member call keeps the userStamp() of the call it
+//    is in. exit() restores the userStamp() of the call it returns to.
+//  * The callback and randomization guards of the objects compare stamp(); the parts of the
+//    basic randomization of an object of a class merged by its own class compare
+//    userStamp(), so each runs once per user call, whichever handle or route reaches the object,
+//    and again for each user call, as a callback's.
+//  * Whether a call is a member call is passed from the called method's own taken flag
+//    (enterMember()), never kept between methods.
 class VlRandomizeCall final {
     static std::atomic<uint64_t> s_calls;  // Outermost calls begun, on any thread
     static thread_local uint32_t s_depth;  // Calls in progress
@@ -348,15 +362,50 @@ class VlRandomizeCall final {
     // The solves in progress, innermost last, as one may run in the basic randomization of
     // the objects of another's (that of the objects of an array of rand class handles)
     static std::vector<JointFrame>& jointFrames() VL_MT_SAFE;
+    // Stamp of this thread's innermost call not made by an object holding the object, and those
+    // of the calls it is in; per thread, as the calls of each thread nest independently
+    static thread_local uint64_t s_userStamp;
+    static thread_local std::vector<uint64_t> s_userStamps;
+    [[noreturn]] static void badMemberCall() VL_MT_SAFE;
+    [[noreturn]] static void badExit() VL_MT_SAFE;
+
+    // A call by an object holding the object keeps the stamps of the call it is in
+    static void enterCall(bool member) VL_MT_SAFE {
+        // A member call flag left set means a call was skipped after the flag was set, or reached
+        // a method not taking it: it is cleared below, so the call is one by user code, as the
+        // method takes it; a debug build (VL_DEBUG) stops instead
+#ifdef VL_DEBUG
+        if (VL_UNLIKELY(s_memberCall)) badMemberCall();
+#endif
+        s_userStamps.push_back(s_userStamp);
+        if (!s_depth++) {
+            s_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+            s_userStamp = s_stamp;
+        } else if (!member) {
+            s_userStamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
+        }
+        s_memberCall = false;
+    }
 
 public:
     // Taken before, so a member call flag left by a call not taking it does not apply
-    static void enter() VL_MT_SAFE {
-        if (!s_depth++) s_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
-        s_memberCall = false;
+    static void enter() VL_MT_SAFE { enterCall(false); }
+    // A call by an object holding the object, taking the member call flag
+    static void enterMember() VL_MT_SAFE { enterCall(true); }
+    static void exit() VL_MT_SAFE {
+        if (VL_UNLIKELY(s_userStamps.empty())) {  // Pairs with an enter()
+#ifdef VL_DEBUG
+            badExit();
+#endif
+            return;
+        }
+        --s_depth;
+        s_userStamp = s_userStamps.back();
+        s_userStamps.pop_back();
     }
-    static void exit() VL_MT_SAFE { --s_depth; }
     static uint64_t stamp() VL_MT_SAFE { return s_stamp; }
+    // Of the innermost call not made by an object holding the object, as a call by a callback
+    static uint64_t userStamp() VL_MT_SAFE { return s_userStamp; }
     static void memberCall() VL_MT_SAFE { s_memberCall = true; }
     static bool takeMemberCall() VL_MT_SAFE {
         const bool taken = s_memberCall;
@@ -706,6 +755,17 @@ class VlRandomizerState VL_NOT_FINAL {
                         NestedArrayKey& keyr) const;
     // Forget the name here of variable 'name', var, see m_nestedNames
     void eraseNestedName(const std::string& name, const VlRandomVar& var);
+    // The path of the first object on the way whose merges are keyed (see nested_into), under
+    // which the objects merged after it are keyed, or empty
+    std::string m_nestedKeyTop;
+    // The objects merged into this randomizer since clearConstraints(), by their randomizers,
+    // so an object reached again, through another handle or path, is merged once (see
+    // nested_seen)
+    std::unordered_set<const VlRandomizerState*> m_nestedSeen;
+    // And the keys of the objects merged under keys from each such path, in reach order
+    std::unordered_map<std::string, std::vector<std::string>> m_nestedChains;
+    // The paths clear_nested() cleared since clearConstraints(), whose reads it clears
+    std::vector<std::string> m_nestedCleared;
     // The name here of variable 'fromName' of a merged randomizer, registered if new
     std::string mergeVar(const VlRandomizerState& from, const std::string& fromName,
                          const std::string& path, std::vector<std::string>& addedr);
@@ -2138,8 +2198,11 @@ public:
     // Set up the constraints of an object to be merged into 'into' at 'path' (see
     // merge_nested): its tables named apart from those of the others merged into the same
     // randomizer, and the objects it holds merged, until clearConstraints(), into that
-    // randomizer rather than into this, so each object of a solve is merged once
-    void nested_into(VlRandomizerState& into, const std::string& path);
+    // randomizer rather than into this, so each object of a solve is merged once. A keyed
+    // merge, of an object whose objects may reach objects of its class, names the objects
+    // merged on the way from it by keys in reach order under its path, as such a merge may be
+    // as deep as the objects are many
+    void nested_into(VlRandomizerState& into, const std::string& path, bool keyed = false);
     void clearConstraints();
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
@@ -2241,6 +2304,13 @@ public:
     void merge_nested(const VlRandomizerState& from, const std::string& path);
     // Remove what merge_nested() added for 'path', as its handle may hold another object
     void clear_nested(const std::string& path);
+    // Whether this randomizer's object was merged already into the randomizer all objects
+    // merged into 'into' merge into, since its clearConstraints() (see nested_into), so an
+    // object several handles or paths reach is merged once (IEEE 1800-2023 18.5.2)
+    bool nested_seen(const VlRandomizerState& into) const {
+        const VlRandomizerState& rootr = into.m_nestedIntop ? *into.m_nestedIntop : into;
+        return rootr.m_nestedSeen.count(this);
+    }
     // Whether merging the objects of rand class handles into this randomizer, so a cycle of
     // handles back to its object is not merged again
     bool nested_busy() const { return m_nestedBusy; }
@@ -2460,6 +2530,9 @@ public:
     void nested_into(VlRandomizer& into, const std::string& path) {
         state().nested_into(into.state(), path);
     }
+    void nested_into_keyed(VlRandomizer& into, const std::string& path) {
+        state().nested_into(into.state(), path, true);
+    }
     bool func_round_next(VlRandomizer& solvedr) {
         return state().func_round_next(solvedr.state());
     }
@@ -2469,6 +2542,7 @@ public:
     bool carry_size_exclusions(VlRandomizer& to) {
         return state().carry_size_exclusions(to.state());
     }
+    bool nested_seen(VlRandomizer& into) { return state().nested_seen(into.state()); }
     void merge_nested(VlRandomizer& from, const std::string& path) {
         state().merge_nested(from.state(), path);
     }
