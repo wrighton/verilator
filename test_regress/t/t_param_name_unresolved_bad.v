@@ -24,7 +24,27 @@ module m_cycle #(
 ) ();
 endmodule
 
+class c_cycle #(
+    // verilator lint_off USEBEFOREDECL
+    int A = B,
+    // verilator lint_on USEBEFOREDECL
+    int B = A,
+    type E = logic [B:0]
+);
+endclass
+
+class c_cycle_given #(
+    // verilator lint_off USEBEFOREDECL
+    int A = B,
+    // verilator lint_on USEBEFOREDECL
+    int B = A,
+    type E = logic [B:0]
+);
+endclass
+
 module t;
   m_none #(.P(3'd5)) i_none ();  // No value
   m_cycle #(.P(3'd5)) i_cycle ();  // Circular
+  c_cycle c_cycle_h;  // Circular, read by a type default
+  c_cycle_given #(2) c_cycle_given_h;  // Also with the parameter starting the cycle given
 endmodule
