@@ -717,8 +717,9 @@ string V3Number::displayed(FileLine* fl, const string& vformat,
     } else if (formatAttr.isString()) {
         if (fmt == 'h' || fmt == 'x') {
             // V3Width errors on const %x of string, but V3Randomize may make a %x on a
-            // string, or may have a runtime format
-            V3Number strwide{fl, static_cast<int>(toString().length()) * 8, 0};
+            // string, or may have a runtime format. An empty string gives one zero character, as
+            // at run time and as the empty literal (IEEE 1800-2023 11.10.3).
+            V3Number strwide{fl, std::max(1, static_cast<int>(toString().length())) * 8, 0};
             strwide.opNToI(*this);
             return strwide.displayed(fl, vformat, VFormatAttr::UNSIGNED);
         }
