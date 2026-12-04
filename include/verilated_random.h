@@ -949,6 +949,7 @@ class VlRandomizerState VL_NOT_FINAL {
     struct FuncArgRound final {
         std::string name;  // Solver name of the variable
         int round;  // Solve round that solves it
+        const char* sizeName;  // See FuncArgRoundSpec
         std::string pin;  // Constraint fixing its solved value, once its round is over
         std::string sizePin;  // Of an array of a size the solve chooses, fixing the size
         bool array = false;  // Its pin fixes the elements of an array
@@ -2610,9 +2611,16 @@ public:
     bool clear_elem_vars(const std::string& arrayName);
     // Unregister a variable
     void clear_var(const std::string& name) { m_vars.erase(name); }
+    // Function argument variable solved in a round, as V3SolverSmt lists it; the names are
+    // string literals
+    struct FuncArgRoundSpec final {
+        const char* name;  // Solver name of the variable
+        int round;  // Solve round that solves it
+        // Name of its size variable if it is an array of a size the solve chooses, else ""
+        const char* sizeName;
+    };
     // Start solving in rounds, fixing each function argument variable after its round
-    void func_round_start(int lastRound,
-                          std::initializer_list<std::pair<const char*, int>> argRounds);
+    void func_round_start(int lastRound, std::initializer_list<FuncArgRoundSpec> argRounds);
     // Fix the values solved by solvedr, and advance to the next round; false after the last
     bool func_round_next(const VlRandomizerState& solvedr);
     // Whether the final round is being solved
@@ -2968,7 +2976,7 @@ public:
         state().soft_dist(std::move(constraint), varNames, filename, linenum, source, column);
     }
     void func_round_start(int lastRound,
-                          std::initializer_list<std::pair<const char*, int>> argRounds) {
+                          std::initializer_list<VlRandomizerState::FuncArgRoundSpec> argRounds) {
         state().func_round_start(lastRound, argRounds);
     }
     bool func_args_ready(std::initializer_list<const char*> names) {
