@@ -476,8 +476,9 @@ public:
     }
     // Solver variable name for a constrained dynamic or queue size. VlRandomizer::sizeVarp()
     // in verilated_random.cpp looks it up to pin the array by element between solve-before
-    // phases, and func_round_next to pin an array argument of a function; keep them the same
-    // (t_constraint_solve_before_array_pins checks it).
+    // phases, and ConstraintFuncRounds::roundList names it for func_round_next to pin an array
+    // argument of a function; keep them the same (t_constraint_solve_before_array_pins checks
+    // it).
     static std::string sizeVarName(const AstVar* const varp) {
         return "__V" + smtSymbol(varp->name()) + "_size";
     }
@@ -580,6 +581,7 @@ public:
 struct ConstraintFuncCall final {
     FileLine* fileline;  // Location of the constraint item
     std::set<std::string> argNames;  // Solver names of the random function arguments
+    std::set<std::string> sizedArgNames;  // Of argNames, arrays of a size the solve chooses
     std::set<std::string> otherNames;  // Solver names of the item's other random variables
 };
 
@@ -594,6 +596,8 @@ class ConstraintFuncRounds final {
     std::map<std::string, std::vector<const ConstraintFuncCall*>>
         m_callsUsing;  // Variable -> items using it outside of function arguments
     std::map<std::string, int> m_rounds;  // Function argument -> its round
+    std::unordered_set<std::string> m_sized;  // Function arguments that are arrays of a size
+                                              // the solve chooses, which the runtime pins too
     int m_lastRound = 0;  // Final round, 0 if no rounds are needed
     bool m_circular = false;  // Found a circular dependency
 
@@ -630,16 +634,30 @@ public:
             for (const std::string& name : call.argNames) {
                 m_lastRound = std::max(m_lastRound, roundOf(name, call) + 1);
             }
+            m_sized.insert(call.sizedArgNames.begin(), call.sizedArgNames.end());
         }
         if (m_circular) m_lastRound = 0;
     }
     int lastRound() const { return m_lastRound; }
-    // C++ initializer list of each function argument and its round
+    // C++ initializer list of each function argument, its round, and the name of its size
+    // variable, or "" if it is not an array of a size the solve chooses
     std::string roundList() const {
         std::string list;
         for (const auto& pair : m_rounds) {
-            list += (list.empty() ? "{{\"" : ", {\"") + pair.first + "\", "
-                    + std::to_string(pair.second) + "}";
+            const std::string& name = pair.first;
+            // As sizeVarName names it, or for an array reached through a member select as
+            // createOrGetMemberSizeVar names it, after the path of the member
+            std::string sizeName;
+            if (m_sized.count(name)) {
+                const size_t dot = name.rfind('.');
+                if (dot == std::string::npos) {
+                    sizeName = "__V" + name + "_size";
+                } else {
+                    sizeName = name.substr(0, dot + 1) + "__V" + name.substr(dot + 1) + "_msize";
+                }
+            }
+            list += (list.empty() ? "{{\"" : ", {\"") + name + "\", " + std::to_string(pair.second)
+                    + ", \"" + sizeName + "\"}";
         }
         return list + "}";
     }
@@ -4115,7 +4133,10 @@ private:
     StagedFieldGroup* m_stagedFieldsp = nullptr;
     bool m_stagingField = false;  // Canonical name is being lowered for a staged member
     bool m_inFuncArg = false;  // Registering the random variables of a function argument
+    bool m_funcArgSizing = false;  // The function argument is an array of a size the solve
+                                   // chooses
     std::set<std::string> m_funcArgNames;  // Random function arguments in the current item
+    std::set<std::string> m_funcArgSized;  // Of m_funcArgNames, where m_funcArgSizing was set
     std::set<std::string> m_itemVarNames;  // Other random variables in the current item
     std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
     // Solver names of the fields of objects in arrays that a constraint payload names,
@@ -5296,8 +5317,11 @@ private:
         });
         if (!supported) return false;
         VL_RESTORER(m_inFuncArg);
+        VL_RESTORER(m_funcArgSizing);
         m_inFuncArg = true;
         for (AstNodeExpr* const leafp : leafps) {
+            const AstNodeDType* const dtypep = leafp->dtypep()->skipRefp();
+            m_funcArgSizing = VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType);
             pushDeletep(iterateSubtreeReturnEdits(leafp->cloneTreePure(false)));
         }
         return true;
@@ -7353,6 +7377,7 @@ private:
         // even when its rand_mode is used
         if ((!randMode.usesMode || foreignStatic) && editFormat(nodep)) return;
         (m_inFuncArg ? m_funcArgNames : m_itemVarNames).insert(smtName);
+        if (m_inFuncArg && m_funcArgSizing) m_funcArgSized.insert(smtName);
 
         VNRelinker relinker;
         nodep->unlinkFrBack(&relinker);
@@ -12616,6 +12641,7 @@ private:
             relinker.relink(blockp);
         }
         m_funcArgNames.clear();
+        m_funcArgSized.clear();
         m_itemVarNames.clear();
         VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
     }
@@ -12778,6 +12804,7 @@ private:
         if (m_ignoreConstraint) {
             if (!m_wantSingle) {
                 m_funcArgNames.clear();
+                m_funcArgSized.clear();
                 m_itemVarNames.clear();
                 clearUnsupRuntime();  // The ignored item constrains nothing
                 m_overLimitNote.clear();
@@ -12846,6 +12873,7 @@ private:
             }
             if (item.errorVarp) VL_DO_DANGLING(pushDeletep(item.errorVarp), item.errorVarp);
             m_funcArgNames.clear();
+            m_funcArgSized.clear();
             m_itemVarNames.clear();
             nodep->replaceWith(guardedp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -12911,7 +12939,8 @@ private:
         if (item.errorVarp) stmtp = wrapGuardItemCall(callp, stmtp, item.errorVarp);
         if (!m_funcArgNames.empty()) {
             // Add the constraint once the arguments of its function calls are solved
-            m_funcCalls.push_back({nodep->fileline(), m_funcArgNames, m_itemVarNames});
+            m_funcCalls.push_back(
+                {nodep->fileline(), m_funcArgNames, m_funcArgSized, m_itemVarNames});
             AstCMethodHard* const readyp = new AstCMethodHard{
                 nodep->fileline(),
                 new AstVarRef{nodep->fileline(), VN_AS(m_genp->user2p(), NodeModule), m_genp,
@@ -12921,6 +12950,7 @@ private:
             stmtp = new AstIf{nodep->fileline(), readyp, stmtp};
         }
         m_funcArgNames.clear();
+        m_funcArgSized.clear();
         m_itemVarNames.clear();
         nodep->replaceWith(stmtp);
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -15379,7 +15409,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         return sizeVarp;
     }
     // Get or create the size variable of an array sized through a member select, whose name
-    // func_round_next in verilated_random.cpp also builds, to pin an array argument
+    // ConstraintFuncRounds::roundList also builds, for func_round_next to pin an array argument
     AstVar* createOrGetMemberSizeVar(AstVar* const arrVarp, FileLine* const fl,
                                      AstNodeDType* const signed32DTypep) {
         // Separate from the array's direct size variable (createOrGetSizeVar), which is
