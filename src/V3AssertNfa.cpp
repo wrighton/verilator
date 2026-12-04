@@ -11672,6 +11672,45 @@ class AssertNfaVisitor final : public VNVisitor {
                              && !repp->exprp()->isMultiCycleSva();
                   });
     }
+    // True if the sequence nodep may have an empty match (IEEE 1800-2023 16.9.2.1), where
+    // `empty ##0 s` and `s ##0 empty` never match, and `empty ##1 empty` is empty; true for an
+    // operator it does not know
+    static bool mayMatchEmpty(const AstNodeExpr* nodep) {
+        if (isBoolean(nodep)) return false;
+        const auto zeroCount = [](const AstNodeExpr* countp) {
+            const AstConst* const constp = VN_CAST(countp, Const);
+            return !constp || constp->isZero();
+        };
+        if (const AstSConsRep* const repp = VN_CAST(nodep, SConsRep)) {
+            return zeroCount(repp->countp()) || mayMatchEmpty(repp->exprp());
+        }
+        if (const AstSGotoRep* const repp = VN_CAST(nodep, SGotoRep)) {
+            return zeroCount(repp->countp());
+        }
+        if (const AstSNonConsRep* const repp = VN_CAST(nodep, SNonConsRep)) {
+            return zeroCount(repp->countp());
+        }
+        if (const AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            const AstDelay* const delayp = VN_CAST(sexprp->delayp(), Delay);
+            const AstConst* const minp = delayp ? VN_CAST(delayp->lhsp(), Const) : nullptr;
+            if (!minp) return true;
+            const uint32_t minCycles = minp->toUInt();
+            if (!sexprp->preExprp()) return minCycles == 0 && mayMatchEmpty(sexprp->exprp());
+            const AstConst* const maxp
+                = delayp->isRangeDelay() ? VN_CAST(delayp->rhsp(), Const) : minp;
+            const bool oneCycle
+                = minCycles <= 1 && (delayp->isUnbounded() || !maxp || maxp->toUInt() >= 1);
+            return oneCycle && mayMatchEmpty(sexprp->preExprp()) && mayMatchEmpty(sexprp->exprp());
+        }
+        if (const AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return mayMatchEmpty(orp->lhsp()) || mayMatchEmpty(orp->rhsp());
+        }
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
+            const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return mayMatchEmpty(biopp->lhsp()) && mayMatchEmpty(biopp->rhsp());
+        }
+        return true;
+    }
     // True if each attempt of an implication of a waiting antecedent has one thread at a time,
     // so the merged automaton counts its failures, but not its passes
     // bodyp is the body of the property after the 'not's processAssertion took it to negate
@@ -12159,18 +12198,32 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* flatTriggerp = nullptr;
         if (!negated && parts.hasImplication && !parts.isFollowedBy) {
             bool multiCycle = false;
+            bool followedBy = false;
+            bool innerEmpty = false;
             bool overlappedChain = VN_IS(seqBodyp, Implication);
             const AstNodeExpr* bodyp = seqBodyp;
             while (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
-                if (implp->isFollowedBy()) break;
+                if (implp->isFollowedBy()) {
+                    followedBy = true;
+                    break;
+                }
                 multiCycle = multiCycle || !isBoolean(implp->lhsp());
+                innerEmpty = innerEmpty || mayMatchEmpty(implp->lhsp());
                 overlappedChain = overlappedChain && implp->isOverlapped();
                 bodyp = implp->rhsp();
             }
             // Also an implication of booleans into an until, as of a property if, whose passes
             // the merged automaton counts once a tick
             const bool passChain = overlappedChain && assertAssertp && assertAssertp->passsp();
-            if ((multiCycle || passChain) && VN_IS(bodyp, Until)) {
+            // Also any implication after an antecedent of a repetition with no maximum count,
+            // whose attempts attempt groups count (see unboundedRepAntecedent), while the
+            // merged automaton counts the threads of its matches, doubling them each tick. Not
+            // of an inner antecedent that may match empty, whose empty match starts no
+            // consequent of |->, or one on its start tick of |=> (16.12.7), unlike in the
+            // concatenation (16.9.2.1).
+            const bool repChain = !followedBy && !innerEmpty && VN_IS(seqBodyp, Implication)
+                                  && unboundedRepAntecedent(parts);
+            if (((multiCycle || passChain) && VN_IS(bodyp, Until)) || repChain) {
                 flatTriggerp = parts.triggerExprp->cloneTreePure(false);
                 bool overlapped = parts.isOverlapped;
                 while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
