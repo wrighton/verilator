@@ -7209,6 +7209,17 @@ class RandomizeProtectNames final {
         if (pos >= 3 && text.compare(pos - 3, 3, "(_ ") == 0) return true;
         return s_reserved.count(word) > 0;
     }
+    // The protected form of 'word', a name or the solver symbol of one renamed from a reserved
+    // word (see SmtUtil::smtSymbol), or empty if it is neither
+    std::string protectSymbol(const std::string& word) const {
+        static const std::string s_smtPrefix = "__Vsmt_";
+        if (m_names.count(word)) return VIdProtect::protect(word);
+        if (word.compare(0, s_smtPrefix.size(), s_smtPrefix) == 0
+            && m_names.count(word.substr(s_smtPrefix.size()))) {
+            return s_smtPrefix + VIdProtect::protect(word.substr(s_smtPrefix.size()));
+        }
+        return "";
+    }
     // Text with the names in it protected
     std::string protect(const std::string& text) const {
         std::string out;
@@ -7227,6 +7238,7 @@ class RandomizeProtectNames final {
                 ++end;
             }
             const std::string word = text.substr(pos, end - pos);
+            std::string symbol;
             if (notName(text, pos, end - pos)) {
                 out += word;
             } else if (word.size() > 8 && word.compare(0, 3, "__V") == 0
@@ -7235,11 +7247,10 @@ class RandomizeProtectNames final {
                 // its array's name as that is given, as the randomizer names it (see
                 // VlRandomizerState::sizeVarp), not as the size variable's own name
                 const std::string arrayName = word.substr(3, word.size() - 8);
-                out += "__V"
-                       + (m_names.count(arrayName) ? VIdProtect::protect(arrayName) : arrayName)
-                       + "_size";
-            } else if (m_names.count(word)) {
-                out += VIdProtect::protect(word);
+                symbol = protectSymbol(arrayName);
+                out += "__V" + (symbol.empty() ? arrayName : symbol) + "_size";
+            } else if (!(symbol = protectSymbol(word)).empty()) {
+                out += symbol;
             } else {
                 out += word;
             }
@@ -7321,7 +7332,9 @@ public:
                 writersp[refp->varp()].push_back(formatp->fmtp());
             }
         });
-        // The string variables a text read reads, to protect the text they hold too
+        // The string variables a text read reads, to protect the text they hold too. Text is
+        // built in variables, by assignments and $sformat, not returned by functions, so a
+        // function's result is not followed.
         std::vector<const AstVar*> textVarps;
         std::unordered_set<const AstVar*> textVarSet;
         const auto addTextVars = [&](AstNode* nodep) {
