@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_port_coerce_force_z_unsup.v:30:13: Unsupported: Force/release of input port 'x.r' left unconnected with local drivers that may drive z.
+                                                         : ... note: In instance 't'
+   30 |     force x.r = 4'hd;
+      |             ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_port_coerce_force_z_unsup.v:31:5: Unsupported: Force of input port 'y.r' left unconnected with local drivers to a value that may be z.
+                                                        : ... note: In instance 't'
+   31 |     force y.r = 4'bzz01;
+      |     ^~~~~
+%Error-UNSUPPORTED: t/t_port_coerce_force_z_unsup.v:33:15: Unsupported: Force/release of input port 'x.r' left unconnected with local drivers that may drive z.
+                                                         : ... note: In instance 't'
+   33 |     release x.r;
+      |               ^
+%Error: Exiting due to
