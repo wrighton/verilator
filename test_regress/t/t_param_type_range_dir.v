@@ -17,6 +17,7 @@
 
 package pkg_rd;
   typedef int int_t;
+  localparam type int_lt = int;
 endpackage
 
 typedef logic [7:0] byte_t;
@@ -106,6 +107,14 @@ interface ifc_pkg #(
   T v;
 endinterface
 
+// Likewise a type parameter declared in a package
+interface ifc_pkgpar #(
+    parameter int A = 1,
+    parameter type T = pkg_rd::int_lt
+);
+  T v;
+endinterface
+
 class cls_pkg #(
     int A = 1,
     type T = pkg_rd::int_t
@@ -162,6 +171,7 @@ module sub;
   ifc_vdep #(.A(5), .T(logic [0:0])) vdep_one ();
   ifc_lvdep #(.A(5), .T(logic [1:0])) lvdep_two ();
   ifc_pkg #(.A(5), .T(bit signed [31:0])) pkg_int ();
+  ifc_pkgpar #(.A(5), .T(bit signed [31:0])) pkgpar_int ();
   ifc_cdep #(.A(5), .T(cls_val#(1))) cdep_one ();
 endmodule
 
@@ -188,6 +198,7 @@ module t;
     virtual ifc_decl vdecl;
     virtual ifc_tdecl vtdecl;
     virtual ifc_pkg #(.A(5)) vpkg;
+    virtual ifc_pkgpar #(.A(5)) vpkgpar;
     cls_pkg #(5, bit signed [31:0]) cp_int;
     cls_pkg #(5) cp_dflt;
     vd = s.same;
@@ -197,6 +208,7 @@ module t;
     vdecl = s.decl_dflt;
     vtdecl = s.tdecl_dflt;
     vpkg = s.pkg_int;
+    vpkgpar = s.pkgpar_int;
     `checkd($left(d.v), 7);
     `checkd($left(s.asc.v), 0);
     `checkd($right(s.asc.v), 7);
