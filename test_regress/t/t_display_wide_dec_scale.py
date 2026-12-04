@@ -11,10 +11,11 @@ import vltest_bootstrap
 
 test.scenarios('simulator')
 
-# Catches decimal formatting cost growing cubically with the value's width
-test.timeout(15)
-
 test.compile()
+
+# Catches decimal formatting cost growing cubically with the value's width. A CPU time limit,
+# so set after compiling, as the compilers' processes would inherit it.
+test.timeout(15)
 
 test.execute()
 
