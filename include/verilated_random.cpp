@@ -3051,14 +3051,16 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     const bool lazyOk
         = !checkOnly && !sizeSolve && m_randcVarNames.empty() && !m_uniqueArrays.empty();
     const bool lazyAll = solverBits() > ug2MaxBits;
-    // The values of the groups can be drawn: no soft constraint or dist could prefer others,
-    // and the solve does not choose sizes
-    const bool drawOk = m_softConstraints.empty() && m_distPicks.empty() && !distDraws()
-                        && (sizesSolved || m_resized.empty());
+    // The values of the groups can be drawn if the solve does not choose sizes and has no dist
+    // pick, which names no variables, but those of a group a soft constraint or dist could
+    // prefer others for not, see preferredGroups
+    const bool drawOk = m_distPicks.empty() && (sizesSolved || m_resized.empty());
+    const std::unordered_set<uint32_t> preferred
+        = drawOk ? preferredGroups() : std::unordered_set<uint32_t>{};
     std::vector<std::string> uniqueExprs;
     size_t groupExprs = 0;  // The leading uniqueExprs, of uniqueness groups
     const auto buildExprs = [&](std::vector<std::pair<uint32_t, uint64_t>>* lazyp) {
-        uniqueExprs = buildUniqueExprs(lazyp, !lazyAll);
+        uniqueExprs = buildUniqueExprs(lazyp, !lazyAll, &preferred);
         groupExprs = uniqueExprs.size();
         // pin_frozen() constraints of the variables registered by now
         for (const auto& pin : m_frozenPins) {
@@ -3132,15 +3134,14 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             }
         }
     }
-    // The elements of the large uniqueness groups drawn distinct, see drawUnique, unless a soft
-    // constraint or a dist could prefer other values, or the solve chooses sizes; solved again
-    // without them if the other constraints do not allow them
+    // The elements of the large uniqueness groups drawn distinct, see drawUnique, unless the
+    // solve chooses sizes; solved again without them if the other constraints do not allow them
     const VlRNG startRng = rngr;
     const size_t drawStart = uniqueExprs.size();  // The first pin in uniqueExprs
     size_t drawn = 0;  // The pins in uniqueExprs
     const bool quietUnsat = m_quietUnsat;
     if (!lazy.empty() && drawOk) {
-        drawn = drawUnique(rngr, lazy, uniqueExprs);
+        drawn = drawUnique(rngr, lazy, preferred, uniqueExprs);
         m_quietUnsat = m_quietUnsat || drawn;
     }
     bool refined = false;  // A group had only some of its elements constrained to differ
@@ -3362,7 +3363,8 @@ bool VlRandomizerState::refineUnique(std::vector<std::pair<uint32_t, uint64_t>>&
 
 std::vector<std::string>
 VlRandomizerState::buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp,
-                                    bool fullOnly) const {
+                                    bool fullOnly,
+                                    const std::unordered_set<uint32_t>* preferredp) const {
     std::vector<std::string> exprs;
     if (m_uniqueArrays.empty()) return exprs;
     const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -3385,7 +3387,9 @@ VlRandomizerState::buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* 
         if (matchingElementsCount < 2) continue;
         // A large group is solved without its 'distinct', see refineUnique
         if (lazyp && matchingElementsCount > uniqueLazyMinElements
-            && (!fullOnly || uniqueNearlyFull(keyArrNames.first, matchingElementsCount))) {
+            && (!fullOnly
+                || (uniqueNearlyFull(keyArrNames.first, matchingElementsCount)
+                    && !(preferredp && preferredp->count(keyArrNames.first))))) {
             lazyp->emplace_back(keyArrNames.first, 0);
             continue;
         }
@@ -5689,6 +5693,16 @@ void VlRandomizerState::dist_add(bool isSoft, std::string target, const char* fi
     m_dists.push_back(std::move(site));
 }
 
+std::vector<std::string> VlRandomizerState::distVarNames(const std::string& target) const {
+    std::vector<std::string> names;
+    for (const std::string& token : smtTokens(target)) {
+        std::vector<std::string> indices;
+        std::string name = termVarName(token, indices);
+        if (m_vars.count(name)) names.push_back(std::move(name));
+    }
+    return names;
+}
+
 // The buckets of a dist, as one draw takes them: their masses and the counts of their values,
 // of words holding each number of the dist and the sum of its masses
 class VlDistBuckets final {
@@ -6463,14 +6477,50 @@ bool VlRandomizerState::uniqueNearlyFull(uint32_t key, uint64_t elements) const 
     return uniqueCount(values, 2 * elements + 1) <= 2 * elements;
 }
 
+// The uniqueness groups a soft constraint, or a dist drawing its value, could prefer other values
+// for (IEEE 1800-2023 18.5.13, 18.5.3): those of its component, see buildComponents, where
+// pins on the values of a group could leave it unsatisfiable, or its value less likely. A dist
+// is of the components of every variable its term names.
+std::unordered_set<uint32_t> VlRandomizerState::preferredGroups() {
+    std::unordered_set<uint32_t> keys;
+    const bool dists = distDraws();
+    if (m_uniqueArrays.empty() || (m_softConstraints.empty() && !dists)) return keys;
+    buildComponents();
+    std::unordered_set<size_t> components;
+    for (const std::string& name : m_softVarNames) components.insert(componentOf(name));
+    if (dists) {
+        const std::unordered_set<uint32_t> softIds{m_softIds.begin(), m_softIds.end()};
+        for (DistSite& site : m_dists) {
+            if (site.soft && !softIds.count(site.softId)) continue;
+            // Of each variable its term names, as an expression may name several, found once
+            // as it is registered, not again in each solve
+            if (!site.varNamesFound) {
+                site.varNames = distVarNames(site.target);
+                site.varNamesFound = true;
+            }
+            for (const std::string& name : site.varNames) components.insert(componentOf(name));
+        }
+    }
+    for (const auto& group : m_uniqueArrays) {
+        if (std::any_of(group.second.begin(), group.second.end(), [&](const std::string& name) {
+                return components.count(componentOf(name)) != 0;
+            })) {
+            keys.insert(group.first);
+        }
+    }
+    return keys;
+}
+
 // Pin the elements of each lazily solved uniqueness group to distinct values drawn uniformly
 // from those the domains of the group allow every element alike, see uniqueDomainsUnsat: a
 // solve with the pins and without the group's 'distinct' then satisfies it by construction,
 // where a solver takes very long on the 'distinct' of a group of nearly as many elements as
 // values (a pigeonhole). A group of signed elements, without such domains, or with an array of
-// another group is not drawn, but refined, see refineUnique. Returns the pins added to exprsr.
+// another group, or one of preferred, is not drawn, but refined, see refineUnique. Returns the
+// pins added to exprsr.
 size_t VlRandomizerState::drawUnique(VlRNG& rngr,
                                      const std::vector<std::pair<uint32_t, uint64_t>>& lazy,
+                                     const std::unordered_set<uint32_t>& preferred,
                                      std::vector<std::string>& exprsr) const {
     const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
     // The arrays of more than one group
@@ -6491,6 +6541,7 @@ size_t VlRandomizerState::drawUnique(VlRNG& rngr,
     };
     std::vector<Draw> draws;
     for (const auto& lazyGroup : lazy) {
+        if (preferred.count(lazyGroup.first)) continue;
         const std::unordered_set<std::string>& group = m_uniqueArrays.at(lazyGroup.first);
         std::vector<std::string> names{group.begin(), group.end()};
         std::sort(names.begin(), names.end());
@@ -7292,6 +7343,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         m_dists.push_back(site);
         DistSite& merged = m_dists.back();
         merged.target = letBegin + site.target + letEnd;
+        merged.varNamesFound = false;
         // Of a variable alone, its value drawn kept under its name here (see drawRowGuards)
         if (!bindings.empty() && site.target.find_first_of(" ()") == std::string::npos) {
             const auto it = bound.find(site.target);
