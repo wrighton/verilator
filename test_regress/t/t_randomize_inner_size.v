@@ -164,6 +164,43 @@ class HolderSub extends Holder;
   }
 endclass
 
+// Constrained through reductions of the sizes of their elements
+class Reduced;
+  rand bit en;
+  rand bit [2:0] m[3][];
+  rand bit [6:0] d[][$];
+  constraint c_m {
+    m.sum with (int'(item.size())) == 7;
+    foreach (m[f]) m[f].size() inside {[1:5]};
+    unique {m};
+  }
+  constraint c_d {
+    d.size() == 2;
+    if (en) {
+      d.sum with (33'(item.size())) == 5;
+      d.or with (item.size() == 1) == 1;
+      d.sum with (item.index == 1 ? int'(item.size()) : 0) >= 2;
+    }
+    foreach (d[i, j]) d[i][j] == 7'(j);
+  }
+  function new();
+    d = new[2];
+    foreach (d[i]) d[i] = '{0, 1, 2};
+  endfunction
+endclass
+
+class ReducedHolder;
+  rand Elems e;
+  rand bit [3:0] n;
+  constraint c {
+    n inside {[6:9]};
+    e.dd.sum with (int'(item.size())) == int'(n);
+  }
+  function new();
+    e = new;
+  endfunction
+endclass
+
 // Held through two class handles
 class DeepIn;
   rand bit [2:0] f[][];
@@ -626,6 +663,46 @@ module t;
       `checkd(hs.y, hs.o.x);
       foreach (hs.o.f[i]) if (!(hs.o.f[i].size() inside {1, 5})) `stop;
       foreach (hs.o.d[i]) `checkd(hs.o.d[i].size(), i + int'(hs.o.x) % 3);
+    end
+  end
+
+  initial begin
+    automatic Reduced r = new;
+    automatic ReducedHolder rh = new;
+    int ok;
+    int total;
+    bit seen[6];
+    repeat (20) begin
+      ok = r.randomize() with {en == 1;};
+      `checkd(ok, 1);
+      total = 0;
+      foreach (r.m[f]) begin
+        total += r.m[f].size();
+        if (!(r.m[f].size() inside {[1:5]})) `stop;
+        seen[r.m[f].size()] = 1;
+      end
+      `checkd(total, 7);
+      foreach (r.m[f, j]) foreach (r.m[g, k]) if ((f != g || j != k) && r.m[f][j] == r.m[g][k]) `stop;
+      `checkd(r.d[0].size() + r.d[1].size(), 5);
+      if (r.d[0].size() != 1 && r.d[1].size() != 1) `stop;
+      if (r.d[1].size() < 2) `stop;
+      foreach (r.d[i, j]) `checkd(r.d[i][j], 7'(j));
+    end
+    // Test: more than one size occurs
+    if ((seen.sum() with (int'(item))) < 2) `stop;
+    // Test: the sizes are kept while no reduction of them is in force
+    r.d[0] = '{0};
+    r.d[1] = '{0, 1, 2, 3, 4, 5};
+    ok = r.randomize() with {en == 0;};
+    `checkd(ok, 1);
+    `checkd(r.d[0].size(), 1);
+    `checkd(r.d[1].size(), 6);
+    repeat (10) begin
+      ok = rh.randomize();
+      `checkd(ok, 1);
+      `checkd(rh.n, 6);
+      `checkd(rh.e.dd.size(), 2);
+      foreach (rh.e.dd[i]) `checkd(rh.e.dd[i].size(), 3);
     end
   end
 
