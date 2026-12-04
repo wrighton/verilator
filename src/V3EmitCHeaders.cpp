@@ -334,7 +334,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             emitUnpackedUOrSBody(sdtypep);
         }
     }
-    enum class AttributeType : uint8_t { WIDTH, DIMENSION, RANDC };
+    enum class AttributeType : uint8_t { WIDTH, DIMENSION, RANDC, SOLVER_ID };
     // Get member attribute based on type
     int getNodeAttribute(const AstMemberDType* itemp, AttributeType type) {
         const bool isArrayType = itemp->dtypep()->isNonPackedArray();
@@ -362,6 +362,9 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             return width <= 32 || (VN_IS(dtypep->skipRefToEnump(true), EnumDType) && width <= 64)
                        ? 1
                        : 0;
+        }
+        case AttributeType::SOLVER_ID: {
+            return static_cast<int>(itemp->solverId());
         }
         default: {
             return 0;
@@ -425,6 +428,9 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
 
             putns(sdtypep, "\nstd::vector<int> memberRandc(void) const {\n");
             emitMemberVector<AttributeType::RANDC>(sdtypep);
+
+            putns(sdtypep, "\nstd::vector<int> memberSolverIds(void) const {\n");
+            emitMemberVector<AttributeType::SOLVER_ID>(sdtypep);
 
             needComma = false;
             putns(sdtypep, "\nstd::vector<const char*> memberEnumDomains(void) const {\n");
