@@ -25,10 +25,15 @@ module t (
   function automatic string rep1(string s, logic signed [0:0] n);
     return {n{s}};
   endfunction
+  function automatic string rep70(logic signed [69:0] n);
+    return {n{"ab"}};
+  endfunction
   localparam string PAD_NEG = pad("SIZ", 5);
   localparam string PAD_POS = pad("SIZ", 13);
   localparam string REP_X = rep4(4'bx);
   localparam string REP_U = rep4(4'd9);
+  localparam string REP_W_NEG = rep70(-70'sd1);
+  localparam string REP_W_POS = rep70(70'sd3);
   initial begin
     `checks(pad("SIZ", 5), "SIZ");
     `checks(pad("SIZ", 13), "SIZ   ");
@@ -36,6 +41,8 @@ module t (
     `checks(PAD_POS, "SIZ   ");
     `checkd(REP_X.len(), 0);
     `checkd(REP_U.len(), 18);
+    `checkd(REP_W_NEG.len(), 0);
+    `checkd(REP_W_POS.len(), 6);
   end
 
   int cyc = 0;
@@ -48,6 +55,8 @@ module t (
     logic [2:0] u3;
     logic [32:0] u33;
     logic signed [0:0] n1;
+    logic signed [69:0] n70;
+    logic [69:0] u70;
     longint nhuge;
     string empty;
     string s1;
@@ -67,12 +76,18 @@ module t (
     `checkd(r.len(), exp);
     r = {n64{"ab"}};
     `checkd(r.len(), exp);
+    n70 = 70'(2 - cyc);
+    r = {n70{"ab"}};
+    `checkd(r.len(), exp);
     // Counts 2 to 7
     u3 = 3'(cyc + 2);
     r = {u3{"ab"}};
     `checkd(r.len(), 2 * (cyc + 2));
     u33 = 33'(cyc);
     r = {u33{"ab"}};
+    `checkd(r.len(), 2 * cyc);
+    u70 = 70'(cyc);
+    r = {u70{"ab"}};
     `checkd(r.len(), 2 * cyc);
     // A signed 1-bit count of 1 is -1
     s1 = $sformatf("ab%0d", cyc);
@@ -84,6 +99,9 @@ module t (
     // An empty string by a huge count
     nhuge = 64'(cyc) << 40;
     r = {nhuge{empty}};
+    `checkd(r.len(), 0);
+    u70 = 70'(1) << (64 + cyc);
+    r = {u70{empty}};
     `checkd(r.len(), 0);
     if (cyc == 5) begin
       $write("*-* All Finished *-*\n");
