@@ -2722,7 +2722,7 @@ QData VL_NTOI_Q(int obits, const std::string& str) VL_PURE {
     int pos = static_cast<int>(str.length()) - 1;
     int bit = 0;
     while (bit < obits && pos >= 0) {
-        out |= static_cast<QData>(datap[pos]) << VL_BITBIT_Q(bit);
+        out |= static_cast<QData>(static_cast<unsigned char>(datap[pos])) << VL_BITBIT_Q(bit);
         bit += 8;
         --pos;
     }
@@ -2736,7 +2736,8 @@ void VL_NTOI_W(int obits, WDataOutP owp, const std::string& str, int truncFront)
     int pos = static_cast<int>(str.length()) - 1 - truncFront;
     int bit = 0;
     while (bit < obits && pos >= 0) {
-        owp[VL_BITWORD_I(bit)] |= static_cast<EData>(datap[pos]) << VL_BITBIT_I(bit);
+        owp[VL_BITWORD_I(bit)] |= static_cast<EData>(static_cast<unsigned char>(datap[pos]))
+                                  << VL_BITBIT_I(bit);
         bit += 8;
         --pos;
     }
