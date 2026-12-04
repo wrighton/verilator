@@ -1,0 +1,6 @@
+%Error: t/t_param_type_default_folded_bad.v:32:12: Operator ASSIGN expected 'ifc__A5' interface on Assign RHS but 'one' is a different interface ('ifc__A5_Tzcd02f985').
+                                                 : ... note: In instance 't'
+   32 |     v5 = s.one;
+      |            ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
