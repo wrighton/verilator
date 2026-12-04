@@ -14,7 +14,10 @@ test.scenarios('vlt')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile(verilator_flags2=["--protect-ids", "--protect-key SECRET_KEY"])
+test.compile(verilator_flags2=["--protect-ids", "--protect-key SECRET_KEY", "--dump-tree"])
+
+# The text is built in variables marked as constraint text, the only ones protected as text
+test.file_grep(test.glob_one(test.obj_dir + "/*_final.tree"), r'\[SOLVERTEXT\]')
 
 test.execute()
 
