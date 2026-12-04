@@ -104,8 +104,29 @@ module t #(
     byte b;
   } tkp_struct;
 
+  // Data type keys of a type matching a member type written otherwise (IEEE 1800-2023 6.22.1)
+  typedef bit signed [7:0] sbyte_t;
+  typedef struct {
+    int a;
+    bit signed [7:0] b;
+  } tm_struct;
+  typedef struct packed {
+    bit signed [7:0] b;
+    byte c;
+  } tmp_struct;
+  typedef struct packed {
+    struct packed {
+      byte g;
+      int i;
+    } n;
+    byte h;
+  } tpn_struct;
+
   tk_struct tk;
   tkp_struct tkp;
+  tm_struct tm;
+  tmp_struct tmp;
+  tpn_struct tpn;
   n_struct n;
   int v = 4;
   byte bv = 5;
@@ -228,6 +249,21 @@ module t #(
     tkp = '{int_t: v, byte_t: bv};
     `checkd(tkp.a, 4);
     `checkd(tkp.b, 5);
+    tm = '{int: 1, byte: 2};
+    `checkd(tm.a, 1);
+    `checkd(tm.b, 2);
+    tmp = '{sbyte_t: -3};
+    `checkd(tmp.b, -3);
+    `checkd(tmp.c, -3);
+    // The last of the keys matching a member applies
+    tmp = '{byte: 4, sbyte_t: 5};
+    `checkd(tmp.b, 5);
+    `checkd(tmp.c, 5);
+    // Also within a nested packed structure, applied with the default (IEEE 1800-2023 10.9.2)
+    tpn = '{sbyte_t: 7, int: 9, default: 0};
+    `checkd(tpn.n.g, 7);
+    `checkd(tpn.n.i, 9);
+    `checkd(tpn.h, 7);
     // A bare name of a member is the member, a qualified type name is a type
     n = '{nib: v, default: 0};
     `checkd(n.nib, 4);
