@@ -1076,14 +1076,16 @@ public:
         int argNum = 0;
         for (AstNode* const subnodep : nodep->pinspList()) {
             if (comma) puts(", ");
-            if ((nodep->method() == VCMethod::RANDOMIZER_HARD
-                 || nodep->method() == VCMethod::RANDOMIZER_SOFT
-                 || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST
-                 || nodep->method() == VCMethod::RANDOMIZER_DIST_ADD)
-                && argNum == 2) {
+            if (((nodep->method() == VCMethod::RANDOMIZER_HARD
+                  || nodep->method() == VCMethod::RANDOMIZER_SOFT
+                  || nodep->method() == VCMethod::RANDOMIZER_SOFT_DIST
+                  || nodep->method() == VCMethod::RANDOMIZER_DIST_ADD)
+                 && argNum == 2)
+                || (nodep->method() == VCMethod::RANDOMIZER_FAIL_PENDING && argNum == 1)) {
                 // For the filename argument of RANDOMIZER_HARD/SOFT (after the constraint and
-                // the variables it names) and of RANDOMIZER_DIST_ADD (after its softness and
-                // target), apply protect() similar to VL_STOP for --protected
+                // the variables it names), of RANDOMIZER_DIST_ADD (after its softness and
+                // target) and of RANDOMIZER_FAIL_PENDING (after its message), apply protect()
+                // similar to VL_STOP for --protected
                 if (const AstCExpr* const cexprp = VN_CAST(subnodep, CExpr)) {
                     // Extract filename from the CExpr (which contains "filename")
                     std::string filename;
