@@ -1,0 +1,5 @@
+%Warning: t/t_constraint_handle_chosen_unsup.v:33: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+%Warning: t/t_constraint_handle_chosen_unsup.v:34: randomize() returns 0: Unsupported expression inside constraint
+%Warning: t/t_constraint_handle_chosen_unsup.v:35: randomize() returns 0: Unsupported expression inside constraint
+%Warning: t/t_constraint_handle_chosen_unsup.v:36: randomize() returns 0: Unsupported expression inside constraint
+*-* All Finished *-*

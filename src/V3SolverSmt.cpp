@@ -8015,6 +8015,93 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         iterate(newp);
     }
+    // Whether class handle exprp has a value the solve does not change: it reads variables,
+    // members, and selects at indices that are not random
+    static bool stateHandle(const AstNode* const exprp) {
+        const AstNode* curp = exprp;
+        while (curp) {
+            if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
+                if (selp->bitp()->user1()) return false;
+                curp = selp->fromp();
+            } else if (const AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+                curp = memberp->fromp();
+            } else if (const AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+                curp = structSelp->fromp();
+            } else if (const AstMethodCall* const callp = VN_CAST(curp, MethodCall)) {
+                if (callp->user1()) return false;
+                curp = callp->fromp();
+            } else {
+                return VN_IS(curp, NodeVarRef) || !curp->user1();
+            }
+        }
+        return true;
+    }
+    // The call whose result accessor chain exprp reads, as 'o.pick(k).nxt[0]', through
+    // members, and selects at indices that are not random; nullptr if none
+    static AstNodeFTaskRef* chainCallp(AstNode* const exprp) {
+        AstNode* curp = exprp;
+        while (true) {
+            if (AstNodeFTaskRef* const callp = VN_CAST(curp, NodeFTaskRef)) return callp;
+            if (AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
+                if (selp->bitp()->user1()) return nullptr;
+                curp = selp->fromp();
+            } else if (AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+                curp = memberp->fromp();
+            } else if (AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+                curp = structSelp->fromp();
+            } else {
+                return nullptr;
+            }
+        }
+    }
+    // A comparison of class handles that depend on random variables only through the random
+    // arguments of calls, as 'o.pick(k) == h' or 'o.pick(k).nxt[0] == h', compares the handles
+    // once the arguments are solved, as a call is (IEEE 1800-2023 18.5.11). One of a handle the
+    // solve chooses otherwise, which the solver has no value for, as through a random index or
+    // a condition on a random value, makes randomize() fail.
+    bool editHandleCallCompare(AstNodeBiop* const nodep) {
+        // A condition of handles is typed by its branches only until it is formatted
+        const auto isHandle = [](const AstNodeExpr* opp) {
+            if (const AstCond* const condp = VN_CAST(opp, Cond)) opp = condp->thenp();
+            return opp->isClassHandleValue();
+        };
+        if (!nodep->user1() || !isHandle(nodep->lhsp()) || !isHandle(nodep->rhsp())) return false;
+        std::vector<AstNodeFTaskRef*> callps;
+        bool stateCalls = true;
+        bool chosen = false;  // An operand the solve chooses other than through a call
+        for (AstNodeExpr* const opp : {nodep->lhsp(), nodep->rhsp()}) {
+            AstNodeFTaskRef* const callp = chainCallp(opp);
+            if (!callp) {
+                // A member of an object read through a random index is reported where read
+                if (!stateHandle(opp)) {
+                    if (opp->exists([](const AstMemberRef*) { return true; })) return false;
+                    chosen = true;
+                }
+                continue;
+            }
+            const AstMethodCall* const methodp = VN_CAST(callp, MethodCall);
+            if (methodp && !stateHandle(methodp->fromp())) stateCalls = false;
+            if (callp->user1()) callps.push_back(callp);
+        }
+        if (!chosen && stateCalls && callps.empty()) return false;
+        if (!chosen && stateCalls) {
+            for (AstNodeFTaskRef* const callp : callps) {
+                if (!addFuncArgVars(callp)) stateCalls = false;
+            }
+        }
+        if (chosen || !stateCalls) {
+            unsupportedAtRuntime(nodep, readsStateRandIndex(nodep)
+                                            ? "Unsupported: Randomized index into a non-random"
+                                              " array selecting a non-integral value"
+                                        : chosen ? "Unsupported expression inside constraint"
+                                                 : "Unsupported: Class handle returned by a"
+                                                   " method call with a random argument");
+        }
+        nodep->foreach([](AstNodeFTaskRef* const callp) { callp->user1(false); });
+        nodep->foreach([](AstNodeSel* const selp) { selp->user1(false); });
+        nodep->user1(false);
+        return editFormat(nodep);
+    }
     // Fixed-size unpacked arrays are equal when all their elements are
     // (IEEE 1800-2023 7.4.6, 11.2.2). Their solver arrays also have elements outside the
     // declared range, which are free, so an SMT array disequality could hold with every element
@@ -8022,6 +8109,7 @@ private:
     // low bound, as in ArraySel.
     void handleEq(AstNodeBiop* const nodep) {
         if (editRandIndexNullCheck(nodep)) return;
+        if (editHandleCallCompare(nodep)) return;
         if (editOneHotCount(nodep)) return;
         if (editFormat(nodep)) return;
         if (stripReversingCvts(nodep)) {
@@ -13065,6 +13153,15 @@ private:
         m_valuePreparationp = nullptr;
         m_allowFieldStaging = false;
         if (editFormat(nodep)) return;
+        if (VN_IS(nodep, MethodCall) && nodep->isClassHandleValue()) {
+            // The solver has no value for a class handle, so for one that a method returns
+            // for a random argument
+            unsupportedAtRuntime(nodep, "Unsupported: Class handle returned by a method call "
+                                        "with a random argument");
+            nodep->user1(false);
+            editFormat(nodep);
+            return;
+        }
 
         AstFunc* const funcp = VN_CAST(nodep->taskp(), Func);
         if (!funcp) {
