@@ -1784,6 +1784,13 @@ module t;
                                                                  + 
                                                                  32'h1);
     end
+    initial begin
+        begin : unnamedblk7
+            string repl;
+            repl = /*CRESET*/;
+            repl = {sum{"x"}};
+        end
+    end
     /* generate */ begin : p_nested
         initial begin
             $display("nested");
