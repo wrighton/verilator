@@ -47,6 +47,7 @@
 #include "V3Error.h"
 #include "V3FileLine.h"
 #include "V3Global.h"
+#include "V3Graph.h"
 #include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
@@ -479,6 +480,9 @@ class RandomizeMarkVisitor final : public VNVisitor {
         m_handleHolders;  // Classes holding a rand class handle of each class
     bool m_handleHoldersBuilt = false;  // m_handleHolders is complete
     std::vector<AstClass*> m_classps;  // All classes, in tree order
+    // The classes randomize() is called on, as declared: their objects, and those of the classes
+    // derived from them, solve their own constraints (see solvesOwnClasses)
+    std::unordered_set<const AstClass*> m_randomizedClassps;
     // The inline constraints of the randomize() calls of each class
     std::unordered_map<const AstClass*, std::vector<const AstWith*>> m_inlineWithps;
     std::unordered_map<const AstClass*, bool> m_readsRandStatics;  // See readsRandStatic
@@ -550,7 +554,18 @@ class RandomizeMarkVisitor final : public VNVisitor {
     };
     std::vector<ElemClone> m_elemClones;
     // Member paths that constraints and 'with' clauses select through
-    std::set<std::vector<const AstVar*>> m_selectedPaths;
+    // The member paths constraints select through, each by its id: a path's id is interned from
+    // the id of the path before its last member and that member, so a path costs a constant for
+    // each member, not for each prefix (see addSelectedPaths)
+    struct PathIdKeyHash final {
+        size_t operator()(const std::pair<uint64_t, const AstVar*>& key) const {
+            return std::hash<uint64_t>{}(key.first) * 31 + std::hash<const AstVar*>{}(key.second);
+        }
+    };
+    std::unordered_map<std::pair<uint64_t, const AstVar*>, uint64_t, PathIdKeyHash> m_pathIds;
+    std::unordered_set<uint64_t> m_selectedPaths;
+    // Ids of the paths of the member selects found by addSelectedPaths, by select
+    std::unordered_map<const AstNodeExpr*, uint64_t> m_selectIds;
     // Of each class, the declared classes of the non-rand class handles its constraints read
     // rand members through, see stateReadClasses()
     std::unordered_map<const AstClass*, std::vector<const AstClass*>> m_stateReadClasses;
@@ -752,26 +767,71 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // every prefix
     void addSelectedPaths(const AstNode* nodep, const AstNodeExpr* objp) {
         nodep->foreach([&](const AstMemberRef* refp) {
-            std::vector<const AstVar*> path;
-            const AstNodeExpr* fromp = refp->fromp();
-            while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
-                if (objp && fromp->sameTree(objp)) break;
-                path.push_back(fromRefp->varp());
-                fromp = fromRefp->fromp();
+            if (objp) {
+                addSelectedPathFrom(refp, objp);
+                return;
             }
-            const AstVarRef* const rootp = VN_CAST(fromp, VarRef);
-            if (rootp && !(objp && rootp->sameTree(objp))) path.push_back(rootp->varp());
-            std::reverse(path.begin(), path.end());
-            for (auto it = path.begin(); it != path.end(); ++it) {
-                m_selectedPaths.emplace(path.begin(), it + 1);
+            // The path to the object selected from, and so each prefix, the prefix of a select
+            // of its own when it is one
+            if (VN_IS(refp->fromp(), MemberRef) || VN_IS(refp->fromp(), VarRef)) {
+                m_selectedPaths.emplace(selectPathId(refp->fromp()));
             }
         });
+        m_selectIds.clear();
+    }
+    // The id of the path exprp, a member select or a variable, interned: from the variable, or
+    // from the first member selected after another expression; each select of a constraint is
+    // found once, as its outer selects find it again
+    uint64_t selectPathId(const AstNodeExpr* exprp) {
+        const auto it = m_selectIds.find(exprp);
+        if (it != m_selectIds.end()) return it->second;
+        uint64_t id;
+        if (const AstMemberRef* const selp = VN_CAST(exprp, MemberRef)) {
+            const AstNodeExpr* const fromp = selp->fromp();
+            const uint64_t fromId
+                = VN_IS(fromp, MemberRef) || VN_IS(fromp, VarRef) ? selectPathId(fromp) : 0;
+            id = internPathId(fromId, selp->varp());
+        } else {
+            id = internPathId(0, VN_AS(exprp, VarRef)->varp());
+        }
+        m_selectIds.emplace(exprp, id);
+        return id;
+    }
+    uint64_t internPathId(uint64_t fromId, const AstVar* varp) {
+        return m_pathIds.emplace(std::make_pair(fromId, varp), m_pathIds.size() + 1).first->second;
+    }
+    // Add the path of the select refp from objp, the object of a 'with' clause, and its
+    // prefixes; the members after objp, without objp itself
+    void addSelectedPathFrom(const AstMemberRef* refp, const AstNodeExpr* objp) {
+        std::vector<const AstVar*> path;
+        const AstNodeExpr* fromp = refp->fromp();
+        while (const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef)) {
+            if (fromp->sameTree(objp)) break;
+            path.push_back(fromRefp->varp());
+            fromp = fromRefp->fromp();
+        }
+        const AstVarRef* const rootp = VN_CAST(fromp, VarRef);
+        if (rootp && !rootp->sameTree(objp)) path.push_back(rootp->varp());
+        std::reverse(path.begin(), path.end());
+        uint64_t id = 0;
+        for (const AstVar* const varp : path) {
+            id = internPathId(id, varp);
+            m_selectedPaths.emplace(id);
+        }
     }
     // Whether a constraint selects through the member path from rootVarRefp
     bool isSelectedPath(const AstVarRef* rootVarRefp, const std::vector<AstVar*>& path) const {
-        std::vector<const AstVar*> key{rootVarRefp->varp()};
-        key.insert(key.end(), path.begin(), path.end());
-        return m_selectedPaths.count(key);
+        uint64_t id = 0;
+        const auto findId = [&](const AstVar* varp) {
+            const auto it = m_pathIds.find(std::make_pair(id, varp));
+            id = it == m_pathIds.end() ? 0 : it->second;
+            return id != 0;
+        };
+        if (!findId(rootVarRefp->varp())) return false;
+        for (const AstVar* const varp : path) {
+            if (!findId(varp)) return false;
+        }
+        return m_selectedPaths.count(id);
     }
     // Check if an expression in a 'with' clause is a std::randomize() argument
     bool isStdRandomizeArg(const AstNodeExpr* exprp) const {
@@ -1620,6 +1680,19 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 handles.emplace_back(classp, varp);
             }
         }
+        // Only into a class whose objects can solve themselves: the objects of a class only ever
+        // randomized through globally constrained handles are solved by the classes holding
+        // those handles, with the clones those have. So a chain of such handles has the
+        // constraints at its end cloned into the class randomizing it, not into each class on it
+        // with a path of its own.
+        const std::unordered_set<const AstClass*> ownSolveps = solvesOwnClasses();
+        std::unordered_map<const AstClass*, bool> familySolves;
+        handles.erase(std::remove_if(handles.begin(), handles.end(),
+                                     [&](const std::pair<AstClass*, AstVar*>& classVar) {
+                                         return !familySolvesOwn(classVar.first, ownSolveps,
+                                                                 familySolves);
+                                     }),
+                      handles.end());
         for (const std::pair<AstClass*, AstVar*>& classVar : handles) {
             AstClass* const classp = classVar.first;
             AstVar* const varp = classVar.second;
@@ -1697,6 +1770,73 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             pending = std::move(later);
         }
+    }
+    // The classes whose objects can solve their own constraints, so whose constraints and the
+    // clones of their members' must be set up by their own randomize(): those randomize() is
+    // called on, as declared, through a handle of a class they extend or implement too; those
+    // of rand handles, of elements of rand arrays, and of handles in rand structs, that are
+    // randomized by their own randomize(), not as globally constrained members; and those
+    // whose objects the objects holding them merge by their own class (RandDispatch)
+    std::unordered_set<const AstClass*> solvesOwnClasses() const {
+        std::unordered_set<const AstClass*> ownps;
+        for (const AstClass* const classp : m_randomizedClassps) addFamily(classp, ownps);
+        for (AstClass* const classp : m_classps) {
+            if (m_dispatch.isMerged(classp)) addFamily(classp, ownps);
+            for (AstNode* const memberp : classp->memberspList()) {
+                const AstVar* const varp = VN_CAST(memberp, Var);
+                if (!varp || !varp->rand().isRandomizable()) continue;
+                const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+                if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+                    if (!varp->globalConstrained()) addFamily(classRefp->classp(), ownps);
+                    continue;
+                }
+                addHeldClasses(dtypep, ownps);
+            }
+        }
+        return ownps;
+    }
+    // Add the classes of the handles that dtypep, not a handle, holds in arrays and structs
+    void addHeldClasses(const AstNodeDType* dtypep,
+                        std::unordered_set<const AstClass*>& ownps) const {
+        dtypep = dtypep->skipRefp();
+        if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            addFamily(classRefp->classp(), ownps);
+        } else if (const AstNodeUOrStructDType* const structp
+                   = VN_CAST(dtypep, NodeUOrStructDType)) {
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                addHeldClasses(memberp->subDTypep(), ownps);
+            }
+        } else if (dtypep->isNonPackedArray()) {
+            addHeldClasses(dtypep->subDTypep(), ownps);
+        }
+    }
+    // Add classp, and the classes deriving from it or implementing it, directly or not
+    void addFamily(const AstClass* classp, std::unordered_set<const AstClass*>& ownps) const {
+        if (!ownps.insert(classp).second) return;
+        for (const BaseToDerivedMap* const mapp : {&m_allDerivedMap, &m_ifaceToImplMap}) {
+            const auto it = mapp->find(classp);
+            if (it == mapp->end()) continue;
+            for (const AstClass* const derivedp : it->second) addFamily(derivedp, ownps);
+        }
+    }
+    // Whether classp or a class deriving from it, which inherits its clones, solves itself
+    bool familySolvesOwn(const AstClass* classp, const std::unordered_set<const AstClass*>& ownps,
+                         std::unordered_map<const AstClass*, bool>& familiesr) const {
+        const auto pair = familiesr.emplace(classp, false);
+        if (!pair.second) return pair.first->second;
+        bool solves = ownps.count(classp) != 0;
+        const auto it = m_allDerivedMap.find(classp);
+        if (!solves && it != m_allDerivedMap.end()) {
+            for (const AstClass* const derivedp : it->second) {
+                if (familySolvesOwn(derivedp, ownps, familiesr)) {
+                    solves = true;
+                    break;
+                }
+            }
+        }
+        familiesr[classp] = solves;
+        return solves;
     }
     void setPackageRefs() {
         for (AstNodeVarRef* staticRefp : m_staticRefs) {
@@ -2553,6 +2693,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (classp) {
             if (!classp->user1()) classp->user1(IS_RANDOMIZED);
             markMembers(classp);
+            if (nodep->classOrPackagep()->name() != "std") m_randomizedClassps.emplace(classp);
         }
         if (nodep->classOrPackagep()->name() == "std") {
             m_stdRandCallp = nullptr;
@@ -3170,6 +3311,21 @@ public:
 };
 
 //######################################################################
+// A class standing for the classes related to it by extends or implements, in the graph of such
+// classes whose objects may hold each other through rand class handles
+// (RandomizeVisitor::findHandleCycleClasses)
+
+class RandHoldVertex final : public V3GraphVertex {
+    VL_RTTI_IMPL(RandHoldVertex, V3GraphVertex)
+public:
+    const AstClass* const m_classp;  // The class this vertex stands for
+
+    RandHoldVertex(V3Graph* const graphp, const AstClass* const classp)
+        : V3GraphVertex{graphp}
+        , m_classp{classp} {}
+};
+
+//######################################################################
 // Visitor that defines a randomize method where needed
 
 class RandomizeVisitor final : public VNVisitor {
@@ -3278,12 +3434,16 @@ class RandomizeVisitor final : public VNVisitor {
     // Whether a class implements an interface class, by interface class, see implementsIface
     std::unordered_map<const AstClass*, std::unordered_map<const AstClass*, bool>>
         m_implementsIface;
-    VDouble0 m_statIfaceSteps;  // Statistic tracking: extends entries looked at by implementsIface
+    // Statistic tracking: extends entries looked at by implementsIface and isHandleClass
+    VDouble0 m_statIfaceSteps;
     VDouble0 m_statSolvedStamps;  // Statistic tracking: stamps of solved objects made
     // Statistic tracking: declared rand class handles eligible to be merged into the solve of the
     // object holding them as of a class whose merges are keyed but which does not reach itself
     // by its handles' own classes (a static count of declarations, see mergedReachingHandle)
     VDouble0 m_statDerivedMerged;
+    // The classes that may be on a cycle of rand handles, see findHandleCycleClasses
+    std::unordered_set<const AstClass*> m_handleCycleClassps;
+    bool m_handleCycleClassesFound = false;  // m_handleCycleClassps is complete
     const RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
     const ClonedConstraints& m_cloneObjps;  // Constraints made by cloning
     // Number of modes of each static constraint_mode array, and of each static rand_mode array
@@ -4798,16 +4958,106 @@ class RandomizeVisitor final : public VNVisitor {
         return false;
     }
 
+    // Whether classp is of handleClassps, or extends or implements one, directly or not: once for
+    // each class through its extends (handledpsr), not for each pair of a class and a class of
+    // handleClassps, so also once for each class of a diamond of interface classes
+    bool isHandleClass(const AstClass* classp,
+                       const std::unordered_set<const AstClass*>& handleClassps,
+                       std::unordered_map<const AstClass*, bool>& handledpsr) {
+        const auto it = handledpsr.find(classp);
+        if (it != handledpsr.end()) return it->second;
+        bool handled = handleClassps.count(classp);
+        for (const AstClassExtends* extp = classp->extendsp(); extp && !handled;
+             extp = VN_AS(extp->nextp(), ClassExtends)) {
+            ++m_statIfaceSteps;
+            handled = isHandleClass(extp->classp(), handleClassps, handledpsr);
+        }
+        handledpsr.emplace(classp, handled);
+        return handled;
+    }
     // Whether classp is basep, or extends or implements it, directly or not
     bool derivesFrom(const AstClass* classp, const AstClass* basep) {
         return classp == basep || implementsIface(classp, basep);
     }
+    // Add to heldpsr the classes of the rand class handles dtypep holds, as
+    // dtypeReachesByRandHandle reaches them
+    static void addHeldClasses(AstNodeDType* dtypep, std::vector<const AstClass*>& heldpsr) {
+        dtypep = RandomizeUtil::arrayElementDTypep(dtypep);
+        if (const AstClassRefDType* const classRefp = VN_CAST(dtypep, ClassRefDType)) {
+            heldpsr.push_back(classRefp->classp());
+        } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+            if (structp->packed()) return;
+            for (AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (memberp->rand().isRandomizable())
+                    addHeldClasses(memberp->subDTypep(), heldpsr);
+            }
+        }
+    }
+    // Find the classes that may be on a cycle of rand handles (m_handleCycleClassps), once for
+    // all classes. Its objects reach only classes related by extends or implements to the
+    // classes of its rand handles, or to classes they reach, see reachesByRandHandle; so a class
+    // on a cycle is of a set of related classes on a cycle of the graph of such sets, by the
+    // classes of the rand handles of their members: linear in the classes and their members,
+    // the strongly connected components of that graph. Only those classes are searched.
+    void findHandleCycleClasses() {
+        if (m_handleCycleClassesFound) return;
+        m_handleCycleClassesFound = true;
+        // The sets of related classes, each by the class first found of it
+        std::vector<const AstClass*> classps;
+        std::unordered_map<const AstClass*, std::vector<const AstClass*>> relatedps;
+        v3Global.rootp()->foreach([&](const AstClass* classp) {
+            classps.push_back(classp);
+            relatedps[classp];
+            for (const AstClassExtends* extendsp = classp->extendsp(); extendsp;
+                 extendsp = VN_AS(extendsp->nextp(), ClassExtends)) {
+                if (!extendsp->classp()) continue;
+                relatedps[classp].push_back(extendsp->classp());
+                relatedps[extendsp->classp()].push_back(classp);
+            }
+        });
+        std::unordered_map<const AstClass*, RandHoldVertex*> setVxps;
+        V3Graph graph;
+        for (const AstClass* const classp : classps) {
+            if (setVxps.count(classp)) continue;
+            RandHoldVertex* const vxp = new RandHoldVertex{&graph, classp};
+            setVxps.emplace(classp, vxp);
+            std::vector<const AstClass*> pendingps{classp};
+            while (!pendingps.empty()) {
+                const AstClass* const relatedp = pendingps.back();
+                pendingps.pop_back();
+                for (const AstClass* const nextp : relatedps[relatedp]) {
+                    if (setVxps.emplace(nextp, vxp).second) pendingps.push_back(nextp);
+                }
+            }
+        }
+        std::vector<const AstClass*> heldps;
+        for (const AstClass* const classp : classps) {
+            heldps.clear();
+            for (AstNode* const memberp : classp->memberspList()) {
+                AstVar* const varp = VN_CAST(memberp, Var);
+                if (varp && varp->rand().isRandomizable()) addHeldClasses(varp->dtypep(), heldps);
+            }
+            for (const AstClass* const heldp : heldps) {
+                const auto it = setVxps.find(heldp);
+                if (it != setVxps.end())
+                    new V3GraphEdge{&graph, setVxps.at(classp), it->second, 1};
+            }
+        }
+        // A vertex keeps a color only on a cycle, also of one vertex
+        graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
+        for (const AstClass* const classp : classps) {
+            if (setVxps.at(classp)->color()) m_handleCycleClassps.emplace(classp);
+        }
+    }
     // Whether rand handle varp of classp, or rand array of handles, is part of a cycle of rand
     // handles
     bool inRandHandleCycle(const AstVar* varp, AstClass* classp) {
+        if (!varp->rand().isRandomizable()) return false;
+        findHandleCycleClasses();
+        if (!m_handleCycleClassps.count(classp)) return false;
         std::set<const AstClass*> visited;
-        return varp->rand().isRandomizable()
-               && dtypeReachesByRandHandle(varp->dtypep(), classp, visited);
+        return dtypeReachesByRandHandle(varp->dtypep(), classp, visited);
     }
     // Whether the object of rand class handle varp of holderp, of a class whose objects reach
     // objects of it through rand class handles, is merged into holderp's solve by its own class
@@ -7388,30 +7638,25 @@ public:
 
         // The objects of rand handles, of the handle's class or a class extending or implementing
         // it, keep stamps; see applyOnceGuard. Also of handles in members of rand structs, held
-        // by an object randomizing them in its call, as any of its members (see holdsRandHandles).
-        // One pass over the variables, and one over the classes, each tested once against each
-        // class of such handles (implementsIface is memoized)
-        std::vector<AstClass*> handleClassps;
+        // by an object randomizing them in its call, as any of its members (see holdsRandHandles)
+        std::vector<AstClass*> heldClassps;
         nodep->foreach([&](const AstVar* const varp) {
             if (!varp->rand().isRandomizable()) return;
             const AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(varp->dtypep());
             if (const AstClassRefDType* const classRefp = VN_CAST(elemDtp, ClassRefDType)) {
-                handleClassps.push_back(classRefp->classp());
+                heldClassps.push_back(classRefp->classp());
             } else if (VN_IS(elemDtp->skipRefp(), NodeUOrStructDType)) {
-                addStructHandles(elemDtp, handleClassps);
+                addStructHandles(elemDtp, heldClassps);
             }
         });
-        // Each class once: the classes are matched against each of them
-        std::sort(handleClassps.begin(), handleClassps.end());
-        handleClassps.erase(std::unique(handleClassps.begin(), handleClassps.end()),
-                            handleClassps.end());
+        const std::unordered_set<const AstClass*> handleClassps{heldClassps.begin(),
+                                                                heldClassps.end()};
+        std::unordered_map<const AstClass*, bool> handledps;
         nodep->foreach([&](AstClass* const classp) {
             if (classp->isInterfaceClass()) return;
-            const bool handled = std::any_of(
-                handleClassps.begin(), handleClassps.end(), [&](const AstClass* handleClassp) {
-                    return classp == handleClassp || implementsIface(classp, handleClassp);
-                });
-            if (handled) m_randTargets.insert(stampOwnerp(classp));
+            if (isHandleClass(classp, handleClassps, handledps)) {
+                m_randTargets.insert(stampOwnerp(classp));
+            }
         });
         iterate(nodep);
         // The classes implementing an interface class whose handles read the flag provide it
