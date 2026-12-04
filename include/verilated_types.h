@@ -1944,7 +1944,8 @@ public:
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
     // The default of a variable, the value of its element type read past the end (IEEE
-    // 1800-2023 7.4.6), which an assigned value without one keeps
+    // 1800-2023 7.4.6), which an assigned value without one keeps. Set while the variable is
+    // empty, so its elements, which take it as they enter, all have it (see adoptDefault).
     T_Value& atDefaultInit() {
         m_defaultSet = true;
         return m_defaultValue;
@@ -1952,10 +1953,10 @@ public:
     // Take the default of rhs, an element default of a container holding this one, if this
     // has none of a variable
     void adoptDefault(const VlQueue& rhs) {
-        if (!m_defaultSet && rhs.m_defaultSet) {
-            m_defaultValue = rhs.m_defaultValue;
-            m_defaultSet = true;
-        }
+        // One of a variable, which its elements took as they entered it, is kept
+        if (m_defaultSet || !rhs.m_defaultSet) return;
+        m_defaultValue = rhs.m_defaultValue;
+        m_defaultSet = true;
         adoptElemDefaults();
     }
     const Deque& privateDeque() const { return m_deque; }
@@ -2713,10 +2714,10 @@ public:
     // Take the type default of rhs, an element default of a container holding this one, if
     // this has none of a variable
     void adoptDefault(const VlAssocArray& rhs) {
-        if (!m_typeDefaultSet && rhs.m_typeDefaultSet) {
-            m_typeDefault = rhs.m_typeDefault;
-            m_typeDefaultSet = true;
-        }
+        // One of a variable, which its entries and explicit default took, is kept
+        if (m_typeDefaultSet || !rhs.m_typeDefaultSet) return;
+        m_typeDefault = rhs.m_typeDefault;
+        m_typeDefaultSet = true;
         adoptElemDefaults();
         adoptExplicitDefault();
     }
@@ -2757,7 +2758,9 @@ public:
     const T_Value& atDefault() const {
         return m_hasExplicitDefault ? m_defaultValue : m_typeDefault;
     }
-    // The type default of a variable, which an assigned value without one keeps
+    // The type default of a variable, which an assigned value without one keeps. Set while the
+    // variable is empty, so its entries, which take it as they enter, all have it (see
+    // adoptDefault).
     T_Value& atDefaultInit() {
         m_typeDefaultSet = true;
         return m_typeDefault;
