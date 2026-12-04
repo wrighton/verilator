@@ -1889,6 +1889,12 @@ class ParamProcessor final {
         });
     }
 
+    // True if a type parameter's default names a declaration, so may differ between
+    // specializations
+    static bool defaultNamesDecls(const AstParamTypeDType* paramTypep) {
+        return paramTypep->exists(
+            [](const AstNode* np) { return VN_IS(np, RefDType) || VN_IS(np, VarRef); });
+    }
     // True if a type parameter's default references another parameter of its module, a value or
     // a type parameter, so that its value may differ between specializations
     static bool defaultReadsParams(const AstParamTypeDType* paramTypep,
@@ -2607,8 +2613,12 @@ class ParamProcessor final {
                 // all the ways to name a specialization name the same one. Else, a default
                 // referencing another type parameter depends on that parameter's value, which
                 // a comparison with the default would take as its default (#7711).
+                // A default naming no declaration, not widthed in the template, is compared
+                // once widthed too.
                 const int dependentDefault
-                    = !skipWidthForTemplateStruct && defaultReadsParams(modvarp, srcModp)
+                    = !skipWidthForTemplateStruct
+                              && (defaultReadsParams(modvarp, srcModp)
+                                  || !defaultNamesDecls(modvarp))
                           ? pinIsDependentDefault(exprp, modvarp, paramsp, srcModp)
                           : -1;
                 if (dependentDefault >= 0 ? dependentDefault
