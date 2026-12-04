@@ -12638,7 +12638,10 @@ private:
             }
             // Without 'with', a dynamic subarray or member array (V3Width expands fixed-size
             // ones) is reduced like 'with (item)'; only an array variable is registered whole
-            const bool perElem = withp || !VN_IS(nodep->fromp(), VarRef);
+            // An array declared element by element (see SolverScalarArrayVisitor) is reduced
+            // so too, each element its term
+            const bool perElem = withp || !VN_IS(nodep->fromp(), VarRef)
+                                 || VN_AS(nodep->fromp(), VarRef)->varp()->solverScalar();
 
             // Keep nested indices distinct when compared before scoping in constifyEdit.
             AstVar* const loopVarp = new AstVar{
@@ -13311,6 +13314,21 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     // The candidate a select from fromp selects, as refVarp, or through rand class handles
     // (see handlePathMemberp)
+    // Whether nodep, a method of candidate varp, is a reduction of its elements the solver
+    // reads by element: of a one-dimensional fixed-size array, as many as a reduction is lowered
+    // for (see --constraint-array-limit)
+    static bool isElementReduction(const AstCMethodHard* nodep, const AstVar* varp) {
+        const VCMethod method = nodep->method();
+        if (method != VCMethod::ARRAY_R_SUM && method != VCMethod::ARRAY_R_PRODUCT
+            && method != VCMethod::ARRAY_R_AND && method != VCMethod::ARRAY_R_OR
+            && method != VCMethod::ARRAY_R_XOR) {
+            return false;
+        }
+        const AstUnpackArrayDType* const arrayDtp
+            = VN_CAST(varp->dtypep()->skipRefp(), UnpackArrayDType);
+        return arrayDtp && arrayDtp->dimensions(false).second == 1
+               && arrayDtp->elementsConst() <= v3Global.opt.constraintArrayLimit();
+    }
     AstVar* selectedVarp(const AstNodeExpr* fromp) const {
         if (AstVar* const varp = refVarp(fromp)) return varp;
         AstVar* const memberp = handlePathMemberp(fromp);
@@ -13554,11 +13572,15 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     void visit(AstQueueSel* nodep) override { visitDynElement(nodep, nodep->fromBack()); }
     void visit(AstCMethodHard* nodep) override {
         if (!m_collecting && m_inConstraint) {
-            if (AstVar* const varp = refVarp(nodep->fromp())) {
+            if (AstVar* const varp = selectedVarp(nodep->fromp())) {
                 if (m_candidates.count(varp)) {
                     if (nodep->method() == VCMethod::DYN_SIZE) {
                         m_selectedRefs.insert(
                             nodep->fromp());  // The size is a variable of its own
+                    } else if (isElementReduction(nodep, varp)) {
+                        // Of its elements, each a term, see the lowering of the reduction
+                        m_selectedRefs.insert(nodep->fromp());
+                        m_notNatives.insert(varp);
                     }
                 }
                 // A method of a non-random array is a value, but for 'inside' its elements
