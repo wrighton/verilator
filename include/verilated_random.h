@@ -860,6 +860,8 @@ class VlRandomizerState VL_NOT_FINAL {
         std::string name;  // Solver name of the variable
         int round;  // Solve round that solves it
         std::string pin;  // Constraint fixing its solved value, once its round is over
+        std::string sizePin;  // Of an array of a size the solve chooses, fixing the size
+        bool array = false;  // Its pin fixes the elements of an array
     };
     std::vector<FuncArgRound> m_funcArgRounds;  // Function argument variables
     int m_funcRound = 0;  // Current solve round
