@@ -5805,7 +5805,8 @@ void VlRandomizerState::recordDistValue(const DistSite& site, const DistWords& v
     if (site.width > VL_QUADSIZE || value.empty()) return;
     QData bits = value[0];
     if (value.size() > 1) bits |= static_cast<QData>(value[1]) << VL_EDATASIZE;
-    m_distValues[site.target] = bits & VL_MASK_Q(site.width);
+    m_distValues[site.valueName.empty() ? site.target : site.valueName]
+        = bits & VL_MASK_Q(site.width);
 }
 
 // Re-add softs highest-priority first, dropping incompatible ones.
@@ -6868,6 +6869,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
     // own and those of the objects it reads, as the objects it holds merge here, not into it
     // (see nested_into), so each object's constraints are bound once.
     std::string bindings;
+    std::unordered_map<std::string, std::string> bound;  // Each name the binding binds, to its
     std::unordered_map<std::string, std::string> renames;  // Its variable names to names here
     for (const auto& pair : from.m_vars) {
         const VlRandomVar& var = *pair.second;
@@ -6883,10 +6885,11 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
             // Its constraints name its elements as under the path (see elemTerm): bound only
             // where the array is named otherwise here, as of storage merged before
             if (name != path + '.' + pair.first)
-                mergeScalarBindings(from, pair.first, path, name, bindings);
+                mergeScalarBindings(from, pair.first, path, name, bindings, bound);
             continue;
         }
         bindings += " (" + pair.first + " " + name + ")";
+        bound.emplace(pair.first, name);
     }
     // Its fresh constants (see fresh_const()) are constants of their own here
     for (const std::string& fresh : from.m_freshVars) {
@@ -6950,6 +6953,11 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         m_dists.push_back(site);
         DistSite& merged = m_dists.back();
         merged.target = letBegin + site.target + letEnd;
+        // Of a variable alone, its value drawn kept under its name here (see drawRowGuards)
+        if (!bindings.empty() && site.target.find_first_of(" ()") == std::string::npos) {
+            const auto it = bound.find(site.target);
+            merged.valueName = it != bound.end() ? it->second : site.target;
+        }
         if (site.soft) {
             const auto it = mergedIds.find(site.softId);
             merged.softId = it != mergedIds.end() ? it->second : m_softIdNext++;
@@ -6962,6 +6970,7 @@ void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::s
         for (const uint32_t id : disable.softIds) merged.softIds.push_back(mergedIds.at(id));
         m_guardedDisables.push_back(std::move(merged));
     }
+    mergeRowChains(from, renames);
     for (const auto& pin : from.m_frozenPins) {
         m_frozenPins.emplace_back(renamedVar(renames, pin.first), letBegin + pin.second + letEnd);
     }
@@ -7017,7 +7026,8 @@ std::string VlRandomizerState::mergeVar(const VlRandomizerState& from, const std
 
 void VlRandomizerState::mergeScalarBindings(const VlRandomizerState& from,
                                             const std::string& fromName, const std::string& path,
-                                            const std::string& name, std::string& bindingsr) {
+                                            const std::string& name, std::string& bindingsr,
+                                            std::unordered_map<std::string, std::string>& boundr) {
     const VlRandomVar& var = *m_vars.at(name);
     for (int idx = 0;; ++idx) {
         const auto it = from.m_arr_vars.find(generateKey(fromName, idx));
@@ -7029,7 +7039,36 @@ void VlRandomizerState::mergeScalarBindings(const VlRandomizerState& from,
         } else {
             VlRandomVar::elementNameOf(fromElem, path + '.' + fromName, indices, "__Vs");
         }
-        bindingsr += " (" + fromElem + " " + var.elementName(indices) + ")";
+        const std::string elem = var.elementName(indices);
+        bindingsr += " (" + fromElem + " " + elem + ")";
+        boundr.emplace(std::move(fromElem), elem);
+    }
+}
+
+void VlRandomizerState::mergeRowChains(
+    const VlRandomizerState& from, const std::unordered_map<std::string, std::string>& renames) {
+    // A chain's description holds only of the constraints of its own randomizer, which here
+    // other constraints may couple to its variables (see SpreadCoupling). The value a dist
+    // draws for a selector holds of all of them (see solveDist), and the ties of the rows of
+    // the branch it takes are assumptions, each dropped if it conflicts, so the chains of
+    // drawn selectors stand here. Of others, the shares of their branches would not.
+    std::vector<int> guardsHere(from.m_rowGuards.size(), -1);
+    for (size_t begin = 0; begin < from.m_rowGuards.size();) {
+        size_t end = begin + 1;
+        while (end < from.m_rowGuards.size() && !from.m_rowGuards[end].chainStart) ++end;
+        if (from.m_rowGuards[begin].drawn) {
+            for (size_t i = begin; i < end; ++i) {
+                guardsHere[i] = static_cast<int>(m_rowGuards.size());
+                m_rowGuards.push_back(from.m_rowGuards[i]);
+                m_rowGuardNames.push_back(renamedVar(renames, from.m_rowGuardNames[i]));
+            }
+        }
+        begin = end;
+    }
+    for (const FastConstraint& target : from.m_rowTargets) {
+        if (target.guard < 0 || guardsHere[target.guard] < 0) continue;
+        m_rowTargets.push_back(target);
+        m_rowTargets.back().guard = guardsHere[target.guard];
     }
 }
 
