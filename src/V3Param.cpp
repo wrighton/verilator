@@ -330,6 +330,15 @@ class ParamProcessor final {
     // Hash of created module flavors by source class (nullptr for a module) and name. Only looked
     // up by key, never iterated, so the pointer does not affect output order.
     std::map<std::pair<const AstNodeModule*, std::string>, ModInfo> m_modNameMap;
+    // Module -> level -> a later module in its list, the modules after it up to that one all of
+    // no greater level, so a search for where a clone of that level or a greater one goes jumps
+    // there. A module inserted between them by deepCloneModule has a smaller level, as its search
+    // stopped before a module of no greater level. No other node is inserted between modules
+    // during V3Param. Ordered by level, as a search takes the jump of the greatest level not
+    // above its own.
+    std::unordered_map<const AstNodeModule*, std::map<int, AstNodeModule*>> m_insertJumps;
+    VDouble0 m_statInsertSteps;  // Modules passed or jumped from to find where clones go
+    VDouble0 m_statRetargetWalks;  // Cell paths followed to retarget interface references
 
     std::map<const std::string, std::string>
         m_longMap;  // Hash of very long names to unique identity number
@@ -1078,13 +1087,29 @@ class ParamProcessor final {
         // Keep tree sorted by level. Note: Different parameterizations of the same recursive
         // module end up with the same level, which we will need to fix up at the end, as we do not
         // know up front how recursive modules are expanded, and a later expansion might re-use an
-        // earlier expansion (see t_recursive_module_bug_2).
-        AstNode* insertp = srcModp;
-        while (VN_IS(insertp->nextp(), NodeModule)
-               && VN_AS(insertp->nextp(), NodeModule)->level() <= newModp->level()) {
-            insertp = insertp->nextp();
+        // earlier expansion (see t_recursive_module_bug_2). The search jumps over modules a
+        // previous search of the same or a smaller level passed (see m_insertJumps), and each
+        // module it passes then jumps to the new clone.
+        const int level = newModp->level();
+        AstNodeModule* insertp = srcModp;
+        std::vector<AstNodeModule*> passedps;  // Modules the search passed or jumped from
+        while (true) {
+            passedps.push_back(insertp);
+            ++m_statInsertSteps;
+            const auto jumpsIt = m_insertJumps.find(insertp);
+            if (jumpsIt != m_insertJumps.end()) {
+                const auto it = jumpsIt->second.upper_bound(level);
+                if (it != jumpsIt->second.begin()) {
+                    insertp = std::prev(it)->second;
+                    continue;
+                }
+            }
+            AstNodeModule* const nextp = VN_CAST(insertp->nextp(), NodeModule);
+            if (!nextp || nextp->level() > level) break;
+            insertp = nextp;
         }
         insertp->addNextHere(newModp);
+        for (AstNodeModule* const modp : passedps) { m_insertJumps[modp][level] = newModp; }
 
         m_modNameMap.emplace(modFlavorKey(srcModp, newModp->name()), ModInfo{newModp});
         const auto iter = m_modNameMap.find(modFlavorKey(srcModp, newname));
@@ -2576,6 +2601,11 @@ public:
     // reference the old template's types so that $bits(iface_typedef)
     // evaluates with the clone's widths.
     void retargetIfaceRefs(AstNodeModule* parentModp, const string& cellName) {
+        // Most cells have no captured references; skip walking the module for them. The walk
+        // per cell with them is quadratic in the number of such cells, as references to an
+        // interface instance's types through the instance are a rare extension.
+        if (!V3LinkDotIfaceCapture::hasCapture(parentModp, cellName)) return;
+        ++m_statRetargetWalks;
         AstNodeModule* const correctModp
             = V3LinkDotIfaceCapture::followCellPath(parentModp, cellName);
         if (!correctModp || correctModp->dead() || correctModp->parameterizedTemplate()) return;
@@ -2716,7 +2746,10 @@ public:
             m_allModuleNames.insert(modp->name());
         }
     }
-    ~ParamProcessor() = default;
+    ~ParamProcessor() {
+        V3Stats::addStat("Param, Clone insertion steps", m_statInsertSteps);
+        V3Stats::addStat("Param, Interface retarget walks", m_statRetargetWalks);
+    }
     VL_UNCOPYABLE(ParamProcessor);
 };
 
