@@ -345,6 +345,27 @@ public:
     bool jointReaches(const AstClass* classp) const { return m_jointReachps.count(classp); }
 };
 
+// The tasks registering the variables of objects with their randomizers, which new() ran before:
+// the first randomize() of an object runs them, once, so a randomize() before the end of new(),
+// as from new() or an initializer of a property, solves with them (IEEE 1800-2023 18.6, 8.20).
+// See V3Randomize's addRandSetupGuards.
+class RandSetupTasks final {
+    VMemberMap& m_memberMap;  // Member names cached for fast lookup
+    std::vector<std::pair<AstClass*, AstTask*>> m_taskps;  // Per class, in the order made
+    std::unordered_map<const AstClass*, AstTask*> m_taskOf;  // As m_taskps
+
+public:
+    explicit RandSetupTasks(VMemberMap& memberMap)
+        : m_memberMap{memberMap} {}
+    // The task of classp, made if needed. Each class's registers the variables it declares.
+    AstTask* getCreate(AstClass* classp);
+    AstTask* find(const AstClass* classp) const {
+        const auto it = m_taskOf.find(classp);
+        return it == m_taskOf.end() ? nullptr : it->second;
+    }
+    const std::vector<std::pair<AstClass*, AstTask*>>& all() const { return m_taskps; }
+};
+
 class V3SolverLowering VL_NOT_FINAL {
 protected:
     // MEMBERS, shared with the front end for one V3Randomize pass
@@ -369,6 +390,12 @@ protected:
     std::unordered_set<const AstClass*> m_savedClasses;  // Classes copying their variables
     std::vector<AstClass*> m_restoreClassps;  // Classes of addFailureRestore, in call order
     std::unordered_set<const AstVar*> m_savedStateVarps;  // See addSavedState
+    RandSetupTasks m_randSetups;  // Tasks registering objects' variables with randomizers
+    // Methods of a class that read its randomizer's registrations when another object calls
+    // them, apart from a randomize(): its merge into the solve of a holder (__Vnested_merge)
+    std::vector<std::pair<AstClass*, AstNodeFTask*>> m_registrationReaderps;
+    // Per class, the function registering the variables of a copy of an object instead
+    std::vector<std::pair<AstClass*, AstFunc*>> m_updateRandVarsFuncps;
 
     // CONSTRUCTORS
     V3SolverLowering(VMemberMap& memberMap, V3UniqueNames& uniqueNames,
@@ -381,7 +408,8 @@ protected:
         , m_elemModes{elemModes}
         , m_cloneObjps{cloneObjps}
         , m_dispatch{dispatch}
-        , m_deleter{deleter} {}
+        , m_deleter{deleter}
+        , m_randSetups{memberMap} {}
 
     // METHODS
     void pushDeletep(AstNode* nodep) { m_deleter.pushDeletep(nodep); }
@@ -391,6 +419,15 @@ public:
 
     const std::unordered_set<const AstVar*>& constraintReadps() const {
         return m_constraintReadps;
+    }
+    AstTask* getCreateRandSetupTask(AstClass* classp) { return m_randSetups.getCreate(classp); }
+    AstTask* randSetupTaskp(const AstClass* classp) const { return m_randSetups.find(classp); }
+    const RandSetupTasks& randSetups() const { return m_randSetups; }
+    const std::vector<std::pair<AstClass*, AstNodeFTask*>>& registrationReaders() const {
+        return m_registrationReaderps;
+    }
+    const std::vector<std::pair<AstClass*, AstFunc*>>& updateRandVarsFuncs() const {
+        return m_updateRandVarsFuncps;
     }
 
     // Copy the random variables of the object of funcp, of classp or a derived class, also
