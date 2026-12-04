@@ -34,4 +34,25 @@ module t;
     pq = {>>{p32}};
     {>>{sq}} = p32;
   end
+
+  // A stream argument of a formal of a structure or array type with a dynamically sized part
+  typedef struct {
+    byte unsigned aa;
+    byte unsigned q[$];
+  } dyn_t;
+  task automatic in_dyn(input dyn_t v);
+  endtask
+  task automatic out_dyn(output dyn_t v);
+  endtask
+  task automatic inout_dyn(inout dyn_t v);
+  endtask
+  task automatic out_dyn_arr(output dyn_t v[2]);
+  endtask
+  initial begin
+    bit [15:0] p16;
+    in_dyn({>>{p16}});
+    out_dyn({>>{p16}});
+    inout_dyn({<<8{p16}});
+    out_dyn_arr({>>{p16}});
+  end
 endmodule
