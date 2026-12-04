@@ -81,6 +81,38 @@ typedef struct {
   string name;
 } mixed_t;
 
+class std_randomize_child;
+  rand bit [6:0] v;
+  int posts;
+  constraint c {v < 50;}
+  function void post_randomize();
+    ++posts;
+  endfunction
+endclass
+
+class std_randomize_bare;
+  rand bit [3:0] w;
+  int posts;
+  function void post_randomize();
+    ++posts;
+  endfunction
+endclass
+
+class std_randomize_failing;
+  rand bit [3:0] w;
+  constraint c {w == 4'd0 && w != 4'd0;}
+endclass
+
+typedef struct {
+  rand std_randomize_child obj;
+  rand std_randomize_child objs[2];
+  rand std_randomize_child none;
+  rand bit [3:0] n;
+  bit [7:0] keep;
+} handles_t;
+
+typedef struct {rand std_randomize_failing obj;} failing_t;
+
 class std_randomize_struct_class;
   page_t page;
 
@@ -398,6 +430,77 @@ module t_scope_std_randomize;
 
     test_struct();
     test_struct_state();
+
+    // Test rand class handles of a struct have their objects randomized by their randomize()
+    begin
+      automatic handles_t hs;
+      automatic failing_t fs;
+      int changed;
+      int randomize_result;
+      bit [6:0] prev[3];
+      changed = 0;
+      hs.obj = new;
+      hs.objs[0] = new;
+      hs.objs[1] = new;
+      hs.keep = 8'h33;
+      repeat (20) begin
+        prev = '{hs.obj.v, hs.objs[0].v, hs.objs[1].v};
+        randomize_result = std::randomize(hs);
+        `checkd(randomize_result, 1);
+        if (hs.obj.v >= 50 || hs.objs[0].v >= 50 || hs.objs[1].v >= 50) `stop;
+        if (hs.obj.v != prev[0] && hs.objs[0].v != prev[1] && hs.objs[1].v != prev[2])
+          ++changed;
+        `checkh(hs.keep, 8'h33);
+        if (hs.none != null) `stop;
+        randomize_result = std::randomize(hs) with {hs.n == 4'd3;};
+        `checkd(randomize_result, 1);
+        `checkd(hs.n, 3);
+      end
+      if (changed == 0) `stop;
+      fs.obj = new;
+      randomize_result = std::randomize(fs);
+      `checkd(randomize_result, 0);
+    end
+    // An object of several handles is randomized once in a call (IEEE 1800-2023 18.6.2)
+    begin
+      automatic handles_t ha;
+      automatic std_randomize_child shared = new;
+      int randomize_result;
+      ha.obj = shared;
+      ha.objs[0] = shared;
+      ha.objs[1] = shared;
+      randomize_result = std::randomize(ha);
+      `checkd(randomize_result, 1);
+      `checkd(shared.posts, 1);
+    end
+    // A handle argument has its object randomized, as a rand handle's (IEEE 1800-2023 18.12)
+    begin
+      automatic std_randomize_child top = new;
+      automatic std_randomize_child tops[2];
+      int randomize_result;
+      tops[0] = new;
+      tops[1] = new;
+      repeat (10) begin
+        randomize_result = std::randomize(top);
+        `checkd(randomize_result, 1);
+        if (top.v >= 50) `stop;
+        randomize_result = std::randomize(tops);
+        `checkd(randomize_result, 1);
+        if (tops[0].v >= 50 || tops[1].v >= 50) `stop;
+      end
+      `checkd(top.posts, 10);
+    end
+    // An object of several elements of a handle argument is randomized once in a call
+    begin
+      automatic std_randomize_bare bare = new;
+      automatic std_randomize_bare bares[2];
+      int randomize_result;
+      bares[0] = bare;
+      bares[1] = bare;
+      randomize_result = std::randomize(bares);
+      `checkd(randomize_result, 1);
+      `checkd(bare.posts, 1);
+    end
     disable_soft_prefix();
     disable_soft_guarded();
 
