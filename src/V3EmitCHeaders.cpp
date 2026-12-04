@@ -455,7 +455,8 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
                 if (!itemp->isConstrainedRand()) continue;
                 if (needComma) puts(",\n");
-                putns(itemp, "\"" + itemp->shortName() + "\"");
+                // The randomizer's names of the members, protected as in its other names
+                putns(itemp, "\"" + VIdProtect::protect(itemp->shortName()) + "\"");
                 needComma = true;
             }
             puts("};\n}\n");
