@@ -19,7 +19,13 @@ test.timeout(60)
 
 test.compile(verilator_flags2=['--stats'])
 
-test.file_grep(test.stats, r'Randomize, Classes merging objects of their own class\s+(\d+)', 18)
+test.file_grep(test.stats, r'Randomize, Classes merging objects of their own class\s+(\d+)', 22)
+# The handles of the chain and of the levels are eligible to be merged into their holder's solve
+# through derived classes; the run then solves each object with its holder, which runs past the
+# timeout for the 512-object chain when each solves alone
+test.file_grep(test.stats,
+               r'Randomize, Rand class handles eligible to merge through derived classes\s+(\d+)',
+               35)
 
 test.execute()
 
