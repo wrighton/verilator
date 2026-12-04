@@ -212,6 +212,8 @@ private:
     std::unordered_set<const AstClass*> m_selfReachingps;
     // Classes whose objects may reach objects of them, also through objects of derived classes
     std::unordered_set<const AstClass*> m_reachingps;
+    // Of each of those, its cycle: the classes of a cycle have the same number
+    std::unordered_map<const AstClass*, uint32_t> m_cycleps;
     // Merged classes whose merges are keyed (see keysMerges)
     std::unordered_set<const AstClass*> m_keyedps;
     // Classes reaching a class whose objects cannot be merged, by merging (see unmergedWhy):
@@ -294,6 +296,12 @@ public:
     // classes merged with it can be merged; return the classes so made to dispatch
     std::vector<const AstClass*>
     addDispatch(const std::vector<const AstClass*>& classps) VL_MT_DISABLED;
+    // The number of the cycle of rand class handles of classp, also through objects of
+    // derived classes, the same for all its classes, or 0 if none
+    uint32_t cycleOf(const AstClass* classp) const {
+        const auto it = m_cycleps.find(classp);
+        return it == m_cycleps.end() ? 0 : it->second;
+    }
     // Whether objects of classp may be merged by their own class (has __Vnested_merge)
     bool isMerged(const AstClass* classp) const { return m_mergedps.count(classp); }
     // Whether the object of a rand class handle of handleClassp, held by an object of
