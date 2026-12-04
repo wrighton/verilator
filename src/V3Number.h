@@ -864,7 +864,7 @@ public:
     V3Number& opSubstrN(const V3Number& lhs, const V3Number& rhs, const V3Number& ths);
     V3Number& opCompareNN(const V3Number& lhs, const V3Number& rhs, bool ignoreCase);
     V3Number& opConcatN(const V3Number& lhs, const V3Number& rhs);
-    V3Number& opReplN(const V3Number& lhs, const V3Number& rhs);
+    V3Number& opReplN(const V3Number& lhs, const V3Number& rhs, bool rhsSigned);
     V3Number& opReplN(const V3Number& lhs, uint32_t rhsval);
     V3Number& opEqN(const V3Number& lhs, const V3Number& rhs);
     V3Number& opNeqN(const V3Number& lhs, const V3Number& rhs);
