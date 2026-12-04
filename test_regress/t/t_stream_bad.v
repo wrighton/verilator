@@ -104,6 +104,17 @@ module t;
     event_dyn_dest = {>>{source_q}};
   end
 
+  // A source of a stream target that is not a bit-stream type is illegal
+  // (IEEE 1800-2023 11.4.14.3)
+  initial begin
+    string string_source;
+    Cls class_source;
+    byte target_q[$];
+    {>>{target_q}} = string_source;
+    {>>{target_q}} = class_source;
+    {>>{target_q}} = 2.5;
+  end
+
 endmodule
 
 module sub_inout (
