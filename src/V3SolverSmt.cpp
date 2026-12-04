@@ -7391,6 +7391,62 @@ private:
         blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, exprp});
         return refp;
     }
+    // Whether exprp is a row of integral elements, or of rows of them, of a non-random array
+    // that a random index selects, also a row of such a row, as in 'frame == target[idx]'
+    // with 'bit [7:0] target[8][2]' not randomized. A member of a struct element is a term of
+    // its own, see lowerRandIndexedStructSel.
+    static bool stateRowRandSel(const AstNodeExpr* const exprp) {
+        const AstNodeDType* dtypep = exprp->dtypep()->skipRefp();
+        if (!VN_IS(dtypep, UnpackArrayDType)) return false;
+        while (const AstUnpackArrayDType* const rowDtp = VN_CAST(dtypep, UnpackArrayDType)) {
+            dtypep = rowDtp->subDTypep()->skipRefp();
+        }
+        if (!dtypep->isIntegralOrPacked()) return false;
+        for (const AstArraySel* selp = VN_CAST(exprp, ArraySel); selp;
+             selp = VN_CAST(selp->fromp(), ArraySel)) {
+            if (!selp->fromp()->user1() && isRandIndex(selp->bitp())) return true;
+        }
+        return false;
+    }
+    // Lower nodep, an equality or inequality of fixed-size unpacked arrays one of which is a
+    // row of a non-random array a random index selects (see stateRowRandSel), to that of each
+    // pair of elements (IEEE 1800-2023 7.6, 11.4.5). The solver reads an element of the row as
+    // any integral element of a non-random array selected by a random index; it has no value
+    // for the row as a whole. The elements correspond by their offset from the low bound, as in
+    // handleEq, and the terms are as many as the row's elements.
+    void lowerStateRowEq(AstNodeBiop* const nodep, const AstUnpackArrayDType* const adtypep) {
+        FileLine* const fl = nodep->fileline();
+        const bool eq = VN_IS(nodep, Eq);
+        AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
+        AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
+        const uint32_t elements = static_cast<uint32_t>(adtypep->elementsConst());
+        std::vector<AstNodeExpr*> termps;
+        // In the order of a foreach, from the left bound, as the elements of other arrays
+        for (uint32_t i = 0; i < elements; ++i) {
+            const uint32_t offset = adtypep->declRange().ascending() ? i : elements - 1 - i;
+            AstNodeExpr* const lselp
+                = newElementSelp(lhsp->cloneTree(false), new AstConst{fl, offset});
+            AstNodeExpr* const rselp
+                = newElementSelp(rhsp->cloneTree(false), new AstConst{fl, offset});
+            AstNodeBiop* const termp = eq ? static_cast<AstNodeBiop*>(new AstEq{fl, lselp, rselp})
+                                          : new AstNeq{fl, lselp, rselp};
+            termp->user1(true);
+            termps.push_back(termp);
+        }
+        VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
+        VL_DO_DANGLING(rhsp->deleteTree(), rhsp);
+        AstNodeExpr* const newp = eq ? newBalancedp<AstLogAnd>(fl, termps, 0, termps.size())
+                                     : newBalancedp<AstLogOr>(fl, termps, 0, termps.size());
+        newp->foreach([](AstNodeExpr* const exprp) {
+            if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+                exprp->dtypeSetBit();
+                exprp->user1(true);
+            }
+        });
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(newp);
+    }
     // Fixed-size unpacked arrays are equal when all their elements are
     // (IEEE 1800-2023 7.4.6, 11.2.2). Their solver arrays also have elements outside the
     // declared range, which are free, so an SMT array disequality could hold with every element
@@ -7402,6 +7458,10 @@ private:
         if (editFormat(nodep)) return;
         const AstUnpackArrayDType* const adtypep
             = VN_CAST(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (adtypep && (stateRowRandSel(nodep->lhsp()) || stateRowRandSel(nodep->rhsp()))) {
+            lowerStateRowEq(nodep, adtypep);
+            return;
+        }
         // A member of an element at a random index is a whole term of its own, see
         // lowerRandIndexedStructSel
         if (!adtypep || randIndexedArraySel(nodep->lhsp()) || randIndexedArraySel(nodep->rhsp())) {
