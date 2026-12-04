@@ -1102,9 +1102,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
         if (const AstMethodCall* const callp = VN_CAST(nodep->backp(), MethodCall)) {
             m_withClassp = VN_AS(callp->fromp()->dtypep()->skipRefp(), ClassRefDType)->classp();
         }
+        // Still in the std::randomize() 'with' after the 'with' of an array method in it
+        VL_RESTORER(m_inStdWith);
         if (m_stdRandCallp && nodep == m_stdRandCallp->withp()) m_inStdWith = true;
         iterateChildrenConst(nodep);
-        m_inStdWith = false;
         // So a method of a state array is random if its 'with' is, as in 'sum() with (item * r)'
         if (m_constraintExprGenp) nodep->user1(nodep->exprp()->user1());
     }
