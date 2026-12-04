@@ -272,6 +272,99 @@ class Unsat;
   }
 endclass
 
+// Sizes of elements of arrays selected by the index of a foreach over another array
+class Siblings;
+  rand int unsigned a[];
+  rand bit [6:0] b[][];
+  rand bit [6:0] c[][];
+  rand int unsigned n[];
+  rand bit [6:0] s[][];
+  int st[] = '{2, 0, 1};
+  constraint c_sizes {
+    a.size() == 3;
+    b.size() == 3;
+    c.size() == 3;
+    n.size() == 3;
+    foreach (a[i]) {
+      b[i].size() == 4;
+      n[i] inside {[1 : 5]};
+      c[i].size() == n[i];
+    }
+  }
+  // Over a state array
+  constraint c_state {
+    s.size() == 3;
+    foreach (st[i]) s[i].size() == st[i];
+  }
+endclass
+
+// A sibling longer than the array iterated, its other elements keeping their sizes
+class SiblingLengths;
+  rand int unsigned a[];
+  rand bit [6:0] lo[][];
+  constraint c {
+    a.size() == 2;
+    lo.size() == 3;
+    foreach (a[i]) lo[i].size() == 4;
+  }
+endclass
+
+// Element sizes in a foreach over a sibling, its rows' elements read in a with-clause
+class SiblingWith;
+  rand bit [2:0] a[][];
+  rand bit [2:0] b[][];
+  constraint c {
+    a.size() == 3;
+    b.size() == 3;
+    foreach (b[i]) {
+      a[i].size() == 2;
+      b[i].size() == 2;
+    }
+  }
+endclass
+
+// Element sizes in a foreach over a sibling, its rows' elements read in another constraint
+class SiblingNested;
+  rand bit [2:0] a[][];
+  rand bit [2:0] b[][];
+  constraint c {
+    a.size() == 2;
+    b.size() == 2;
+    foreach (b[i]) {
+      a[i].size() == 3;
+      b[i].size() == 3;
+    }
+  }
+  constraint c_elems {foreach (b[i]) foreach (b[i][j]) a[i][j] != 0;}
+endclass
+
+// A sibling longer than the array iterated, a dynamic array and a queue: its other elements keep
+// their sizes
+class SiblingKeep;
+  int a[] = '{1, 1};
+  int qa[$] = '{1, 1};
+  rand bit [6:0] b[][];
+  rand bit [6:0] qb[$][];
+  constraint c_dyn {foreach (a[i]) b[i].size() == 3;}
+  constraint c_queue {foreach (qa[i]) qb[i].size() >= 2;}
+endclass
+
+// Element sizes compared the other way round, widened, and in a foreach over structures
+typedef struct {int v;} sib_elem_t;
+class SiblingForms;
+  sib_elem_t sx[] = '{'{v: 1}, '{v: 2}};
+  rand bit [6:0] r[][];
+  rand bit [6:0] e[][];
+  constraint c_rhs {
+    r.size() == 2;
+    foreach (sx[i]) 5 <= r[i].size();
+  }
+  constraint c_wide {
+    e.size() == 2;
+    foreach (sx[i]) 64'(sx[i].v) == 64'(e[i].size());
+  }
+endclass
+
 module t;
   initial begin
     automatic Sizes s = new;
@@ -563,6 +656,89 @@ module t;
     `checkd(u.m.size(), 2);
     foreach (u.m[i]) `checkd(u.m[i].size(), 2);
     `checkd(u.x, 7'd3);
+  end
+
+  initial begin
+    automatic Siblings sb = new;
+    automatic SiblingLengths sl = new;
+    int ok;
+    // Test: the iterated array already has its size, the siblings are empty
+    sb.a = new[3];
+    repeat (10) begin
+      ok = sb.randomize();
+      `checkd(ok, 1);
+      foreach (sb.a[i]) begin
+        `checkd(sb.b[i].size(), 4);
+        `checkd(sb.c[i].size(), int'(sb.n[i]));
+      end
+      foreach (sb.st[i]) `checkd(sb.s[i].size(), sb.st[i]);
+      sb.b.delete();
+      sb.c.delete();
+    end
+    sl.lo = new[3];
+    sl.lo[2] = new[7];
+    ok = sl.randomize();
+    `checkd(ok, 1);
+    `checkd(sl.lo[0].size(), 4);
+    `checkd(sl.lo[1].size(), 4);
+    `checkd(sl.lo[2].size(), 7);
+  end
+
+  initial begin
+    automatic SiblingKeep sk = new;
+    int ok;
+    repeat (10) begin
+      sk.b = new[3];
+      foreach (sk.b[k]) sk.b[k] = new[7];
+      sk.qb.delete();
+      for (int k = 0; k < 3; ++k) begin
+        bit [6:0] row[];
+        row = new[k * 2 + 1];
+        sk.qb.push_back(row);
+      end
+      ok = sk.randomize();
+      `checkd(ok, 1);
+      `checkd(sk.b[0].size(), 3);
+      `checkd(sk.b[1].size(), 3);
+      `checkd(sk.b[2].size(), 7);
+      `checkd(sk.qb.size(), 3);
+      if (sk.qb[0].size() < 2 || sk.qb[1].size() < 2) `stop;
+      `checkd(sk.qb[2].size(), 5);
+    end
+  end
+
+  initial begin
+    automatic SiblingForms sf = new;
+    int ok;
+    repeat (5) begin
+      ok = sf.randomize();
+      `checkd(ok, 1);
+      if (sf.r[0].size() < 5 || sf.r[1].size() < 5) `stop;
+      `checkd(sf.e[0].size(), 1);
+      `checkd(sf.e[1].size(), 2);
+    end
+  end
+
+  initial begin
+    automatic SiblingNested sn = new;
+    int ok;
+    repeat (5) begin
+      ok = sn.randomize();
+      `checkd(ok, 1);
+      foreach (sn.a[i]) `checkd(sn.a[i].size(), 3);
+      foreach (sn.a[i, j]) if (sn.a[i][j] == 0) `stop;
+    end
+  end
+
+  initial begin
+    automatic SiblingWith sw = new;
+    int ok;
+    repeat (5) begin
+      ok = sw.randomize() with {foreach (b[i, j]) a[i][j] != 0;};
+      `checkd(ok, 1);
+      foreach (sw.a[i]) `checkd(sw.a[i].size(), 2);
+      foreach (sw.a[i, j]) if (sw.a[i][j] == 0) `stop;
+    end
   end
 
   initial begin
