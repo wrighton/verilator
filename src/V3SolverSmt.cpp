@@ -4102,9 +4102,10 @@ private:
     }
     // The reference to the variable of nodep, a member of an unpacked struct, if nodep is state:
     // it, or a struct member it is of, is a state member (see isStateMember), and the variable
-    // is declared rand (IEEE 1800-2023 18.4: only the rand and randc members of a rand unpacked
-    // struct are random variables); else nullptr. *randSelpr is set to the outermost select
-    // of an element at a random index on the way, or nullptr.
+    // is declared rand, or is an argument of std::randomize() (IEEE 1800-2023 18.4: only the
+    // rand and randc members of a rand unpacked struct are random variables); else nullptr.
+    // *randSelpr is set to the outermost select of an element at a random index on the way, or
+    // nullptr.
     static const AstNodeExpr* structMemberStateRootp(const AstStructSel* const nodep,
                                                      AstNodeSel*& randSelpr) {
         randSelpr = nullptr;
@@ -4118,7 +4119,11 @@ private:
                 if (isRandIndex(selp->bitp())) randSelpr = selp;
                 exprp = selp->fromp();
             } else if (const AstNodeVarRef* const refp = VN_CAST(exprp, NodeVarRef)) {
-                return nonRand && refp->varp()->rand().isRandomizable() ? refp : nullptr;
+                return nonRand
+                               && (refp->varp()->rand().isRandomizable()
+                                   || refp->varp()->isStdRandomizeArg())
+                           ? refp
+                           : nullptr;
             } else if (const AstMemberRef* const refp = VN_CAST(exprp, MemberRef)) {
                 return nonRand && refp->varp()->rand().isRandomizable() ? refp : nullptr;
             } else {
