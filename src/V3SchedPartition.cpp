@@ -303,13 +303,19 @@ private:
         std::unordered_set<const AstVarScope*> m_writes;  // Variables written
         std::unordered_set<const AstVar*> m_memberReads;  // Members read through a reference
         std::unordered_set<const AstVar*> m_memberWrites;  // Members written through one
-        std::unordered_set<const AstVarScope*> m_triggers;  // Variables triggering it
+        std::unordered_set<const AstVarScope*> m_triggers;  // Variables triggering logic
+        // Variables triggering suspendable code, shared by the code with the same
+        const std::unordered_set<const AstVarScope*>* m_sharedTriggersp = nullptr;
         SchedLogicVertex* m_logicp = nullptr;  // The logic, if not suspendable code
         bool m_sideEffect = false;  // Accesses runtime state shared with other processes
         bool m_endsTimeStep = false;  // May end the time step: $finish, $stop or $fatal
         bool m_contextDpi = false;  // Calls a context DPI import, which may call DPI exports
         bool m_foreign = false;  // Runs user C code or a DPI import, which may access via VPI
         bool m_after = false;  // Runs after a #0
+        // The variables triggering the body
+        const std::unordered_set<const AstVarScope*>& triggers() const {
+            return m_sharedTriggersp ? *m_sharedTriggersp : m_triggers;
+        }
     };
 
     // STATE
@@ -548,7 +554,7 @@ public:
             body.m_writes = code.m_writes;
             body.m_memberReads = code.m_memberReads;
             body.m_memberWrites = code.m_memberWrites;
-            body.m_triggers = code.m_triggers;
+            body.m_sharedTriggersp = code.m_triggersp.get();
             body.m_sideEffect = code.m_sideEffect;
             body.m_contextDpi = code.m_contextDpi;
             body.m_foreign = code.m_foreign;
@@ -566,18 +572,32 @@ public:
                 }
             }
         }
-        // The bodies each variable triggers, by variable scope, and by variable for members
+        // The bodies with the same triggers, as suspendable code often shares large ones, and
+        // the groups of them each variable triggers, by variable scope, and by variable for
+        // members, so each set of triggers is gone through once, not once for each body
+        std::unordered_map<const std::unordered_set<const AstVarScope*>*, size_t> groups;
+        std::vector<std::vector<size_t>> groupBodies;
         std::unordered_map<const AstVarScope*, std::vector<size_t>> triggered;
         std::unordered_map<const AstVar*, std::vector<size_t>> triggeredByVar;
         for (size_t i = 0; i < m_bodies.size(); ++i) {
-            for (const AstVarScope* const vscp : m_bodies[i].m_triggers) {
-                triggered[vscp].push_back(i);
-                if (m_anyMember && reachable(vscp)) triggeredByVar[vscp->varp()].push_back(i);
+            const std::unordered_set<const AstVarScope*>& triggers = m_bodies[i].triggers();
+            const auto pair = groups.emplace(&triggers, groupBodies.size());
+            const size_t group = pair.first->second;
+            if (pair.second) {
+                groupBodies.emplace_back();
+                for (const AstVarScope* const vscp : triggers) {
+                    triggered[vscp].push_back(group);
+                    if (m_anyMember && reachable(vscp)) {
+                        triggeredByVar[vscp->varp()].push_back(group);
+                    }
+                }
             }
+            groupBodies[group].push_back(i);
         }
-        // What runs after a #0, as a work list over what it writes, so each body is visited
-        // once for each variable triggering it. A body awaiting something other than
-        // variables, e.g. a join, may be woken by such code.
+        std::vector<bool> groupWoken(groupBodies.size(), false);
+        // What runs after a #0, as a work list over what it writes, so the bodies of each
+        // group are visited once, when a variable triggering them is first written. A body
+        // awaiting something other than variables, e.g. a join, may be woken by such code.
         for (size_t i = 0; i < suspendables.size(); ++i) {
             const SuspendableCode& code = suspendables[i];
             if (code.m_zeroDelay || code.m_wakeAny) markAfter(nLogic + i);
@@ -594,9 +614,13 @@ public:
                 if (it != triggeredByVar.end()) indicesp = &it->second;
             }
             if (!indicesp) continue;
-            for (const size_t i : *indicesp) {
-                ++m_nVisits;
-                markAfter(i);
+            for (const size_t group : *indicesp) {
+                if (groupWoken[group]) continue;
+                groupWoken[group] = true;
+                for (const size_t i : groupBodies[group]) {
+                    ++m_nVisits;
+                    markAfter(i);
+                }
             }
         }
         // Pinned is what would otherwise observe, be observed or be overwritten in the wrong
