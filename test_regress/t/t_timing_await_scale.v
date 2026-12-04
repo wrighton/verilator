@@ -27,4 +27,22 @@ module t;
   // Sensitive to the other edge of a bit awaited above
   int falls = 0;
   always @(negedge c[0]) ++falls;
+
+  // Each process awaits its own event, which shares an edge with half of the others
+  logic tick = 0;
+  int wakes[Size];
+  for (genvar i = 0; i < Size; ++i) begin : s
+    if (i % 2 == 0) begin : rise
+      initial forever begin
+        @(posedge tick or negedge c[i]);
+        ++wakes[i];
+      end
+    end
+    else begin : fall
+      initial forever begin
+        @(negedge tick or negedge c[i]);
+        ++wakes[i];
+      end
+    end
+  end
 endmodule
