@@ -2180,6 +2180,42 @@ bool VlRandomizerState::restartExhaustedRandc(VlSolverSession& sess) VL_REQUIRES
     return true;
 }
 
+void VlRandomizerState::pin_frozen_prefix(const std::string& prefix) {
+    // The array elements registered, read in place, not copied
+    const std::shared_ptr<const ArrayInfoMap> arrVarsp{std::shared_ptr<const ArrayInfoMap>{},
+                                                       &m_arr_vars};
+    // The names extending prefix are contiguous in m_vars, so each call reads only those
+    for (auto it = m_vars.lower_bound(prefix);
+         it != m_vars.end() && it->first.compare(0, prefix.size(), prefix) == 0; ++it) {
+        const VlRandomVar& var = *it->second;
+        // Not the object's own scalars, which the compiler pins by name
+        if (!var.dimension() && it->first.find('.', prefix.size()) == std::string::npos) continue;
+        std::ostringstream os;
+        if (!var.dimension()) {
+            os << "(__Vbv (= " << it->first << ' ';
+            var.emitConcreteValue(os, 0);
+            os << "))";
+        } else {
+            // Each element of an array, its own or a held object's
+            const std::shared_ptr<const ArrayInfoMap> prevp = var.m_arrVarsRefp;
+            var.setArrayInfo(arrVarsp);
+            const int elements = var.elementCount();
+            os << "(__Vbv (and true";
+            for (int j = 0; j < elements; ++j) {
+                os << " (=";
+                var.emitElement(os, j);
+                os << ' ';
+                var.emitConcreteValue(os, j);
+                os << ')';
+            }
+            os << "))";
+            var.setArrayInfo(prevp);
+            if (!elements) continue;
+        }
+        pin_frozen(it->first, os.str());
+    }
+}
+
 bool VlRandomizerState::isFrozenVar(const std::string& name, const VlRandomVar& var) const {
     if (!var.randModeIdxNone()) {
         const VlQueue<CData>* const modep
