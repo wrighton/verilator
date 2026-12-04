@@ -24,6 +24,8 @@
 
 #include <array>
 #include <functional>
+#include <map>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -395,21 +397,41 @@ public:
                                          AstVarScope* vscp, uint32_t index) const;
 };
 
+// The external domains of the variables written by suspendables, the sentrees they may wait
+// on. Many variables have the same, often large, set, which is stored once.
+struct ExternalDomains final {
+    std::set<std::set<AstSenTree*>> m_sets;  // Each distinct set of sentrees
+    std::map<const AstVarScope*, const std::set<AstSenTree*>*> m_domainps;  // Into m_sets
+    ExternalDomains() = default;
+    VL_UNCOPYABLE(ExternalDomains);
+    ExternalDomains(ExternalDomains&&) = default;
+    ExternalDomains& operator=(ExternalDomains&&) = default;
+};
+
+// The trigger indices of the external domains of the variables, made once for each set
+struct ExternalTriggers final {
+    std::map<const std::set<AstSenTree*>*, std::set<uint32_t>> m_sets;  // Of each set of domains
+    std::map<const AstVarScope*, const std::set<uint32_t>*> m_triggersps;  // Into m_sets
+    ExternalTriggers() = default;
+    VL_UNCOPYABLE(ExternalTriggers);
+    ExternalTriggers(ExternalTriggers&&) = default;
+    ExternalTriggers& operator=(ExternalTriggers&&) = default;
+};
+
 // Everything needed for combining timing with static scheduling.
 class TimingKit final {
     AstCFunc* m_resumeFuncp = nullptr;  // Global timing resume function
     AstCFunc* m_readyFuncp = nullptr;  // Global timing ready function
 
     // Additional var sensitivities for V3Order
-    std::map<const AstVarScope*, std::set<AstSenTree*>> m_externalDomains;
+    ExternalDomains m_externalDomains;
 
 public:
     ProcessList m_procList;  // Processes that resume timing schedulers
     AstNodeStmt* m_postUpdatesp = nullptr;  // Post updates for the trigger eval function
 
     // Trigger indices of the external domains of each variable
-    std::map<const AstVarScope*, std::vector<uint32_t>>
-    externalTriggerIndices(const TriggerKit& trigKit) const VL_MT_DISABLED;
+    ExternalTriggers externalTriggerIndices(const TriggerKit& trigKit) const VL_MT_DISABLED;
     // Get the delay scheduler variable
     AstVarScope* getDelayScheduler(AstNetlist* const netlistp) VL_MT_DISABLED;
     // Creates a timing resume call (if needed, else returns null)
@@ -418,9 +440,8 @@ public:
     AstCCall* createReady(AstVarScope* trigVscp) VL_MT_DISABLED;
 
     TimingKit() = default;
-    TimingKit(ProcessList&& procList, AstNodeStmt* postUpdatesp,
-              std::map<const AstVarScope*, std::set<AstSenTree*>>&& externalDomains)
-        : m_externalDomains{externalDomains}
+    TimingKit(ProcessList&& procList, AstNodeStmt* postUpdatesp, ExternalDomains&& externalDomains)
+        : m_externalDomains{std::move(externalDomains)}
         , m_procList{std::move(procList)}
         , m_postUpdatesp{postUpdatesp} {}
     VL_UNCOPYABLE(TimingKit);
