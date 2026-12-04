@@ -436,6 +436,26 @@ class ParamProcessor final {
     std::unordered_map<const AstNodeModule*, std::vector<AstDefParam*>> m_defParams;
     // The parameters of each module whose defaults read others, see defaultReadsOwnParams
     std::unordered_map<const AstNodeModule*, std::unordered_set<const AstVar*>> m_ownParams;
+    // Each parameter of a module as written, kept before any is elaborated, as elaborating a
+    // template as the specialization of a reference giving it no values folds the values and
+    // types of its parameters in place
+    std::unordered_map<const AstNode*, AstNode*> m_writtenParams;
+    // What is known of the parameters of the module a reference names, for all its pins, so is
+    // found once for it: whether each kept parameter reads one that differs (see
+    // readsChangedParam), and a pin with the value of each declared with a type (see
+    // newDependentDefaultValue)
+    struct RefParams final {
+        std::unordered_map<const AstNode*, bool> m_changed;  // See readsChangedParam
+        AstPin* m_valuesp = nullptr;  // The pins of the values, see newOwnParamValues; owned
+        bool m_valuesMade = false;  // Whether m_valuesp was made
+        std::unordered_set<const AstVar*> m_uncomputable;  // Of those, the values not computable
+        RefParams() = default;
+        ~RefParams() {
+            if (m_valuesp) VL_DO_DANGLING(m_valuesp->deleteTree(), m_valuesp);
+        }
+        VL_UNCOPYABLE(RefParams);
+    };
+    RefParams* m_refParamsp = nullptr;  // For the reference being named
     // Enum of each enum item passed, see enumOf, and items found final, also only for searches in
     // a container, see TemplateSearch::recordFinal. Kept while the module ParamVisitor visits
     // does not change, as it deletes and moves nodes only in the module it visits, and an item's
@@ -2158,8 +2178,8 @@ class ParamProcessor final {
     }
 
     // Return a parameter's value widthed to the parameter's type, or nullptr if not computable
-    static AstConst* newWidthedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
-                                          const AstNodeModule* srcModp) {
+    AstConst* newWidthedParamValue(AstVar* modvarp, AstNode* valuep, AstPin* paramsp,
+                                   const AstNodeModule* srcModp) const {
         // References in the value to other parameters take this cell's pin values or defaults
         AstVar* const cloneVarp = modvarp->cloneTree(false);
         bool cloneVarpUnresolved = false;
@@ -2190,8 +2210,8 @@ class ParamProcessor final {
                             break;
                         }
                     }
-                    if (!replacep && targetp->valuep()) {
-                        replacep = targetp->valuep()->cloneTree(false);
+                    if (!replacep && writtenDefaultp(targetp)) {
+                        replacep = writtenDefaultp(targetp)->cloneTree(false);
                     }
                     // An inlined pattern takes the type of its parameter
                     AstPattern* const patp = VN_CAST(replacep, Pattern);
@@ -2228,7 +2248,7 @@ class ParamProcessor final {
                     }
                     AstNodeDType* const substp = overridePinp
                                                      ? VN_CAST(overridePinp->exprp(), NodeDType)
-                                                     : ptdp->subDTypep();
+                                                     : writtenParamp(ptdp)->subDTypep();
                     if (substp) toReplace.emplace_back(refp, substp);
                 });
                 for (auto it = toReplace.rbegin(); it != toReplace.rend(); ++it) {
@@ -2289,13 +2309,82 @@ class ParamProcessor final {
         VL_DO_DANGLING(cloneVarp->deleteTree(), cloneVarp);
         return resultp;
     }
+    // Parameter 'paramp' as written (see m_writtenParams)
+    template <typename T>
+    T* writtenParamp(T* paramp) const {
+        const auto it = m_writtenParams.find(paramp);
+        return it == m_writtenParams.end() ? paramp : static_cast<T*>(it->second);
+    }
+    AstNode* writtenDefaultp(AstVar* varp) const { return writtenParamp(varp)->valuep(); }
+    // Keep the parameters of 'modp' as written (see m_writtenParams)
+    void keepWrittenParams(const AstNodeModule* modp) {
+        for (AstNode* const stmtp : modp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!VN_IS(stmtp, ParamTypeDType) && !VN_IS(stmtp, Typedef)
+                && !(varp && varp->isParam())) {
+                continue;
+            }
+            AstNode* const writtenp = stmtp->cloneTree(false);
+            m_deleter.pushDeletep(writtenp);
+            m_writtenParams.emplace(stmtp, writtenp);
+        }
+    }
+    // Whether 'nodep', a parameter as written or a type it reads, reads a parameter whose value
+    // here differs from the one its template folded: a parameter the pins 'paramsp' give another
+    // value, or another type ('overridingTypePins'), or one whose default reads such a parameter.
+    // 'changedr' holds this for each kept parameter seen, so each is visited once.
+    bool readsChangedParam(const AstNode* nodep, AstPin* paramsp,
+                           const std::unordered_set<const AstPin*>& overridingTypePins,
+                           std::unordered_map<const AstNode*, bool>& changedr) const {
+        return nodep->exists([&](const AstNode* np) {
+            const AstNode* paramp = nullptr;
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) paramp = refp->varp();
+            if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                paramp = refp->typedefp() ? static_cast<const AstNode*>(refp->typedefp())
+                                          : refp->refDTypep();
+            }
+            if (!paramp) return false;
+            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                if (!pinp->exprp()) continue;
+                if (pinp->modPTypep() == paramp) return overridingTypePins.count(pinp) != 0;
+                if (pinp->modVarp() != paramp) continue;
+                AstConst* const valuep = VN_CAST(pinp->exprp(), Const);
+                AstConst* const foldedp = VN_CAST(pinp->modVarp()->valuep(), Const);
+                return !valuep || !foldedp
+                       || !isDefaultParamValue(pinp->modVarp(), valuep, foldedp);
+            }
+            const auto it = m_writtenParams.find(paramp);
+            if (it == m_writtenParams.end()) return false;
+            const auto changedIt = changedr.find(paramp);
+            if (changedIt != changedr.end()) return changedIt->second;
+            changedr.emplace(paramp, false);  // Ends a circular default, an error reported later
+            const bool changed
+                = readsChangedParam(it->second, paramsp, overridingTypePins, changedr);
+            changedr[paramp] = changed;
+            return changed;
+        });
+    }
+    // The default of parameter 'modvarp' for the pins 'paramsp': its value, which its template
+    // may have folded (see m_writtenParams), unless a parameter that reads differs here, then the
+    // default as written
+    AstNode* defaultFor(AstVar* modvarp, AstPin* paramsp,
+                        const std::unordered_set<const AstPin*>& overridingTypePins) const {
+        const auto it = m_writtenParams.find(modvarp);
+        std::unordered_map<const AstNode*, bool> changed;
+        if (it == m_writtenParams.end()
+            || !readsChangedParam(it->second, paramsp, overridingTypePins,
+                                  m_refParamsp ? m_refParamsp->m_changed : changed)) {
+            return modvarp->valuep();
+        }
+        return VN_AS(it->second, Var)->valuep();
+    }
     // Return whether a default can be evaluated for a cell before its template is elaborated
-    static bool defaultEvaluable(AstVar* modvarp) {
+    static bool defaultEvaluable(const AstVar* modvarp, AstNode* defaultp) {
         // An untyped parameter would take the type of the pin's value. The default must name
         // only parameters of packages, which a pin can't override, folded here in their own
         // context, and no function, which may have side effects, nor a reference not resolved.
         if (modvarp->untypedParam()) return false;
-        return !modvarp->valuep()->exists([&](AstNode* np) {
+        return !defaultp->exists([&](AstNode* np) {
             if (AstVarRef* const refp = VN_CAST(np, VarRef)) {
                 AstVar* const varp = refp->varp();
                 if (!varp->isParam() || !VN_IS(refp->classOrPackagep(), Package)) return true;
@@ -2330,12 +2419,12 @@ class ParamProcessor final {
         });
     }
 
-    // Return the value of the default of 'modvarp', reading other parameters of its module, for
-    // a cell with pins 'paramsp', or nullptr if not computable. Each of those parameters
-    // declared with a type takes the value of its pin or default in that type, so is read so,
-    // in the order declared, each reading the values of those before it.
-    AstConst* newDependentDefaultValue(AstVar* modvarp, AstPin* paramsp,
-                                       const AstNodeModule* srcModp) {
+    // Return pins with the value of each parameter of 'srcModp' reading others and declared with
+    // a type, for a cell with pins 'paramsp': each takes the value of its pin or default in that
+    // type, so is read so, in the order declared, each reading the values of those before it.
+    // Parameters whose value is not computable are added to uncomputabler.
+    AstPin* newOwnParamValues(AstPin* paramsp, const AstNodeModule* srcModp,
+                              std::unordered_set<const AstVar*>& uncomputabler) {
         const std::unordered_set<const AstVar*>& ownParams = m_ownParams[srcModp];
         AstPin* pinsp = nullptr;
         std::unordered_map<const AstVar*, AstPin*> pinOf;
@@ -2348,19 +2437,23 @@ class ParamProcessor final {
             if (pinp->modVarp()) pinOf.emplace(pinp->modVarp(), pinp);
         };
         for (AstPin* pp = paramsp; pp; pp = VN_AS(pp->nextp(), Pin)) addPin(pp->cloneTree(false));
-        bool computable = true;
         for (AstNode* stmtp = srcModp->stmtsp(); stmtp; stmtp = stmtp->nextp()) {
             AstVar* const varp = VN_CAST(stmtp, Var);
-            if (!varp || !ownParams.count(varp) || varp->untypedParam() || varp == modvarp) {
+            // A string is not read as a number, so is left to its default or pin (see below)
+            if (!varp || !ownParams.count(varp) || varp->untypedParam()
+                || isString(varp->subDTypep())) {
                 continue;
             }
             const auto it = pinOf.find(varp);
             AstPin* const pinp = it == pinOf.end() ? nullptr : it->second;
-            AstNode* const valuep = pinp ? pinp->exprp() : varp->valuep();
+            AstNode* const valuep = pinp ? pinp->exprp() : writtenDefaultp(varp);
             if (!valuep) continue;
-            AstConst* const typedp = newWidthedParamValue(varp, valuep, pinsp, srcModp);
-            computable = typedp;
-            if (!computable) break;
+            AstConst* const typedp
+                = newWidthedParamValue(writtenParamp(varp), valuep, pinsp, srcModp);
+            if (!typedp) {
+                uncomputabler.emplace(varp);
+                continue;
+            }
             if (pinp) {
                 AstNode* const oldp = pinp->exprp()->unlinkFrBack();
                 VL_DO_DANGLING(oldp->deleteTree(), oldp);
@@ -2371,11 +2464,26 @@ class ParamProcessor final {
                 addPin(newp);
             }
         }
-        AstConst* const valuep
-            = computable ? newWidthedParamValue(modvarp, modvarp->valuep(), pinsp, srcModp)
-                         : nullptr;
-        if (pinsp) VL_DO_DANGLING(pinsp->deleteTree(), pinsp);
-        return valuep;
+        return pinsp;
+    }
+
+    // Return the value of the default of 'modvarp', reading other parameters of its module, for
+    // a cell with pins 'paramsp', or nullptr if not computable, from the values of the others
+    // (see newOwnParamValues), found once for all the pins of the reference being named
+    AstConst* newDependentDefaultValue(AstVar* modvarp, AstPin* paramsp,
+                                       const AstNodeModule* srcModp) {
+        RefParams localParams;
+        RefParams& refParams = m_refParamsp ? *m_refParamsp : localParams;
+        if (!refParams.m_valuesMade) {
+            refParams.m_valuesp = newOwnParamValues(paramsp, srcModp, refParams.m_uncomputable);
+            refParams.m_valuesMade = true;
+        }
+        // Not computable if another value is not
+        if (refParams.m_uncomputable.size() > refParams.m_uncomputable.count(modvarp)) {
+            return nullptr;
+        }
+        return newWidthedParamValue(writtenParamp(modvarp), writtenDefaultp(modvarp),
+                                    refParams.m_valuesp, srcModp);
     }
 
     // Name the specialization by a value pin, or prepare a type pin, noting in
@@ -2430,26 +2538,27 @@ class ParamProcessor final {
                     convertToStringp(modvarp->valuep());
                 }
                 AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
-                AstConst* const origp = VN_CAST(modvarp->valuep(), Const);
+                AstNode* const defaultValuep = defaultFor(modvarp, paramsp, overridingTypePinsr);
+                AstConst* const origp = VN_CAST(defaultValuep, Const);
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
                 AstConst* defaultp = nullptr;
                 if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
-                    normedNamep = newWidthedParamValue(modvarp, exprp, paramsp, srcModp);
+                    normedNamep
+                        = newWidthedParamValue(writtenParamp(modvarp), exprp, paramsp, srcModp);
                     // The default is widthed the same way, also one not yet folded, e.g. naming
                     // a package parameter, so a pin of the same value keeps the default
                     // specialization however either is written
-                    if (normedNamep && modvarp->valuep() && defaultEvaluable(modvarp)) {
-                        defaultp
-                            = newWidthedParamValue(modvarp, modvarp->valuep(), paramsp, srcModp);
+                    if (normedNamep && defaultValuep && defaultEvaluable(modvarp, defaultValuep)) {
+                        defaultp = newWidthedParamValue(writtenParamp(modvarp), defaultValuep,
+                                                        paramsp, srcModp);
                     }
                 }
                 // A default reading other parameters of the module takes this cell's values of
                 // them, so a pin of the value it computes, e.g. a specialization naming itself
                 // by its own parameters, keeps the specialization the default would give
                 bool dependentDefault = false;
-                if (normedNamep && !defaultp && modvarp->valuep()
-                    && !VN_IS(modvarp->valuep(), Const)
+                if (normedNamep && !defaultp && defaultValuep && !VN_IS(defaultValuep, Const)
                     && defaultReadsOwnParams(modvarp, srcModp)) {
                     if (AstConst* const valuep
                         = newDependentDefaultValue(modvarp, paramsp, srcModp)) {
@@ -3076,6 +3185,11 @@ private:
             longname = parameterizedHierBlockName(srcModp, paramsp);
             any_overrides = longname != srcModp->name();
         } else {
+            // What is found of the parameters for one pin holds for all, see RefParams
+            RefParams refParams;
+            VL_RESTORER(m_refParamsp);
+            // cppcheck-suppress danglingLifetime
+            m_refParamsp = &refParams;
             // Prepare every pin before naming any, as naming a value can depend on the others:
             // fold each value pin, as a class reference's may not be yet, and resolve each type
             std::unordered_set<const AstPin*> overridingTypePins;
@@ -4941,6 +5055,9 @@ public:
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
         }
+        nodep->foreach([this](const AstNodeModule* modp) {
+            if (modp->hasGParam()) keepWrittenParams(modp);
+        });
         nodep->foreach([this](const AstIfaceRefDType* dtypep) {
             if (dtypep->isVirtual() && dtypep->ifacep()) {
                 m_virtIfaceNames.insert(dtypep->ifacep()->origName());
