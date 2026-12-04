@@ -3031,10 +3031,13 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         m_phaseSampleStats.clear();
     }
 
-    // Fix the function arguments solved in earlier rounds (IEEE 1800-2023 18.5.11)
+    // Fix the function arguments solved in earlier rounds (IEEE 1800-2023 18.5.11); a solve
+    // of the sizes fixes the sizes of arrays only, as it has no elements
     for (const FuncArgRound& argRound : m_funcArgRounds) {
-        if (argRound.round < m_funcRound && !argRound.pin.empty()) {
-            m_constraints.push_back(argRound.pin);
+        if (argRound.round >= m_funcRound) continue;
+        for (const std::string* const pinp : {&argRound.sizePin, &argRound.pin}) {
+            if (pinp->empty() || (sizeSolve && argRound.array && pinp == &argRound.pin)) continue;
+            m_constraints.push_back(*pinp);
             m_constraintVarEnds.push_back(m_constraintVarNames.size());  // Names no randc
             m_constraintTablesHash.push_back(0);
         }
@@ -7418,7 +7421,7 @@ void VlRandomizerState::func_round_start(
     int lastRound, std::initializer_list<std::pair<const char*, int>> argRounds) {
     m_funcArgRounds.clear();
     for (const auto& argRound : argRounds) {
-        m_funcArgRounds.push_back({argRound.first, argRound.second, ""});
+        m_funcArgRounds.push_back({argRound.first, argRound.second, "", "", false});
     }
     m_funcRound = 0;
     m_funcRoundLast = lastRound;
@@ -7434,10 +7437,45 @@ bool VlRandomizerState::func_round_next(const VlRandomizerState& solvedr) {
         // An argument of a derived class's constraint is not a variable of this object
         const auto it = solvedr.m_vars.find(argRound.name);
         if (it == solvedr.m_vars.end()) continue;
+        const VlRandomVar& var = *it->second;
         std::ostringstream os;
-        os << "(__Vbv (= " << argRound.name << ' ';
-        it->second->emitConcreteValue(os, 0);
-        os << "))";
+        if (var.isArray()) {
+            // The size of an array the solve sizes, and each element, of that size
+            argRound.array = true;
+            // Named as V3SolverSmt names it: sizeVarName, or for an array reached through a
+            // member select createOrGetMemberSizeVar, after the path of the member
+            const auto sizeIt = [&]() {
+                const size_t dot = argRound.name.rfind('.');
+                if (dot == std::string::npos) {
+                    return solvedr.m_vars.find("__V" + argRound.name + "_size");
+                }
+                const std::string prefix
+                    = argRound.name.substr(0, dot + 1) + "__V" + argRound.name.substr(dot + 1);
+                const auto memberIt = solvedr.m_vars.find(prefix + "_msize");
+                return memberIt != solvedr.m_vars.end() ? memberIt
+                                                        : solvedr.m_vars.find(prefix + "_size");
+            }();
+            if (sizeIt != solvedr.m_vars.end()) {
+                std::ostringstream sizeOs;
+                sizeOs << "(__Vbv (= " << sizeIt->first << ' ';
+                sizeIt->second->emitConcreteValue(sizeOs, 0);
+                sizeOs << "))";
+                argRound.sizePin = sizeOs.str();
+            }
+            os << "(__Vbv (and true";
+            for (int j = 0; j < var.elementCount(); ++j) {
+                os << " (=";
+                var.emitElement(os, j);
+                os << ' ';
+                var.emitConcreteValue(os, j);
+                os << ')';
+            }
+            os << "))";
+        } else {
+            os << "(__Vbv (= " << argRound.name << ' ';
+            var.emitConcreteValue(os, 0);
+            os << "))";
+        }
         argRound.pin = os.str();
     }
     return ++m_funcRound <= m_funcRoundLast;
