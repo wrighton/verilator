@@ -49,6 +49,8 @@
 #include "V3SenExprBuilder.h"
 #include "V3Stats.h"
 
+#include <algorithm>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 namespace V3Sched {
@@ -89,7 +91,8 @@ void addTriggeredIface(const AstVarScope* vscp, const VirtIfaceTriggers::VscpTri
         // Virtual interface variable -- sensitive to all member triggers of this interface type
         const AstIface* const ifacep = VN_AS(vscp->varp()->dtypep(), IfaceRefDType)->ifacep();
         for (const auto& entry : virtIfaceTriggers.m_triggers) {
-            if (entry.m_ifacep == ifacep) {
+            if (std::find(entry.m_ifaceps.begin(), entry.m_ifaceps.end(), ifacep)
+                != entry.m_ifaceps.end()) {
                 const auto it = vscpToTrig.find(entry.m_vscp);
                 if (it != vscpToTrig.end()) triggers.insert(it->second);
             }
@@ -443,7 +446,7 @@ void createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
+        extraTriggers.allocate("virtual interface member: " + entry.m_ifaceps.front()->name() + "."
                                + entry.m_memberp->name());
     }
 
@@ -843,7 +846,7 @@ void schedule(AstNetlist* netlistp) {
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
+        extraTriggers.allocate("virtual interface member: " + entry.m_ifaceps.front()->name() + "."
                                + entry.m_memberp->name());
     }
 
