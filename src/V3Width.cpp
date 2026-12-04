@@ -577,6 +577,8 @@ class WidthVisitor final : public VNVisitor {
     std::unordered_map<const AstNodeDType*, AstNodeDType*>
         m_derivedDTypeps;  // Maps from a two-state dtype to a four-state counterpart
     std::unordered_set<AstVar*> m_coercedPortps;  // Input net ports driven inside module
+    std::unordered_set<const AstVar*> m_wholeAssignedPortps;  // Of them, those a continuous
+                                                              // assignment writes whole
     std::unordered_set<const AstVar*> m_writtenInputps;  // Input net ports written by a reference
     // Input ports ASSIGNIN is reported of, see driveConnections
     std::unordered_set<const AstVar*> m_assigninVarps;
@@ -6049,6 +6051,10 @@ class WidthVisitor final : public VNVisitor {
             // A net input port driven inside its module, also by a bind instance, is coerced
             // to inout, so the driver also reaches the connected net (IEEE 1800-2023 23.3.3.1)
             if (!hierRef && netPort && contDriver) m_coercedPortps.emplace(nodep->varp());
+            if (!hierRef && netPort && contAssign && !VN_IS(nodep->backp(), Sel)
+                && !VN_IS(nodep->backp(), NodeSel) && !VN_IS(nodep->backp(), NodePreSel)) {
+                m_wholeAssignedPortps.emplace(nodep->varp());
+            }
         } else if (nodep->access().isWriteOrRW() && nodep->varp()->isConst() && !m_paramsOnly
                    && (!m_ftaskp || !m_ftaskp->isConstructor())
                    && !VN_IS(m_procedurep, InitialAutomatic) && !VN_IS(m_procedurep, InitialStatic)
@@ -17224,6 +17230,17 @@ public:
             }
             if (!ok) dropps.push_back(varp);
         }  // LCOV_EXCL_LINE
+        // A port that no instance connects, nor a candidate drives, and that a continuous
+        // assignment writes whole, has no outside net to share and no bit left floating, so
+        // stays an input driven inside, which a force can override
+        for (const auto& it : parentps) {
+            const std::vector<AstPin*>& portPinps = pinps[it.first];
+            if (!childps.count(it.first) && m_wholeAssignedPortps.count(it.first)
+                && std::none_of(portPinps.begin(), portPinps.end(),
+                                [](const AstPin* pinp) { return pinp->exprp(); })) {
+                dropps.push_back(it.first);
+            }
+        }
         // Drop the candidates connected to a dropped one, and parent ports left undriven
         std::unordered_map<AstVar*, size_t> driverCounts;  // Connected candidates not dropped
         for (const auto& it : childps) driverCounts[it.first] = it.second.size();
