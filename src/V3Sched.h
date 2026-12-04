@@ -496,6 +496,7 @@ public:
     uint32_t nSenses() const { return m_nSenseWords * WORD_SIZE; }
     const std::vector<const AstSenItem*>& trigIdx2SenItem() const { return m_trigIdx2SenItem; }
     AstCFunc* compBasep() const { return m_compVecp; }
+    AstCFunc* compExtp() const { return m_compExtp; }
     const std::string& name() const { return m_name; }
 
     // Helpers for code generation - lazy construct relevant functions
