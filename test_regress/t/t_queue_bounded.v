@@ -24,12 +24,28 @@ endclass
 class Derived extends Base;
 endclass
 
+package Pkg;
+  function automatic int lim(int a);
+    return a * 2 + 1;
+  endfunction
+endpackage
+
+class Cls;
+  static function int lim(int a);
+    return a + 4;
+  endfunction
+endclass
+
 module t;
 
   localparam TWO = 2;
 
   function automatic int bounded_size(int q[$:1]);
     return q.size();
+  endfunction
+
+  function automatic int lim(int a);
+    return a - 1;
   endfunction
 
   int q[$ : TWO];  // Shall not go higher than [2], i.e. size 3
@@ -233,6 +249,21 @@ module t;
       `checkd(dst[0][0], 16);
       `checkd(Filler#(wide_t)::fill(), 8);
       `checkd(Filler#(max_t)::fill(), 8);
+    end
+
+    // Bounds given by constant function calls
+    begin
+      int pq[$:Pkg::lim(1)];
+      int cq[$:Cls::lim(0)];
+      int mq[$:lim(3)];
+      int ua[Pkg::lim(1)];
+      pq = '{1, 2, 3, 4, 5, 6};
+      cq = '{1, 2, 3, 4, 5, 6};
+      mq = '{1, 2, 3, 4, 5, 6};
+      `checkd(pq.size(), 4);
+      `checkd(cq.size(), 5);
+      `checkd(mq.size(), 3);
+      `checkd($size(ua), 3);
     end
 
     $write("*-* All Finished *-*\n");
