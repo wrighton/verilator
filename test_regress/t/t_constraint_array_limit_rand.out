@@ -1,0 +1,17 @@
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:20: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 1000;} (array 'data' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:26: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 1000;} (array 'data' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:131: Unsatisfied constraint: 'ok = bounds.randomize() with {(up.sum() with (int'(item))) < 1000;}; (array 'up' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:133: Unsatisfied constraint: 'ok = bounds.randomize() with {(dn.sum() with (int'(item))) < 1000;}; (array 'dn' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:44: Unsatisfied constraint: 'constraint c_sum {in.data.sum() with (int'(item)) < 1000;} (array 'data' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:51: Unsatisfied constraint: 'if ((data.sum() with (int'(item))) > 5) x == 1; (array 'data' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:59: Unsatisfied constraint: 'constraint c_g {if (g) (data.sum() with (int'(item))) < 1000;} (array 'data' of size 33 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:67: Unsatisfied constraint: 'x > 4;'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:68: Unsatisfied constraint: 'x < 2;'
+%Warning: t/t_constraint_array_limit_rand.v:76: randomize() returns 0: Unsupported expression inside constraint
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:78: Unsatisfied constraint: 'i > 4;'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:79: Unsatisfied constraint: 'i < 2;'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:96: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 100;} (array 'data' of size 65536 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:96: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 100;} (array 'data' of size 65536 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:96: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 100;} (array 'data' of size 65536 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+%Warning-UNSATCONSTR: t/t_constraint_array_limit_rand.v:96: Unsatisfied constraint: 'constraint c_sum {data.sum() with (int'(item)) < 100;} (array 'data' of size 65536 exceeds --constraint-array-limit of 16; Suggest raise --constraint-array-limit)'
+*-* All Finished *-*
