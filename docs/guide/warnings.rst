@@ -586,10 +586,11 @@ List Of Warnings
    others, the read is a state value.
 
    Or, when a constraint has an array reduction method with a ``with``
-   clause over a fixed-size array larger than
-   :vlopt:`--constraint-array-limit`, the reduction is evaluated on the
-   array's current values, so randomization fails unless they satisfy the
-   constraint, and when they do, the values it picks need not satisfy it.
+   clause over a random fixed-size array larger than
+   :vlopt:`--constraint-array-limit`, the constraint is not solved; when
+   this warning is disabled with ``-Wno-CONSTRAINTIGN`` or not fatal with
+   :vlopt:`-Wno-fatal`, randomization fails while the constraint is
+   enabled, with an UNSATCONSTR warning naming the array.
 
    Ignoring this warning may make Verilator randomize() simulations differ
    from other simulators.
