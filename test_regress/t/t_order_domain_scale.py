@@ -35,22 +35,22 @@ def gen(filename, n):
         fh.write("    dv.run();\n  end\nendmodule\n")
 
 
-# The triggers copied to compute the domains of the logic after the global commit, sensitive to
-# each clock: each vertex reached only from the domain of the commit takes that domain
+# The trigger words copied to compute the domains of the logic after the global commit, sensitive
+# to each clock: each vertex reached only from the domain of the commit takes that domain
 def copied(n):
     gen(test.top_filename, n)
     test.compile(verilator_flags2=["--timing", "--stats"],
                  make_main=False,
                  verilator_make_gmake=False)
     test.file_cache_clear()
-    groups = test.file_grep(test.stats, r'Order, domain triggers copied\s+(\d+)')
+    groups = test.file_grep(test.stats, r'Order, domain trigger words copied\s+(\d+)')
     return int(groups[0])
 
 
 small = copied(SIZE_SMALL)
 large = copied(SIZE_LARGE)
 if large > RATIO_MAX * small:
-    test.error(f"Order domain triggers copied grew from {small} to {large}"
+    test.error(f"Order domain trigger words copied grew from {small} to {large}"
                f" for {SIZE_RATIO} times the variables")
 
 test.passes()
