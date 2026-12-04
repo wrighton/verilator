@@ -94,4 +94,15 @@ module t;
     h <= #1 x;
   endtask
   always @* nba_task(a);
+
+  // One reading the time waits on what it reads, so is fine, also calling a task with a timing
+  // control
+  time k;
+  task automatic delay_k;
+    #1;
+  endtask
+  always @* begin
+    delay_k();
+    k = $time + 64'(a);
+  end
 endmodule
