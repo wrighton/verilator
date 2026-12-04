@@ -1900,7 +1900,8 @@ class LinkDotFindVisitor final : public VNVisitor {
     // Cleared on global
     //  *::user1p()             -> See LinkDotState
     //  *::user2p()             -> See LinkDotState
-    //  *::user3()              // bool. Node stored in m_virtualIfaces
+    //  AstIface::user3()       // bool. Interface stored in m_virtIfaces
+    //  AstNodeDType::user3()   // bool. Searched by noteVirtIfacesVia()
     //  *::user4()              -> See LinkDotState
     const VNUser3InUse m_inuser3;
 
@@ -2136,15 +2137,40 @@ class LinkDotFindVisitor final : public VNVisitor {
             m_curSymp = m_modSymp = nullptr;
         }
     }
-    void visit(AstTypeTable*) override {}  // FindVisitor::
-    void visit(AstIfaceRefDType* nodep) override {  // FindVisitor::
+    // Note the interface a virtual interface type names, see handleUnvisitedVirtIfaces()
+    void noteVirtIface(const AstIfaceRefDType* nodep) {
         if (!m_statep->forScopeCreation() && nodep->isVirtual() && nodep->ifacep()
             && !nodep->ifacep()->user3()) {
             m_virtIfaces.push_back(nodep->ifacep());
             m_statep->addVirtIface(nodep->ifacep());
             nodep->ifacep()->user3(true);
         }
+    }
+    // Note the virtual interfaces data type 'dtypep' and the types it refers to name, as V3Param
+    // moves the types it widths to the type table, which this visitor skips
+    void noteVirtIfacesVia(AstNodeDType* dtypep) {
+        while (dtypep && !dtypep->user3SetOnce()) {
+            if (const AstIfaceRefDType* const irefp = VN_CAST(dtypep, IfaceRefDType)) {
+                noteVirtIface(irefp);
+                return;
+            }
+            if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+                for (AstMemberDType* const memberp : sdtypep->memberspList()) {
+                    noteVirtIfacesVia(memberp->subDTypep());
+                }
+                return;
+            }
+            dtypep = dtypep->subDTypep();
+        }
+    }
+    void visit(AstTypeTable*) override {}  // FindVisitor::
+    void visit(AstIfaceRefDType* nodep) override {  // FindVisitor::
+        noteVirtIface(nodep);
         iterateChildren(nodep);
+    }
+    void visit(AstNodeDType* nodep) override {  // FindVisitor::
+        iterateChildren(nodep);
+        noteVirtIfacesVia(nodep->subDTypep());
     }
     void visit(AstNodeModule* nodep) override {  // FindVisitor::
         // Called on top module from Netlist, other modules from the cell creating them,
@@ -3010,6 +3036,7 @@ class LinkDotFindVisitor final : public VNVisitor {
     }
     void visit(AstMemberDType* nodep) override {  // FindVisitor::
         iterateChildren(nodep);
+        noteVirtIfacesVia(nodep->subDTypep());
         m_statep->insertSym(m_curSymp, nodep->name(), nodep, m_classOrPackagep);
     }
     void visit(AstParamTypeDType* nodep) override {  // FindVisitor::
@@ -3037,6 +3064,7 @@ class LinkDotFindVisitor final : public VNVisitor {
         }
 
         iterateChildren(nodep);
+        noteVirtIfacesVia(nodep->subDTypep());
         m_statep->insertSym(m_curSymp, nodep->name(), nodep, m_classOrPackagep);
         if (m_statep->forPrimary() && nodep->isGParam()) {
             ++m_paramNum;
