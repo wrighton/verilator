@@ -5530,6 +5530,15 @@ private:
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
         return varp;
     }
+    // Queue the terms of a sum are collected in, to be added at once (see newSumTextp)
+    static AstVar* newSumTermsVarp(AstNode* nodep) {
+        FileLine* const fl = nodep->fileline();
+        AstQueueDType* const dtypep = new AstQueueDType{fl, nodep->findStringDType(), nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(dtypep);
+        AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vsummed", dtypep};
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        return varp;
+    }
     // Statements appending a space and the term 'termp' to the text in 'varp', and counting
     // it in 'countVarp' if not nullptr
     static AstNodeStmt* newTermAppendp(FileLine* flp, AstVar* varp, AstVar* countVarp,
@@ -5614,6 +5623,26 @@ private:
         }
         blockp->addStmtsp(loopp);
         return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, resultp}};
+    }
+    // The text of the sum of the terms 'loopp' collects in 'varp', which are 'termWidth' bits
+    // wide, sign-extended to the sum's 'width' bits if 'isSigned', else zero-extended
+    AstSFormatF* newSumTextp(FileLine* flp, AstVar* varp, AstNodeStmt* loopp, int termWidth,
+                             int width, bool isSigned) {
+        AstBegin* const blockp
+            = new AstBegin{flp, m_uniqueNames.get("__VrandBlock"), nullptr, true};
+        blockp->addDeclsp(varp);
+        AstCMethodHard* const clearp = new AstCMethodHard{
+            flp, new AstVarRef{flp, varp, VAccess::WRITE}, VCMethod::DYN_CLEAR};
+        clearp->dtypeSetVoid();
+        blockp->addStmtsp(clearp->makeStmt());
+        blockp->addStmtsp(loopp);
+        AstCFuncHard* const sump = new AstCFuncHard{flp, VCFunction::RANDOMIZER_SUM_TEXT,
+                                                    new AstVarRef{flp, varp, VAccess::READ}};
+        sump->addPinsp(new AstConst{flp, static_cast<uint32_t>(termWidth)});
+        sump->addPinsp(new AstConst{flp, static_cast<uint32_t>(width)});
+        sump->addPinsp(new AstConst{flp, static_cast<uint32_t>(isSigned)});
+        sump->dtypeSetString();
+        return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, sump}};
     }
 
     // True if the statement references an index variable of an enclosing
@@ -13225,9 +13254,15 @@ private:
                 identity = "#b" + std::string(width, '0');
             }
 
-            // Build loop body based on whether the reduction is per element
-            AstVar* const textVarp = newTextVarp(nodep);
+            // Build loop body based on whether the reduction is per element. A sum per element
+            // collects its terms, to add them in a balanced tree (see VlRandomizer::sumText).
+            AstVar* const termsVarp = perElem && nodep->method() == VCMethod::ARRAY_R_SUM
+                                          ? newSumTermsVarp(nodep)
+                                          : nullptr;
+            AstVar* const textVarp = termsVarp ? nullptr : newTextVarp(nodep);
             AstVar* const countVarp = perElem ? nullptr : newTermCountVarp(nodep);
+            int termWidth = width;  // Of a term of the sum
+            bool signedTerms = false;  // Whether the terms are sign-extended to the sum's width
             AstNodeStmt* bodyp;
             if (perElem) {
                 // Per element: evaluate the 'with' expression or the element
@@ -13291,19 +13326,38 @@ private:
 
                 markRandDependent(perElemExprp);
 
-                // Apply the operator to the text so far and the element's term
-                AstNodeExpr* const openp = new AstConcatN{
-                    fl, new AstConst{fl, AstConst::String{}, "(" + std::string{smtOp} + " "},
-                    new AstVarRef{fl, textVarp, VAccess::READ}};
-                bodyp = new AstAssign{
-                    fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
-                    new AstConcatN{fl, openp, new AstConst{fl, AstConst::String{}, " "}}};
-                AstNodeExpr* const elementTextp
-                    = m_inGuardPredicate ? formatGuardElementValue(VN_AS(perElemExprp, NodeExpr))
-                                         : formatCarrierValue(VN_AS(perElemExprp, NodeExpr));
-                bodyp->addNext(newTextAppendp(fl, textVarp, elementTextp));
-                bodyp->addNext(
-                    newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+                AstNodeExpr* termp = VN_AS(perElemExprp, NodeExpr);
+                if (termsVarp && (VN_IS(termp, Extend) || VN_IS(termp, ExtendS))) {
+                    // The term of a value extended to the sum's width is the value
+                    signedTerms = VN_IS(termp, ExtendS);
+                    AstNodeExpr* const valuep = VN_AS(termp, NodeUniop)->lhsp()->unlinkFrBack();
+                    VL_DO_DANGLING(termp->deleteTree(), termp);
+                    termp = valuep;
+                    termWidth = termp->width();
+                    V3Stats::addStatSum(
+                        "Optimizations, Constraint reduction sums of narrower terms", 1);
+                }
+                AstNodeExpr* const elementTextp = m_inGuardPredicate
+                                                      ? formatGuardElementValue(termp)
+                                                      : formatCarrierValue(termp);
+                if (termsVarp) {
+                    AstCMethodHard* const pushp
+                        = new AstCMethodHard{fl, new AstVarRef{fl, termsVarp, VAccess::WRITE},
+                                             VCMethod::ARRAY_PUSH_BACK, elementTextp};
+                    pushp->dtypeSetVoid();
+                    bodyp = pushp->makeStmt();
+                } else {
+                    // Apply the operator to the text so far and the element's term
+                    AstNodeExpr* const openp = new AstConcatN{
+                        fl, new AstConst{fl, AstConst::String{}, "(" + std::string{smtOp} + " "},
+                        new AstVarRef{fl, textVarp, VAccess::READ}};
+                    bodyp = new AstAssign{
+                        fl, new AstVarRef{fl, textVarp, VAccess::WRITE},
+                        new AstConcatN{fl, openp, new AstConst{fl, AstConst::String{}, " "}}};
+                    bodyp->addNext(newTextAppendp(fl, textVarp, elementTextp));
+                    bodyp->addNext(
+                        newTextAppendp(fl, textVarp, new AstConst{fl, AstConst::String{}, ")"}));
+                }
             } else {
                 // Whole array variable: register each element as solver variable
                 AstVarRef* const arrRefp = VN_CAST(nodep->fromp(), VarRef);
@@ -13352,7 +13406,11 @@ private:
 
             // Build final expression
             AstForeach* const foreachp = new AstForeach{fl, headerp, bodyp};
-            if (perElem) {
+            if (termsVarp) {
+                // Per element, a sum: the collected terms added
+                nodep->replaceWith(
+                    newSumTextp(fl, termsVarp, foreachp, termWidth, width, signedTerms));
+            } else if (perElem) {
                 // Per element: the nested operator terms, built from the identity
                 nodep->replaceWith(newTextBuildp(fl, textVarp, identity, foreachp,
                                                  new AstVarRef{fl, textVarp, VAccess::READ}));
