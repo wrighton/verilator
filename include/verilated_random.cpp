@@ -2984,14 +2984,21 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     m_sizeSolve = sizeSolve;
     // A large uniqueness group is solved lazily, see refineUnique, unless the solve is of the
     // array sizes or checks the values, randc values a discarded solve would use up, or UniGen2
-    // samples the space, which a change of the constraints would restart
+    // samples the space, which a change of the constraints would restart; a group of nearly as
+    // many elements as values for them is so too when its values are drawn, see drawUnique, a
+    // pigeonhole for the solver however few its bits
     std::vector<std::pair<uint32_t, uint64_t>> lazy;  // The groups, and their pairs constrained
-    const bool lazyOk = !checkOnly && !sizeSolve && m_randcVarNames.empty()
-                        && !m_uniqueArrays.empty() && solverBits() > ug2MaxBits;
+    const bool lazyOk
+        = !checkOnly && !sizeSolve && m_randcVarNames.empty() && !m_uniqueArrays.empty();
+    const bool lazyAll = solverBits() > ug2MaxBits;
+    // The values of the groups can be drawn: no soft constraint or dist could prefer others,
+    // and the solve does not choose sizes
+    const bool drawOk = m_softConstraints.empty() && m_distPicks.empty() && !distDraws()
+                        && (sizesSolved || m_resized.empty());
     std::vector<std::string> uniqueExprs;
     size_t groupExprs = 0;  // The leading uniqueExprs, of uniqueness groups
     const auto buildExprs = [&](std::vector<std::pair<uint32_t, uint64_t>>* lazyp) {
-        uniqueExprs = buildUniqueExprs(lazyp);
+        uniqueExprs = buildUniqueExprs(lazyp, !lazyAll);
         groupExprs = uniqueExprs.size();
         // pin_frozen() constraints of the variables registered by now
         for (const auto& pin : m_frozenPins) {
@@ -3006,7 +3013,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
                                m_sizeExclusions.end());
         }
     };
-    buildExprs(lazyOk ? &lazy : nullptr);
+    buildExprs(lazyOk && (lazyAll || drawOk) ? &lazy : nullptr);
 
     // Randc exclusion-based cycling: exclude previously used values per randc var.
     // When solver returns unsat (all values exhausted), clear history for new cycle.
@@ -3069,8 +3076,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
     const size_t drawStart = uniqueExprs.size();  // The first pin in uniqueExprs
     size_t drawn = 0;  // The pins in uniqueExprs
     const bool quietUnsat = m_quietUnsat;
-    if (!lazy.empty() && m_softConstraints.empty() && m_distPicks.empty() && !distDraws()
-        && (sizesSolved || m_resized.empty())) {
+    if (!lazy.empty() && drawOk) {
         drawn = drawUnique(rngr, lazy, uniqueExprs);
         m_quietUnsat = m_quietUnsat || drawn;
     }
@@ -3292,7 +3298,8 @@ bool VlRandomizerState::refineUnique(std::vector<std::pair<uint32_t, uint64_t>>&
 }
 
 std::vector<std::string>
-VlRandomizerState::buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp) const {
+VlRandomizerState::buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp,
+                                    bool fullOnly) const {
     std::vector<std::string> exprs;
     if (m_uniqueArrays.empty()) return exprs;
     const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
@@ -3314,7 +3321,8 @@ VlRandomizerState::buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* 
 
         if (matchingElementsCount < 2) continue;
         // A large group is solved without its 'distinct', see refineUnique
-        if (lazyp && matchingElementsCount > uniqueLazyMinElements) {
+        if (lazyp && matchingElementsCount > uniqueLazyMinElements
+            && (!fullOnly || uniqueNearlyFull(keyArrNames.first, matchingElementsCount))) {
             lazyp->emplace_back(keyArrNames.first, 0);
             continue;
         }
@@ -6309,6 +6317,24 @@ bool VlRandomizerState::uniqueAllowed(const std::vector<std::string>& names,
         allowedr.push_back(std::move(allowed));
     }
     return true;
+}
+
+// Whether the uniqueness group key, of elements elements, has domains allowing every element of
+// each of its arrays the same values, see uniqueAllowed, and no more than twice as many values
+// as elements, a pigeonhole a solver takes long on whatever their width
+bool VlRandomizerState::uniqueNearlyFull(uint32_t key, uint64_t elements) const {
+    const std::unordered_set<std::string>& group = m_uniqueArrays.at(key);
+    std::vector<std::string> names{group.begin(), group.end()};
+    std::sort(names.begin(), names.end());
+    std::vector<UniqueRanges> allowed;
+    if (!uniqueAllowed(names, allowed)
+        || std::any_of(allowed.begin(), allowed.end(),
+                       [&](const UniqueRanges& r) { return r != allowed.front(); })) {
+        return false;
+    }
+    UniqueRanges values = allowed.front();
+    std::sort(values.begin(), values.end());
+    return uniqueCount(values, 2 * elements + 1) <= 2 * elements;
 }
 
 // Pin the elements of each lazily solved uniqueness group to distinct values drawn uniformly
