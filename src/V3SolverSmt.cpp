@@ -8331,6 +8331,16 @@ private:
         if (editFormat(nodep)) return;
         editSMT(nodep, nodep->srcp());
     }
+    void visit(AstCvtUnpackToUnpack* nodep) override {
+        if (editFormat(nodep)) return;
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: Conversion of a randomized unpacked array to "
+                                     "the opposite range direction in a constraint.");
+        // Continue with the unconverted operand, so the enclosing expression still lowers;
+        // under --bbox-unsup the elements are then not reversed
+        iterateChildren(nodep);
+        nodep->replaceWith(nodep->fromp()->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+    }
     void visit(AstSel* nodep) override {
         if (editFormat(nodep)) return;
         FileLine* const fl = nodep->fileline();
