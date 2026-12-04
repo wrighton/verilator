@@ -3,8 +3,12 @@
    10 |     if (a_task(1'b0)) $stop;   
       |         ^~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
-%Error: t/t_func_task_bad.v:10:5: Operator IF expects a numeric If operand, but it has data type 'VOIDDTYPE' (IEEE 1800-2023 11.3)
-                                : ... note: In instance 't'
-   10 |     if (a_task(1'b0)) $stop;   
-      |     ^~
+%Error: t/t_func_task_bad.v:23:28: Cannot call a task/void-function as a function: 'vf'
+                                 : ... note: In instance 't'
+   23 |     $display("%0d", e.next(vf()));   
+      |                            ^~
+%Error: t/t_func_task_bad.v:24:28: Cannot call a task/void-function as a function: 'a_task'
+                                 : ... note: In instance 't'
+   24 |     $display("%0d", e.prev(a_task(1'b0)));   
+      |                            ^~~~~~
 %Error: Exiting due to
