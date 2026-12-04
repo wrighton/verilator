@@ -1,0 +1,11 @@
+%Warning-CONSTRAINTIGN: t/t_randomize_cycle_array_own.v:44:5: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+   44 |     foreach (ta[i]) ta[i].z < 5'd20;
+      |     ^~~~~~~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
+%Warning-CONSTRAINTIGN: t/t_randomize_cycle_array_own.v:45:5: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+   45 |     foreach (rc[i]) rc[i].x < 5'd20;
+      |     ^~~~~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_cycle_array_own.v:91:17: Unsupported: Constraint item on an array or object member of an element of a rand class handle array, which the containing class solves; ignored.
+   91 |   constraint c {foreach (arr[i]) arr[i].v != 4'd3;}
+      |                 ^~~~~~~
