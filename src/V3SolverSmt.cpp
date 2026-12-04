@@ -3514,7 +3514,7 @@ public:
 
 private:
     const AstVar* const m_arrVarp;  // The array
-    const AstVar* const m_idxVarp;  // Its loop index
+    const std::vector<const AstVar*> m_idxVarps;  // Its loop indices, of each dimension
     const int m_width;  // Of an element
     const bool m_signed;  // Elements are signed
 
@@ -3553,7 +3553,7 @@ private:
         }
         return result;
     }
-    // Whether exprp is the element at the loop index, or an extension keeping its order
+    // Whether exprp is the element at the loop indices, or an extension keeping its order
     bool isElement(const AstNodeExpr* exprp) const {
         if (const AstExtend* const extendp = VN_CAST(exprp, Extend)) {
             if (m_signed) return false;
@@ -3562,24 +3562,28 @@ private:
             if (!m_signed) return false;
             exprp = extendp->lhsp();
         }
-        // An element of a fixed-size array, dynamic array or queue, counted from the front
-        const AstNodeSel* const elemSelp = VN_CAST(exprp, NodeSel);
-        const AstQueueSel* const queueSelp = VN_CAST(exprp, QueueSel);
-        if (!(VN_IS(exprp, ArraySel) || VN_IS(exprp, DynArraySel)
-              || (queueSelp && !queueSelp->fromBack()))) {
-            return false;
+        if (exprp->width() != m_width) return false;
+        // An element of a fixed-size array, dynamic array or queue, counted from the front, at
+        // the index of the last dimension, of the element of the others
+        for (auto it = m_idxVarps.rbegin(); it != m_idxVarps.rend(); ++it) {
+            const AstNodeSel* const elemSelp = VN_CAST(exprp, NodeSel);
+            const AstQueueSel* const queueSelp = VN_CAST(exprp, QueueSel);
+            if (!(VN_IS(exprp, ArraySel) || VN_IS(exprp, DynArraySel)
+                  || (queueSelp && !queueSelp->fromBack()))) {
+                return false;
+            }
+            const AstNodeExpr* indexp = elemSelp->bitp();
+            // Less the low bound of a fixed-size array's range
+            if (const AstSub* const subp = VN_CAST(indexp, Sub)) {
+                if (!VN_IS(subp->rhsp(), Const)) return false;
+                indexp = subp->lhsp();
+            }
+            const AstVarRef* const idxRefp = VN_CAST(indexp, VarRef);
+            if (!idxRefp || idxRefp->varp() != *it) return false;
+            exprp = elemSelp->fromp();
         }
-        const AstNodeExpr* const fromp = elemSelp->fromp();
-        const AstNodeExpr* indexp = elemSelp->bitp();
-        // Less the low bound of a fixed-size array's range
-        if (const AstSub* const subp = VN_CAST(indexp, Sub)) {
-            if (!VN_IS(subp->rhsp(), Const)) return false;
-            indexp = subp->lhsp();
-        }
-        const AstVarRef* const arrRefp = VN_CAST(fromp, VarRef);
-        const AstVarRef* const idxRefp = VN_CAST(indexp, VarRef);
-        return arrRefp && idxRefp && arrRefp->varp() == m_arrVarp && idxRefp->varp() == m_idxVarp
-               && exprp->width() == m_width;
+        const AstVarRef* const arrRefp = VN_CAST(exprp, VarRef);
+        return arrRefp && arrRefp->varp() == m_arrVarp;
     }
     // The keys of the element values v with 'v rel c', in the element's own order
     template <typename T>
@@ -3676,9 +3680,10 @@ private:
     }
 
 public:
-    UniqueDomainBuilder(const AstVar* arrVarp, const AstVar* idxVarp, int width, bool isSigned)
+    UniqueDomainBuilder(const AstVar* arrVarp, std::vector<const AstVar*> idxVarps, int width,
+                        bool isSigned)
         : m_arrVarp{arrVarp}
-        , m_idxVarp{idxVarp}
+        , m_idxVarps{std::move(idxVarps)}
         , m_width{width}
         , m_signed{isSigned} {}
     // The keys of the values exprp allows the element, false if not known here
@@ -11657,29 +11662,34 @@ private:
         }
         return false;
     }
-    // Registration of the values an unconditional foreach item allows every element of a
-    // whole random array, before the item's own constraints, nullptr if unknown
+    // Registration of the values an unconditional foreach item over every dimension allows
+    // every element of a whole random array, before the item's own constraints, nullptr if
+    // unknown
     AstNodeStmt* newUniqueDomainp(const AstConstraintForeach* nodep) const {
         const AstVarRef* const arrRefp = VN_CAST(nodep->headerp()->fromp(), VarRef);
-        const AstNode* const idxp = nodep->headerp()->elementsp();
         const AstConstraintExpr* const itemp = VN_CAST(nodep->bodyp(), ConstraintExpr);
-        if (!arrRefp || !VN_IS(idxp, Var) || idxp->nextp() || !itemp || itemp->nextp()
-            || itemp->isSoft() || itemp->isDisableSoft()
+        if (!arrRefp || !itemp || itemp->nextp() || itemp->isSoft() || itemp->isDisableSoft()
             || !(arrRefp->varp()->rand().isRandomizable()
                  || arrRefp->varp()->isStdRandomizeArg())) {
             return nullptr;
         }
-        const AstNodeDType* const dtypep = arrRefp->varp()->dtypep()->skipRefp();
-        if (!VN_IS(dtypep, QueueDType) && !VN_IS(dtypep, DynArrayDType)
-            && !VN_IS(dtypep, UnpackArrayDType)) {
+        // An array of arrays, of a loop index each
+        std::vector<const AstVar*> idxVarps;
+        const AstNodeDType* elemp = arrRefp->varp()->dtypep()->skipRefp();
+        for (const AstNode* idxp = nodep->headerp()->elementsp(); idxp; idxp = idxp->nextp()) {
+            if (!VN_IS(idxp, Var)
+                || !(VN_IS(elemp, QueueDType) || VN_IS(elemp, DynArrayDType)
+                     || VN_IS(elemp, UnpackArrayDType))) {
+                return nullptr;
+            }
+            idxVarps.push_back(VN_AS(idxp, Var));
+            elemp = elemp->subDTypep()->skipRefp();
+        }
+        if (idxVarps.empty() || !elemp->isIntegralOrPacked() || elemp->width() < 1
+            || elemp->width() > 64 || !isUniqueArray(arrRefp->varp())) {
             return nullptr;
         }
-        const AstNodeDType* const elemp = dtypep->subDTypep()->skipRefp();
-        if (!elemp->isIntegralOrPacked() || elemp->width() < 1 || elemp->width() > 64
-            || !isUniqueArray(arrRefp->varp())) {
-            return nullptr;
-        }
-        const UniqueDomainBuilder builder{arrRefp->varp(), VN_AS(idxp, Var), elemp->width(),
+        const UniqueDomainBuilder builder{arrRefp->varp(), std::move(idxVarps), elemp->width(),
                                           elemp->isSigned()};
         UniqueDomainBuilder::Ranges ranges;
         // Folded, as a bound of a parameter less one is left before V3Const
@@ -11851,6 +11861,21 @@ private:
     // Whether every member of 'nodep' is a whole one-dimensional random array, not associative,
     // of the class or of a member object reached through member selects, whose rand_mode is not
     // used; these the runtime makes distinct together, from the elements they hold at solve time
+    // The dimensions of a whole array of a uniqueness group: a fixed-size or dynamic array or a
+    // queue of an integral element, or, of a variable of the class, also of such arrays; 0 if
+    // not of a group
+    static int uniqueGroupDims(const AstNodeDType* dtypep, bool nested) {
+        int dims = 0;
+        for (dtypep = dtypep->skipRefp(); isUniqueArrayDType(dtypep);
+             dtypep = dtypep->subDTypep()->skipRefp()) {
+            if (VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)
+                || (dims && !nested)) {
+                return 0;
+            }
+            ++dims;
+        }
+        return dtypep->isIntegralOrPacked() ? dims : 0;
+    }
     static bool isWholeArrayGroup(const AstConstraintUnique* nodep) {
         for (const AstNodeExpr* const itemp : nodep->rangespList()) {
             const AstNode* rootp = itemp;
@@ -11861,10 +11886,7 @@ private:
             const AstVar* const varp = VN_IS(itemp, MemberRef) ? VN_AS(itemp, MemberRef)->varp()
                                                                : VN_AS(itemp, VarRef)->varp();
             const RandomizeMode randMode = {.asUQuad = varp->user1()};
-            const AstNodeDType* const dtypep = itemp->dtypep()->skipRefp();
-            if (randMode.usesMode || VN_IS(dtypep, AssocArrayDType)
-                || VN_IS(dtypep, WildcardArrayDType) || !isUniqueArrayDType(dtypep)
-                || isUniqueArrayDType(dtypep->subDTypep())) {
+            if (randMode.usesMode || !uniqueGroupDims(itemp->dtypep(), VN_IS(itemp, VarRef))) {
                 return false;
             }
         }
@@ -12247,14 +12269,24 @@ private:
             AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
 
             uint64_t elemWidth;
+            // An array of arrays, of a size that can change since its registration if one of its
+            // arrays is not of a fixed size
+            const int dims = uniqueGroupDims(dtypep, !memberRefp);
+            bool resizable = false;
+            const AstNodeDType* leafDtp = dtypep;
+            for (int dim = 0; dim < dims; ++dim) {
+                if (!VN_IS(leafDtp, UnpackArrayDType)) resizable = true;
+                leafDtp = leafDtp->subDTypep()->skipRefp();
+            }
             if (const AstUnpackArrayDType* const up = VN_CAST(dtypep, UnpackArrayDType)) {
                 const AstRange* const rangep = up->rangep();
                 UASSERT_OBJ(rangep && VN_IS(rangep->leftp(), Const)
                                 && VN_IS(rangep->rightp(), Const),
                             nodep, "Unpack array does not have a constant range");
-                elemWidth = static_cast<uint64_t>(varp->dtypep()->width());
+                elemWidth
+                    = static_cast<uint64_t>(dims > 1 ? leafDtp->width() : varp->dtypep()->width());
             } else {
-                elemWidth = static_cast<uint64_t>(dtypep->subDTypep()->width());
+                elemWidth = static_cast<uint64_t>(leafDtp->width());
             }
 
             // A with{}-block's own registration must use the per-instance
@@ -12302,7 +12334,8 @@ private:
                     writeVarCallp->addPinsp(argVarRefp);
                     writeVarCallp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, elemWidth});
                     writeVarCallp->addPinsp(varnamep);
-                    writeVarCallp->addPinsp(new AstConst{fl, 1});  // Dimension
+                    writeVarCallp->addPinsp(
+                        new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(dims)});
                     writeVarCallp->dtypeSetVoid();
                     return new AstStmtExpr{fl, writeVarCallp};
                 };
@@ -12315,9 +12348,7 @@ private:
                 // registered, so an array whose elements can change since it was registered,
                 // as set after the object was constructed, is registered again when the
                 // constraints are set up
-                if (!VN_IS(dtypep, UnpackArrayDType)) {
-                    setupStmtsp = AstNode::addNext(setupStmtsp, newWriteVarp());
-                }
+                if (resizable) setupStmtsp = AstNode::addNext(setupStmtsp, newWriteVarp());
             }
 
             // A solver-sized container is resized between solve passes; joining the
