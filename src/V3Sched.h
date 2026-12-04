@@ -680,12 +680,15 @@ public:
     // interface, or read through one by combinational logic. Each gets its own extra trigger
     // bit with value-change detection.
     struct TriggerEntry final {
-        const AstIface* m_ifacep;  // Interface type
+        // Interface types of the virtual interfaces it is reached through, in order found. A
+        // member of a nested interface instance may be reached through several.
+        std::vector<const AstIface*> m_ifaceps;
         const AstVar* m_memberp;  // Member variable in the interface definition
         AstVarScope* m_vscp;  // VarScope to monitor
     };
 
     std::vector<TriggerEntry> m_triggers;
+    std::unordered_map<const AstVarScope*, size_t> m_triggerIndices;  // Index in m_triggers
     // Interface to the interfaces of the virtual interface variables declared in it
     std::map<const AstIface*, std::set<const AstIface*>> m_memberIfaces;
     // Variables in the expressions by which combinational logic selects a virtual interface it
@@ -699,7 +702,12 @@ public:
     std::set<const AstIface*> reachableIfaces(const AstIface* ifacep) const;
 
     void addTrigger(const AstIface* ifacep, const AstVar* memberp, AstVarScope* vscp) {
-        m_triggers.push_back(TriggerEntry{ifacep, memberp, vscp});
+        const auto pair = m_triggerIndices.emplace(vscp, m_triggers.size());
+        if (pair.second) {
+            m_triggers.push_back(TriggerEntry{{ifacep}, memberp, vscp});
+        } else {
+            m_triggers[pair.first->second].m_ifaceps.push_back(ifacep);
+        }
     }
 
     // Maps each triggered VarScope to its trigger index. addTriggeredIface() uses this
