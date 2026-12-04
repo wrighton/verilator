@@ -1540,7 +1540,7 @@ public:
     [[noreturn]] static void overWidthError(const char* signame) VL_MT_SAFE;
     static void queueBoundError(size_t maxSize, size_t attemptedSize) VL_MT_SAFE;
     static void streamCastError(const char* filename, int linenum, uint64_t bits,
-                                uint64_t unitBits) VL_MT_SAFE;
+                                uint64_t unitBits, uint64_t sizeBits) VL_MT_SAFE;
     static void streamSizeWarning(const char* filename, int linenum, uint64_t bits,
                                   uint64_t minBits, uint64_t maxBits,
                                   uint64_t unitBits) VL_MT_SAFE;
