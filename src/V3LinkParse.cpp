@@ -959,17 +959,28 @@ class LinkParseVisitor final : public VNVisitor {
             // AstVar, AstTypedef, AstNodeFTask, AstParamTypeDType are common containers.
             // A function return variable is not in a list, so after its function instead.
             AstNode* backp = nodep->backp();
+            bool inDimensions = true;  // Only unpacked dimensions are between it and backp
             for (; backp; backp = backp->backp()) {
                 const AstVar* const varp = VN_CAST(backp, Var);
                 if ((varp && !varp->isFuncReturn()) || VN_IS(backp, Typedef)
                     || VN_IS(backp, NodeFTask) || VN_IS(backp, ParamTypeDType))
                     break;
+                if (!VN_IS(backp, NodeDType) || VN_IS(backp, MemberDType)
+                    || VN_IS(backp, PackArrayDType)) {
+                    inDimensions = false;
+                }
             }
             UASSERT_OBJ(backp, nodep,
                         "Implicit enum/struct type created under unexpected node type");
             AstNodeDType* const dtypep = nodep->childDTypep();
+            // An unpacked struct or union is named and emitted through the typedef holding it, so
+            // one in unpacked dimensions of a typedef needs a typedef of its own. In a packed
+            // dimension it is an error, reported later.
+            AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType);
+            const bool ownTypedef = VN_IS(backp, Typedef) && inDimensions
+                                    && nodep->backp() != backp && sdtypep && !sdtypep->packed();
             dtypep->unlinkFrBack();
-            if (VN_IS(backp, Typedef) || VN_IS(backp, ParamTypeDType)) {
+            if ((VN_IS(backp, Typedef) || VN_IS(backp, ParamTypeDType)) && !ownTypedef) {
                 // A typedef doesn't need us to make yet another level of typedefing
                 // For typedefs just remove the AstRefDType level of abstraction
                 nodep->replaceWith(dtypep);
@@ -978,6 +989,8 @@ class LinkParseVisitor final : public VNVisitor {
             } else {
                 defp = new AstTypedef{nodep->fileline(), nodep->name(), nullptr, VFlagChildDType{},
                                       dtypep};
+                // So the type stays anonymous in C
+                if (sdtypep) sdtypep->implicitTypedef(true);
                 m_implTypedef.emplace(defp->name(), defp);
                 // Rename so that name doesn't change if a type is added/removed elsewhere
                 // But the m_implTypedef is stil by old name so we can find it for next new lookups
