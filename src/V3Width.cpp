@@ -511,6 +511,7 @@ class WidthVisitor final : public VNVisitor {
     const AstNode* m_emptyRepOkp = nullptr;
     bool m_hasSExpr = false;  // Property has a sequence expression
     bool m_underDisableIff = false;  // Visiting under a disable iff condition
+    bool m_underAbort = false;  // Visiting the property of an accept_on or reject_on
     bool m_underSampledArg = false;  // Visiting under a sampled value function argument
     std::unordered_set<const AstVar*> m_propLocalVarps;  // Local variables of property/sequence
     AstCell* m_cellp = nullptr;  // Current cell, whose port connections are visited
@@ -2832,17 +2833,53 @@ class WidthVisitor final : public VNVisitor {
             }
             iterateCheckBool(nodep, "RHS", nodep->rhsp(), BOTH);
             nodep->dtypeSetBit();
-            reduceEmptyAntecedent(nodep);
+            if (!reduceEmptyAntecedent(nodep)) reduceNullableAntecedent(nodep);
         }
     }
     // Of |=> or #=#, an antecedent that only matches empty starts the consequent on the first
     // tick of the attempt (IEEE 1800-2023 16.12.7, 16.12.9), as one of `1` with |-> or #-#
-    void reduceEmptyAntecedent(AstImplication* nodep) {
-        if (nodep->isOverlapped() || !isEmptyRep(nodep->lhsp())) return;
+    bool reduceEmptyAntecedent(AstImplication* nodep) {
+        if (nodep->isOverlapped() || !isEmptyRep(nodep->lhsp())) return false;
         FileLine* const flp = nodep->fileline();
         AstImplication* const newp
             = new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}},
                                  nodep->rhsp()->unlinkFrBack(), true, nodep->isFollowedBy()};
+        newp->dtypeSetBit();
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        m_seqUnsupp = newp;
+        return true;
+    }
+    // Under an abort, an implication of a boolean consequent whose antecedent `r[*0:n]`, of a
+    // boolean r and a bounded n, matches empty and as `r[*1:n]` (IEEE 1800-2023 16.9.2): the
+    // NFA lowering for all attempts would count its attempts by thread there. Of |-> or #-#,
+    // the empty match starts no consequent, as it has no end point (16.7, 16.12.7, 16.12.9),
+    // so the antecedent is `r[*1:n]`. Of |=> or #=#, it starts the consequent on the first tick
+    // of the attempt, so the antecedent with ##1 1 after it is `1 or (r[*1:n] ##1 1)` with |->
+    // or #-# (F.3.4.3.3), whose consequent is lowered once.
+    void reduceNullableAntecedent(AstImplication* nodep) {
+        if (!m_underAbort || nodep->rhsp()->exists([](const AstNodeExpr* np) {
+                return np->isMultiCycleSva();
+            })) {
+            return;
+        }
+        AstSConsRep* const repp = VN_CAST(nodep->lhsp(), SConsRep);
+        if (!repp || repp->unbounded() || repp->exprp()->isMultiCycleSva()) return;
+        const AstConst* const minp = VN_CAST(repp->countp(), Const);
+        if (!minp || !minp->num().isEqZero()) return;
+        FileLine* const flp = repp->fileline();
+        AstNodeExpr* const countp = repp->countp();
+        countp->replaceWith(new AstConst{countp->fileline(), 1});
+        VL_DO_DANGLING(pushDeletep(countp), countp);
+        if (nodep->isOverlapped()) return;
+        AstNodeExpr* const tailp
+            = new AstSExpr{flp, nodep->lhsp()->unlinkFrBack(),
+                           new AstDelay{flp, new AstConst{flp, 1U}, /*isCycle=*/true},
+                           new AstConst{flp, AstConst::BitTrue{}}};
+        tailp->dtypeSetBit();
+        AstImplication* const newp = new AstImplication{
+            flp, new AstSOr{flp, new AstConst{flp, AstConst::BitTrue{}}, tailp},
+            nodep->rhsp()->unlinkFrBack(), true, nodep->isFollowedBy()};
         newp->dtypeSetBit();
         nodep->replaceWith(newp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -13317,7 +13354,11 @@ class WidthVisitor final : public VNVisitor {
                 m_underSvaExpr = false;
                 iterateCheckBool(nodep, "cond", nodep->condp(), BOTH);
             }
-            iterateCheckBool(nodep, "prop", nodep->propp(), BOTH);
+            {
+                VL_RESTORER(m_underAbort);
+                m_underAbort = true;
+                iterateCheckBool(nodep, "prop", nodep->propp(), BOTH);
+            }
             nodep->dtypeSetBit();
         }
     }
