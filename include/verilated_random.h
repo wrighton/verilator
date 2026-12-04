@@ -2378,6 +2378,8 @@ public:
                       bool warned = false);
     /// Whether this randomize() fails for a reason fail_pending() recorded
     bool failed() const { return !m_failPending.empty(); }
+    /// Warn of 'msg', a constraint this randomize() ignores, once for filename:linenum
+    void warn_ignored(const std::string& msg, const char* filename, uint32_t linenum);
     /// Whether randomize() may give the array 'name' the 'size' elements its constraints
     /// solved for, see VerilatedContext::randArrayMax. If not, warns, naming the array
     /// declared at filename:linenum, and makes this randomize() fail.
@@ -2953,6 +2955,7 @@ public:
     VL_RANDOMIZER_FORWARD(updateMembers)
     VL_RANDOMIZER_FORWARD(update_arr_table)
     VL_RANDOMIZER_FORWARD(update_struct_arr)
+    VL_RANDOMIZER_FORWARD(warn_ignored)
 #undef VL_RANDOMIZER_FORWARD
 };
 
