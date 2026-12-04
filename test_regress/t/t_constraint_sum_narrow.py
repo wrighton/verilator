@@ -18,6 +18,9 @@ test.compile(verilator_flags2=['--stats', '-Wno-UNSATCONSTR'])
 
 # The sums are also made of the elements' low bits
 test.file_grep(test.stats, r'Optimizations, Constraint sums of narrower values\s+(\d+)', 3)
+# A sum over elements of values widened to its width adds the values
+test.file_grep(test.stats, r'Optimizations, Constraint reduction sums of narrower terms\s+(\d+)',
+               5)
 
 test.execute()
 
