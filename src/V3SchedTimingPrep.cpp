@@ -139,6 +139,9 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         bool m_sideEffect = false;  // Has an output or DPI effect
         bool m_contextDpi = false;  // Calls a context DPI import
         bool m_foreign = false;  // Runs user C code or a DPI import
+        // Has no code: stands for the functions a dynamically dispatched call may call, see
+        // dispatchVertex
+        bool m_dispatch = false;
         explicit Vertex(V3Graph* graphp)
             : V3GraphVertex{graphp} {}
     };
@@ -164,6 +167,10 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     std::unordered_set<const AstVar*> m_readps;
     AstVarScope* m_dirtyp = nullptr;  // Flag set by writes after a zero delay, see instrument
     std::vector<AstCFunc*> m_funcps;  // Functions not yet recorded when visited
+    // The vertex of each list of functions a call may call, if more than one, see dispatchVertex
+    std::unordered_map<const std::vector<AstCFunc*>*, Vertex*> m_dispatchVtxps;
+    // The lists of functions combinational logic may call, already walked for their reads
+    std::unordered_set<const std::vector<AstCFunc*>*> m_combTargetps;
     // External domains of the variables written by suspendables, and each distinct set of
     // sentrees of the vertices
     ExternalDomains m_externalDomains;
@@ -195,6 +202,28 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
 
     // Add an edge from m_vtxp (current body) to the given vertex
     void addEdge(Vertex* const vtxp) { new V3GraphEdge{&m_graph, m_vtxp, vtxp, 1}; }
+
+    // The vertex standing for the given functions a dynamically dispatched call may call, with
+    // an edge to each, made once. Each call has an edge to it, not to every function, as a call
+    // of a method overridden in many classes from many places would otherwise give an edge for
+    // each place and each class. The domains reach the same vertices: what a call's callee
+    // gets from the call's caller, each function gets from every caller of the method, which
+    // has the domains of all of the functions already.
+    Vertex* dispatchVertex(const std::vector<AstCFunc*>& cfuncps) {
+        Vertex*& vtxpr = m_dispatchVtxps[&cfuncps];
+        if (!vtxpr) {
+            vtxpr = new Vertex{&m_graph};
+            vtxpr->m_dispatch = true;
+            for (AstCFunc* const cfuncp : cfuncps) {
+                // Only class methods are dispatched dynamically, and a DPI import is not one, so
+                // the calling code has no effect of calling one
+                UASSERT_OBJ(!cfuncp->dpiImportWrapper(), cfuncp,
+                            "DPI import dispatched dynamically");
+                new V3GraphEdge{&m_graph, vtxpr, recordBody(cfuncp), 1};
+            }
+        }
+        return vtxpr;
+    }
 
     // Contract each strongly connected component of the call graph (direct or mutual recursion,
     // including through forks) into a single vertex. This effectively treats the whole SCC as a
@@ -231,6 +260,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             keepp->m_sideEffect |= mergep->m_sideEffect;
             keepp->m_contextDpi |= mergep->m_contextDpi;
             keepp->m_foreign |= mergep->m_foreign;
+            keepp->m_dispatch &= mergep->m_dispatch;
             for (V3GraphEdge* const ep : mergep->outEdges().unlinkable()) ep->relinkFromp(keepp);
             for (V3GraphEdge* const ep : mergep->inEdges().unlinkable()) ep->relinkTop(keepp);
             VL_DO_DANGLING(mergep->unlinkDelete(&m_graph), mergep);
@@ -336,7 +366,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
                 vscp->varp()->setWrittenBySuspendable();
             }
             // Record the body for partitioning around the 'inact' region
-            if (!v3Global.usesZeroDelay()) continue;
+            if (!v3Global.usesZeroDelay() || vtxp->m_dispatch) continue;
             SuspendableCode code;
             code.m_reads.insert(vtxp->m_reads.begin(), vtxp->m_reads.end());
             code.m_writes.insert(vtxp->m_writes.begin(), vtxp->m_writes.end());
@@ -495,23 +525,28 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     }
     void visit(AstNodeCCall* const nodep) override {
         iterateChildrenConst(nodep);
-        if (m_inComb) {  // Walk the functions combinational logic calls for their reads
-            for (AstCFunc* const cfuncp : m_callTargetsp->getTargets(nodep)) {
+        const std::vector<AstCFunc*>& cfuncps = m_callTargetsp->getTargets(nodep);
+        // Walk the functions combinational logic calls for their reads, each list of them once
+        if (m_inComb && m_combTargetps.insert(&cfuncps).second) {
+            for (AstCFunc* const cfuncp : cfuncps) {
                 if (!cfuncp->isCoroutine() && m_combFuncps.insert(cfuncp).second) {
                     iterateChildrenConst(cfuncp);
                 }
             }
         }
         if (!m_vtxp) return;  // Not in suspendable code
-        // Add edges to all functions that may be called, including through virtual calls
-        for (AstCFunc* const cfuncp : m_callTargetsp->getTargets(nodep)) {
+        if (cfuncps.size() == 1) {
+            AstCFunc* const cfuncp = cfuncps.front();
             if (cfuncp->dpiImportWrapper()) {
                 m_vtxp->m_sideEffect = true;
                 m_vtxp->m_foreign = true;
                 if (cfuncp->dpiContext()) m_vtxp->m_contextDpi = true;
             }
             addEdge(recordBody(cfuncp));
+            return;
         }
+        // A virtual call, to any of several functions
+        addEdge(dispatchVertex(cfuncps));
     }
     void visit(AstNodeVarRef* nodep) override {
         // A function's own variable is read by that function only
@@ -563,6 +598,11 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         // Regular functions not called by any of the above are walked only to find their forks
         for (AstCFunc* const funcp : m_funcps) {
             if (!funcp->user1p()) iterateChildrenConst(funcp);
+        }
+        if (v3Global.opt.stats()) {
+            size_t nEdges = 0;
+            for (const V3GraphVertex& vtx : m_graph.vertices()) nEdges += vtx.outEdges().size();
+            V3Stats::addStat("Scheduling, Timing, call graph edges", nEdges);
         }
         // Contract each strongly connected component into a single vertex
         contractSCCs();
