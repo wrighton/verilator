@@ -160,6 +160,8 @@ public:
         count_cache.clear();
     }
     mutable std::map<std::string, int> count_cache;
+    // Count the elements again, as registered again, see countMatchingElements
+    void clearCounts() const { count_cache.clear(); }
     int countMatchingElements(const ArrayInfoMap& arr_vars, const std::string& base_name) const {
         if (VL_LIKELY(count_cache.find(base_name) != count_cache.end()))
             return count_cache[base_name];
@@ -2352,6 +2354,9 @@ public:
             if (it == m_arr_vars.end()) break;
             m_arr_vars.erase(it);
         }
+        // The elements registered next are counted again, see countMatchingElements
+        const auto it = m_vars.find(name);
+        if (it != m_vars.end()) it->second->clearCounts();
     }
 
     // Name a new solver constant for the constraints, as the element index of an array
