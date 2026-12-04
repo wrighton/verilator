@@ -979,9 +979,9 @@ trigger scheduler in the 'act' region, it is deferred to the delay
 scheduler instead. The 'react' region resumes these deferred coroutines
 (``VlDelayScheduler::resumeReactive()``). Likewise, an unmarked coroutine
 resumed by a program thread is deferred to the delay scheduler's queue for
-the current time, which the 'act' region resumes. A ``#0`` in a program
-thread, and the start of processes it forks, also go to the delay
-scheduler's Reactive queue, in order, approximating the Re-Inactive region.
+the current time, which the 'act' region resumes. The start of processes a
+program thread forks also goes to the delay scheduler's Reactive queue, in
+order.
 
 Program threads write variables after the triggers they awaited fired in
 'act', so the 'react' region also sets an extra "program threads resumed"
