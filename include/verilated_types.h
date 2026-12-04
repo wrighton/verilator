@@ -362,8 +362,21 @@ public:
     }
 
     ~VlProcess() {
-        if (m_parentp) m_parentp->detach(this);
-        if (t_currentp == this) t_currentp = m_parentp.get();
+        // Each process keeps its parent alive and chains of processes are as deep as forks nest,
+        // so the ancestors only this process keeps alive are released in a loop, as destroying
+        // them recursively could overflow the stack. Each leaves its parent before it is
+        // destroyed.
+        VlProcess* processp = this;
+        VlProcessRef parentp = std::move(m_parentp);
+        VlProcessRef heldp;  // Ancestor being released, alive until it has left its parent
+        while (true) {
+            if (parentp) parentp->detach(processp);
+            if (t_currentp == processp) t_currentp = parentp.get();
+            if (!parentp || parentp.use_count() != 1) break;
+            heldp = std::move(parentp);
+            parentp = std::move(heldp->m_parentp);
+            processp = heldp.get();
+        }
     }
 
     void attach(VlProcess* childp) { m_children.insert(childp); }
