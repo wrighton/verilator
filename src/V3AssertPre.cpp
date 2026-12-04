@@ -24,6 +24,8 @@
 
 #include "V3Assert.h"
 #include "V3Const.h"
+#include "V3Hasher.h"
+#include "V3Stats.h"
 #include "V3Timing.h"
 #include "V3UniqueNames.h"
 
@@ -99,6 +101,8 @@ private:
     AstIf* m_disableSeqIfp = nullptr;  // Used for handling disable iff in sequences
     AstPExpr* m_pexprp = nullptr;  // Last AstPExpr
     bool m_underCover = false;  // True if the enclosing assertion is a cover
+    bool m_negated = false;  // An s_until is under an odd number of property 'not'
+
     // Other:
     V3UniqueNames m_cycleDlyNames{"__VcycleDly"};  // Cycle delay counter name generator
     V3UniqueNames m_consRepNames{"__VconsRep"};  // Consecutive repetition counter name generator
@@ -107,6 +111,18 @@ private:
     V3UniqueNames m_disableCntNames{"__VdisableCnt"};  // Disable condition counter name generator
     V3UniqueNames m_blockNames{"__VassertBlock"};  // Names of blocks with temporaries
     V3UniqueNames m_activeNames{"__VassertsActive"};  // Active asserts map name generator
+    // Time of the last tick of each clock of an s_until in the module, by the process setting it,
+    // by its generate block, where its references resolve, and the hash of its clock
+    struct TickKeyHash final {
+        size_t operator()(const std::pair<const AstGenBlock*, uint32_t>& key) const {
+            return std::hash<const AstGenBlock*>{}(key.first) ^ key.second;
+        }
+    };
+    std::unordered_map<std::pair<const AstGenBlock*, uint32_t>,
+                       std::vector<std::pair<const AstSenTree*, AstVar*>>, TickKeyHash>
+        m_lastTickps;
+    size_t m_statTickProcs = 0;  // Processes keeping the time of the last tick of a clock
+    AstGenBlock* m_genBlockp = nullptr;  // Generate block under the module, if any
     V3UniqueNames m_drivenNames{"__VclockingDriven"};  // Clockvar drive flag name generator
     bool m_inAssign = false;  // True if in an AssignNode
     bool m_inAssignDlyLhs = false;  // True if in AssignDly's LHS
@@ -246,6 +262,29 @@ private:
         return new AstIf{flp, new AstNot{flp, isTriggeredp}, waitp};
     }
 
+    // Whether each tick of the clock is an edge of a signal, which a process on it sees
+    // before a $finish on that tick
+    static bool edgeClocked(const AstSenTree* sentreep) {
+        if (!sentreep->sensesp()) return false;
+        for (const AstSenItem* itemp = sentreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            if (!itemp->edgeType().anEdge()) return false;
+        }
+        return true;
+    }
+    // Add a process of an assertion to its generate block, where the hierarchical references of
+    // its clock resolve, else to the module
+    void addProcessp(AstNode* nodep) {
+        if (m_genBlockp) {
+            m_genBlockp->addItemsp(nodep);
+        } else {
+            m_modp->addStmtsp(nodep);
+        }
+    }
+    // The simulation time in the precision of the design, exactly
+    static AstTime* newPrecisionTimep(FileLine* flp) {
+        return new AstTime{flp, v3Global.rootp()->timeprecision()};
+    }
     AstSenTree* newSenTree(AstNode* nodep, AstSenTree* useTreep = nullptr,
                            AstNodeCoverOrAssert* cassertp = nullptr) {
         // Create sentree based on clocked or default clock
@@ -944,6 +983,26 @@ private:
         sizep->dtypep(refp->findBasicDType(VBasicDTypeKwd::UINT32));
         return sizep;
     }
+    void visit(AstLogNot* nodep) override {
+        // An s_until under property 'not's takes their polarity into its pass and fail
+        bool negated = false;
+        AstNodeExpr* operandp = nodep;
+        while (const AstLogNot* const notp = VN_CAST(operandp, LogNot)) {
+            if (!notp->fromProperty()) break;
+            negated = !negated;
+            operandp = notp->lhsp();
+        }
+        const AstUntil* const untilp = VN_CAST(operandp, Until);
+        if (!untilp || !untilp->isStrong()) {
+            iterateChildren(nodep);
+            return;
+        }
+        nodep->replaceWith(operandp->unlinkFrBack());
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        VL_RESTORER(m_negated);
+        m_negated = negated;
+        iterate(operandp);
+    }
     void visit(AstEventually* nodep) override {
         if (v3Global.opt.timing().isSetFalse() || !v3Global.opt.timing().isSetTrue()) {
             nodep->v3warn(E_NOTIMING, nodep->verilogKwd() << " requires --timing");
@@ -997,8 +1056,9 @@ private:
         AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
         bodyp->addStmtsp(incrementp);
         bodyp->addStmtsp(loopp);
-        bodyp->addStmtsp(clausep);
+        // Decided before its action runs, which may wait past the end of simulation
         bodyp->addStmtsp(deletep);
+        bodyp->addStmtsp(clausep);
 
         // Validate assertion condition for each active assert
         AstVar* const activeCountp = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertCount",
@@ -1447,6 +1507,8 @@ private:
             // p s_until q / p s_until_with q: q must eventually be true. Until then, p must
             // be true on every sampled tick. For s_until, check q first: when q is true on
             // this tick, p is not required. For s_until_with, p must be true on the q tick too.
+            // A 'not' of it passes where it fails and fails where it passes (16.12.3)
+            const bool negated = m_negated;
             AstNodeExpr* const rawLhsp = nodep->lhsp()->unlinkFrBack();
             AstNodeExpr* const rawRhsp = nodep->rhsp()->unlinkFrBack();
             AstSampled* const lhsp = new AstSampled{flp, rawLhsp, rawLhsp->dtypep(), true};
@@ -1461,6 +1523,41 @@ private:
                                                nodep->findBasicDType(VBasicDTypeKwd::UINT32)};
             activep->lifetime(VLifetime::STATIC_EXPLICIT);
             m_modp->addStmtsp(activep);
+            // The time of the last tick, which a $finish on that tick ends the simulation
+            // before the attempts waiting for it check. A process on the clock sees such a tick
+            // first only of the edge of a signal; on another clock, as of an event, a pending
+            // attempt is decided at the end by the values sampled there.
+            AstSenTree* const clockp = newSenTree(nodep);
+            AstVar* tickp = nullptr;
+            if (!edgeClocked(clockp)) {
+                VL_DO_DANGLING(clockp->deleteTree(), clockp);
+            } else {
+                // Of a clock of the same name in the same generate block, of the same variables
+                std::vector<std::pair<const AstSenTree*, AstVar*>>& tickps
+                    = m_lastTickps[{m_genBlockp, V3Hasher::uncachedHash(clockp).value()}];
+                for (const auto& itr : tickps) {
+                    if (itr.first->sameTree(clockp)) {
+                        tickp = itr.second;
+                        break;
+                    }
+                }
+                if (tickp) {
+                    VL_DO_DANGLING(clockp->deleteTree(), clockp);
+                } else {
+                    // In the time precision of the design, which a $finish within a time unit
+                    // does not round onto
+                    tickp = new AstVar{flp, VVarType::MODULETEMP, activep->name() + "__Vtick",
+                                       nodep->findUInt64DType()};
+                    tickp->lifetime(VLifetime::STATIC_EXPLICIT);
+                    m_modp->addStmtsp(tickp);
+                    addProcessp(
+                        new AstAlways{flp, VAlwaysKwd::ALWAYS, clockp,
+                                      new AstAssign{flp, new AstVarRef{flp, tickp, VAccess::WRITE},
+                                                    newPrecisionTimep(flp)}});
+                    tickps.emplace_back(clockp, tickp);
+                    ++m_statTickProcs;
+                }
+            }
 
             AstVar* const donep
                 = new AstVar{flp, VVarType::BLOCKTEMP, "__VassertDone", nodep->findBitDType()};
@@ -1477,9 +1574,10 @@ private:
             loopp->addStmtsp(new AstLoopTest{
                 flp, loopp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}});
             {
-                AstNodeStmt* const passp = new AstPExprClause{flp};
-                passp->addNext(decrementVarp);
+                // Decided before its action runs, which may still wait at the end
+                AstNodeStmt* const passp = decrementVarp;
                 passp->addNext(setDone());
+                passp->addNext(new AstPExprClause{flp, !negated});
                 AstNodeExpr* passCondp = rhsp;
                 if (nodep->isOverlapping()) {
                     passCondp = new AstLogAnd{flp, lhsp->cloneTreePure(false), passCondp};
@@ -1487,9 +1585,9 @@ private:
                 loopp->addStmtsp(new AstIf{flp, passCondp, passp});
             }
             {
-                AstNodeStmt* const failp = new AstPExprClause{flp, false};
-                failp->addNext(decrementVarp->cloneTree(false));
+                AstNodeStmt* const failp = decrementVarp->cloneTree(false);
                 failp->addNext(setDone());
+                failp->addNext(new AstPExprClause{flp, negated});
                 loopp->addStmtsp(new AstIf{
                     flp,
                     new AstLogAnd{flp,
@@ -1497,10 +1595,11 @@ private:
                                   new AstLogNot{flp, lhsp}},
                     failp});
             }
-            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1}, false};
-            delayp->timeunit(m_modp->timeunit());
-            loopp->addStmtsp(new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}, delayp});
+            // Until the next clock tick, whose sampled values are checked next
+            // (IEEE 1800-2023 16.12.12)
+            loopp->addStmtsp(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}},
+                          new AstEventControl{flp, newSenTree(nodep), nullptr}});
 
             // Main assertion block
             AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
@@ -1527,8 +1626,19 @@ private:
                 new AstLoopTest{flp, finalLoopp,
                                 new AstNeq{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
                                            new AstConst{flp, 0}}});
-            finalLoopp->addStmtsp(new AstIf{flp, finalCondp, new AstPExprClause{flp},
-                                            new AstPExprClause{flp, false}});
+            // An attempt pending at the end passes there only on a tick at the end, by its
+            // sampled values, as no later tick lets its right operand hold
+            // (IEEE 1800-2023 16.12.12, F.5.3)
+            AstNodeExpr* const passEndp
+                = tickp ? new AstLogAnd{flp,
+                                        new AstEq{flp, new AstVarRef{flp, tickp, VAccess::READ},
+                                                  newPrecisionTimep(flp)},
+                                        finalCondp}
+                  // A cover is not covered by values not sampled on a tick (16.14.3)
+                  : m_underCover ? new AstConst{flp, AstConst::BitFalse{}}
+                                 : finalCondp;
+            finalLoopp->addStmtsp(new AstIf{flp, passEndp, new AstPExprClause{flp, !negated},
+                                            new AstPExprClause{flp, negated}});
             finalLoopp->addStmtsp(
                 new AstAssign{flp, new AstVarRef{flp, activeCountp, VAccess::WRITE},
                               new AstSub{flp, new AstVarRef{flp, activeCountp, VAccess::READ},
@@ -1706,12 +1816,17 @@ private:
             m_defaultClkEvtVarp = nullptr;
         }
         m_defaultDisablep = nodep->defaultDisablep();
+        VL_RESTORER_CLEAR(m_lastTickps);
+        VL_RESTORER(m_genBlockp);
         m_modp = nodep;
+        m_genBlockp = nullptr;
         iterateChildren(nodep);
     }
     void visit(AstGenBlock* nodep) override {
         VL_RESTORER(m_defaultDisablep);
+        VL_RESTORER(m_genBlockp);
         m_defaultDisablep = nodep->defaultDisablep();
+        m_genBlockp = nodep;
         iterateChildren(nodep);
     }
     // Property and sequence declarations are removed here, after V3Undriven, which lints the
@@ -1746,7 +1861,9 @@ public:
             }
         }
     }
-    ~AssertPreVisitor() override = default;
+    ~AssertPreVisitor() override {
+        V3Stats::addStatSum("Assertions, s_until last tick processes", m_statTickProcs);
+    }
 };
 
 //######################################################################
