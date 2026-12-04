@@ -80,16 +80,34 @@ class StateSizes;
   }
 endclass
 
+// Rows of arrays the solve does not randomize, of any kind, at state indices
+class StateRows;
+  int db[int][$];
+  int qq[$][$];
+  rand int x;
+  function new();
+    db[5] = '{3, 5, 7};
+    qq = '{'{1, 2}, '{4, 6}};
+  endfunction
+  constraint c {
+    x inside {[0 : 9]};
+    db[5].sum() with (int'(item == x)) == 0;
+    qq[$].sum() with (int'(item == x)) == 0;
+  }
+endclass
+
 module t;
   initial begin
     RowSums r;
     QueueRows q;
     StateSizes s;
+    StateRows st;
     int randomize_result;
     int sum;
     r = new;
     q = new;
     s = new;
+    st = new;
     repeat (10) begin
       randomize_result = r.randomize();
       `checkd(randomize_result, 1);
@@ -129,6 +147,10 @@ module t;
       `checkd(s.d[0][0] + s.d[0][1], 10);
       `checkd(s.d[1][0] + s.d[1][1] + s.d[1][2], 20);
       `checkd(s.d[1][0], 7);
+
+      randomize_result = st.randomize();
+      `checkd(randomize_result, 1);
+      if (!(st.x inside {0, 1, 2, 8, 9})) `stop;
     end
     $write("*-* All Finished *-*\n");
     $finish;
