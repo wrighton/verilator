@@ -2190,12 +2190,23 @@ bool VlRandomizerState::isFrozenVar(const std::string& name, const VlRandomVar& 
     }
     // Struct/nested members are disabled via m_disabledVars.
     // They have no randModeIdx of their own.
-    return m_disabledVars.count(name) != 0;
+    return m_disabledVars.count(name) != 0 || m_unnamedMembers.count(name) != 0;
+}
+
+// A member of a struct with no rand or randc member is solved when a constraint names it,
+// but is registered with the solver for every variable of its struct type; so a member no
+// constraint of this randomizer names, by its id, is state in its solve
+void VlRandomizerState::findUnnamedMembers() {
+    m_unnamedMembers.clear();
+    for (const auto& pair : m_nonRandMembers) {
+        if (!m_namedMemberIds.count(pair.second)) m_unnamedMembers.insert(pair.first);
+    }
 }
 
 bool VlRandomizerState::hasFrozenVar() const {
     // A disabled var may be another class's static, with no rand_mode in this class
-    const bool mayBeFrozen = m_randmodep || m_static_randmodep || !m_disabledVars.empty();
+    const bool mayBeFrozen = m_randmodep || m_static_randmodep || !m_disabledVars.empty()
+                             || !m_unnamedMembers.empty();
     if (!mayBeFrozen) return false;
     for (const auto& var : m_vars) {
         if (isFrozenVar(var.first, *var.second)) return true;
@@ -2908,6 +2919,7 @@ bool VlRandomizerState::nextRandomize(VlRNGReseeds& rngr, bool checkOnly, const 
 bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool sizeSolve) {
     // The final solve after a solve of sizes, which pins them
     const bool sizesSolved = m_sizeSolved;
+    findUnnamedMembers();
     if (VL_UNLIKELY(failed())) {
         // Each constraint failing so is warned of once
         if (!m_failWarned && s_warnedAt.add(m_failFilename, m_failLinenum)) {
@@ -6490,8 +6502,8 @@ bool VlRandomizerState::parseModel(std::istream& is, size_t requested,
                 = m_staticVars.count(name) ? m_static_randmodep : m_randmodep;
             skipped = modep && !modep->at(varr.randModeIdx());
         }
-        skipped
-            = skipped || m_disabledVars.count(name) || (m_sizeSolve && !m_sizeVars.count(name));
+        skipped = skipped || m_disabledVars.count(name) || m_unnamedMembers.count(name)
+                  || (m_sizeSolve && !m_sizeVars.count(name));
         // An array asked whole (see applyModel): each element registered, from the stores
         if (wholep && wholep->count(name) && indices.empty()) {
             std::unordered_map<IData, std::string> stores;
@@ -7269,6 +7281,9 @@ void VlRandomizerState::clearAll() {
     clearConstraints();
     m_vars.clear();
     m_freeBits.clear();
+    m_nonRandMembers.clear();
+    m_namedMemberIds.clear();
+    m_unnamedMembers.clear();
     m_enumDomains.clear();
     m_randcVarNames.clear();
     m_randcUsedValues.clear();
