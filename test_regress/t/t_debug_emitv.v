@@ -861,6 +861,12 @@ module t (/*AUTOARG*/
   program p_nested;
     initial $display("nested");
   endprogram
+
+  // Typedef of an anonymous unpacked struct with an unpacked dimension
+  typedef struct {
+    logic [3:0] a;
+  } uarr_t[2];
+  uarr_t uarr;
 endmodule
 
 module param_mod #(
