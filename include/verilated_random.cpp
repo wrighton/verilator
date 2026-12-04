@@ -1115,7 +1115,7 @@ void VlRandomizeCall::jointEnd(bool ok) VL_MT_SAFE {
 }
 void VlRandomizeCall::badMemberCall() VL_MT_SAFE {
     VL_FATAL_MT(__FILE__, __LINE__, "",
-                "Internal Error: randomize() entered with a member call flag left set");
+                "Internal Error: randomize() entered with a call origin left set");
     VL_UNREACHABLE;
 }
 void VlRandomizeCall::badExit() VL_MT_SAFE {
