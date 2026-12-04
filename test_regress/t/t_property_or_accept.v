@@ -13,8 +13,9 @@
 // 1800-2023 16.12.4), and the acceptance of the accept_on is a success of its operand (16.12.14).
 // Each tick's failures, and passes, are checked against a model of each attempt, also under 'not
 // not', which is its operand (16.12.3), and of a reject_on: the pass action runs once for each
-// attempt passing (16.14.1). With an accept_on under another abort, with a pass action, or negated, it is
-// unsupported, see t_property_or_accept_unsup.
+// attempt passing (16.14.1). With an accept_on under another abort, with a pass action, or
+// negated, it is unsupported, see t_property_or_accept_unsup, unless each attempt is decided on
+// its first tick, see t_property_or_abort_nest.
 module t (
     input clk
 );
