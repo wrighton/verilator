@@ -2046,6 +2046,15 @@ module escapes;
     endcovergroup
     \cg.g  \cg.i ;
     \cg.i  = new();
+    typedef struct {
+        logic [3:0]  a;
+    } uarr_t[0:1];
+    typedef struct {
+        logic [3:0]  a;
+    } __typeimpmod1;
+    struct {
+        logic [3:0]  a;
+    } uarr[0:1];
 endmodule
 package p;
     logic pkgvar;
