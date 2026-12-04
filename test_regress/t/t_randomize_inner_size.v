@@ -483,6 +483,38 @@ class SiblingForms;
   }
 endclass
 
+typedef int unsigned uint_row_t[];
+
+// Sizes of elements at constant and state indices, not a foreach's
+class ConstIndex;
+  rand uint_row_t m[3];
+  int cap = 12;
+  bit big = 1;
+  constraint c {
+    foreach (m[f]) m[f].size() >= 10;
+    m[0].size() <= cap;
+    if (big) m[2].size() == 11;
+    else m[2].size() == 10;
+    m[1].size() <= m[0].size();
+    foreach (m[f, j]) m[f][j] < 128;
+  }
+endclass
+
+// Of a dynamic array: the other elements keep their sizes; past its end, an element's size is
+// that of a nonexistent element, 0
+class ConstIndexDyn;
+  rand bit [7:0] q[][];
+  bit [1:0] k = 2;  // Narrower than an index of the sizes
+  int mode;
+  constraint c {
+    q.size() == 4;
+    q[1].size() == 4;
+    q[k].size() == q[1].size() + 1;
+    if (mode == 1) q[5].size() == 2;
+    if (mode == 2) q[5].size() == 0;
+  }
+endclass
+
 module t;
   initial begin
     automatic Sizes s = new;
@@ -949,6 +981,35 @@ module t;
       `checkd(sf.e[0].size(), 1);
       `checkd(sf.e[1].size(), 2);
     end
+  end
+
+  initial begin
+    automatic ConstIndex ci = new;
+    automatic ConstIndexDyn cd = new;
+    int ok;
+    repeat (5) begin
+      ok = ci.randomize();
+      `checkd(ok, 1);
+      foreach (ci.m[f]) if (ci.m[f].size() < 10) `stop;
+      if (ci.m[0].size() > 12) `stop;
+      `checkd(ci.m[2].size(), 11);
+      if (ci.m[1].size() > ci.m[0].size()) `stop;
+    end
+    cd.q = new[4];
+    cd.q[0] = new[7];
+    cd.q[3] = new[2];
+    ok = cd.randomize();
+    `checkd(ok, 1);
+    `checkd(cd.q[0].size(), 7);
+    `checkd(cd.q[1].size(), 4);
+    `checkd(cd.q[2].size(), 5);
+    `checkd(cd.q[3].size(), 2);
+    cd.mode = 1;
+    ok = cd.randomize();
+    `checkd(ok, 0);
+    cd.mode = 2;
+    ok = cd.randomize();
+    `checkd(ok, 1);
   end
 
   initial begin
