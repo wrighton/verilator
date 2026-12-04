@@ -440,6 +440,8 @@ class ParamProcessor final {
     // template as the specialization of a reference giving it no values folds the values and
     // types of its parameters in place
     std::unordered_map<const AstNode*, AstNode*> m_writtenParams;
+    // Whether the defaults as written of a module's or class's parameters are circular somewhere
+    std::unordered_map<const AstNodeModule*, bool> m_defaultsCircular;
     // What is known of the parameters of the module a reference names, for all its pins, so is
     // found once for it: whether each kept parameter reads one that differs (see
     // readsChangedParam), and a pin with the value of each declared with a type (see
@@ -3012,59 +3014,163 @@ private:
         UASSERT(paramspMap.empty(), "Not every generic interface implicit param is used");
     }
 
-    // Return a new pin with a class type parameter's default type, or nullptr if not known here
-    static AstPin*
-    newDefaultTypePinp(AstNodeDType* defaultp, int pinNum,
-                       const std::unordered_map<const AstNode*, AstPin*>& paramPins) {
-        // References to parameters of the class are replaced by their values, as a default can
-        // depend on earlier parameters (IEEE 1800-2023 6.20.1). A value parameter without a pin
-        // has its default, if a constant, so that a reference giving it no value names the
-        // specialization one giving its default does. The result is nullptr if a referenced
-        // parameter has no value here.
-        // Each reference in defaultp, with the node it references
-        std::vector<std::pair<const AstNode*, const AstNode*>> refs;
-        defaultp->foreach(
-            [&](const AstRefDType* refp) { refs.emplace_back(refp, refp->refDTypep()); });
-        defaultp->foreach([&](const AstVarRef* refp) { refs.emplace_back(refp, refp->varp()); });
-        std::vector<const AstNode*> refps;  // References to parameters of the class
-        std::vector<AstNode*> valueps;  // Value of each of refps
-        for (size_t i = 0; i < refs.size(); ++i) {
-            const AstNode* const paramp = refs[i].second;
-            if (!paramPins.count(paramp)) {
+    // The default of value or type parameter 'paramp' as written, or nullptr if none
+    AstNode* writtenDefaultOfp(const AstNode* paramp) const {
+        const auto it = m_writtenParams.find(paramp);
+        const AstNode* const writtenp = it == m_writtenParams.end() ? paramp : it->second;
+        if (const AstVar* const varp = VN_CAST(writtenp, Var)) return varp->valuep();
+        const AstParamTypeDType* const typep = VN_CAST(writtenp, ParamTypeDType);
+        const AstRequireDType* const reqDtp
+            = typep ? VN_CAST(typep->getChildDTypep(), RequireDType) : nullptr;
+        return reqDtp ? reqDtp->subDTypep() : nullptr;
+    }
+    // Whether a default reached from parameter 'paramp' of 'modp', following the defaults as
+    // written, is circular. 'statesr' is false for a parameter being followed, true for one done.
+    bool defaultCircularFrom(const AstNode* paramp, const AstNodeModule* modp,
+                             std::unordered_map<const AstNode*, bool>& statesr) const {
+        const auto pair = statesr.emplace(paramp, false);
+        if (!pair.second) return !pair.first->second;
+        // Each parameter of 'modp' the default reads
+        std::vector<const AstNode*> readps;
+        if (const AstNode* const defaultp = writtenDefaultOfp(paramp)) {
+            defaultp->foreach([&](const AstNode* np) {
+                const AstNode* readp = nullptr;
+                if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                    readp = refp->refDTypep();
+                } else if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                    readp = refp->varp();
+                }
+                if (readp && readp->aboveLoopp() == modp
+                    && (VN_IS(readp, ParamTypeDType) || VN_IS(readp, Var))) {
+                    readps.push_back(readp);
+                }
+            });
+        }
+        for (const AstNode* const readp : readps) {
+            if (defaultCircularFrom(readp, modp, statesr)) return true;
+        }
+        statesr.find(paramp)->second = true;
+        return false;
+    }
+    // Whether the defaults as written of the parameters of 'modp' are circular somewhere
+    bool defaultsCircular(const AstNodeModule* modp) {
+        const auto it = m_defaultsCircular.find(modp);
+        if (it != m_defaultsCircular.end()) return it->second;
+        std::unordered_map<const AstNode*, bool> states;
+        bool circular = false;
+        for (const AstNode* stmtp = modp->stmtsp(); stmtp && !circular; stmtp = stmtp->nextp()) {
+            const AstParamTypeDType* const typep = VN_CAST(stmtp, ParamTypeDType);
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if ((typep && typep->isGParam()) || (varp && varp->isGParam())) {
+                circular = defaultCircularFrom(stmtp, modp, states);
+            }
+        }
+        m_defaultsCircular.emplace(modp, circular);
+        return circular;
+    }
+    // The values, as of one reference, of parameters of a class without a pin there
+    struct DefaultValues final {
+        // Each parameter's value from unpinnedValuep, nullptr if not known here
+        std::unordered_map<const AstNode*, AstNode*> m_valueps;
+        std::vector<AstNode*> m_ownedps;  // The values made, to delete
+        DefaultValues() = default;
+        ~DefaultValues() {
+            for (AstNode* const nodep : m_ownedps) nodep->deleteTree();
+        }
+        VL_UNCOPYABLE(DefaultValues);
+    };
+    // The value of parameter 'paramp' of a class, which has no pin in 'paramPins': its default as
+    // written, its references replaced the same way, and folded if a constant, or nullptr if
+    // not known here. It is made once per reference, as defaults can read another many times.
+    AstNode* unpinnedValuep(AstNode* paramp,
+                            const std::unordered_map<const AstNode*, AstPin*>& paramPins,
+                            DefaultValues& valuesr) {
+        const auto it = valuesr.m_valueps.find(paramp);
+        if (it != valuesr.m_valueps.end()) return it->second;
+        AstNodeModule* const modp = VN_AS(paramp->aboveLoopp(), NodeModule);
+        AstNode* valuep = nullptr;
+        if (defaultsCircular(modp)) {
+            // Circular defaults are left for the class to report, so take only a constant
+            // default, as before
+            AstVar* const varp = VN_CAST(paramp, Var);
+            if (varp && VN_IS(varp->valuep(), Const)) valuep = varp->valuep();
+        } else if (AstNode* const writtenp = writtenDefaultOfp(paramp)) {
+            // Under a pin, so that a reference at its root can be replaced
+            AstPin* const holderp
+                = new AstPin{writtenp->fileline(), 0, "", writtenp->cloneTree(false)};
+            if (replaceParamRefs(holderp, paramPins, valuesr)) {
+                valuep = holderp->exprp()->unlinkFrBack();
+                AstVar* const varp = VN_CAST(paramp, Var);
+                if (AstConst* const constp
+                    = varp ? newWidthedParamValue(writtenParamp(varp), valuep, nullptr, modp)
+                           : nullptr) {
+                    VL_DO_DANGLING(valuep->deleteTree(), valuep);
+                    valuep = constp;
+                }
+                valuesr.m_ownedps.push_back(valuep);
+            }
+            VL_DO_DANGLING(holderp->deleteTree(), holderp);
+        }
+        valuesr.m_valueps.emplace(paramp, valuep);
+        return valuep;
+    }
+    // Replace each reference under 'nodep' to a parameter of the class, the keys of 'paramPins',
+    // by its value: its pin's, or else from unpinnedValuep. Return false if a referenced
+    // parameter has no value here.
+    bool replaceParamRefs(AstNode* nodep,
+                          const std::unordered_map<const AstNode*, AstPin*>& paramPins,
+                          DefaultValues& valuesr) {
+        // Each reference to a parameter of the class, with its parameter, in tree order
+        std::vector<std::pair<AstNode*, AstNode*>> refs;
+        bool known = true;
+        nodep->foreach([&](AstNode* np) {
+            AstNode* paramp = nullptr;
+            if (AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                paramp = refp->refDTypep();
+            } else if (AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                paramp = refp->varp();
+            }
+            if (!paramp) return;
+            if (paramPins.count(paramp)) {
+                refs.emplace_back(np, paramp);
+            } else if (VN_IS(paramp, ParamTypeDType) && !VN_IS(paramp->aboveLoopp(), Package)) {
                 // A type parameter of an enclosing module or class only has a value where the
                 // default is declared, so such a default is left for the specialization to
                 // resolve. A package's type parameter has the same value everywhere.
-                if (VN_IS(paramp, ParamTypeDType) && !VN_IS(paramp->aboveLoopp(), Package)) {
-                    return nullptr;
-                }
-                continue;
+                known = false;
             }
-            const AstPin* const valuePinp = paramPins.at(paramp);
-            if (!valuePinp) {
-                const AstVar* const varp = VN_CAST(paramp, Var);
-                if (!varp || !VN_IS(varp->valuep(), Const)) return nullptr;
-                refps.push_back(refs[i].first);
-                valueps.push_back(varp->valuep());
-                continue;
-            }
+        });
+        // Replace in reverse, so a reference is replaced before one it is under
+        for (auto it = refs.rbegin(); known && it != refs.rend(); ++it) {
+            AstNode* const paramp = it->second;
+            AstPin* const valuePinp = paramPins.at(paramp);
+            AstNode* const valuep
+                = valuePinp ? valuePinp->exprp() : unpinnedValuep(paramp, paramPins, valuesr);
             // A type given for a value parameter, or the reverse, is reported when the pin is
             // applied, so leave the default to the specialization
-            if (VN_IS(valuePinp->exprp(), NodeDType) != VN_IS(paramp, ParamTypeDType)) {
-                return nullptr;
+            if (!valuep || VN_IS(valuep, NodeDType) != VN_IS(paramp, ParamTypeDType)) {
+                known = false;
+                break;
             }
-            refps.push_back(refs[i].first);
-            valueps.push_back(valuePinp->exprp());
+            it->first->replaceWith(valuep->cloneTree(false));
+            VL_DO_DANGLING(it->first->deleteTree(), it->first);
         }
+        return known;
+    }
+    // Return a new pin with a class type parameter's default type, or nullptr if not known here
+    AstPin* newDefaultTypePinp(AstNodeDType* defaultp, int pinNum,
+                               const std::unordered_map<const AstNode*, AstPin*>& paramPins) {
+        // References to parameters of the class are replaced by their values, as a default can
+        // depend on earlier parameters (IEEE 1800-2023 6.20.1). A parameter without a pin has
+        // its default as written, so that a reference giving it no value names the
+        // specialization one giving its default does.
         AstPin* const pinp
             = new AstPin{defaultp->fileline(), pinNum, "__paramNumber" + cvtToStr(pinNum),
                          defaultp->cloneTree(false)};
-        std::vector<AstNode*> clonedRefps;
-        for (const AstNode* const refp : refps) clonedRefps.push_back(refp->clonep());
-        for (size_t i = 0; i < clonedRefps.size(); ++i) {
-            clonedRefps[i]->replaceWith(valueps[i]->cloneTree(false));
-            VL_DO_DANGLING(clonedRefps[i]->deleteTree(), clonedRefps[i]);
-        }
-        return pinp;
+        DefaultValues values;
+        if (replaceParamRefs(pinp, paramPins, values)) return pinp;
+        VL_DO_DANGLING(pinp->deleteTree(), pinp);
+        return nullptr;
     }
 
     // Give a class reference a pin for each default type; return true if it gives no value
