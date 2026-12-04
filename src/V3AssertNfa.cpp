@@ -12034,6 +12034,18 @@ class AssertNfaVisitor final : public VNVisitor {
                              || (delayp && delayp->isRangeDelay()) || (minp && minp->isZero());
                   });
     }
+    // True if an implication's antecedent has a consecutive repetition of a boolean with no
+    // maximum count and a nonzero minimum, as `a[+]`, whose matches the threads of all the
+    // attempts in the repetition share in the merged automaton, so that attempts failing on
+    // one tick fail once
+    static bool unboundedRepAntecedent(const PropertyParts& parts) {
+        return parts.hasImplication && !parts.isFollowedBy
+               && parts.triggerExprp->exists([](const AstSConsRep* repp) {
+                      const AstConst* const minp = VN_CAST(repp->countp(), Const);
+                      return repp->unbounded() && !(minp && minp->isZero())
+                             && !repp->exprp()->isMultiCycleSva();
+                  });
+    }
     // True if the sequence nodep may have an empty match (IEEE 1800-2023 16.9.2.1), where
     // `empty ##0 s` and `s ##0 empty` never match, and `empty ##1 empty` is empty; true for an
     // operator it does not know
@@ -12955,7 +12967,12 @@ class AssertNfaVisitor final : public VNVisitor {
                   || needsAttemptGroups(groupParts, groupBodyp,
                                         assertAssertp && assertAssertp->passsp(),
                                         coverp != nullptr, assertAssertp != nullptr));
-        const bool grouped = groupsPicked
+        // Attempt groups count the failures of each attempt of an antecedent of a repetition
+        // with no maximum count (IEEE 1800-2023 16.12.7, 16.14.1); the merged automaton still
+        // lowers what they refuse, as before
+        const bool groupsCount = !groupsPicked && (!negated || groupsNegate(parts))
+                                 && !propertyControlp && unboundedRepAntecedent(groupParts);
+        const bool grouped = (groupsPicked || groupsCount)
                              && lowerAttemptGroups(assertp, groupParts, groupBodyp, senTreep,
                                                    disableExprp, negated);
         if (flatTriggerp) VL_DO_DANGLING(flatTriggerp->deleteTree(), flatTriggerp);
