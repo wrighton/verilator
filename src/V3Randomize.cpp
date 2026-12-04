@@ -883,9 +883,10 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstWith* nodep) override {
         VL_RESTORER(m_withp);
         m_withp = nodep;
+        // Still in the std::randomize() 'with' after the 'with' of an array method in it
+        VL_RESTORER(m_inStdWith);
         if (m_stdRandCallp && nodep == m_stdRandCallp->withp()) m_inStdWith = true;
         iterateChildrenConst(nodep);
-        m_inStdWith = false;
     }
 
     void visit(AstNodeExpr* nodep) override {
