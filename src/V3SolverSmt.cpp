@@ -755,6 +755,13 @@ class ConstraintExprVisitor final : public VNVisitor {
         return preamblep;
     }
 
+    // Whether array exprp is selected by an index depending on a random variable, so which
+    // array it is is not known before solving
+    static bool randSelectedArray(const AstNodeExpr* exprp) {
+        return exprp->exists(
+            [](const AstNodeSel* selp) { return selp->bitp() && selp->bitp()->user1(); });
+    }
+
     // Constraint text over the elements of an array is built at run time, by a loop
     // appending to a string variable.
 
@@ -792,13 +799,20 @@ class ConstraintExprVisitor final : public VNVisitor {
                            appliedp};
     }
     // The text 'resultp', after 'foreachp' built it in 'varp', starting from 'init'
+    // (counting its terms in 'countVarp' if not nullptr)
     AstSFormatF* newTextBuildp(FileLine* flp, AstVar* varp, const std::string& init,
-                               AstForeach* foreachp, AstNodeExpr* resultp) {
+                               AstForeach* foreachp, AstNodeExpr* resultp,
+                               AstVar* countVarp = nullptr) {
         AstBegin* const blockp
             = new AstBegin{flp, m_uniqueNames.get("__VrandBlock"), nullptr, true};
         blockp->addDeclsp(varp);
         blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, varp, VAccess::WRITE},
                                         new AstConst{flp, AstConst::String{}, init}});
+        if (countVarp) {
+            blockp->addDeclsp(countVarp);
+            blockp->addStmtsp(new AstAssign{flp, new AstVarRef{flp, countVarp, VAccess::WRITE},
+                                            new AstConst{flp, 0}});
+        }
         blockp->addStmtsp(foreachp);
         return new AstSFormatF{flp, "%s", false, new AstExprStmt{flp, blockp, resultp}};
     }
@@ -2641,6 +2655,50 @@ class ConstraintExprVisitor final : public VNVisitor {
             nodep->replaceWith(newTextBuildp(fl, textVarp, "",
                                              new AstForeach{fl, headerp, appendp},
                                              newTextApplyp(fl, textVarp, "bvor", "#b0")));
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
+
+        const AstAssocArrayDType* const existsDtp
+            = nodep->method() == VCMethod::ASSOC_EXISTS
+                  ? VN_CAST(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType)
+                  : nullptr;
+        if (existsDtp && existsDtp->keyDTypep()->skipRefp()->isIntegralOrPacked()
+            && !randSelectedArray(nodep->fromp())) {
+            // A random key exists if it equals one of the keys the array has (IEEE 1800-2023
+            // 7.9.3); randomization makes no keys (18.4), so they are the ones it has now
+            AstVar* const keyVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vexists", existsDtp->keyDTypep()};
+            AstForeachHeader* const headerp
+                = new AstForeachHeader{fl, nodep->fromp()->unlinkFrBack(), keyVarp};
+            // One Bool term per key, as a disjunction of them solves in time linear in their
+            // number, unlike a 'bvor' of 1-bit terms
+            AstSFormatF* const termp = new AstSFormatF{
+                fl, "(= %s %s)", false,
+                VN_AS(iterateSubtreeReturnEdits(new AstVarRef{fl, keyVarp, VAccess::READ}),
+                      NodeExpr)};
+            termp->addExprsp(
+                VN_AS(iterateSubtreeReturnEdits(nodep->pinsp()->unlinkFrBack()), NodeExpr));
+            AstVar* const textVarp = newTextVarp(nodep);
+            AstVar* const countVarp
+                = new AstVar{fl, VVarType::BLOCKTEMP, "__Vterms", nodep->findIntDType()};
+            countVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+            AstNodeStmt* const appendp = newTermAppendp(fl, textVarp, termp);
+            appendp->addNext(new AstAssign{
+                fl, new AstVarRef{fl, countVarp, VAccess::WRITE},
+                new AstAdd{fl, new AstConst{fl, 1}, new AstVarRef{fl, countVarp, VAccess::READ}}});
+            // A single key's term alone, as an SMT-LIB 'or' takes at least two
+            AstNodeExpr* const resultp = new AstCond{
+                fl,
+                new AstEq{fl, new AstVarRef{fl, countVarp, VAccess::READ}, new AstConst{fl, 1}},
+                new AstVarRef{fl, textVarp, VAccess::READ},
+                newTextApplyp(fl, textVarp, "or", "false")};
+            AstSFormatF* const newp = newTextBuildp(
+                fl, textVarp, "", new AstForeach{fl, headerp, appendp}, resultp, countVarp);
+            // exists() returns an int
+            nodep->replaceWith(new AstSFormatF{
+                fl, "((_ zero_extend " + cvtToStr(nodep->width() - 1) + ") (__Vbv %s))", false,
+                newp});
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
