@@ -58,6 +58,8 @@ module t (
   else f_within <= f_within + 1;
 
   final begin
+    // The counts are over all the clocked cycles
+    `checkd(cyc, 100);
     // TODO need better non-zero test
     `checkd(f_fix, 0);
     `checkd(f_dis, 0);
