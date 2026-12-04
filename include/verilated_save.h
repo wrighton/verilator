@@ -362,7 +362,7 @@ VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhs
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 VerilatedSerialize& operator<<(VerilatedSerialize& os,
                                VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
-    os << rhs.atDefault();
+    rhs.saveDefaults(os);
     const uint32_t len = rhs.size();
     os << len;
     for (const auto& i : rhs) {
@@ -375,7 +375,7 @@ VerilatedSerialize& operator<<(VerilatedSerialize& os,
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os,
                                  VlAssocArray<T_Key, T_Value, T_KeyLess>& rhs) {
-    os >> rhs.atDefault();
+    rhs.restoreDefaults(os);
     uint32_t len = 0;
     os >> len;
     rhs.clear();
