@@ -48,4 +48,8 @@
                                               : ... note: In instance 't'
   134 |       dpii_inv_u12(du70, qu70);
       |       ^~~~~~~~~~~~
+%Warning-WIDTHTRUNC: t/t_func_wide_out.v:183:20: Operator TASKREF 'get' expects 12 bits on the Function Argument, but Function Argument's QUEUESEL generates 70 bits.
+                                               : ... note: In instance 't'
+  183 |       Cls#(u12_t)::get(q70[0]);
+      |                    ^~~
 %Error: Exiting due to
