@@ -827,6 +827,37 @@ class ParamProcessor final {
         if (pair.second) pair.first->second = "z" + digestSuffix(text, m_valueSuffixes);
         return pair.first->second;
     }
+    // The parameter pins 'paramsp' of a reference to 'srcModp', in the order their parameters
+    // are declared, so a specialization is named the same whatever the order of named pins
+    static std::vector<AstPin*> pinsAsDeclared(AstPin* paramsp, const AstNodeModule* srcModp) {
+        std::vector<AstPin*> pinps;
+        // Order of each parameter given among them, 0 if not found among the statements of
+        // srcModp, as a parameter of another class, by a search stopping once all are found
+        std::unordered_map<const AstNode*, size_t> orders;
+        for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            pinps.push_back(pinp);
+            orders.emplace(pinParamp(pinp), 0);
+        }
+        size_t found = 0;
+        for (const AstNode* stmtp = srcModp->stmtsp(); stmtp && found < orders.size();
+             stmtp = stmtp->nextp()) {
+            const auto it = orders.find(stmtp);
+            if (it != orders.end()) it->second = ++found;
+        }
+        // A pin of a parameter not found keeps its place after the others
+        const auto sortKey = [&orders](const AstPin* pinp) {
+            const size_t order = orders.at(pinParamp(pinp));
+            return order ? order : SIZE_MAX;
+        };
+        std::stable_sort(pinps.begin(), pinps.end(), [&](const AstPin* ap, const AstPin* bp) {
+            return sortKey(ap) < sortKey(bp);
+        });
+        return pinps;
+    }
+    static const AstNode* pinParamp(const AstPin* pinp) {
+        if (pinp->modPTypep()) return pinp->modPTypep();
+        return pinp->modVarp();
+    }
     string moduleCalcName(const AstNodeModule* srcModp, const string& longname) {
         string newname = longname;
         if (longname.length() > 30) {
@@ -3105,7 +3136,7 @@ private:
                 }
                 return nullptr;
             }
-            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+            for (AstPin* const pinp : pinsAsDeclared(paramsp, srcModp)) {
                 if (pinp->modPTypep()) {
                     if (!overridingTypePins.count(pinp)) continue;
                     const size_t start = longname.size();
