@@ -313,6 +313,7 @@ class AstNodeUOrStructDType VL_NOT_FINAL : public AstNodeDType {
     bool m_mimicsFourstate = false;  // Optimized to 2-state from an originally 4-state type
     bool m_constrainedRand = false;  // True if struct has constraint expression
     bool m_emitToString = false;  // Generate to_string() for this struct/union if set
+    bool m_implicitTypedef = false;  // Named by a typedef the user did not write
 
 protected:
     AstNodeUOrStructDType(VNType t, FileLine* fl, VSigning numericUnpack)
@@ -332,6 +333,7 @@ protected:
         , m_packed{other.m_packed}
         , m_isFourstate{other.m_isFourstate}
         , m_mimicsFourstate{other.m_mimicsFourstate}
+        , m_implicitTypedef{other.m_implicitTypedef}
         , m_refDTypep{other.m_refDTypep}
         , m_originalDTypep{nullptr} {}
 
@@ -361,7 +363,10 @@ public:
     void name(const string& flag) override { m_name = flag; }
     // Keep the name the typedef declaring it gives, as it moves off it to the type table
     void typedefName(const string& name) { m_typedefName = name; }
-    // Name of the C structure for DPI, empty if no typedef names it, so declared where used
+    bool implicitTypedef() const { return m_implicitTypedef; }
+    void implicitTypedef(bool flag) { m_implicitTypedef = flag; }
+    // Name of the C structure for DPI, empty if no typedef the user wrote names it, so declared
+    // where used
     string dpiName() const;
     // C typedef of the unpacked structure for DPI (IEEE 1800-2023 H.7.3)
     string dpiTypedef() const;
