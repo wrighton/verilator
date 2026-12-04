@@ -1073,6 +1073,7 @@ static constexpr uint32_t spreadPauseMax = 1024;
 
 // Constructed before main(), so nothing here may touch the thread context
 static VlSolverSession s_solverSession;
+thread_local std::vector<VlRandomizerState::InlineCall> VlRandomizerState::s_inlineCalls;
 
 std::atomic<uint64_t> VlRandomizeCall::s_calls{0};
 thread_local VlRandomizeCall::State VlRandomizeCall::s_st;
@@ -2282,9 +2283,62 @@ void VlRandomizerState::hideUnnamedFrozen(
 
 bool VlRandomizerState::next_check_only(VlRNGReseeds& rngr) { return nextRandomize(rngr, true); }
 
-bool VlRandomizerState::next(VlRNGReseeds& rngr) { return nextRandomize(rngr, false); }
+bool VlRandomizerState::next(VlRNGReseeds& rngr) {
+    InlineCall* const callp = inlineCallp();
+    if (callp) callp->kept.clear();
+    const bool ok = nextRandomize(rngr, false);
+    if (callp && ok) ++callp->solves;
+    return ok;
+}
 
-bool VlRandomizerState::next_size(VlRNGReseeds& rngr) { return nextRandomize(rngr, false, true); }
+bool VlRandomizerState::next_size(VlRNGReseeds& rngr) {
+    const bool ok = nextRandomize(rngr, false, true);
+    InlineCall* const callp = inlineCallp();
+    if (callp && ok) ++callp->solves;
+    return ok;
+}
+
+void VlRandomizerState::setSolved(const VlRandomVar& var, const std::string& idx,
+                                  const std::string& value) {
+    var.set(idx, value);
+    InlineCall* const callp = inlineCallp();
+    if (callp && callp->names.count(var.name())) callp->kept.emplace_back(var.name(), idx, value);
+}
+
+void VlRandomizerState::inline_vars_begin() {
+    InlineCall& callr = *inlineCallp();
+    callr.before.clear();
+    for (const auto& var : m_vars) callr.before.insert(var.second.get());
+    callr.hardNames = m_constraintVarNames.size();
+}
+
+void VlRandomizerState::inline_vars_end() {
+    InlineCall& callr = *inlineCallp();
+    for (const auto& var : m_vars) {
+        if (!callr.before.count(var.second.get())) {
+            callr.added.insert(var.first);
+            callr.names.insert(var.first);
+        }
+    }
+    callr.before.clear();
+    for (size_t i = callr.hardNames; i < m_constraintVarNames.size(); ++i) {
+        callr.names.insert(m_constraintVarNames[i]);
+    }
+}
+
+void VlRandomizerState::release_inline(bool ok) {
+    const InlineCall& callr = s_inlineCalls.back();
+    if (ok) {
+        const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+        for (const auto& kept : callr.kept) {
+            const VlRandomVar& varr = *m_vars.at(std::get<0>(kept));
+            if (varr.dimension() > 0) varr.setArrayInfo(arrVarsp);
+            varr.set(std::get<1>(kept), std::get<2>(kept));
+        }
+    }
+    for (const std::string& name : callr.added) m_vars.erase(name);
+    s_inlineCalls.pop_back();
+}
 
 // Bytes of an element of var, whole, as set() writes it
 static size_t elemBytes(const VlRandomVar& var) {
@@ -4123,9 +4177,9 @@ void VlRandomizerState::writeBackWitness(const Witness& witness) {
                 std::ostringstream idxStream;
                 idxStream << "#x" << std::hex << std::setw(8) << std::setfill('0')
                           << elemEntry.first;
-                varp->set(idxStream.str(), elemEntry.second);
+                setSolved(*varp, idxStream.str(), elemEntry.second);
             } else {
-                varp->set("", elemEntry.second);
+                setSolved(*varp, "", elemEntry.second);
             }
         }
     }
@@ -6811,7 +6865,7 @@ bool VlRandomizerState::parseModel(std::istream& is, size_t requested,
     }
     for (const auto& entry : staged) {
         keepRoundValues(*std::get<0>(entry));
-        std::get<0>(entry)->set(std::get<1>(entry), std::get<2>(entry));
+        setSolved(*std::get<0>(entry), std::get<1>(entry), std::get<2>(entry));
     }
     return true;
 }
