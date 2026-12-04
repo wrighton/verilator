@@ -113,13 +113,13 @@ class OrderMoveGraphBuilder final {
         //
         // ... unless you know more about A and B, which sounds hard.
 
-        const std::set<uint32_t>& fromTriggers = fromp->triggers();
-        const std::set<uint32_t>& toTriggers = top->triggers();
-        if (fromTriggers.size() != 1) return false;
-        if (toTriggers.size() != 1) return false;
-        const AstSenItem* const fromSenItemp = m_orderGraph.trigSenItemp(*fromTriggers.begin());
+        const OrderTriggerSet& fromTriggers = fromp->triggers();
+        const OrderTriggerSet& toTriggers = top->triggers();
+        if (!fromTriggers.isSingle()) return false;
+        if (!toTriggers.isSingle()) return false;
+        const AstSenItem* const fromSenItemp = m_orderGraph.trigSenItemp(fromTriggers.front());
         if (!fromSenItemp) return false;
-        const AstSenItem* const toSenItemp = m_orderGraph.trigSenItemp(*toTriggers.begin());
+        const AstSenItem* const toSenItemp = m_orderGraph.trigSenItemp(toTriggers.front());
         if (!toSenItemp) return false;
 
         const AstNodeVarRef* const fromVarrefp = fromSenItemp->varrefp();
