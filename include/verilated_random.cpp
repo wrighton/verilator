@@ -1103,6 +1103,18 @@ void VlRandomizeCall::jointEnd(bool ok) VL_MT_SAFE {
     frames.pop_back();
 }
 
+thread_local uint64_t VlRandomizeCall::s_userStamp = 0;
+thread_local std::vector<uint64_t> VlRandomizeCall::s_userStamps;
+void VlRandomizeCall::badMemberCall() VL_MT_SAFE {
+    VL_FATAL_MT(__FILE__, __LINE__, "",
+                "Internal Error: randomize() entered with a member call flag left set");
+    VL_UNREACHABLE;
+}
+void VlRandomizeCall::badExit() VL_MT_SAFE {
+    VL_FATAL_MT(__FILE__, __LINE__, "", "Internal Error: randomize() exit without enter");
+    VL_UNREACHABLE;
+}
+
 // One solver transaction; the caller holds the session mutex
 class VlSolverTxn final {
     VlSolverSession& m_sess;
@@ -3384,11 +3396,22 @@ std::string VlRandomizerState::table_end(const std::string& otherwise) {
     return m_tableNames.back();
 }
 
-void VlRandomizerState::nested_into(VlRandomizerState& into, const std::string& path) {
+void VlRandomizerState::nested_into(VlRandomizerState& into, const std::string& path, bool keyed) {
     VlRandomizerState& rootr = into.m_nestedIntop ? *into.m_nestedIntop : into;
     m_tablePrefix = rootr.m_tablePrefix + '.' + std::to_string(rootr.m_tablesMerged++);
-    m_nestedPath = into.m_nestedIntop ? into.m_nestedPath + '.' + path : path;
     m_nestedIntop = &rootr;
+    if (!into.m_nestedKeyTop.empty()) {
+        // Merged on the way from an object whose merges are keyed: by a key in reach order
+        // under that object's path, so the names do not grow with the depth
+        std::vector<std::string>& keys = rootr.m_nestedChains[into.m_nestedKeyTop];
+        m_nestedPath = into.m_nestedKeyTop + ".__Vm" + std::to_string(keys.size());
+        keys.push_back(m_nestedPath);
+        m_nestedKeyTop = into.m_nestedKeyTop;
+    } else {
+        m_nestedPath = into.m_nestedIntop ? into.m_nestedPath + '.' + path : path;
+        if (keyed) m_nestedKeyTop = m_nestedPath;
+    }
+    rootr.m_nestedSeen.emplace(this);
 }
 
 void VlRandomizerState::emitAsserts(std::ostream& os, const std::vector<std::string>& extras,
@@ -6748,8 +6771,15 @@ bool VlRandomizerState::nestedArrayKey(const std::string& name, const VlRandomVa
 void VlRandomizerState::merge_nested(const VlRandomizerState& from, const std::string& path) {
     // Into the randomizer all objects of the solve merge into, see nested_into
     if (m_nestedIntop) {
-        m_nestedIntop->merge_nested(from, m_nestedPath + '.' + path);
+        m_nestedIntop->merge_nested(from, from.m_nestedPath);
         return;
+    }
+    // A reason the merged object's randomize() fails, as a read through a null handle, fails
+    // the call it is merged into (IEEE 1800-2023 18.5.12), also of an object merged on the way,
+    // as each merges here
+    if (from.failed()) {
+        fail_pending(from.m_failPending, from.m_failFilename, from.m_failLinenum,
+                     from.m_failWarned);
     }
     m_fastDisabled = true;  // The merged constraints are solved, not sampled
     auto& nested = m_nested[path];
@@ -6926,12 +6956,20 @@ VlRandomizerState::renamedVar(const std::unordered_map<std::string, std::string>
 }
 
 void VlRandomizerState::clear_nested(const std::string& path) {
+    m_nestedCleared.push_back(path);
     // What was merged for it is in the randomizer all objects of the solve merge into (see
-    // nested_into); the reads through the path are here
+    // nested_into), there under its path, or under keys that randomizer clears with the path of
+    // the first object on the way whose merges are keyed; the reads through the path are here
     if (m_nestedIntop) {
-        m_nestedIntop->clear_nested(m_nestedPath + '.' + path);
+        if (m_nestedKeyTop.empty()) m_nestedIntop->clear_nested(m_nestedPath + '.' + path);
         clearNestedReads(path);
         return;
+    }
+    const auto chainIt = m_nestedChains.find(path);
+    if (chainIt != m_nestedChains.end()) {
+        const std::vector<std::string> keys = std::move(chainIt->second);
+        m_nestedChains.erase(chainIt);
+        for (const std::string& key : keys) clear_nested(key);
     }
     const auto it = m_nested.find(path);
     if (it == m_nested.end()) return;
@@ -7147,6 +7185,9 @@ void VlRandomizerState::clearConstraints() {
     m_nullReads.clear();
     m_failPending.clear();
     m_failFilename = nullptr;
+    m_nestedKeyTop.clear();
+    m_nestedSeen.clear();
+    m_nestedChains.clear();
     m_fastConstraints.clear();
     m_spreadConstraints.clear();
     m_spreadGuards.clear();
@@ -7171,8 +7212,14 @@ void VlRandomizerState::clearConstraints() {
     m_distPickVarNames.clear();
     m_distPickVarEnds.clear();
     // What merge_nested() added, also under the names it found for the same storage, as the
-    // handles may hold other objects for the merges that follow (see clear_nested())
+    // handles may hold other objects for the merges that follow (see clear_nested()); and the
+    // reads through the paths cleared, also where nothing was merged, as an object merged
+    // under another path first (see nested_seen), so no name of one is found for the storage
+    // of an object the handle holds now
+    std::vector<std::string> clearedPaths = std::move(m_nestedCleared);
     while (!m_nested.empty()) clear_nested(m_nested.begin()->first);
+    for (const std::string& path : clearedPaths) clearNestedReads(path);
+    m_nestedCleared.clear();
     m_uniqueArrays.clear();  // Re-registered by constraint setup
     m_uniqueDomains.clear();  // Likewise
     m_frozenPins.clear();  // Likewise re-added

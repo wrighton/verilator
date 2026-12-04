@@ -207,6 +207,16 @@ public:
 private:
     // Classes with a derived class declaring constraints or rand class handles
     std::unordered_set<const AstClass*> m_dispatchps;
+    // Classes whose objects reach objects of them through rand class handles (see
+    // findSelfReaching)
+    std::unordered_set<const AstClass*> m_selfReachingps;
+    // Classes whose objects may reach objects of them, also through objects of derived classes
+    std::unordered_set<const AstClass*> m_reachingps;
+    // Merged classes whose merges are keyed (see keysMerges)
+    std::unordered_set<const AstClass*> m_keyedps;
+    // Classes reaching a class whose objects cannot be merged, by merging (see unmergedWhy):
+    // that class, and why
+    std::unordered_map<const AstClass*, std::pair<const AstClass*, const char*>> m_unmergedps;
     // Classes whose objects may be merged by their own class: those and their derived
     // classes, and the classes of their rand class handles, and so on
     std::unordered_set<const AstClass*> m_mergedps;
@@ -249,7 +259,21 @@ private:
     void addDerived(const AstClass* classp,
                     std::unordered_set<const AstClass*>& classesr) const VL_MT_DISABLED;
     static bool declaresDispatch(const AstClass* classp) VL_MT_DISABLED;
-    static bool isMergeable(const AstClass* classp) VL_MT_DISABLED;
+    // The classes of the rand class handles of each class, declared or inherited, each once
+    using HandleClassMap = std::unordered_map<const AstClass*, std::vector<const AstClass*>>;
+    HandleClassMap m_handleClassps;  // While constructing
+    static const std::vector<const AstClass*>&
+    handleClasses(const AstClass* classp, HandleClassMap& handleClassps) VL_MT_DISABLED;
+    // Fill m_selfReachingps and m_reachingps from the rand class handles of classps
+    void findSelfReaching(const std::vector<const AstClass*>& classps,
+                          const HandleClassMap& handleClassps) VL_MT_DISABLED;
+    // Why objects of classp cannot be merged into a solve, or nullptr if they can
+    static const char* unmergeableWhy(const AstClass* classp) VL_MT_DISABLED;
+    static bool isMergeable(const AstClass* classp) VL_MT_DISABLED {
+        return !unmergeableWhy(classp);
+    }
+    // Fill m_keyedps from the merged classes
+    void findKeyed() VL_MT_DISABLED;
     static void addDispatchBases(const AstClass* classp,
                                  std::unordered_set<const AstClass*>& basesr) VL_MT_DISABLED;
     std::unordered_set<const AstClass*>
@@ -284,6 +308,16 @@ public:
     }
     // Class of a rand class handle member, else nullptr
     static AstClass* randHandleClassp(const AstVar* varp) VL_MT_DISABLED;
+    // Whether objects of classp reach objects of classp through rand class handles
+    bool reachesItself(const AstClass* classp) const { return m_selfReachingps.count(classp); }
+    // Whether the merge of an object of classp is keyed, so the objects it reaches are merged
+    // under keys in reach order (see VlRandomizer::nested_into), as it may be as deep as the
+    // objects are many: of a merged class whose objects may reach objects of it, also through
+    // objects of derived classes, or which a self-reaching class merges
+    bool keysMerges(const AstClass* classp) const { return m_keyedps.count(classp); }
+    // Why objects classp reaches cannot be merged into a solve by their own class, as a phrase
+    // ending a message, or empty if they can
+    std::string unmergedWhy(const AstClass* classp) const VL_MT_DISABLED;
     // The paths of rand class handles, from classp through the handles of unmerged objects, to
     // the handles of merged objects, which classp's randomizer merges
     std::vector<std::vector<AstVar*>> mergedPaths(AstClass* classp) const VL_MT_DISABLED;
