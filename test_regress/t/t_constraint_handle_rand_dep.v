@@ -172,6 +172,9 @@ module t;
     ok = sa.randomize();
     `checkd(ok, 0);
 
+    // The handles of objects that hold each other are cleared, so no object is left
+    sm.h.arr[2] = null;
+    foreach (rm.a[i]) foreach (rm.a[j]) rm.a[i].arr[j] = null;
     $write("*-* All Finished *-*\n");
     $finish;
   end
