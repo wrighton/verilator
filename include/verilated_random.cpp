@@ -4598,6 +4598,9 @@ void VlRandomizerState::drawRowGuards(VlRNG& rngr, const std::vector<PinTerm>& t
             value = fastTargetValue(
                 rngr, FastTarget{taking, sel.width, sel.isSigned, rangesCount(taking)});
         }
+        // A selector its dist draws may select the rows of several chains, each by the value
+        // drawn, which the dist's pick holds: its tie is of the last of them, so dropping it
+        // drops that chain's targets only, while those of the others still fit the value
         tiesr.selectors[selKey] = RowTie{value, chain};
         // The elements of the rows the branch taken targets, each to its range there
         if (branch >= branchValues.size()) continue;
