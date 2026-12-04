@@ -982,6 +982,23 @@ class TaskVisitor final : public VNVisitor {
         beginp->addNextHere(new AstAssign{flp, new AstVarRef{flp, vscp, VAccess::WRITE}, exprp});
     }
 
+    // Whether 'pinp' is a stream argument of a formal of the unpacked fixed-size type 'dtypep',
+    // which is assigned to the formal, and assigned the formal's bits, as a whole (see V3Width)
+    static bool unpackedStreamArg(const AstNodeExpr* pinp, const AstNodeDType* dtypep) {
+        const AstNodeDType* const dtp = dtypep->skipRefp();
+        return VN_IS(pinp, NodeStream) && !dtp->isIntegralOrPacked()
+               && dtp->isStreamableFixedAggregate();
+    }
+    // The bits 'valuep' left-aligned in 'width' bits, as a stream gives them (IEEE 1800-2023
+    // 11.4.14)
+    static AstNodeExpr* leftAligned(AstNodeExpr* valuep, int width) {
+        FileLine* const flp = valuep->fileline();
+        const int valueWidth = valuep->width();
+        if (valueWidth > width) return new AstSel{flp, valuep, valueWidth - width, width};
+        if (valueWidth == width) return valuep;
+        return new AstShiftL{flp, new AstExtend{flp, valuep, width},
+                             new AstConst{flp, static_cast<uint32_t>(width - valueWidth)}, width};
+    }
     AstAssign* connectPortMakeInAssign(AstNodeExpr* pinp, AstVarScope* newvscp, bool pureCheck) {
         // Create input assignment to go in FRONT of function call
         AstNodeExpr* inPinp = pinp;
@@ -998,6 +1015,25 @@ class TaskVisitor final : public VNVisitor {
         });
         // Evaluated again by the copy-out
         if (pureCheck) inPinClonep->foreach([](AstNode* nodep) { nodep->purityCheck(); });
+        if (unpackedStreamArg(pinp, newvscp->dtypep())) {
+            // An unpacked operand of the stream gives it its bits, as for a stream source
+            AstNodeStream* const streamp = VN_AS(inPinClonep, NodeStream);
+            if (!streamp->lhsp()->dtypep()->skipRefp()->isIntegralOrPacked()) {
+                std::vector<AstNodeExpr*> termps;
+                V3Const::collectFixedAggregateTerms(deleter(), streamp->lhsp()->unlinkFrBack(),
+                                                    termps, true);
+                AstNodeExpr* bitsp = termps[0];
+                for (size_t i = 1; i < termps.size(); ++i) {
+                    bitsp = new AstConcat{bitsp->fileline(), bitsp, termps[i]};
+                }
+                streamp->lhsp(bitsp);
+                streamp->dtypeFrom(bitsp);
+            }
+            inPinClonep = new AstCvtPackedToArray{
+                pinp->fileline(),
+                leftAligned(inPinClonep, newvscp->dtypep()->skipRefp()->widthStream()),
+                newvscp->dtypep()};
+        }
         // A reversed array is assigned by the left-to-right order of elements (IEEE 1800-2023 7.6)
         const AstUnpackArrayDType* const arrayp
             = VN_CAST(newvscp->dtypep()->skipRefp(), UnpackArrayDType);
@@ -1015,7 +1051,15 @@ class TaskVisitor final : public VNVisitor {
         // If needed, remap size of function to caller's output size
         AstNodeExpr* outPinp = pinp;
         AstNodeExpr* postRhsp = new AstVarRef{newvscp->fileline(), newvscp, VAccess::READ};
-        if (AstResizeLValue* soutPinp = VN_CAST(outPinp, ResizeLValue)) {
+        if (unpackedStreamArg(pinp, portp->dtypep())) {
+            // The stream is assigned the bits of the formal
+            std::vector<AstNodeExpr*> termps;
+            V3Const::collectFixedAggregateTerms(deleter(), postRhsp, termps, true);
+            postRhsp = termps[0];
+            for (size_t i = 1; i < termps.size(); ++i) {
+                postRhsp = new AstConcat{postRhsp->fileline(), postRhsp, termps[i]};
+            }
+        } else if (AstResizeLValue* soutPinp = VN_CAST(outPinp, ResizeLValue)) {
             outPinp = soutPinp->lhsp();
             if (VN_IS(outPinp, RToIRoundS) || VN_IS(outPinp, RToIS)) {
                 outPinp = VN_AS(outPinp, NodeUniop)->lhsp();
