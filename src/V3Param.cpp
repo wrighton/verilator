@@ -591,7 +591,13 @@ class ParamProcessor final {
             key = paramElemString(dtypep->subDTypep()) + "$" + cvtToStr(dtypep->declRange());
         } else if (const AstQueueDType* const dtypep = VN_CAST(nodep, QueueDType)) {
             key = paramElemString(dtypep->subDTypep()) + "$[$";
-            if (dtypep->boundConst()) key += ":" + std::to_string(dtypep->boundConst());
+            if (dtypep->boundp()) {
+                AstNode* const boundp = V3Const::constifyEdit(dtypep->boundp()->cloneTree(false));
+                if (const AstConst* const boundConstp = VN_CAST(boundp, Const)) {
+                    key += ":" + cvtToStr(boundConstp->toSInt());
+                }
+                VL_DO_DANGLING(boundp->deleteTree(), boundp);
+            }
             key += "]";
         } else if (const AstDynArrayDType* const dtypep = VN_CAST(nodep, DynArrayDType)) {
             key = paramElemString(dtypep->subDTypep()) + "$[]";
