@@ -1326,6 +1326,16 @@ inline QData VL_MODDIV_QQQ(int /*lbits*/, QData lhs, QData rhs) {
 }
 #define VL_MODDIV_WWW(lbits, owp, lwp, rwp) (_vl_moddiv_w(lbits, owp, lwp, rwp, 1))
 
+// 128 random bits randw modulo the count n, see VL_RANDOM_BELOW_Q
+static inline QData _vl_random_below_q(WDataInP const randw, QData n) VL_MT_SAFE {
+    VlWide<4> countw;
+    VL_SET_WQ(countw, n);
+    countw[2] = 0;
+    countw[3] = 0;
+    VlWide<4> remw;
+    VL_MODDIV_WWW(128, remw, randw, countw);
+    return VL_SET_QW(remw);
+}
 // A random value below the count n, or 0 if n is 0, as VL_MODDIV_QQQ: 64 random bits modulo a
 // count of up to 2^32, biased by at most 2^-32, or a power of two, else 128 random bits modulo
 // it, biased by at most 2^-64
@@ -1335,13 +1345,16 @@ inline QData VL_RANDOM_BELOW_Q(QData n) VL_MT_SAFE {
     }
     VlWide<4> randw;
     VL_RANDOM_W(128, randw);
-    VlWide<4> countw;
-    VL_SET_WQ(countw, n);
-    countw[2] = 0;
-    countw[3] = 0;
-    VlWide<4> remw;
-    VL_MODDIV_WWW(128, remw, randw, countw);
-    return VL_SET_QW(remw);
+    return _vl_random_below_q(randw, n);
+}
+// As VL_RANDOM_BELOW_Q, from the generator rngr, as of an object
+inline QData VL_RANDOM_RNG_BELOW_Q(VlRNG& rngr, QData n) VL_MT_UNSAFE {
+    if (VL_LIKELY(n <= (1ULL << 32) || (n & (n - 1)) == 0)) {
+        return VL_MODDIV_QQQ(64, VL_RANDOM_RNG_Q(rngr), n);
+    }
+    VlWide<4> randw;
+    VL_RANDOM_RNG_W(rngr, 128, randw);
+    return _vl_random_below_q(randw, n);
 }
 
 inline WDataOutP VL_ADD_W(int words, WDataOutP owp, WDataInP const lwp,
