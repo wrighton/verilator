@@ -1,0 +1,18 @@
+%Error-UNSUPPORTED: t/t_math_repl_huge_unsup.v:12:27: Unsupported: Replication of 4294967295 copies of 1 bits, over the 2147483647-bit limit (IEEE 1800-2023 6.9.1)
+                                                    : ... note: In instance 't'
+   12 |     r = 32'({32'hFFFF_FFFF{1'b1}});
+      |                           ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_math_repl_huge_unsup.v:13:27: Unsupported: Replication of 2147483648 copies of 1 bits, over the 2147483647-bit limit (IEEE 1800-2023 6.9.1)
+                                                    : ... note: In instance 't'
+   13 |     r = 32'({32'h8000_0000{1'b1}});
+      |                           ^
+%Error-UNSUPPORTED: t/t_math_repl_huge_unsup.v:14:27: Unsupported: Replication of 1073741824 copies of 8 bits, over the 2147483647-bit limit (IEEE 1800-2023 6.9.1)
+                                                    : ... note: In instance 't'
+   14 |     r = 32'({32'h4000_0000{8'h1}});
+      |                           ^
+%Error-UNSUPPORTED: t/t_math_repl_huge_unsup.v:15:17: Unsupported: Replication of 4294967296 copies of 1 bits, over the 2147483647-bit limit (IEEE 1800-2023 6.9.1)
+                                                    : ... note: In instance 't'
+   15 |     r = 32'({N33{1'b1}});
+      |                 ^
+%Error: Exiting due to
