@@ -507,7 +507,8 @@ class WidthVisitor final : public VNVisitor {
     bool m_underMemberRef = false;  // Viting under a MemberRef
     AstNodeExpr* m_fromParentp = nullptr;  // Method call or member select iterating its fromp()
     AstNode* m_seqUnsupp = nullptr;  // Property has unsupported node
-    const AstNode* m_emptyRepOkp = nullptr;  // Repetition reduced as an empty operand of SExpr
+    // Repetition reduced as an empty operand of SExpr, or as the antecedent of |=> or #=#
+    const AstNode* m_emptyRepOkp = nullptr;
     bool m_hasSExpr = false;  // Property has a sequence expression
     bool m_underDisableIff = false;  // Visiting under a disable iff condition
     bool m_underSampledArg = false;  // Visiting under a sampled value function argument
@@ -2865,11 +2866,28 @@ class WidthVisitor final : public VNVisitor {
                 // The antecedent is a sequence expression (IEEE 1800-2023 A.2.10)
                 VL_RESTORER(m_underSExpr);
                 m_underSExpr = true;
+                // Of |=> and #=#, one that only matches empty is legal (16.12.22), see below
+                VL_RESTORER(m_emptyRepOkp);
+                m_emptyRepOkp = nodep->isOverlapped() ? nullptr : nodep->lhsp();
                 iterateCheckBool(nodep, "LHS", nodep->lhsp(), BOTH);
             }
             iterateCheckBool(nodep, "RHS", nodep->rhsp(), BOTH);
             nodep->dtypeSetBit();
+            reduceEmptyAntecedent(nodep);
         }
+    }
+    // Of |=> or #=#, an antecedent that only matches empty starts the consequent on the first
+    // tick of the attempt (IEEE 1800-2023 16.12.7, 16.12.9), as one of `1` with |-> or #-#
+    void reduceEmptyAntecedent(AstImplication* nodep) {
+        if (nodep->isOverlapped() || !isEmptyRep(nodep->lhsp())) return;
+        FileLine* const flp = nodep->fileline();
+        AstImplication* const newp
+            = new AstImplication{flp, new AstConst{flp, AstConst::BitTrue{}},
+                                 nodep->rhsp()->unlinkFrBack(), true, nodep->isFollowedBy()};
+        newp->dtypeSetBit();
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        m_seqUnsupp = newp;
     }
 
     void visit(AstUntil* nodep) override {
