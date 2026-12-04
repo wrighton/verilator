@@ -119,24 +119,65 @@ private:
             m_guardp = outerp;
             return guardp;
         }
-        // The right operand of '&&' and '||' and the branches of '?:' are evaluated only when
-        // the expression selects them (IEEE 1800-2023 11.4.7, 11.4.11), so their checks apply
-        // only then. A check on an unselected operand would suppress the events of the others.
-        void visit(AstLogAnd* nodep) override {
-            addCheck(newSubGuard(nodep->lhsp()));
-            if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
-                FileLine* const flp = nodep->fileline();
-                addCheck(new AstLogOr{flp, new AstLogNot{flp, nodep->lhsp()->cloneTree(false)},
-                                      rhsGuardp});
+        // The operands of a chain of the operator of 'rootp', as 'a && b && c', left to right
+        static std::vector<AstNodeExpr*> chainOperands(AstNodeBiop* const rootp) {
+            std::vector<AstNodeExpr*> operandps;
+            std::vector<AstNodeExpr*> pendingps{rootp};
+            while (!pendingps.empty()) {
+                AstNodeExpr* const nodep = pendingps.back();
+                pendingps.pop_back();
+                if (nodep->type() == rootp->type()) {
+                    AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+                    pendingps.push_back(biopp->rhsp());
+                    pendingps.push_back(biopp->lhsp());
+                } else {
+                    operandps.push_back(nodep);
+                }
             }
+            return operandps;
         }
-        void visit(AstLogOr* nodep) override {
-            addCheck(newSubGuard(nodep->lhsp()));
-            if (AstNodeExpr* const rhsGuardp = newSubGuard(nodep->rhsp())) {
-                addCheck(
-                    new AstLogOr{nodep->fileline(), nodep->lhsp()->cloneTree(false), rhsGuardp});
+        // An operand of a chain of '&&' is evaluated only if those before it are true, and of
+        // '||' only if they are false, and the branches of '?:' only if selected
+        // (IEEE 1800-2023 11.4.7, 11.4.11), so their checks apply only then. A check on an
+        // operand not evaluated would suppress the events of the others. The checks of the chain
+        // 'a1 && ... && an' are 'G(a1) && (!a1 || G(a2) && (!a2 || ... G(an)))', cloning each
+        // operand at most once. A chain of alternating '&&' and '||' still clones the operands
+        // before each, as each is the first operand of the next.
+        void visitChain(AstNodeBiop* const nodep) {
+            const bool isAnd = VN_IS(nodep, LogAnd);
+            const std::vector<AstNodeExpr*> operandps = chainOperands(nodep);
+            // The first operand is evaluated wherever the chain is
+            iterateConst(operandps[0]);
+            AstNodeExpr* const outerp = m_guardp;
+            // The checks of each later operand
+            std::vector<AstNodeExpr*> guardps(operandps.size(), nullptr);
+            for (size_t i = 1; i < operandps.size(); ++i) {
+                m_guardp = nullptr;
+                iterateConst(operandps[i]);
+                guardps[i] = m_guardp;
             }
+            m_guardp = outerp;
+            FileLine* const flp = nodep->fileline();
+            // Whether the operand ends the evaluation of the chain
+            const auto newEndsp = [&](AstNodeExpr* const operandp) -> AstNodeExpr* {
+                AstNodeExpr* const clonep = operandp->cloneTree(false);
+                return isAnd ? static_cast<AstNodeExpr*>(new AstLogNot{flp, clonep}) : clonep;
+            };
+            // From the last operand back, the checks of the operands after one, if they are
+            // evaluated
+            AstNodeExpr* restp = nullptr;
+            for (size_t i = operandps.size() - 1; i > 0; --i) {
+                AstNodeExpr* guardp = guardps[i];
+                if (restp) {
+                    AstNodeExpr* const laterp = new AstLogOr{flp, newEndsp(operandps[i]), restp};
+                    guardp = guardp ? new AstLogAnd{flp, guardp, laterp} : laterp;
+                }
+                restp = guardp;
+            }
+            if (restp) addCheck(new AstLogOr{flp, newEndsp(operandps[0]), restp});
         }
+        void visit(AstLogAnd* nodep) override { visitChain(nodep); }
+        void visit(AstLogOr* nodep) override { visitChain(nodep); }
         void visit(AstCond* nodep) override {
             addCheck(newSubGuard(nodep->condp()));
             AstNodeExpr* const thenGuardp = newSubGuard(nodep->thenp());
