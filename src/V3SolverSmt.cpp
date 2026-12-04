@@ -5351,6 +5351,15 @@ private:
             })) {
             return nullptr;
         }
+        // Nor the size of an array argument: the size of a random array is its size variable
+        // only where the constraints name it (see SolverSmtLowering), so it would be read before
+        // the solve. The call sees the solved array instead (IEEE 1800-2023 18.5.11).
+        if (retExprp->exists([](const AstCMethodHard* methodp) {
+                const AstNodeVarRef* const refp = VN_CAST(methodp->fromp(), NodeVarRef);
+                return methodp->method() == VCMethod::DYN_SIZE && refp && refp->varp()->isIO();
+            })) {
+            return nullptr;
+        }
         return retExprp;
     }
 
