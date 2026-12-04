@@ -4119,6 +4119,8 @@ private:
     std::vector<ConstraintFuncCall> m_funcCalls;  // Items calling functions with random arguments
     // Condition that the arrays reduced in the current constraint keep their current sizes
     AstNodeExpr* m_sizeGatep = nullptr;
+    bool m_overLimit = false;  // Constraint being formatted reduces a random array over the limit
+    std::string m_overLimitNote;  // Why the constraint emitted next fails, if it reduces one
     bool m_allowFieldStaging = true;  // Typed field preparation excludes controls and carriers
     AstBegin* m_valuePreparationp = nullptr;  // Owns preparation before an expression's use
     StagedFieldGroup* m_stagedFieldsp = nullptr;
@@ -12577,15 +12579,23 @@ private:
         VL_RESTORER(m_layoutRootp);
         VL_RESTORER(m_ignoreConstraint);
         m_sizeGatep = nullptr;
+        // A branch of a folded if leaves m_overLimit to the constraint it is folded into
+        if (!m_wantSingle && !foldTaker) m_overLimit = false;
         m_layoutRootp = nodep->isSoft() ? nullptr : nodep->exprp();
         m_ignoreConstraint = false;
         nodep->exprp(formatValueRegion(nodep->exprp()));
         m_layoutRootp = nullptr;
+        if (m_overLimit && !m_wantSingle) {
+            m_overLimit = false;
+            pushDeletep(nodep->exprp()->unlinkFrBack());
+            nodep->exprp(new AstSFormatF{nodep->fileline(), "#b0", false, nullptr});
+        }
         if (m_ignoreConstraint) {
             if (!m_wantSingle) {
                 m_funcArgNames.clear();
                 m_itemVarNames.clear();
                 m_unsupRuntimeFlp = nullptr;  // The ignored item constrains nothing
+                m_overLimitNote.clear();
             }
             // The 'disable soft' of an ignored guard is ignored with it
             const auto carrierIt = m_disableCarriers.find(nodep);
@@ -12620,6 +12630,7 @@ private:
             // Each set up of the item makes randomize() fail, in place of the solve
             FileLine* const flp = m_unsupRuntimeFlp;
             m_unsupRuntimeFlp = nullptr;
+            m_overLimitNote.clear();
             AstCMethodHard* const failp
                 = new AstCMethodHard{flp,
                                      new AstVarRef{flp, VN_AS(m_genp->user2p(), NodeModule),
@@ -12688,7 +12699,12 @@ private:
         if (!v3Global.opt.protectIds()) {
             // Escape each quote and backslash, as of a constant string key, for the C++ literal
             prettyText = V3OutFormatter::quoteNameControls(nodep->fileline()->prettySource());
+            if (!m_overLimitNote.empty()) {
+                prettyText += V3OutFormatter::quoteNameControls(
+                    " (" + m_overLimitNote + "; Suggest raise --constraint-array-limit)");
+            }
         }
+        m_overLimitNote.clear();
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
         // Add the column of the item, shared by its copies, as for the elements of a foreach,
@@ -12878,15 +12894,25 @@ private:
                 if (AstUnpackArrayDType* const adtypep
                     = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)) {
                     const int arraySize = adtypep->elementsConst();
-                    if (arraySize > v3Global.opt.constraintArrayLimit()) {
+                    // A random array would be solved apart from the reduction, so the
+                    // constraint fails instead; that of a state array is its value
+                    if (arraySize > v3Global.opt.constraintArrayLimit()
+                        && nodep->fromp()->user1()) {
                         nodep->v3warn(CONSTRAINTIGN,
                                       "Constraint array reduction ignored (array size "
                                           << arraySize << " exceeds --constraint-array-limit of "
                                           << v3Global.opt.constraintArrayLimit()
-                                          << "), treating as state, so randomize() fails unless "
-                                             "the array's values satisfy the constraint.\n"
+                                          << "), so randomize() fails while the constraint is "
+                                             "enabled.\n"
                                           << nodep->warnMore()
                                           << "... Suggest raise --constraint-array-limit.");
+                        m_overLimit = true;
+                        m_overLimitNote = "array " + nodep->fromp()->prettyNameQ() + " of size "
+                                          + std::to_string(arraySize)
+                                          + " exceeds --constraint-array-limit of "
+                                          + std::to_string(v3Global.opt.constraintArrayLimit());
+                    }
+                    if (arraySize > v3Global.opt.constraintArrayLimit()) {
                         nodep->user1(false);
                         if (editFormat(nodep)) return;
                         nodep->v3fatalSrc("Method not handled in constraints? " << nodep);
