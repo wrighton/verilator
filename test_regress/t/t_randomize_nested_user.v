@@ -330,6 +330,37 @@ class FrameOuter;
   rand FrameTrig t;
 endclass
 
+// An object whose rand handles are all in a rand struct, holding a leaf through two of them:
+// randomized by user code of a later member's post_randomize() after the outer call randomized
+// the leaf, that call randomizes the leaf too, once; and once in a call of its own
+class StructSh;
+  rand AliasLeaf l;
+  rand bit [3:0] k;
+endclass
+
+typedef struct {
+  rand StructSh s1;
+  rand StructSh s2;
+} struct_pair_t;
+
+class StructOnly;
+  rand struct_pair_t s;
+  rand bit [3:0] y;
+endclass
+
+class StructTrig;
+  StructOnly x;
+  int ok = -1;
+  function void post_randomize();
+    ok = x.randomize();
+  endfunction
+endclass
+
+class StructOuter;
+  rand AliasLeaf l;
+  rand StructTrig t;
+endclass
+
 // Calls of other kinds by the holder's callbacks
 class OriginHolder;
   rand Leaf a;
@@ -491,6 +522,33 @@ module t;
       `checkd(o.t.ok, 1);
       `checkd(l.pre, 2);
       `checkd(l.post, 2);
+    end
+    begin
+      automatic StructOuter o = new;
+      automatic StructOnly x = new;
+      automatic AliasLeaf l = new;
+      automatic AliasLeaf l2 = new;
+      o.l = l;
+      o.t = new;
+      o.t.x = new;
+      o.t.x.s.s1 = new;
+      o.t.x.s.s2 = new;
+      o.t.x.s.s1.l = l;
+      o.t.x.s.s2.l = l;
+      res = o.randomize();
+      `checkd(res, 1);
+      `checkd(o.t.ok, 1);
+      `checkd(l.pre, 2);
+      `checkd(l.post, 2);
+      `checkd(l.v < 60, 1'b1);
+      x.s.s1 = new;
+      x.s.s2 = new;
+      x.s.s1.l = l2;
+      x.s.s2.l = l2;
+      res = x.randomize();
+      `checkd(res, 1);
+      `checkd(l2.pre, 1);
+      `checkd(l2.post, 1);
     end
     for (int phase = 0; phase < 2; ++phase) begin
       for (int paths = 1; paths <= 2; ++paths) begin

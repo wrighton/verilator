@@ -3254,9 +3254,7 @@ class RandomizeVisitor final : public VNVisitor {
     // The function randomizing them from an object, see getCreateJointRandFunc
     std::unordered_map<const AstClass*, AstFunc*> m_jointRandFuncs;
     bool m_jointTasksMade = false;  // See makeJointTasks
-    // Stamp owners (stampOwnerp) of the classes of objects of rand handles in rand structs, which
-    // keep no stamps but take the member call flag (see addOnceGuard)
-    std::unordered_set<const AstClass*> m_structHeldTargets;
+    std::unordered_map<const AstClass*, AstClassRefDType*> m_thisDTypeps;  // See newThisRefp
     // Parts of the basic randomization of a class run once per randomize() call not made by an
     // object holding the object, whichever object or route calls them, see applyOncePerCall
     struct OncePerCall final {
@@ -4888,11 +4886,14 @@ class RandomizeVisitor final : public VNVisitor {
         keepp->dtypeSetVoid();
         return new AstIf{fl, joinsp, keepp->makeStmt()};
     }
-    // The object a method of classp runs on
-    static AstThisRef* newThisRefp(FileLine* fl, AstClass* classp) {
-        AstClassRefDType* const refDTypep = new AstClassRefDType{fl, classp, nullptr};
-        v3Global.rootp()->typeTablep()->addTypesp(refDTypep);
-        return new AstThisRef{fl, refDTypep};
+    // The object a method of classp runs on, of one reference type per class
+    AstThisRef* newThisRefp(FileLine* fl, AstClass* classp) {
+        AstClassRefDType*& refDTypepr = m_thisDTypeps[classp];
+        if (!refDTypepr) {
+            refDTypepr = new AstClassRefDType{fl, classp, nullptr};
+            v3Global.rootp()->typeTablep()->addTypesp(refDTypepr);
+        }
+        return new AstThisRef{fl, refDTypepr};
     }
     static AstCExpr* newCallStampp(FileLine* fl) {
         AstCExpr* const callStampp = new AstCExpr{fl, "VlRandomizeCall::stamp()", 64};
@@ -4926,8 +4927,15 @@ class RandomizeVisitor final : public VNVisitor {
     // Whether classp has rand class handles, or rand arrays of them
     static bool holdsRandHandles(const AstClass* classp) {
         return classp->existsMember([&](const AstClass*, const AstVar* varp) {
-            return varp->rand().isRandomizable()
-                   && VN_IS(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType);
+            if (!varp->rand().isRandomizable()) return false;
+            const AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(varp->dtypep());
+            if (VN_IS(elemDtp, ClassRefDType)) return true;
+            // Or in a rand struct, whose objects are randomized as members of an object of
+            // classp, so in its call
+            if (!VN_IS(elemDtp->skipRefp(), NodeUOrStructDType)) return false;
+            std::vector<AstClass*> classps;
+            addStructHandles(elemDtp, classps);
+            return !classps.empty();
         });
     }
     // Whether a class of the hierarchy of classp has rand class handles, so a call through a
@@ -4949,16 +4957,13 @@ class RandomizeVisitor final : public VNVisitor {
                       bool setStamp, bool restore, bool enter, AstVar* takenVarp = nullptr) {
         if (classp->isInterfaceClass()) return;
         if (!isRandTarget(classp)) {
-            // No stamps; but a method that may be called by an object holding the object takes
-            // the member call flag the holder sets, so it never stays set whatever the class of
-            // the handle (see takesMemberCall): of the objects of rand handles in rand structs.
-            // Such a randomize() begins and ends a randomize() call only if objects of its family
-            // hold rand handles, as before, so calls of user code in its callbacks stay calls of
-            // their own
+            // No stamps, and no object holding the object calls it, so the member call flag is
+            // not taken. Such a randomize() begins and ends a randomize() call only if objects of
+            // its family hold rand handles, as before, so calls of user code in its callbacks
+            // stay calls of their own
             if (enter && !familyHoldsRandHandles(classp)) enter = false;
-            // Only objects of rand handles in rand structs are called by objects holding them
-            if (!m_structHeldTargets.count(stampOwnerp(classp))) take = false;
-            if (!take && !enter) return;
+            if (!enter) return;
+            take = false;
             phase = OncePhase::NONE;
         }
         m_onceGuards.push_back({ftaskp, classp, phase, take, setStamp, restore, enter, takenVarp});
@@ -7382,15 +7387,24 @@ public:
         });
 
         // The objects of rand handles, of the handle's class or a class extending or implementing
-        // it, keep stamps; see applyOnceGuard
+        // it, keep stamps; see applyOnceGuard. Also of handles in members of rand structs, held
+        // by an object randomizing them in its call, as any of its members (see holdsRandHandles).
+        // One pass over the variables, and one over the classes, each tested once against each
+        // class of such handles (implementsIface is memoized)
         std::vector<AstClass*> handleClassps;
         nodep->foreach([&](const AstVar* const varp) {
             if (!varp->rand().isRandomizable()) return;
-            if (const AstClassRefDType* const classRefp
-                = VN_CAST(RandomizeUtil::arrayElementDTypep(varp->dtypep()), ClassRefDType)) {
+            const AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(varp->dtypep());
+            if (const AstClassRefDType* const classRefp = VN_CAST(elemDtp, ClassRefDType)) {
                 handleClassps.push_back(classRefp->classp());
+            } else if (VN_IS(elemDtp->skipRefp(), NodeUOrStructDType)) {
+                addStructHandles(elemDtp, handleClassps);
             }
         });
+        // Each class once: the classes are matched against each of them
+        std::sort(handleClassps.begin(), handleClassps.end());
+        handleClassps.erase(std::unique(handleClassps.begin(), handleClassps.end()),
+                            handleClassps.end());
         nodep->foreach([&](AstClass* const classp) {
             if (classp->isInterfaceClass()) return;
             const bool handled = std::any_of(
@@ -7399,34 +7413,6 @@ public:
                 });
             if (handled) m_randTargets.insert(stampOwnerp(classp));
         });
-        // The objects of rand handles in members of rand structs keep no stamps, but are called
-        // by the objects holding them, so take the member call flag; see addOnceGuard. One more
-        // pass over the variables and, only if some rand struct holds handles, one over the
-        // classes, as for the handles above: linear in the netlist, times the few classes of
-        // handles in rand structs, each tested once per class (implementsIface is memoized)
-        std::vector<AstClass*> structHandleClassps;
-        nodep->foreach([&](const AstVar* const varp) {
-            if (!varp->rand().isRandomizable()) return;
-            const AstNodeDType* const elemDtp
-                = RandomizeUtil::arrayElementDTypep(varp->dtypep())->skipRefp();
-            if (VN_IS(elemDtp, NodeUOrStructDType)) addStructHandles(elemDtp, structHandleClassps);
-        });
-        // Each class once: the classes are matched against each of them
-        std::sort(structHandleClassps.begin(), structHandleClassps.end());
-        structHandleClassps.erase(
-            std::unique(structHandleClassps.begin(), structHandleClassps.end()),
-            structHandleClassps.end());
-        if (!structHandleClassps.empty()) {
-            nodep->foreach([&](AstClass* const classp) {
-                if (classp->isInterfaceClass()) return;
-                const bool held = std::any_of(
-                    structHandleClassps.begin(), structHandleClassps.end(),
-                    [&](const AstClass* handleClassp) {
-                        return classp == handleClassp || implementsIface(classp, handleClassp);
-                    });
-                if (held) m_structHeldTargets.insert(stampOwnerp(classp));
-            });
-        }
         iterate(nodep);
         // The classes implementing an interface class whose handles read the flag provide it
         for (AstClass* const ifacep : m_randomizingIfaces) {
