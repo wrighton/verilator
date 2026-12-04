@@ -135,7 +135,70 @@ module t;
       `checkh(qu70, 70'h0000000000000001cb);
     end
 
+    begin
+      // Queue, dynamic and associative array elements connected to a wider or narrower
+      // output or inout, converted as variables are
+      u12_t q12[$];
+      u12_t d12[];
+      u12_t a12[int];
+      s12_t qs12_q[$];
+      u70_t q70[$];
+      q12 = '{12'h111, 12'h222};
+      d12 = new[2];
+      put70(q12[0]);
+      `checkh(q12[0], 12'habc);
+      put70(d12[1]);
+      `checkh(d12[1], 12'habc);
+      put70(a12[5]);
+      `checkh(a12[5], 12'habc);
+      // The index is evaluated once
+      put70(q12[next_idx()]);
+      `checkh(q12[1], 12'habc);
+      `checkh(idx_count(), 1);
+      // A concatenation holding such an element
+      q12[1] = 12'h5a5;
+      put70({q12[1], du12});
+      `checkh(q12[1], 12'h000);
+      `checkh(du12, 12'habc);
+      put70({{q12[0]}});
+      `checkh(q12[0], 12'habc);
+      a12[6] = 12'h5a5;
+      put70({{{a12[6]}}});
+      `checkh(a12[6], 12'habc);
+      d12[0] = 12'h244;
+      Cls#(u70_t)::get(d12[0]);
+      `checkh(d12[0], 12'hdbb);
+      // A queue or associative array element is read and written by the call
+      // verilator lint_off SIDEEFFECT
+      a12[5] = 12'he34;
+      Cls#(u70_t)::get(a12[5]);
+      `checkh(a12[5], 12'h1cb);
+      q12[1] = 12'h244;
+      Cls#(u70_t)::get(q12[1]);
+      `checkh(q12[1], 12'hdbb);
+      qs12_q = '{12'he34};
+      Cls#(s70_t)::get(qs12_q[0]);
+      `checkh(qs12_q[0], 12'h1cb);
+      q70 = '{70'h264};
+      Cls#(u12_t)::get(q70[0]);
+      `checkh(q70[0], 70'h000000000000000d9b);
+      // verilator lint_on SIDEEFFECT
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
+
+  function automatic void put70(output u70_t value);
+    value = 70'h3f_0000_0000_0000_0abc;
+  endfunction
+
+  int idx_calls;
+  function automatic int next_idx();
+    ++idx_calls;
+    return 1;
+  endfunction
+  function automatic int idx_count();
+    return idx_calls;
+  endfunction
 endmodule
