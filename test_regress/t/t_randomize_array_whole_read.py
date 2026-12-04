@@ -95,4 +95,20 @@ for mode, at, want, by_element in rows:
     if not whole_read(commands, "d") or element_read(commands, "d", 100) != by_element:
         test.error(mode + ": d read by element " + str(not by_element))
 
+# (mode, reply asking g by array to act on, result): g[0] of another form is read by element
+# after it, as are g[0] named by an index of another width and a reply also answering an array
+# not asked, not taking its stores; the store form is read as it is, nothing is written when the
+# reply answers g[0] twice, and just the arrays of arrays at or past the limits are read by array
+nested_rows = [
+    ("outer_all", 1, "edge"),
+    ("outer_asarray", 1, "nsolved"),
+    ("outer_extra", 2, "nfallback"),
+    ("outer_lets", 2, "nstores"),
+    ("outer_narrow", 2, "nfallback"),
+    ("outer_twice", 1, "nfailed"),
+]
+for mode, at, want in nested_rows:
+    test.execute(run_env=tamper + " TAMPER=" + mode + " TAMPER_AT=" + str(at),
+                 all_run_flags=['+want=' + want])
+
 test.passes()
