@@ -620,6 +620,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // ClonedConstraint::allHolders); for membership only
     std::set<RandomizeUtil::HolderPath> m_comparedReaderPaths;
     size_t m_statCoupledHandles = 0;  // Rand class handles coupled, see coupleStateReads()
+    size_t m_statCycleReadHandles = 0;  // Rand class handles of cycles, see markCycleReads()
     size_t m_statCoupledLimit = 0;  // Couplings over RAND_COUPLED_OBJECTS, not made
     size_t m_statMergedClasses = 0;  // Classes merged at runtime, see mergeReconvergent()
     size_t m_statMergedReaders = 0;  // Merged reading objects coupled, see coupleMergedReader()
@@ -1667,6 +1668,39 @@ class RandomizeMarkVisitor final : public VNVisitor {
             walk.handlePath.pop_back();
         });
     }
+    // Where the constraints of a class of a cycle of rand class handles read through a handle
+    // of the cycle, so its solve solves objects of the cycle, globally constrain all the
+    // handles between the classes of the cycle, so the solve of an object of it solves all the
+    // objects it reaches around it, with all their constraints (IEEE 1800-2023 18.5.8): rather
+    // than an object reached both ways being solved by each solve with its own constraints
+    // alone, the latter setting again what the former set, against the former's constraints,
+    // as when a solve that set an object's members by the constraints of its holder is followed
+    // by that of an object the object holds, whose constraints read the object back. Linear in
+    // the handles.
+    void markCycleReads() {
+        // Of each cycle, its handles, and whether a constraint reads through one
+        std::unordered_map<uint32_t, std::pair<std::vector<AstVar*>, bool>> cycleps;
+        for (AstClass* const classp : m_classps) {
+            const uint32_t cycle = m_dispatch.cycleOf(classp);
+            if (!cycle) continue;
+            for (AstNode* const memberp : classp->memberspList()) {
+                AstVar* const varp = VN_CAST(memberp, Var);
+                AstClass* const toClassp = varp ? RandDispatch::randHandleClassp(varp) : nullptr;
+                if (!toClassp || m_dispatch.cycleOf(toClassp) != cycle) continue;
+                std::pair<std::vector<AstVar*>, bool>& handlesr = cycleps[cycle];
+                handlesr.first.push_back(varp);
+                handlesr.second |= varp->globalConstrained();
+            }
+        }
+        for (const auto& pair : cycleps) {
+            if (!pair.second.second) continue;
+            for (AstVar* const varp : pair.second.first) {
+                if (varp->globalConstrained()) continue;
+                varp->globalConstrained(true);
+                ++m_statCycleReadHandles;
+            }
+        }
+    }
     // Mark the globally constrained members, and clone the constraints of their objects
     void cloneMemberConstraints() {
         // __VBasicRand does not randomize the solver variables of such an object, so every
@@ -1689,6 +1723,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
                 }
             }
         }
+        markCycleReads();
         for (AstClass* const classp : m_classps) {
             if (classp->user1()) coupleStateReads(classp);
         }
@@ -3077,6 +3112,8 @@ public:
         V3Stats::addStat("Randomize, Rand class handles coupled by state reads",
                          m_statCoupledHandles);
         V3Stats::addStat("Randomize, State read couplings over object limit", m_statCoupledLimit);
+        V3Stats::addStat("Randomize, Rand class handles of cycles read back",
+                         m_statCycleReadHandles);
         V3Stats::addStat("Randomize, Classes merged at runtime for their paths",
                          m_statMergedClasses);
         V3Stats::addStat("Randomize, Merged reading objects coupled", m_statMergedReaders);
