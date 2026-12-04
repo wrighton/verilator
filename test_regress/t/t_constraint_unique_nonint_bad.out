@@ -1,0 +1,14 @@
+%Error: t/t_constraint_unique_nonint_bad.v:13:47: Unique constraint member's type 'struct $unit::unpacked_elem_s' is not integral or real (IEEE 1800-2023 18.5.4).
+   13 |   constraint c {foreach (grid[i]) unique {grid[i]};}
+      |                                               ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_unique_nonint_bad.v:21:47: Unique constraint member's type 'class $unit::HandleElem' is not integral or real (IEEE 1800-2023 18.5.4).
+   21 |   constraint c {foreach (grid[i]) unique {grid[i]};}
+      |                                               ^
+%Error: t/t_constraint_unique_nonint_bad.v:27:47: Unique constraint member's type 'string' is not integral or real (IEEE 1800-2023 18.5.4).
+   27 |   constraint c {foreach (grid[i]) unique {grid[i]};}
+      |                                               ^
+%Error: t/t_constraint_unique_nonint_bad.v:34:25: Unique constraint member's type 'string' is not integral or real (IEEE 1800-2023 18.5.4).
+   34 |   constraint c {unique {s1, s2};}
+      |                         ^~
+%Error: Exiting due to
