@@ -3806,6 +3806,10 @@ const AstNodeExpr* AstNodeExpr::getVAccessTargetRecurse() const {
             return anodep->fromp()->getVAccessTargetRecurse();
         }
     }
+    // A stream target, e.g. as an output argument, writes its operands
+    if (const AstNodeStream* const anodep = VN_CAST(this, NodeStream)) {
+        return anodep->lhsp()->getVAccessTargetRecurse();
+    }
     return nullptr;  // nothing found
 }
 bool AstNodeExpr::isConstantTree() const {
