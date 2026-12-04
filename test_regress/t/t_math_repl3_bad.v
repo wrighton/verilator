@@ -19,4 +19,11 @@ module t #(
 
   wire ok1 = 1'b1;
   wire [6:0] ok7 = {3'b111{ok1}};  // Ok
+
+  // Likewise for a string replication whose count is a constant expression
+  localparam int NEG = -2;
+  string s = "ab";
+  string neg1 = {-1{s}};
+  string neg2 = {NEG{"ab"}};
+  string z = {4'bz{s}};
 endmodule
