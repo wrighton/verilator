@@ -50,7 +50,7 @@ public:
     static std::string enumDomain(AstNodeDType* dtypep) VL_MT_DISABLED;
     // Whether a rand member of this type of the objects of a rand handle array is a variable of
     // the solve of an object holding the array that solves the objects, where a constraint reads
-    // its elements: a fixed-size unpacked array of one dimension of integral values
+    // its elements: a fixed-size unpacked array, of any number of dimensions, of integral values
     static bool isSolverElemArray(const AstNodeDType* dtypep) VL_MT_DISABLED;
     // The variables the constraints of nodep read, inline ones included, before their lowering
     static void constraintReadVars(AstNetlist* nodep,
