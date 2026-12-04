@@ -585,6 +585,16 @@ string EmitCFunc::emitVarResetRecurse(const AstVar* varp, bool constructing,
         }
         return literal;
     } else if (basicp && basicp->keyword() == VBasicDTypeKwd::STRING) {
+        if (valuep) {
+            // A struct member's declaration initializer, by its length, as it may hold a NUL
+            const AstConst* const constp = VN_CAST(valuep, Const);
+            UASSERT_OBJ(constp, varp, "non-const initializer for variable");
+            const std::string str = constp->num().toString();
+            splitSizeInc(AstNode::INSTR_COUNT_STR);
+            return varNameProtected + suffix + ".assign(\""
+                   + V3OutFormatter::quoteNameControls(str, V3OutFormatter::LA_C) + "\", "
+                   + cvtToStr(str.size()) + ");\n";
+        }
         if (constructing) return "";  // String's constructor deals with it
         return varNameProtected + suffix + ".clear();\n";
     } else if (basicp && basicp->isForkSync()) {
