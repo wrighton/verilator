@@ -1,0 +1,26 @@
+%Error: t/t_sformatf_exprfmt_args_bad.v:14:25: Expecting expression to be constant, but can't determine constant for FUNCREF 'fmts'
+                                             : ... note: In instance 't'
+        t/t_sformatf_exprfmt_args_bad.v:9:12: ... Location of non-constant SFORMATF: Missing argument for $display-like format
+        t/t_sformatf_exprfmt_args_bad.v:14:25: ... Called from 'fmts()' with parameters:
+           fmt = "%x %x"
+           s = "ab"
+   14 |   localparam string P = fmts("%x %x", "ab");
+      |                         ^~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_sformatf_exprfmt_args_bad.v:15:25: Expecting expression to be constant, but can't determine constant for FUNCREF 'fmts'
+                                             : ... note: In instance 't'
+        t/t_sformatf_exprfmt_args_bad.v:9:12: ... Location of non-constant SFORMATF: Unknown $display-like format code.
+        t/t_sformatf_exprfmt_args_bad.v:15:25: ... Called from 'fmts()' with parameters:
+           fmt = "%5-d"
+           s = "ab"
+   15 |   localparam string Q = fmts("%5-d", "ab");
+      |                         ^~~~
+%Error: t/t_sformatf_exprfmt_args_bad.v:16:25: Expecting expression to be constant, but can't determine constant for FUNCREF 'fmts'
+                                             : ... note: In instance 't'
+        t/t_sformatf_exprfmt_args_bad.v:9:12: ... Location of non-constant SFORMATF: Precision of a $display-like format code other than %e, %f or %g
+        t/t_sformatf_exprfmt_args_bad.v:16:25: ... Called from 'fmts()' with parameters:
+           fmt = "%.5d"
+           s = "ab"
+   16 |   localparam string R = fmts("%.5d", "ab");
+      |                         ^~~~
+%Error: Exiting due to
