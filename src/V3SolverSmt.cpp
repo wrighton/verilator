@@ -18675,7 +18675,8 @@ public:
     // 18.5.7.1); a fixed-size one of a range from 0, which that index then gives the position of
     // the element in. Also one of a member object reached through class handles, with mselpr its
     // member select, by the index of a foreach over it alone, but for one with rand_mode() (IEEE
-    // 1800-2023 18.8), which the variable of the sizes the solve gives does not have.
+    // 1800-2023 18.8), which the variable of the sizes the solve gives does not have. Of an array
+    // variable, also selected by a constant or state index, foreachpr then nullptr.
     AstVar* elemSizeArrayp(const AstCMethodHard* nodep, const AstConstraintForeach*& foreachpr,
                            AstMemberRef*& mselpr) const {
         if (nodep->method() != VCMethod::DYN_SIZE || !nodep->fromp()->user1()
@@ -18691,29 +18692,41 @@ public:
         const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
         AstMemberRef* const mselp = VN_CAST(selp->fromp(), MemberRef);
         const AstVarRef* const idxRefp = VN_CAST(selp->bitp(), VarRef);
-        if (!(refp || (mselp && handlePath(mselp) && handlePathClassp(mselp))) || !idxRefp) {
-            return nullptr;
-        }
+        if (!(refp || (mselp && handlePath(mselp) && handlePathClassp(mselp)))) return nullptr;
         const AstConstraintForeach* foreachp = nullptr;
+        std::unordered_set<const AstNode*> loopVars;  // Of the foreaches it is in
         for (const AstNode* np = nodep; !foreachp && (np = np->aboveLoopp());) {
             const AstConstraintForeach* const overp = VN_CAST(np, ConstraintForeach);
             if (!overp) continue;
             // Not over an element, whose size the solve may change after expanding the foreach
             const AstNodeExpr* const overArrayp = overp->headerp()->fromp();
             const AstMemberRef* const overMemberp = VN_CAST(overArrayp, MemberRef);
-            if ((VN_IS(overArrayp, VarRef) || (overMemberp && handlePath(overMemberp)))
+            if (idxRefp && (VN_IS(overArrayp, VarRef) || (overMemberp && handlePath(overMemberp)))
                 && overp->headerp()->elementsp() == idxRefp->varp()) {
                 foreachp = overp;
             }
+            for (const AstNode* elemp : overp->headerp()->elementspList()) loopVars.emplace(elemp);
         }
-        if (!foreachp) return nullptr;
-        const AstNodeExpr* const overArrayp = foreachp->headerp()->fromp();
-        const AstVarRef* const overRefp = VN_CAST(overArrayp, VarRef);
-        const bool overOwn = mselp ? VN_IS(overArrayp, MemberRef)
-                                         && buildMemberPath(overArrayp) == buildMemberPath(mselp)
-                                   : overRefp && overRefp->varp() == refp->varp();
-        if (!overOwn && (mselp || !overRefp || !siblingSizeRead(nodep, foreachp, refp->varp()))) {
+        // Else, of an array variable, an index the solve does not give, nor a foreach (IEEE
+        // 1800-2023 18.5.7.1)
+        if (!foreachp
+            && (mselp || selp->bitp()->user1()
+                || selp->bitp()->exists([&](const AstVarRef* varRefp) {
+                       return loopVars.count(varRefp->varp()) != 0;
+                   }))) {
             return nullptr;
+        }
+        if (foreachp) {
+            const AstNodeExpr* const overArrayp = foreachp->headerp()->fromp();
+            const AstVarRef* const overRefp = VN_CAST(overArrayp, VarRef);
+            const bool overOwn = mselp
+                                     ? VN_IS(overArrayp, MemberRef)
+                                           && buildMemberPath(overArrayp) == buildMemberPath(mselp)
+                                     : overRefp && overRefp->varp() == refp->varp();
+            if (!overOwn
+                && (mselp || !overRefp || !siblingSizeRead(nodep, foreachp, refp->varp()))) {
+                return nullptr;
+            }
         }
         foreachpr = foreachp;
         mselpr = mselp;
@@ -18725,11 +18738,10 @@ public:
         }
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
         const AstUnpackArrayDType* const unpackp = VN_CAST(dtypep, UnpackArrayDType);
-        // Selected by a loop variable, so a fixed-size one of a range from 0, as V3Width offsets
-        // the index of one of another range
-        UASSERT_OBJ(VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)
-                        || (unpackp && !unpackp->declRange().lo()),
-                    nodep, "Unexpected array of a size of an element");
+        if (!VN_IS(dtypep, DynArrayDType) && !VN_IS(dtypep, QueueDType)
+            && !(unpackp && !unpackp->declRange().lo())) {
+            return nullptr;
+        }
         const AstNodeDType* const elemDtp = dtypep->subDTypep()->skipRefp();
         if (!VN_IS(elemDtp, DynArrayDType) && !VN_IS(elemDtp, QueueDType)) return nullptr;
         if (!elemDtp->subDTypep()->skipRefp()->isIntegralOrPacked()) return nullptr;
@@ -18821,10 +18833,12 @@ public:
     }
     // The site of nodep, a read of the size of the element selected by the first index of
     // foreachp, its guard the conditions it is under, as ConstraintSizeGuardVisitor takes them,
-    // and also those reading that index, of the element, so of each element in newSizeDefaults
+    // and also those reading that index, of the element, so of each element in newSizeDefaults;
+    // without foreachp, of the element at its constant or state index
     ElemSizeSite newElemSizeSite(const AstConstraintForeach* const foreachp,
                                  const AstNode* const nodep, AstVar* const sizesVarp) {
-        const AstVar* const idxVarp = VN_AS(foreachp->headerp()->elementsp(), Var);
+        const AstVar* const idxVarp
+            = foreachp ? VN_AS(foreachp->headerp()->elementsp(), Var) : nullptr;
         // The loop variables of other foreaches, and of other indices, a guard cannot be copied
         // out of the foreach with
         std::unordered_set<const AstVar*> otherIdxVars;
@@ -18837,14 +18851,23 @@ public:
             }
         }
         ElemSizeSite site{sizesVarp, nullptr, false};
-        // Selected by the index of a foreach over another array, only of the elements at its
-        // indices, which the foreach gives; one of a member object only by one over it (see
-        // elemSizeArrayp)
-        const ElemSizeArray& arr = m_elemSizesVars.arrays.at(sizesVarp);
-        const bool otherArray
-            = !arr.mselp && VN_AS(foreachp->headerp()->fromp(), VarRef)->varp() != arr.arrVarp;
-        if (otherArray) {
-            site.guardp = newForeachIndexp(foreachp, m_elemSizesIdxVars.at(sizesVarp));
+        if (!foreachp) {
+            // Of the element at its index, a constant or state value, alone
+            FileLine* const fl = nodep->fileline();
+            AstVar* const kVarp = m_elemSizesIdxVars.at(sizesVarp);
+            site.guardp = new AstEq{fl, new AstVarRef{fl, kVarp, VAccess::READ},
+                                    VN_AS(nodep, NodeSel)->bitp()->cloneTree(false)};
+            site.guardp->dtypeSetBit();
+        } else {
+            // Selected by the index of a foreach over another array, only of the elements at its
+            // indices, which the foreach gives; one of a member object only by one over it (see
+            // elemSizeArrayp)
+            const ElemSizeArray& arr = m_elemSizesVars.arrays.at(sizesVarp);
+            const bool otherArray
+                = !arr.mselp && VN_AS(foreachp->headerp()->fromp(), VarRef)->varp() != arr.arrVarp;
+            if (otherArray) {
+                site.guardp = newForeachIndexp(foreachp, m_elemSizesIdxVars.at(sizesVarp));
+            }
         }
         const AstNode* childp = nodep;
         for (const AstNode* np = nodep; (np = np->aboveLoopp()) && !VN_IS(np, Constraint);
@@ -18929,8 +18952,12 @@ public:
         }
         AstVarRef* const sizesRefp = newMemberVarRefp(fl, sizesVarp, VAccess::READ);
         sizesRefp->user1(true);
-        AstDynArraySel* const elemp = new AstDynArraySel{
-            fl, sizesRefp, VN_AS(nodep->fromp(), NodeSel)->bitp()->unlinkFrBack()};
+        AstNodeExpr* idxp = VN_AS(nodep->fromp(), NodeSel)->bitp()->unlinkFrBack();
+        // An index of a fixed-size array may be narrower than one of the sizes
+        if (idxp->width() < sizesVarp->findIntDType()->width()) {
+            idxp = new AstExtend{fl, idxp, sizesVarp->findIntDType()->width()};
+        }
+        AstDynArraySel* const elemp = new AstDynArraySel{fl, sizesRefp, idxp};
         elemp->user1(true);
         nodep->replaceWith(elemp);
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
