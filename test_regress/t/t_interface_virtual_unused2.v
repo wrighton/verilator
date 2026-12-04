@@ -4,6 +4,11 @@
 // SPDX-FileCopyrightText: 2025 Antmicro
 // SPDX-License-Identifier: CC0-1.0
 
+interface SubIf (
+    input logic clk
+);
+endinterface
+
 interface QBus (
     input logic k
 );
@@ -74,6 +79,8 @@ interface QBus (
     return ablk.ax;
   endfunction
   assign missing_top.k_copy = k;
+  // A port connection with such a reference is left unconnected
+  SubIf u_sub (.clk(missing_inst.clk));
   assert property (@(posedge k) missing_inst.ok);
   always @(posedge k) assert (missing_inst.ok2);
 endinterface
@@ -103,6 +110,8 @@ interface WBus #(
   if (P > 1) begin : g
     always @(v) missing_inst.copy = v;
   end
+  assign missing_top.v_copy = v[0];
+  SubIf u_sub (.clk(missing_inst.clk));
   // Named blocks inside other statements of such code stay declared
   always @(v) begin
     if (v[0]) begin : if_blk
@@ -132,6 +141,28 @@ interface WBus #(
   logic [$bits(loop_blk.lx)-1:0] lv;
   logic [$bits(nest_blk.nx)-1:0] nv;
 endinterface
+
+// An interface named only by a virtual interface type of a parameterized class
+interface HBus #(
+    parameter int CFG = 0
+) ();
+  SubIf u_sub (.clk(hpdma.clk));
+endinterface
+
+class mgr #(
+    int CFG = 0
+);
+  typedef virtual HBus #(.CFG(CFG)) vif_t;
+  vif_t vif;
+endclass
+
+`ifdef T_INSTANCE
+// An instance elaborates the interface, under the module its reference names
+module hpdma;
+  logic clk;
+  HBus #(.CFG(1)) u_hbus ();
+endmodule
+`endif
 
 // An interface bound only into a module whose one instance is in a generate branch not taken
 interface MemIf;
@@ -178,8 +209,14 @@ module t;
   cls bar;
   virtual WBus #(5) wb;
   mem_holder u_holder ();
+  mgr #(1) m;
+`ifdef T_INSTANCE
+  hpdma u_hpdma ();
+`endif
 
   initial begin
+    m = new;
+    if (m.vif != null) $stop;
     if ($bits(wb.v) != 7) $stop;
     if ($bits(wb.v2) != 7) $stop;
     if ($bits(wb.v3) != 7) $stop;
