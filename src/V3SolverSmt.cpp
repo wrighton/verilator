@@ -7968,26 +7968,65 @@ private:
         }
         return false;
     }
+    // Whether exprp converts a fixed-size unpacked array of integral elements, read by the
+    // solver, to the opposite range direction, as V3Width does for an operand of a comparison,
+    // keeping the elements in place from the left bound (IEEE 1800-2023 7.6). A state array is
+    // converted before solving, as any state value.
+    static bool isReversingCvt(const AstNodeExpr* const exprp) {
+        const AstCvtUnpackToUnpack* const cvtp = VN_CAST(exprp, CvtUnpackToUnpack);
+        if (!cvtp || !cvtp->fromp()->user1()) return false;
+        const AstUnpackArrayDType* const todtp
+            = VN_CAST(cvtp->dtypep()->skipRefp(), UnpackArrayDType);
+        const AstUnpackArrayDType* const fromdtp
+            = VN_CAST(cvtp->fromp()->dtypep()->skipRefp(), UnpackArrayDType);
+        if (!todtp || !fromdtp || todtp->elementsConst() != fromdtp->elementsConst()) return false;
+        const AstNodeDType* const tosubp = todtp->subDTypep()->skipRefp();
+        const AstNodeDType* const fromsubp = fromdtp->subDTypep()->skipRefp();
+        return tosubp->isIntegralOrPacked() && fromsubp->isIntegralOrPacked()
+               && tosubp->width() == fromsubp->width();
+    }
+    // Replace the operands of comparison nodep that convert an array to the opposite range
+    // direction (see isReversingCvt) by the arrays they convert, returning whether any was
+    // replaced; lowerStateRowEq then pairs the elements from each array's left bound
+    static bool stripReversingCvts(AstNodeBiop* const nodep) {
+        bool stripped = false;
+        for (AstNodeExpr* const opp : {nodep->lhsp(), nodep->rhsp()}) {
+            if (!isReversingCvt(opp)) continue;
+            AstCvtUnpackToUnpack* const cvtp = VN_AS(opp, CvtUnpackToUnpack);
+            cvtp->replaceWith(cvtp->fromp()->unlinkFrBack());
+            VL_DO_DANGLING(cvtp->deleteTree(), cvtp);
+            stripped = true;
+        }
+        return stripped;
+    }
     // Lower nodep, an equality or inequality of fixed-size unpacked arrays one of which is a
-    // row of a non-random array a random index selects (see stateRowRandSel), to that of each
-    // pair of elements (IEEE 1800-2023 7.6, 11.4.5). The solver reads an element of the row as
-    // any integral element of a non-random array selected by a random index; it has no value
-    // for the row as a whole. The elements correspond by their offset from the low bound, as in
-    // handleEq, and the terms are as many as the row's elements.
-    void lowerStateRowEq(AstNodeBiop* const nodep, const AstUnpackArrayDType* const adtypep) {
+    // row of a non-random array a random index selects (see stateRowRandSel), or of arrays of
+    // opposite range directions (see stripReversingCvts), to that of each pair of elements
+    // (IEEE 1800-2023 7.6, 11.4.5). The solver reads an element of the row as any integral
+    // element of a non-random array selected by a random index; it has no value for the row as
+    // a whole. The elements correspond by their position from each operand's left bound, and
+    // the terms are as many as the elements.
+    void lowerStateRowEq(AstNodeBiop* const nodep) {
         FileLine* const fl = nodep->fileline();
         const bool eq = VN_IS(nodep, Eq);
         AstNodeExpr* const lhsp = nodep->lhsp()->unlinkFrBack();
         AstNodeExpr* const rhsp = nodep->rhsp()->unlinkFrBack();
-        const uint32_t elements = static_cast<uint32_t>(adtypep->elementsConst());
+        const AstUnpackArrayDType* const ldtypep
+            = VN_AS(lhsp->dtypep()->skipRefp(), UnpackArrayDType);
+        const AstUnpackArrayDType* const rdtypep
+            = VN_AS(rhsp->dtypep()->skipRefp(), UnpackArrayDType);
+        const uint32_t elements = static_cast<uint32_t>(ldtypep->elementsConst());
+        UASSERT_OBJ(static_cast<uint32_t>(rdtypep->elementsConst()) == elements, nodep,
+                    "Compared unpacked arrays of different sizes");
         std::vector<AstNodeExpr*> termps;
         // In the order of a foreach, from the left bound, as the elements of other arrays
         for (uint32_t i = 0; i < elements; ++i) {
-            const uint32_t offset = adtypep->declRange().ascending() ? i : elements - 1 - i;
+            const uint32_t loffset = ldtypep->declRange().ascending() ? i : elements - 1 - i;
+            const uint32_t roffset = rdtypep->declRange().ascending() ? i : elements - 1 - i;
             AstNodeExpr* const lselp
-                = newElementSelp(lhsp->cloneTree(false), new AstConst{fl, offset});
+                = newElementSelp(lhsp->cloneTree(false), new AstConst{fl, loffset});
             AstNodeExpr* const rselp
-                = newElementSelp(rhsp->cloneTree(false), new AstConst{fl, offset});
+                = newElementSelp(rhsp->cloneTree(false), new AstConst{fl, roffset});
             AstNodeBiop* const termp = eq ? static_cast<AstNodeBiop*>(new AstEq{fl, lselp, rselp})
                                           : new AstNeq{fl, lselp, rselp};
             termp->user1(true);
@@ -8016,10 +8055,14 @@ private:
         if (editRandIndexNullCheck(nodep)) return;
         if (editOneHotCount(nodep)) return;
         if (editFormat(nodep)) return;
+        if (stripReversingCvts(nodep)) {
+            lowerStateRowEq(nodep);
+            return;
+        }
         const AstUnpackArrayDType* const adtypep
             = VN_CAST(nodep->lhsp()->dtypep()->skipRefp(), UnpackArrayDType);
         if (adtypep && (stateRowRandSel(nodep->lhsp()) || stateRowRandSel(nodep->rhsp()))) {
-            lowerStateRowEq(nodep, adtypep);
+            lowerStateRowEq(nodep);
             return;
         }
         // A member of an element at a random index is a whole term of its own, see
