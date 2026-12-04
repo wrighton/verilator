@@ -1,4 +1,4 @@
-%Warning-CONSTRAINTIGN: t/t_constraint_array_limit.v:16:22: Constraint array reduction ignored (array size 32 exceeds --constraint-array-limit of 16), treating as state, so randomize() fails unless the array's values satisfy the constraint.
+%Warning-CONSTRAINTIGN: t/t_constraint_array_limit.v:16:22: Constraint array reduction ignored (array size 32 exceeds --constraint-array-limit of 16), so randomize() fails while the constraint is enabled.
                                                           : ... Suggest raise --constraint-array-limit.
    16 |   constraint c {data.sum() with (item) < 1000;}
       |                      ^~~
