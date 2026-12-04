@@ -4116,6 +4116,12 @@ private:
     // randomize() fail while the item is active (see unsupportedAtRuntime)
     FileLine* m_unsupRuntimeFlp = nullptr;
     std::string m_unsupRuntimeMsg;
+    // The guards of the implications around that read, read when the item is set up, which
+    // must hold for randomize() to fail; nullptr if none
+    AstNodeExpr* m_unsupRuntimeGuardp = nullptr;
+    // The guards, read when the item is set up, of the implications being formatted,
+    // outermost first (see visit(AstLogIf))
+    std::vector<AstNodeExpr*> m_setupGuardps;
     bool m_inSoftItem = false;  // Keep soft payload/name grouping when deferring array layouts
     AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
@@ -6349,13 +6355,42 @@ private:
         } else if (!m_unsupRuntimeFlp) {
             m_unsupRuntimeFlp = nodep->fileline();
             m_unsupRuntimeMsg = msg;
+            m_unsupRuntimeGuardp = newSetupGuardsp();
+        }
+    }
+    // Whether guard condp of an implication reads only members of objects, which are read when
+    // the constraint item is set up
+    static bool isSetupGuard(AstNodeExpr* const condp) {
+        return !condp->user1() && condp->isPure()
+               && !condp->exists(
+                   [](const AstNodeVarRef* const refp) { return !refp->varp()->isClassMember(); });
+    }
+    // The conjunction of m_setupGuardps, or nullptr if none
+    AstNodeExpr* newSetupGuardsp() const {
+        AstNodeExpr* guardsp = nullptr;
+        for (AstNodeExpr* const guardp : m_setupGuardps) {
+            AstNodeExpr* const clonep = guardp->cloneTreePure(false);
+            if (guardsp) {
+                guardsp = new AstLogAnd{clonep->fileline(), guardsp, clonep};
+                guardsp->dtypeSetBit();
+            } else {
+                guardsp = clonep;
+            }
+        }
+        return guardsp;
+    }
+    // Forget what unsupportedAtRuntime recorded
+    void clearUnsupRuntime() {
+        m_unsupRuntimeFlp = nullptr;
+        if (m_unsupRuntimeGuardp) {
+            VL_DO_DANGLING(m_unsupRuntimeGuardp->deleteTree(), m_unsupRuntimeGuardp);
         }
     }
     // Report what an earlier item recorded for unsupportedAtRuntime that no item took over,
     // as an error, before a new item starts
     void flushUnsupRuntime() {
         if (m_unsupRuntimeFlp) m_unsupRuntimeFlp->v3warn(E_UNSUPPORTED, m_unsupRuntimeMsg);
-        m_unsupRuntimeFlp = nullptr;
+        clearUnsupRuntime();
     }
     // Whether nodep reads through a random index into an array not randomized
     static bool readsStateRandIndex(AstNode* const nodep) {
@@ -9163,6 +9198,11 @@ private:
         return getConstFormat(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
     }
     void visit(AstLogIf* nodep) override {
+        // A guard read when the item is set up guards what its consequent records for
+        // unsupportedAtRuntime
+        AstNodeExpr* const setupGuardp
+            = isSetupGuard(nodep->lhsp()) ? nodep->lhsp()->cloneTreePure(false) : nullptr;
+        if (setupGuardp) m_setupGuardps.push_back(setupGuardp);
         // Like a conjunction or disjunction, an implication is a predicate of the constraint
         // only where it is not a value, so whether its consequent took the validity of an
         // object select passes on to its parent (see checkObjIndexValidated)
@@ -9187,6 +9227,10 @@ private:
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
         editConstraintGuard(condp);
         m_objIndexValidated = m_objIndexValidations != validatedBefore;
+        if (setupGuardp) {
+            m_setupGuardps.pop_back();
+            VL_DO_DANGLING(setupGuardp->deleteTree(), setupGuardp);
+        }
     }
     void editConstraintGuard(AstCond* const nodep) {
         FileLine* const fl = nodep->fileline();
@@ -11859,8 +11903,23 @@ private:
             AstNode* lastp = nodep;
             hoistGuardedSofts(lastp, nodep, nullptr);
         }
+        // A guard read when the item is set up guards what its branches record for
+        // unsupportedAtRuntime
+        AstNodeExpr* const setupGuardp
+            = isSetupGuard(nodep->condp()) ? nodep->condp()->cloneTreePure(false) : nullptr;
+        if (setupGuardp) m_setupGuardps.push_back(setupGuardp);
         AstNodeExpr* const thenp = editSingle(fl, nodep->thensp());
+        if (setupGuardp) {
+            AstNodeExpr* const notp = new AstLogNot{fl, setupGuardp};
+            notp->dtypeSetBit();
+            m_setupGuardps.back() = notp;
+        }
         AstNodeExpr* const elsep = editSingle(fl, nodep->elsesp());
+        if (setupGuardp) {
+            AstNodeExpr* const notp = m_setupGuardps.back();
+            m_setupGuardps.pop_back();
+            VL_DO_DANGLING(notp->deleteTree(), notp);
+        }
         if (thenp && elsep) {
             // Keep guard origin explicit: both arms are constraint implications, not a value
             // conditional whose ERROR handling could change an enclosing value expression.
@@ -12881,7 +12940,7 @@ private:
             if (!m_wantSingle) {
                 m_funcArgNames.clear();
                 m_itemVarNames.clear();
-                m_unsupRuntimeFlp = nullptr;  // The ignored item constrains nothing
+                clearUnsupRuntime();  // The ignored item constrains nothing
                 m_overLimitNote.clear();
             }
             // The 'disable soft' of an ignored guard is ignored with it
@@ -12914,23 +12973,34 @@ private:
         }
         const auto carrierIt = m_disableCarriers.find(nodep);
         if (m_unsupRuntimeFlp) {
-            // Each set up of the item makes randomize() fail, in place of the solve
+            // Each set up of the item, unless the guards around it that are read then do not
+            // hold, so it constrains nothing, makes randomize() fail in place of the solve, or,
+            // if it is soft, warns that randomize() ignores it as unsupported, as a soft
+            // constraint may be dropped (IEEE 1800-2023 18.5.13)
             FileLine* const flp = m_unsupRuntimeFlp;
-            m_unsupRuntimeFlp = nullptr;
+            AstNodeExpr* const setupGuardp = m_unsupRuntimeGuardp;
+            m_unsupRuntimeGuardp = nullptr;
+            const bool carrier = carrierIt != m_disableCarriers.end();
+            const bool ignored = nodep->isSoft() && !nodep->isDistPick() && !carrier;
+            const std::string msg
+                = ignored ? m_unsupRuntimeMsg + ", so randomize() ignores the soft constraint"
+                          : "randomize() returns 0: " + m_unsupRuntimeMsg;
+            clearUnsupRuntime();
             m_overLimitNote.clear();
-            AstCMethodHard* const failp
-                = new AstCMethodHard{flp,
-                                     new AstVarRef{flp, VN_AS(m_genp->user2p(), NodeModule),
-                                                   m_genp, VAccess::READWRITE},
-                                     VCMethod::RANDOMIZER_FAIL_PENDING,
-                                     new AstConst{flp, AstConst::String{},
-                                                  "randomize() returns 0: " + m_unsupRuntimeMsg}};
-            failp->addPinsp(new AstCExpr{flp, AstCExpr::Pure{}, "\"" + flp->filename() + "\""});
-            failp->addPinsp(new AstConst{flp, static_cast<uint32_t>(flp->lineno())});
-            failp->dtypeSetVoid();
-            if (carrierIt != m_disableCarriers.end()) {
+            AstCMethodHard* const callp = new AstCMethodHard{
+                flp,
+                new AstVarRef{flp, VN_AS(m_genp->user2p(), NodeModule), m_genp,
+                              VAccess::READWRITE},
+                ignored ? VCMethod::RANDOMIZER_WARN_IGNORED : VCMethod::RANDOMIZER_FAIL_PENDING,
+                new AstConst{flp, AstConst::String{}, msg}};
+            callp->addPinsp(new AstCExpr{flp, AstCExpr::Pure{}, "\"" + flp->filename() + "\""});
+            callp->addPinsp(new AstConst{flp, static_cast<uint32_t>(flp->lineno())});
+            callp->dtypeSetVoid();
+            AstNodeStmt* const stmtp = callp->makeStmt();
+            AstNodeStmt* const guardedp = setupGuardp ? new AstIf{flp, setupGuardp, stmtp} : stmtp;
+            if (carrier) {
                 // The carrier of a 'disable soft' guard still passes its text to the calls
-                nodep->addHereThisAsNext(failp->makeStmt());
+                nodep->addHereThisAsNext(guardedp);
                 lowerDisableCarrier(nodep, carrierIt->second, item.errorVarp);
                 m_disableCarriers.erase(carrierIt);
                 return;
@@ -12938,7 +13008,7 @@ private:
             if (item.errorVarp) VL_DO_DANGLING(pushDeletep(item.errorVarp), item.errorVarp);
             m_funcArgNames.clear();
             m_itemVarNames.clear();
-            nodep->replaceWith(failp->makeStmt());
+            nodep->replaceWith(guardedp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
