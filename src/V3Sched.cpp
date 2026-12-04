@@ -1829,6 +1829,37 @@ static constexpr size_t DISPATCH_GROUP = 16;
 // as cheap as testing their summary
 static constexpr size_t DISPATCH_MIN_WORDS = 4;
 
+//============================================================================
+// Check that nothing writes the trigger vectors tested under summaries, other than the given
+// functions, which compute the triggers before the region body runs
+
+class DispatchSkipWritesVisitor final : public VNVisitorConst {
+    // STATE
+    // Summaries, by vector
+    const std::unordered_map<const AstVarScope*, AstVarScope*>& m_sumVscps;
+    const std::unordered_set<const AstCFunc*>& m_trigFuncps;  // Functions computing triggers
+
+    // VISITORS
+    void visit(AstCFunc* nodep) override {
+        if (m_trigFuncps.count(nodep)) return;
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstVarRef* nodep) override {
+        UASSERT_OBJ(!(nodep->access().isWriteOrRW() && m_sumVscps.count(nodep->varScopep())),
+                    nodep, "Trigger vector written while dispatching on it");
+    }
+    void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
+
+public:
+    DispatchSkipWritesVisitor(AstNetlist* netlistp,
+                              const std::unordered_map<const AstVarScope*, AstVarScope*>& sumVscps,
+                              const std::unordered_set<const AstCFunc*>& trigFuncps)
+        : m_sumVscps{sumVscps}
+        , m_trigFuncps{trigFuncps} {
+        iterateConst(netlistp);
+    }
+};
+
 class DispatchSkip final {
     // TYPES
     // Indices of trigger words, ordered so the code testing them is stable
@@ -2020,8 +2051,25 @@ class DispatchSkip final {
         return stmtsp;
     }
 
+    // The functions computing the triggers, which write the vectors before the body runs, and
+    // the functions they call
+    static std::unordered_set<const AstCFunc*> trigFuncs(const TriggerKit& trigKit) {
+        std::vector<AstCFunc*> funcps;
+        for (AstCFunc* const funcp : {trigKit.compBasep(), trigKit.compExtp()}) {
+            if (funcp) funcps.push_back(funcp);
+        }
+        std::unordered_set<const AstCFunc*> seen{funcps.begin(), funcps.end()};
+        for (size_t i = 0; i < funcps.size(); ++i) {
+            funcps[i]->foreach([&](AstNodeCCall* callp) {
+                if (seen.emplace(callp->funcp()).second) funcps.push_back(callp->funcp());
+            });
+        }
+        return seen;
+    }
+
 public:
-    DispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name)
+    DispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name,
+                 const TriggerKit& trigKit)
         : m_netlistp{netlistp}
         , m_flp{bodyp->fileline()} {
         // The body and the functions it calls, directly or not: the parts it is split into, the
@@ -2035,13 +2083,12 @@ public:
         }
         for (AstCFunc* const funcp : funcps) process(funcp);
         // The summaries are taken at each entry of the body, after the last write of the
-        // vectors, which nothing called by the body writes
-        for (AstCFunc* const funcp : funcps) {
-            funcp->foreach([&](const AstVarRef* refp) {
-                UASSERT_OBJ(!(refp->access().isWriteOrRW() && m_sumVscps.count(refp->varScopep())),
-                            refp, "Trigger vector written while dispatching on it");
-            });
-        }
+        // vectors by the trigger computation. Nothing else writes them: not the body or what it
+        // calls, nor any function that may run while it runs other than through a call, such as
+        // a DPI export called by C++ code, or a resumed coroutine.
+        std::unordered_set<const AstCFunc*> trigFuncps = trigFuncs(trigKit);
+        for (const AstCFunc* const funcp : funcps) trigFuncps.erase(funcp);
+        DispatchSkipWritesVisitor{netlistp, m_sumVscps, trigFuncps};
         if (AstNodeStmt* const sumsp = newSummaries()) {
             if (bodyp->stmtsp()) {
                 bodyp->stmtsp()->addHereThisAsNext(sumsp);
@@ -2057,9 +2104,10 @@ public:
     }
 };
 
-void dispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name) {
+void dispatchSkip(AstNetlist* netlistp, AstCFunc* bodyp, const std::string& name,
+                  const TriggerKit& trigKit) {
     if (!v3Global.opt.fDispatchSkip() || !bodyp) return;
-    DispatchSkip{netlistp, bodyp, name};
+    DispatchSkip{netlistp, bodyp, name, trigKit};
 }
 
 }  // namespace
@@ -3137,7 +3185,7 @@ void schedule(AstNetlist* netlistp) {
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),
         cgRefBindings, virtIfaceTriggers.m_clockedReads, "act", false, false, externalTriggers);
     util::splitCheck(actFuncp);
-    dispatchSkip(netlistp, actFuncp, "act");
+    dispatchSkip(netlistp, actFuncp, "act", trigKit);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-act");
 
     const EvalKit actKit{trigKit.vscp(), actFuncp};
@@ -3160,7 +3208,7 @@ void schedule(AstNetlist* netlistp) {
     // Step 12: Create the 'nba' region evaluation function
     const EvalKit nbaKit = order("nba", {&logicRegions.m_nba, &logicReplicas.m_nba});
     util::splitCheck(nbaKit.m_funcp);
-    dispatchSkip(netlistp, nbaKit.m_funcp, "nba");
+    dispatchSkip(netlistp, nbaKit.m_funcp, "nba", trigKit);
     if (v3Global.opt.stats()) V3Stats::statsStage("sched-create-nba");
 
     // Orders a region's logic and creates the region eval function (only if there is any logic in
