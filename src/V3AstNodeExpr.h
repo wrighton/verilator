@@ -4336,8 +4336,11 @@ public:
         , m_sourceReplication{sourceReplication} {
         if (lhsp) {
             if (const AstConst* const constp = VN_CAST(rhsp, Const)) {
-                if (constp->num().isFourState()
-                    || (constp->dtypep()->isSigned() && constp->num().isNegative())) {
+                const V3Number& num = constp->num();
+                if (num.isFourState() || (constp->dtypep()->isSigned() && num.isNegative())
+                    || !num.fitsInUInt()
+                    || uint64_t{num.toUInt()} * static_cast<uint64_t>(lhsp->width())
+                           > static_cast<uint64_t>(std::numeric_limits<int>::max())) {
                     dtypeSetBitOrLogicSized(lhsp->width(), VSigning::UNSIGNED,
                                             lhsp->isFourstateOrNoDtype());  // V3Width warns
                 } else {
