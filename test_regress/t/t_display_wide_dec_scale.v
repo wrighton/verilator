@@ -15,13 +15,14 @@ module t;
     bit [4094:0] pow;
     string zeros;
     string nines;
-    pow = 1;
-    for (int k = 0; k <= 1232; k++) begin
-      if (k >= 1100) begin
-        `checks($sformatf("%0d", pow), {"1", zeros});
-        `checks($sformatf("%0d", pow - 1), nines);
-        `checks($sformatf("%0d", -$signed(pow)), {"-1", zeros});
-      end
+    // From 10**1100, as multiplying up to it would take most of the run
+    pow = 4095'd10 ** 1100;
+    zeros = {1100{"0"}};
+    nines = {1100{"9"}};
+    for (int k = 1100; k <= 1232; k++) begin
+      `checks($sformatf("%0d", pow), {"1", zeros});
+      `checks($sformatf("%0d", pow - 1), nines);
+      `checks($sformatf("%0d", -$signed(pow)), {"-1", zeros});
       pow = pow * 10;
       zeros = {zeros, "0"};
       nines = {nines, "9"};
