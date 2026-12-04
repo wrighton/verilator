@@ -4975,6 +4975,7 @@ void AstVar::dump(std::ostream& str) const {
     if (isReadByDpi()) str << " [DPIRD]";
     if (isWrittenByDpi()) str << " [DPIWR]";
     if (isInternal()) str << " [INTERNAL]";
+    if (solverText()) str << " [SOLVERTEXT]";
     if (isLatched()) str << " [LATCHED]";
     if (isUsedLoopIdx()) str << " [LOOPIDX]";
     if (rand().isRandomizable()) str << " [" << rand().ascii() << "]";

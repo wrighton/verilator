@@ -4175,6 +4175,7 @@ private:
         AstVar* const varp = new AstVar{nodep->fileline(), VVarType::BLOCKTEMP, "__Vtext",
                                         nodep->findStringDType()};
         varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        varp->solverText(true);
         return varp;
     }
     // Statement appending 'exprp' to the text in 'varp'
@@ -7038,6 +7039,8 @@ private:
         varp->funcLocal(true);
         // Preserve the single stored branch/proof representation through later substitution.
         varp->noSubst(true);
+        // A text, as of a branch, rather than a proof
+        varp->solverText(dtypep->isString());
         blockp->addDeclsp(varp);
         return varp;
     }
@@ -7680,6 +7683,7 @@ private:
                          nodep->findStringDType()};
         selectorp->funcLocal(true);
         valuep->funcLocal(true);
+        valuep->solverText(true);
         selectorp->noSubst(true);
         valuep->noSubst(true);
         m_valuePreparationp->addDeclsp(selectorp);
@@ -7946,6 +7950,7 @@ private:
                                                      "__Vstaged_index", indexp->dtypep());
         AstVar* const namep = newStagedMemberp(group, m_memberMap, m_uniqueNames, "__Vstaged_name",
                                                nodep->findStringDType());
+        namep->solverText(true);
         AstVar* const storagep = newStagedMemberp(group, m_memberMap, m_uniqueNames,
                                                   "__Vstaged_value", memberp->subDTypep());
         AstVar* const neededp = newStagedMemberp(group, m_memberMap, m_uniqueNames,
@@ -11013,6 +11018,7 @@ private:
                          blockp->findStringDType()};
         targetVarp->funcLocal(true);
         targetVarp->noSubst(true);
+        targetVarp->solverText(true);
         blockp->addDeclsp(targetVarp);
         const int width = nodep->exprp()->width();
         blockp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, targetVarp, VAccess::WRITE},
@@ -16019,6 +16025,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             = new AstVar{fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Velem_size_excl"),
                          funcp->findStringDType()};
         exclVarp->funcLocal(true);
+        exclVarp->solverText(true);
         funcp->addDeclsp(exclVarp);
         // Whether an element was first recorded as over the limit
         AstVar* const anyNewVarp
