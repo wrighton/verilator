@@ -4376,17 +4376,28 @@ public:
 };
 class AstReplicateN final : public AstNodeBiop {
     // String replicate
+    const bool m_signedCount;  // Count is signed, so may be negative
 public:
     AstReplicateN(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* rhsp)
-        : ASTGEN_SUPER_ReplicateN(fl, lhsp, rhsp) {
+        : ASTGEN_SUPER_ReplicateN(fl, lhsp, rhsp)
+        , m_signedCount{rhsp->isSigned()} {
         dtypeSetString();
     }
     ASTGEN_MEMBERS_AstReplicateN;
+    bool sameNode(const AstNode* samep) const override {
+        return signedCount() == VN_DBG_AS(samep, ReplicateN)->signedCount();
+    }
+    void dump(std::ostream& str) const override;
+    void dumpJson(std::ostream& str) const override;
+    bool signedCount() const { return m_signedCount; }
     void numberOperate(V3Number& out, const V3Number& lhs, const V3Number& rhs) override {
-        out.opReplN(lhs, rhs);
+        out.opReplN(lhs, rhs, m_signedCount);
     }
     string emitVerilog() override { return "%f{%r{%k%l}}"; }
-    string emitC() override { return "VL_REPLICATEN_NN%rq(%li, %ri)"; }
+    string emitC() override {
+        return m_signedCount ? "VL_REPLICATEN_NN%rq(%rw, %li, %ri, true)"
+                             : "VL_REPLICATEN_NN%rq(%rw, %li, %ri, false)";
+    }
     bool cleanOut() const override { return false; }
     bool cleanLhs() const override { return true; }
     bool cleanRhs() const override { return true; }
