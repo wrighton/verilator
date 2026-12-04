@@ -54,6 +54,26 @@ class ConstDivZero;
   }
 endclass
 
+localparam logic [1:0] IDX_KNOWN = 2'd1;  // 4-state, but with no x or z bits
+
+// Constant indices and keys with no x or z bits
+class TwoStateIndex;
+  rand bit [3:0] bits, part, param_bit, with_bit;
+  rand bit [3:0] elems[4];
+  rand int keyed[logic [3:0]];
+  function new;
+    keyed[4'd3] = 0;
+  endfunction
+  constraint c_index {
+    bits[2'b10] == 1'b1;
+    bits[2'd0] == 1'b0;
+    part[2'b01+:2] == 2'b11;
+    param_bit[IDX_KNOWN] == 1'b1;
+    elems[2'd1] == 4'd7;
+    keyed[4'b0011] == 9;
+  }
+endclass
+
 // Zero divisors that are not constants, for the same divisions in procedural code
 class Zero;
   bit [7:0] u8;
@@ -66,9 +86,11 @@ module t;
   initial begin
     ConstDivZero c;
     Zero zero;
+    TwoStateIndex index;
     int randomize_result;
     c = new;
     zero = new;
+    index = new;
     randomize_result = c.randomize();
     `checkd(randomize_result, 1);
     `checkd(c.q, 8'd10 / zero.u8);
@@ -93,6 +115,16 @@ module t;
     `checkd(c.pow_su, -8'sd7);
     `checkd(c.ins, 8'd10 / zero.u8);
     `checkd(c.param_q, 8'd10 / zero.u8);
+
+    randomize_result = index.randomize() with { with_bit[2'b11] == 1'b1; };
+    `checkd(randomize_result, 1);
+    `checkd(index.bits[2], 1'b1);
+    `checkd(index.bits[0], 1'b0);
+    `checkd(index.part[2:1], 2'b11);
+    `checkd(index.param_bit[1], 1'b1);
+    `checkd(index.elems[1], 4'd7);
+    `checkd(index.keyed[4'd3], 9);
+    `checkd(index.with_bit[3], 1'b1);
 
     $write("*-* All Finished *-*\n");
     $finish;
