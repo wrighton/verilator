@@ -17,7 +17,7 @@ class Cls;
     m_ad[1] = new[2];
     m_q = '{'{0, 0}, '{0, 0}};
   endfunction
-  // All elements are 0 before randomization, so the constraints hold as state
+  // All elements are 0 before randomization, so the constraints hold, as state or solved
   constraint c_idx {
     m_b inside {[0 : 2]};
     m_d[m_b].sum() with (item) == 0;
@@ -26,6 +26,7 @@ class Cls;
     m_dd[1].sum() with (item) == 0;
     m_ad[1].sum() with (item) == 0;
     m_q[1].sum() with (item) == 0;
+    m_dd.sum(r) with (r.sum() with (item)) == 0;
   }
 endclass
 
