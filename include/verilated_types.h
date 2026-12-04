@@ -2615,6 +2615,9 @@ public:
     // METHODS
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
+    /// Whether the default is given by the user, which a nonexistent entry reads
+    /// (IEEE 1800-2023 7.9.11)
+    bool hasExplicitDefault() const { return m_hasExplicitDefault; }
 
     // Size of array. Verilog: function int size(), or int num()
     int size() const { return m_map.size(); }
@@ -2623,6 +2626,11 @@ public:
     void clear() {
         outdateRefs(false);
         m_map.clear();
+    }
+    /// Clear array and the default the user gave it, as resetting the variable does
+    void clearWithDefault() {
+        clear();
+        m_hasExplicitDefault = false;
     }
     void erase(const T_Key& index) {
         const auto it = m_map.find(index);
