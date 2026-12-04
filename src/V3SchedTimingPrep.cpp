@@ -36,6 +36,7 @@
 #include "V3Sched.h"
 #include "V3Stats.h"
 
+#include <algorithm>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -113,6 +114,7 @@ public:
 
 class ExternalDomainsVisitor final : public VNVisitorConst {
     // TYPES
+    using SenTreeSet = std::set<AstSenTree*>;
     // Vertex of what is approximately a call graph. Each vertex represents either a:
     // - suspendable process
     // - coroutine, or function called by suspendable code
@@ -121,9 +123,13 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         VL_RTTI_IMPL(Vertex, V3GraphVertex)
     public:
         std::set<AstSenTree*> m_domains;  // Sentrees waited on
+        // The domains with those of callers and callees, see computeExternalDomains
+        const SenTreeSet* m_domainsp = nullptr;
         std::set<AstVarScope*> m_writes;  // Variables written
         bool m_zeroDelay = false;  // May run on resuming after a zero delay
         std::set<AstSenTree*> m_waits;  // Sentrees waited on, other than for delays
+        // The waits with those of callers and callees, see computeExternalDomains
+        const SenTreeSet* m_waitsp = nullptr;
         std::set<AstVarScope*> m_reads;  // Variables read
         std::set<const AstVar*> m_memberReads;  // Class members read
         std::set<const AstVar*> m_memberWrites;  // Class members written
@@ -158,8 +164,12 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     std::unordered_set<const AstVar*> m_readps;
     AstVarScope* m_dirtyp = nullptr;  // Flag set by writes after a zero delay, see instrument
     std::vector<AstCFunc*> m_funcps;  // Functions not yet recorded when visited
-    // External domains of the variables written by suspendables
-    std::map<const AstVarScope*, std::set<AstSenTree*>> m_externalDomains;
+    // External domains of the variables written by suspendables, and each distinct set of
+    // sentrees of the vertices
+    ExternalDomains m_externalDomains;
+    // The union of each list of sets of sentrees, made once
+    std::map<std::vector<const SenTreeSet*>, const SenTreeSet*> m_unionps;
+    size_t m_nElements = 0;  // Elements copied to make the sets of sentrees, for complexity
     std::vector<SuspendableCode> m_suspendables;  // Bodies, for partitioning around 'inact'
 
     // METHODS
@@ -233,43 +243,96 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         }
     }
 
+    // The stored copy of the given set of sentrees
+    const SenTreeSet* intern(SenTreeSet&& set) {
+        return &*m_externalDomains.m_sets.emplace(std::move(set)).first;
+    }
+    // The union of the given sets of sentrees, made once. The propagation gives many vertices
+    // and variables the same, often large, set, so a union is usually one of the sets.
+    const SenTreeSet* unite(std::vector<const SenTreeSet*>&& setps) {
+        std::sort(setps.begin(), setps.end());
+        setps.erase(std::unique(setps.begin(), setps.end()), setps.end());
+        setps.erase(std::remove_if(setps.begin(), setps.end(),
+                                   [](const SenTreeSet* setp) { return setp->empty(); }),
+                    setps.end());
+        if (setps.empty()) return intern(SenTreeSet{});
+        if (setps.size() == 1) return setps.front();
+        const auto it = m_unionps.find(setps);
+        if (it != m_unionps.end()) return it->second;
+        // The largest set, if it holds all the others, else a new one
+        const SenTreeSet* const largestp = *std::max_element(
+            setps.begin(), setps.end(),
+            [](const SenTreeSet* ap, const SenTreeSet* bp) { return ap->size() < bp->size(); });
+        const bool holdsAll = std::all_of(setps.begin(), setps.end(), [&](const SenTreeSet* setp) {
+            if (setp == largestp) return true;
+            return std::all_of(setp->begin(), setp->end(),
+                               [&](AstSenTree* senTreep) { return largestp->count(senTreep); });
+        });
+        const SenTreeSet* resultp = largestp;
+        if (!holdsAll) {
+            SenTreeSet set;
+            for (const SenTreeSet* const setp : setps) {
+                set.insert(setp->begin(), setp->end());
+                m_nElements += setp->size();
+            }
+            resultp = intern(std::move(set));
+        }
+        m_unionps.emplace(std::move(setps), resultp);
+        return resultp;
+    }
+
     void computeExternalDomains() {
         // Two passes over the graph to propagate the domains up and down, this ensures
         // a sensitivity anywhere in the call graph reaches all relevant variables. This
         // over-approximates: only the awaits that can precede a write ("reaching awaits")
-        // are needed for correctness.
+        // are needed for correctness. The sets of sentrees each vertex gets are stored once
+        // and shared, as copying them for each vertex would be quadratic.
 
-        // Propagate the domains up the graph
-        for (const V3GraphVertex& vtx : vlstd::reverse_view(m_graph.vertices())) {
-            const std::set<AstSenTree*>& domains = vtx.as<Vertex>()->m_domains;
-            for (const V3GraphEdge& edge : vtx.inEdges()) {
-                Vertex* const callerp = edge.fromp()->as<Vertex>();
-                callerp->m_domains.insert(domains.begin(), domains.end());
+        // Propagate the domains up the graph. The graph is in topological order, callers first,
+        // so the callees of a vertex already have their final set.
+        std::vector<Vertex*> vtxps;
+        for (V3GraphVertex& vtx : m_graph.vertices()) vtxps.push_back(vtx.as<Vertex>());
+        for (Vertex* const vtxp : vlstd::reverse_view(vtxps)) {
+            m_nElements += vtxp->m_domains.size() + vtxp->m_waits.size();
+            std::vector<const SenTreeSet*> domainps{intern(std::move(vtxp->m_domains))};
+            std::vector<const SenTreeSet*> waitps{intern(std::move(vtxp->m_waits))};
+            for (const V3GraphEdge& edge : vtxp->outEdges()) {
+                const Vertex* const calleep = edge.top()->as<Vertex>();
+                domainps.push_back(calleep->m_domainsp);
                 // A caller continues after the callee's zero delay, and other awaits
-                callerp->m_zeroDelay |= vtx.as<Vertex>()->m_zeroDelay;
-                callerp->m_waits.insert(vtx.as<Vertex>()->m_waits.begin(),
-                                        vtx.as<Vertex>()->m_waits.end());
-                callerp->m_wakeAny |= vtx.as<Vertex>()->m_wakeAny;
+                vtxp->m_zeroDelay |= calleep->m_zeroDelay;
+                waitps.push_back(calleep->m_waitsp);
+                vtxp->m_wakeAny |= calleep->m_wakeAny;
             }
+            vtxp->m_domainsp = unite(std::move(domainps));
+            vtxp->m_waitsp = unite(std::move(waitps));
         }
-        // Propagate the domains down the graph
-        for (V3GraphVertex& vtx : m_graph.vertices()) {
-            const std::set<AstSenTree*>& domains = vtx.as<Vertex>()->m_domains;
-            for (V3GraphEdge& edge : vtx.outEdges()) {
-                Vertex* const calleep = edge.top()->as<Vertex>();
-                calleep->m_domains.insert(domains.begin(), domains.end());
-                calleep->m_zeroDelay |= vtx.as<Vertex>()->m_zeroDelay;
-                calleep->m_waits.insert(vtx.as<Vertex>()->m_waits.begin(),
-                                        vtx.as<Vertex>()->m_waits.end());
-                calleep->m_wakeAny |= vtx.as<Vertex>()->m_wakeAny;
+        // Propagate the domains down the graph. The callers of a vertex already have their
+        // final set.
+        for (Vertex* const vtxp : vtxps) {
+            std::vector<const SenTreeSet*> domainps{vtxp->m_domainsp};
+            std::vector<const SenTreeSet*> waitps{vtxp->m_waitsp};
+            for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                const Vertex* const callerp = edge.fromp()->as<Vertex>();
+                domainps.push_back(callerp->m_domainsp);
+                vtxp->m_zeroDelay |= callerp->m_zeroDelay;
+                waitps.push_back(callerp->m_waitsp);
+                vtxp->m_wakeAny |= callerp->m_wakeAny;
             }
+            vtxp->m_domainsp = unite(std::move(domainps));
+            vtxp->m_waitsp = unite(std::move(waitps));
         }
 
-        // Mark variables written by suspendables, and compute their external domains
+        // Mark variables written by suspendables, and compute their external domains, the
+        // union of the domains of the vertices writing them
+        std::map<const AstVarScope*, std::vector<const SenTreeSet*>> writerDomainps;
+        // The variables in each set of waits
+        std::map<const SenTreeSet*, std::shared_ptr<const std::unordered_set<const AstVarScope*>>>
+            waitTriggers;
         for (V3GraphVertex& vtx : m_graph.vertices()) {
             const Vertex* const vtxp = vtx.as<Vertex>();
             for (AstVarScope* const vscp : vtxp->m_writes) {
-                m_externalDomains[vscp].insert(vtxp->m_domains.begin(), vtxp->m_domains.end());
+                writerDomainps[vscp].push_back(vtxp->m_domainsp);
                 vscp->varp()->setWrittenBySuspendable();
             }
             // Record the body for partitioning around the 'inact' region
@@ -279,10 +342,19 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             code.m_writes.insert(vtxp->m_writes.begin(), vtxp->m_writes.end());
             code.m_memberReads.insert(vtxp->m_memberReads.begin(), vtxp->m_memberReads.end());
             code.m_memberWrites.insert(vtxp->m_memberWrites.begin(), vtxp->m_memberWrites.end());
-            for (AstSenTree* const senTreep : vtxp->m_waits) {
-                senTreep->foreach(
-                    [&](const AstVarRef* refp) { code.m_triggers.emplace(refp->varScopep()); });
+            std::shared_ptr<const std::unordered_set<const AstVarScope*>>& triggersp
+                = waitTriggers[vtxp->m_waitsp];
+            if (!triggersp) {
+                std::unordered_set<const AstVarScope*> triggers;
+                for (AstSenTree* const senTreep : *vtxp->m_waitsp) {
+                    senTreep->foreach(
+                        [&](const AstVarRef* refp) { triggers.emplace(refp->varScopep()); });
+                }
+                triggersp = std::make_shared<const std::unordered_set<const AstVarScope*>>(
+                    std::move(triggers));
+                m_nElements += triggersp->size();
             }
+            code.m_triggersp = triggersp;
             code.m_zeroDelay = vtxp->m_zeroDelay;
             code.m_wakeAny = vtxp->m_wakeAny;
             code.m_sideEffect = vtxp->m_sideEffect;
@@ -290,18 +362,27 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
             code.m_foreign = vtxp->m_foreign;
             m_suspendables.push_back(std::move(code));
         }
+        for (auto& vscpDomainps : writerDomainps) {
+            m_externalDomains.m_domainps.emplace(vscpDomainps.first,
+                                                 unite(std::move(vscpDomainps.second)));
+        }
 
         if (v3Global.opt.stats()) {
             size_t nDomains = 0;
             std::set<const AstSenTree*> sentreeps;
-            for (const auto& vscpDomains : m_externalDomains) {
-                nDomains += vscpDomains.second.size();
-                sentreeps.insert(vscpDomains.second.begin(), vscpDomains.second.end());
+            std::set<const SenTreeSet*> setps;
+            for (const auto& vscpDomains : m_externalDomains.m_domainps) {
+                nDomains += vscpDomains.second->size();
+                if (setps.emplace(vscpDomains.second).second) {
+                    sentreeps.insert(vscpDomains.second->begin(), vscpDomains.second->end());
+                }
             }
             V3Stats::addStat("Scheduling, Timing, variables written by suspendables",
-                             m_externalDomains.size());
+                             m_externalDomains.m_domainps.size());
             V3Stats::addStat("Scheduling, Timing, external sensitivities, total", nDomains);
             V3Stats::addStat("Scheduling, Timing, unique external sentrees", sentreeps.size());
+            V3Stats::addStatSum("Scheduling, Timing, external domain elements copied",
+                                m_nElements);
         }
     }
 
@@ -495,8 +576,7 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
 public:
     // Returns the external domains of variables written by suspendables, the flag set by
     // writes after a zero delay that logic reads, if any, and the bodies of suspendable code
-    static std::tuple<std::map<const AstVarScope*, std::set<AstSenTree*>>, AstVarScope*,
-                      std::vector<SuspendableCode>>
+    static std::tuple<ExternalDomains, AstVarScope*, std::vector<SuspendableCode>>
     apply(AstNetlist* nodep) {
         ExternalDomainsVisitor visitor{nodep};
         return std::make_tuple(std::move(visitor.m_externalDomains), visitor.m_dirtyp,
