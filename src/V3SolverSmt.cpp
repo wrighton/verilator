@@ -8290,37 +8290,46 @@ private:
     }
     // A comparison of class handles that depend on random variables only through the random
     // arguments of calls, as 'o.pick(k) == h' or 'o.pick(k).nxt[0] == h', compares the handles
-    // once the arguments are solved, as a call is (IEEE 1800-2023 18.5.11). One of a call of an
-    // object a random index selects, which the solver has no value for, makes randomize() fail.
+    // once the arguments are solved, as a call is (IEEE 1800-2023 18.5.11). One of a handle the
+    // solve chooses otherwise, which the solver has no value for, as through a random index or
+    // a condition on a random value, makes randomize() fail.
     bool editHandleCallCompare(AstNodeBiop* const nodep) {
-        if (!nodep->user1() || !nodep->lhsp()->isClassHandleValue()
-            || !nodep->rhsp()->isClassHandleValue()) {
-            return false;
-        }
+        // A condition of handles is typed by its branches only until it is formatted
+        const auto isHandle = [](const AstNodeExpr* opp) {
+            if (const AstCond* const condp = VN_CAST(opp, Cond)) opp = condp->thenp();
+            return opp->isClassHandleValue();
+        };
+        if (!nodep->user1() || !isHandle(nodep->lhsp()) || !isHandle(nodep->rhsp())) return false;
         std::vector<AstNodeFTaskRef*> callps;
         bool stateCalls = true;
+        bool chosen = false;  // An operand the solve chooses other than through a call
         for (AstNodeExpr* const opp : {nodep->lhsp(), nodep->rhsp()}) {
             AstNodeFTaskRef* const callp = chainCallp(opp);
             if (!callp) {
-                if (!stateHandle(opp)) return false;
+                // A member of an object read through a random index is reported where read
+                if (!stateHandle(opp)) {
+                    if (opp->exists([](const AstMemberRef*) { return true; })) return false;
+                    chosen = true;
+                }
                 continue;
             }
             const AstMethodCall* const methodp = VN_CAST(callp, MethodCall);
             if (methodp && !stateHandle(methodp->fromp())) stateCalls = false;
             if (callp->user1()) callps.push_back(callp);
         }
-        if (stateCalls && callps.empty()) return false;
-        if (stateCalls) {
+        if (!chosen && stateCalls && callps.empty()) return false;
+        if (!chosen && stateCalls) {
             for (AstNodeFTaskRef* const callp : callps) {
                 if (!addFuncArgVars(callp)) stateCalls = false;
             }
         }
-        if (!stateCalls) {
+        if (chosen || !stateCalls) {
             unsupportedAtRuntime(nodep, readsStateRandIndex(nodep)
                                             ? "Unsupported: Randomized index into a non-random"
                                               " array selecting a non-integral value"
-                                            : "Unsupported: Class handle returned by a method"
-                                              " call with a random argument");
+                                        : chosen ? "Unsupported expression inside constraint"
+                                                 : "Unsupported: Class handle returned by a"
+                                                   " method call with a random argument");
         }
         nodep->foreach([](AstNodeFTaskRef* const callp) { callp->user1(false); });
         nodep->foreach([](AstNodeSel* const selp) { selp->user1(false); });
