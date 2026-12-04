@@ -275,6 +275,22 @@ class LiftExprVisitor final : public VNVisitor {
         // Lift argument expressions
         iterateChildren(nodep);
     }
+    void visit(AstResizeLValue* nodep) override {
+        if (!m_lift) return;
+        // An output or inout actual of another width than its formal, which V3Width converts
+        // by an extension or a select (of replications of one, of concatenations), is still
+        // written by the call: lift only from within the actual
+        AstNodeExpr* actualp = nodep->lhsp();
+        if (AstSel* const selp = VN_CAST(actualp, Sel)) {
+            actualp = selp->fromp();
+        } else if (VN_IS(actualp, Extend) || VN_IS(actualp, ExtendS)) {
+            actualp = VN_AS(actualp, NodeUniop)->lhsp();
+        }
+        while (AstReplicate* const replicatep = VN_CAST(actualp, Replicate)) {
+            actualp = replicatep->srcp();
+        }
+        iterate(actualp);
+    }
 
     // VISITORS - statements
     void visit(AstWait* nodep) override {
