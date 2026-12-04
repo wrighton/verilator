@@ -46,9 +46,7 @@ module t;
     int word;
     uni_t uni;
     real_t rs;
-    s16 = s16_t'({<<8{dyn}});  // Stream of a dynamically sized array
-    s16 = s16_t'({<<8{que}});  // Or queue
-    s16 = s16_t'({<<8{dyn, s16}});  // Also concatenated with other values
+    s16 = s16_t'({<<8{dyn, s16}});  // Stream of a dynamically sized array with other values
     word = int'({<<8{dyn, s16}});  // Also cast to an integral type
     word = int'({<<8{{>>{dyn}}}});  // Also in another stream
     word = int'({>>{uni, s16}});  // Stream of a union
