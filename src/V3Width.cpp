@@ -9858,9 +9858,9 @@ class WidthVisitor final : public VNVisitor {
     // The constant a widthed expression reading only parameters folds to, as a new node, else
     // nullptr
     static AstConst* newFoldedConstp(AstNodeExpr* exprp) {
-        UASSERT_OBJ(
-            !exprp->exists([](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); }),
-            exprp, "Folding an expression reading other than parameters");
+        const bool readsVar
+            = exprp->exists([](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); });
+        UASSERT_OBJ(!readsVar, exprp, "Folding an expression reading other than parameters");
         // Held, as folding may replace the expression
         AstBegin* const holderp = new AstBegin{exprp->fileline(), "[Fold]", nullptr, false};
         holderp->addDeclsp(exprp->cloneTree(false));
