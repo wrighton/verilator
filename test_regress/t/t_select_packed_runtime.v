@@ -610,6 +610,111 @@ module t;
     `checkh(stream_low, 1'b1);
   end
 
+  // A streaming destination with a side effect, as an index that calls a function, is assigned
+  // from one read of its source, also when partly outside its storage
+  int side_calls = 0;
+  logic [15:0] side_source;
+  logic [7:0] side_bytes[2] = '{8'h00, 8'h00};
+  logic [7:0] side_more[2] = '{8'h00, 8'h00};
+  logic [7:0] side_high = 8'h00;
+  logic [3:0] side_nibble = 4'h0;
+  function automatic int side_index();
+    ++side_calls;
+    side_source = 16'h5678;
+    return 1;
+  endfunction
+  function automatic int side_other();
+    ++side_calls;
+    side_source = 16'h9abc;
+    return 1;
+  endfunction
+  initial begin
+    side_source = 16'h1234;
+    {>>{side_high, side_bytes[side_index()]}} = side_source;
+    `checkh(side_high, 8'h56);
+    `checkh(side_bytes[1], 8'h78);
+    `checkh(side_calls, 1);
+    side_source = 16'h1234;
+    {<<8{side_high, side_bytes[side_index()]}} = side_source;
+    `checkh(side_high, 8'h78);
+    `checkh(side_bytes[1], 8'h56);
+    `checkh(side_calls, 2);
+    side_source = 16'h1234;
+    {>>{side_bytes[side_index()], side_more[side_other()]}} = side_source;
+    `checkh(side_bytes[1], 8'h9a);
+    `checkh(side_more[1], 8'hbc);
+    `checkh(side_calls, 4);
+    side_source = 16'h1234;
+    {>>{side_high, side_bytes[side_index()]}} <= side_source;
+    #1;
+    `checkh(side_high, 8'h56);
+    `checkh(side_bytes[1], 8'h78);
+    `checkh(side_calls, 5);
+    // verilator lint_off SELRANGE
+    {>>{side_nibble[5:2], side_bytes[side_index()]}} = 12'habc;
+    // verilator lint_on SELRANGE
+    `checkh(side_nibble, 4'h8);
+    `checkh(side_bytes[1], 8'hbc);
+    `checkh(side_calls, 6);
+  end
+
+  // Of such a destination, a part outside its storage writes nothing, and the others are written
+  logic [7:0] oob_bytes[4];
+  logic [7:0] oob_b;
+  logic [7:0] oob_c;
+  int oob_calls = 0;
+  function automatic int oob_index();
+    ++oob_calls;
+    return 2;
+  endfunction
+  function automatic void oob_out(output logic [23:0] v);
+    v = 24'h112233;
+  endfunction
+  initial begin
+    {>>{oob_b, oob_bytes[oob_index()+3], oob_c}} = 24'h112233;
+    `checkh(oob_b, 8'h11);
+    `checkh(oob_c, 8'h33);
+    `checkh(oob_calls, 1);
+    {<<8{oob_b, oob_bytes[oob_index()+3], oob_c}} = 24'h445566;
+    `checkh(oob_b, 8'h66);
+    `checkh(oob_c, 8'h44);
+    `checkh(oob_calls, 2);
+    {>>{oob_bytes[oob_index()+3], oob_b, oob_c}} = 24'h112233;
+    `checkh(oob_b, 8'h22);
+    `checkh(oob_c, 8'h33);
+    `checkh(oob_calls, 3);
+    {>>{oob_b, oob_c, oob_bytes[oob_index()+3]}} = 24'h445566;
+    `checkh(oob_b, 8'h44);
+    `checkh(oob_c, 8'h55);
+    `checkh(oob_calls, 4);
+    {>>{oob_b, oob_bytes[oob_index()+3], oob_c}} <= 24'h778899;
+    #1;
+    `checkh(oob_b, 8'h77);
+    `checkh(oob_c, 8'h99);
+    `checkh(oob_calls, 5);
+    oob_b = 8'h00;
+    oob_c = 8'h00;
+    oob_out({>>{oob_b, oob_bytes[oob_index()+3], oob_c}});
+    `checkh(oob_b, 8'h11);
+    `checkh(oob_c, 8'h33);
+    `checkh(oob_calls, 6);
+  end
+
+  // Elements of a queue and an associative array, which a write may insert, as a streaming
+  // destination take the values of its source read before any is written
+  initial begin
+    automatic byte alias_q[$] = '{8'h01, 8'h02};
+    automatic byte alias_m[int];
+    {>>{alias_q[0], alias_q[1]}} = {alias_q[1], alias_q[0]};
+    `checkh(alias_q[0], 8'h02);
+    `checkh(alias_q[1], 8'h01);
+    alias_m[1] = 8'h07;
+    alias_m[2] = 8'h08;
+    {>>{alias_m[1], alias_m[2]}} = {alias_m[2], alias_m[1]};
+    `checkh(alias_m[1], 8'h08);
+    `checkh(alias_m[2], 8'h07);
+  end
+
   // A wide negative constant position partly within an operand reads its in-range bits
   always @(posedge clk) begin
     automatic bit [7:0] bits = crc[7:0];
