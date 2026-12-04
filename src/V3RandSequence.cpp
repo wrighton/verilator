@@ -83,7 +83,9 @@ class RandSequenceVisitor final : public VNVisitor {
     AstNodeFTask* m_prodFuncp = nullptr;  // Production function being built
     AstJumpBlock* m_jumpBlockp = nullptr;  // Building jumpblock for return/break
     AstVar* m_breakVarp = nullptr;  // Break variable
-    std::unordered_set<AstVar*> m_localizes;  // Variables to become function inouts
+    // Variables to become function inouts, to the class or package a reference names, if any,
+    // as for a member of a base class
+    std::unordered_map<AstVar*, AstNodeModule*> m_localizes;
     std::map<std::string, AstVar*> m_localizeNames;  // Ordered names of function inouts
     std::unordered_map<const AstVar*, AstVar*> m_localizeRemaps;  // New ports for old vars
 
@@ -92,7 +94,8 @@ class RandSequenceVisitor final : public VNVisitor {
         std::set<AstVar*> localVars;
         nodep->foreach([&](AstNode* const nodep) {
             if (const AstVarRef* const anodep = VN_CAST(nodep, VarRef)) {
-                m_localizes.emplace(anodep->varp());
+                AstNodeModule*& classOrPackagepr = m_localizes[anodep->varp()];
+                if (!classOrPackagepr) classOrPackagepr = anodep->classOrPackagep();
             } else if (AstVar* const anodep = VN_CAST(nodep, Var)) {
                 localVars.emplace(anodep);
             }
@@ -100,9 +103,9 @@ class RandSequenceVisitor final : public VNVisitor {
         // Clear every variable allocated in the RandSequence
         for (AstVar* varp : localVars) m_localizes.erase(varp);
         // Sort by name, so function arguments are stable
-        for (AstVar* varp : m_localizes) {
-            UINFO(9, "localize " << varp);
-            m_localizeNames.emplace(varp->name(), varp);
+        for (const auto& itr : m_localizes) {
+            UINFO(9, "localize " << itr.first);
+            m_localizeNames.emplace(itr.first->name(), itr.first);
         }
     }
 
@@ -465,9 +468,10 @@ class RandSequenceVisitor final : public VNVisitor {
         AstArg* argsp = nullptr;
         for (auto& itr : m_localizeNames) {
             AstVar* const lvarp = itr.second;
+            AstVarRef* const refp = new AstVarRef{nodep->fileline(), lvarp, VAccess::READWRITE};
+            refp->classOrPackagep(m_localizes[lvarp]);
             argsp = AstNode::addNext(
-                argsp, new AstArg{nodep->fileline(), "__Vrsarg_" + lvarp->name(),
-                                  new AstVarRef{nodep->fileline(), lvarp, VAccess::READWRITE}});
+                argsp, new AstArg{nodep->fileline(), "__Vrsarg_" + lvarp->name(), refp});
         }
         AstTaskRef* const callStartp
             = new AstTaskRef{nodep->fileline(), startFuncp->name(), argsp};
@@ -612,6 +616,8 @@ class RandSequenceVisitor final : public VNVisitor {
             AstVar* const iovarp = it->second;
             UINFO(9, "VARREF remap " << nodep << " -> " << iovarp);
             nodep->varp(iovarp);
+            // A port of a production task, so in no class or package
+            nodep->classOrPackagep(nullptr);
         }
     }
 
