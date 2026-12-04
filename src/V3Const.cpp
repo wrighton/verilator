@@ -1531,8 +1531,62 @@ class ConstVisitor final : public VNVisitor {
         return true;
     }
 
+    // The variable a reference reads or writes, a class member as declared, as any handle may
+    // reach it, or nullptr if not a reference
+    static AstVar* referencedVarp(const AstNode* const nodep) {
+        if (const AstMemberRef* const memberp = VN_CAST(nodep, MemberRef)) return memberp->varp();
+        const AstNodeVarRef* const refp = VN_CAST(nodep, NodeVarRef);
+        if (!refp) return nullptr;
+        UASSERT_OBJ(refp->varp(), refp, "Unlinked VarRef");
+        return refp->varp();
+    }
+    // Add the ids of the variables a target writes to 'varIds', following its concatenations,
+    // streams, selects and members, but not into an index or other value, which the target reads
+    void addTargetVarIds(const AstNodeExpr* nodep, std::unordered_set<size_t>& varIds) {
+        while (true) {
+            if (const AstConcat* const concatp = VN_CAST(nodep, Concat)) {
+                addTargetVarIds(concatp->lhsp(), varIds);
+                nodep = concatp->rhsp();
+            } else if (const AstNodeStream* const streamp = VN_CAST(nodep, NodeStream)) {
+                nodep = streamp->lhsp();
+            } else if (const AstNodeSel* const selp = VN_CAST(nodep, NodeSel)) {
+                nodep = selp->fromp();
+            } else if (const AstSel* const selp = VN_CAST(nodep, Sel)) {
+                nodep = selp->fromp();
+            } else if (const AstStructSel* const selp = VN_CAST(nodep, StructSel)) {
+                nodep = selp->fromp();
+            } else {
+                if (AstVar* const varp = referencedVarp(nodep)) varIds.emplace(m_ids(varp));
+                return;
+            }
+        }
+    }
+    // Whether the value 'rhsp' of an assignment split into parts reads a variable that its target
+    // 'lhsp' writes, through any reference to it, so is read before any part is written
+    // (IEEE 1800-2023 10.4.1)
+    bool splitReadsTarget(const AstNodeExpr* const lhsp, const AstNodeExpr* const rhsp) {
+        std::unordered_set<size_t> lhsVarIds;
+        addTargetVarIds(lhsp, lhsVarIds);
+        return rhsp->exists([&](const AstNode* const np) {
+            AstVar* const varp = referencedVarp(np);
+            return varp && lhsVarIds.count(m_ids(varp));
+        });
+    }
     void replaceAssignToFixedAggregate(AstNodeAssign* const nodep, AstNodeExpr* const dstp,
                                        AstNodeExpr* srcp) {
+        // Each element is assigned a part of the value, so a value reading the target is read to
+        // a temporary before any element is written
+        if (VN_IS(nodep, Assign) && splitReadsTarget(dstp, srcp)) {
+            FileLine* const flp = srcp->fileline();
+            AstVar* const tempp
+                = new AstVar{flp, VVarType::BLOCKTEMP, m_concswapNames.get(srcp), srcp->dtypep()};
+            // Static, as read right after written, also in a fork
+            tempp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(tempp);
+            nodep->addHereThisAsNext(
+                new AstAssign{flp, new AstVarRef{flp, tempp, VAccess::WRITE}, srcp});
+            srcp = new AstVarRef{flp, tempp, VAccess::READ};
+        }
         const int dstWidth = dstp->dtypep()->widthStream();
         std::vector<AstNodeExpr*> termps;
         V3Const::collectFixedAggregateTerms(deleter(), dstp, termps, false);
@@ -3302,15 +3356,7 @@ class ConstVisitor final : public VNVisitor {
             if (m_warn && !VN_IS(nodep, AssignDly)
                 && !needTempPure) {  // Is same var on LHS and RHS?
                 // If the rhs is not pure, we need a temporary variable anyway
-                std::unordered_set<size_t> lhsVarIds;
-                nodep->lhsp()->foreach([&](const AstVarRef* refp) {
-                    UASSERT_OBJ(refp->varp(), refp, "Unlinked VarRef");
-                    lhsVarIds.emplace(m_ids(refp->varp()));
-                });
-                nodep->rhsp()->foreach([&](const AstVarRef* refp) {
-                    UASSERT_OBJ(refp->varp(), refp, "Unlinked VarRef");
-                    if (lhsVarIds.count(m_ids(refp->varp()))) need_temp = true;
-                });
+                need_temp = splitReadsTarget(nodep->lhsp(), nodep->rhsp());
             }
             if (needTempPure) {
                 // if the RHS is impure or large we need to create a temporary variable for it,
@@ -3742,7 +3788,6 @@ class ConstVisitor final : public VNVisitor {
                 streamp->dtypeSetBitOrLogicUnsized(packedp->width(), packedp->widthMin(),
                                                    VSigning::UNSIGNED,
                                                    packedp->isFourstateOrNoDtype());
-                srcp = packedp;
             } else if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType)
                         || VN_IS(srcDTypep, UnpackArrayDType))) {
                 const bool dynamicDst
