@@ -3098,6 +3098,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     int m_distNum = 0;  // Dist bucket variable counter within a class for var naming
     std::set<std::string> m_writtenVars;  // Track write_var calls per class to avoid duplicates
     std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeConstrainedArrays;  // Per-class arrays
+    // Per-class arrays a size variable stands for, whether or not their elements are constrained
+    std::map<AstClass*, VInsertionSet<AstVar*>> m_sizeVarArrays;
     uint32_t m_uniqueConstraintId = 0;  // current ID of unique call
 
     // METHODS
@@ -3970,15 +3972,18 @@ class SolverSmtLowering final : public V3SolverLowering {
             new AstIf{fl, new AstLogNot{fl, modep}, newPinSizeVariable(fl, arrVarp, genp)});
     }
 
-    void collectSizeConstrainedArrays(AstClass* classp,
-                                      VInsertionSet<AstVar*>& sizeArrayVars) const {
+    // Add to arrayVarsr the arrays mapr holds for classp and its base classes
+    static void collectClassArrays(const std::map<AstClass*, VInsertionSet<AstVar*>>& mapr,
+                                   AstClass* classp, VInsertionSet<AstVar*>& arrayVarsr) {
         while (classp) {
-            const auto sizeArraysIt = m_sizeConstrainedArrays.find(classp);
-            if (sizeArraysIt != m_sizeConstrainedArrays.end()) {
-                sizeArrayVars.insert(sizeArraysIt->second.begin(), sizeArraysIt->second.end());
-            }
+            const auto it = mapr.find(classp);
+            if (it != mapr.end()) arrayVarsr.insert(it->second.begin(), it->second.end());
             classp = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
         }
+    }
+    void collectSizeConstrainedArrays(AstClass* classp,
+                                      VInsertionSet<AstVar*>& sizeArrayVars) const {
+        collectClassArrays(m_sizeConstrainedArrays, classp, sizeArrayVars);
     }
 
     static void copyVariableRegistrations(AstFunc* const sourcep, AstFunc* const targetp) {
@@ -4029,8 +4034,9 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Rebuild constraints after resize
-    void addConstraintRebuild(AstFunc* const randomizep, AstVar* const setupGenp,
-                              AstVar* const solveGenp, const VInsertionSet<AstVar*>& sizeArrayVars,
+    void addConstraintRebuild(AstFunc* const randomizep, AstClass* const classp,
+                              AstVar* const setupGenp, AstVar* const solveGenp,
+                              const VInsertionSet<AstVar*>& sizeArrayVars,
                               AstNodeStmt* const setupStmtsp) {
         FileLine* const fl = randomizep->fileline();
         for (AstVar* const arrVarp : sizeArrayVars) {
@@ -4038,9 +4044,17 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
         randomizep->addStmtsp(implementConstraintsClear(fl, setupGenp));
         randomizep->addStmtsp(setupStmtsp);
-        for (AstVar* const arrVarp : sizeArrayVars) {
+        for (AstVar* const arrVarp : pinnedArrayVars(sizeArrayVars, classp)) {
             randomizep->addStmtsp(newPinSizeVariable(fl, arrVarp, solveGenp));
         }
+    }
+    // Arrays whose sizes the final solve pins: sizeArrayVars, and every array of classp resized
+    // after the solve of the sizes, so the sizes keep holding their constraints
+    VInsertionSet<AstVar*> pinnedArrayVars(const VInsertionSet<AstVar*>& sizeArrayVars,
+                                           AstClass* const classp) const {
+        VInsertionSet<AstVar*> arrayVars = sizeArrayVars;
+        collectClassArrays(m_sizeVarArrays, classp, arrayVars);
+        return arrayVars;
     }
 
 public:
@@ -4072,6 +4086,7 @@ public:
             bool wasCreated = false;
             AstVar* const sizeVarp
                 = createOrGetSizeVar(classp, queueVarp, fl, nodep->findIntDType(), wasCreated);
+            m_sizeVarArrays[VN_AS(sizeVarp->user2p(), Class)].insert(queueVarp);
             if (wasCreated) {
                 // Associative arrays have no resize(); only generate resize
                 // for dynamic arrays and queues
@@ -4222,7 +4237,7 @@ public:
                         new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
                                   (new AstTaskRef{fl, resizeAllTaskp})->makeStmt(), nullptr});
                 }
-                addConstraintRebuild(randomizep, genp, genp, sizeArrayVars,
+                addConstraintRebuild(randomizep, nodep, genp, genp, sizeArrayVars,
                                      (new AstTaskRef{fl, setupAllTaskp})->makeStmt());
 
                 AstVar* const finalOkVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vfinal_ok",
@@ -4325,6 +4340,7 @@ public:
         // Collect the class-wide resize call and the with-block's own resize
         // statements to run after a successful solver call.
         AstNodeStmt* resizeStmtsp = nullptr;
+        VInsertionSet<AstVar*> inlineSizeArrays;  // Arrays this with-block's own .size() names
         if (AstTask* const resizeAllTaskp
             = VN_AS(m_memberMap.findMember(classp, "__Vresize_constrained_arrays"), Task)) {
             resizeStmtsp = (new AstTaskRef{nodep->fileline(), resizeAllTaskp})->makeStmt();
@@ -4371,6 +4387,7 @@ public:
                 AstClass* const varClassp = VN_AS(arrVarp->user2p(), Class);
                 AstVar* const sizeVarp = createOrGetSizeVar(varClassp, arrVarp, fl,
                                                             methodp->findIntDType(), wasCreated);
+                inlineSizeArrays.insert(arrVarp);
                 // arrVarp and sizeVarp may live in a base class when the
                 // array is inherited; route VarRefs through their declaring
                 // class so V3Scope can resolve them.
@@ -4563,7 +4580,9 @@ public:
             SmtUtil::replaceWithLowered(capturedClonep);
 
             // Pin the sizes so the final solve can't move them
-            for (AstVar* const arrVarp : allSizeArrays) {
+            VInsertionSet<AstVar*> pinnedArrays = pinnedArrayVars(allSizeArrays, classp);
+            pinnedArrays.insert(inlineSizeArrays.begin(), inlineSizeArrays.end());
+            for (AstVar* const arrVarp : pinnedArrays) {
                 randomizeFuncp->addStmtsp(newPinSizeVariable(fl, arrVarp, localGenp));
             }
 
