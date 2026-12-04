@@ -665,6 +665,9 @@ class VlRandomizerState VL_NOT_FINAL {
     };
     struct DistSite final {
         std::string target;  // Solver term of the dist expression
+        // Name m_distValues keeps the value drawn under, if not target: of a merged one (see
+        // merge_nested) of a variable alone, its name here
+        std::string valueName;
         int width = 0;  // Of the dist expression
         bool soft = false;  // Of a soft constraint, drawn while relaxation keeps that
         bool rangeMass = false;  // Items weigh as a whole (IEEE 1800-2023), else each value
@@ -919,10 +922,16 @@ class VlRandomizerState VL_NOT_FINAL {
     std::string mergeVar(const VlRandomizerState& from, const std::string& fromName,
                          const std::string& path, std::vector<std::string>& addedr);
     // Into bindingsr, the binding of each element of from's scalar array fromName, as its
-    // constraints name it under path, to that of the array registered here as name
+    // constraints name it under path, to that of the array registered here as name, also into
+    // boundr
     void mergeScalarBindings(const VlRandomizerState& from, const std::string& fromName,
                              const std::string& path, const std::string& name,
-                             std::string& bindingsr);
+                             std::string& bindingsr,
+                             std::unordered_map<std::string, std::string>& boundr);
+    // Of the row chains of a merged randomizer (see merge_nested), those whose selectors dists
+    // draw, its variables named here as renames names them
+    void mergeRowChains(const VlRandomizerState& from,
+                        const std::unordered_map<std::string, std::string>& renames);
     // Register the elements of array 'fromName' of a merged randomizer as of array 'name'
     void mergeArrayElements(const VlRandomizerState& from, const std::string& fromName,
                             const std::string& name);
