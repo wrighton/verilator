@@ -1731,7 +1731,8 @@ public:
 // prefixes of the names of the types each scope declares, once final.  So naming the types of a
 // scope costs no search up the tree for it, as AstNode::aboveLoopp() is linear in the number of
 // previous statements.  For passes that name many types but neither add, move, nor delete such
-// declarations, V3Width and V3WidthCommit; others search the tree, V3Param with a SearchCache.
+// declarations, V3Width, V3WidthCommit, and V3Param relinking references to typedefs of class
+// specializations; others search the tree, the rest of V3Param with a SearchCache.
 class VDTypeNameScopes final {
     // STATE
     // Each class, typedef, generate block, and design unit to the generate block or design unit
