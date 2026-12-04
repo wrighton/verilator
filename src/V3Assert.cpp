@@ -4566,11 +4566,12 @@ class AssertVisitor final : public VNVisitor {
             ++m_statCover;
             if (seqEvent) {
                 // Keep the event-fire action, with no coverage bucket
-            } else if (!v3Global.opt.coverageUser()) {
-                // Without coverage collection, only the pass statement runs, gated as the pass
-                // action of an assertion is (IEEE 1800-2023 16.14.3); with none, or without
-                // assertions, nothing does, other than, with assertions, the subroutine calls of
-                // its sequence match items (16.11)
+            } else if (!v3Global.opt.coverageUser() || !coverp->coverincsp()) {
+                // Without coverage collection, or of a copy V3AssertNfa made for its pass
+                // statement, only the pass statement runs, gated as the pass action of an
+                // assertion is (IEEE 1800-2023 16.14.3); with none, or without assertions,
+                // nothing does, other than, with assertions, the subroutine calls of its
+                // sequence match items (16.11)
                 const bool matchItems = nodep->propp()->exists(
                     [](const AstExprStmt* stmtp) { return stmtp->matchItems(); });
                 if (!v3Global.opt.assertOn() || (!passsp && !matchItems)) {
@@ -4931,9 +4932,13 @@ class AssertVisitor final : public VNVisitor {
             nodep->unlinkFrBack();
         } else {
             if (sentreep) {
-                // The process of the concurrent assertion is clocked by it
+                // The process of the concurrent assertion is clocked by it, also of the copies
+                // of it V3AssertNfa puts beside it in a named block, of the same clock
                 UASSERT_OBJ(m_assertCoverp, nodep, "Concurrent assertion not in its process");
                 m_assertCoverp->keyword(VAlwaysKwd::ALWAYS);
+                if (AstSenTree* const oldp = m_assertCoverp->sentreep()) {
+                    VL_DO_DANGLING(pushDeletep(oldp->unlinkFrBack()), oldp);
+                }
                 m_assertCoverp->sentreep(sentreep);
             }
             nodep->replaceWith(bodysp);

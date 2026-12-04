@@ -18,8 +18,11 @@ test.execute()
 
 test.file_grep(test.stats, r'Assertions, NFA per-attempt properties\s+(\d+)', 11)
 
-# A branch for each length of a match of the antecedent, but those no match has
-test.file_grep(test.stats, r'Assertions, NFA per-attempt antecedent length branches\s+(\d+)', 25)
-test.file_grep(test.stats, r'Assertions, NFA per-attempt antecedent lengths folded\s+(\d+)', 1)
+# A branch for each length of a match of the antecedent, but those no match has, of each
+# assertion and of its two copies for the pass action control of its attempts, as the test
+# changes the vacuous control (IEEE 1800-2023 20.11)
+test.file_grep(test.stats, r'Assertions, NFA pass action control copies\s+(\d+)', 22)
+test.file_grep(test.stats, r'Assertions, NFA per-attempt antecedent length branches\s+(\d+)', 75)
+test.file_grep(test.stats, r'Assertions, NFA per-attempt antecedent lengths folded\s+(\d+)', 3)
 
 test.passes()
