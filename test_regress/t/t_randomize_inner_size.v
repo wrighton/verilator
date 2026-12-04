@@ -99,6 +99,43 @@ class PerIndex;
   }
 endclass
 
+// Of fixed-size arrays of arrays, of ranges from 0 either way
+class Fixed;
+  rand bit [6:0] up[3][];
+  rand bit [6:0] down[2:0][$];
+  rand bit [2:0] u[4][];
+  constraint c {
+    foreach (up[i]) {
+      up[i].size() == i + 1;
+      foreach (up[i][j]) up[i][j] == 7'(i * 10 + j);
+    }
+    foreach (down[i]) down[i].size() == 3 - i;
+    foreach (u[i]) {
+      u[i].size() inside {1, 2, 8};
+      unique {u[i]};
+    }
+  }
+endclass
+
+// Of the last element of a queue of queues, which keeps its size
+class Back;
+  rand bit [3:0] q[$][$];
+  rand bit [3:0] x;
+  constraint c {x inside {q[$]};}
+  function new();
+    q = '{'{1, 2}, '{3, 4, 5}};
+  endfunction
+endclass
+
+// Reducing elements of elements of a fixed-size array, which keep their sizes
+class Deep;
+  rand bit [3:0] g[2][3][];
+  constraint c {foreach (g[i, j]) g[i][j].sum() with (int'(item)) <= 7;}
+  function new();
+    foreach (g[i, j]) g[i][j] = new[i + j + 1];
+  endfunction
+endclass
+
 // Constrained only through the sizes of its elements
 class Procedural;
   rand bit [6:0] m[][];
@@ -407,6 +444,54 @@ module t;
     end
     // Test: both kinds occur
     if (ones == 0 || ones == 40) `stop;
+  end
+
+  initial begin
+    automatic Fixed f = new;
+    int ok;
+    bit seen[9];
+    repeat (20) begin
+      ok = f.randomize();
+      `checkd(ok, 1);
+      foreach (f.up[i]) `checkd(f.up[i].size(), i + 1);
+      foreach (f.up[i, j]) `checkd(int'(f.up[i][j]), i * 10 + j);
+      foreach (f.down[i]) `checkd(f.down[i].size(), 3 - i);
+      foreach (f.u[i]) begin
+        if (!(f.u[i].size() inside {1, 2, 8})) `stop;
+        seen[f.u[i].size()] = 1;
+        foreach (f.u[i][j]) for (int k = 0; k < j; ++k) if (f.u[i][k] == f.u[i][j]) `stop;
+      end
+    end
+    // Test: each size occurs
+    if (!seen[1] || !seen[2] || !seen[8]) `stop;
+  end
+
+  initial begin
+    automatic Back bk = new;
+    int ok;
+    repeat (10) begin
+      ok = bk.randomize();
+      `checkd(ok, 1);
+      `checkd(bk.q.size(), 2);
+      `checkd(bk.q[1].size(), 3);
+      if (!(bk.x inside {bk.q[$]})) `stop;
+    end
+  end
+
+  initial begin
+    automatic Deep dp = new;
+    int ok;
+    int total;
+    repeat (10) begin
+      ok = dp.randomize();
+      `checkd(ok, 1);
+      foreach (dp.g[i, j]) begin
+        `checkd(dp.g[i][j].size(), i + j + 1);
+        total = 0;
+        foreach (dp.g[i][j][k]) total += int'(dp.g[i][j][k]);
+        if (total > 7) `stop;
+      end
+    end
   end
 
   initial begin
