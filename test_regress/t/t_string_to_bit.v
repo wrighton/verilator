@@ -7,6 +7,11 @@
 // verilog_format: off
 `define stop $stop
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=\"%s\" exp=\"%s\"\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkh(gotv, expv) \
+  do if ((gotv) !== (expv)) begin \
+    $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__, `__LINE__, (gotv), (expv)); \
+    `stop; \
+  end while (0);
 // verilog_format: on
 
 module t (
@@ -19,6 +24,7 @@ module t (
   string str1;
   string str2;
   string str3;
+  string str4;
 
   typedef bit [31:0] bit_t;
   typedef logic [31:0] logic_t;
@@ -30,6 +36,12 @@ module t (
   bit_t ldata[4];
   quad_t qdata[4];
   wide_t wdata[4];
+  bit [255:0] wide256;
+  bit [255:0] wide69;
+  bit [63:0] qdata33;
+  bit_t bdata4;
+  quad_t qdata4;
+  wide_t wdata4;
 
   initial begin
     str0 = "sm";
@@ -87,6 +99,9 @@ module t (
       str1 = "zmedi";
       str2 = "ziggylonglonglongtruncate";
       str3 = "";
+      wide256 = 256'h7a;
+      wide69 = 256'h69;
+      str4 = "A\232B\360C";
     end
     else if (cyc == 2) begin
       bdata[0] = bit_t'(str0);
@@ -105,6 +120,10 @@ module t (
       wdata[1] = wide_t'(str1);
       wdata[2] = wide_t'(str2);
       wdata[3] = wide_t'(str3);
+      qdata33 = 64'(33'(str1));
+      bdata4 = bit_t'(str4);
+      qdata4 = quad_t'(str4);
+      wdata4 = wide_t'(str4);
     end
     else if (cyc == 3) begin
       `checks(bdata[0], "z");
@@ -123,6 +142,12 @@ module t (
       `checks(wdata[1], "zmedi");
       `checks(wdata[2], "ongtruncate");
       `checks(wdata[3], "");
+      `checkh(256'(1'(str0)), wide256 & 256'h1);
+      `checkh(256'(7'(str1)), wide69);
+      `checkh(qdata33, 64'h6d656469);
+      `checkh(bdata4, 32'h9a42f043);
+      `checkh(qdata4, 56'h419a42f043);
+      `checkh(wdata4, 88'h419a42f043);
     end
     //
     else if (cyc == 99) begin
