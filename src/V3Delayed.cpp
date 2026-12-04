@@ -1153,6 +1153,9 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
     V3SharedTmps m_dlyTmps{"__Vdly", VVarType::BLOCKTEMP};  // Temporary variables
     AstNbaCommit* m_globalNbaCommitp = nullptr;  // Commit of the Scheme::GenericGlobal queue
     AstSenTree* m_globalNbaCommitSenTreep = nullptr;  // Sensitivities of m_globalNbaCommitp
+    // The terms added to m_globalNbaCommitSenTreep, before merging them, only looked up
+    std::unordered_set<VNRef<AstSenItem>> m_globalNbaCommitItems;
+    bool m_globalNbaCommitAdded = false;  // Whether any sensitivity was added to it
     AstNbaCommit* m_reNbaCommitp = nullptr;  // Commit of the Re-NBA queue
     // Closure types, by the types of the values they capture
     std::map<std::vector<AstNodeDType*>, AstStructDType*> m_closureDTypeps;
@@ -1179,6 +1182,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
     VDouble0 m_nSchemeGenericLocal;  // Number of variables using Scheme::GenericLocal
     VDouble0 m_nSchemeGenericGlobal;  // Number of variables using Scheme::GenericGlobal
     VDouble0 m_nSharedSetFlags;  // "Set" flags actually shared by Scheme::FlagShared variables
+    VDouble0 m_nGlobalNbaCommitItems;  // Sensitivity terms of the global commit merged
 
     // METHODS
 
@@ -1448,11 +1452,34 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
         }
     }
 
-    // Add the sensitivities to the global NBA commit
+    // Add the sensitivities to the global NBA commit, once each. They are merged once all are
+    // added (see mergeGlobalNbaCommitSensitivities), as merging them on each addition, sorting
+    // all added so far, would be quadratic in the number of variables using the global queue.
     void addGlobalNbaCommitSensitivity(const AstSenTree* senTreep) {
         getGlobalNbaCommit();  // Creates m_globalNbaCommitSenTreep
-        m_globalNbaCommitSenTreep->addSensesp(senTreep->sensesp()->cloneTree(true));
-        // Remove duplicates
+        for (AstSenItem* itemp = senTreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            // Each identical term is added once, as merging would remove the copies
+            if (m_globalNbaCommitItems.count(*itemp)) continue;
+            AstSenItem* const clonep = itemp->cloneTree(false);
+            m_globalNbaCommitSenTreep->addSensesp(clonep);
+            m_globalNbaCommitItems.emplace(*clonep);
+        }
+        m_globalNbaCommitAdded = true;
+    }
+    // Merge the sensitivities added to the global NBA commit
+    void mergeGlobalNbaCommitSensitivities() {
+        if (!m_globalNbaCommitAdded) return;
+        m_globalNbaCommitItems.clear();
+        size_t items = 0;
+        for (const AstSenItem* itemp = m_globalNbaCommitSenTreep->sensesp(); itemp;
+             itemp = VN_AS(itemp->nextp(), SenItem)) {
+            ++items;
+        }
+        m_nGlobalNbaCommitItems += items;
+        // Remove duplicates. Merging 'posedge x' and 'negedge x' next to 'edge x' makes a copy
+        // of 'edge x', which a second merge removes.
+        V3Const::constifyExpensiveEdit(m_globalNbaCommitSenTreep);
         V3Const::constifyExpensiveEdit(m_globalNbaCommitSenTreep);
     }
 
@@ -1931,6 +1958,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
             ++m_nSchemeGenericGlobal;
             prepareSchemeGenericGlobal(varp, m_state.targetInfo(varp));
         }
+        mergeGlobalNbaCommitSensitivities();
 
         // Convert all NBAs
         for (const NBA& nba : m_state.nbas) {
@@ -1977,6 +2005,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
         V3Stats::addStat("NBA, variables using GenericLocal scheme", m_nSchemeGenericLocal);
         V3Stats::addStat("NBA, variables using GenericGlobal scheme", m_nSchemeGenericGlobal);
         V3Stats::addStat("Optimizations, NBA flags shared", m_nSharedSetFlags);
+        V3Stats::addStat("NBA, global commit sensitivity terms merged", m_nGlobalNbaCommitItems);
     }
 
 public:
