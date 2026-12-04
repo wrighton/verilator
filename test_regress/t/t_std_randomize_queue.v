@@ -73,6 +73,50 @@ module t_std_randomize_queue;
       if (non_zero < 10) `stop;
     end
 
+    // Test: Size constraints resize a queue and a dynamic array before their elements are solved
+    begin
+      bit [6:0] qs[$];
+      bit [4:0] ds[];
+      bit [3:0] x;
+      automatic int size = 5;
+      automatic int differ = 0;
+      ds = new[8];
+      repeat (10) begin
+        randomize_result = std::randomize(qs, ds, x) with {
+          qs.size() == 3;
+          size == ds.size();
+          x < 4'd9;
+          foreach (ds[j]) ds[j] > 5'(j);
+          unique {ds};
+        };
+        `checkd(randomize_result, 1);
+        `checkd(qs.size(), 3);
+        `checkd(ds.size(), 5);
+        `checkd(x < 4'd9, 1'b1);
+        foreach (ds[j]) begin
+          `checkd(ds[j] > 5'(j), 1'b1);
+          for (int k = j + 1; k < 5; ++k) `checkd(ds[j] != ds[k], 1'b1);
+        end
+        if (qs[0] != qs[1] || qs[1] != qs[2]) differ++;
+      end
+      if (differ < 5) `stop;
+    end
+
+    // Test: A bounded queue is resized up to its bound, never past it
+    begin
+      localparam int QMAX = 4;
+      bit [3:0] bq[$:QMAX - 1];
+      bq = '{4'd1};
+      randomize_result = std::randomize(bq) with { bq.size() == 4; };
+      `checkd(randomize_result, 1);
+      `checkd(bq.size(), 4);
+      bq = '{4'd1};
+      randomize_result = std::randomize(bq) with { bq.size() == 5; };
+      `checkd(randomize_result, 0);
+      `checkd(bq.size(), 1);
+      `checkd(bq[0], 4'd1);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
