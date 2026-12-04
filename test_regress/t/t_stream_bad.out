@@ -106,4 +106,20 @@
                                : ... note: In instance 't'
   104 |     event_dyn_dest = {>>{source_q}};
       |                    ^
+%Error: t/t_stream_bad.v:113:22: Assign RHS of string type is not implicitly convertible to the destination data type (IEEE 1800-2023 6.16)
+                               : ... note: In instance 't'
+                               : ... Source data type: 'string'
+                               : ... Destination data type: 'STREAMDTYPE'
+                               : ... Suggest use an explicit cast to the destination type
+  113 |     {>>{target_q}} = string_source;
+      |                      ^~~~~~~~~~~~~
+%Error: t/t_stream_bad.v:114:20: Assign RHS 'class Cls' cannot be assigned to non-class 'STREAMDTYPE'
+                               : ... note: In instance 't'
+  114 |     {>>{target_q}} = class_source;
+      |                    ^
+%Warning-REALCVT: t/t_stream_bad.v:115:22: Implicit conversion of real to integer
+  115 |     {>>{target_q}} = 2.5;
+      |                      ^~~
+                  ... For warning description see https://verilator.org/warn/REALCVT?v=latest
+                  ... Use "/* verilator lint_off REALCVT */" and lint_on around source to disable this message.
 %Error: Exiting due to
