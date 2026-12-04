@@ -423,6 +423,8 @@ class WidthVisitor final : public VNVisitor {
     std::unordered_set<AstVar*> m_coercedPortps;  // Input net ports driven inside module
     std::unordered_set<const AstVar*> m_wholeAssignedPortps;  // Of them, those a continuous
                                                               // assignment writes whole
+    // Input ports their module drives with a value that may be z, or compares with z
+    std::unordered_set<const AstVar*> m_zPortps;
 
     static constexpr int ENUM_LOOKUP_BITS = 16;  // Maximum # bits to make enum lookup table
 
@@ -521,8 +523,8 @@ class WidthVisitor final : public VNVisitor {
     void visit(AstGteS* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::NORMAL_GL); }
     void visit(AstLtS* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::NORMAL_GL); }
     void visit(AstLteS* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::NORMAL_GL); }
-    void visit(AstEqCase* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::CASE); }
-    void visit(AstNeqCase* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::CASE); }
+    void visit(AstEqCase* nodep) override { visit_cmp_case(nodep); }
+    void visit(AstNeqCase* nodep) override { visit_cmp_case(nodep); }
     // ...    These comparisons don't allow reals
     void visit(AstEqWild* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::WILD); }
     void visit(AstNeqWild* nodep) override { visit_cmp_eq_gt(nodep, ComparisonType::WILD); }
@@ -8011,6 +8013,13 @@ class WidthVisitor final : public VNVisitor {
 
             iterateCheckAssign(nodep, "Assign RHS", nodep->rhsp(), FINAL, lhsDTypep);
             // UINFOTREE(1, nodep, "", "AssignOut");
+            // An input port of this module driven by a value that may be z, see coercePorts
+            const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
+            bool paramOnly = false;
+            if (VN_IS(nodep, AssignW) && lhsRefp && isModuleInput(lhsRefp)
+                && mayDriveZ(nodep->rhsp(), paramOnly)) {
+                m_zPortps.emplace(lhsRefp->varp());
+            }
         }
         if (VN_IS(nodep, AssignForce)) checkForceReleaseLhs(nodep, nodep->lhsp());
         if (AstNode* const controlp = nodep->timingControlp()) {
@@ -9846,6 +9855,116 @@ class WidthVisitor final : public VNVisitor {
         return dtypep->isAggregateType();
     }
 
+    // The constant a widthed expression reading only parameters folds to, as a new node, else
+    // nullptr
+    static AstConst* newFoldedConstp(AstNodeExpr* exprp) {
+        UASSERT_OBJ(
+            !exprp->exists([](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); }),
+            exprp, "Folding an expression reading other than parameters");
+        // Held, as folding may replace the expression
+        AstBegin* const holderp = new AstBegin{exprp->fileline(), "[Fold]", nullptr, false};
+        holderp->addDeclsp(exprp->cloneTree(false));
+        V3Const::constifyParamsNoWarnEdit(holderp->declsp());
+        AstConst* const constp = VN_CAST(holderp->declsp(), Const);
+        if (constp) constp->unlinkFrBack();
+        VL_DO_DANGLING(holderp->deleteTree(), holderp);
+        return constp;
+    }
+    // Whether a widthed expression folds to a constant with a z bit
+    static bool foldsToZ(AstNodeExpr* exprp) {
+        AstConst* const constp = newFoldedConstp(exprp);
+        if (!constp) return false;
+        const bool anyZ = constp->num().isAnyZ();
+        VL_DO_DANGLING(constp->deleteTree(), constp);
+        return anyZ;
+    }
+    // Whether a widthed driver's value, other than a constant, may be z: a concatenation,
+    // replication, select or bitwise operation of a part that may be or folds to a constant
+    // with a z bit, or a condition one branch of which may be or does, the one it selects if
+    // its condition folds to a constant. Otherwise paramOnly is set if it reads only parameters,
+    // for the caller to fold as part of the largest such subexpression. Linear: each node is
+    // walked once, and each such largest subexpression is folded once.
+    static bool mayDriveZ(AstNodeExpr* nodep, bool& paramOnly) {
+        if (AstCond* const condp = VN_CAST(nodep, Cond)) {
+            bool condParamOnly = false;
+            bool thenParamOnly = false;
+            bool elseParamOnly = false;
+            mayDriveZ(condp->condp(), condParamOnly);
+            const bool thenMayZ = mayDriveZ(condp->thenp(), thenParamOnly);
+            const bool elseMayZ = mayDriveZ(condp->elsep(), elseParamOnly);
+            paramOnly = condParamOnly && thenParamOnly && elseParamOnly;
+            if (paramOnly) return false;
+            const auto branchMayZ = [](AstNodeExpr* branchp, bool branchParamOnly, bool mayZ) {
+                return branchParamOnly ? foldsToZ(branchp) : mayZ;
+            };
+            if (condParamOnly) {
+                AstConst* const constp = newFoldedConstp(condp->condp());
+                if (constp) {
+                    const bool isZero = constp->isZero();
+                    VL_DO_DANGLING(constp->deleteTree(), constp);
+                    return isZero ? branchMayZ(condp->elsep(), elseParamOnly, elseMayZ)
+                                  : branchMayZ(condp->thenp(), thenParamOnly, thenMayZ);
+                }
+            }
+            return branchMayZ(condp->thenp(), thenParamOnly, thenMayZ)
+                   || branchMayZ(condp->elsep(), elseParamOnly, elseMayZ);
+        }
+        if (AstReplicate* const repp = VN_CAST(nodep, Replicate)) {
+            bool srcParamOnly = false;
+            const bool mayZ = mayDriveZ(repp->srcp(), srcParamOnly);
+            paramOnly = srcParamOnly;
+            return mayZ;
+        }
+        if (AstSel* const selp = VN_CAST(nodep, Sel)) {
+            bool fromParamOnly = false;
+            bool lsbParamOnly = false;
+            mayDriveZ(selp->fromp(), fromParamOnly);
+            mayDriveZ(selp->lsbp(), lsbParamOnly);
+            paramOnly = fromParamOnly && lsbParamOnly;
+            // A select at a variable index of a constant may select any of its bits
+            return !paramOnly && fromParamOnly && foldsToZ(selp->fromp());
+        }
+        if (VN_IS(nodep, Concat) || VN_IS(nodep, And) || VN_IS(nodep, Or) || VN_IS(nodep, Xor)) {
+            AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            bool lhsParamOnly = false;
+            bool rhsParamOnly = false;
+            const bool lhsMayZ = mayDriveZ(biopp->lhsp(), lhsParamOnly);
+            const bool rhsMayZ = mayDriveZ(biopp->rhsp(), rhsParamOnly);
+            paramOnly = lhsParamOnly && rhsParamOnly;
+            if (paramOnly) return false;
+            return (lhsParamOnly ? foldsToZ(biopp->lhsp()) : lhsMayZ)
+                   || (rhsParamOnly ? foldsToZ(biopp->rhsp()) : rhsMayZ);
+        }
+        paramOnly
+            = !nodep->exists([](const AstNodeVarRef* refp) { return !refp->varp()->isParam(); });
+        return false;
+    }
+    bool isModuleInput(const AstNodeVarRef* refp) const {
+        return refp->varp()->isInput() && m_curModVars.count(refp->varp());
+    }
+    void visit_cmp_case(AstNodeBiop* nodep) {
+        // CALLER: AstEqCase, AstNeqCase
+        visit_cmp_eq_gt(nodep, ComparisonType::CASE);
+        if (!nodep->lhsp() || !nodep->rhsp()) return;  // Replaced by another comparison
+        markZComparedPorts(nodep->lhsp(), nodep->rhsp());
+        markZComparedPorts(nodep->rhsp(), nodep->lhsp());
+    }
+    // The input ports of this module readp reads, other than in an index, whose value is not
+    // compared, if compared with a value that may be z, or a constant with z
+    void markZComparedPorts(const AstNodeExpr* readp, AstNodeExpr* otherp) {
+        std::unordered_set<const AstNodeVarRef*> indexRefps;
+        readp->foreach([&](const AstSel* selp) {
+            selp->lsbp()->foreach([&](const AstNodeVarRef* refp) { indexRefps.emplace(refp); });
+        });
+        std::vector<const AstVar*> portps;
+        readp->foreach([&](const AstNodeVarRef* refp) {
+            if (!indexRefps.count(refp) && isModuleInput(refp)) portps.push_back(refp->varp());
+        });
+        bool paramOnly = false;
+        const bool mayZ = mayDriveZ(otherp, paramOnly);
+        if (portps.empty() || !(paramOnly ? foldsToZ(otherp) : mayZ)) return;
+        m_zPortps.insert(portps.begin(), portps.end());
+    }
     void visit_cmp_eq_gt(AstNodeBiop* nodep, const ComparisonType cmpType) {
         // CALLER: AstEq, AstGt, ..., AstLtS
         // Real allowed if and only if real_lhs set
@@ -12574,10 +12693,13 @@ public:
         }  // LCOV_EXCL_LINE
         // A port that no instance connects, nor a candidate drives, and that a continuous
         // assignment writes whole, has no outside net to share and no bit left floating, so
-        // stays an input driven inside, which a force can override
+        // stays an input driven inside, which a force can override. Unless its module drives it
+        // with a value that may be z, or compares it with z: V3Tristate resolves such a driver,
+        // and gives such a comparison the enable, of an inout, not of an input port
         for (const auto& it : parentps) {
             const std::vector<AstPin*>& portPinps = pinps[it.first];
             if (!childps.count(it.first) && m_wholeAssignedPortps.count(it.first)
+                && !m_zPortps.count(it.first)
                 && std::none_of(portPinps.begin(), portPinps.end(),
                                 [](const AstPin* pinp) { return pinp->exprp(); })) {
                 dropps.push_back(it.first);
