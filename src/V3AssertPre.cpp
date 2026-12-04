@@ -1730,32 +1730,15 @@ private:
         m_negated = !m_negated;
         iterateChildren(nodep);
     }
-    // An abort property operator V3AssertNfa left, as of a property through a named property or
-    // the clock of its procedure. Of an operand of one tick, its condition on that tick decides
-    // (IEEE 1800-2023 16.12.14): a reject_on fails, an accept_on passes the attempt.
+    // An abort property operator V3AssertNfa left, as of a property of several ticks through a
+    // named property or the clock of its procedure; V3AssertNfa lowers one of one tick
     void visit(AstAbortOn* nodep) override {
-        if (nodep->propp()->isMultiCycleSva() || nodep->condp()->isMultiCycleSva()) {
-            nodep->v3warn(E_UNSUPPORTED, "Unsupported: abort property operator over a property"
-                                         " of several ticks through a named property or the"
-                                         " clock of its procedure.");
-            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
-            VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            return;
-        }
-        iterateChildren(nodep);
-        FileLine* const flp = nodep->fileline();
-        AstNodeExpr* const condp = nodep->condp()->unlinkFrBack();
-        AstNodeExpr* const propp = nodep->propp()->unlinkFrBack();
-        AstNodeExpr* newp = nullptr;
-        if (nodep->kind().isAccept()) {
-            newp = new AstLogOr{flp, condp, propp};
-        } else {
-            AstNodeExpr* const notp = new AstLogNot{flp, condp};
-            notp->dtypeSetBit();
-            newp = new AstLogAnd{flp, notp, propp};
-        }
-        newp->dtypeSetBit();
-        nodep->replaceWith(newp);
+        UASSERT_OBJ(nodep->propp()->isMultiCycleSva() || nodep->condp()->isMultiCycleSva(), nodep,
+                    "Abort property operator of one tick should be lowered by V3AssertNfa");
+        nodep->v3warn(E_UNSUPPORTED, "Unsupported: abort property operator over a property"
+                                     " of several ticks through a named property or the"
+                                     " clock of its procedure.");
+        nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
     void visit(AstImplication* nodep) override {
