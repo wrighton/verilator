@@ -484,6 +484,44 @@ public:
         s_kept.push_back({&stamp, stamp, objp, s_st.m_stamp});
         ++s_st.m_keptCount;
     }
+    // The guards of the randomization of an object, each one call so that every class
+    // randomized has little code for them. Set a once-per-call stamp of objp to the stamp of
+    // the call, keeping it if it is that of a call this call is in (see keep)
+    template <typename T_Class>
+    static void setStamp(uint64_t& stamp, T_Class* objp) VL_MT_SAFE {
+        if (VL_UNLIKELY(joins(stamp))) keep(stamp, VlClassRef<T_Class>{objp});
+        stamp = s_st.m_stamp;
+    }
+    template <typename T_Class>
+    static void setStamp(uint64_t& stamp, const VlClassRef<T_Class>& objp) VL_MT_SAFE {
+        if (VL_UNLIKELY(joins(stamp))) keep(stamp, objp);
+        stamp = s_st.m_stamp;
+    }
+    // Whether a once-per-call stamp of objp is not that of the call: then set it (setStamp)
+    template <typename T_Obj>
+    static bool takeStamp(uint64_t& stamp, const T_Obj& objp) VL_MT_SAFE {
+        if (stamp == s_st.m_stamp) return false;
+        setStamp(stamp, objp);
+        return true;
+    }
+    // Whether a guarded method of an object runs: not if called by an object holding the object
+    // (member) and the object's stamp of the method is that of this call, or the call marking
+    // it (mark) is one this call is in, which it joins (see joins)
+    static bool runs(bool member, uint64_t stamp, uint64_t mark) VL_MT_SAFE {
+        if (member && joins(mark)) return false;
+        return !member || stamp != s_st.m_stamp;
+    }
+    // runs() for the pre-randomize phase, which also marks an object it does not join with the
+    // stamp of the call, unless a call this call is in still marks it
+    static bool runsPre(bool member, uint64_t stamp, uint64_t& mark) VL_MT_SAFE {
+        if (member && joins(mark)) return false;
+        if (!joins(mark)) mark = s_st.m_stamp;
+        return !member || stamp != s_st.m_stamp;
+    }
+    // Clear the mark of runsPre() as the call that set it ends the randomization
+    static void unmarkInCall(uint64_t& mark) VL_MT_SAFE {
+        if (mark == s_st.m_stamp) mark = 0;
+    }
     static void memberCall() VL_MT_SAFE {
         Origin& origin = s_st.m_origin;
         if (origin == Origin::USER) origin = Origin::MEMBER;
