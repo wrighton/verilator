@@ -17,12 +17,13 @@ if not test.have_solver:
 test.compile()
 
 
-def run(name, expect, flags=None, tamper_at=None, regexp=r'\(set-logic ', tamper='unknown_once'):
+# tamper: the answer the tamper solver changes, (its index, how), if any
+def run(name, expect, flags=None, tamper=None, regexp=r'\(set-logic '):
     solver_log = test.obj_dir + '/solver_' + name + '.log'
     env = ''
-    if tamper_at:
+    if tamper:
         env = ('VERILATOR_SOLVER="' + test.t_dir + '/randomize_solver_tamper.py" ' + 'TAMPER=' +
-               tamper + ' TAMPER_AT=' + str(tamper_at))
+               tamper[1] + ' TAMPER_AT=' + str(tamper[0]))
     test.execute(logfile=test.obj_dir + '/sim_' + name + '.log',
                  all_run_flags=['+verilator+solver+file+' + solver_log] + (flags or []),
                  run_env=env)
@@ -35,11 +36,11 @@ run('keep', 1 + 50)
 # Status 4 answers the first call's first trial, after the opening check, the soft check
 # and the base's check. Unknown leaves that phase to be solved in a scope of the kept base,
 # not in a base built again, so no more bases are built
-run('unknown_trial', 1 + 50, tamper_at=4)
+run('unknown_trial', 1 + 50, tamper=(4, 'unknown_once'))
 
 # Unknown also for the check in that scope rebuilds that phase, and the next phase builds a
 # fresh base
-run('unknown_scope', 1 + 50 + 2, tamper_at=4, tamper='unknown_twice')
+run('unknown_scope', 1 + 50 + 2, tamper=(4, 'unknown_twice'))
 
 # The solver sampler seeds each phase, so every phase builds its base
 run('sampler', 1 + 50 * 3, flags=['+verilator+rand+sampler+solver'])
