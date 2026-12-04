@@ -3839,6 +3839,16 @@ inline std::string VL_REPLICATEN_NNI(int rbits, const std::string& lhs, IData re
                                      bool rsign) VL_PURE {
     return VL_REPLICATEN_NNQ(rbits, lhs, rep, rsign);
 }
+inline std::string VL_REPLICATEN_NNW(int rbits, const std::string& lhs, WDataInP const rwp,
+                                     bool rsign) VL_PURE {
+    const int words = VL_WORDS_I(rbits);
+    if (rsign && VL_SIGN_E(rbits, rwp[words - 1])) return {};
+    // A count of 2**64 or more makes as many copies as the largest 64-bit count
+    for (int i = VL_WQ_WORDS_E; i < words; ++i) {
+        if (VL_UNLIKELY(rwp[i])) return VL_REPLICATEN_NNQ(VL_QUADSIZE, lhs, ~0ULL, false);
+    }
+    return VL_REPLICATEN_NNQ(VL_QUADSIZE, lhs, VL_SET_QW(rwp), false);
+}
 
 inline IData VL_LEN_IN(const std::string& ld) { return static_cast<IData>(ld.length()); }
 extern std::string VL_TOLOWER_NN(const std::string& ld) VL_PURE;
