@@ -7140,6 +7140,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         iterateAndNextNull(nodep->rhsp());
         if (!m_graphing) queueForceEnable(nodep);
+        // A force of an unconnected input its module drives, with a value that may be z, has
+        // no net to carry the z
+        if (AstNode* enp = nodep->rhsp()->user1p()) {
+            const AstVarXRef* const xrefp = VN_CAST(forceTargetRefp(nodep->lhsp()), VarXRef);
+            if (xrefp && m_varAux(xrefp->varp()).drivenInside
+                && !m_tgraph.isTristate(xrefp->varp())) {
+                nodep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: Force of input port "
+                        << AstNode::prettyNameQ(xrefp->dotted() + "." + xrefp->varp()->name())
+                        << " left unconnected with local drivers to a value that may"
+                           " be z.");
+                nodep->rhsp()->user1p(nullptr);
+                VL_DO_DANGLING(enp->deleteTree(), enp);
+            }
+        }
         VL_RESTORER(m_forceNeverZ);
         m_forceNeverZ = forceExprNeverZ(nodep->rhsp());
         visitForceLhs(nodep, nodep->lhsp());
@@ -8054,6 +8070,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             // any tristate logic on the driver.
             if (nodep->access().isWriteOrRW() && m_tgraph.isTristate(nodep->varp())) {
                 UINFO(9, "     Ref-to-lvalue " << nodep);
+                // A force of an unconnected input its module drives, there with a value that
+                // may be z, has no net to resolve with the driver
+                if (m_inForceLhs && VN_IS(nodep, VarXRef)
+                    && m_varAux(nodep->varp()).drivenInside) {
+                    const AstVarXRef* const xrefp = VN_AS(nodep, VarXRef);
+                    nodep->v3warn(
+                        E_UNSUPPORTED,
+                        "Unsupported: Force/release of input port "
+                            << AstNode::prettyNameQ(xrefp->dotted() + "." + nodep->varp()->name())
+                            << " left unconnected with local drivers that may drive z.");
+                    m_tgraph.didProcess(nodep, true);
+                    m_tgraph.didProcess(nodep->varp(), true);
+                    return;
+                }
                 if (m_inAlias) {
                     if (nodep->varp()->direction().isAny()) {
                         nodep->v3warn(E_UNSUPPORTED, "Unsupported: Port as alias argument: "
