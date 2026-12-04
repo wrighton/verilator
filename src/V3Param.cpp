@@ -341,6 +341,10 @@ class ParamProcessor final {
 
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
+    // Each parameter of a module as written, kept before any is elaborated, as elaborating a
+    // template as the specialization of a reference giving it no values folds the values and
+    // types of its parameters in place
+    std::unordered_map<const AstNode*, AstNode*> m_writtenParams;
 
     std::map<const std::string, std::string> m_valueNames;  // Parameter value text to its name
     std::set<std::string> m_valueSuffixes;  // Digest suffixes used by m_valueNames
@@ -1463,6 +1467,73 @@ class ParamProcessor final {
         return match;
     }
 
+    // Whether a pin's value 'exprp' is a parameter's value 'origp'
+    static bool sameParamValue(AstConst* exprp, AstConst* origp) {
+        return exprp->sameTree(origp)
+               || (exprp->num().width() == origp->num().width()
+                   && ParameterizedHierBlocks::areSame(exprp, origp))
+               || paramConstsEqualAtMaxWidth(exprp, origp);
+    }
+    // Keep the parameters of 'modp' as written (see m_writtenParams)
+    void keepWrittenParams(const AstNodeModule* modp) {
+        for (AstNode* const stmtp : modp->stmtspList()) {
+            const AstVar* const varp = VN_CAST(stmtp, Var);
+            if (!VN_IS(stmtp, ParamTypeDType) && !VN_IS(stmtp, Typedef)
+                && !(varp && varp->isParam())) {
+                continue;
+            }
+            AstNode* const writtenp = stmtp->cloneTree(false);
+            m_deleter.pushDeletep(writtenp);
+            m_writtenParams.emplace(stmtp, writtenp);
+        }
+    }
+    // Whether 'nodep', a parameter as written or a type it reads, reads a parameter whose value
+    // here differs from the one its template folded: a parameter the pins 'paramsp' give another
+    // value, or another type ('overridingTypePins'), or one whose default reads such a parameter.
+    // 'changedr' holds this for each kept parameter seen, so each is visited once.
+    bool readsChangedParam(const AstNode* nodep, AstPin* paramsp,
+                           const std::unordered_set<const AstPin*>& overridingTypePins,
+                           std::unordered_map<const AstNode*, bool>& changedr) const {
+        return nodep->exists([&](const AstNode* np) {
+            const AstNode* paramp = nullptr;
+            if (const AstVarRef* const refp = VN_CAST(np, VarRef)) paramp = refp->varp();
+            if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                paramp = refp->typedefp() ? static_cast<const AstNode*>(refp->typedefp())
+                                          : refp->refDTypep();
+            }
+            if (!paramp) return false;
+            for (AstPin* const pinp : VNList<AstPin>{paramsp}) {
+                if (!pinp->exprp()) continue;
+                if (pinp->modPTypep() == paramp) return overridingTypePins.count(pinp) != 0;
+                if (pinp->modVarp() != paramp) continue;
+                AstConst* const valuep = VN_CAST(pinp->exprp(), Const);
+                AstConst* const foldedp = VN_CAST(pinp->modVarp()->valuep(), Const);
+                return !valuep || !foldedp || !sameParamValue(valuep, foldedp);
+            }
+            const auto it = m_writtenParams.find(paramp);
+            if (it == m_writtenParams.end()) return false;
+            const auto changedIt = changedr.find(paramp);
+            if (changedIt != changedr.end()) return changedIt->second;
+            changedr.emplace(paramp, false);  // Ends a circular default, an error reported later
+            const bool changed
+                = readsChangedParam(it->second, paramsp, overridingTypePins, changedr);
+            changedr[paramp] = changed;
+            return changed;
+        });
+    }
+    // The default of parameter 'modvarp' for the pins 'paramsp': its value, which its template
+    // may have folded (see m_writtenParams), unless a parameter that reads differs here, then the
+    // default as written
+    AstNode* defaultFor(AstVar* modvarp, AstPin* paramsp,
+                        const std::unordered_set<const AstPin*>& overridingTypePins) const {
+        const auto it = m_writtenParams.find(modvarp);
+        std::unordered_map<const AstNode*, bool> changed;
+        if (it == m_writtenParams.end()
+            || !readsChangedParam(it->second, paramsp, overridingTypePins, changed)) {
+            return modvarp->valuep();
+        }
+        return VN_AS(it->second, Var)->valuep();
+    }
     static bool paramConstsEqualAtMaxWidth(AstConst* exprp, AstConst* origp) {
         // Return true if two integer constants are equal after sign-extending
         // both to max(width).  A typed parameter default (e.g. byte) is
@@ -1697,7 +1768,8 @@ class ParamProcessor final {
                     convertToStringp(modvarp->valuep());
                 }
                 AstConst* const exprp = VN_CAST(pinp->exprp(), Const);
-                AstConst* const origp = VN_CAST(modvarp->valuep(), Const);
+                AstConst* const origp
+                    = VN_CAST(defaultFor(modvarp, paramsp, overridingTypePinsr), Const);
                 // Width the pin to the port's type so equal values hash the same (#5479).
                 AstConst* normedNamep = nullptr;
                 if (exprp && !exprp->num().isDouble() && !exprp->num().isString()) {
@@ -1715,11 +1787,7 @@ class ParamProcessor final {
                     pinExprp->replaceWith(new AstConst{pinp->fileline(), AstConst::WidthedValue{},
                                                        modvarp->width(), 0});
                     VL_DO_DANGLING(pinExprp->deleteTree(), pinExprp);
-                } else if (origp
-                           && (exprp->sameTree(origp)
-                               || (exprp->num().width() == origp->num().width()
-                                   && ParameterizedHierBlocks::areSame(exprp, origp))
-                               || paramConstsEqualAtMaxWidth(exprp, origp))) {
+                } else if (origp && sameParamValue(exprp, origp)) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
@@ -2715,6 +2783,9 @@ public:
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
         }
+        nodep->foreach([this](const AstNodeModule* modp) {
+            if (modp->hasGParam()) keepWrittenParams(modp);
+        });
     }
     ~ParamProcessor() = default;
     VL_UNCOPYABLE(ParamProcessor);
