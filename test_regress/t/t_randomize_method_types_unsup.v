@@ -62,7 +62,7 @@ endclass
 
 // Sizes of elements of an array selected by the index of a foreach over another array, other
 // than one side of a comparison, alone a hard constraint in a foreach over a dynamic array or
-// queue of integral or structure elements
+// queue of integral or structure elements, of arrays of the class alone
 class SiblingSub;
   rand bit [6:0] hb[][];
 endclass
@@ -99,6 +99,7 @@ class SiblingCond;
     foreach (a[i]) b[i].size() == b2[i].size();
     foreach (b[i]) b[i].size() == b2[i].size();
   }
+  constraint c_held_over {foreach (h.hb[i]) b[i].size() == 3;}
 endclass
 
 // IEEE 1800-2023 18.5.12 example
