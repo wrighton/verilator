@@ -26,6 +26,7 @@ class Inner;
   rand int excess[4];
   rand bit [7:0] grid[3][5];
   rand bit [1023:0] fid[6];  // Elements wider than 64 bits
+  rand bit [7:0] red[4];  // Reduced, by the object and through its handle
   constraint c_speed {foreach (speed[i]) speed[i] dist {IMMED := 30, FAST := 40, MED := 25, SLOW := 5};}
   constraint c_delay {
     foreach (delay[i, j]) {
@@ -38,6 +39,10 @@ class Inner;
   constraint c_excess {foreach (excess[i]) excess[i] inside {[20 : 40]};}
   constraint c_grid {foreach (grid[i, j]) grid[i][j] < 8'd100;}
   constraint c_credit {foreach (credit[i]) soft credit[i] == 32;}
+  constraint c_red {
+    foreach (red[i]) red[i] < 8'd16;
+    red.sum() with (int'(item)) == 30;
+  }
   function void check;
     foreach (delay[i, j]) begin
       case (speed[i])
@@ -67,6 +72,8 @@ class Holder;
     foreach (m_in.credit[i]) m_in.credit[i] == base[i] * 4;
     m_in.grid[1][2] > 50;
     foreach (m_in.fid[q]) m_in.fid[q] == 1024'(q + 1) << 1000;
+    m_in.red.xor() == 8'h0a;
+    m_in.red.or() with (item & 8'h08) == 8'h08;
   }
   function new;
     m_in = new;
@@ -118,6 +125,9 @@ module t;
       foreach (h.base[i]) `check_range(h.m_in.credit[i], h.base[i] * 4, h.base[i] * 4)
       `check_range(h.m_in.grid[1][2], 51, 99)
       foreach (h.m_in.fid[q]) if (h.m_in.fid[q] != 1024'(q + 1) << 1000) `stop;
+      `check_range(int'(h.m_in.red[0]) + int'(h.m_in.red[1]) + int'(h.m_in.red[2]) + int'(h.m_in.red[3]), 30, 30)
+      `check_range(h.m_in.red[0] ^ h.m_in.red[1] ^ h.m_in.red[2] ^ h.m_in.red[3], 8'h0a, 8'h0a)
+      `check_range((h.m_in.red[0] | h.m_in.red[1] | h.m_in.red[2] | h.m_in.red[3]) & 8'h08, 8, 8)
       if (hx.randomize() != 1) `stop;
       x.check();
       `check_range(x.excess[0], 26, 40)
