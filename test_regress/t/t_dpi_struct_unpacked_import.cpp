@@ -15,3 +15,5 @@ int dpii_unit(const unit_t* i, unit_t* o) {
     for (int k = 0; k < 2; ++k) o->b[k] = i->b[k] + 1;
     return i->a + i->b[0] + i->b[1];
 }
+
+int dpii_outer(const outer_t* i) { return i->m[0].a + i->m[1].a + i->k; }
