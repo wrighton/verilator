@@ -4103,6 +4103,11 @@ class WidthVisitor final : public VNVisitor {
     }
     void visit(AstQueueDType* nodep) override {
         if (nodep->didWidthAndSet()) return;  // This node is a dtype & not both PRELIMed+FINALed
+        if (nodep->boundp() && nodep->boundp()->exists([](const AstVarRef* refp) {
+                return !refp->varp()->isParam();
+            })) {
+            V3Const::constifyParamsEdit(nodep->boundp());  // Reports the non-constant variable
+        }
         // Iterate into subDTypep() to resolve that type and update pointer.
         nodep->refDTypep(iterateEditMoveDTypep(nodep, nodep->subDTypep()));
         nodep->dtypep(nodep);  // The array itself, not subDtype
