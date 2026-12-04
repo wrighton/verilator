@@ -450,17 +450,6 @@ static AstNodeExpr* withoutMatchItemsp(AstNodeExpr* exprp) {
     return exprp;
 }
 
-static AstIf* newPassOnIf(AstVar* statep, FileLine* flp, AstNodeExpr* firep, AstNodeStmt* bodyp,
-                          VAssertType type, VAssertDirectiveType directiveType, bool vacuous) {
-    AstNodeExpr* const condp
-        = new AstLogAnd{flp, firep, assertPassOnCond(statep, flp, type, directiveType, vacuous)};
-    AstIf* const ifp = new AstIf{flp, condp, bodyp};
-    ifp->isBoundsCheck(true);
-    ifp->isAssertPassGate(true);
-    ifp->user1(true);
-    return ifp;
-}
-
 static AstNodeStmt* newIfAssertFailOn(AstVar* statep, AstNodeStmt* bodyp,
                                       VAssertDirectiveType directiveType, VAssertType type) {
     FileLine* const flp = bodyp->fileline();
@@ -5578,6 +5567,11 @@ class SvaNfaLowering final {
     bool m_itemsOnly = false;
     // The count of the $assertkill calls, if the design has one, see LowerCtx
     AstVar* const m_killEpochp;
+    // Of a copy of an assertion for the actions of one action control, the control its attempts
+    // start under, see AssertNfaVisitor::processActionCopies; not owned
+    AstNodeExpr* m_startGatep = nullptr;
+    bool m_startGated = false;  // The copy lowered last starts its attempts under m_startGatep
+    bool m_quiet = false;  // The copy lowered has no warning of the simulation, its assertion has
     size_t m_statDelayRingEdgeVisits = 0;  // Delay-ring incoming edges visited
     size_t m_statLinkEdgeVisits = 0;  // Incoming edges visited while resolving Links
     size_t m_statImpliedGuards = 0;  // Guard checks omitted as implied by the vertex state
@@ -5717,6 +5711,8 @@ class SvaNfaLowering final {
     // A warning of the simulation, when condp holds
     AstIf* newRuntimeWarning(FileLine* const flp, AstNodeExpr* const condp,
                              const std::string& message) const {
+        // Of a copy for an action control, its assertion warns; condp may have a side effect
+        if (m_quiet) return new AstIf{flp, condp};
         AstDisplay* const dispp
             = new AstDisplay{flp, VDisplayType::DT_WARNING, message, nullptr, nullptr};
         dispp->fmtp()->timeunit(m_modp->timeunit());
@@ -7642,7 +7638,9 @@ private:
             vacuousp = new AstExtend{
                 c.flp,
                 new AstLogAnd{
-                    c.flp, assertOnCond(c.controlVarp, c.flp, c.assertType, c.directiveType),
+                    c.flp,
+                    newStartOnp(c.controlVarp, c.flp, c.assertType, c.directiveType,
+                                /*attempts=*/false),
                     new AstLogNot{c.flp, sampled(c.vacuousTriggerp->cloneTreePure(false))}},
                 m_u32DTypep->width()};
             if (c.disableExprp) {
@@ -8598,7 +8596,9 @@ public:
                                               : new AstConst{flp, AstConst::BitTrue{}});
         const AttemptEvents events = lowerAttempt(
             a, tree, 0,
-            new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+            new AstLogAnd{flp,
+                          newStartOnp(c.controlVarp, flp, c.assertType, c.directiveType,
+                                      /*attempts=*/true),
                           new AstVarRef{flp, okVarp, VAccess::READ}});
         const auto newOutcomep = [&](AstVar* vacp, AstVar* nonvacp) {
             AstVar* const allp = newAttemptOrp(a, vacp, nonvacp);
@@ -8622,7 +8622,8 @@ public:
                                              new AstVarRef{flp, a.eosRegp, VAccess::READ}},
                                newFinalFailp(assertp)}});
         }
-        V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
+        // A copy for an action control is of a property its assertion counts
+        if (!m_quiet) V3Stats::addStatSum("Assertions, NFA per-attempt properties", 1);
         V3Stats::addStatSum("Assertions, NFA per-attempt register bits", a.regBits);
 
         SignalSet sigs;
@@ -8772,7 +8773,9 @@ public:
                                           : new AstConst{flp, AstConst::BitTrue{}};
         // Attempts start while the assertion is on, and not disabled
         AstNodeExpr* const startp
-            = new AstLogAnd{flp, assertOnCond(c.controlVarp, flp, c.assertType, c.directiveType),
+            = new AstLogAnd{flp,
+                            newStartOnp(c.controlVarp, flp, c.assertType, c.directiveType,
+                                        /*attempts=*/true),
                             keepp->cloneTreePure(false)};
         if (killVarp) {
             c.killCountp = newVarp("__killcount", killVarp->dtypep());
@@ -8817,8 +8820,11 @@ public:
         argsp->addNext(startp);
         argsp->addNext(keepp);
         // Whether a new attempt starts with the fail action on, which an action control applies
-        // to from the start of an attempt (IEEE 1800-2023 20.11)
-        argsp->addNext(assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType));
+        // to from the start of an attempt (IEEE 1800-2023 20.11); of a copy for one action
+        // control, as its attempts start under it
+        argsp->addNext(m_startGatep
+                           ? static_cast<AstNodeExpr*>(new AstConst{flp, AstConst::BitTrue{}})
+                           : assertFailOnCond(c.controlVarp, flp, c.assertType, c.directiveType));
         AstCMethodHard* const stepp
             = newGroupMethodp(flp, nextp, VAccess::WRITE, VCMethod::ASSERT_ATTEMPTS_STEP, argsp);
         stepp->dtypeSetVoid();
@@ -8882,7 +8888,7 @@ public:
             }
             m_modp->addStmtsp(new AstFinal{flp, new AstIf{flp, keepEndp, stmtsp}});
         }
-        V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
+        if (!m_quiet) V3Stats::addStatSum("Assertions, NFA attempt group properties", 1);
         V3Stats::addStatSum("Assertions, NFA attempt group states",
                             prop.m_antecedent.m_states + prop.m_consequent.m_states);
 
@@ -8980,6 +8986,25 @@ public:
         return resultExprp;
     }
 
+    // Lower the copies of an assertion for the actions of one action control, their attempts
+    // starting while gatep, not owned, holds, or without a copy if nullptr
+    void startGate(AstNodeExpr* gatep, bool quiet) {
+        m_startGatep = gatep;
+        m_startGated = false;
+        m_quiet = quiet;
+    }
+    // Whether the copy lowered since startGate starts its attempts under its gate
+    bool startGated() const { return m_startGated; }
+    // The condition an attempt of an assertion starts under: the assertion is on, and of a copy
+    // for one action control, that control enables its actions (IEEE 1800-2023 20.11). Of the
+    // attempts of the lowering if attempts, else of a condition it also counts them under.
+    AstNodeExpr* newStartOnp(AstVar* statep, FileLine* flp, VAssertType type,
+                             VAssertDirectiveType directiveType, bool attempts) {
+        AstNodeExpr* const onp = assertOnCond(statep, flp, type, directiveType);
+        if (!m_startGatep) return onp;
+        if (attempts) m_startGated = true;
+        return new AstLogAnd{flp, onp, m_startGatep->cloneTreePure(false)};
+    }
     // Whether the assertion lowered since the last resetAcksKill ends its attempts on a kill
     bool acksKill() const { return m_acksKill; }
     void itemsOnly(bool flag) { m_itemsOnly = flag; }
@@ -9033,7 +9058,8 @@ public:
             stmtsp = dispp;
             if (v3Global.opt.stopFail()) stmtsp->addNext(new AstStop{flp, false});
         }
-        if (!failOnNow) return stmtsp;
+        // Not of attempts started with the fail action on, as of a copy for the fail control
+        if (!failOnNow || m_startGated) return stmtsp;
         // Like a failure during simulation, subject to $assertcontrol FailOff
         return newIfAssertFailOn(assertp->controlVarp(), stmtsp, assertp->directive(),
                                  assertp->userType());
@@ -9372,8 +9398,8 @@ public:
         // Phase 1: Resolve combinational Links.
         AstNodeExpr* const triggerExprp
             = isSeqEvent ? new AstConst{flp, AstConst::BitTrue{}}
-                         : assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                        assertp->directive());
+                         : newStartOnp(assertp->controlVarp(), flp, assertp->userType(),
+                                       assertp->directive(), /*attempts=*/true);
         runMatchItemsOnce(c, triggerExprp, countMatches);
         // The match items of the Links left with them, of an automaton running its match items
         // only, whose copies would be in its outputs only, see runLinkItems; owned
@@ -11271,6 +11297,14 @@ public:
 //######################################################################
 // Top-level visitor
 
+// The actions of an assertion its copy is lowered for, see AssertNfaVisitor::processActionCopies
+enum class ActionCopy : uint8_t {
+    ALL,  // Not a copy
+    FAILS,  // The assertion itself: of an assertion its fail action, of a cover its coverage
+    PASSES,  // The pass action of the nonvacuous successes, or of all where their controls agree
+    VACUOUS_PASSES  // The pass action of the vacuous successes
+};
+
 class AssertNfaVisitor final : public VNVisitor {
     // NODE STATE
     //  AstExprStmt::user2p() -> AstExprStmt*. The match item a copy is of, see tagMatchItems
@@ -11308,6 +11342,16 @@ class AssertNfaVisitor final : public VNVisitor {
     // those of a hierarchical block or library, but they then read its count only as their
     // inputs or state change, as on their clock.
     bool m_mayKill = v3Global.opt.hierChild() || !v3Global.opt.libCreate().empty();
+    // A task may change the pass, fail or vacuous action control while attempts are in flight,
+    // see actionControlsMayChange
+    bool m_actionCtlMayChange = false;
+    // A task may change the pass control of vacuous successes apart from that of nonvacuous ones
+    bool m_vacuousCtlMayChange = false;
+    // The copy of an assertion lowered for the actions of one action control, see
+    // processActionCopies, or ActionCopy::ALL
+    ActionCopy m_actionCopy = ActionCopy::ALL;
+    // Copies processActionCopies lowered already
+    std::unordered_set<const AstNodeCoverOrAssert*> m_actionCopies;
     V3AssertReactive m_reactive;  // Makes the actions run in the Reactive region
 
     template <typename T_Node>
@@ -11493,35 +11537,27 @@ class AssertNfaVisitor final : public VNVisitor {
 
     // The pass action of assertp, taken from it, run on a vacuous success if vacuousp (when
     // non-null) holds, and on a nonvacuous success if nonvacuousp holds
-    static AstNodeStmt* newSplitPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
-                                            AstNodeExpr* nonvacuousp, V3UniqueNames& actionNames) {
-        FileLine* const flp = assertp->fileline();
+    AstNodeStmt* newSplitPassActions(AstAssert* assertp, AstNodeExpr* vacuousp,
+                                     AstNodeExpr* nonvacuousp) {
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeStmt* splitsp = nullptr;
         if (vacuousp) {
-            AstNodeStmt* const vacuousBodyp = V3AssertCommon::cloneAction(passsp, actionNames);
-            splitsp = newPassOnIf(assertp->controlVarp(), flp, vacuousp, vacuousBodyp,
-                                  assertp->userType(), assertp->directive(), /*vacuous=*/true);
+            AstNodeStmt* const vacuousBodyp = V3AssertCommon::cloneAction(passsp, m_actionNames);
+            splitsp = newPassIf(assertp, vacuousp, vacuousBodyp, /*vacuous=*/true);
         }
-        AstIf* const nonvacuousIfp
-            = newPassOnIf(assertp->controlVarp(), flp, nonvacuousp, passsp, assertp->userType(),
-                          assertp->directive(), /*vacuous=*/false);
+        AstIf* const nonvacuousIfp = newPassIf(assertp, nonvacuousp, passsp, /*vacuous=*/false);
         return AstNode::addNextNull<AstNodeStmt>(splitsp, nonvacuousIfp);
     }
 
     // The pass action of assertp, taken from it, enabled by the pass control of a nonvacuous
     // success if nonvacuousp holds, else of a vacuous success. One action and a single test, so
     // a pass action that suspends does not see nonvacuousp change.
-    static AstIf* newExclusiveSplitPassActions(AstNodeCoverOrAssert* assertp,
-                                               AstNodeExpr* nonvacuousp) {
+    AstIf* newExclusiveSplitPassActions(AstNodeCoverOrAssert* assertp, AstNodeExpr* nonvacuousp) {
         FileLine* const flp = assertp->fileline();
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
         AstNodeExpr* const passOnp
-            = new AstCond{flp, nonvacuousp,
-                          assertPassOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                           assertp->directive(), /*vacuous=*/false),
-                          assertPassOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                           assertp->directive(), /*vacuous=*/true)};
+            = new AstCond{flp, nonvacuousp, newPassOnp(assertp, /*vacuous=*/false),
+                          newPassOnp(assertp, /*vacuous=*/true)};
         AstIf* const ifp = new AstIf{flp, passOnp, passsp};
         ifp->isBoundsCheck(true);
         ifp->isAssertPassGate(true);
@@ -11538,14 +11574,13 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!vacuousp && !parts.isFollowedBy) {
             vacuousp = new AstLogAnd{
                 flp,
-                assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                             assertp->directive()),
+                m_loweringp->newStartOnp(assertp->controlVarp(), flp, assertp->userType(),
+                                         assertp->directive(), /*attempts=*/false),
                 new AstLogNot{flp, sampled(parts.triggerExprp->cloneTreePure(false))}};
         }
-        AstNodeStmt* const splitsp
-            = newSplitPassActions(assertp, vacuousp, nonvacuousMatchp, m_actionNames);
+        AstNodeStmt* const splitsp = newSplitPassActions(assertp, vacuousp, nonvacuousMatchp);
         // Another attempt failing on the same tick runs the fail action instead
-        prependFailAction(assertp, V3AssertCommon::cloneAction(splitsp, m_actionNames));
+        prependPassActions(assertp, V3AssertCommon::cloneAction(splitsp, m_actionNames));
         assertp->addPasssp(splitsp);
     }
 
@@ -11721,19 +11756,17 @@ class AssertNfaVisitor final : public VNVisitor {
         // thread. AstAssert handles the first, so replay the rest, before the fail action
         // below gets the pass action prefix.
         if (failCountp) {
-            addActionReplay(
-                senTreep, failCountp,
-                newIfAssertFailOn(assertp->controlVarp(),
-                                  V3AssertCommon::cloneAction(assertp->failsp(), m_actionNames),
-                                  assertp->directive(), assertp->userType()));
+            addActionReplay(senTreep, failCountp,
+                            newFailOnIf(assertp, V3AssertCommon::cloneAction(assertp->failsp(),
+                                                                             m_actionNames)));
         }
         if (passCountp) {
             FileLine* const flp = assertp->fileline();
             addActionReplay(
                 senTreep, passCountp,
-                newPassOnIf(assertp->controlVarp(), flp, new AstConst{flp, AstConst::BitTrue{}},
-                            V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
-                            assertp->userType(), assertp->directive(), /*vacuous=*/false));
+                newPassIf(assertp, new AstConst{flp, AstConst::BitTrue{}},
+                          V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
+                          /*vacuous=*/false));
         }
         // Gate pass handler on match to prevent vacuous-pass firings.
         if (matchExprp) {
@@ -11743,15 +11776,12 @@ class AssertNfaVisitor final : public VNVisitor {
             AstNodeStmt* passsp = assertp->passsp();
             UASSERT_OBJ(passsp, assertp, "needMatch set but passsp is null");
             passsp->unlinkFrBackWithNext();
-            FileLine* const flp = assertp->fileline();
             // Gated by the pass control here, as V3Assert leaves an if it takes as gated
-            AstIf* const ifp
-                = newPassOnIf(assertp->controlVarp(), flp, matchExprp, passsp, assertp->userType(),
-                              assertp->directive(), /*vacuous=*/false);
+            AstIf* const ifp = newPassIf(assertp, matchExprp, passsp, /*vacuous=*/false);
             assertp->addPasssp(ifp);
             // Fail-handler prefix for overlapping instances (IEEE 16.12):
             // fires when reject=1 && match=1 in the same cycle.
-            prependFailAction(assertp, V3AssertCommon::cloneAction(ifp, m_actionNames));
+            prependPassActions(assertp, V3AssertCommon::cloneAction(ifp, m_actionNames));
         }
     }
 
@@ -11770,14 +11800,9 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         FileLine* const flp = assertp->fileline();
         AstNodeStmt* const passsp = assertp->passsp()->unlinkFrBackWithNext();
-        const auto newPassOnp = [&](bool vacuous) {
-            return assertPassOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                    assertp->directive(), vacuous);
-        };
         const auto newReplayp = [&](bool vacuous) {
-            return newPassOnIf(assertp->controlVarp(), flp, new AstConst{flp, AstConst::BitTrue{}},
-                               V3AssertCommon::cloneAction(passsp, m_actionNames),
-                               assertp->userType(), assertp->directive(), vacuous);
+            return newPassIf(assertp, new AstConst{flp, AstConst::BitTrue{}},
+                             V3AssertCommon::cloneAction(passsp, m_actionNames), vacuous);
         };
         const AstNodeDType* const countDTypep = attemptPassCountp->dtypep();
         const auto newZerop = [&]() { return newTypedConstp(flp, countDTypep, 0); };
@@ -11790,10 +11815,10 @@ class AssertNfaVisitor final : public VNVisitor {
         // per count above one. The fail action prefix is the same pass.
         AstIf* const firstp = new AstIf{
             flp,
-            new AstCond{flp, nonvacuousp, newPassOnp(false),
+            new AstCond{flp, nonvacuousp, newPassOnp(assertp, /*vacuous=*/false),
                         new AstLogAnd{
                             flp, new AstNeq{flp, vacuousCountp->cloneTreePure(false), newZerop()},
-                            newPassOnp(true)}},
+                            newPassOnp(assertp, /*vacuous=*/true)}},
             passsp};
         firstp->isBoundsCheck(true);
         firstp->isAssertPassGate(true);
@@ -11806,7 +11831,7 @@ class AssertNfaVisitor final : public VNVisitor {
                                                newTypedConstp(flp, countDTypep, 1), newZerop()}},
                         newReplayp(true));
         assertp->addPasssp(firstp);
-        prependFailAction(assertp, V3AssertCommon::cloneAction(firstp, m_actionNames));
+        prependPassActions(assertp, V3AssertCommon::cloneAction(firstp, m_actionNames));
     }
 
     void makeActionsReactive(AstNodeCoverOrAssert* assertp, AstSenTree* senTreep) {
@@ -11895,9 +11920,9 @@ class AssertNfaVisitor final : public VNVisitor {
                 flp, coverVacuousCountp, newTypedConstp(flp, coverVacuousCountp->dtypep(), 1)};
             addActionReplay(
                 senTreep, countp,
-                newPassOnIf(assertp->controlVarp(), flp, new AstConst{flp, AstConst::BitTrue{}},
-                            V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
-                            assertp->userType(), assertp->directive(), /*vacuous=*/true));
+                newPassIf(assertp, new AstConst{flp, AstConst::BitTrue{}},
+                          V3AssertCommon::cloneAction(assertp->passsp(), m_actionNames),
+                          /*vacuous=*/true));
         }
 
         const bool splitImplicationPasssp
@@ -11913,12 +11938,11 @@ class AssertNfaVisitor final : public VNVisitor {
             // Without a match per attempt, the pass of a delayed antecedent follows from no
             // rejection. After Off, only the attempts already executing still pass.
             AstNodeStmt* const passsp = assertAssertp->passsp()->unlinkFrBackWithNext();
-            AstNodeExpr* const onp = assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                                  assertp->directive());
-            assertAssertp->addPasssp(newPassOnIf(assertp->controlVarp(), flp,
-                                                 new AstLogOr{flp, onp, matchp}, passsp,
-                                                 assertp->userType(), assertp->directive(),
-                                                 /*vacuous=*/false));
+            AstNodeExpr* const onp
+                = m_loweringp->newStartOnp(assertp->controlVarp(), flp, assertp->userType(),
+                                           assertp->directive(), /*attempts=*/false);
+            assertAssertp->addPasssp(
+                newPassIf(assertp, new AstLogOr{flp, onp, matchp}, passsp, /*vacuous=*/false));
         }
 
         AstNode* const innerPropp = propp->propp();
@@ -12915,15 +12939,17 @@ class AssertNfaVisitor final : public VNVisitor {
         if (!prop.build(parts.hasImplication ? parts.triggerExprp : nullptr, parts.isOverlapped,
                         bodyp, flatAborts ? &flatp->aborts : nullptr)) {
             // The merged automaton lowers it instead, which may not count it per attempt
-            V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
+            if (!passCopy()) {
+                V3Stats::addStatSum("Assertions, NFA attempt group properties refused", 1);
+            }
             m_groupsRefused = !prop.m_overLimit;
-            if (prop.m_overLimit && matches) {
+            if (prop.m_overLimit && matches && !passCopy()) {
                 assertp->v3warn(EC_INFO, "Matches of the attempts of this cover sequence are not"
                                          " told apart, as its sequence exceeds the limits of"
                                          " their states; its pass statement and coverage may"
                                          " count once per tick rather than once per match"
                                          " (IEEE 1800-2023 16.14.3).");
-            } else if (prop.m_overLimit) {
+            } else if (prop.m_overLimit && !passCopy()) {
                 assertp->v3warn(EC_INFO, "Attempts of this assertion are not told apart, as its"
                                          " property exceeds the limits of their states; its"
                                          " actions may run once per tick rather than once per"
@@ -13787,9 +13813,11 @@ class AssertNfaVisitor final : public VNVisitor {
         // The attempt starting on this tick, bit 0, while the assertion is on (IEEE 1800-2023
         // 20.11)
         AstVar* const startVarp = newVarp("__start", vecDTypep);
-        addComb(startVarp, condp(assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                                              assertp->directive()),
-                                 vecp(1), vecp(0)));
+        addComb(startVarp,
+                condp(m_loweringp->newStartOnp(assertp->controlVarp(), flp, assertp->userType(),
+                                               assertp->directive(),
+                                               /*attempts=*/true),
+                      vecp(1), vecp(0)));
         // A register of the state, empty on the tick after an $assertkill
         const auto stateReadp = [&](AstVar* varp) -> AstNodeExpr* {
             if (!killedVarp) return readp(varp);
@@ -14094,6 +14122,202 @@ class AssertNfaVisitor final : public VNVisitor {
         // After a blocking timing control, an attempt starts on a later tick
         if (alwaysBlocks()) return;
         assertp->senFromAlways(true);
+    }
+
+    // Whether the assertion lowered is a copy for its pass actions, whose messages and counts
+    // the assertion itself has
+    bool passCopy() const {
+        return m_actionCopy == ActionCopy::PASSES || m_actionCopy == ActionCopy::VACUOUS_PASSES;
+    }
+    // Whether the actions of the copy of an assertion lowered run as the action control of the
+    // start of their attempts, which start under it, enables them
+    bool actionsAtStart() const {
+        return m_actionCopy != ActionCopy::ALL && m_loweringp->startGated();
+    }
+    // The pass control of a success of assertp, of a vacuous one if vacuous: of the tick its
+    // action runs on, or of the start of its attempt, of a copy for the pass action of such
+    // successes, its attempts starting under it (IEEE 1800-2023 20.11)
+    AstNodeExpr* newPassOnp(const AstNodeCoverOrAssert* assertp, bool vacuous) const {
+        FileLine* const flp = assertp->fileline();
+        if (!actionsAtStart()) {
+            return assertPassOnCond(assertp->controlVarp(), flp, assertp->userType(),
+                                    assertp->directive(), vacuous);
+        }
+        // One copy is for the passes of both, when their controls do not differ
+        if (m_actionCopy == ActionCopy::PASSES && (!vacuous || !m_vacuousCtlMayChange)) {
+            return new AstConst{flp, AstConst::BitTrue{}};
+        }
+        if (m_actionCopy == ActionCopy::VACUOUS_PASSES && vacuous) {
+            return new AstConst{flp, AstConst::BitTrue{}};
+        }
+        return new AstConst{flp, AstConst::BitFalse{}};
+    }
+    // An if running bodyp, a pass action, when firep holds, under newPassOnp
+    AstIf* newPassIf(const AstNodeCoverOrAssert* assertp, AstNodeExpr* firep, AstNodeStmt* bodyp,
+                     bool vacuous) const {
+        FileLine* const flp = assertp->fileline();
+        AstIf* const ifp
+            = new AstIf{flp, new AstLogAnd{flp, firep, newPassOnp(assertp, vacuous)}, bodyp};
+        ifp->isBoundsCheck(true);
+        ifp->isAssertPassGate(true);
+        ifp->user1(true);
+        return ifp;
+    }
+    // bodyp, a fail action, under the fail control of the tick it runs on, or of a copy for the
+    // fail action, of the start of its attempt, its attempts starting under it
+    AstNodeStmt* newFailOnIf(const AstAssert* assertp, AstNodeStmt* bodyp) const {
+        if (actionsAtStart()) return bodyp;
+        return newIfAssertFailOn(assertp->controlVarp(), bodyp, assertp->directive(),
+                                 assertp->userType());
+    }
+    // Prepend stmtsp, pass actions, to the fail action, see prependFailAction, which a copy for
+    // the fail action runs as its attempts start
+    void prependPassActions(AstAssert* assertp, AstNodeStmt* stmtsp) const {
+        if (actionsAtStart()) assertp->failsGated(true);
+        prependFailAction(assertp, stmtsp);
+    }
+
+    // True if a task may change the pass, fail or vacuous action control, or of vacuousOnly,
+    // the pass control of vacuous successes apart from that of nonvacuous ones: one of the
+    // design, or of another model of a hierarchical or library build, which shares its context.
+    // A control through the VerilatedContext API only is not seen.
+    static bool actionControlsMayChange(AstNetlist* netlistp, bool vacuousOnly) {
+        if (v3Global.opt.hierarchical() || v3Global.opt.hierChild()
+            || !v3Global.opt.libCreate().empty()) {
+            return true;
+        }
+        return netlistp->exists([vacuousOnly](const AstAssertCtl* ctlp) {
+            VAssertCtlType type = ctlp->ctlType();
+            if (const AstConst* const constp = VN_CAST(ctlp->controlTypep(), Const)) {
+                type = VAssertCtlType{constp->toSInt()};
+            }
+            switch (type) {
+            case VAssertCtlType::_TO_BE_EVALUATED:
+            case VAssertCtlType::NONVACUOUS_ON:
+            case VAssertCtlType::VACUOUS_OFF: return true;
+            case VAssertCtlType::PASS_ON:
+            case VAssertCtlType::PASS_OFF:
+            case VAssertCtlType::FAIL_ON:
+            case VAssertCtlType::FAIL_OFF: return !vacuousOnly;
+            default: return false;
+            }
+        });
+    }
+
+    // An action control applies to the attempts of an assertion starting after it, an attempt in
+    // flight keeping the pass and fail controls of its start (IEEE 1800-2023 20.11). The
+    // lowerings of a multi-cycle assertion do not keep the controls of its attempts apart, so
+    // where a task may change them, an assertion lowered here is lowered once for each control
+    // of its actions, its attempts starting as that control enables them: itself for its fail
+    // action, the default one too, or of a cover, for its coverage, of every attempt, and a copy
+    // of it for its pass action, or the pass statement of a cover, of each vacuity of its
+    // successes (16.14.3, 16.14.8). Return true if so. A copy evaluates the property again, so
+    // not one with a side effect or a match item.
+    bool processActionCopies(AstNodeCoverOrAssert* assertp) {
+        if (!m_actionCtlMayChange || m_actionCopy != ActionCopy::ALL || assertp->immediate()) {
+            return false;
+        }
+        AstAssert* const assertAssertp = VN_CAST(assertp, Assert);
+        AstCover* const coverp = VN_CAST(assertp, Cover);
+        if (!assertAssertp && (!coverp || coverp->isSeqEvent() || !coverp->passsp())) {
+            return false;
+        }
+        AstPropSpec* const specp = VN_CAST(assertp->propp(), PropSpec);
+        if (!specp || !hasMultiCycleExpr(specp)) return false;
+        if (specp->exists([](const AstExprStmt*) { return true; })
+            || specp->exists([](AstNodeExpr* exprp) { return !exprp->isPure(); })) {
+            return false;
+        }
+        FileLine* const flp = assertp->fileline();
+        // The copies, before their actions, as the assertion is before its lowering
+        AstNodeCoverOrAssert* protop = nullptr;
+        AstNodeStmt* const passsp = assertp->passsp();
+        if (passsp) {
+            passsp->unlinkFrBackWithNext();
+            AstNodeStmt* const failsp = assertAssertp && assertAssertp->failsp()
+                                            ? assertAssertp->failsp()->unlinkFrBackWithNext()
+                                            : nullptr;
+            protop = assertp->cloneTree(false);
+            assertp->addPasssp(passsp);
+            if (failsp) assertAssertp->addFailsp(failsp);
+        }
+        const auto processCopy = [&](AstNodeCoverOrAssert* copyp, ActionCopy kind) {
+            VL_RESTORER(m_actionCopy);
+            m_actionCopy = kind;
+            // The attempts of the assertion itself start under its fail control, or of a cover,
+            // for its coverage, every one
+            AstNodeExpr* const gatep
+                = kind != ActionCopy::FAILS
+                      ? assertPassOnCond(copyp->controlVarp(), flp, copyp->userType(),
+                                         copyp->directive(), kind == ActionCopy::VACUOUS_PASSES)
+                  : assertAssertp ? assertFailOnCond(copyp->controlVarp(), flp, copyp->userType(),
+                                                     copyp->directive())
+                                  : new AstConst{flp, AstConst::BitTrue{}};
+            m_loweringp->startGate(gatep, kind != ActionCopy::FAILS);
+            processAssertion(copyp);
+            const bool gated = m_loweringp->startGated();
+            if (gated && kind == ActionCopy::FAILS && assertAssertp) {
+                VN_AS(copyp, Assert)->failsGated(true);
+            }
+            if (gated && copyp->passsp() && !isPassGate(copyp->passsp())) {
+                // One V3Assert would gate by the nonvacuous pass control: of the copy for the
+                // pass action of nonvacuous successes, or none of the assertion itself, whose
+                // copies run its pass action
+                AstNodeStmt* const stmtsp = copyp->passsp()->unlinkFrBackWithNext();
+                copyp->addPasssp(newPassIf(copyp, new AstConst{flp, AstConst::BitTrue{}}, stmtsp,
+                                           /*vacuous=*/false));
+            }
+            m_loweringp->startGate(nullptr, false);
+            VL_DO_DANGLING(gatep->deleteTree(), gatep);
+            return gated;
+        };
+        // Lowered with no attempts to start under the control, as V3AssertPre lowers it or as
+        // its actions run on its start tick, so it keeps its actions under the controls of the
+        // tick they run on
+        if (!processCopy(assertp, ActionCopy::FAILS) || !passsp) {
+            if (protop) VL_DO_DANGLING(pushDeletep(protop), protop);
+            return true;
+        }
+        // Of the pass actions of each vacuity, or of both, when their controls do not differ
+        std::vector<ActionCopy> kinds{ActionCopy::PASSES};
+        if (m_vacuousCtlMayChange) kinds.push_back(ActionCopy::VACUOUS_PASSES);
+        V3Stats::addStatSum("Assertions, NFA pass action control copies", kinds.size());
+        for (const ActionCopy kind : kinds) {
+            AstNodeCoverOrAssert* const copyp
+                = kind == kinds.back() ? protop : protop->cloneTree(false);
+            copyp->addPasssp(V3AssertCommon::cloneAction(passsp, m_actionNames));
+            // With no fail action, the default one neither, and no coverage
+            if (AstAssert* const copyAssertp = VN_CAST(copyp, Assert)) {
+                copyAssertp->addFailsp(new AstComment{flp, "pass action copy"});
+            } else if (AstNodeStmt* const incsp = VN_AS(copyp, Cover)->coverincsp()) {
+                VL_DO_DANGLING(pushDeletep(incsp->unlinkFrBackWithNext()), incsp);
+            }
+            // The assertion itself reports its warnings
+            copyp->foreach([](AstNode* np) {
+                FileLine* const copyFlp = new FileLine{np->fileline()};
+                copyFlp->warnOff(V3ErrorCode::NEVERMATCH, true);
+                copyFlp->warnOff(V3ErrorCode::COVERIGN, true);
+                np->fileline(copyFlp);
+            });
+            // In a process of its own, as a concurrent assertion item is, or beside the
+            // assertion in its procedure
+            AstAlways* const procp = VN_CAST(assertp->backp(), Always);
+            if (procp && procp->keyword() == VAlwaysKwd::ASSERT_COVER && !assertp->nextp()
+                && procp->stmtsp() == assertp) {
+                procp->addNextHere(new AstAlways{flp, VAlwaysKwd::ASSERT_COVER, nullptr, copyp});
+            } else {
+                assertp->addNextHere(copyp);
+            }
+            m_actionCopies.insert(copyp);
+            const bool gated = processCopy(copyp, kind);
+            UASSERT_OBJ(gated, copyp, "Copy for an action control lowered unlike its assertion");
+        }
+        return true;
+    }
+    // Whether V3Assert takes stmtsp, a pass action, as gated by the pass control already
+    static bool isPassGate(const AstNodeStmt* stmtsp) {
+        const AstIf* const ifp = VN_CAST(stmtsp, If);
+        return ifp && ifp->isAssertPassGate();
     }
 
     void processAssertion(AstNodeCoverOrAssert* assertp) {
@@ -14839,8 +15063,8 @@ class AssertNfaVisitor final : public VNVisitor {
         if (coverVacuousStart) {
             AstNodeExpr* condp = new AstLogAnd{
                 flp,
-                assertOnCond(assertp->controlVarp(), flp, assertp->userType(),
-                             assertp->directive()),
+                m_loweringp->newStartOnp(assertp->controlVarp(), flp, assertp->userType(),
+                                         assertp->directive(), /*attempts=*/false),
                 newStartVacuousp(flp, parts.triggerExprp, parts.isOverlapped, parts.seqExprp)};
             if (disableExprp) {
                 condp = new AstLogAnd{flp, new AstLogNot{flp, disableExprp->cloneTreePure(false)},
@@ -14970,8 +15194,14 @@ class AssertNfaVisitor final : public VNVisitor {
     void visit(AstPast* nodep) override { visitSampledValue(nodep); }
     void visit(AstRose* nodep) override { visitSampledValue(nodep); }
     void visit(AstStable* nodep) override { visitSampledValue(nodep); }
-    void visit(AstAssert* nodep) override { processAssertion(nodep); }
-    void visit(AstCover* nodep) override { processAssertion(nodep); }
+    void visit(AstAssert* nodep) override {
+        if (m_actionCopies.count(nodep) || processActionCopies(nodep)) return;
+        processAssertion(nodep);
+    }
+    void visit(AstCover* nodep) override {
+        if (m_actionCopies.count(nodep) || processActionCopies(nodep)) return;
+        processAssertion(nodep);
+    }
     void visit(AstRestrict* nodep) override {
         // Restrict property is ignored by simulators (IEEE 1800-2023 16.12.2).
         // Remove here so temporal SExpr don't leak to V3AssertPre.
@@ -15003,7 +15233,9 @@ class AssertNfaVisitor final : public VNVisitor {
     }
 
 public:
-    explicit AssertNfaVisitor(AstNetlist* nodep) {
+    explicit AssertNfaVisitor(AstNetlist* nodep)
+        : m_actionCtlMayChange{actionControlsMayChange(nodep, false)}
+        , m_vacuousCtlMayChange{actionControlsMayChange(nodep, true)} {
         if (nodep->exists([](const AstAssertCtl* ctlp) { return mayKill(ctlp); })) {
             AstVar* const epochp = new AstVar{nodep->fileline(), VVarType::MODULETEMP,
                                               "__VassertKillEpoch", nodep->findUInt32DType()};
