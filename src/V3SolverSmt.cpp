@@ -700,7 +700,42 @@ class ConstraintExprVisitor final : public VNVisitor {
         return nullptr;
     }
 
+    // Whether a value of dtypep is held by a C++ class that is not trivially copyable: a class
+    // handle, a queue, a dynamic or associative array, or an unpacked array or struct of one
+    static bool nonTrivialValue(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, QueueDType)
+            || VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, AssocArrayDType)
+            || VN_IS(dtypep, WildcardArrayDType)) {
+            return true;
+        }
+        if (VN_IS(dtypep, UnpackArrayDType)) return nonTrivialValue(dtypep->subDTypep());
+        if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+            if (structp->packed()) return false;
+            for (const AstMemberDType* memberp = structp->membersp(); memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                if (nonTrivialValue(memberp->subDTypep())) return true;
+            }
+        }
+        return false;
+    }
+    // Delete nodep, a value getConstFormat formats in no way that holds it. A holder links it, as
+    // an argument of the format would, so a caller that deletes a variable reference it finds
+    // unlinked, as a global constraint's is, leaves it.
+    void deleteUnformatted(AstNodeExpr* nodep) {
+        pushDeletep(new AstSFormatF{nodep->fileline(), "", false, nodep});
+    }
     AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
+        // A value of a class that is not trivially copyable, as an array of class handles a
+        // random index selects that a comparison reads, has no value for the solver: an empty
+        // literal, which the solver rejects, so randomize() fails, as it did when the value was
+        // formatted. Formatted, its object would be passed as a variadic argument, which C++
+        // does not support.
+        if (nonTrivialValue(nodep->dtypep())) {
+            FileLine* const fl = nodep->fileline();
+            VL_DO_DANGLING(deleteUnformatted(nodep), nodep);
+            return new AstSFormatF{fl, "#x", false, nullptr};
+        }
         return new AstSFormatF{nodep->fileline(), (nodep->width() & 3) ? "#b%b" : "#x%x", false,
                                nodep};
     }
