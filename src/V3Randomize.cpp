@@ -3523,6 +3523,8 @@ class RandomizeVisitor final : public VNVisitor {
     // Part of randomize() called on the objects of an array of handles not in a cycle
     enum class ElemPart : uint8_t { WHOLE, PRE, NOCB, POST };
     ElemPart m_elemPart = ElemPart::WHOLE;  // Part called on the objects, see populatePhaseTask
+    // Rand class handles the second pass of a pre-randomize phase passes, see populatePhaseTask
+    VDouble0 m_statPreSecondPass;
     // Classes, the statements of their randomize() run if it succeeded, and its local holding
     // the origin of the call, see deferNestedPost
     std::vector<std::tuple<AstClass*, AstIf*, AstVar*>> m_classPostIfs;
@@ -5283,10 +5285,12 @@ class RandomizeVisitor final : public VNVisitor {
             takesp->addNext(newWalkedClearp(fl, ownerClassp, walkedVarp));
             return localp;
         };
+        bool secondPass = false;
         const auto addMemberPhase = [&](AstClass* ownerClassp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             // The objects of an array of handles too
             if (RandomizeUtil::isClassHandleArray(memberVarp)) {
+                if (secondPass) ++m_statPreSecondPass;
                 VL_RESTORER(m_elemPart);
                 m_elemPart = pre ? ElemPart::PRE : ElemPart::POST;
                 // Of a cycle, of the objects the walk randomized, see m_walkedVarps, whatever
@@ -5341,6 +5345,7 @@ class RandomizeVisitor final : public VNVisitor {
                 // before (18.6.2).
                 if (!pre && !walkedVarp && inRandHandleCycle(memberVarp, classp)) return;
             }
+            if (secondPass) ++m_statPreSecondPass;
 
             // Force-visit member class if not yet processed
             if (memberClassp->user1()) {
@@ -5386,6 +5391,14 @@ class RandomizeVisitor final : public VNVisitor {
             phaseTaskp->addStmtsp(wrapIfRandMode(classp, memberVarp, nullCheckp));
         };
         classp->foreachMember(addMemberPhase);
+        // The pre-randomize phase passes the handles again: an object a pre_randomize() put in
+        // place of one the phase already passed has its pre_randomize() called then, before the
+        // call copies any value or solves, and an object already called skips it, as its phase
+        // runs once per call
+        if (pre) {
+            secondPass = true;
+            classp->foreachMember(addMemberPhase);
+        }
         if (takesp) {
             if (AstNode* const firstp = phaseTaskp->stmtsp()) {
                 firstp->addHereThisAsNext(takesp);
@@ -8453,6 +8466,7 @@ public:
     }
     ~RandomizeVisitor() override {
         V3Stats::addStatSum("Randomize, Interface class search steps", m_statIfaceSteps);
+        V3Stats::addStatSum("Randomize, Pre-randomize second pass handles", m_statPreSecondPass);
         V3Stats::addStatSum("Randomize, Solved object stamps", m_statSolvedStamps);
         V3Stats::addStat("Randomize, Rand class handles eligible to merge through derived classes",
                          m_statDerivedMerged);
