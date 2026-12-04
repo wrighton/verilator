@@ -1,0 +1,26 @@
+%Error: t/t_constraint_foreach_unique_bad.v:13:48: Unique constraint member references randc variable 'grid' (IEEE 1800-2023 18.5.4).
+   13 |   constraint c2 {foreach (grid[i]) unique {grid[i]};}
+      |                                                ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_foreach_unique_bad.v:18:48: Unique constraint member references randc variable 'grid' (IEEE 1800-2023 18.5.4).
+   18 |   constraint c1 {foreach (grid[i]) unique {grid[i]};}
+      |                                                ^
+%Error: t/t_constraint_foreach_unique_bad.v:27:30: Unique constraint member references randc variable 'val' (IEEE 1800-2023 18.5.4).
+   27 |   constraint c1 {unique {obj.val};}
+      |                              ^~~
+%Error: t/t_constraint_foreach_unique_bad.v:32:26: Unique constraint member references randc variable 'x' (IEEE 1800-2023 18.5.4).
+   32 |   constraint c1 {unique {x};}
+      |                          ^
+%Error: t/t_constraint_foreach_unique_bad.v:39:26: Unique constraint member references randc variable 'rc' (IEEE 1800-2023 18.5.4).
+   39 |   constraint c1 {unique {rc, x};}
+      |                          ^~
+%Error: t/t_constraint_foreach_unique_bad.v:40:26: Unique constraint member references randc variable 'rca' (IEEE 1800-2023 18.5.4).
+   40 |   constraint c2 {unique {rca};}
+      |                          ^~~
+%Error: t/t_constraint_foreach_unique_bad.v:47:35: Unique constraint member's type 'bit[3:0]' is not equivalent to the first member's type 'bit[4:0]' (IEEE 1800-2023 18.5.4).
+   47 |   constraint c2 {unique {grid[0], arr};}
+      |                                   ^~~
+%Error: t/t_constraint_foreach_unique_bad.v:54:35: Unique constraint member's type 'bit[4:0]' is not equivalent to the first member's type 'bit[3:0]' (IEEE 1800-2023 18.5.4).
+   54 |   constraint c2 {unique {arr, grid[0]};}
+      |                                   ^
+%Error: Exiting due to
