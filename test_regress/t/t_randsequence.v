@@ -238,6 +238,21 @@ module t;
     `checkd(counts[3], COUNT * 1 / 1);
     `checkd(counts[4], COUNT * 1 / 2);  // break or return
 
+    // productions calling each other recursively
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      seq = 0;
+      randsequence(main)
+        main: rec_a;
+        rec_a: { ++seq; } rec_b;
+        rec_b: count_1 | rec_a;
+        count_1: { ++counts[1]; };
+      endsequence
+      if (seq > counts[2]) counts[2] = seq;
+    end
+    `checkd(counts[1], COUNT);
+    `checkd(counts[2] > 1, 1'b1);
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
