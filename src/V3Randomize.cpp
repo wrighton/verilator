@@ -77,6 +77,7 @@ static constexpr const char* BASIC_RANDOMIZE_OBJS_FUNC_NAME = "__VBasicRandObjs"
 static constexpr const char* BASIC_RANDOMIZE_OBJS_PRE_FUNC_NAME = "__VBasicRandObjsPre";
 static constexpr const char* BASIC_RANDOMIZE_ELEMS_FUNC_NAME = "__VBasicRandElems";
 static constexpr const char* BASIC_RANDOMIZE_ELEMS_FAIL_PRE_FUNC_NAME = "__VBasicRandElemsFailPre";
+static constexpr const char* BASIC_RANDOMIZE_SOLVED_ELEMS_FUNC_NAME = "__VBasicRandSolvedElems";
 // Parts of randomize(): its pre-randomize phase, then the rest, which ends with its
 // post-randomize phase if successful (IEEE 1800-2023 18.6)
 static constexpr const char* PRE_RANDOMIZE_TASK_NAME = "__VrandPre";
@@ -5308,10 +5309,12 @@ class RandomizeVisitor final : public VNVisitor {
                 VL_RESTORER(m_elemPart);
                 m_elemPart = pre ? ElemPart::PRE : ElemPart::POST;
                 // Of a cycle, of the objects the walk randomized, see m_walkedVarps, whatever
-                // the modes are now
+                // the modes are now, or where this object's constraints solve the array, its
+                // objects being randomized without their callbacks
                 const auto it = pre ? m_walkedVarps.end() : m_walkedVarps.find(memberVarp);
                 AstVar* const walkedVarp = it == m_walkedVarps.end() ? nullptr : it->second;
-                if (!pre && !walkedVarp && classInRandHandleCycle(handleArrayClassp(memberVarp))) {
+                if (!pre && !walkedVarp && !memberVarp->user3()
+                    && classInRandHandleCycle(handleArrayClassp(memberVarp))) {
                     return;
                 }
                 AstNodeStmt* stmtp;
@@ -6846,6 +6849,64 @@ class RandomizeVisitor final : public VNVisitor {
             fl, fvarp,
             new AstFuncRef{fl, V3Randomize::newRandomizeFunc(m_memberMap, classp, name)});
     }
+    // The function of classp randomizing, after a solve setting the members of the objects of
+    // its rand arrays of handles that its constraints read, those objects further (see
+    // addSolvedElems); called after classp's own solve, and by an object of a class holding an
+    // array of objects of classp after its own
+    AstFunc* getCreateSolvedElemsFunc(AstClass* const classp) {
+        AstFunc* funcp = VN_CAST(
+            m_memberMap.findMember(classp, BASIC_RANDOMIZE_SOLVED_ELEMS_FUNC_NAME), Func);
+        if (funcp) return funcp;
+        funcp = V3Randomize::newRandomizeFunc(m_memberMap, classp,
+                                              BASIC_RANDOMIZE_SOLVED_ELEMS_FUNC_NAME);
+        FileLine* const fl = classp->fileline();
+        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
+                                       new AstConst{fl, AstConst::WidthedValue{}, 32, 1}});
+        return funcp;
+    }
+    // Whether the rand member memberVarp is an array of handles that the constraints of its
+    // class read, so a solve of the class, or of an object holding an object of it, sets the
+    // members of its objects, randomized further after it (see addSolvedElems): of a class in a
+    // cycle of rand handles, or of a class holding arrays of handles itself
+    bool hasSolvedElems(const AstVar* const memberVarp) {
+        if (!memberVarp->user3() || !RandomizeUtil::isClassHandleArray(memberVarp)) return false;
+        AstClass* const elemClassp = handleArrayClassp(memberVarp);
+        return classInRandHandleCycle(elemClassp)
+               || elemClassp->existsMember([&](const AstClass*, const AstVar* varp) {
+                      return varp->rand().isRandomizable()
+                             && RandomizeUtil::isClassHandleArray(varp);
+                  });
+    }
+    // Of such an array memberVarp of ownerClassp, a member of classp, in the function of classp
+    // (getCreateSolvedElemsFunc): an object of a class in a cycle randomizes itself, once a
+    // call, by its own constraints too, and the objects it holds, which it keeps for the
+    // post-randomize phase; the solve that set its members then sets them back. An object of
+    // another class has its own such arrays so randomized.
+    void addSolvedElems(FileLine* fl, AstClass* classp, AstClass* ownerClassp,
+                        AstVar* memberVarp) {
+        AstClass* const elemClassp = handleArrayClassp(memberVarp);
+        AstFunc* const funcp = getCreateSolvedElemsFunc(classp);
+        AstFunc* const partp = classInRandHandleCycle(elemClassp)
+                                   ? V3Randomize::newRandomizeFunc(m_memberMap, elemClassp,
+                                                                   NOCB_RANDOMIZE_FUNC_NAME)
+                                   : getCreateSolvedElemsFunc(elemClassp);
+        AstVarRef* const refp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE};
+        AstNodeStmt* const loopp = createArrayForeachLoop(
+            fl, memberVarp->dtypep()->skipRefp(), refp,
+            [&](AstNodeExpr* elemp) {
+                AstMethodCall* const callp
+                    = new AstMethodCall{fl, elemp->cloneTree(false), partp->name()};
+                callp->taskp(partp);
+                callp->dtypeFrom(partp);
+                return static_cast<AstNodeStmt*>(new AstIf{
+                    fl,
+                    new AstNeq{fl, elemp->cloneTree(false), new AstConst{fl, AstConst::Null{}}},
+                    newBasicAndAssignp(fl, funcp->fvarp(), callp)});
+            },
+            elemModeVarp(memberVarp));
+        if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
+        funcp->addStmtsp(wrapIfRandMode(classp, memberVarp, loopp));
+    }
     // Randomize the rand members of the objects of the array of handles memberVarp of classp
     // that the solve of an object holding the array does not set, objects and arrays, into
     // funcp, the part of the basic randomization run where the solve keeps its solution (see
@@ -6959,6 +7020,7 @@ class RandomizeVisitor final : public VNVisitor {
         // The handles whose objects may be solved in one solve (see newJointRandp)
         const std::vector<AstVar*>* const jointMembersp = m_dispatch.jointMembers(nodep);
         AstBegin* jointBlockp = nullptr;
+        bool solvedElems = false;  // Has a function of addSolvedElems
         nodep->foreachMember([&](AstClass* classp, AstVar* memberVarp) {
             if (!memberVarp->rand().isRandomizable()) return;
             // Of the objects of an array of handles handled in constraints, the solve sets only
@@ -6966,6 +7028,10 @@ class RandomizeVisitor final : public VNVisitor {
             if (memberVarp->user3() && RandomizeUtil::isClassHandleArray(memberVarp)
                 && !classInRandHandleCycle(handleArrayClassp(memberVarp))) {
                 elemsFuncp->addStmtsp(newElemObjectsRandp(fl, classp, memberVarp, elemsFuncp));
+            }
+            if (hasSolvedElems(memberVarp)) {
+                addSolvedElems(fl, nodep, classp, memberVarp);
+                solvedElems = true;
             }
             const RandomizeMode randMode = {.asUQuad = memberVarp->user1()};
             if (randMode.usesMode
@@ -7086,6 +7152,11 @@ class RandomizeVisitor final : public VNVisitor {
                 funcp->addStmtsp(blockp);
             }
         });
+        // After the solve, inside keeping its solution (see addSolvedElems)
+        if (solvedElems) {
+            varsFuncp->addStmtsp(newBasicPartCallp(
+                fl, nodep, BASIC_RANDOMIZE_SOLVED_ELEMS_FUNC_NAME, varsFuncp->fvarp()));
+        }
         // Once the members are walked, as the function may be added to a class walked
         if (jointBlockp) {
             AstClass* const rootp = jointRootp(nodep);
