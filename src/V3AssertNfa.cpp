@@ -12913,18 +12913,32 @@ class AssertNfaVisitor final : public VNVisitor {
         AstNodeExpr* flatTriggerp = nullptr;
         if (!negated && parts.hasImplication && !parts.isFollowedBy) {
             bool multiCycle = false;
+            bool followedBy = false;
+            bool innerEmpty = false;
             bool overlappedChain = VN_IS(seqBodyp, Implication);
             const AstNodeExpr* bodyp = seqBodyp;
             while (const AstImplication* const implp = VN_CAST(bodyp, Implication)) {
-                if (implp->isFollowedBy()) break;
+                if (implp->isFollowedBy()) {
+                    followedBy = true;
+                    break;
+                }
                 multiCycle = multiCycle || !isBoolean(implp->lhsp());
+                innerEmpty = innerEmpty || mayMatchEmpty(implp->lhsp());
                 overlappedChain = overlappedChain && implp->isOverlapped();
                 bodyp = implp->rhsp();
             }
             // Also an implication of booleans into an until, as of a property if, whose passes
             // the merged automaton counts once a tick
             const bool passChain = overlappedChain && assertAssertp && assertAssertp->passsp();
-            if ((multiCycle || passChain) && VN_IS(bodyp, Until)) {
+            // Also any implication after an antecedent of a repetition with no maximum count,
+            // whose attempts attempt groups count (see unboundedRepAntecedent), while the
+            // merged automaton counts the threads of its matches, doubling them each tick. Not
+            // of an inner antecedent that may match empty, whose empty match starts no
+            // consequent of |->, or one on its start tick of |=> (16.12.7), unlike in the
+            // concatenation (16.9.2.1).
+            const bool repChain = !followedBy && !innerEmpty && VN_IS(seqBodyp, Implication)
+                                  && unboundedRepAntecedent(parts);
+            if (((multiCycle || passChain) && VN_IS(bodyp, Until)) || repChain) {
                 flatTriggerp = parts.triggerExprp->cloneTreePure(false);
                 bool overlapped = parts.isOverlapped;
                 while (AstImplication* const implp = VN_CAST(groupBodyp, Implication)) {
