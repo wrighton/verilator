@@ -2778,6 +2778,10 @@ public:
     static std::pair<std::string, int> generateKey(const std::string& name, int idx) {
         return VlRandomizerState::generateKey(name, idx);
     }
+    // The SMT-LIB sum of 'terms', which are 'termWidth' bits wide, as 'width' bits, each term
+    // sign-extended if 'isSigned', else zero-extended
+    static std::string sumText(const VlQueue<std::string>& terms, int termWidth, int width,
+                               bool isSigned);
     // Those taking a braced list, which a forwarding template cannot
     void hard(std::string constraint, std::initializer_list<const char*> varNames = {},
               const char* filename = "", uint32_t linenum = 0, const char* source = "",

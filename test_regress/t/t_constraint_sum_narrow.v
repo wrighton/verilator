@@ -90,6 +90,39 @@ class Many;
   }
 endclass
 
+// Sums over elements with 'with' of values widened to the sum's width, as of '32'(item)'
+class WithWide;
+  rand bit [15:0] a[64];
+  int k;
+  constraint c_range {foreach (a[i]) a[i] inside {[1 : 31]};}
+  constraint c_sum {a.sum() with (32'(item)) == k;}
+endclass
+
+class WithSigned;
+  rand byte s[40];
+  int k;
+  constraint c_sum {s.sum() with (int'(item)) == k;}
+endclass
+
+// A sum narrower than its total can reach wraps
+class WithWrap;
+  rand bit [7:0] w[40];
+  constraint c_range {foreach (w[i]) w[i] >= 8'd200;}
+  constraint c_sum {w.sum() with (9'(item)) == 9'd5;}
+endclass
+
+class WithCount;
+  rand bit [3:0] c[50];
+  int k;
+  constraint c_sum {c.sum() with (int'(item > 4'd7)) == k;}
+endclass
+
+class WithDyn;
+  rand bit [5:0] d[];
+  bit [15:0] k;
+  constraint c_sum {d.sum() with (16'(item)) == k;}
+endclass
+
 module t;
   function automatic int sumHolder(Holder h);
     int s = 0;
@@ -178,6 +211,92 @@ module t;
       end
       `checkd(ones, m.nf);
       `checkd(m.nf inside {[1 : 3]}, 1);
+    end
+    begin
+      automatic WithWide m = new;
+      automatic int s;
+      foreach (m.a[k]) begin
+        if (k == 0 || k == 27 || k == 30) begin
+          m.k = 64 * (k + 1);
+          ok = m.randomize();
+          `checkd(ok, 1);
+          s = 0;
+          foreach (m.a[i]) begin
+            `checkd(m.a[i] inside {[1 : 31]}, 1);
+            s += int'(m.a[i]);
+          end
+          `checkd(s, m.k);
+        end
+      end
+      m.k = 64 * 31 + 1;
+      ok = m.randomize();
+      `checkd(ok, 0);
+    end
+    begin
+      automatic WithSigned m = new;
+      automatic int ks[4] = '{-4000, -40 * 128, 40 * 127, 1};
+      automatic int s;
+      foreach (ks[j]) begin
+        m.k = ks[j];
+        ok = m.randomize();
+        `checkd(ok, 1);
+        s = 0;
+        foreach (m.s[i]) s += int'(m.s[i]);
+        `checkd(s, m.k);
+      end
+      m.k = -40 * 128 - 1;
+      ok = m.randomize();
+      `checkd(ok, 0);
+    end
+    begin
+      automatic WithWrap m = new;
+      automatic bit [8:0] s = 0;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      foreach (m.w[i]) begin
+        `checkd(m.w[i] >= 8'd200, 1);
+        s += 9'(m.w[i]);
+      end
+      `checkd(s, 9'd5);
+    end
+    begin
+      automatic WithCount m = new;
+      automatic int s = 0;
+      m.k = 20;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      foreach (m.c[i]) s += int'(m.c[i] > 4'd7);
+      `checkd(s, 20);
+      m.k = 51;
+      ok = m.randomize();
+      `checkd(ok, 0);
+    end
+    begin
+      automatic WithDyn m = new;
+      automatic int s;
+      // Of no elements, one, and many
+      m.d = new[0];
+      m.k = 0;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      m.k = 1;
+      ok = m.randomize();
+      `checkd(ok, 0);
+      m.d = new[1];
+      m.k = 63;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      `checkd(m.d[0], 63);
+      m.k = 64;
+      ok = m.randomize();
+      `checkd(ok, 0);
+      m.d = new[33];
+      m.k = 1000;
+      ok = m.randomize();
+      `checkd(ok, 1);
+      s = 0;
+      foreach (m.d[i]) s += int'(m.d[i]);
+      `checkd(s, 1000);
     end
     $info("PASSED");
     $finish;
