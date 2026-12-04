@@ -1,0 +1,10 @@
+%Error-UNSUPPORTED: t/t_string_repl_huge_unsup.v:11:25: Unsupported: String replication count of 2**32 or more: '64'h100000000'
+                                                      : ... note: In instance 't'
+   11 |     r = {64'h1_0000_0000{"ab"}};
+      |                         ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_string_repl_huge_unsup.v:12:35: Unsupported: String replication count of 2**32 or more: '65'h10000000000000000'
+                                                      : ... note: In instance 't'
+   12 |     r = {65'h1_0000_0000_0000_0000{"ab"}};
+      |                                   ^
+%Error: Exiting due to
