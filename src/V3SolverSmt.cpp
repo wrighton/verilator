@@ -5042,6 +5042,9 @@ private:
 
     // Whether a reduction cannot iterate over the row array selected by exprp
     bool unsupportedRowSel(const AstNodeExpr* exprp) const {
+        // A row of an array the solve does not randomize, at indices it does not either, is
+        // reduced over the elements it has when the constraints are set up
+        if (!exprp->user1()) return false;
         // A random index would select a dynamically sized row before solving, and the index
         // of an enclosing reduction a row the size gate of the constraint cannot name, see
         // gateOnCurrentSize. The rows of an associative array are not solver variables.
