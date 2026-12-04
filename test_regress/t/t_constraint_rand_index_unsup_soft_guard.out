@@ -1,0 +1,4 @@
+%Warning: t/t_constraint_rand_index_unsup_soft_guard.v:26: Unsupported: Randomized index into a non-random array selecting a non-integral value, so randomize() ignores the soft constraint
+%Warning: t/t_constraint_rand_index_unsup_soft_guard.v:30: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+%Warning: t/t_constraint_rand_index_unsup_soft_guard.v:56: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+*-* All Finished *-*
