@@ -16248,8 +16248,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             new AstVarRef{fl, VN_CAST(genp->user2p(), NodeModule), genp, VAccess::READWRITE});
         callp->add(".array_size_ok(");
         callp->add(sizeRefp);
-        callp->add(", \"" + name + "\", \"" + fl->filename() + "\", " + cvtToStr(fl->lineno())
-                   + ")");
+        // The name and the file name protected as the other names and file names of the
+        // generated code are
+        callp->add(", \"" + VIdProtect::protectWordsIf(name) + "\", \""
+                   + VIdProtect::protect(fl->filename()) + "\", " + cvtToStr(fl->lineno()) + ")");
         return callp;
     }
     // The name of argument 'argVarp' of std::randomize() call 'callp', for messages: the
