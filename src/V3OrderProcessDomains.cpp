@@ -24,6 +24,8 @@
 #include "V3OrderInternal.h"
 #include "V3Stats.h"
 
+#include <algorithm>
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -38,16 +40,41 @@ class V3OrderProcessDomains final {
     // to the code being ordered, hence dependent logic needs to be evaluated.
     const V3Order::ExternalTriggersProvider m_externalTriggers;
     std::vector<OrderLogicVertex*> m_untriggeredps;  // Logic never triggered and can be deleted
-    VDouble0 m_statTriggersCopied;  // Statistic tracking, triggers copied to compute domains
+    VDouble0 m_statWordsCopied;  // Statistic tracking, trigger words written to compute domains
+    VDouble0 m_statDomainTriggers;  // Statistic tracking, indices in the domains computed
+    // The external triggers of each set, made once, only looked up
+    std::unordered_map<const std::set<uint32_t>*, OrderTriggerSet> m_externalSets;
 
     // METHODS
+
+    // The given external triggers as a set of trigger indices
+    const OrderTriggerSet& externalSet(const std::set<uint32_t>* triggersp) {
+        const auto pair = m_externalSets.emplace(triggersp, OrderTriggerSet{});
+        if (pair.second) {
+            for (const uint32_t index : *triggersp) {
+                m_statWordsCopied += pair.first->second.insert(index);
+            }
+        }
+        return pair.first->second;
+    }
+    // Add the given triggers to the given set
+    void addTriggers(OrderTriggerSet& triggers, const OrderTriggerSet& otherTriggers) {
+        m_statWordsCopied += triggers.insert(otherTriggers);
+    }
 
     // Compute the OrderDomain for combinational and hybrid logic vertices.
     void processDomains() {
         // The triggers of the current vertex
-        std::set<uint32_t> triggers;
+        OrderTriggerSet triggers;
+        const size_t nDomainTriggersBefore = m_graph.nDomainTriggers();
         // The external triggers of the variables of the incoming edges, if any
         std::vector<const std::set<uint32_t>*> externalps;
+        // The domains of the drivers
+        std::vector<const OrderDomain*> driverps;
+        // The domain of each union of a hybrid domain, the domains of drivers, and external
+        // triggers, made once, only looked up
+        std::map<std::vector<const void*>, const OrderDomain*> unionps;
+        std::vector<const void*> unionKey;
         // The domain of each domain with each set of external triggers, made once
         std::map<std::pair<const OrderDomain*, const std::set<uint32_t>*>, const OrderDomain*>
             withExternalps;
@@ -72,6 +99,7 @@ class V3OrderProcessDomains final {
             const std::set<uint32_t>* sameExternalp = nullptr;
             bool same = !hybridp;
             externalps.clear();
+            driverps.clear();
             // For each incoming edge, the source vertex's domain and the external triggers of
             // its variable
             for (V3GraphEdge& edge : vtxp->inEdges()) {
@@ -92,6 +120,7 @@ class V3OrderProcessDomains final {
                 }
                 if (!samep) samep = fromDomainp;
                 if (fromDomainp != samep) same = false;
+                driverps.push_back(fromDomainp);
             }
 
             const OrderDomain* domainp = nullptr;
@@ -100,35 +129,40 @@ class V3OrderProcessDomains final {
             } else if (same && samep) {
                 const OrderDomain*& withExternalp = withExternalps[{samep, sameExternalp}];
                 if (!withExternalp) {
-                    triggers = samep->triggers();
-                    triggers.insert(sameExternalp->begin(), sameExternalp->end());
-                    m_statTriggersCopied += samep->triggers().size() + sameExternalp->size();
+                    triggers.clear();
+                    addTriggers(triggers, samep->triggers());
+                    addTriggers(triggers, externalSet(sameExternalp));
                     withExternalp = m_graph.domainp(triggers);
                 }
                 domainp = withExternalp;
             } else {
-                // Union the explicit hybrid sensitivities, the domains of the drivers, and the
-                // external triggers of variables
-                triggers.clear();
-                if (hybridp) {
-                    const std::set<uint32_t>& hybridTriggers = hybridp->triggers();
-                    triggers.insert(hybridTriggers.begin(), hybridTriggers.end());
-                    m_statTriggersCopied += hybridTriggers.size();
+                // The union of the explicit hybrid sensitivities, the distinct domains of the
+                // drivers, and the distinct external triggers of variables, made once for each,
+                // as many vertices, as logic reading a variable written by suspendable code and
+                // a clocked variable, may have the same
+                std::sort(driverps.begin(), driverps.end());
+                driverps.erase(std::unique(driverps.begin(), driverps.end()), driverps.end());
+                std::sort(externalps.begin(), externalps.end());
+                externalps.erase(std::unique(externalps.begin(), externalps.end()),
+                                 externalps.end());
+                unionKey.clear();
+                unionKey.push_back(hybridp);
+                unionKey.insert(unionKey.end(), driverps.begin(), driverps.end());
+                unionKey.push_back(nullptr);  // Separates the drivers from the external triggers
+                unionKey.insert(unionKey.end(), externalps.begin(), externalps.end());
+                const OrderDomain*& unionp = unionps[unionKey];
+                if (!unionp) {
+                    triggers.clear();
+                    if (hybridp) addTriggers(triggers, hybridp->triggers());
+                    for (const OrderDomain* const driverp : driverps) {
+                        addTriggers(triggers, driverp->triggers());
+                    }
+                    for (const std::set<uint32_t>* const externalp : externalps) {
+                        addTriggers(triggers, externalSet(externalp));
+                    }
+                    unionp = m_graph.domainp(triggers);
                 }
-                for (const V3GraphEdge& edge : vtxp->inEdges()) {
-                    OrderEitherVertex* const fromVtxp = edge.fromp()->as<OrderEitherVertex>();
-                    if (!edge.weight()) continue;
-                    if (!fromVtxp->domainMatters()) continue;
-                    // Add driver's domains
-                    const std::set<uint32_t>& fromTriggers = fromVtxp->domainp()->triggers();
-                    triggers.insert(fromTriggers.begin(), fromTriggers.end());
-                    m_statTriggersCopied += fromTriggers.size();
-                }
-                for (const std::set<uint32_t>* const externalp : externalps) {
-                    triggers.insert(externalp->begin(), externalp->end());
-                    m_statTriggersCopied += externalp->size();
-                }
-                domainp = m_graph.domainp(triggers);
+                domainp = unionp;
             }
             // Set the domain of the vertex
             vtxp->domainp(domainp);
@@ -136,6 +170,7 @@ class V3OrderProcessDomains final {
             // If nothing triggers this vertex, we can delete the corresponding logic
             if (domainp->triggers().empty() && lvtxp) m_untriggeredps.push_back(lvtxp);
         }
+        m_statDomainTriggers += m_graph.nDomainTriggers() - nDomainTriggersBefore;
     }
 
     // CONSTRUCTOR
@@ -161,7 +196,8 @@ class V3OrderProcessDomains final {
     }
 
     ~V3OrderProcessDomains() {
-        V3Stats::addStatSum("Order, domain triggers copied", m_statTriggersCopied);
+        V3Stats::addStatSum("Order, domain trigger words copied", m_statWordsCopied);
+        V3Stats::addStatSum("Order, domain triggers computed", m_statDomainTriggers);
     }
 
 public:
