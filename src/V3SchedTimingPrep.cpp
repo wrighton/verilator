@@ -132,6 +132,8 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     V3Graph m_graph;  // The call graph used for analysis
     Vertex* m_vtxp = nullptr;  // Vertex of the current body, if suspendable code
     std::vector<AstCFunc*> m_funcps;  // Functions not yet recorded when visited
+    // The vertex of each list of functions a call may call, if more than one, see dispatchVertex
+    std::unordered_map<const std::vector<AstCFunc*>*, Vertex*> m_dispatchVtxps;
     // External domains of the variables written by suspendables, and each distinct set of
     // sentrees of the vertices
     ExternalDomains m_externalDomains;
@@ -155,6 +157,23 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
 
     // Add an edge from m_vtxp (current body) to the given vertex
     void addEdge(Vertex* const vtxp) { new V3GraphEdge{&m_graph, m_vtxp, vtxp, 1}; }
+
+    // The vertex standing for the given functions a dynamically dispatched call may call, with
+    // an edge to each, made once. Each call has an edge to it, not to every function, as a call
+    // of a method overridden in many classes from many places would otherwise give an edge for
+    // each place and each class. The domains reach the same vertices: what a call's callee
+    // gets from the call's caller, each function gets from every caller of the method, which
+    // has the domains of all of the functions already.
+    Vertex* dispatchVertex(const std::vector<AstCFunc*>& cfuncps) {
+        Vertex*& vtxpr = m_dispatchVtxps[&cfuncps];
+        if (!vtxpr) {
+            vtxpr = new Vertex{&m_graph};
+            for (AstCFunc* const cfuncp : cfuncps) {
+                new V3GraphEdge{&m_graph, vtxpr, recordBody(cfuncp), 1};
+            }
+        }
+        return vtxpr;
+    }
 
     // Contract each strongly connected component of the call graph (direct or mutual recursion,
     // including through forks) into a single vertex. This effectively treats the whole SCC as a
@@ -328,10 +347,10 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
     void visit(AstNodeCCall* const nodep) override {
         iterateChildrenConst(nodep);
         if (!m_vtxp) return;  // Not in suspendable code
-        // Add edges to all functions that may be called, including through virtual calls
-        for (AstCFunc* const cfuncp : m_callTargetsp->getTargets(nodep)) {
-            addEdge(recordBody(cfuncp));
-        }
+        const std::vector<AstCFunc*>& cfuncps = m_callTargetsp->getTargets(nodep);
+        // A virtual call, to any of several functions, has an edge to the vertex standing for
+        // them
+        addEdge(cfuncps.size() == 1 ? recordBody(cfuncps.front()) : dispatchVertex(cfuncps));
     }
     void visit(AstNodeVarRef* nodep) override {
         if (!m_vtxp) return;  // Not in suspendable code, or outside processes/functions
@@ -352,6 +371,11 @@ class ExternalDomainsVisitor final : public VNVisitorConst {
         // Regular functions not called by any of the above are walked only to find their forks
         for (AstCFunc* const funcp : m_funcps) {
             if (!funcp->user1p()) iterateChildrenConst(funcp);
+        }
+        if (v3Global.opt.stats()) {
+            size_t nEdges = 0;
+            for (const V3GraphVertex& vtx : m_graph.vertices()) nEdges += vtx.outEdges().size();
+            V3Stats::addStat("Scheduling, Timing, call graph edges", nEdges);
         }
         // Contract each strongly connected component into a single vertex
         contractSCCs();
