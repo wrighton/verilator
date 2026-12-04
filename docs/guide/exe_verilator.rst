@@ -287,14 +287,16 @@ Summary:
 
 .. option:: --constraint-array-limit <size>
 
-   Specifies the maximum array size for which array reduction methods
-   (sum, product, and, or, xor) in constraint expressions will be
-   expanded. Arrays larger than this limit will have their reduction
-   constraints ignored with a `CONSTRAINTIGN` warning. This prevents
-   excessive code generation for very large arrays.
+   Specifies the maximum size of a fixed-size array for which array
+   reduction methods (sum, product, and, or, xor) with a `with` clause in
+   constraint expressions are solved. Larger arrays have their reduction
+   constraints ignored with a `CONSTRAINTIGN` warning: the reduction is
+   evaluated on the array's current values, so randomization fails unless
+   they satisfy the constraint, and when they do, the values it picks need
+   not satisfy it. This bounds the solving time, which grows quickly with
+   the array size.
 
-   Defaults to 64. Setting to 0 disables all array reduction constraint
-   expansion.
+   Defaults to 64. Setting to 0 disables solving all such reductions.
 
 .. option:: --converge-limit <loops>
 
