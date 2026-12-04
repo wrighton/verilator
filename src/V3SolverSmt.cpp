@@ -3977,6 +3977,8 @@ private:
     // AstNodeExpr::user1()    -> bool. Depending on a randomized variable
     // AstMemberRef::user2p()  -> AstNodeModule*. Pointer to containing module
     // AstLogIf::user2()       -> bool. A constraint implication, not one in an expression
+    // AstDynArraySel::user2() -> bool. A read of an element's size in a size gate, see
+    //                            gateOnCurrentSize
     // VNuser3InUse m_inuser3; (Allocated for use in RandomizeVisitor)
 
     AstClass* const m_classp;  // Class being processed
@@ -4809,6 +4811,27 @@ private:
         const auto it = m_elemSizesVarsp->find(arrVarp);
         return it == m_elemSizesVarsp->end() ? nullptr : it->second;
     }
+    // The array of arrays nodep, an element select of a variable holding the sizes of the
+    // elements of one, reads the size of an element of, if not by the first index of a foreach
+    // over that array; else nullptr. Linear, as the arrays with such variables are few, each
+    // with its own variable.
+    AstVar* siblingElemSizeArrayp(const AstNodeSel* const nodep) const {
+        const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
+        if (!refp || !m_elemSizesVarsp || (VN_IS(nodep, DynArraySel) && nodep->user2())) {
+            return nullptr;
+        }
+        for (const auto& itr : *m_elemSizesVarsp) {
+            if (itr.second != refp->varp()) continue;
+            const AstVarRef* const idxRefp = VN_CAST(nodep->bitp(), VarRef);
+            const auto dimIt = idxRefp ? m_foreachDims.find(idxRefp->varp()) : m_foreachDims.end();
+            if (dimIt != m_foreachDims.end() && dimIt->second.dim == 0) {
+                const AstVarRef* const overRefp = VN_CAST(dimIt->second.arrayp, VarRef);
+                if (overRefp && overRefp->varp() == itr.first) return nullptr;
+            }
+            return const_cast<AstVar*>(itr.first);
+        }
+        return nullptr;
+    }
     // The array variable exprp selects an element of, through element selects only, else
     // nullptr
     static AstVar* elementArrayVarp(AstNodeExpr* exprp) {
@@ -4863,6 +4886,7 @@ private:
                                                        sizeVarp, VAccess::READ};
             sizesRefp->user1(true);
             sizeRefp = new AstDynArraySel{fl, sizesRefp, elemSelp->bitp()->cloneTreePure(false)};
+            sizeRefp->user2(true);  // Not gated itself, see siblingElemSizeArrayp
         } else {
             return;
         }
@@ -6976,6 +7000,14 @@ private:
                     return m_foreachIdxVars.count(refp->varp()) != 0;
                 })) {
                 gateOnCurrentSize(nodep->fromp());
+            }
+            // The size of an element of an array selected other than by a foreach over it, so
+            // of an element the array may have only after it is resized, likewise
+            if (AstVar* const arrVarp = siblingElemSizeArrayp(nodep)) {
+                AstVarRef* const arrRefp = new AstVarRef{fl, VN_AS(arrVarp->user2p(), NodeModule),
+                                                         arrVarp, VAccess::READ};
+                gateOnCurrentSize(arrRefp);
+                VL_DO_DANGLING(arrRefp->deleteTree(), arrRefp);
             }
             // Queue/dynamic element: pre-edit clone for the rand_mode hoist, non-rand index
             // only. A std::randomize() with-clause argument carries no rand qualifier of its
@@ -18489,13 +18521,55 @@ public:
     void startClass(AstClass*) override {
         m_writtenVars.clear();  // Each class has its own set of written variables
     }
+    // Whether nodep, the size of an element of arrayp, a dynamic array or queue of arrays, read
+    // by the index of foreachp over another, a dynamic array or queue of integral or structure
+    // elements, with no other loop variable, is a side of a comparison, with no size of an element
+    // on its other side, that is a hard constraint directly in foreachp, alone in its constraint
+    bool siblingSizeRead(const AstCMethodHard* nodep, const AstConstraintForeach* foreachp,
+                         const AstVar* arrayp) const {
+        if (foreachp->headerp()->elementsp()->nextp()) return false;  // Of more than its index
+        AstNodeDType* const overDtp = foreachp->headerp()->fromp()->dtypep()->skipRefp();
+        const AstNodeDType* const arrayDtp = arrayp->dtypep()->skipRefp();
+        if (!(VN_IS(overDtp, DynArrayDType) || VN_IS(overDtp, QueueDType))
+            || !(VN_IS(arrayDtp, DynArrayDType) || VN_IS(arrayDtp, QueueDType))) {
+            return false;
+        }
+        const AstNodeDType* const elemDtp = RandomizeUtil::arrayElementDTypep(overDtp)->skipRefp();
+        if (!elemDtp->isIntegralOrPacked() && !VN_IS(elemDtp, StructDType)) return false;
+        const AstNode* sidep = nodep;
+        while (VN_IS(sidep->aboveLoopp(), Extend) || VN_IS(sidep->aboveLoopp(), ExtendS)) {
+            sidep = sidep->aboveLoopp();
+        }
+        const AstNodeBiop* const cmpp = VN_CAST(sidep->aboveLoopp(), NodeBiop);
+        if (!(VN_IS(cmpp, Eq) || VN_IS(cmpp, Neq) || VN_IS(cmpp, Lt) || VN_IS(cmpp, LtS)
+              || VN_IS(cmpp, Lte) || VN_IS(cmpp, LteS) || VN_IS(cmpp, Gt) || VN_IS(cmpp, GtS)
+              || VN_IS(cmpp, Gte) || VN_IS(cmpp, GteS))) {
+            return false;
+        }
+        // Compared with no size of an element, nor one already the solve's (see lowerElemSize)
+        const AstNodeExpr* const otherp = cmpp->lhsp() == sidep ? cmpp->rhsp() : cmpp->lhsp();
+        if (otherp->exists([&](const AstNode* np) {
+                if (const AstCMethodHard* const methodp = VN_CAST(np, CMethodHard)) {
+                    return methodp->method() == VCMethod::DYN_SIZE
+                           && VN_IS(methodp->fromp(), NodeSel);
+                }
+                const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
+                return refp && m_elemSizesArrays.count(refp->varp());
+            })) {
+            return false;
+        }
+        const AstConstraintExpr* const exprp = VN_CAST(cmpp->aboveLoopp(), ConstraintExpr);
+        return exprp && !exprp->isSoft() && exprp->aboveLoopp() == foreachp
+               && VN_IS(foreachp->aboveLoopp(), Constraint);
+    }
     // The array of arrays whose element nodep, a read of an element's size in a constraint,
     // selects, if the solve gives the sizes of its elements; else nullptr. Only a random dynamic
     // array or queue member of dynamic arrays or queues of integral values, its element selected
-    // by the first index of a foreach over it, so of an element it has (IEEE 1800-2023 18.4,
-    // 18.5.8.1).
-    static AstVar* elemSizeArrayp(const AstCMethodHard* nodep,
-                                  const AstConstraintForeach*& foreachpr) {
+    // by the first index of a foreach, over it, so of an element it has, or over another array,
+    // so of an element it has once the solve gives its size, see siblingElemSizeArrayp, then
+    // only as siblingSizeRead reads it (IEEE 1800-2023 18.4, 18.5.7.1).
+    AstVar* elemSizeArrayp(const AstCMethodHard* nodep,
+                           const AstConstraintForeach*& foreachpr) const {
         if (nodep->method() != VCMethod::DYN_SIZE || !nodep->fromp()->user1()
             || SmtUtil::isSolveBeforeItem(nodep)) {
             return nullptr;
@@ -18510,13 +18584,17 @@ public:
         for (const AstNode* np = nodep; !foreachp && (np = np->aboveLoopp());) {
             const AstConstraintForeach* const overp = VN_CAST(np, ConstraintForeach);
             if (!overp) continue;
-            const AstVarRef* const overRefp = VN_CAST(overp->headerp()->fromp(), VarRef);
-            if (overRefp && overRefp->varp() == refp->varp()
+            // Not over an element, whose size the solve may change after expanding the foreach
+            if (VN_IS(overp->headerp()->fromp(), VarRef)
                 && overp->headerp()->elementsp() == idxRefp->varp()) {
                 foreachp = overp;
             }
         }
         if (!foreachp) return nullptr;
+        if (VN_AS(foreachp->headerp()->fromp(), VarRef)->varp() != refp->varp()
+            && !siblingSizeRead(nodep, foreachp, refp->varp())) {
+            return nullptr;
+        }
         foreachpr = foreachp;
         AstVar* const varp = refp->varp();
         if (!varp->rand().isRandomizable() || varp->lifetime().isStatic()
@@ -18618,6 +18696,13 @@ public:
             }
         }
         ElemSizeSite site{sizesVarp, nullptr, false};
+        // Selected by the index of a foreach over another array, only of the elements at its
+        // indices, which the foreach gives
+        const AstVarRef* const overRefp = VN_AS(foreachp->headerp()->fromp(), VarRef);
+        const bool otherArray = overRefp->varp() != elemSizesArrayp(sizesVarp);
+        if (otherArray) {
+            site.guardp = newForeachIndexp(foreachp, m_elemSizesIdxVars.at(sizesVarp));
+        }
         const AstNode* childp = nodep;
         for (const AstNode* np = nodep; (np = np->aboveLoopp()) && !VN_IS(np, Constraint);
              childp = np) {
@@ -18662,6 +18747,20 @@ public:
                       : termp;
         }
         return site;
+    }
+    // Condition that kVarp, the index of an element of an array of arrays, is an index of the
+    // dynamic array or queue foreachp iterates, at which it reads the size of an element of the
+    // array of arrays (see siblingSizeRead)
+    static AstNodeExpr* newForeachIndexp(const AstConstraintForeach* const foreachp,
+                                         AstVar* const kVarp) {
+        FileLine* const fl = foreachp->fileline();
+        AstCMethodHard* const sizep = new AstCMethodHard{
+            fl, foreachp->headerp()->fromp()->cloneTreePure(false), VCMethod::DYN_SIZE};
+        sizep->dtypeSetInt();
+        AstNodeExpr* const inRangep
+            = new AstLt{fl, new AstVarRef{fl, kVarp, VAccess::READ}, sizep};
+        inRangep->dtypeSetBit();
+        return inRangep;
     }
     // Whether nodep is in the list from headp
     static bool inList(const AstNode* headp, const AstNode* const nodep) {
