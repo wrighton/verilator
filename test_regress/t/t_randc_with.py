@@ -20,10 +20,14 @@ test.execute()
 
 if test.vlt_all:
     # Only a class without class constraints whose randomization reaches a randc variable
-    # gets a generator for its randc cycles
-    for name in ["RandcNone", "RandcTop", "RandcLeaf", "RandcPong"]:
+    # gets a generator for its randc cycles; not one of a cycle of rand class handles, whose
+    # objects are merged into the solve, each keeping its randc cycles (see RandDispatch)
+    for name in ["RandcNone", "RandcTop", "RandcLeaf"]:
         test.file_grep_any(test.glob_some(test.obj_dir + "/*" + name + "*.h"), r'__Vrandc_history')
-    for name in ["RandNone", "RandLoopA", "RandLoopB", "RandChainA", "RandChainB", "RandChainC"]:
+    for name in [
+            "RandcPong", "RandNone", "RandLoopA", "RandLoopB", "RandChainA", "RandChainB",
+            "RandChainC"
+    ]:
         for filename in test.glob_some(test.obj_dir + "/*" + name + "*.h"):
             test.file_grep_not(filename, r'__Vrandc_history')
 
