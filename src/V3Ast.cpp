@@ -1887,7 +1887,7 @@ static VCastable computeCastableImp(const AstNodeDType* toDtp, const AstNodeDTyp
         if (VN_IS(fromBaseDtp, EnumDType) && toDtp->sameTree(fromDtp))
             return VCastable::ENUM_IMPLICIT;
         if (fromNumericable) return VCastable::ENUM_EXPLICIT;
-    } else if (VN_IS(toDtp, QueueDType)
+    } else if ((VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType))
                && (VN_IS(fromDtp, BasicDType) || VN_IS(fromDtp, StreamDType))) {
         // The elements are taken from the bits, so must be of a bit-stream type (6.24.3)
         const AstNodeDType* const elemDtp = toDtp->subDTypep()->skipRefp();

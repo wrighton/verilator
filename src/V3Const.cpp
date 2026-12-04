@@ -5408,7 +5408,7 @@ class ConstVisitor final : public VNVisitor {
             const AstNodeDType* const srcDTypep = srcp->dtypep()->skipRefp();
             AstNodeDType* const dstDTypep = nodep->dtypep()->skipRefp();
             if ((VN_IS(srcDTypep, QueueDType) || VN_IS(srcDTypep, DynArrayDType))
-                && VN_IS(dstDTypep, QueueDType)) {
+                && (VN_IS(dstDTypep, QueueDType) || VN_IS(dstDTypep, DynArrayDType))) {
                 const uint32_t blockSize = streamBlockSize(streamp);
                 int srcElementBits = 0;
                 if (const AstNodeDType* const elemDtp = srcDTypep->subDTypep()) {
