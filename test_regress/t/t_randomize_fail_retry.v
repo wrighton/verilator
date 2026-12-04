@@ -378,6 +378,60 @@ class AliasHolder;
   endfunction
 endclass
 
+// The pre_randomize() of a later member object puts a new object of a cycle in place of an earlier
+// one, whose pre_randomize() sets an input of the constraints of the object holding them
+typedef class SwapTx;
+
+class SwapLink;
+  rand SwapTx back;
+  rand bit [7:0] v;
+  int pres;
+  int posts;
+  bit fresh;
+  function void post_randomize();
+    ++posts;
+  endfunction
+  function void pre_randomize();
+    ++pres;
+    if (back != null) begin
+      back.expected = fresh ? 8'd22 : 8'd11;
+      if (fresh) back.y = 8'd77;
+    end
+  endfunction
+endclass
+
+class SwapOther;
+  SwapTx up;
+  bit replace;
+  function void pre_randomize();
+    if (replace && up != null) begin
+      replace = 0;
+      up.link = new;
+      up.link.fresh = 1;
+      up.link.back = up;
+    end
+  endfunction
+endclass
+
+class SwapTx;
+  rand SwapLink link;
+  rand SwapOther other;
+  rand bit [7:0] x;
+  rand bit [7:0] y;
+  bit [7:0] expected;
+  bit bad;
+  constraint c {
+    x == expected;
+    bad -> x == 1 && x == 2;
+  }
+  function new;
+    link = new;
+    link.back = this;
+    other = new;
+    other.up = this;
+  endfunction
+endclass
+
 // The post_randomize() of a member object of a cycle puts another in its own place, which is not
 // randomized, as the call reached the handle
 typedef class SelfB;
@@ -1106,6 +1160,38 @@ module t;
       `checkd(wfb.pres, 1);
       `checkd(wfb.posts, 0);
       wfb.h = null;
+    end
+
+    begin
+      SwapTx st;
+      SwapLink old;
+      st = new;
+      old = st.link;
+      st.other.replace = 1;
+      ok = st.randomize();
+      `checkd(ok, 1);
+      `checkd(st.x, 22);
+      `checkd(st.link.pres, 1);
+      `checkd(old.pres, 1);
+      // The object put in place is the one randomized, so has its post_randomize() called, and
+      // not the one replaced
+      `checkd(st.link.posts, 1);
+      `checkd(old.posts, 0);
+      old.back = null;
+      old = st.link;
+      st.other.replace = 1;
+      st.bad = 1;
+      st.x = 5;
+      st.y = 5;
+      ok = st.randomize();
+      `checkd(ok, 0);
+      `checkd(st.x, 5);
+      `checkd(st.y, 77);
+      `checkd(st.link.pres, 1);
+      `checkd(old.pres, 2);
+      old.back = null;
+      st.link.back = null;
+      st.other.up = null;
     end
 
     begin
