@@ -39,7 +39,8 @@ class VirtIfaceClockedReads;
 namespace V3Order {
 
 // Callable to add the indices of extra external triggers of a variable to the given set
-using ExternalTriggersProvider = std::function<void(const AstVarScope*, std::set<uint32_t>&)>;
+// The external triggers of a variable, if any. Variables with the same have the same address.
+using ExternalTriggersProvider = std::function<const std::set<uint32_t>*(const AstVarScope*)>;
 
 AstCFunc* order(const std::vector<V3Sched::ProcessList*>& logic,  //
                 const V3Sched::TriggerKit& trigKit,  //
