@@ -349,6 +349,11 @@ class ParamProcessor final {
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
+    // Type parameters whose default as written names a declaration of their module (see
+    // defaultNamesModuleDecl), found before any template is elaborated, as elaborating a template
+    // as the specialization of a reference giving it no values folds its defaults in place. Only
+    // tested for membership, never iterated, and the templates are not deleted while it is read.
+    std::unordered_set<const AstParamTypeDType*> m_defaultsNamingModuleDecls;
     // Module each specialization was cloned from. Clones are deleted only after the pass.
     std::unordered_map<const AstNodeModule*, const AstNodeModule*> m_cloneSources;
     // Types typedefs resolve to for widthing a copy, see closedTypedefType
@@ -1884,6 +1889,43 @@ private:
         return result;
     }
 
+    // True if a type parameter's default names a declaration of its module, as another parameter
+    // or a typedef, so may be another type where other parameters are given
+    static bool defaultNamesModuleDecl(const AstParamTypeDType* paramTypep,
+                                       const AstNodeModule* modp) {
+        return paramTypep->exists([paramTypep, modp](const AstNode* np) {
+            const AstNode* declp = nullptr;
+            if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                declp = refp->typedefp() ? static_cast<const AstNode*>(refp->typedefp())
+                                         : refp->refDTypep();
+            } else if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                declp = refp->varp();
+            }
+            return declp && declp != paramTypep && declp->aboveLoopp() == modp;
+        });
+    }
+    // True if a cell gives a parameter other than the one of pin 'pinp' a value other than its
+    // default, or one not known to be its default. Parameter lists are short, so this scan for
+    // each pin is cheap.
+    static bool givesOtherParamOtherValue(const AstPin* paramsp, const AstPin* pinp) {
+        for (const AstPin* otherp = paramsp; otherp; otherp = VN_AS(otherp->nextp(), Pin)) {
+            if (otherp == pinp || !otherp->exprp()) continue;
+            if (const AstParamTypeDType* const typep = otherp->modPTypep()) {
+                const AstNodeDType* const givenp = VN_CAST(otherp->exprp(), NodeDType);
+                const AstNodeDType* const defaultp = typep->skipRefToNonRefp();
+                if (!givenp || !givenp->skipRefToNonRefp() || !defaultp
+                    || !givenp->skipRefToNonRefp()->matchingDType(defaultp)) {
+                    return true;
+                }
+            } else if (const AstVar* const varp = otherp->modVarp()) {
+                const AstConst* const givenp = VN_CAST(otherp->exprp(), Const);
+                const AstConst* const defaultp = VN_CAST(varp->valuep(), Const);
+                if (!givenp || !defaultp || !givenp->num().isCaseEq(defaultp->num())) return true;
+            }
+        }
+        return false;
+    }
+
     // Check if exprp's class matches origp's class after deparameterization.
     // Handles both the simple case (user4p link to the default clone) and the
     // nested case where the default's inner class has non-default sub-parameters
@@ -2477,9 +2519,14 @@ private:
                                   || !defaultNamesDecls(modvarp))
                           ? pinIsDependentDefault(exprp, modvarp, paramsp, srcModp)
                           : -1;
+                // Else, in the template, a default naming a type declared in the module is that
+                // type with the defaults of the other parameters, so it is compared only for a
+                // cell giving the others their defaults.
                 if (dependentDefault >= 0 ? dependentDefault
                                           : (!defaultReferencesParamType(modvarp, srcModp)
-                                             && (exprp->similarDType(origp)
+                                             && !(m_defaultsNamingModuleDecls.count(modvarp)
+                                                  && givesOtherParamOtherValue(paramsp, pinp))
+                                             && (exprp->matchingDType(origp)
                                                  || classTypeMatchesDefaultClone(exprp, origp)))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
@@ -3682,6 +3729,12 @@ public:
             // Every source module is a template; elaboration uses its clones.
             if (elaboratesOnClones(modp)) modp->parameterizedTemplate(true);
         }
+        nodep->foreach([this](const AstParamTypeDType* paramTypep) {
+            if (defaultNamesModuleDecl(paramTypep,
+                                       VN_CAST(paramTypep->aboveLoopp(), NodeModule))) {
+                m_defaultsNamingModuleDecls.emplace(paramTypep);
+            }
+        });
         markStdMailboxInternals();
     }
     ~ParamProcessor() {
