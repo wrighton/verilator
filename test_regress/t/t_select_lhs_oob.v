@@ -89,4 +89,44 @@ module t (
       $finish;
     end
   end
+
+  // An element out of range in a concatenation or stream target writes nothing, and the other
+  // parts are written (IEEE 1800-2023 11.5.1)
+  reg [7:0] ob[4];
+  reg [7:0] ox;
+  reg [7:0] oy;
+  integer oi = 5;
+  integer ocalls = 0;
+  function automatic integer oidx();
+    ocalls = ocalls + 1;
+    return 5;
+  endfunction
+  function automatic void oout(output reg [23:0] v);
+    v = 24'h112233;
+  endfunction
+  initial begin
+    for (int n = 0; n < 4; n = n + 1) ob[n] = 8'h00;
+    {>>{ox, ob[oi], oy}} = 24'h112233;
+    if (ox !== 8'h11 || oy !== 8'h33) $stop;
+    {<<8{ox, ob[oi], oy}} = 24'h445566;
+    if (ox !== 8'h66 || oy !== 8'h44) $stop;
+    {>>{ob[oi], ox, oy}} = 24'h778899;
+    if (ox !== 8'h88 || oy !== 8'h99) $stop;
+    {>>{ox, oy, ob[oi]}} = 24'haabbcc;
+    if (ox !== 8'haa || oy !== 8'hbb) $stop;
+    {>>{ox, ob[oidx()], oy}} = 24'h112233;
+    if (ox !== 8'h11 || oy !== 8'h33 || ocalls !== 1) $stop;
+    oout({>>{ox, ob[oi], oy}});
+    if (ox !== 8'h11 || oy !== 8'h33) $stop;
+    {ox, ob[oi], oy} = 24'hddeeff;
+    if (ox !== 8'hdd || oy !== 8'hff) $stop;
+    if (ob[0] !== 8'h00 || ob[1] !== 8'h00 || ob[2] !== 8'h00 || ob[3] !== 8'h00) $stop;
+  end
+  reg [7:0] nb[4];
+  reg [7:0] nx;
+  reg [7:0] ny;
+  always @(posedge clk) begin
+    if (cyc == 20) {>>{nx, nb[oi], ny}} <= 24'h445566;
+    if (cyc == 21 && (nx !== 8'h44 || ny !== 8'h66)) $stop;
+  end
 endmodule
