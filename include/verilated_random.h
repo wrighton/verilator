@@ -637,7 +637,14 @@ class VlRandomizerState VL_NOT_FINAL {
     // Scratch buffer for randomConstraint(), reused across calls
     std::vector<const VlRandomVar*> m_randomConstraintVars;
     std::set<std::string> m_disabledVars;  // Variables with rand_mode off (skip write-back)
-                                           // variables
+    // Members, by name, of structs with no rand or randc member, registered as a constraint
+    // names them in their struct type, with their ids; see findUnnamedMembers
+    std::map<std::string, std::uint32_t> m_nonRandMembers;
+    // Ids of the members the constraints of this randomizer name (see name_member)
+    std::unordered_set<std::uint32_t> m_namedMemberIds;
+    // Of m_nonRandMembers, those no constraint of the solve names, so state in it
+    std::set<std::string> m_unnamedMembers;
+    // variables
     // Names and bytes of variables
     using KeptValues = std::vector<std::pair<std::string, std::string>>;
     KeptValues m_solution;  // The solved values, see keep_solution
@@ -1695,6 +1702,13 @@ public:
     // Mark a variable as rand_mode-disabled: solver keeps it in m_vars
     // (so constraints still reference it) but skips write-back after solving.
     void set_var_disabled(const std::string& name) { m_disabledVars.insert(name); }
+    // Record member 'name' of a struct with no rand or randc member, of id 'id'
+    void nonRandMember(const std::string& name, std::uint32_t id) {
+        m_nonRandMembers.emplace(name, id);
+    }
+    // A constraint names the members of id 'id'
+    void name_member(std::uint32_t id) { m_namedMemberIds.insert(id); }
+    void findUnnamedMembers();
     // Clear disabled state for a variable
     void clear_var_disabled(const std::string& name) { m_disabledVars.erase(name); }
 
@@ -2061,11 +2075,13 @@ public:
         const std::vector<const char*> domains = obj.memberEnumDomains();
         // A randc member cycles in each instance of the struct (IEEE 1800-2023 18.4.2)
         const std::vector<int> randcs = obj.memberRandc();
+        const std::vector<int> ids = obj.memberSolverIds();
         (void)std::initializer_list<int>{
             (write_var(std::get<I>(obj.getMembers(obj)), obj.memberWidth()[I],
                        (baseName + "." + names[I]).c_str(), obj.memberDimension()[I], randmodeIdx),
              domains[I] ? enum_domain(baseName + "." + names[I], domains[I]) : void(),
-             randcs[I] ? markRandc(baseName + "." + names[I]) : void(), 0)...};
+             randcs[I] ? markRandc(baseName + "." + names[I]) : void(),
+             ids[I] ? nonRandMember(baseName + "." + names[I], ids[I]) : void(), 0)...};
     }
 
     template <typename T, std::size_t... I>
@@ -2412,6 +2428,7 @@ class VlRandomizer VL_NOT_FINAL {
         int m_width;  // Of write_var(); the lsb, of freeBits()
         int m_dimension;  // Of write_var(); the width, of freeBits()
         std::uint32_t m_randmodeIdx;  // Of write_var()
+        std::uint32_t m_memberId = 0;  // Of name_member()
     };
     // Whether write_var() of a variable of type T registers only its address
     template <typename T>
@@ -2543,6 +2560,22 @@ public:
     void markSizeVar(const std::string& name) {
         pend([](VlRandomizerState& state, const Pending& p) { state.markSizeVar(p.m_name); },
              name);
+    }
+    void name_member(std::uint32_t id) {
+        Pending pending{
+            [](VlRandomizerState& state, const Pending& p) { state.name_member(p.m_memberId); },
+            nullptr,
+            "",
+            nullptr,
+            0,
+            0,
+            0};
+        pending.m_memberId = id;
+        if (m_statep) {
+            pending.m_makep(*m_statep, pending);
+        } else {
+            addPending(std::move(pending));
+        }
     }
     void markRandc(const std::string& name) {
         pend([](VlRandomizerState& state, const Pending& p) { state.markRandc(p.m_name); }, name);
