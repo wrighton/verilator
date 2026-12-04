@@ -97,6 +97,9 @@ module t;
         if (bad == 0) `checkd(a.v != b.v && a.v != ha.w, 1'b1);
       end
     end
+    // Without the cycles of handles, so the objects are freed
+    n.next = null;
+    a.b = null;
     $write("*-* All Finished *-*\n");
     $finish;
   end
