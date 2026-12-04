@@ -1129,9 +1129,11 @@ class VlRandomizerState VL_NOT_FINAL {
     bool nextSolve(VlRNGReseeds& rngr, bool checkOnly, bool sizeSolve);
     // nextSolve() of a final solve after disable_soft_guarded()
     bool nextGuarded(VlRNGReseeds& rngr);
-    // "(distinct ...)" expression per unique-constrained array
-    std::vector<std::string>
-    buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp) const;
+    // "(distinct ...)" expression per unique-constrained array, of the large groups only of
+    // nearly as many elements as values if fullOnly, but none of those listed in lazyp
+    std::vector<std::string> buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp,
+                                              bool fullOnly = false) const;
+    bool uniqueNearlyFull(uint32_t key, uint64_t elements) const;
     bool refineUnique(std::vector<std::pair<uint32_t, uint64_t>>& lazyr, int round,
                       std::vector<std::string>& exprsr, VlSolverSession& sess,
                       bool& refinedr) const;
