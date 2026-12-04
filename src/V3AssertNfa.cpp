@@ -972,6 +972,20 @@ class SvaNfaBuilder final {
         return {mergeVtxp, nullptr, {}};
     }
 
+    // Make overlapped implication antecedent 'seqp' keep only its nonempty matches, as an empty
+    // match of such an antecedent starts no consequent (IEEE 1800-2023 F.5.3), unlike one of a
+    // nonoverlapped implication (16.12.7): a zero-minimum repetition, also an operand of 'or',
+    // repeats at least once. Other empty matches are not handled here.
+    static void dropEmptyMatches(AstNodeExpr* seqp) {
+        if (AstSConsRep* const repp = VN_CAST(seqp, SConsRep)) {
+            AstConst* const countp = VN_AS(repp->countp(), Const);
+            if (countp->toUInt() == 0) countp->num().setLong(1);
+        } else if (AstSOr* const orp = VN_CAST(seqp, SOr)) {
+            dropEmptyMatches(orp->lhsp());
+            dropEmptyMatches(orp->rhsp());
+        }
+    }
+
     // True if the sequence has a zero-minimum consecutive repetition, which may match empty
     static bool hasZeroMinRep(const AstNodeExpr* seqp) {
         return seqp->exists(
@@ -1721,6 +1735,7 @@ public:
         // guards the antecedent adds to it are removed again below
         std::vector<AstNodeExpr*>& entryConds = entryVtxp->m_throughoutConds;
         const size_t entryCondsNum = entryConds.size();
+        if (isOverlapped) dropEmptyMatches(antExprp);
         const BuildResult antResult = buildExpr(antExprp, entryVtxp);
         if (!antResult.valid()) return antResult;
         for (auto it = vertices.rbegin(); &*it != lastPrep; ++it)
@@ -1775,8 +1790,8 @@ public:
             m_graph.addClockedEdge(trigVtxp, delayVtxp);
             bodyEntryp = delayVtxp;
         }
-        // An empty antecedent match must not start the consequent, but a zero-minimum
-        // repetition's empty match is not handled here; keep the merge vertex for those
+        // An empty antecedent match must not start the consequent, but that of a zero-minimum
+        // repetition left by dropEmptyMatches is not handled here; keep the merge vertex then
         VL_RESTORER(m_wantBoolLeaf);
         m_wantBoolLeaf = !isFollowedBy && !hasZeroMinRep(antExprp);
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
