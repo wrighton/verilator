@@ -174,7 +174,7 @@ public:
         return arr_vars.find({base_name, 0}) != arr_vars.end();
     }
 };
-// SMT key width per associative-array level (string = 128, integral = 8 * sizeof).
+// SMT key width per associative-array level (string = 64, its ordinal; integral = 8 * sizeof).
 template <typename T>
 struct VlRandomAssocKeyWidths final {
     static void push(std::vector<size_t>&) {}
@@ -182,7 +182,7 @@ struct VlRandomAssocKeyWidths final {
 template <typename T_Key, typename T_Value, typename T_KeyLess>
 struct VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value, T_KeyLess>> final {
     static void push(std::vector<size_t>& widths) {
-        widths.push_back(std::is_same<T_Key, std::string>::value ? 128 : sizeof(T_Key) * 8);
+        widths.push_back(std::is_same<T_Key, std::string>::value ? 64 : sizeof(T_Key) * 8);
         VlRandomAssocKeyWidths<T_Value>::push(widths);
     }
 };
@@ -523,6 +523,68 @@ public:
 };
 enum class VlSolverStatus : uint8_t;
 
+// String keys of associative arrays, numbered for the solver as their characters, however many,
+// are no fixed-width index: each key's ordinal, and the generation (see newGeneration) that last
+// met it. Holds the keys the last randomize() met, not every key ever met.
+class VlRandomStringKeys final {
+    std::unordered_map<std::string, std::pair<QData, uint64_t>> m_keys;
+    QData m_next = 0;  // Ordinal of the next key met, as none is reused
+    uint64_t m_generation = 0;  // Generation of the randomize() under way
+#ifdef VL_DEBUG
+    static std::atomic<uint64_t> s_held;  // Keys all randomizers hold
+#endif
+
+public:
+#ifdef VL_DEBUG
+    VlRandomStringKeys() = default;
+    VlRandomStringKeys(const VlRandomStringKeys& other)
+        : m_keys{other.m_keys}
+        , m_next{other.m_next}
+        , m_generation{other.m_generation} {
+        s_held += m_keys.size();
+    }
+    VlRandomStringKeys& operator=(const VlRandomStringKeys& other) {
+        s_held -= m_keys.size();
+        m_keys = other.m_keys;
+        m_next = other.m_next;
+        m_generation = other.m_generation;
+        s_held += m_keys.size();
+        return *this;
+    }
+    ~VlRandomStringKeys() { s_held -= m_keys.size(); }
+    // Keys all randomizers hold, for tests to bound
+    static uint64_t held() { return s_held; }
+#endif
+    // Ordinal naming 'key' to the solver, numbered as first met, never sharing a number
+    QData ordinal(const std::string& key) {
+        const auto it = m_keys.find(key);
+        if (it != m_keys.end()) {
+            it->second.second = m_generation;
+            return it->second.first;
+        }
+#ifdef VL_DEBUG
+        ++s_held;
+#endif
+        m_keys.emplace(key, std::make_pair(m_next, m_generation));
+        return m_next++;
+    }
+    // Start a randomize(): forget the keys the one before did not meet. Their ordinals are not
+    // reused, so no name made from a forgotten key's ordinal names another key.
+    void newGeneration() {
+        for (auto it = m_keys.begin(); it != m_keys.end();) {
+            if (it->second.second < m_generation) {
+                it = m_keys.erase(it);
+#ifdef VL_DEBUG
+                --s_held;
+#endif
+            } else {
+                ++it;
+            }
+        }
+        ++m_generation;
+    }
+};
+
 //=============================================================================
 // Object holding constraints and variable references.
 class VlRandomizerState VL_NOT_FINAL {
@@ -714,9 +776,18 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<TableBuilder> m_tableBuilders;
     // Arrays clear_elem_vars() named since clearConstraints()
     std::set<std::string> m_elemVarsCleared;
+    // Associative and fixed-size arrays registered since clearConstraints(), each constraint
+    // naming one registering it. A solve does not resize an associative array (IEEE 1800-2023
+    // 18.4), and one resizing arrays of a fixed-size array is followed by clearConstraints().
+    // Ordered, as clear_struct_arr() drops the members of struct array elements by name prefix.
+    std::map<std::string, const void*> m_arraysRegistered;
+#ifdef VL_DEBUG
+    static std::atomic<uint64_t> s_arrayElemsRecorded;  // Array elements all states recorded
+#endif
     const VlQueue<CData>* m_randmodep = nullptr;  // rand_mode state;
     const VlQueue<CData>* m_static_randmodep = nullptr;  // Static rand_mode state (shared)
     std::unordered_set<std::string> m_staticVars;  // Names of static rand vars
+    VlRandomStringKeys m_stringKeys;  // String keys of associative arrays, see stringKeyOrdinal
     int m_index = 0;  // Internal counter for key generation
     std::set<std::string> m_randcVarNames;  // Names of randc variables for cyclic tracking
     // Enum domain per variable: a Bool SMT term over '__Ve', asserted for each element.
@@ -1398,6 +1469,9 @@ public:
     ~VlRandomizerState() = default;
 
     // METHODS
+    // Ordinal naming a string key of an associative array to the solver: its characters, however
+    // many, are no fixed-width index, so keys are numbered as first met, never sharing a number
+    QData stringKeyOrdinal(const std::string& key) { return m_stringKeys.ordinal(key); }
     /// Start one original, univariate constraint, bound to the actual SV storage.
     template <typename T>
     void fast_begin(T& var, int width, bool isSigned, bool isSoft, bool isDist, bool rangeMass,
@@ -1662,34 +1736,12 @@ public:
         idx_width = key.size() * 32;
     }
 
-    // process_key: Handle string key, encoded as 128-bit hex
+    // process_key: Handle string key, by its 64-bit ordinal, see stringKeyOrdinal
     template <typename T_Key>
     typename std::enable_if<std::is_same<T_Key, std::string>::value>::type
     process_key(const T_Key& key, std::string& indexed_name, std::vector<size_t>& integral_index,
                 const std::string& base_name, size_t& idx_width) {
-        // Convert the input string to its ASCII hexadecimal representation
-        std::ostringstream oss;
-        for (unsigned char c : key) {
-            oss << std::hex << std::setw(2) << std::setfill('0') << static_cast<int>(c);
-        }
-        std::string hex_str = oss.str();
-        // Ensure the hex string is exactly 128 bits (32 hex characters)
-        hex_str = hex_str.size() > 32 ? hex_str.substr(0, 32)
-                                      : std::string(32 - hex_str.size(), '0') + hex_str;
-
-        // Split the hex string into 4 segments (32-bit per segment)
-        integral_index.clear();
-        for (size_t i = 0; i < hex_str.size(); i += 8) {
-            integral_index.push_back(std::stoul(hex_str.substr(i, 8), nullptr, 16));
-        }
-
-        indexed_name = base_name + "["
-                       + (hex_str.find_first_not_of('0') == std::string::npos
-                              ? "0"
-                              : hex_str.substr(hex_str.find_first_not_of('0')))
-                       + "]";
-
-        idx_width = 128;
+        process_key(stringKeyOrdinal(key), indexed_name, integral_index, base_name, idx_width);
     }
 
     // process_key: Unsupported key type fallback
@@ -1721,6 +1773,33 @@ public:
     // current elements does not keep members of elements that were removed or reallocated
     void clear_struct_arr(const std::string& name) {
         m_vars.erase(m_vars.lower_bound(name + "."), m_vars.lower_bound(name + "/"));
+        m_arraysRegistered.erase(m_arraysRegistered.lower_bound(name + "."),
+                                 m_arraysRegistered.lower_bound(name + "/"));
+    }
+
+    // The registration of name set aside while its array is sampled natively, see nativeBegin().
+    // A linear search, as few arrays of a call are sampled natively.
+    std::shared_ptr<const VlRandomVar>* nativeHiddenp(const std::string& name) {
+        for (auto& hidden : m_nativeHidden) {
+            if (hidden.first == name) return &hidden.second;
+        }
+        return nullptr;
+    }
+
+    // Whether name registers array var itself, not the same-named array of the object a copy
+    // was made from, so that the registrations of a copy name only its own arrays
+    template <typename T>
+    bool isRegistered(const std::string& name, const T& var) const {
+        const auto it = m_vars.find(name);
+        return it != m_vars.end() && it->second->VlRandomVar::datap(0) == &var;
+    }
+
+    // Whether array var was registered as name since clearConstraints(), else record that it is
+    bool registeredThisCall(const std::string& name, const void* varp) {
+        const auto pair = m_arraysRegistered.emplace(name, varp);
+        if (!pair.second && pair.first->second == varp) return true;
+        pair.first->second = varp;
+        return false;
     }
 
     // ---  write_var to register variables  ---
@@ -1751,8 +1830,12 @@ public:
     typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
     write_var(VlQueue<T, N_MaxSize>& var, int width, const char* name, int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (native_on(var)) return;  // Sampled, not solved
-        if (m_vars.find(name) == m_vars.end()) {
+        if (native_on(var)) {  // Sampled, not solved
+            // Nor the array of the object a copy was made from, which nativeBegin() missed
+            m_vars.erase(name);
+            return;
+        }
+        if (!isRegistered(name, var)) {
             m_vars[name] = std::make_shared<const VlRandomArrayVarTemplate<VlQueue<T, N_MaxSize>>>(
                 name, width, &var, dimension, randmodeIdx);
         }
@@ -1777,8 +1860,13 @@ public:
     write_var(VlUnpacked<T, N_Depth>& var, uint32_t width, const std::string& name,
               uint32_t dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (native_on(var)) return;  // Sampled, not solved
-        if (m_vars.find(name) == m_vars.end()) {
+        if (native_on(var)) {  // Sampled, not solved
+            // Nor the array of the object a copy was made from, which nativeBegin() missed
+            m_vars.erase(name);
+            return;
+        }
+        if (registeredThisCall(name, &var)) return;
+        if (!isRegistered(name, var)) {
             m_vars[name]
                 = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
                     name, width, &var, dimension, randmodeIdx);
@@ -1805,7 +1893,8 @@ public:
     write_var(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, int width, const char* name,
               int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
-        if (m_vars.find(name) == m_vars.end()) {
+        if (registeredThisCall(name, &var)) return;
+        if (!isRegistered(name, var)) {
             std::vector<size_t> keyWidths;
             VlRandomAssocKeyWidths<VlAssocArray<T_Key, T_Value, T_KeyLess>>::push(keyWidths);
             m_vars[name] = std::make_shared<
@@ -1825,6 +1914,7 @@ public:
     write_var(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, int /*width*/, const char* name,
               int dimension,
               std::uint32_t randmodeIdx = std::numeric_limits<std::uint32_t>::max()) {
+        if (registeredThisCall(name, &var)) return;
         clear_struct_arr(name);
         record_struct_arr(var, name, dimension, {}, {}, randmodeIdx);
     }
@@ -1839,6 +1929,9 @@ public:
         m_arr_vars[generateKey(name, m_index)]
             = std::make_shared<ArrayInfo>(name, &var, m_index, indices, idxWidths);
         ++m_index;
+#ifdef VL_DEBUG
+        ++s_arrayElemsRecorded;
+#endif
     }
 
     template <typename T>
@@ -2134,11 +2227,13 @@ public:
     template <typename T, std::size_t N_Depth>
     typename std::enable_if<!VlContainsCustomStruct<T>::value, void>::type
     update_var(VlUnpacked<T, N_Depth>& var, const char* name) {
-        auto it = m_vars.find(name);
-        assert(it != m_vars.end());
-        const int dimension = it->second->dimension();
-        it->second = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
-            name, it->second->width(), &var, dimension, it->second->randModeIdx());
+        const auto it = m_vars.find(name);
+        std::shared_ptr<const VlRandomVar>* const regp
+            = it != m_vars.end() ? &it->second : nativeHiddenp(name);
+        assert(regp);
+        const int dimension = (*regp)->dimension();
+        *regp = std::make_shared<const VlRandomArrayVarTemplate<VlUnpacked<T, N_Depth>>>(
+            name, (*regp)->width(), &var, dimension, (*regp)->randModeIdx());
         m_index = 0;
         update_arr_table(var, name, dimension);
     }
@@ -2301,6 +2396,10 @@ public:
     // as deep as the objects are many
     void nested_into(VlRandomizerState& into, const std::string& path, bool keyed = false);
     void clearConstraints();
+#ifdef VL_DEBUG
+    // For tests: elements of arrays recorded by all states
+    static uint64_t arrayElemsRecorded() { return s_arrayElemsRecorded; }
+#endif
     // The term of element 'index' of scalar array 'name' in a constraint: the element's
     // constant, or, for an index the array has no element at, a constant of its own
     const std::string& elemTerm(const std::string& name, IData index);
@@ -2529,6 +2628,8 @@ public:
         if (VL_UNLIKELY(!m_statep)) createState();
         return *m_statep;
     }
+    // See VlRandomizerState::stringKeyOrdinal
+    QData stringKeyOrdinal(const std::string& key) { return state().stringKeyOrdinal(key); }
     // Registrations of the constructor
     template <typename T>
     typename std::enable_if<WritesAddress<T>::value, void>::type

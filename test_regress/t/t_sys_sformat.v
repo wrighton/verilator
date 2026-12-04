@@ -127,6 +127,13 @@ module t (
     s = "hello";
     s = $sformatf({"%x", "-const"}, s);
     `checks(s, "68656c6c6f-const");
+    begin
+      // An empty string gives one zero character, as at run time, also as a constant
+      automatic string fmt = "%x";
+      automatic string empty = "";
+      automatic string formatted = $sformatf(fmt, empty);
+      `checks(formatted, "00");
+    end
 
     s = "hello";
     s = $sformatf({"%x", empty_no_opt}, s);
