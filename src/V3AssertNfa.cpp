@@ -972,24 +972,35 @@ class SvaNfaBuilder final {
         return {mergeVtxp, nullptr, {}};
     }
 
-    // Make overlapped implication antecedent 'seqp' keep only its nonempty matches, as an empty
-    // match of such an antecedent starts no consequent (IEEE 1800-2023 F.5.3), unlike one of a
-    // nonoverlapped implication (16.12.7): a zero-minimum repetition, also an operand of 'or',
-    // repeats at least once. Other empty matches are not handled here.
+    // True if sequence 'seqp' can match empty (IEEE 1800-2023 16.9.2.1)
+    static bool canMatchEmpty(const AstNodeExpr* seqp) {
+        if (const AstSConsRep* const repp = VN_CAST(seqp, SConsRep)) {
+            return getConstUInt(repp->countp()) == 0;
+        }
+        if (const AstSOr* const orp = VN_CAST(seqp, SOr)) {
+            return canMatchEmpty(orp->lhsp()) || canMatchEmpty(orp->rhsp());
+        }
+        if (const AstSAnd* const andp = VN_CAST(seqp, SAnd)) {
+            return canMatchEmpty(andp->lhsp()) && canMatchEmpty(andp->rhsp());
+        }
+        if (const AstSThroughout* const throughoutp = VN_CAST(seqp, SThroughout)) {
+            return canMatchEmpty(throughoutp->rhsp());
+        }
+        return false;
+    }
+    // Make sequence 'seqp', which canMatchEmpty, keep only its nonempty matches, but for those
+    // of an 'and', which would take a copy of an operand
     static void dropEmptyMatches(AstNodeExpr* seqp) {
         if (AstSConsRep* const repp = VN_CAST(seqp, SConsRep)) {
-            AstConst* const countp = VN_AS(repp->countp(), Const);
-            if (countp->toUInt() == 0) countp->num().setLong(1);
-        } else if (AstSOr* const orp = VN_CAST(seqp, SOr)) {
-            dropEmptyMatches(orp->lhsp());
-            dropEmptyMatches(orp->rhsp());
+            // Repeats at least once
+            VN_AS(repp->countp(), Const)->num().setLong(1);
+        } else if (const AstSOr* const orp = VN_CAST(seqp, SOr)) {
+            if (canMatchEmpty(orp->lhsp())) dropEmptyMatches(orp->lhsp());
+            if (canMatchEmpty(orp->rhsp())) dropEmptyMatches(orp->rhsp());
+        } else if (const AstSThroughout* const throughoutp = VN_CAST(seqp, SThroughout)) {
+            // Spans its sequence
+            dropEmptyMatches(throughoutp->rhsp());
         }
-    }
-
-    // True if the sequence has a zero-minimum consecutive repetition, which may match empty
-    static bool hasZeroMinRep(const AstNodeExpr* seqp) {
-        return seqp->exists(
-            [](const AstSConsRep* repp) { return getConstUInt(repp->countp()) == 0; });
     }
 
     // True if a leaf's condition has no implication or multi-cycle sequence in it
@@ -1735,7 +1746,13 @@ public:
         // guards the antecedent adds to it are removed again below
         std::vector<AstNodeExpr*>& entryConds = entryVtxp->m_throughoutConds;
         const size_t entryCondsNum = entryConds.size();
-        if (isOverlapped) dropEmptyMatches(antExprp);
+        // An empty match of the antecedent starts no consequent of |-> (IEEE 1800-2023 F.5.3), but
+        // starts that of |=> at the tick the attempt starts (16.12.7)
+        bool emptyMatch = canMatchEmpty(antExprp);
+        if (emptyMatch) dropEmptyMatches(antExprp);
+        // An empty match left is not handled here; it keeps the merge vertex (see buildOrMerge)
+        const bool keptEmptyMatch = emptyMatch && canMatchEmpty(antExprp);
+        emptyMatch &= !keptEmptyMatch;
         const BuildResult antResult = buildExpr(antExprp, entryVtxp);
         if (!antResult.valid()) return antResult;
         for (auto it = vertices.rbegin(); &*it != lastPrep; ++it)
@@ -1789,11 +1806,14 @@ public:
             SvaStateVertex* const delayVtxp = m_graph.createStateVertex();
             m_graph.addClockedEdge(trigVtxp, delayVtxp);
             bodyEntryp = delayVtxp;
+            if (emptyMatch) {
+                bodyEntryp = m_graph.createStateVertex();
+                m_graph.addLink(delayVtxp, bodyEntryp);
+                m_graph.addLink(entryVtxp, bodyEntryp);
+            }
         }
-        // An empty antecedent match must not start the consequent, but that of a zero-minimum
-        // repetition left by dropEmptyMatches is not handled here; keep the merge vertex then
         VL_RESTORER(m_wantBoolLeaf);
-        m_wantBoolLeaf = !isFollowedBy && !hasZeroMinRep(antExprp);
+        m_wantBoolLeaf = !isFollowedBy && !keptEmptyMatch;
         return buildExpr(bodyExprp, bodyEntryp, /*isTopLevelStep=*/true);
     }
 

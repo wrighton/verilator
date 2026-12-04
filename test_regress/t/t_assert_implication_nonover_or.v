@@ -66,7 +66,8 @@ module t (
   else fail_top_not_or = fail_top_not_or + 1;
 
   // Antecedents with a consecutive repetition. a2 is true only in cycle 15 and x2 in cycle 16,
-  // so every real match holds; the empty matches of a2[*0:2] must not start the consequent
+  // so every nonempty match holds, but an empty match of a2[*0:2] starts the consequent in the
+  // cycle the attempt starts, so fails in every cycle but cycle 16
   assert property (@(posedge clk) a2 [* 0: 2] |=> (x2 or y2))
   else fail_rep0 = fail_rep0 + 1;
   // a is true in cycles 3, 6, 9, 12: a[*1:2] fails once, in cycle 4
@@ -128,7 +129,7 @@ module t (
       `checkd(fail_top_or, 17);
       `checkd(pass_top_not_or, 17);
       `checkd(fail_top_not_or, 3);
-      `checkd(fail_rep0, 0);
+      `checkd(fail_rep0, 19);
       `checkd(fail_rep1, 1);
       `checkd(fail_nonbool_l, 0);
       `checkd(fail_nonbool_l2, 0);
