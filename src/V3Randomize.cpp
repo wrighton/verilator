@@ -304,6 +304,24 @@ static void checkRandTypeEligibility(AstNode* contextp, AstNodeDType* dtypep, bo
     }
 }
 
+// True if a select on the path to class handle opp has a random index
+static bool handleRandIndexed(const AstNode* opp) {
+    const AstNode* curp = opp;
+    while (curp) {
+        if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
+            if (selp->bitp()->user1()) return true;
+            curp = selp->fromp();
+        } else if (const AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+            curp = memberp->fromp();
+        } else if (const AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+            curp = structSelp->fromp();
+        } else {
+            return false;
+        }
+    }
+    return false;
+}
+
 // True if opp depends on the value of a rand variable
 static bool dependsOnRandValue(const AstNode* opp) {
     // A class handle is not a solver variable, only its rand members are (see
@@ -311,18 +329,49 @@ static bool dependsOnRandValue(const AstNode* opp) {
     // handle selected by a random index, from a random array or not, depends on the index.
     if (!opp || !opp->user1()) return false;
     if (!opp->isClassHandleValue()) return true;
-    for (const AstNode* curp = opp; curp; curp = curp->op1p()) {
+    return handleRandIndexed(opp);
+}
+
+// True if the array of class handles opp reads depends on the value of a rand variable
+// through what selects it: a random index of a select, or a node other than a select with a
+// state index, a member or the variable, that depends on one, as a slice at a random index
+static bool handleArrayRandDependent(const AstNode* opp) {
+    const AstNode* curp = opp;
+    while (curp) {
         if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
             if (selp->bitp()->user1()) return true;
-        } else if (!VN_IS(curp, MemberRef) && !VN_IS(curp, StructSel)) {
-            return false;
+            curp = selp->fromp();
+        } else if (const AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+            curp = memberp->fromp();
+        } else if (const AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+            curp = structSelp->fromp();
+        } else {
+            return !VN_IS(curp, NodeVarRef) && curp->user1();
         }
     }
     return false;
 }
 
+// True if opp is an array of class handles, or of arrays of them
+static bool isHandleArray(const AstNode* opp) {
+    const AstNodeDType* dtypep = opp->dtypep()->skipRefp();
+    if (!dtypep->isNonPackedArray()) return false;
+    while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+    return VN_IS(dtypep, ClassRefDType);
+}
+
 // True if any operand depends on the value of a rand variable
 static bool anyOpRandDependent(const AstNode* nodep) {
+    // A comparison of arrays of class handles compares handles, as of single ones above
+    if (VN_IS(nodep, Eq) || VN_IS(nodep, Neq) || VN_IS(nodep, EqCase) || VN_IS(nodep, NeqCase)) {
+        const AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+        const AstNodeExpr* const lhsp = biopp->lhsp();
+        const AstNodeExpr* const rhsp = biopp->rhsp();
+        if (isHandleArray(lhsp) && isHandleArray(rhsp)) {
+            return (lhsp->user1() && handleArrayRandDependent(lhsp))
+                   || (rhsp->user1() && handleArrayRandDependent(rhsp));
+        }
+    }
     return dependsOnRandValue(nodep->op1p()) || dependsOnRandValue(nodep->op2p())
            || dependsOnRandValue(nodep->op3p()) || dependsOnRandValue(nodep->op4p());
 }
