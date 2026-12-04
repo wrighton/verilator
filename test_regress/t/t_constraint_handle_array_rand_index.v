@@ -28,6 +28,23 @@ typedef struct {
   rand bit [3:0] w;
 } st_t;
 
+typedef struct {
+  int v;
+  Item h;
+} hs_t;
+
+typedef struct {
+  Item q[$];
+  int v;
+} qs_t;
+
+typedef struct packed {
+  bit [3:0] a;
+  bit [3:0] b;
+} ps_t;
+
+typedef struct {rand bit [3:0] a;} gst_t;
+
 class QSlice;
   Item q[$];
   Item t[$];
@@ -86,8 +103,50 @@ class StateIndex;
   }
 endclass
 
+// A struct holding a class handle or a queue an element a random index selects
+class StructHandle;
+  hs_t s[4];
+  hs_t u;
+  rand bit [1:0] k;
+  constraint c {s[k] == u;}
+endclass
+
+class StructQueue;
+  qs_t s[4];
+  qs_t u;
+  rand bit [1:0] k;
+  constraint c {s[k] == u;}
+endclass
+
+// A packed struct is a value of the solver
+class PackedStruct;
+  rand ps_t p;
+  ps_t s;
+  constraint c {p == s;}
+endclass
+
+// A dynamic array of structs of rand_mode(0) a global constraint names, read by the constraints of its
+// own class
+class GInner;
+  rand gst_t d[];
+  rand bit [3:0] x;
+  constraint c {foreach (d[i]) d[i].a < 4'd8 -> x < 4'd10;}
+endclass
+
+class GOuter;
+  rand GInner in;
+  constraint c {in.x == 4'd5;}
+  function new;
+    in = new;
+  endfunction
+endclass
+
 module t;
   initial begin
+    automatic GOuter go = new;
+    automatic StructHandle sh = new;
+    automatic StructQueue sq = new;
+    automatic PackedStruct ps = new;
     automatic QSlice qs = new;
     automatic DSlice ds = new;
     automatic RandQSlice rq = new;
@@ -141,6 +200,21 @@ module t;
     ok = si.randomize();
     `checkd(ok, 0);
 
+    foreach (sh.s[i]) sh.s[i].h = new;
+    sh.u = sh.s[2];
+    `never_violated(sh, sh.s[sh.k] == sh.u)
+    foreach (sq.s[i]) sq.s[i].q.push_back(null);
+    sq.s[2].q[0] = new;
+    sq.u = sq.s[2];
+    `never_violated(sq, sq.s[sq.k] == sq.u)
+    ps.s = '{a: 4'd3, b: 4'd12};
+    ok = ps.randomize();
+    `checkd(ok, 1);
+    `checkd(ps.p, ps.s);
+    go.in.d = new[2];
+    go.in.d.rand_mode(0);
+    // Exercises its reference in the formats; result unsupported, not checked
+    void'(go.randomize());
     $write("*-* All Finished *-*\n");
     $finish;
   end
