@@ -3508,7 +3508,6 @@ class RandomizeVisitor final : public VNVisitor {
     // The function randomizing them from an object, see getCreateJointRandFunc
     std::unordered_map<const AstClass*, AstFunc*> m_jointRandFuncs;
     bool m_jointTasksMade = false;  // See makeJointTasks
-    std::unordered_map<const AstClass*, AstClassRefDType*> m_thisDTypeps;  // See newThisRefp
     // Parts of the basic randomization of a class run once per randomize() call not made by an
     // object holding the object, whichever object or route calls them, see applyOncePerCall
     struct OncePerCall final {
@@ -5743,29 +5742,35 @@ class RandomizeVisitor final : public VNVisitor {
         m_memberMap.insert(classp, varp);
         return varp;
     }
-    // Before a once-per-call stamp of the object objp is set, see VlRandomizeCall::keep; the
-    // object is referenced only if the stamp is kept, which is rare
-    static AstNodeStmt* newKeepStampp(FileLine* fl, AstNodeExpr* stampRefp, AstNodeExpr* objp) {
-        AstCExpr* const joinsp = new AstCExpr{fl, "VlRandomizeCall::joins(", 1};
-        joinsp->add(stampRefp->cloneTree(false));
-        joinsp->add(")");
-        joinsp->dtypeSetBit();
-        AstCExpr* const keepp = new AstCExpr{fl, "VlRandomizeCall::keep(", 0};
-        keepp->add(stampRefp);
-        keepp->add(", ");
-        keepp->add(objp);
-        keepp->add(")");
-        keepp->dtypeSetVoid();
-        return new AstIf{fl, joinsp, keepp->makeStmt()};
-    }
-    // The object a method of classp runs on, of one reference type per class
-    AstThisRef* newThisRefp(FileLine* fl, AstClass* classp) {
-        AstClassRefDType*& refDTypepr = m_thisDTypeps[classp];
-        if (!refDTypepr) {
-            refDTypepr = new AstClassRefDType{fl, classp, nullptr};
-            v3Global.rootp()->typeTablep()->addTypesp(refDTypepr);
+    // Add to the call textp of a VlRandomizeCall method the arguments, stamp stampRefp of the
+    // object objp, or of the object the method runs on if null, then text endp. Each guard is
+    // one such call, as every class randomized has them
+    template <typename T_Text>
+    static void addStampArgs(T_Text* textp, AstNodeExpr* stampRefp, AstNodeExpr* objp,
+                             const char* endp) {
+        textp->add(stampRefp);
+        if (objp) {
+            textp->add(", ");
+            textp->add(objp);
+            textp->add(endp);
+        } else {
+            textp->add(std::string{", this"} + endp);
         }
-        return new AstThisRef{fl, refDTypepr};
+    }
+    // Set a once-per-call stamp of an object (see addStampArgs) to that of the call, keeping
+    // the stamp of a call it is in (VlRandomizeCall::setStamp)
+    static AstNodeStmt* newSetStampp(FileLine* fl, AstNodeExpr* stampRefp, AstNodeExpr* objp) {
+        AstCStmt* const stmtp = new AstCStmt{fl, "VlRandomizeCall::setStamp("};
+        addStampArgs(stmtp, stampRefp, objp, ");");
+        return stmtp;
+    }
+    // Whether a once-per-call stamp of an object (see addStampArgs) is not that of the call,
+    // then set as by newSetStampp (VlRandomizeCall::takeStamp)
+    static AstNodeExpr* newTakeStampp(FileLine* fl, AstNodeExpr* stampRefp, AstNodeExpr* objp) {
+        AstCExpr* const exprp = new AstCExpr{fl, "VlRandomizeCall::takeStamp(", 1};
+        addStampArgs(exprp, stampRefp, objp, ")");
+        exprp->dtypeSetBit();
+        return exprp;
     }
     static AstCExpr* newCallStampp(FileLine* fl) {
         AstCExpr* const callStampp = new AstCExpr{fl, "VlRandomizeCall::stamp()", 64};
@@ -5945,10 +5950,8 @@ class RandomizeVisitor final : public VNVisitor {
         }
         if (stampVarp && guard.m_setStamp) {
             // A call by user code keeps the stamp of a call it is in (VlRandomizeCall::keep)
-            thenp = AstNode::addNextNull(thenp, newKeepStampp(fl, stampRefp(VAccess::READWRITE),
-                                                              newThisRefp(fl, guard.m_classp)));
-            thenp = AstNode::addNextNull(
-                thenp, new AstAssign{fl, stampRefp(VAccess::WRITE), newCallStampp(fl)});
+            thenp = AstNode::addNextNull(thenp,
+                                         newSetStampp(fl, stampRefp(VAccess::READWRITE), nullptr));
         }
         if (bodyp) thenp = AstNode::addNextNull(thenp, bodyp);
         if (prevVarp) {
@@ -5962,57 +5965,43 @@ class RandomizeVisitor final : public VNVisitor {
                                          new AstConst{fl, AstConst::WidthedValue{}, 32, 1}}
                          : nullptr;
         };
-        AstNodeStmt* guardedp = nullptr;
+        AstNodeStmt* guardedp = thenp;
         if (takenVarp && stampVarp) {
-            AstNodeExpr* const condp
-                = new AstLogOr{fl, new AstLogNot{fl, newMemberCalledp(fl, takenVarp)},
-                               new AstNeq{fl, stampRefp(VAccess::READ), newCallStampp(fl)}};
-            guardedp = new AstIf{fl, condp, thenp, newSuccessp()};
-        } else {
-            guardedp = thenp;
-        }
-        if (guardedp && stampVarp && takenVarp) {
-            // An object whose randomization is in progress in a call this call is in, from its
-            // pre-randomize phase to its post-randomize phase, as one whose pre_randomize()
-            // calls randomize() of an object reaching it, is joined by this call's walk:
-            // the guards succeed without randomizing it or calling its callbacks, which the call
-            // in progress does (implementation-defined, IEEE 1800-2023 18.6 does not define it).
-            // The mark is the stamp of the call, so a mark of a call no longer in progress never
-            // joins (see VlRandomizeCall::joins)
+            // Run unless called by an object holding the object (newMemberCalledp) whose stamp is
+            // of this call. Also, an object whose randomization is in progress in a call
+            // this call is in, from its pre-randomize phase to its post-randomize phase, as one
+            // whose pre_randomize() calls randomize() of an object reaching it, is joined by this
+            // call's walk: the guards succeed without randomizing it or calling its callbacks,
+            // which the call in progress does (implementation-defined, IEEE 1800-2023 18.6 does
+            // not define it). The mark is the stamp of the call, so a mark of a call no longer
+            // in progress never joins (see VlRandomizeCall::joins). Only a call by an object
+            // holding the object joins; a call by user code, as one of the object's own
+            // callbacks, randomizes it as any call by user code. The pre-randomize phase marks
+            // the object with this call unless a call this call is in still marks it: a call by
+            // user code of the object's own callbacks then keeps the mark of the call in
+            // progress, which its post guard does not clear
             AstVar* const inCallVarp = getCreateStampVar(guard.m_classp, "InCall");
             const auto inCallRefp = [&](const VAccess& access) {
                 return new AstVarRef{fl, VN_AS(inCallVarp->user2p(), NodeModule), inCallVarp,
                                      access};
             };
-            const auto newJoinsp = [&]() {
-                AstCExpr* const joinsp = new AstCExpr{fl, "VlRandomizeCall::joins(", 1};
-                joinsp->add(inCallRefp(VAccess::READ));
-                joinsp->add(")");
-                joinsp->dtypeSetBit();
-                return joinsp;
-            };
-            if (guard.m_phase == OncePhase::PRE) {
-                // Marked by this call unless a call this call is in still marks it: a call by
-                // user code of the object's own callbacks then keeps the mark of the call in
-                // progress, which its post guard does not clear
-                guardedp = AstNode::addNext(
-                    static_cast<AstNodeStmt*>(new AstIf{
-                        fl, new AstLogNot{fl, newJoinsp()},
-                        new AstAssign{fl, inCallRefp(VAccess::WRITE), newCallStampp(fl)}}),
-                    guardedp);
-            }
+            const bool pre = guard.m_phase == OncePhase::PRE;
+            AstCExpr* const condp = new AstCExpr{
+                fl, pre ? "VlRandomizeCall::runsPre(" : "VlRandomizeCall::runs(", 1};
+            condp->add(newMemberCalledp(fl, takenVarp));
+            condp->add(", ");
+            condp->add(stampRefp(VAccess::READ));
+            condp->add(", ");
+            condp->add(inCallRefp(pre ? VAccess::READWRITE : VAccess::READ));
+            condp->add(")");
+            condp->dtypeSetBit();
+            guardedp = new AstIf{fl, condp, thenp, newSuccessp()};
             if (guard.m_phase == OncePhase::POST) {
-                guardedp = AstNode::addNext(
-                    guardedp, static_cast<AstNodeStmt*>(new AstIf{
-                                  fl, new AstEq{fl, inCallRefp(VAccess::READ), newCallStampp(fl)},
-                                  new AstAssign{fl, inCallRefp(VAccess::WRITE),
-                                                new AstConst{fl, AstConst::Unsized64{}, 0}}}));
+                AstCStmt* const unmarkp = new AstCStmt{fl, "VlRandomizeCall::unmarkInCall("};
+                unmarkp->add(inCallRefp(VAccess::READWRITE));
+                unmarkp->add(");");
+                guardedp = AstNode::addNext(guardedp, static_cast<AstNodeStmt*>(unmarkp));
             }
-            AstCExpr* const joinsp = newJoinsp();
-            // Only a call by an object holding the object joins; a call by user code, as one of
-            // the object's own callbacks, randomizes it as any call by user code
-            guardedp = new AstIf{fl, new AstLogAnd{fl, newMemberCalledp(fl, takenVarp), joinsp},
-                                 newSuccessp(), guardedp};
         }
         if (guardedp) ftaskp->addStmtsp(guardedp);
         if (guard.m_enter) ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::exit();"});
@@ -6029,17 +6018,12 @@ class RandomizeVisitor final : public VNVisitor {
         const auto stampRefp = [&](const VAccess& access) {
             return new AstVarRef{fl, VN_AS(stampVarp->user2p(), NodeModule), stampVarp, access};
         };
-        // A call by user code keeps the stamp of a call it is in (VlRandomizeCall::keep)
-        AstNodeStmt* thenp
-            = newKeepStampp(fl, stampRefp(VAccess::READWRITE), newThisRefp(fl, once.m_classp));
-        thenp = AstNode::addNext(thenp, static_cast<AstNodeStmt*>(new AstAssign{
-                                            fl, stampRefp(VAccess::WRITE), newCallStampp(fl)}));
-        thenp = AstNode::addNextNull(thenp, bodyp);
         AstNodeStmt* const elsep
             = new AstAssign{fl, new AstVarRef{fl, funcp->fvarp(), VAccess::WRITE},
                             new AstConst{fl, AstConst::WidthedValue{}, 32, 1}};
-        funcp->addStmtsp(new AstIf{fl, new AstNeq{fl, stampRefp(VAccess::READ), newCallStampp(fl)},
-                                   thenp, elsep});
+        // A call by user code keeps the stamp of a call it is in (VlRandomizeCall::keep)
+        funcp->addStmtsp(new AstIf{fl, newTakeStampp(fl, stampRefp(VAccess::READWRITE), nullptr),
+                                   bodyp, elsep});
     }
     // After a successful solve of classp: its objects stamped, then the others randomized
     AstNodeStmt* newSolvedObjsp(FileLine* fl, AstClass* classp, AstVar* fvarp) {
@@ -6076,19 +6060,15 @@ class RandomizeVisitor final : public VNVisitor {
             if (rmode.usesMode) return;  // Then randomized through other handles too
             const auto newRefp = [&]() { return new AstVarRef{fl, ownerp, varp, VAccess::READ}; };
             AstVar* const stampVarp = getCreateStampVar(memberClassp, "rand");
-            AstNodeExpr* const condp = new AstLogAnd{
-                fl, new AstNeq{fl, newRefp(), new AstConst{fl, AstConst::Null{}}},
-                new AstNeq{fl, new AstMemberRef{fl, newRefp(), stampVarp}, newCallStampp(fl)}};
             AstMemberRef* const stampRefp = new AstMemberRef{fl, newRefp(), stampVarp};
-            stampRefp->access(VAccess::WRITE);
-            AstMemberRef* const keptRefp = new AstMemberRef{fl, newRefp(), stampVarp};
-            keptRefp->access(VAccess::READWRITE);
+            stampRefp->access(VAccess::READWRITE);
             // A call by user code keeps the stamp of a call it is in (VlRandomizeCall::keep)
-            AstNodeStmt* const thensp = newKeepStampp(fl, keptRefp, newRefp());
-            thensp->addNext(new AstAssign{fl, stampRefp, newCallStampp(fl)});
+            AstNodeExpr* const condp
+                = new AstLogAnd{fl, new AstNeq{fl, newRefp(), new AstConst{fl, AstConst::Null{}}},
+                                newTakeStampp(fl, stampRefp, newRefp())};
             ++m_statSolvedStamps;
-            thensp->addNext(newSolvedStampCallp(fl, memberClassp, newRefp()));
-            taskp->addStmtsp(new AstIf{fl, condp, thensp});
+            taskp->addStmtsp(
+                new AstIf{fl, condp, newSolvedStampCallp(fl, memberClassp, newRefp())});
         });
         return taskp;
     }
@@ -6111,13 +6091,9 @@ class RandomizeVisitor final : public VNVisitor {
             const auto newRefp = [&]() { return new AstVarRef{fl, ownerp, varp, VAccess::READ}; };
             AstVar* const stampVarp = getCreateStampVar(memberClassp, "rand");
             AstMemberRef* const stampRefp = new AstMemberRef{fl, newRefp(), stampVarp};
-            stampRefp->access(VAccess::WRITE);
-            AstMemberRef* const keptRefp = new AstMemberRef{fl, newRefp(), stampVarp};
-            keptRefp->access(VAccess::READWRITE);
+            stampRefp->access(VAccess::READWRITE);
             // A call by user code keeps the stamp of a call it is in (VlRandomizeCall::keep)
-            AstNodeStmt* thensp = newKeepStampp(fl, keptRefp, newRefp());
-            thensp = AstNode::addNext(thensp, static_cast<AstNodeStmt*>(new AstAssign{
-                                                  fl, stampRefp, newCallStampp(fl)}));
+            AstNodeStmt* thensp = newSetStampp(fl, stampRefp, newRefp());
             ++m_statSolvedStamps;
             AstNodeExpr* const objp = newRefp();
             thensp = AstNode::addNextNull(
