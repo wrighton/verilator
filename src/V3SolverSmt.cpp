@@ -7228,9 +7228,13 @@ private:
             }
             return false;
         });
+        const bool resizable = SmtUtil::holdsResizableArray(varp->dtypep());
         // A select, handle array or foreign static is registered in the setup of each constraint
-        // naming it, as a derived class overriding one of them does not run its setup
-        const bool inSetup = memberRefp || structSelOrCMeth || isClassRefArray || foreignStatic;
+        // naming it, as a derived class overriding one of them does not run its setup. An array
+        // whose elements can be added or removed is registered, for its current elements, in the
+        // setup of each constraint naming it (see addRandSetupGuards)
+        const bool inSetup
+            = memberRefp || structSelOrCMeth || isClassRefArray || foreignStatic || resizable;
         const bool alreadyWritten = m_inlineInitBlockp ? m_inlineWrittenVars.count(smtName) > 0
                                     : inSetup          ? m_setupWrittenVars.count(smtName) > 0
                                     : perClass         ? m_writtenVars.count(smtName) > 0
@@ -7265,7 +7269,7 @@ private:
             // held by its own class, is applied on each call
             AstNodeModule* const classp
                 = foreignStatic ? m_classp : getLeftmostVarModulep(memberRefp, varp);
-            const bool inRandomize = memberRefp || structSelOrCMeth || foreignStatic;
+            const bool inRandomize = memberRefp || structSelOrCMeth || foreignStatic || resizable;
             AstBegin* const initp = getInitp(varp, inRandomize, classp);
             if (m_nestedAccessp && holdsDynamicArray(varp->dtypep())) {
                 // Freed with the path
@@ -7288,22 +7292,6 @@ private:
                 createSolverVarHandle(varp, structSelOrCMeth, isGlobalConstrained, foreignStatic,
                                       randMode, memberRefp, smtName, classOrPackagep, classp,
                                       initp);
-                AstNodeDType* dtp = varp->dtypep()->skipRefp();
-                const bool fixedArray = VN_IS(dtp, UnpackArrayDType);
-                while (VN_IS(dtp, UnpackArrayDType)) dtp = dtp->subDTypep()->skipRefp();
-                if ((VN_IS(dtp, AssocArrayDType)
-                     || (fixedArray && SmtUtil::holdsResizableArray(dtp)))
-                    && !inRandomize && !m_inlineInitBlockp) {
-                    // Keys can be added to an associative array (also one in a fixed-size array),
-                    // and the arrays of a fixed-size array, also those that are members of its
-                    // structs, resized, after new(), so randomize() registers it again for its
-                    // current elements.
-                    // new() still registers it for a randomize() of a base class, which does not
-                    // run this one.
-                    createSolverVarHandle(varp, false, isGlobalConstrained, false, randMode,
-                                          nullptr, smtName, classOrPackagep, classp,
-                                          getInitp(varp, true, classp));
-                }
             }
             // Its bits no constraint reads, which a path formatted at runtime cannot name
             if (!m_nestedAccessp && !runtimeIndexPath) addFreeBits(varp, smtName, initp);
