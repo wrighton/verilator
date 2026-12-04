@@ -3824,14 +3824,20 @@ inline std::string VL_CONCATN_NNN(const std::string& lhs, const std::string& rhs
 }
 // Append in place, unlike 'lhs = VL_CONCATN_NNN(lhs, rhs)', which copies 'lhs'
 inline void VL_APPENDN_NN(std::string& lhsr, const std::string& rhs) VL_PURE { lhsr += rhs; }
-inline std::string VL_REPLICATEN_NNQ(const std::string& lhs, IData rep) VL_PURE {
+// A negative count, which is illegal (IEEE 1800-2023 6.16), or an empty string makes no copies
+inline std::string VL_REPLICATEN_NNQ(int rbits, const std::string& lhs, QData rep,
+                                     bool rsign) VL_PURE {
+    if (VL_UNLIKELY(lhs.empty() || (rsign && VL_SIGN_Q(rbits, rep)))) return {};
     std::string result;
-    result.reserve(lhs.length() * rep);
-    for (unsigned times = 0; times < rep; ++times) result += lhs;
+    // A result too long to make fails here at once, not as it grows
+    result.reserve(VL_UNLIKELY(rep > result.max_size() / lhs.length()) ? result.max_size()
+                                                                        : lhs.length() * rep);
+    for (QData times = 0; times < rep; ++times) result += lhs;
     return result;
 }
-inline std::string VL_REPLICATEN_NNI(const std::string& lhs, IData rep) VL_PURE {
-    return VL_REPLICATEN_NNQ(lhs, rep);
+inline std::string VL_REPLICATEN_NNI(int rbits, const std::string& lhs, IData rep,
+                                     bool rsign) VL_PURE {
+    return VL_REPLICATEN_NNQ(rbits, lhs, rep, rsign);
 }
 
 inline IData VL_LEN_IN(const std::string& ld) { return static_cast<IData>(ld.length()); }
