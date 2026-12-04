@@ -22,9 +22,11 @@ if test.vlt_all:
     # 2^32 is a call
     for filename in test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*Classes*.cpp"):
         test.file_grep_not(filename, r'(?s)constraint\.\w+\([^;]*VL_RANDOM')
-        test.file_grep_not(filename, r'VL_RANDOM_BELOW_Q\(\s*(0x0{7}[0-9a-f]{9}|[0-9]{1,10})ULL\)')
+        test.file_grep_not(
+            filename,
+            r'VL_RANDOM(_RNG)?_BELOW_Q\((__Vm_rng, )?\s*(0x0{7}[0-9a-f]{9}|[0-9]{1,10})ULL\)')
     test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__Classes_0__0.cpp",
-                   r'\} else \{\s*__VlefCond_\d+ = VL_RANDOM_BELOW_Q\(')
+                   r'\} else \{\s*__VlefCond_\d+ = VL_RANDOM(_RNG)?_BELOW_Q\(')
 
 test.execute()
 
