@@ -9099,8 +9099,19 @@ private:
         nodep->replaceWith(nodep->fromp()->unlinkFrBack());
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
     }
+    // An x or z in index or key indexp of a select, written or of a 4-state parameter, is an
+    // error (IEEE 1800-2023 18.3); the index is then 0, so it is formatted as a value
+    void checkTwoStateIndex(AstNodeExpr* indexp) {
+        if (checkTwoState(indexp)) return;
+        AstConst* const zerop
+            = new AstConst{indexp->fileline(), AstConst::WidthedValue{}, indexp->width(), 0};
+        zerop->dtypeFrom(indexp);
+        indexp->replaceWith(zerop);
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+    }
     void visit(AstSel* nodep) override {
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->lsbp());
         FileLine* const fl = nodep->fileline();
         const int width = nodep->widthConst();
         const int fromWidth = nodep->fromp()->width();
@@ -9967,6 +9978,7 @@ private:
     }
     void visit(AstAssocSel* nodep) override {
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->bitp());
         FileLine* const fl = nodep->fileline();
         AstNodeExpr* const bitp = nodep->bitp();
         const AstNodeDType* const keyDtp = bitp->dtypep()->skipRefp();
@@ -10472,6 +10484,7 @@ private:
     void visit(AstArraySel* nodep) override {
         if (editStateElementRead(nodep)) return;
         if (editFormat(nodep)) return;
+        checkTwoStateIndex(nodep->bitp());
         if (nodep->bitp() == m_freshIndexp) {
             // The fresh index of an array 'inside', already an SMT term (see newFreshInsidep)
             editSMT(nodep, nodep->fromp(), nodep->bitp());
