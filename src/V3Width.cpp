@@ -4720,9 +4720,16 @@ class WidthVisitor final : public VNVisitor {
             bool isFourstate = nodep->exprp()->dtypep()->isFourstate();
             perItem = nodep->exprp()->dtypep()->skipRefp()->isIntegralOrPacked();
             for (const AstNode* const itemp : nodep->itemspList()) {
-                width = std::max(width, itemp->width());
-                mwidth = std::max(mwidth, itemp->widthMin());
-                isFourstate |= itemp->dtypep()->isFourstate();
+                // A range is sized by its first bound, but '$' takes the expression's type
+                const AstNode* sizep = itemp;
+                if (const AstInsideRange* const rangep = VN_CAST(itemp, InsideRange)) {
+                    if (VN_IS(rangep->lhsp(), Unbounded)) sizep = rangep->rhsp();
+                }
+                if (!VN_IS(sizep, Unbounded)) {
+                    width = std::max(width, sizep->width());
+                    mwidth = std::max(mwidth, sizep->widthMin());
+                    isFourstate |= sizep->dtypep()->isFourstate();
+                }
                 if (const AstInsideRange* const rangep = VN_CAST(itemp, InsideRange)) {
                     perItem &= insideOperandIntegral(rangep->lhsp())
                                && insideOperandIntegral(rangep->rhsp());
@@ -4879,16 +4886,13 @@ class WidthVisitor final : public VNVisitor {
         }
     }
     // Width warnings of an inside come from its common type; turn them off on the
-    // comparisons of an item
+    // comparisons of an item, and on the operators of their operands, typed again with them
     static void waiveInsideWidth(AstNodeExpr* nodep) {
-        if (AstLogAnd* const andp = VN_CAST(nodep, LogAnd)) {
-            waiveInsideWidth(andp->lhsp());
-            waiveInsideWidth(andp->rhsp());
-        } else if (VN_IS(nodep, NodeBiop)) {
-            nodep->fileline(new FileLine{nodep->fileline()});
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
-            nodep->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
-        }
+        nodep->foreach([](AstNodeExpr* const exprp) {
+            exprp->fileline(new FileLine{exprp->fileline()});
+            exprp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHEXPAND, true);
+            exprp->fileline()->modifyWarnOff(V3ErrorCode::WIDTHTRUNC, true);
+        });
     }
     // Whether an inside item or range bound is integral, by element for an unpacked array
     static bool insideOperandIntegral(const AstNode* valuep) {
@@ -4951,14 +4955,17 @@ class WidthVisitor final : public VNVisitor {
             }
             if (m_vup->final()) {
                 AstNodeDType* const expDTypep = m_vup->dtypeOverridep(nodep->dtypep());
-                // Warning waivers match visit_cmp_eq_gt on the lowered Gte/Lte
+                // Warning waivers match visit_cmp_eq_gt on the lowered Gte/Lte; '$' takes the
+                // expression's type
                 const int expWidth = expDTypep->width();
-                const bool waiveLhs = expWidth == 32
-                                      && !(expDTypep->isSigned() && nodep->lhsp()->isSigned())
-                                      && expDTypep->widthMin() >= nodep->lhsp()->width();
-                const bool waiveRhs = expWidth == 32
-                                      && !(expDTypep->isSigned() && nodep->rhsp()->isSigned())
-                                      && expWidth >= nodep->rhsp()->widthMin();
+                const bool waiveLhs
+                    = VN_IS(nodep->lhsp(), Unbounded)
+                      || (expWidth == 32 && !(expDTypep->isSigned() && nodep->lhsp()->isSigned())
+                          && expDTypep->widthMin() >= nodep->lhsp()->width());
+                const bool waiveRhs
+                    = VN_IS(nodep->rhsp(), Unbounded)
+                      || (expWidth == 32 && !(expDTypep->isSigned() && nodep->rhsp()->isSigned())
+                          && expWidth >= nodep->rhsp()->widthMin());
                 iterateCheck(nodep, "Range LHS", nodep->lhsp(), CONTEXT_DET, FINAL, expDTypep,
                              EXTEND_EXP, !waiveLhs);
                 iterateCheck(nodep, "Range RHS", nodep->rhsp(), CONTEXT_DET, FINAL, expDTypep,
