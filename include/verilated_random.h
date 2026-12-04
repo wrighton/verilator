@@ -353,6 +353,16 @@ class VlSolverSession;
 //    (enterMember()), never kept between methods.
 class VlRandomizeCall final {
     static std::atomic<uint64_t> s_calls;  // Calls begun, on any thread
+
+public:
+    // Who makes the next call
+    enum class Origin : uint8_t {
+        USER,  // User code
+        MEMBER,  // An object holding the object
+        MEMBER_WALK  // The walk of an object holding the object, whose phases also reach it
+    };
+
+private:
     // This thread's state read on each call, together so it is reached once
     struct State final {
         // Stamp of this thread's innermost call not made by an object holding the object,
@@ -364,7 +374,7 @@ class VlRandomizeCall final {
         size_t m_keptCount = 0;  // s_kept.size(), read without the vector
         uint64_t m_joinSteps = 0;  // See joinSteps()
         uint32_t m_depth = 0;  // Calls in progress
-        bool m_memberCall = false;  // The next call is by an object holding the object
+        Origin m_origin = Origin::USER;  // Who makes the next call, taken by it
     };
     static thread_local State s_st;
     // The stamps of the calls the calls in progress are in; per thread, as the calls of each
@@ -405,11 +415,11 @@ class VlRandomizeCall final {
     // A call by an object holding the object keeps the stamp of the call it is in
     static void enterCall(bool member) VL_MT_SAFE {
         State& st = s_st;
-        // A member call flag left set means a call was skipped after the flag was set, or reached
-        // a method not taking it: it is cleared below, so the call is one by user code, as the
+        // An origin left set means a call was skipped after the origin was set, or reached a
+        // method not taking it: it is cleared below, so the call is one by user code, as the
         // method takes it; a debug build (VL_DEBUG) stops instead
 #ifdef VL_DEBUG
-        if (VL_UNLIKELY(st.m_memberCall)) badMemberCall();
+        if (VL_UNLIKELY(st.m_origin != Origin::USER)) badMemberCall();
 #endif
         s_stamps.push_back(st.m_stamp);
         if (!st.m_depth++) {
@@ -418,13 +428,13 @@ class VlRandomizeCall final {
         } else if (!member) {
             st.m_stamp = s_calls.fetch_add(1, std::memory_order_relaxed) + 1;
         }
-        st.m_memberCall = false;
+        st.m_origin = Origin::USER;
     }
 
 public:
-    // Taken before, so a member call flag left by a call not taking it does not apply
+    // Taken before, so an origin left by a call not taking it does not apply
     static void enter() VL_MT_SAFE { enterCall(false); }
-    // A call by an object holding the object, taking the member call flag
+    // A call by an object holding the object, taking the origin
     static void enterMember() VL_MT_SAFE { enterCall(true); }
     static void exit() VL_MT_SAFE {
         if (VL_UNLIKELY(s_stamps.empty())) {  // Pairs with an enter()
@@ -474,13 +484,18 @@ public:
         s_kept.push_back({&stamp, stamp, objp, s_st.m_stamp});
         ++s_st.m_keptCount;
     }
-    static void memberCall() VL_MT_SAFE { s_st.m_memberCall = true; }
-    static bool takeMemberCall() VL_MT_SAFE {
+    static void memberCall() VL_MT_SAFE {
+        Origin& origin = s_st.m_origin;
+        if (origin == Origin::USER) origin = Origin::MEMBER;
+    }
+    static void walkCall() VL_MT_SAFE { s_st.m_origin = Origin::MEMBER_WALK; }
+    static Origin takeOrigin() VL_MT_SAFE {
         State& st = s_st;
-        const bool taken = st.m_memberCall;
-        st.m_memberCall = false;
+        const Origin taken = st.m_origin;
+        st.m_origin = Origin::USER;
         return taken;
     }
+    static bool takeMemberCall() VL_MT_SAFE { return takeOrigin() != Origin::USER; }
     // A walk of the objects of rand class handles, from an object randomizing them each by its
     // own randomize(), finding whether one is reached along two handles, so is solved once
     // with the others (IEEE 1800-2023 18.4)
@@ -521,6 +536,9 @@ public:
                || frames.back().basics.insert(reinterpret_cast<uintptr_t>(objp) | part).second;
     }
 };
+// Compiled code compares a taken origin with its value
+static_assert(static_cast<int>(VlRandomizeCall::Origin::MEMBER_WALK) == 2,
+              "Origin values are fixed");
 enum class VlSolverStatus : uint8_t;
 
 // String keys of associative arrays, numbered for the solver as their characters, however many,
