@@ -1271,6 +1271,7 @@ private:
     VlRefList m_refs;  // Elements passed by reference; before m_deque, whose nodes may hold slots
     Deque m_deque{VlRefAlloc<T_Value>{&m_refs}};  // State of the assoc array
     T_Value m_defaultValue{};  // Default value
+    bool m_defaultSet = false;  // Whether m_defaultValue is a variable's, see atDefaultInit
 
     // METHODS
     // Functions for elements passed by reference, called through the pins instead of directly
@@ -1501,18 +1502,24 @@ public:
     }
     VlQueue(const VlQueue& rhs)
         : m_deque{rhs.m_deque, VlRefAlloc<T_Value>{&m_refs}}
-        , m_defaultValue{rhs.m_defaultValue} {}
+        , m_defaultValue{rhs.m_defaultValue}
+        , m_defaultSet{rhs.m_defaultSet} {}
     // Elements passed by reference stay in the outdated storage of the source
     VlQueue(VlQueue&& rhs) noexcept
-        : m_defaultValue{rhs.m_defaultValue} {
+        : m_defaultValue{rhs.m_defaultValue}
+        , m_defaultSet{rhs.m_defaultSet} {
         rhs.outdateRefs(true);
         m_deque = std::move(rhs.m_deque);
     }
+    // A value without a variable's default, such as a literal, leaves this one's
     VlQueue& operator=(const VlQueue& rhs) {
         if (this != &rhs) {
             outdateRefs(false);
             m_deque = rhs.m_deque;
-            m_defaultValue = rhs.m_defaultValue;
+            if (rhs.m_defaultSet) {
+                m_defaultValue = rhs.m_defaultValue;
+                m_defaultSet = true;
+            }
         }
         return *this;
     }
@@ -1521,7 +1528,10 @@ public:
             outdateRefs(false);
             rhs.outdateRefs(true);
             m_deque = std::move(rhs.m_deque);
-            m_defaultValue = rhs.m_defaultValue;
+            if (rhs.m_defaultSet) {
+                m_defaultValue = rhs.m_defaultValue;
+                m_defaultSet = true;
+            }
         }
         return *this;
     }
@@ -1610,6 +1620,12 @@ public:
     // METHODS
     T_Value& atDefault() { return m_defaultValue; }
     const T_Value& atDefault() const { return m_defaultValue; }
+    // The default of a variable, the value of its element type read past the end (IEEE
+    // 1800-2023 7.4.6), which an assigned value without one keeps
+    T_Value& atDefaultInit() {
+        m_defaultSet = true;
+        return m_defaultValue;
+    }
     const Deque& privateDeque() const { return m_deque; }
     Deque& privateDeque() { return m_deque; }
 
