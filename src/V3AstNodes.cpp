@@ -4345,6 +4345,7 @@ const char* AstNodeUOrStructDType::broken() const {
     return nullptr;
 }
 string AstNodeUOrStructDType::dpiName() const {
+    if (m_implicitTypedef) return "";
     // C has no scopes, so the name the typedef declaring it gives, without the scope
     return m_typedefName.substr(m_typedefName.find_last_of(".:") + 1);
 }
@@ -4358,6 +4359,7 @@ void AstNodeUOrStructDType::dump(std::ostream& str) const {
     if (mimicsFourstate()) str << " [MIMICS4STATE]";
     if (isConstrainedRand()) str << " [CSRAND]";
     if (emitToString()) str << " [EMITSTR]";
+    if (implicitTypedef()) str << " [IMPLTYPEDEF]";
     if (classOrPackagep()) str << " pkg=" << nodeAddr(classOrPackagep());
     if (subDTypep()) str << " refDTypep=" << nodeAddr(subDTypep());
     if (!m_typedefName.empty()) str << " typedefName=" << m_typedefName;
@@ -4371,6 +4373,7 @@ void AstNodeUOrStructDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isFourstate);
     dumpJsonBoolFuncIf(str, mimicsFourstate);
     dumpJsonBoolFuncIf(str, emitToString);
+    dumpJsonBoolFuncIf(str, implicitTypedef);
     if (!m_typedefName.empty()) dumpJsonStr(str, "typedefName", m_typedefName);
     dumpJsonGen(str);
 }
