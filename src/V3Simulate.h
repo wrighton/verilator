@@ -1849,8 +1849,12 @@ private:
         if (m_checkOnly || !optimizable()) return;
 
         AstNode* nextArgp = nodep->exprsp();
+        string format = nodep->text();
+        if (nodep->exprFormat()) {  // The format is the first argument, a string so a constant
+            format = fetchConst(nextArgp)->num().toString();
+            nextArgp = nextArgp->nextp();
+        }
         string result;
-        const string format = nodep->text();
         auto pos = format.cbegin();
         bool inPct = false;
         string width;
@@ -1861,22 +1865,32 @@ private:
             } else if (!inPct) {  // Normal text
                 result += *pos;
             } else {  // Format character
-                if (std::isdigit(pos[0])) {
+                // As V3Number::displayed parses it: a '-' first, then digits and '.'
+                if (pos[0] == '-' ? width.empty() : (std::isdigit(pos[0]) || pos[0] == '.')) {
                     width += pos[0];
                     continue;
                 }
 
                 inPct = false;
 
-                if (V3Number::displayedFmtHasArg(std::tolower(pos[0]), false)) {
+                const char code = std::tolower(pos[0]);
+                if (width.find('.') != string::npos && code != 'e' && code != 'f' && code != 'g') {
+                    clearOptimizable(nodep, "Precision of a $display-like format code other "
+                                            "than %e, %f or %g");
+                    break;
+                }
+                if (V3Number::displayedFmtHasArg(code, false)) {
                     AstNode* const argp = nextArgp;
+                    if (!argp) {
+                        clearOptimizable(nodep, "Missing argument for $display-like format");
+                        break;
+                    }
                     nextArgp = nextArgp->nextp();
                     AstSFormatArg* const fargp = VN_CAST(argp, SFormatArg);
                     AstNode* const subargp = fargp ? fargp->exprp() : argp;
                     AstConst* const constp = fetchConstNull(subargp);
                     const VFormatAttr formatAttr
-                        = argp ? AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep())
-                               : VFormatAttr{};
+                        = AstSFormatArg::formatAttrDefauled(fargp, subargp->dtypep());
                     if (!constp) {
                         clearOptimizable(nodep,
                                          "Argument for $display-like statement is not constant");
@@ -1887,7 +1901,7 @@ private:
                                   ? constp->num().displayedEnum(fargp, pformat)
                                   : constp->num().displayed(nodep, pformat, formatAttr);
                 } else {
-                    switch (std::tolower(pos[0])) {
+                    switch (code) {
                     case '%': result += "%"; break;
                     case 'm':
                         // This happens prior to AstScope so we don't
