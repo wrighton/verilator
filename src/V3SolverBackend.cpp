@@ -46,12 +46,27 @@
 //  * A back-end runs within the V3Randomize pass, and may use the AstNode
 //    user fields that pass documents.
 //
+// RandDispatch decides which objects held by rand class handles are merged into
+// the solve by their own class at run time (see VlRandomizer::merge_nested),
+// rather than solved by clones of the constraints of the handle's class: the
+// objects of a class whose derived classes declare constraints or rand class
+// handles, of a self-reaching class, one whose objects reach objects of it
+// through rand class handles by the handles' declared classes, and of the
+// classes addDispatch adds, reached along many paths. Each object merged is
+// merged once in a setup, into the randomizer of the call (see
+// VlRandomizer::nested_into). The merge of an object of a class whose objects
+// may reach objects of its class, also through objects of derived classes, or
+// of a class a self-reaching class merges, is keyed: the objects it reaches are
+// named by keys in reach order, as such merges are as deep as the objects are
+// many (see keysMerges).
+//
 //*************************************************************************
 
 #include "V3PchAstNoMT.h"  // VL_MT_DISABLED_CODE_UNIT
 
 #include "V3SolverBackend.h"
 
+#include "V3Graph.h"
 #include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3UniqueNames.h"
@@ -323,6 +338,79 @@ bool RandDispatch::declaresDispatch(const AstClass* classp) {
     });
 }
 
+namespace {
+// A class, as a vertex of the graph whose strongly connected components are the classes whose
+// objects reach objects of them (see RandDispatch::findSelfReaching).
+class RandDispatchVertex final : public V3GraphVertex {
+    VL_RTTI_IMPL(RandDispatchVertex, V3GraphVertex)
+    const AstClass* const m_classp;  // The class
+
+public:
+    RandDispatchVertex(V3Graph* const graphp, const AstClass* const classp)
+        : V3GraphVertex{graphp}
+        , m_classp{classp} {}
+    std::string name() const override VL_MT_STABLE { return m_classp->name(); }
+};
+}  // namespace
+
+void RandDispatch::findSelfReaching(const std::vector<const AstClass*>& classps,
+                                    const HandleClassMap& handleClassps) {
+    // An edge from each class to the class of each of its rand class handles, declared or
+    // inherited: a class in a cycle has objects reaching objects of it by the handles' classes.
+    // With an edge also from each class to the classes derived from it, as a handle of a class
+    // may hold an object of a derived class, a class in a cycle may have objects reaching
+    // objects of it through objects of derived classes.
+    for (const bool derived : {false, true}) {
+        V3Graph graph;
+        std::unordered_map<const AstClass*, RandDispatchVertex*> vertexps;
+        for (const AstClass* const classp : classps) {
+            vertexps.emplace(classp, new RandDispatchVertex{&graph, classp});
+        }
+        const auto addEdge = [&](RandDispatchVertex* const fromp, const AstClass* const toClassp) {
+            const auto it = vertexps.find(toClassp);
+            UASSERT_OBJ(it != vertexps.end(), toClassp,
+                        "Class missing from the netlist's classes");
+            new V3GraphEdge{&graph, fromp, it->second, 1};
+        };
+        for (const AstClass* const classp : classps) {
+            RandDispatchVertex* const fromp = vertexps.at(classp);
+            for (const AstClass* const toClassp : handleClassps.at(classp)) {
+                addEdge(fromp, toClassp);
+            }
+            if (!derived) continue;
+            const auto it = m_derivedps.find(classp);
+            if (it == m_derivedps.end()) continue;
+            for (const AstClass* const derivedp : it->second) addEdge(fromp, derivedp);
+        }
+        graph.stronglyConnected(&V3GraphEdge::followAlwaysTrue);
+        for (const auto& pair : vertexps) {
+            if (!pair.second->color()) continue;
+            (derived ? m_reachingps : m_selfReachingps).emplace(pair.first);
+        }
+    }
+}
+
+const std::vector<const AstClass*>& RandDispatch::handleClasses(const AstClass* classp,
+                                                                HandleClassMap& handleClassps) {
+    const auto found = handleClassps.find(classp);
+    if (found != handleClassps.end()) return found->second;
+    // Those of its base class, and of the rand class handles it declares, each once
+    std::vector<const AstClass*> toClassps;
+    std::unordered_set<const AstClass*> seenps;
+    for (const AstClassExtends* extp = classp->extendsp(); extp;
+         extp = VN_AS(extp->nextp(), ClassExtends)) {
+        for (const AstClass* const toClassp : handleClasses(extp->classp(), handleClassps)) {
+            if (seenps.emplace(toClassp).second) toClassps.push_back(toClassp);
+        }
+    }
+    for (const AstNode* itemp = classp->membersp(); itemp; itemp = itemp->nextp()) {
+        const AstVar* const varp = VN_CAST(itemp, Var);
+        const AstClass* const toClassp = varp ? randHandleClassp(varp) : nullptr;
+        if (toClassp && seenps.emplace(toClassp).second) toClassps.push_back(toClassp);
+    }
+    return handleClassps.emplace(classp, std::move(toClassps)).first->second;
+}
+
 void RandDispatch::addDispatchBases(const AstClass* classp,
                                     std::unordered_set<const AstClass*>& basesr) {
     const AstClassExtends* const extendsp = classp->extendsp();
@@ -339,13 +427,12 @@ void RandDispatch::mergePending() {
     const AstClass* const classp = m_pending.back();
     m_pending.pop_back();
     for (const AstClass* const derivedp : m_derivedps[classp]) addMerged(derivedp);
-    classp->existsMember([&](const AstClass*, const AstVar* varp) {
-        if (const AstClass* const handleClassp = randHandleClassp(varp)) addMerged(handleClassp);
-        return false;
-    });
+    for (const AstClass* const handleClassp : handleClasses(classp, m_handleClassps)) {
+        addMerged(handleClassp);
+    }
 }
 
-bool RandDispatch::isMergeable(const AstClass* classp) {
+const char* RandDispatch::unmergeableWhy(const AstClass* classp) {
     // SMT symbols the constraints may use, which an SMT let binding of the name of a variable
     // of a merged object would hide (see VlRandomizer::merge_nested)
     static const std::unordered_set<std::string> s_smtSymbols{
@@ -366,23 +453,28 @@ bool RandDispatch::isMergeable(const AstClass* classp) {
                    || methodp->method() == VCMethod::ASSOC_SIZE;
         });
     });
-    if (sizes) return false;
+    if (sizes) return "constrains the size of an array";
     // Nor arrays of class handles, whose objects' constraints are cloned into each class
     // randomizing them, not set up by the class holding the array
-    return !classp->existsMember([](const AstClass*, const AstVar* varp) {
+    const bool handleArray = classp->existsMember([](const AstClass*, const AstVar* varp) {
         if (!varp->rand().isRandomizable()) return false;
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
-        const bool handleArray
-            = dtypep->isNonPackedArray() && VN_IS(dtypep->subDTypep()->skipRefp(), ClassRefDType);
-        // Nor the symbols of SMT indexed literals, as bv0 of (_ bv0 7), which a let binding
-        // of the same name makes invalid
+        return dtypep->isNonPackedArray() && VN_IS(dtypep->subDTypep()->skipRefp(), ClassRefDType);
+    });
+    if (handleArray) return "has a rand array of class handles";
+    // Nor the symbols of SMT, as of indexed literals, bv0 of (_ bv0 7), which a let binding of
+    // the same name makes invalid
+    const bool smtName = classp->existsMember([](const AstClass*, const AstVar* varp) {
+        if (!varp->rand().isRandomizable()) return false;
         const std::string& name = varp->name();
         const bool indexSymbol = name.size() > 2 && name.compare(0, 2, "bv") == 0
                                  && std::all_of(name.begin() + 2, name.end(), [](char c) {
                                         return std::isdigit(static_cast<unsigned char>(c));
                                     });
-        return handleArray || indexSymbol || s_smtSymbols.count(name);
+        return indexSymbol || s_smtSymbols.count(name);
     });
+    if (smtName) return "has a rand variable named as an SMT-LIB symbol";
+    return nullptr;
 }
 
 std::unordered_set<const AstClass*>
@@ -397,37 +489,89 @@ RandDispatch::RandDispatch(AstNetlist* netlistp) {
     // A class whose objects may be of a derived class declaring constraints or rand class
     // handles needs the object's own constraints, so its handles dispatch
     std::unordered_set<const AstClass*> candidateps;
+    std::vector<const AstClass*> classps;
     netlistp->foreach([&](const AstClass* classp) {
+        classps.push_back(classp);
         if (declaresDispatch(classp)) addDispatchBases(classp, candidateps);
         if (classp->extendsp()) m_derivedps[classp->extendsp()->classp()].push_back(classp);
     });
+    // So does a class whose objects reach objects of it through rand class handles, as the
+    // objects a solve reaches are not bounded by the classes (IEEE 1800-2023 18.5.12)
+    for (const AstClass* const classp : classps) handleClasses(classp, m_handleClassps);
+    findSelfReaching(classps, m_handleClassps);
+    for (const AstClass* const classp : classps) {
+        if (m_selfReachingps.count(classp)) candidateps.insert(classp);
+    }
     // Merged: the dispatching classes, their derived classes, and the classes of their rand
-    // class handles, and so on; unless one of those cannot be merged
-    for (const AstClass* const classp : candidateps) {
-        const std::unordered_set<const AstClass*> closureps = mergedClosure({classp});
-        if (std::all_of(closureps.begin(), closureps.end(), isMergeable)) {
-            m_dispatchps.insert(classp);
+    // class handles, and so on (mergedClosure); unless one of those cannot be merged. So a
+    // candidate dispatches unless it reaches a class that cannot be merged by those relations,
+    // found for all classes by one walk back from such classes, linear in the classes and
+    // their relations; also for the candidates addDispatch gives later.
+    std::unordered_map<const AstClass*, std::vector<const AstClass*>> fromps;
+    std::vector<const AstClass*> unmergeableps;
+    for (const AstClass* const classp : classps) {
+        if (const char* const whyp = unmergeableWhy(classp)) {
+            unmergeableps.push_back(classp);
+            m_unmergedps.emplace(classp, std::make_pair(classp, whyp));
+        }
+        const auto it = m_derivedps.find(classp);
+        if (it != m_derivedps.end()) {
+            for (const AstClass* const derivedp : it->second) fromps[derivedp].push_back(classp);
+        }
+        for (const AstClass* const toClassp : m_handleClassps.at(classp)) {
+            fromps[toClassp].push_back(classp);
         }
     }
+    while (!unmergeableps.empty()) {
+        const AstClass* const classp = unmergeableps.back();
+        unmergeableps.pop_back();
+        const auto it = fromps.find(classp);
+        if (it == fromps.end()) continue;
+        const auto reached = m_unmergedps.at(classp);
+        for (const AstClass* const fromp : it->second) {
+            if (m_unmergedps.emplace(fromp, reached).second) unmergeableps.push_back(fromp);
+        }
+    }
+    for (const AstClass* const classp : candidateps) {
+        if (!m_unmergedps.count(classp)) m_dispatchps.insert(classp);
+    }
     m_mergedps = mergedClosure(m_dispatchps);
+    findKeyed();
+    m_handleClassps.clear();
 }
 
 std::vector<const AstClass*>
 RandDispatch::addDispatch(const std::vector<const AstClass*>& classps) {
-    // The closure of each is checked apart, so that one that cannot be merged keeps no other
-    // from being merged: quadratic in the classes given, those reached along many paths
+    // Each dispatches unless its closure reaches a class that cannot be merged, found for all
+    // classes by one walk (see the constructor), so one that cannot be merged keeps no other
+    // from being merged
     std::vector<const AstClass*> addedps;
-    const std::unordered_set<const AstClass*> mergedps = std::move(m_mergedps);
     for (const AstClass* const classp : classps) {
-        if (m_dispatchps.count(classp)) continue;
-        const std::unordered_set<const AstClass*> closureps = mergedClosure({classp});
-        if (std::all_of(closureps.begin(), closureps.end(), isMergeable)) {
-            m_dispatchps.insert(classp);
-            addedps.push_back(classp);
-        }
+        if (m_dispatchps.count(classp) || m_unmergedps.count(classp)) continue;
+        m_dispatchps.insert(classp);
+        addedps.push_back(classp);
     }
-    m_mergedps = addedps.empty() ? mergedps : mergedClosure(m_dispatchps);
+    if (!addedps.empty()) {
+        m_mergedps = mergedClosure(m_dispatchps);
+        findKeyed();
+    }
     return addedps;
+}
+
+void RandDispatch::findKeyed() {
+    // Those a dispatching class whose objects reach objects of it by its handles' classes
+    // merges, and the merged classes whose objects may reach objects of them, also through
+    // objects of derived classes
+    std::unordered_set<const AstClass*> seedps;
+    for (const AstClass* const classp : m_dispatchps) {
+        if (m_selfReachingps.count(classp)) seedps.insert(classp);
+    }
+    std::unordered_set<const AstClass*> mergedps = std::move(m_mergedps);
+    m_keyedps = mergedClosure(seedps);
+    m_mergedps = std::move(mergedps);
+    for (const AstClass* const classp : m_reachingps) {
+        if (m_mergedps.count(classp)) m_keyedps.insert(classp);
+    }
 }
 
 void RandDispatch::addDerived(const AstClass* classp,
@@ -641,6 +785,15 @@ void RandDispatch::findJointSolves(AstNetlist* netlistp) {
         }
         m_jointps.emplace(classp, std::move(memberps));
     });
+}
+
+std::string RandDispatch::unmergedWhy(const AstClass* classp) const {
+    const auto it = m_unmergedps.find(classp);
+    if (it == m_unmergedps.end()) return "";
+    const AstClass* const reachedp = it->second.first;
+    if (reachedp == classp) return std::string{"as the class "} + it->second.second;
+    return "as the class reaches objects of class " + reachedp->prettyNameQ() + ", which "
+           + it->second.second;
 }
 
 std::vector<std::vector<AstVar*>> RandDispatch::mergedPaths(AstClass* classp) const {
