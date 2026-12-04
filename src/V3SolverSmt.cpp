@@ -16129,6 +16129,15 @@ class SolverSmtLowering final : public V3SolverLowering {
     // A non-rand value can never be re-drawn; a non-rand owner level is skipped.
     AstNodeExpr* newVarGate(AstVar* varp, const AstMemberRef* memberRefp, bool ownerLevel,
                             AstVar* randModeVarp, FileLine* fl) {
+        // The sizes of the elements of an array are drawn as the array is, and the size of an
+        // array the solve sizes is drawn, with its array (IEEE 1800-2023 18.5.3)
+        const auto elemIt = m_elemSizesVars.arrays.find(varp);
+        if (elemIt != m_elemSizesVars.arrays.end()) {
+            const ElemSizeArray& arr = elemIt->second;
+            return newVarGate(arr.arrVarp, arr.mselp ? arr.mselp : memberRefp, ownerLevel,
+                              randModeVarp, fl);
+        }
+        if (varp->isRandSizeVar()) return new AstConst{fl, AstConst::BitTrue{}};
         if (!isSolvedVar(varp)) return new AstConst{fl, AstConst::BitTrue{}, ownerLevel};
         const RandomizeMode rmode = {.asUQuad = varp->user1()};
         if (!rmode.usesMode) return new AstConst{fl, AstConst::BitTrue{}};
