@@ -2392,6 +2392,10 @@ module t;
       a = '0;
       set4s(a[1+:6]);
       `checkh(a, 8'h76);
+      // Into a wider unsigned variable, extended as the formal is signed
+      a = '0;
+      set4s(a);
+      `checkh(a, 8'hfb);
       // verilator lint_on SELRANGE
       // verilator lint_on WIDTH
     end
