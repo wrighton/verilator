@@ -387,7 +387,8 @@ public:
     }
     // Solver variable name for a constrained dynamic or queue size. VlRandomizer::sizeVarp()
     // in verilated_random.cpp looks it up to pin the array by element between solve-before
-    // phases; keep the two the same (t_constraint_solve_before_array_pins checks it).
+    // phases, and func_round_next to pin an array argument of a function; keep them the same
+    // (t_constraint_solve_before_array_pins checks it).
     static std::string sizeVarName(const AstVar* const varp) {
         return "__V" + smtSymbol(varp->name()) + "_size";
     }
@@ -3561,6 +3562,17 @@ private:
         return retExprp;
     }
 
+    // Whether a random variable of dtypep can be solved before a call it is an argument of: an
+    // integral one, or an array of them, which a round pins element by element. Only the
+    // outermost dimension may have a size the solve chooses, which the round pins too.
+    static bool isFuncArgDType(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)) {
+            dtypep = dtypep->subDTypep()->skipRefp();
+        }
+        while (VN_IS(dtypep, UnpackArrayDType)) dtypep = dtypep->subDTypep()->skipRefp();
+        return dtypep->isIntegralOrPacked();
+    }
     // Register the random variables in a function call's arguments, false if unsupported
     bool addFuncArgVars(const AstNodeFTaskRef* nodep) {
         std::vector<AstNodeExpr*> leafps;
@@ -3579,8 +3591,9 @@ private:
                 random &= selp->varp()->rand().isRandomizable();
             }
             if (!random) return;
-            // Only an integral variable can be solved on its own before the call
-            supported &= leafp->dtypep()->skipRefp()->isIntegralOrPacked();
+            // Only an integral variable, or an array of integral elements, can be solved on its
+            // own before the call
+            supported &= isFuncArgDType(leafp->dtypep());
             leafps.push_back(leafp);
         });
         if (!supported) return false;
@@ -11323,7 +11336,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         sizeVarp->setRandSizeVar();
         return sizeVarp;
     }
-    // Get or create the size variable of an array sized through a member select
+    // Get or create the size variable of an array sized through a member select, whose name
+    // func_round_next in verilated_random.cpp also builds, to pin an array argument
     AstVar* createOrGetMemberSizeVar(AstVar* const arrVarp, FileLine* const fl,
                                      AstNodeDType* const signed32DTypep) {
         // Separate from the array's direct size variable (createOrGetSizeVar), which is
