@@ -94,8 +94,8 @@ class G;
   constraint gc {o.g < 5;}
 endclass
 
-// Rand members reached only through a NON-rand struct member: only the
-// referenced leaf is solved.
+// Rand members reached only through a NON-rand struct member, of a struct with a
+// rand member: state, as the member holding them is not random (IEEE 1800-2023 18.4)
 typedef struct {
   rand bit [3:0] kv;  // unreferenced: must keep its value
   rand bit [3:0] rv;  // referenced
@@ -111,6 +111,7 @@ class H;
   constraint hc {o.sub.rv < 5;}
   function new();
     o.sub.kv = 4'hC;
+    o.sub.rv = 4'h3;
   endfunction
 endclass
 
@@ -239,7 +240,7 @@ module t_constraint_struct_unref;
       e1id[g.o.es[1].f]++;
       randomize_result = h.randomize();
       `checkd(randomize_result, 1);
-      `checkd((h.o.sub.rv < 5), 1'b1);
+      `checkd(h.o.sub.rv, 4'h3);
       `checkd(h.o.sub.kv, 4'hC);
       hid[h.o.hv]++;
       randomize_result = iarr.randomize();
