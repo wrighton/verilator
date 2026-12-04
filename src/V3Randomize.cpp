@@ -6906,7 +6906,11 @@ class RandomizeVisitor final : public VNVisitor {
     // members of its objects, randomized further after it (see addSolvedElems): of a class in a
     // cycle of rand handles, or of a class holding arrays of handles itself
     bool hasSolvedElems(const AstVar* const memberVarp) {
-        if (!memberVarp->user3() || !RandomizeUtil::isClassHandleArray(memberVarp)) return false;
+        if (!RandomizeUtil::isClassHandleArray(memberVarp)) return false;
+        // Also one that only the constraints of an object holding objects of the class read
+        if (!memberVarp->user3() && !m_solverp->constraintReadps().count(memberVarp)) {
+            return false;
+        }
         AstClass* const elemClassp = handleArrayClassp(memberVarp);
         return classInRandHandleCycle(elemClassp)
                || elemClassp->existsMember([&](const AstClass*, const AstVar* varp) {
@@ -6928,7 +6932,7 @@ class RandomizeVisitor final : public VNVisitor {
                                                                    NOCB_RANDOMIZE_FUNC_NAME)
                                    : getCreateSolvedElemsFunc(elemClassp);
         AstVarRef* const refp = new AstVarRef{fl, ownerClassp, memberVarp, VAccess::WRITE};
-        AstNodeStmt* const loopp = createArrayForeachLoop(
+        AstNodeStmt* loopp = createArrayForeachLoop(
             fl, memberVarp->dtypep()->skipRefp(), refp,
             [&](AstNodeExpr* elemp) {
                 AstMethodCall* const callp
@@ -6942,6 +6946,16 @@ class RandomizeVisitor final : public VNVisitor {
             },
             elemModeVarp(memberVarp));
         if (!refp->backp()) VL_DO_DANGLING(refp->deleteTree(), refp);
+        // Objects of a cycle that its own randomization walks, for the post-randomize phase,
+        // which takes them as that walk keeps them (see m_walkedVarps)
+        if (!memberVarp->user3() && classInRandHandleCycle(elemClassp)
+            && isRandTarget(elemClassp)) {
+            AstVar* const walkedVarp = getCreateWalkedVarp(ownerClassp, memberVarp);
+            loopp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                new AstAssign{fl, new AstVarRef{fl, ownerClassp, walkedVarp, VAccess::WRITE},
+                              new AstVarRef{fl, ownerClassp, memberVarp, VAccess::READ}},
+                loopp);
+        }
         funcp->addStmtsp(wrapIfRandMode(classp, memberVarp, loopp));
     }
     // Randomize the rand members of the objects of the array of handles memberVarp of classp
@@ -6958,7 +6972,7 @@ class RandomizeVisitor final : public VNVisitor {
             fl, memberVarp->dtypep()->skipRefp(), refp,
             [&](AstNodeExpr* elemp) {
                 AstNodeStmt* stmtsp = nullptr;
-                elemClassp->foreachMember([&](AstClass*, AstVar* const elemMemberp) {
+                elemClassp->foreachMember([&](AstClass* ownerClassp, AstVar* const elemMemberp) {
                     if (!elemMemberp->rand().isRandomizable()) return;
                     if (elemMemberp->lifetime().isStatic()) return;
                     const AstNodeDType* const dtypep = elemMemberp->dtypep()->skipRefp();
@@ -6974,6 +6988,22 @@ class RandomizeVisitor final : public VNVisitor {
                     AstNodeStmt* stmtp = newRandStmtsp(fl, memberRefp, nullptr, funcp->fvarp());
                     if (!memberRefp->backp()) VL_DO_DANGLING(memberRefp->deleteTree(), memberRefp);
                     if (!stmtp) return;
+                    // The objects of an array of a cycle randomized, for the post-randomize
+                    // phase of the object holding it, as its own randomization keeps them (see
+                    // m_walkedVarps)
+                    if (RandomizeUtil::isClassHandleArray(elemMemberp)
+                        && classInRandHandleCycle(handleArrayClassp(elemMemberp))
+                        && isRandTarget(handleArrayClassp(elemMemberp))) {
+                        AstVar* const walkedVarp = getCreateWalkedVarp(ownerClassp, elemMemberp);
+                        AstMemberRef* const walkedRefp
+                            = new AstMemberRef{fl, elemp->cloneTree(false), walkedVarp};
+                        walkedRefp->access(VAccess::WRITE);
+                        stmtp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                            new AstAssign{
+                                fl, walkedRefp,
+                                new AstMemberRef{fl, elemp->cloneTree(false), elemMemberp}},
+                            stmtp);
+                    }
                     // As the member's rand_mode in the object, if it has one
                     const RandomizeMode rmode = {.asUQuad = elemMemberp->user1()};
                     if (rmode.usesMode) {
