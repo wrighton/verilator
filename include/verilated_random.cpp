@@ -1070,9 +1070,20 @@ static constexpr uint32_t spreadPauseMax = 1024;
 static VlSolverSession s_solverSession;
 
 std::atomic<uint64_t> VlRandomizeCall::s_calls{0};
-thread_local uint32_t VlRandomizeCall::s_depth = 0;
-thread_local uint64_t VlRandomizeCall::s_stamp = 0;
-thread_local bool VlRandomizeCall::s_memberCall = false;
+thread_local VlRandomizeCall::State VlRandomizeCall::s_st;
+thread_local std::vector<uint64_t> VlRandomizeCall::s_stamps;
+thread_local std::vector<VlRandomizeCall::Kept> VlRandomizeCall::s_kept;
+void VlRandomizeCall::restoreKept() VL_MT_SAFE {
+    // Those set by the call by user code returning: stamps increase, so those of calls by user
+    // code later than the call returned to, which a call by an object holding the object keeps
+    State& st = s_st;
+    while (!s_kept.empty() && s_kept.back().m_by > st.m_stamp) {
+        *s_kept.back().m_stampp = s_kept.back().m_stamp;
+        s_kept.pop_back();
+        --st.m_keptCount;
+    }
+}
+
 thread_local std::unordered_set<const void*>* VlRandomizeCall::s_reachedp = nullptr;
 thread_local bool VlRandomizeCall::s_reachedTwice = false;
 void VlRandomizeCall::reachBegin() VL_MT_SAFE {
@@ -1102,9 +1113,6 @@ void VlRandomizeCall::jointEnd(bool ok) VL_MT_SAFE {
     }
     frames.pop_back();
 }
-
-thread_local uint64_t VlRandomizeCall::s_userStamp = 0;
-thread_local std::vector<uint64_t> VlRandomizeCall::s_userStamps;
 void VlRandomizeCall::badMemberCall() VL_MT_SAFE {
     VL_FATAL_MT(__FILE__, __LINE__, "",
                 "Internal Error: randomize() entered with a member call flag left set");
