@@ -4981,13 +4981,17 @@ void VlRefList::takeSlots(VlRefList& from) {
 }
 
 void Verilated::streamCastError(const char* filename, int linenum, uint64_t bits,
-                                uint64_t unitBits) VL_MT_SAFE {
-    // Slowpath - Called only when the source of a bit-stream cast to a queue is not a whole
-    // number of its elements
+                                uint64_t unitBits, uint64_t sizeBits) VL_MT_SAFE {
+    // Slowpath - Called only when the source of a bit-stream cast to a queue or dynamic array is
+    // not a whole number of its elements, or if 'sizeBits', of one to a fixed-size type is not
+    // of its size
     const std::string msg
-        = "Bit-stream cast of " + std::to_string(bits) + " bits to a queue of "
-          + std::to_string(unitBits)
-          + "-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).";
+        = sizeBits ? "Bit-stream cast of " + std::to_string(bits) + " bits to a type of "
+                         + std::to_string(sizeBits)
+                         + " bits does not match its size (IEEE 1800-2023 6.24.3)."
+                   : "Bit-stream cast of " + std::to_string(bits)
+                         + " bits to a queue or dynamic array of " + std::to_string(unitBits)
+                         + "-bit elements is not a whole number of them (IEEE 1800-2023 6.24.3).";
     // An error, as $error reports one: counted, and stopping per +verilator+error+limit
     const std::string filenameStr{filename ? filename : ""};
     VerilatedThreadMsgQueue::post(VerilatedMsg{[=]() {  //

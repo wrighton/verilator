@@ -1435,20 +1435,24 @@ private:
     // A bit-stream cast, whose source must be a whole number of the target's elements, checked
     // at run time (IEEE 1800-2023 6.24.3)
     const bool m_castWhole;
+    // If nonzero, the size of the fixed-size type of a bit-stream cast, whose source must be of
+    // this many bits, checked at run time (IEEE 1800-2023 6.24.3)
+    const uint32_t m_castBits;
 
 public:
     // cppcheck-suppress constParameterPointer
     // cppcheck-suppress constParameterCallback
     AstCvtArrayToArray(FileLine* fl, AstNodeExpr* fromp, AstNodeDType* dtp, bool reverse,
                        uint32_t blockSize, int dstElementBits, int srcElementBits,
-                       bool unpack = false, bool castWhole = false)
+                       bool unpack = false, bool castWhole = false, uint32_t castBits = 0)
         : ASTGEN_SUPER_CvtArrayToArray(fl)
         , m_reverse{reverse}
         , m_blockSize{blockSize}
         , m_dstElementBits{dstElementBits}
         , m_srcElementBits{srcElementBits}
         , m_unpack{unpack}
-        , m_castWhole{castWhole} {
+        , m_castWhole{castWhole}
+        , m_castBits{castBits} {
         this->fromp(fromp);
         dtypeFrom(dtp);
     }
@@ -1458,21 +1462,23 @@ public:
         return reverse() == sp->reverse() && blockSize() == sp->blockSize()
                && dstElementBits() == sp->dstElementBits()
                && srcElementBits() == sp->srcElementBits() && unpack() == sp->unpack()
-               && castWhole() == sp->castWhole();
+               && castWhole() == sp->castWhole() && castBits() == sp->castBits();
     }
     void dump(std::ostream& str) const override;
     void dumpJson(std::ostream& str) const override;
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
-    bool isPure() override { return !castWhole(); }  // The check warns
-    bool isOutputter() override { return castWhole(); }  // The check warns
+    // A check reports an error
+    bool isPure() override { return !castWhole() && !castBits() && fromp()->isPure(); }
+    bool isOutputter() override { return castWhole() || castBits(); }
     bool reverse() const { return m_reverse; }
     uint32_t blockSize() const { return m_blockSize; }
     int dstElementBits() const { return m_dstElementBits; }
     int srcElementBits() const { return m_srcElementBits; }
     bool unpack() const { return m_unpack; }
     bool castWhole() const { return m_castWhole; }
+    uint32_t castBits() const { return m_castBits; }
 };
 class AstCvtArrayToPacked final : public AstNodeExpr {
     // Cast from dynamic queue data type to packed array
@@ -1496,6 +1502,7 @@ public:
     string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return true; }
+    bool isPure() override { return fromp()->isPure(); }
     int packedWidth() const { return m_packedWidth; }
 };
 class AstCvtArrayToString final : public AstNodeExpr {
