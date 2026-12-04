@@ -45,7 +45,7 @@ endclass
 // Sizes of elements of arrays of arrays the solve does not give
 class ElemSizes;
   rand bit [6:0] d3[][][];
-  rand bit [6:0] fx[3][];
+  rand bit [6:0] fx[1:3][];
   constraint c_deep {foreach (d3[i, j]) d3[i][j].size() < 4;}
   constraint c_of_arrays {foreach (d3[i]) d3[i].size() < 4;}
   constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
