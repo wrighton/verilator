@@ -4314,7 +4314,40 @@ class WidthVisitor final : public VNVisitor {
             }
             UINFOTREE(9, nodep, "", "CastDit");
             AstNodeDType* const toDtp = nodep->dtypep()->skipRefToEnump();
-            AstNodeDType* const fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
+            AstNodeDType* fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
+            // A dynamically sized destination of packed elements takes the bits of an unpacked
+            // array of other elements, and a fixed-size bit-stream type those of a dynamically
+            // sized one, left to right, index 0 at the MSBs, as of a right stream of it
+            // (IEEE 1800-2023 6.24.3)
+            const int toElemBits = dynamicCastElemBits(toDtp);
+            const bool toFixedBits
+                = toDtp->isIntegralOrPacked() && !toDtp->isString() && !toDtp->isDouble();
+            const bool toFixedAggregate
+                = toDtp->isStreamableFixedAggregate() && !toDtp->isIntegralOrPacked();
+            if (isUnpackedOfPacked(fromDtp)
+                && (toElemBits
+                        ? !AstNode::computeCastable(toDtp->subDTypep(), fromDtp->subDTypep(),
+                                                    nullptr)
+                               .isSameish()
+                        : (toFixedBits || toFixedAggregate) && fromDtp->isDynamicallySized())) {
+                FileLine* const flp = nodep->fromp()->fileline();
+                nodep->fromp(
+                    new AstStreamR{flp, nodep->fromp()->unlinkFrBack(), new AstConst{flp, 1}});
+                userIterateAndNext(nodep->fromp(), WidthVP{nullptr, PRELIM, STREAM_USE_CAST}.p());
+                fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
+            }
+            // Cast to an unpacked type through its bits
+            if (toFixedAggregate && isDynamicArrayStream(nodep->fromp())) {
+                FileLine* const flp = nodep->fromp()->fileline();
+                const int width = toDtp->widthStream();
+                AstNodeDType* const bitsDtp = nodep->findBitOrLogicDType(
+                    width, width, VSigning::UNSIGNED, toDtp->isFourstate());
+                AstCast* const bitsp = new AstCast{flp, nodep->fromp()->unlinkFrBack(), bitsDtp};
+                bitsp->dtypep(bitsDtp);
+                nodep->fromp(bitsp);
+                userIterateAndNext(nodep->fromp(), WidthVP{SELF, BOTH}.p());
+                fromDtp = nodep->fromp()->dtypep()->skipRefToEnump();
+            }
             // Packed values cast to byte arrays use the existing packed-to-array lowering.
             if (isByteArrayDType(toDtp, false) && fromDtp->isIntegralOrPacked()
                 && !VN_IS(nodep->fromp(), NodeStream)) {
@@ -4449,7 +4482,9 @@ class WidthVisitor final : public VNVisitor {
                        && !toDtp->subDTypep()->skipRefp()->isIntegralOrPacked()) {
                 // Can just remove cast, as only an equivalent queue or dynamic array is
                 // compatible here
-            } else if (VN_IS(toDtp, QueueDType)) {
+            } else if (VN_IS(toDtp, QueueDType)
+                       || (VN_IS(toDtp, DynArrayDType)
+                           && (VN_IS(fromDtp, BasicDType) || VN_IS(fromDtp, StreamDType)))) {
                 if (VN_IS(fromDtp, BasicDType)) {
                     checkCastWhole(nodep, fromDtp->width(), toDtp);
                     AstNodeExpr* fromp = nodep->fromp()->unlinkFrBack();
@@ -4465,8 +4500,7 @@ class WidthVisitor final : public VNVisitor {
                     if (AstNodeDType* const elemDtp = fromDtp->subDTypep()) {
                         srcElementBits = elemDtp->width();
                     }
-                    const AstQueueDType* const dstQueueDtp = VN_AS(toDtp, QueueDType);
-                    if (AstNodeDType* const elemDtp = dstQueueDtp->subDTypep()) {
+                    if (AstNodeDType* const elemDtp = toDtp->subDTypep()) {
                         dstElementBits = elemDtp->width();
                     }
                     newp = new AstCvtArrayToArray{nodep->fileline(),
@@ -4488,13 +4522,16 @@ class WidthVisitor final : public VNVisitor {
                                   << toDtp->prettyDTypeNameQ());
             }
             if (!newp) newp = nodep->fromp()->unlinkFrBack();
+            const bool toDynamicFromBits
+                = (VN_IS(toDtp, QueueDType) || VN_IS(toDtp, DynArrayDType))
+                  && (VN_IS(fromDtp, BasicDType) || VN_IS(fromDtp, StreamDType));
             if (toDtp->isAggregateType()
-                && (!VN_IS(toDtp, QueueDType) || VN_IS(fromDtp, QueueDType))
+                && (!VN_IS(toDtp, QueueDType) || VN_IS(fromDtp, QueueDType)) && !toDynamicFromBits
                 && newp->dtypep()->similarDType(toDtp)) {
                 // Replace now, as a parent may not width an aggregate operand as FINAL, e.g. a
-                // select of a queue. A cast to a queue from a stream or a vector is kept for
-                // the streaming checks, and one keeping its operand's type, e.g. a dynamic array
-                // from a queue, for its type.
+                // select of a queue. A cast to a dynamically sized array from a stream or a
+                // vector is kept for the streaming checks, and one keeping its operand's type,
+                // e.g. a dynamic array from a queue, for its type.
                 nodep->replaceWith(newp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
                 return;
@@ -4686,6 +4723,21 @@ class WidthVisitor final : public VNVisitor {
         }
         const AstNodeDType* const elemp = arrayp->subDTypep()->skipRefp();
         return elemp->isIntegralOrPacked() && elemp->width() == 8;
+    }
+    // The element width of a dynamic array or unbounded queue of packed elements, which a
+    // bit-stream cast sizes from its source (IEEE 1800-2023 6.24.3), else zero
+    static int dynamicCastElemBits(const AstNodeDType* const dtypep) {
+        const AstQueueDType* const queuep = VN_CAST(dtypep, QueueDType);
+        if (queuep && queuep->boundp()) return 0;
+        return dynamicStreamUnitBits(dtypep);
+    }
+    // A one-dimensional unpacked array, of any kind but associative, of packed elements
+    static bool isUnpackedOfPacked(const AstNodeDType* const dtypep) {
+        if (!VN_IS(dtypep, UnpackArrayDType) && !VN_IS(dtypep, DynArrayDType)
+            && !VN_IS(dtypep, QueueDType)) {
+            return false;
+        }
+        return dtypep->subDTypep()->skipRefp()->isIntegralOrPacked();
     }
     // An unpacked array, struct or union, which has a fixed size
     static bool isUnpackedArrayOrUOrStruct(const AstNodeDType* const dtypep) {
@@ -5357,14 +5409,22 @@ class WidthVisitor final : public VNVisitor {
     // packed into a packed type, as in a cast to it (IEEE 1800-2023 11.4.14.3)
     void castDynamicStream(AstNodeStream* const streamp, AstNodeDType* const toDtp) {
         AstNodeExpr* srcp = streamp->lhsp()->unlinkFrBack();
-        if (VN_IS(streamp, StreamL)) {
-            // Reverse the blocks of bits before packing them left-justified
-            AstNodeDType* const arrayDtp = srcp->dtypep()->skipRefp();
-            const int elementBits = arrayDtp->subDTypep()->width();
-            const uint32_t blockSize = VN_AS(streamp->rhsp(), Const)->toUInt();
-            srcp = new AstCvtArrayToArray{srcp->fileline(), srcp,        arrayDtp,   true,
-                                          blockSize,        elementBits, elementBits};
-        }
+        // Reverse the blocks of bits of a left stream before packing them left-justified, and
+        // check the bits are the destination's (IEEE 1800-2023 6.24.3)
+        AstNodeDType* const arrayDtp = srcp->dtypep()->skipRefp();
+        const int elementBits = arrayDtp->subDTypep()->width();
+        const bool reverse = VN_IS(streamp, StreamL);
+        const uint32_t blockSize = reverse ? VN_AS(streamp->rhsp(), Const)->toUInt() : 1;
+        srcp = new AstCvtArrayToArray{srcp->fileline(),
+                                      srcp,
+                                      arrayDtp,
+                                      reverse,
+                                      blockSize,
+                                      elementBits,
+                                      elementBits,
+                                      false,
+                                      false,
+                                      static_cast<uint32_t>(toDtp->width())};
         AstNodeExpr* const packp = new AstCvtArrayToPacked{srcp->fileline(), srcp, toDtp};
         packp->didWidth(true);
         streamp->replaceWith(packp);

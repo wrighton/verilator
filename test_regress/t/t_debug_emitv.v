@@ -504,6 +504,7 @@ module t (/*AUTOARG*/
     i = {>>{q}};  // AstStreamCheck of a queue streamed into a fixed-size target
     {>>{q}} = 40'h0;  // AstStreamCheck of a source that is not a whole number of elements
     q24 = b24_q_t'({>>{q}});  // AstCvtArrayToArray of a checked bit-stream cast
+    i = int'({>>{q}});  // AstCvtArrayToArray of a checked bit-stream cast to a fixed size
 
     $display("%g", $log10(r));
     $display("%g", $ln(r));
