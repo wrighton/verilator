@@ -20496,6 +20496,10 @@ public:
                 randomizep->addDeclsp(sizeVarp);
                 argVarp->user4p(sizeVarp);
                 treep->addNext(createSizeGteZeroConstraint(fl, sizeVarp));
+                if (AstNodeConstraintItem* const boundp
+                    = newQueueBoundConstraintp(fl, argVarp, sizeVarp)) {
+                    treep->addNext(boundp);
+                }
             }
             sizedArgs.insert(argVarp);
             AstVarRef* const sizeRefp = new AstVarRef{fl, sizeVarp, VAccess::READ};
