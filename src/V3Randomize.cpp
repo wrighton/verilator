@@ -5390,14 +5390,14 @@ class RandomizeVisitor final : public VNVisitor {
                 VL_RESTORER(m_elemPart);
                 m_elemPart = pre ? ElemPart::PRE : ElemPart::POST;
                 // Of a cycle, of the objects the walk randomized, see m_walkedVarps, whatever
-                // the modes are now, or where this object's constraints solve the array, its
-                // objects being randomized without their callbacks
+                // the modes are now, which the walk of each object holding the array records,
+                // or where this object's constraints solve the array, its objects being
+                // randomized without their callbacks
                 const auto it = pre ? m_walkedVarps.end() : m_walkedVarps.find(memberVarp);
                 AstVar* const walkedVarp = it == m_walkedVarps.end() ? nullptr : it->second;
-                if (!pre && !walkedVarp && !memberVarp->user3()
-                    && classInRandHandleCycle(handleArrayClassp(memberVarp))) {
-                    return;
-                }
+                UASSERT_OBJ(pre || walkedVarp || memberVarp->user3()
+                                || !classInRandHandleCycle(handleArrayClassp(memberVarp)),
+                            memberVarp, "Array of a cycle with no record of its walk");
                 AstNodeStmt* stmtp;
                 if (walkedVarp) {
                     // Each element the walk randomized, whatever its mode is now
@@ -5497,12 +5497,10 @@ class RandomizeVisitor final : public VNVisitor {
             secondPass = true;
             classp->foreachMember(addMemberPhase);
         }
+        // Before the statements reading them, which each member taking one added
         if (takesp) {
-            if (AstNode* const firstp = phaseTaskp->stmtsp()) {
-                firstp->addHereThisAsNext(takesp);
-            } else {
-                phaseTaskp->addStmtsp(takesp);
-            }
+            UASSERT_OBJ(phaseTaskp->stmtsp(), phaseTaskp, "Objects taken for no statement");
+            phaseTaskp->stmtsp()->addHereThisAsNext(takesp);
         }
         if (!pre) addPrePostCall(classp, phaseTaskp, cbName);
     }
@@ -6012,13 +6010,7 @@ class RandomizeVisitor final : public VNVisitor {
         AstNodeStmt* const bodyp
             = ftaskp->stmtsp() ? ftaskp->stmtsp()->unlinkFrBackWithNext() : nullptr;
         AstVar* takenVarp = guard.m_takenVarp;
-        if (guard.m_take && !takenVarp && guard.m_phase == OncePhase::NONE && !guard.m_enter) {
-            // Only takes the origin, which nothing reads, so it never stays set (see
-            // addOnceGuard)
-            ftaskp->addStmtsp(new AstCStmt{fl, "VlRandomizeCall::takeOrigin();"});
-        } else if (guard.m_take && !takenVarp) {
-            takenVarp = newCallOriginLocalp(fl, ftaskp);
-        }
+        if (guard.m_take && !takenVarp) takenVarp = newCallOriginLocalp(fl, ftaskp);
         if (takenVarp) {
             AstCExpr* const takep = new AstCExpr{
                 fl, "static_cast<uint8_t>(VlRandomizeCall::takeOrigin())", ORIGIN_WIDTH};
