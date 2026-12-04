@@ -1212,6 +1212,15 @@ void VlRandomVar::emitExtract(std::ostream& s, int i) const {
 void VlRandomVar::emitType(std::ostream& s) const { s << "(_ BitVec " << width() << ')'; }
 // A scalar var IS its only element, so "element j" is just the whole var.
 void VlRandomVar::emitElement(std::ostream& s, int /*j*/) const { s << ' ' << m_name; }
+// Of drawUnique, its only caller, which draws just the elements of arrays, each with a domain
+// registered of a foreach (V3SolverSmt newUniqueDomainp)
+// LCOV_EXCL_START
+const std::string& VlRandomVar::elementTerm(int /*j*/) const {
+    VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                "Internal: Element term of a variable not an array");
+    return m_name;
+}
+// LCOV_EXCL_STOP
 // Serialize the current runtime value as an SMT-LIB binary literal. Used by
 // randomize(null) to pin a var via `(assert (= var #b...))`. Binary (#b)
 // rather than hex (#x) sidesteps SMT-LIB's hex-width-multiple-of-4 rule.
@@ -6576,7 +6585,6 @@ size_t VlRandomizerState::drawUnique(VlRNG& rngr,
         if (widths && draw.count >= draw.elements.size()) draws.push_back(std::move(draw));
     }
     const size_t start = exprsr.size();
-    std::ostringstream os;
     for (const Draw& draw : draws) {
         // Distinct indices of the values, uniform: a partial shuffle of all of few values,
         // else draws again of an index drawn already
@@ -6608,13 +6616,15 @@ size_t VlRandomizerState::drawUnique(VlRNG& rngr,
                 index -= range.second - range.first + 1;
             }
             const VlRandomVar& var = *draw.elements[i].first;
-            os.str("");
-            os << "(__Vbv (= ";
-            var.emitElement(os, draw.elements[i].second);
-            os << " #b";
-            for (int b = var.width() - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
-            os << "))";
-            exprsr.push_back(os.str());
+            const std::string& term = var.elementTerm(draw.elements[i].second);
+            std::string pin;
+            pin.reserve(term.size() + var.width() + 16);
+            pin += "(__Vbv (= ";
+            pin += term;
+            pin += " #b";
+            for (int b = var.width() - 1; b >= 0; --b) pin += (value >> b) & 1 ? '1' : '0';
+            pin += "))";
+            exprsr.push_back(std::move(pin));
         }
     }
     return exprsr.size() - start;
