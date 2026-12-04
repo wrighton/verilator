@@ -65,6 +65,54 @@ class model3 #(
   endfunction
 endclass
 
+// A type default reading a default reading another parameter, as typed, and untyped with a type
+// default reading that type; and a type default reading another type default
+class model_t #(
+    int N = 2,
+    int B = N + 1,
+    type E = logic [B-1:0]
+);
+  typedef registry#(model_t#(N, B, E)) type_id;
+  function int width();
+    return $bits(E);
+  endfunction
+endclass
+class model_tu #(
+    N = 2,
+    B = N + 1,
+    type E = logic [B-1:0],
+    type F = E [1:0]
+);
+  typedef registry#(model_tu#(N, B, E, F)) type_id;
+  function int width();
+    return $bits(F);
+  endfunction
+endclass
+class model_tt #(
+    int N = 2,
+    type E = logic [N-1:0],
+    type F = E
+);
+  typedef registry#(model_tt#(N, E, F)) type_id;
+  function int width();
+    return $bits(F);
+  endfunction
+endclass
+
+// Circular defaults, not read by a type default, given the parameter starting the cycle
+class model_cyc #(
+    // verilator lint_off USEBEFOREDECL
+    int X = Y,
+    // verilator lint_on USEBEFOREDECL
+    int Y = X,
+    int N = 2,
+    type E = logic [N:0]
+);
+  function int width();
+    return $bits(E);
+  endfunction
+endclass
+
 // A constant default
 class model_const #(
     N = 2,
@@ -165,6 +213,24 @@ module chain3_mod #(
 endmodule
 // verilator lint_on WIDTHTRUNC
 
+// An interface type default reading a default reading another parameter, or another type
+// default, of instances giving a type the value of that default, and another
+interface tifc #(
+    parameter int N = 2,
+    parameter int B = N + 1,
+    parameter type E = logic [B-1:0],
+    parameter type F = E
+);
+  F f;
+endinterface
+
+// The same, below one giving no values
+module tifc_sub;
+  tifc #(.N(4)) ti_dflt ();
+  tifc #(.N(4), .E(logic [4:0])) ti_e ();
+  tifc #(.N(4), .F(logic [4:0])) ti_f ();
+endmodule
+
 module typed_mod #(
     parameter logic [7:0] N = 8'd3,
     parameter B = N,
@@ -176,7 +242,30 @@ module typed_mod #(
 endmodule
 // verilator lint_on WIDTHEXPAND
 
+// A type default reading a type parameter of the enclosing module
+module outer_mod #(
+    parameter type T = int
+);
+  class inner #(
+      int N = 1,
+      type U = T
+  );
+    static function int b();
+      return $bits(U) * 10 + N;
+    endfunction
+  endclass
+  function int r();
+    return inner#(3, byte)::b() * 1000 + inner#(2)::b();
+  endfunction
+endmodule
+
 module t;
+  tifc ti_d ();
+  tifc_sub ts ();
+  tifc #(.N(4)) ti_dflt ();
+  tifc #(.N(4), .E(logic [4:0])) ti_e ();
+  tifc #(.N(4), .F(logic [4:0])) ti_f ();
+  tifc #(.N(4), .E(logic [2:0])) ti_other ();
   chain3_mod #(.N(300)) c3_dflt ();
   chain3_mod #(.N(300), .C(301)) c3_pin ();
   chain3_mod #(.N(300), .C(301)) c3b_pin ();
@@ -197,8 +286,30 @@ module t;
   model #(4, 5'd5) e;
   model3 #(4) f;
   model_const #(4) g;
+  model_t mt_d;
+  model_t #(2, 3) mt_e;
+  model_t #(4) mt_a;
+  model_t #(4, 6) mt_c;
+  model_tu mtu_d;
+  model_tu #(4) mtu_a;
+  model_tt mtt_d;
+  model_tt #(4) mtt_a;
+  model_cyc #(.X(1)) mcyc;
+  outer_mod om ();
+  outer_mod #(.T(shortint)) om_s ();
 
   initial begin
+    virtual tifc #(.N(4)) vti;
+    vti = ti_dflt;
+    vti = ti_e;
+    vti = ti_f;
+    `checkd($bits(vti.f), 5);
+    `checkd($bits(ti_other.f), 3);
+    `checkd($bits(ti_d.f), 3);
+    vti = ts.ti_dflt;
+    vti = ts.ti_e;
+    vti = ts.ti_f;
+    `checkd($bits(vti.f), 5);
     a = model#(4)::type_id::create();
     `checkd(a.width(), 5);
     // The same specialization written with all its parameters
@@ -225,6 +336,23 @@ module t;
     `checkd(f.width(), 10);
     g = model_const#(4)::type_id::create();
     `checkd(g.width(), 3);
+    mt_d = model_t#()::type_id::create();
+    `checkd(mt_d.width(), 3);
+    mt_e = mt_d;
+    mt_a = model_t#(4)::type_id::create();
+    `checkd(mt_a.width(), 5);
+    mt_c = model_t#(4, 6)::type_id::create();
+    `checkd(mt_c.width(), 6);
+    mtu_d = model_tu#()::type_id::create();
+    `checkd(mtu_d.width(), 6);
+    mtu_a = model_tu#(4)::type_id::create();
+    `checkd(mtu_a.width(), 10);
+    mtt_d = model_tt#()::type_id::create();
+    `checkd(mtt_d.width(), 2);
+    mtt_a = model_tt#(4)::type_id::create();
+    `checkd(mtt_a.width(), 4);
+    mcyc = new;
+    `checkd(mcyc.width(), 3);
     `checkd(typed_n#(4)::width_bits(), 8);
     `checkd(typed_n#(4, 4)::width_bits(), 32);
     `checkd(typed_n2#(4, 4)::width_bits(), 32);
@@ -258,6 +386,8 @@ module t;
     `checkd(untyped_pin#(4, 4, 16'd2)::typed_bits(), 32);
     if (untyped_kind#(4, "ab")::type_name() != "bit[15:0]") `stop;
     if (untyped_kind#(4, 1.5)::type_name() != "real") `stop;
+    `checkd(om.r(), 83322);
+    `checkd(om_s.r(), 83162);
     $write("*-* All Finished *-*\n");
     $finish;
   end
