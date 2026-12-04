@@ -390,7 +390,8 @@ module t (
         expect_attempt(i, s, outcome, tick);
         if (tick > last || outcome == DISABLED) continue;
         if (outcome == FAIL) ++expFails;
-        else if (outcome == PASS || tick < VACUOUS_OFF_CYC) ++expPasses;
+        // A vacuous success runs the action if on when its attempt started (IEEE 1800-2023 20.11)
+        else if (outcome == PASS || s < VACUOUS_OFF_CYC) ++expPasses;
       end
       `checkd(passes[i], expPasses);
       `checkd(fails[i], expFails);
