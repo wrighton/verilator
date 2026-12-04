@@ -315,6 +315,8 @@ class ParamProcessor final {
     //   AstIfaceRefDType::user2()      // bool   True if visited
     //   AstClassRefDType::user2()      // bool   True if visited
     //   AstNodeModule:user4p() // AstNodeModule* Parametrized copy with default parameters
+    //   AstIfaceRefDType::user3p() // AstIfaceRefDType* The same reference in the copy of its
+    //                                  module in user3p, see recordOriginalIrefs
     const VNUser2InUse m_inuser2;
     const VNUser3InUse m_inuser3;
     const VNUser4InUse m_inuser4;
@@ -421,8 +423,6 @@ class ParamProcessor final {
         // Items each refers to directly
         std::unordered_map<const AstNode*, std::vector<AstNode*>> m_targets;
     };
-    // Interface references of modules keepOriginal kept a copy of, to those of the copy
-    std::unordered_map<const AstIfaceRefDType*, AstIfaceRefDType*> m_originalIrefs;
     // Instances of modules not visited yet whose constant defparams are registered for copies
     std::unordered_map<const AstNodeModule*, std::unordered_set<string>> m_copyDefparamScopes;
     // Module instance names a copy's specialization replaced, to restore after it
@@ -1579,9 +1579,8 @@ class ParamProcessor final {
             const AstIfaceRefDType* const portIrefp = it->first;
             AstIface* const pinIfacep = it->second;
             // Cloned from the copy keepOriginal kept, if any
-            const auto origIt = m_originalIrefs.find(portIrefp);
             const AstIfaceRefDType* const srcIrefp
-                = origIt == m_originalIrefs.end() ? portIrefp : origIt->second;
+                = portIrefp->user3p() ? VN_AS(portIrefp->user3p(), IfaceRefDType) : portIrefp;
             AstIfaceRefDType* const cloneIrefp = srcIrefp->clonep();
             UINFO(8, "     IfaceOld " << portIrefp);
             UINFO(8, "     IfaceTo  " << pinIfacep);
@@ -4592,10 +4591,11 @@ public:
         storeOriginalParams(origp);
         recordOriginalIrefs(modp);
     }
-    // Map the interface references of modp to those of the copy just made of it in user3p
+    // Link the interface references of modp to those of the copy just made of it in user3p. The
+    // link is kept on the reference, not keyed by its address, as a reference may be deleted and
+    // another made at its address.
     void recordOriginalIrefs(AstNodeModule* modp) {
-        modp->foreach(
-            [this](AstIfaceRefDType* irefp) { m_originalIrefs.emplace(irefp, irefp->clonep()); });
+        modp->foreach([](AstIfaceRefDType* irefp) { irefp->user3p(irefp->clonep()); });
     }
     // Register the values of the defparams of containerp, for its instance instanceName, if not
     // visited yet, so the copies of the instances they set get them. Not those evaluating items
