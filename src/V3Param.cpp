@@ -2046,10 +2046,15 @@ class ParamProcessor final {
         const auto* const exprClassRefp = VN_CAST(exprp, ClassRefDType);
         const auto* const origClassRefp = VN_CAST(origp, ClassRefDType);
         if (!exprClassRefp || !origClassRefp) return false;
-        // Fast path: check user4p link (set when template was deparameterized with defaults)
+        // Fast path: check user4p link (set when template was deparameterized with defaults),
+        // if the value is deparameterized, as else its class is the template, which may be the
+        // default specialization, whatever its parameters
         const AstNodeModule* const defaultClonep
             = VN_CAST(origClassRefp->classp()->user4p(), Class);
-        if (defaultClonep && defaultClonep == exprClassRefp->classp()) return true;
+        if (defaultClonep && !exprClassRefp->paramsp()
+            && defaultClonep == exprClassRefp->classp()) {
+            return true;
+        }
         // Slow path: deparameterize the default type and compare the result.
         // Different templates can never match; use origName() because exprp's
         // class may already be a specialization (clone) of the template.
@@ -2062,7 +2067,17 @@ class ParamProcessor final {
         AstClassRefDType* const origClonep = static_cast<AstClassRefDType*>(
             const_cast<AstClassRefDType*>(origClassRefp)->cloneTree(false));
         AstNodeModule* const resolvedModp = classRefDeparam(origClonep, origClassRefp->classp());
-        const bool match = resolvedModp && VN_CAST(resolvedModp, Class) == exprClassRefp->classp();
+        // The value too, if not yet deparameterized, as its class is then the template whatever
+        // its parameters
+        AstClassRefDType* const exprClonep
+            = exprClassRefp->paramsp()
+                  ? const_cast<AstClassRefDType*>(exprClassRefp)->cloneTree(false)
+                  : nullptr;
+        const AstNodeModule* const exprModp
+            = exprClonep ? classRefDeparam(exprClonep, exprClassRefp->classp())
+                         : exprClassRefp->classp();
+        const bool match = resolvedModp && VN_CAST(resolvedModp, Class) == exprModp;
+        if (exprClonep) VL_DO_DANGLING(exprClonep->deleteTree(), exprClonep);
         VL_DO_DANGLING(origClonep->deleteTree(), origClonep);
         m_defaultCloneInProgress.erase(origClassRefp->classp());
         return match;
