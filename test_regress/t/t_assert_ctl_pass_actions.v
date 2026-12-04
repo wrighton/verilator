@@ -316,8 +316,11 @@ module t;
     $assertcontrol(11, 1, 1);
     tick_and_check(2, 2, 0, 2, 3);
 
+    // An attempt keeps the action controls of its start tick (IEEE 1800-2023 20.11): the
+    // nonvacuous attempt of '1 |-> ##1 1' started before the PassOff passes after it, and the
+    // one started under it does not pass after the NonvacuousOn
     $assertcontrol(7, 1, 1);
-    tick_and_check(2, 2, 0, 2, 3);
+    tick_and_check(2, 3, 0, 2, 3);
 
     $assertcontrol(10, 1, 1);
     tick_and_check(2, 3, 0, 2, 4);
@@ -325,21 +328,22 @@ module t;
     $assertcontrol(6, 1, 1);
     tick_and_check(3, 4, 0, 3, 5);
 
+    // The attempt of '1 |-> ##1 0' started under the FailOff does not fail after the FailOn
     $assertcontrol(8, 1, 1);
-    tick_and_check(4, 5, 1, 4, 6);
+    tick_and_check(4, 5, 0, 4, 6);
 
     $assertvacuousoff;
-    tick_and_check(4, 6, 2, 4, 7);
+    tick_and_check(4, 6, 1, 4, 7);
     $assertpasson;
-    tick_and_check(5, 7, 3, 5, 8);
+    tick_and_check(5, 7, 2, 5, 8);
     $assertvacuousoff(0);
-    tick_and_check(5, 8, 4, 5, 9);
+    tick_and_check(5, 8, 3, 5, 9);
     $assertpasson(0);
-    tick_and_check(6, 9, 5, 6, 10);
+    tick_and_check(6, 9, 4, 6, 10);
     $assertvacuousoff(0, t);
-    tick_and_check(6, 10, 6, 6, 11);
+    tick_and_check(6, 10, 5, 6, 11);
     $assertpasson(0, t);
-    tick_and_check(7, 11, 7, 7, 12);
+    tick_and_check(7, 11, 6, 7, 12);
 
     // Exercise all 127 states of the maximal-length LFSR, and wrap around
     repeat (2 * 127) begin
