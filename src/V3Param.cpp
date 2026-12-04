@@ -2025,7 +2025,7 @@ class ParamProcessor final {
             V3Const::constifyParamsEdit(defaultPinp->exprp());
             if (const AstNodeDType* const typep
                 = VN_AS(defaultPinp->exprp(), NodeDType)->skipRefToNonRefp()) {
-                result = exprp->similarDType(typep);
+                result = exprp->matchingDType(typep);
             }
         }
         VL_DO_DANGLING(defaultPinp->deleteTree(), defaultPinp);
