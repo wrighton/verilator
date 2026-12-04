@@ -12853,10 +12853,12 @@ private:
                     if (arraySize > v3Global.opt.constraintArrayLimit()) {
                         nodep->v3warn(CONSTRAINTIGN,
                                       "Constraint array reduction ignored (array size "
-                                          + cvtToStr(arraySize)
-                                          + " exceeds --constraint-array-limit of "
-                                          + cvtToStr(v3Global.opt.constraintArrayLimit())
-                                          + "), treating as state");
+                                          << arraySize << " exceeds --constraint-array-limit of "
+                                          << v3Global.opt.constraintArrayLimit()
+                                          << "), treating as state, so randomize() fails unless "
+                                             "the array's values satisfy the constraint.\n"
+                                          << nodep->warnMore()
+                                          << "... Suggest raise --constraint-array-limit.");
                         nodep->user1(false);
                         if (editFormat(nodep)) return;
                         nodep->v3fatalSrc("Method not handled in constraints? " << nodep);
