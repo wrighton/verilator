@@ -101,9 +101,8 @@ public:
             if (domainp != prevDomainp) {
                 prevDomainp = domainp;
                 FileLine* const flp = m_trigVscp->fileline();
-                const std::set<uint32_t>& triggers = domainp->triggers();
                 AstTriggered* const condp
-                    = new AstTriggered{flp, m_trigVscp, {triggers.begin(), triggers.end()}};
+                    = new AstTriggered{flp, m_trigVscp, domainp->triggers().indices()};
                 currp = new AstIf{flp, condp};
                 stmtsp = AstNode::addNext(stmtsp, currp);
             }
