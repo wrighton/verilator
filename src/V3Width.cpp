@@ -12493,9 +12493,13 @@ class WidthVisitor final : public VNVisitor {
         visit(static_cast<AstNodeFTaskRef*>(nodep));
         if (nodep->taskp() && VN_IS(nodep->taskp(), Task)) {
             UASSERT_OBJ(m_vup, nodep, "Function reference where widthed expression expectation");
-            if (m_vup->prelim() && !VN_IS(nodep->backp(), StmtExpr))
+            if (m_vup->prelim() && !VN_IS(nodep->backp(), StmtExpr)) {
                 nodep->v3error(
                     "Cannot call a task/void-function as a function: " << nodep->prettyNameQ());
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
             nodep->dtypeSetVoid();
         } else {
             nodep->dtypeFrom(nodep->taskp());
