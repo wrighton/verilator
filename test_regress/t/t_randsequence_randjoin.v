@@ -102,6 +102,42 @@ module t;
       `check_range(diff, COUNT / 4, 7 * COUNT);
     end
 
+    // rand join weight given by an expression
+    begin : weight_expr
+      real w;
+      int one;
+      int interleaved[3];
+      string s;
+      w = 0.25;
+      one = 1;
+      for (int i = 0; i < COUNT; ++i) begin
+        s = "";
+        randsequence(main)
+          main: rand join (w * 2) jx jy;
+          jx: { s = {s, "x"}; } { s = {s, "x"}; };
+          jy: { s = {s, "y"}; } { s = {s, "y"}; };
+        endsequence
+        if (s != "xxyy" && s != "yyxx") ++interleaved[0];
+        s = "";
+        randsequence(main)
+          main: rand join (w - 0.25) jx jy;
+          jx: { s = {s, "x"}; } { s = {s, "x"}; };
+          jy: { s = {s, "y"}; } { s = {s, "y"}; };
+        endsequence
+        if (s != "xxyy" && s != "yyxx") ++interleaved[1];
+        s = "";
+        randsequence(main)
+          main: rand join (one - 1) jx jy;
+          jx: { s = {s, "x"}; } { s = {s, "x"}; };
+          jy: { s = {s, "y"}; } { s = {s, "y"}; };
+        endsequence
+        if (s != "xxyy" && s != "yyxx") ++interleaved[2];
+      end
+      `check_within_30_percent(interleaved[0], COUNT / 4);
+      `check_within_30_percent(interleaved[1], COUNT / 2);
+      `check_within_30_percent(interleaved[2], COUNT / 2);
+    end
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
