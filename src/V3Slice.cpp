@@ -58,7 +58,9 @@ class SliceVisitor final : public VNVisitor {
     V3SharedTmps m_tmps{"__Vslice", VVarType::MODULETEMP};  // Temporaries of impure operands
     VDouble0 m_statAssigns;  // Statistic tracking
     VDouble0 m_statSliceElementSkips;  // Statistic tracking
+    VDouble0 m_statRhsReadOnce;  // Statistic tracking
     V3SharedTmps m_cvtTmps{"__VsliceCvt", VVarType::MODULETEMP};  // Converted slice sources
+    V3SharedTmps m_rhsTmps{"__VsliceRhs", VVarType::BLOCKTEMP};  // Sources of split assignments
 
     // STATE - for current visit position (use VL_RESTORER)
     AstScope* m_scopep = nullptr;  // Current scope
@@ -235,6 +237,30 @@ class SliceVisitor final : public VNVisitor {
         });
     }
 
+    // Read the source of procedural assignment 'nodep', which is about to be split, once into a
+    // temporary, which the split then reads, when it is not repeatable or a blocking assignment
+    // waits for an intra-assignment timing control, which the temporary's assignment then waits
+    // for once, so the elements or members are all written together (IEEE 1800-2023 9.4.5). A
+    // continuous or forced source is not read once.
+    void readRhsOnce(AstNodeAssign* nodep) {
+        if (!VN_IS(nodep, Assign) && !VN_IS(nodep, AssignDly)) return;
+        const bool delayed = VN_IS(nodep, Assign) && nodep->timingControlp();
+        if (!delayed && nodep->rhsp()->isRepeatable()) return;
+        UASSERT_OBJ(m_scopep, nodep, "Not under scope");
+        FileLine* const flp = nodep->rhsp()->fileline();
+        AstVarScope* const vscp = m_rhsTmps.make(flp, m_scopep, nodep->rhsp()->dtypep());
+        AstAssign* const assignp = new AstAssign{
+            flp, new AstVarRef{flp, vscp, VAccess::WRITE}, nodep->rhsp()->unlinkFrBack(),
+            delayed ? nodep->timingControlp()->unlinkFrBack() : nullptr};
+        assignp->user1(true);  // Copied as a whole, not split
+        nodep->addHereThisAsNext(assignp);
+        nodep->rhsp(new AstVarRef{flp, vscp, VAccess::READ});
+        ++m_statRhsReadOnce;
+        VL_RESTORER(m_okConsArray);
+        m_okConsArray = true;
+        iterateChildren(assignp);
+    }
+
     bool assignOptimize(AstNodeAssign* nodep) {
         // Return true if did optimization
         AstNodeDType* const dtp = nodep->lhsp()->dtypep()->skipRefp();
@@ -324,6 +350,7 @@ class SliceVisitor final : public VNVisitor {
 
         UINFO(4, "Slice optimizing " << nodep);
         ++m_statAssigns;
+        readRhsOnce(nodep);
 
         // Left and right could have different ascending/descending range,
         // but #elements is common and all variables are realigned to start at zero
@@ -351,6 +378,7 @@ class SliceVisitor final : public VNVisitor {
         // Such an lvalue comes e.g. from an output port connection (IEEE 1800-2023 23.3.3)
         AstConsStruct* const consp = VN_CAST(nodep->lhsp(), ConsStruct);
         if (!consp) return false;
+        readRhsOnce(nodep);
         AstNodeAssign* newlistp = nullptr;
         for (AstConsStructItem* itemp = consp->itemsp(); itemp;
              itemp = VN_AS(itemp->nextp(), ConsStructItem)) {
@@ -539,6 +567,7 @@ public:
         V3Stats::addStat("Optimizations, Slice array assignments", m_statAssigns);
         V3Stats::addStat("Optimizations, Slice array skips due to size limit",
                          m_statSliceElementSkips);
+        V3Stats::addStat("Optimizations, Slice sources read once", m_statRhsReadOnce);
     }
 };
 
