@@ -60,7 +60,7 @@ module t;
   // Overlapping attempts
   assert property (@(posedge clk) e6 |-> ##[1:3] x6 [* 35])
   else ++fails[5];
-  // Too wide to count, so a miss of one candidate rejects (known limit)
+  // Too wide to count with a bit for each tick, see t_sequence_range_rep_queue
   assert property (@(posedge clk) b1 |-> ##[0:1] c0 [* 4095])
   else ++fails[6];
 
@@ -94,7 +94,7 @@ module t;
       `checkd(fails[4], 0);
       `checkd(fails[5], attemptFails());
       `checkd(fails[5] > 0, 1'b1);
-      `checkd(fails[6], 2);
+      `checkd(fails[6], 1);
       $write("*-* All Finished *-*\n");
       $finish;
     end
