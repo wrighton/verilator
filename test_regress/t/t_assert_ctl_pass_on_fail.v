@@ -46,7 +46,7 @@ module t (
   else end_fail++;
 
   // A sequence passing on every tick, with no failing attempt
-  wire always_true = ph <= 3;
+  wire always_true = cyc >= 0;
   int clean_pass = 0, clean_fail = 0;
   assert property (@(posedge clk) always_true ##1 always_true ##1 always_true) clean_pass++;
   else clean_fail++;
@@ -79,9 +79,11 @@ module t (
       `checkd(imp_fail, EPOCHS);
       `checkd(end_pass, 3 * EPOCHS);
       `checkd(end_fail, EPOCHS);
-      `checkd(clean_pass, 4 * EPOCHS);
+      // The attempts of the two ticks before the PassOn started with the pass action off,
+      // which they keep (IEEE 1800-2023 20.11)
+      `checkd(clean_pass, 4 * EPOCHS - 2);
       `checkd(clean_fail, 0);
-      `checkd(multi_pass, 4 * EPOCHS);
+      `checkd(multi_pass, 4 * EPOCHS - 2);
       $write("*-* All Finished *-*\n");
       $finish;
     end
