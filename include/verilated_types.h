@@ -721,8 +721,11 @@ class VlEvent final : public VlEventBase {
     // Bit 0: fired on this scheduling iteration. Other bits: stamp of the model evaluation it was
     // last fired in. The model increases the stamp by 2 at the start of each evaluation, so the
     // event is triggered until then, while its stamp is not less than the current one. Clearing
-    // visits no event, and a copy keeps the triggered state.
-    QData m_state = 0;
+    // visits no event, and a copy keeps the triggered state. MTasks running in parallel may
+    // fire, copy or read the triggered state of the same event, reached through class handles,
+    // all firing it with the same stamp, so those are relaxed atomic accesses. Only clearing and
+    // reading the fired bit happen in the serial scheduling steps alone.
+    alignas(8) QData m_state = 0;
     VlEventWaitLink* m_waitp = nullptr;  // Wait list of processes waiting, if any
 
 public:
@@ -732,12 +735,10 @@ public:
     // original, as a shallow copy of an object does (IEEE 1800-2023 8.12, 15.5.5), needs a
     // VlAssignableEvent.
     VlEvent(const VlEvent& other)
-        : m_state{other.m_state} {}
+        : m_state{VL_ATOMIC_LOAD_RELAXED(other.m_state)} {}
     VlEvent& operator=(const VlEvent& other) {
         // The wait list stays the event's own, as in a copy
-        VlEventWaitLink* const ownWaitp = m_waitp;
-        m_state = other.m_state;
-        m_waitp = ownWaitp;
+        VL_ATOMIC_STORE_RELAXED(m_state, VL_ATOMIC_LOAD_RELAXED(other.m_state));
         return *this;
     }
     ~VlEvent() override {
@@ -747,7 +748,7 @@ public:
     friend class VlAssignableEvent;
     // METHODS
     VL_ATTR_ALWINLINE void fire(QData evalStamp) override {
-        m_state = evalStamp | 1;
+        VL_ATOMIC_STORE_RELAXED(m_state, evalStamp | 1);
         if (VL_UNLIKELY(m_waitp)) m_waitp->notify();
     }
     /// Wait list of the timing scheduler that firing notifies, if any
@@ -755,7 +756,7 @@ public:
     void waitp(VlEventWaitLink* waitp) { m_waitp = waitp; }
     VL_ATTR_ALWINLINE bool isFired() const override { return m_state & 1; }
     VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return m_state >= evalStamp;
+        return VL_ATOMIC_LOAD_RELAXED(m_state) >= evalStamp;
     }
     VL_ATTR_ALWINLINE void clearFired() override { m_state &= ~static_cast<QData>(1); }
 };
@@ -771,7 +772,7 @@ public:
     VL_ATTR_ALWINLINE void fire(QData evalStamp) override { (*this)->fire(evalStamp); }
     VL_ATTR_ALWINLINE bool isFired() const override { return (*this)->m_state & 1; }
     VL_ATTR_ALWINLINE bool isTriggered(QData evalStamp) const override {
-        return (*this)->m_state >= evalStamp;
+        return (*this)->isTriggered(evalStamp);
     }
     VL_ATTR_ALWINLINE void clearFired() override { (*this)->m_state &= ~static_cast<QData>(1); }
 };
