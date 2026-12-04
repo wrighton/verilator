@@ -790,6 +790,11 @@ module t (/*AUTOARG*/
     join_none
   end
 
+  initial begin
+    string repl;
+    repl = {sum{"x"}};  // AstReplicateN
+  end
+
   program p_nested;
     initial $display("nested");
   endprogram

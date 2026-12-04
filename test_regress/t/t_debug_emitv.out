@@ -1673,6 +1673,13 @@ module t;
             join_none
         end
     end
+    initial begin
+        begin : unnamedblk8
+            string repl;
+            repl = /*CRESET*/;
+            repl = {sum{"x"}};
+        end
+    end
     /* generate */ begin : p_nested
         initial begin
             $display("nested");
