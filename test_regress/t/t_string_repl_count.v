@@ -28,12 +28,16 @@ module t (
   function automatic string rep70(logic signed [69:0] n);
     return {n{"ab"}};
   endfunction
+  function automatic string repe(longint n);
+    return {n{""}};
+  endfunction
   localparam string PAD_NEG = pad("SIZ", 5);
   localparam string PAD_POS = pad("SIZ", 13);
   localparam string REP_X = rep4(4'bx);
   localparam string REP_U = rep4(4'd9);
   localparam string REP_W_NEG = rep70(-70'sd1);
   localparam string REP_W_POS = rep70(70'sd3);
+  localparam string REP_E_HUGE = repe(64'h1_0000_0000);
   initial begin
     `checks(pad("SIZ", 5), "SIZ");
     `checks(pad("SIZ", 13), "SIZ   ");
@@ -43,6 +47,20 @@ module t (
     `checkd(REP_U.len(), 18);
     `checkd(REP_W_NEG.len(), 0);
     `checkd(REP_W_POS.len(), 6);
+    `checkd(REP_E_HUGE.len(), 0);
+  end
+
+  // An empty string by a count of 2**32 or more makes no copies when folded too
+  initial begin
+    logic [69:0] u;
+    string r;
+    r = {64'h1_0000_0000{""}};
+    `checkd(r.len(), 0);
+    r = {65'h1_0000_0000_0000_0000{""}};
+    `checkd(r.len(), 0);
+    u = 70'd1 << 32;
+    r = {u{""}};
+    `checkd(r.len(), 0);
   end
 
   int cyc = 0;
