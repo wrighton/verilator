@@ -1,0 +1,11 @@
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:286: Unsatisfied constraint: 'q == 4'd5;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:287: Unsatisfied constraint: 'q == 4'd6;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:323: Unsatisfied constraint: 'ba.size() == 2;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:324: Unsatisfied constraint: 'ba.size() == 3;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:80: Unsatisfied constraint: 'dd.size() == 2;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:416: Unsatisfied constraint: 'p.iq.size() == 1;'
+%Warning-UNSATCONSTR: t/t_randomize_with_derived_size.v:417: Unsatisfied constraint: 'p.iq.size() == 2;'
+%Warning: t/t_randomize_with_derived_size.v:424: randomize() returns 0: the constraints give 'free' 1048577 elements, over the 1048576 of +verilator+rand+array+max+<n>; constrain its size, or raise the limit.
+%Warning: t/t_randomize_with_derived_size.v:428: randomize() returns 0: the constraints give 'ba' 1048577 elements, over the 1048576 of +verilator+rand+array+max+<n>; constrain its size, or raise the limit.
+%Warning: t/t_randomize_with_derived_size.v:447: randomize() returns 0: the constraints give 'q' 1048577 elements, over the 1048576 of +verilator+rand+array+max+<n>; constrain its size, or raise the limit.
+*-* All Finished *-*
