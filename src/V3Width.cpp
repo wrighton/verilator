@@ -1289,7 +1289,7 @@ class WidthVisitor final : public VNVisitor {
             iterateCheckSizedSelf(nodep, "RHS", nodep->countp(), SELF, BOTH);
             V3Const::constifyParamsNoWarnEdit(nodep->countp());  // rhsp may change
 
-            int32_t times = 1;  // IEEE replicate value is integral
+            uint64_t times = 1;  // IEEE replicate value is integral
 
             const AstConst* const constp = VN_CAST(nodep->countp(), Const);
             if (constp) {
@@ -1298,8 +1298,10 @@ class WidthVisitor final : public VNVisitor {
                     nodep->v3error("Replication value of < 0 or X/Z not legal"
                                    " (IEEE 1800-2023 11.4.12.1): "
                                    << constp->prettyNameQ());
+                } else if (constp->num().mostSetBitP1() > 64) {
+                    times = std::numeric_limits<uint64_t>::max();  // Too wide, as reported below
                 } else {
-                    times = constp->toSInt();
+                    times = constp->toUQuad();
                 }
             }
 
@@ -1355,9 +1357,20 @@ class WidthVisitor final : public VNVisitor {
                                   " (IEEE 1800-2023 11.4.12.1)");
                     times = 1;  // Set to 1, so we can continue looking for errors
                 }
+                const int width = nodep->srcp()->width();
+                if (times > static_cast<uint64_t>(std::numeric_limits<int>::max()
+                                                  / std::max(width, 1))) {
+                    nodep->v3warn(E_UNSUPPORTED,
+                                  "Unsupported: Replication of "
+                                      << nodep->countp()->prettyNameQ() << " copies of " << width
+                                      << " bits, over the " << std::numeric_limits<int>::max()
+                                      << "-bit limit (IEEE 1800-2023 6.9.1)");
+                    times = 1;  // Set to 1, so we can continue looking for errors
+                }
                 nodep->dtypeSetBitOrLogicUnsized(
-                    (nodep->srcp()->width() * times), (nodep->srcp()->widthMin() * times),
-                    VSigning::UNSIGNED, nodep->srcp()->isFourstateOrNoDtype());
+                    width * static_cast<int>(times),
+                    nodep->srcp()->widthMin() * static_cast<int>(times), VSigning::UNSIGNED,
+                    nodep->srcp()->isFourstateOrNoDtype());
             }
         }
         if (m_vup->final()) {
