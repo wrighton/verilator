@@ -59,6 +59,23 @@ int main(int argc, char** argv) {
             return 1;
         }
     }
+    for (const size_t size : {16, 64, 256, 1024}) {
+        // A default that is a queue of queues, which already has a variable's default: its
+        // elements are not visited again. Those built here before it was set would take it.
+        VlQueue<VlQueue<Counted>> defaultq;
+        for (size_t i = 0; i < size; ++i) defaultq.push_back(VlQueue<Counted>{});
+        defaultq.atDefaultInit().atDefaultInit();
+        VlAssocArray<int, VlQueue<VlQueue<Counted>>> fromp{defaultq, {}};
+        fromp.atDefaultInit().atDefaultInit().atDefaultInit();
+        VlAssocArray<int, VlQueue<VlQueue<Counted>>> top;
+        top.atDefaultInit().atDefaultInit().atDefaultInit();
+        s_copies = 0;
+        top = std::move(fromp);
+        if (s_copies != 0) {
+            VL_PRINTF("%%Error: moving with a default of %zu queues visited them\n", size);
+            return 1;
+        }
+    }
     const std::unique_ptr<VM_PREFIX> topp{new VM_PREFIX{contextp.get()}};
     topp->eval();
     topp->final();
