@@ -2920,6 +2920,7 @@ void AstMemberDType::dump(std::ostream& str) const {
     Super::dump(str);
     if (isConstrainedRand()) str << " [CSRAND]";
     if (rand().isRandomizable()) str << " [" << rand() << "]";
+    if (solverId()) str << " solverId=" << solverId();
     if (lsb()) str << " lsb=" << lsb();
     str << " index=" << index();
     if (name() != "") str << " name=" << name();
@@ -2928,6 +2929,7 @@ void AstMemberDType::dump(std::ostream& str) const {
 void AstMemberDType::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isConstrainedRand);
     if (rand().isRandomizable()) dumpJsonStr(str, "rand", rand().ascii());
+    if (solverId()) dumpJsonStr(str, "solverId", std::to_string(solverId()));
     if (lsb() != 0) dumpJsonStr(str, "lsb", std::to_string(lsb()));
     dumpJsonNumFunc(str, index);
     dumpJsonStrFunc(str, name);

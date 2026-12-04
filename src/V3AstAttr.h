@@ -1129,6 +1129,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_KEEP_PRIOR,              "keep_prior",             false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_KEEP_SOLUTION,           "keep_solution",          false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_MARK_SCALAR,             "markScalar",             false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_NAME_MEMBER,             "name_member",            false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_NATIVE_BEGIN,            "native_begin",           false,  CLEAN,  false,      "mrrrrr") \
     macro(RANDOMIZER_NATIVE_ON,               "native_on",              false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_NATIVE_RANGE,            "native_range",           false,  CLEAN,  false,      "rrrr") \
