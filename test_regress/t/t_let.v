@@ -55,6 +55,8 @@ module t;
   // A typed formal of a struct type, with an actual of another type of the same size
   typedef struct {int a;} int_s_t;
   let Y(int_s_t a) = a.a;
+  // A typed formal of a dynamic array type, with an actual of another element type
+  let Z(da_t a) = a[0];
 
   ifc i_ifc ();
   virtual ifc vi;
@@ -90,6 +92,11 @@ module t;
       if (Q(str) != "hi!") $stop;
       if (Pkg::PT(x) !== 6'h25) $stop;
       if (Y(i) != -3) $stop;
+      begin
+        automatic byte b4[] = '{8'h01, 8'h02, 8'h03, 8'h04};
+        if (Z(b4) != 32'h01020304) $stop;
+        if (T(b4) != 1) $stop;
+      end
     end
     begin
       automatic arr_t arr = '{3, 4};
