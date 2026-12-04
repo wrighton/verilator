@@ -7,6 +7,7 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 // Inout arguments bound to elements of queues and associative arrays, whose select inserts
@@ -14,6 +15,7 @@
 
 class Holder;
   int q[$];
+  string s[$];
 endclass
 
 typedef struct {
@@ -39,6 +41,20 @@ module t;
     // verilator no_inline_task
 `endif
     v = v + n;
+  endtask
+
+  function automatic void app(inout string s);
+`ifdef TEST_NOINLINE
+    // verilator no_inline_task
+`endif
+    s = {s, "b"};
+  endfunction
+
+  task automatic put(output string s);
+`ifdef TEST_NOINLINE
+    // verilator no_inline_task
+`endif
+    s = "z";
   endtask
 
   initial begin
@@ -98,6 +114,33 @@ module t;
       f = '{3, 4};
       inc(f[1]);
       `checkh(f[1], 5);
+    end
+    begin
+      // String elements, whose actuals are converted to strings
+      string sq[$];
+      string sa[int];
+      string sw[*];
+      sq = '{"a"};
+      app(sq[0]);
+      `checks(sq[0], "ab");
+      app(sq[sq.size()]);
+      `checkh(sq.size(), 2);
+      `checks(sq[1], "b");
+      put(sq[0]);
+      `checks(sq[0], "z");
+      sa[3] = "x";
+      app(sa[3]);
+      `checks(sa[3], "xb");
+      app(sa[7]);
+      `checkh(sa.num(), 2);
+      `checks(sa[7], "b");
+      put(sa[3]);
+      `checks(sa[3], "z");
+      put(sw[5]);
+      `checks(sw[5], "z");
+      h.s = '{"h"};
+      app(h.s[0]);
+      `checks(h.s[0], "hb");
     end
     $write("*-* All Finished *-*\n");
     $finish;
