@@ -403,19 +403,33 @@ public:
     }
 
     // A variable's solver symbol: its name, renamed if it is a reserved word or a theory symbol,
-    // which a solver does not take as a declared name, even quoted. A user's name cannot start
+    // which a solver does not take as a declared name, even quoted, or a sort or literal head
+    // that --protect-ids keeps in solver text (see V3Randomize). A user's name cannot start
     // with "__V".
     static std::string smtSymbol(const std::string& name) {
         // SMT-LIB 2.6 reserved words (3.1), and the symbols of the Core, FixedSizeBitVectors and
-        // ArraysEx theories, the bv* operations below
+        // ArraysEx theories, the bv* operations below, and their sorts and conversions
         static const std::set<std::string> s_reserved{
-            "!",           "_",           "as",      "BINARY",   "DECIMAL",     "exists",
-            "forall",      "HEXADECIMAL", "let",     "match",    "NUMERAL",     "par",
-            "STRING",      "true",        "false",   "not",      "and",         "or",
-            "xor",         "=>",          "=",       "distinct", "ite",         "select",
-            "store",       "concat",      "extract", "repeat",   "zero_extend", "sign_extend",
-            "rotate_left", "rotate_right"};
-        return s_reserved.count(name) || isBvOperation(name) ? "__Vsmt_" + name : name;
+            "!",           "_",           "as",          "BINARY",
+            "DECIMAL",     "exists",      "forall",      "HEXADECIMAL",
+            "let",         "match",       "NUMERAL",     "par",
+            "STRING",      "true",        "false",       "not",
+            "and",         "or",          "xor",         "=>",
+            "=",           "distinct",    "ite",         "select",
+            "store",       "concat",      "extract",     "repeat",
+            "zero_extend", "sign_extend", "rotate_left", "rotate_right",
+            "Array",       "BitVec",      "Bool",        "Int",
+            "Real",        "assert",      "bv2nat",      "nat2bv",
+            "int2bv",      "bv2int"};
+        return s_reserved.count(name) || isBvOperation(name) || isBvLiteral(name)
+                   ? "__Vsmt_" + name
+                   : name;
+    }
+    // Whether a name is of the form of the head of a bit-vector literal, as bv5 of (_ bv5 8)
+    static bool isBvLiteral(const std::string& name) {
+        return name.size() > 2 && name.compare(0, 2, "bv") == 0
+               && std::all_of(name.begin() + 2, name.end(),
+                              [](char c) { return c >= '0' && c <= '9'; });
     }
     // Whether a name is of the form of a bit-vector operation, as bvadd
     static bool isBvOperation(const std::string& name) {
