@@ -2124,6 +2124,8 @@ class TristateVisitor final : public TristateBaseVisitor {
         bool elemZ = false;  // An element or member procedurally written with z, stored as x
         AstVar* renVarp = nullptr;  // Input __ren: enable of the net an input port connects to
         bool xrefRead = false;  // A port read through a hierarchical reference
+        bool drivenInside
+            = false;  // An unconnected input port its module drives, see readsConnectionEn
         bool xrefWritten = false;  // Written through a hierarchical reference
         bool caseEnBeforeGraph = false;  // A comparison requested an enable before graphing
         bool hierCaseEn = false;  // A hierarchical case comparison needs the resolved enable
@@ -2520,10 +2522,11 @@ class TristateVisitor final : public TristateBaseVisitor {
         return VN_IS(refp, VarRef) && readsConnectionEn(refp->varp());
     }
     bool readsConnectionEn(AstVar* varp) {
+        const AuxAstVar& aux = m_varAux(varp);
         return VN_IS(m_modp, Module) && m_modp->level() > 2 && !m_modp->hierBlock() && varp->isIO()
-               && (!varp->declDirection().isWritable()
+               && ((!varp->declDirection().isWritable() && !aux.drivenInside)
                    || varp->declDirection() == VDirection::INOUT)
-               && !m_varAux(varp).resolvedEnVarp;
+               && !aux.resolvedEnVarp;
     }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
@@ -3587,7 +3590,9 @@ class TristateVisitor final : public TristateBaseVisitor {
                 return newPulledEnp(
                     varp, new AstVarRef{varrefp->fileline(), aux.forcedPortEnVarp, VAccess::READ});
             }
-            if (!varp->isIO() && !aux.cellOutput && !m_tgraph.isTristate(varp)) {
+            // So is an unconnected input its module drives, see drivenInside
+            if ((!varp->isIO() || aux.drivenInside) && !aux.cellOutput
+                && !m_tgraph.isTristate(varp)) {
                 if ((aux.assigned || aliasDriven(varp)) && varp->isNet()) {
                     if (AstNodeExpr* const enp = newDrivenNetEnp(varp)) return enp;
                 }
@@ -7135,6 +7140,22 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         iterateAndNextNull(nodep->rhsp());
         if (!m_graphing) queueForceEnable(nodep);
+        // A force of an unconnected input its module drives, with a value that may be z, has
+        // no net to carry the z
+        if (AstNode* enp = nodep->rhsp()->user1p()) {
+            const AstVarXRef* const xrefp = VN_CAST(forceTargetRefp(nodep->lhsp()), VarXRef);
+            if (xrefp && m_varAux(xrefp->varp()).drivenInside
+                && !m_tgraph.isTristate(xrefp->varp())) {
+                nodep->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: Force of input port "
+                        << AstNode::prettyNameQ(xrefp->dotted() + "." + xrefp->varp()->name())
+                        << " left unconnected with local drivers to a value that may"
+                           " be z.");
+                nodep->rhsp()->user1p(nullptr);
+                VL_DO_DANGLING(enp->deleteTree(), enp);
+            }
+        }
         VL_RESTORER(m_forceNeverZ);
         m_forceNeverZ = forceExprNeverZ(nodep->rhsp());
         visitForceLhs(nodep, nodep->lhsp());
@@ -8049,6 +8070,20 @@ class TristateVisitor final : public TristateBaseVisitor {
             // any tristate logic on the driver.
             if (nodep->access().isWriteOrRW() && m_tgraph.isTristate(nodep->varp())) {
                 UINFO(9, "     Ref-to-lvalue " << nodep);
+                // A force of an unconnected input its module drives, there with a value that
+                // may be z, has no net to resolve with the driver
+                if (m_inForceLhs && VN_IS(nodep, VarXRef)
+                    && m_varAux(nodep->varp()).drivenInside) {
+                    const AstVarXRef* const xrefp = VN_AS(nodep, VarXRef);
+                    nodep->v3warn(
+                        E_UNSUPPORTED,
+                        "Unsupported: Force/release of input port "
+                            << AstNode::prettyNameQ(xrefp->dotted() + "." + nodep->varp()->name())
+                            << " left unconnected with local drivers that may drive z.");
+                    m_tgraph.didProcess(nodep, true);
+                    m_tgraph.didProcess(nodep->varp(), true);
+                    return;
+                }
                 if (m_inAlias) {
                     if (nodep->varp()->direction().isAny()) {
                         nodep->v3warn(E_UNSUPPORTED, "Unsupported: Port as alias argument: "
@@ -9052,9 +9087,24 @@ public:
         // A net driven through a hierarchical reference has drivers in another module
         std::unordered_map<AstVar*, std::vector<const AstAssignW*>> xrefWholeWriters;
         std::unordered_map<const AstVar*, int> writerCounts;
+        // Input ports an instance connects
+        std::unordered_set<const AstVar*> connectedPortps;
+        netlistp->foreach([&](const AstPin* pinp) {
+            if (pinp->exprp() && pinp->modVarp()) connectedPortps.emplace(pinp->modVarp());
+        });
         netlistp->foreach([&](const AstAssignW* assignp) {
             assignp->rhsp()->foreach([this](const AstVarXRef* xrefp) {
                 if (xrefp->varp()->isInout()) m_varAux(xrefp->varp()).xrefRead = true;
+            });
+            // An input port that no instance connects and a continuous assignment of its module
+            // writes whole, which V3Width so does not coerce to an inout, takes its value and
+            // enable from that driver, as it has no connection
+            assignp->lhsp()->foreach([&](const AstVarRef* refp) {
+                if (refp->access().isWriteOrRW() && refp->varp()->isInput()
+                    && !connectedPortps.count(refp->varp()) && !VN_IS(refp->backp(), Sel)
+                    && !VN_IS(refp->backp(), NodeSel)) {
+                    m_varAux(refp->varp()).drivenInside = true;
+                }
             });
             assignp->lhsp()->foreach([&](const AstNodeVarRef* refp) {
                 if (VN_IS(refp, VarXRef)) {
