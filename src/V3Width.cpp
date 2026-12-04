@@ -10940,7 +10940,12 @@ class WidthVisitor final : public VNVisitor {
         }
         const bool lhsStream = (VN_IS(parentp, NodeAssign)
                                 && VN_IS(VN_AS(parentp, NodeAssign)->lhsp(), NodeStream));
-        rhsp = iterateCheck(parentp, side, rhsp, ASSIGN, FINAL, lhsDTypep,
+        // A stream target of an unpacked or dynamically sized operand unpacks the bits of an
+        // integral source as self-determined (IEEE 1800-2023 11.4.14.3)
+        const bool selfSized
+            = VN_IS(lhsDTypep, StreamDType) && rhsp->dtypep()->skipRefp()->isIntegralOrPacked();
+        rhsp = iterateCheck(parentp, side, rhsp, ASSIGN, FINAL,
+                            selfSized ? rhsp->dtypep() : lhsDTypep,
                             lhsStream ? EXTEND_OFF : EXTEND_LHS, true, STREAM_USE_NONE, rhsAccess);
         // UINFOTREE(1, parentp, "", "checkout");
         (void)rhsp;  // cppcheck
