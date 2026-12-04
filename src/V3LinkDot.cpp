@@ -5077,6 +5077,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
     int m_indent = 0;  // Indentation (tree depth) for debug
     bool m_inSens = false;  // True if in senitem
     bool m_inGenBlock = false;  // True if in generate block
+    std::unordered_set<const AstClass*> m_genClassps;  // Classes in generate blocks
     const AstWith* m_currentWithp = nullptr;  // Enclosing 'with' (nullptr if none)
     std::set<std::string>
         m_restrictedNamesUsed;  // Names from current 'with (id_list)' that resolved into target
@@ -5126,7 +5127,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
         bool m_unresolvedCell;  // Unresolved cell, needs help from V3Param
         bool m_unresolvedClass;  // Unresolved class reference, needs help from V3Param
         bool m_unresolvedGenericIface;  // Unresolved generic interface, needs help from V3Param
-        bool m_unresolvedRecursive;  // Into recursive instance not yet created, needs V3Param
+        bool m_unresolvedDeferred;  // Not found, resolve after V3Param, see visit(AstParseRef)
         bool m_genBlk;  // Contains gen block reference
         bool m_genIfBlk;  // Contains generate if/case block reference, V3Param may prune
         AstNode* m_unlinkedScopep;  // Unresolved scope, needs corresponding VarXRef
@@ -5146,7 +5147,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_unresolvedCell = false;
             m_unresolvedClass = unresolvedClass;
             m_unresolvedGenericIface = false;
-            m_unresolvedRecursive = false;
+            m_unresolvedDeferred = false;
             m_genBlk = false;
             m_genIfBlk = false;
             m_unlinkedScopep = nullptr;
@@ -5478,6 +5479,12 @@ class LinkDotResolveVisitor final : public VNVisitor {
         if (!eventp->user1p()) eventp->user1p(new VSymEnt{m_statep->symsp(), eventp});
         return reinterpret_cast<VSymEnt*>(eventp->user1p());
     }
+    // Whether a hierarchical reference not found is resolved after V3Param instead of reported,
+    // as in a generate block, which is not elaborated unless built (IEEE 1800-2023 27.4, 27.5).
+    // Not in an interface that is not elaborated at all, see unelaborated.
+    bool resolveAfterParam() const {
+        return m_statep->forPrimary() && m_inGenBlock && !m_statep->vifOnly(m_modp);
+    }
     static bool inRecursiveClone(const VSymEnt* symp) {
         // True if symp is in an instance of a recursive module's clone, under which
         // the recursive instances are only created by V3Param
@@ -5563,7 +5570,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                                 okSymp, firstId, nullptr, false,
                                                 upwardp);  // Maybe nullptr
         if (!dotSymp) {
-            if (unelaborated()) return nullptr;  // Removed instead
+            if (resolveAfterParam() || unelaborated()) return nullptr;  // Not reported here
             nodep->v3error(
                 "Can't find definition of "
                 << (!baddot.empty() ? AstNode::prettyNameQ(baddot) : nodep->prettyNameQ()) << '\n'
@@ -6718,7 +6725,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                 element = true;
             }
             AstVarXRef* const xrefp = VN_CAST(exprp, VarXRef);
-            if (xrefp && xrefp->varp()->isIfaceRef()) {
+            // Not resolved yet if resolved after V3Param, see visit(AstParseRef)
+            if (xrefp && xrefp->varp() && xrefp->varp()->isIfaceRef()) {
                 // Or the whole interface array, with the element selected after V3Param
                 if (VN_IS(xrefp->varp()->subDTypep(), UnpackArrayDType)) element = true;
                 if (element
@@ -7404,8 +7412,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                   << "  n=" << foundp->nodep());
                 if (first) checkWildcardImportRef(nodep, foundp);
             }
-            // Rest of a path into a recursive instance not yet created, see below
-            if (m_ds.m_unresolvedRecursive) foundp = nullptr;
+            // Rest of a path resolved after V3Param, see below
+            if (m_ds.m_unresolvedDeferred) foundp = nullptr;
             // What fell out?
             bool ok = false;
             // Special case: waiting on clocking event
@@ -7915,13 +7923,17 @@ class LinkDotResolveVisitor final : public VNVisitor {
                     m_ds.m_unresolvedClass = true;
                     // If the symbol was a scope name, it would be resolved.
                     m_ds.m_dotPos = DP_MEMBER;
-                } else if (m_ds.m_unresolvedRecursive
+                } else if (m_ds.m_unresolvedDeferred
                            || (m_statep->forPrimary() && m_ds.m_dotp && !foundp
-                               && inRecursiveClone(m_ds.m_dotSymp))) {
-                    // Path into an instance of a recursive module not yet created, resolve
-                    // the VarXRef after V3Param
+                               && ((resolveAfterParam() && !m_ds.m_disablep
+                                    && !VN_IS(m_ds.m_dotSymp->nodep(), Class)
+                                    && !VN_IS(m_ds.m_dotSymp->nodep(), Package))
+                                   || inRecursiveClone(m_ds.m_dotSymp)))) {
+                    // A path from a generate block, other than a disable target or into a class
+                    // or package, or into an instance of a recursive module not yet created:
+                    // resolve the VarXRef after V3Param
                     UINFO(9, indent() << "deferring until post-V3Param: " << nodep);
-                    m_ds.m_unresolvedRecursive = true;
+                    m_ds.m_unresolvedDeferred = true;
                     if (m_ds.m_dotPos == DP_FINAL) {
                         AstVarXRef* const refp = new AstVarXRef{nodep->fileline(), nodep->name(),
                                                                 m_ds.m_dotText, VAccess::READ};
@@ -8414,7 +8426,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                    << " from outside its scope (IEEE 1800-2023 6.21).");
                 }
                 if (!nodep->varp()) {
-                    if (unelaborated()) return;  // Removed instead
+                    if (resolveAfterParam() || unelaborated()) return;  // Not reported here
                     nodep->v3error("Can't find definition of "
                                    << AstNode::prettyNameQ(baddot) << " in dotted signal: '"
                                    << nodep->dotted() + "." + nodep->prettyName() << "'\n"
@@ -8761,7 +8773,7 @@ class LinkDotResolveVisitor final : public VNVisitor {
             m_ds.m_dotPos = DP_MEMBER;
         } else if (m_ds.m_dotp && m_ds.m_dotPos == DP_FINAL) {
             nodep->dotted(m_ds.m_dotText);  // Maybe ""
-            if (m_ds.m_unresolvedRecursive) return;  // Link after V3Param
+            if (m_ds.m_unresolvedDeferred) return;  // Link after V3Param
             // Only flag FTaskRefs through generate-if/case blocks that may be
             // pruned.  GenFor and plain begin-blocks won't be pruned by V3Param.
             // VarXRef uses the broader m_genBlk flag (set for all GenBlocks)
@@ -9044,6 +9056,8 @@ class LinkDotResolveVisitor final : public VNVisitor {
                                        << nodep->prettyNameQ() << '\n'
                                        << (suggest.empty() ? "" : nodep->warnMore() + suggest));
                     }
+                } else if (resolveAfterParam()) {
+                    // Link after V3Param
                 } else {
                     const string suggest = m_statep->suggestSymFallback(dotSymp, nodep->name(),
                                                                         LinkNodeMatcherFTask{});
@@ -9684,7 +9698,11 @@ class LinkDotResolveVisitor final : public VNVisitor {
         VL_RESTORER_COPY(m_ifClassImpNames);
         VL_RESTORER_COPY(m_ifForwards);
         VL_RESTORER(m_insideClassExtParam);
+        VL_RESTORER(m_inGenBlock);
         {
+            // A class in a generate block is revisited from outside it, see revisitLater
+            if (m_inGenBlock) m_genClassps.emplace(nodep);
+            m_inGenBlock = m_genClassps.count(nodep);
             m_ifClassImpNames.clear();
             m_ifForwards.clear();
             m_ds.init(m_curSymp);
