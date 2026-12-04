@@ -3836,10 +3836,11 @@ class SvaNfaLowering final {
             return callp->makeStmt();
         };
         const auto popLoopp = [&](AstNodeExpr* condp, AstNodeStmt* stmtsp) {
+            UASSERT_OBJ(stmtsp, condp, "Queue pop loop without its statements");
             AstLoop* const loopp = new AstLoop{flp};
             loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
             loopp->addStmtsp(queueStmtp(VCMethod::DYN_POP_FRONT, nullptr));
-            if (stmtsp) loopp->addStmtsp(stmtsp);
+            loopp->addStmtsp(stmtsp);
             return loopp;
         };
         const auto decLeftp = [&]() {
