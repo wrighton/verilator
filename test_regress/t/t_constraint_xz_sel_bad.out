@@ -1,0 +1,27 @@
+%Error: t/t_constraint_xz_sel_bad.v:16:13: Constraint expression has 4-state value '2'bx0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   16 |     bit_lit[2'bx0] == 1'b1;
+      |             ^~~~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_constraint_xz_sel_bad.v:17:14: Constraint expression has 4-state value '2'bx1' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   17 |     part_lit[2'bx1+:2] == 2'b11;
+      |              ^~~~~
+%Error: t/t_constraint_xz_sel_bad.v:18:20: Constraint expression has 4-state value '2'bz0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   18 |     range_lit[2'd1:2'bz0] == 2'b11;
+      |                    ^~~~~
+%Error: t/t_constraint_xz_sel_bad.v:19:15: Constraint expression reads parameter 'IDX_X' of 4-state value '2'bx0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   19 |     bit_param[IDX_X] == 1'b1;
+      |               ^~~~~
+%Error: t/t_constraint_xz_sel_bad.v:20:16: Constraint expression reads parameter 'IDX_X' of 4-state value '2'bx0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   20 |     part_param[IDX_X+:2] == 2'b11;
+      |                ^~~~~
+%Error: t/t_constraint_xz_sel_bad.v:21:11: Constraint expression has 4-state value '2'bz1' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   21 |     elems[2'bz1] == elem_value;
+      |           ^~~~~
+%Error: t/t_constraint_xz_sel_bad.v:22:11: Constraint expression has 4-state value '4'bx011' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+   22 |     keyed[4'bx011] == 32'(key_value);
+      |           ^~~~~~~
+%Error: t/t_constraint_xz_sel_bad.v:30:41: Constraint expression has 4-state value '2'bz0' (x, z or '?' bits), but constraints support only 2-state values (IEEE 1800-2023 18.3).
+                                         : ... note: In instance 't'
+   30 |     void'(s.randomize() with { with_bit[2'bz0] == 1'b1; });
+      |                                         ^~~~~
+%Error: Exiting due to
