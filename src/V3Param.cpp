@@ -4191,8 +4191,13 @@ public:
             }
         });
 
-        const ParamClassRefDTypeRelinkVisitor paramClassDTypeRelinkVisitor{
-            netlistp, paramVisitor.processor()};
+        {
+            // Names the scope of a class for each type reference it relinks. A class it adds by
+            // specializing a base is not indexed, so is searched for; deletes are deferred.
+            const VDTypeNameScopes scopes{netlistp};
+            const ParamClassRefDTypeRelinkVisitor paramClassDTypeRelinkVisitor{
+                netlistp, paramVisitor.processor()};
+        }
 
         relinkDots();
 
