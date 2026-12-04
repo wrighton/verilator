@@ -4060,6 +4060,8 @@ private:
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
     // Array 'inside's of the current constraint it is monotone in (see markPositiveInsides)
     std::unordered_set<const AstCMethodHard*> m_positiveInsides;
+    // Loop indices of the reductions being lowered, only looked up
+    std::unordered_set<const AstVar*> m_reduceLoopVarps;
     const AstNodeExpr* m_freshIndexp = nullptr;  // Fresh element index, see newFreshInsidep
     VDouble0 m_statFreshInsides;  // Statistic tracking
     VDouble0 m_statElemGuardNames;  // Guards named once for all elements, see newTableTermp
@@ -5107,15 +5109,31 @@ private:
     }
 
     // Whether a reduction cannot iterate over the row array selected by exprp
-    static bool unsupportedRowSel(const AstNodeExpr* exprp) {
-        // The rows of a queue, dynamic or associative array are not solver variables, and a
-        // random index would select a dynamically sized row before solving
+    bool unsupportedRowSel(const AstNodeExpr* exprp) const {
+        // A row of an array the solve does not randomize, at indices it does not either, is
+        // reduced over the elements it has when the constraints are set up
+        if (!exprp->user1()) return false;
+        // A random index would select a dynamically sized row before solving, and the index
+        // of an enclosing reduction a row the size gate of the constraint cannot name, see
+        // gateOnCurrentSize. The rows of an associative array are not solver variables.
         const bool dynRow = !VN_IS(exprp->dtypep()->skipRefp(), UnpackArrayDType);
+        const auto randIndex = [](const AstNodeExpr* indexp) {
+            return indexp->exists(
+                [](const AstNodeVarRef* refp) { return refp->varp()->rand().isRandomizable(); });
+        };
+        const auto reduceIndex = [this](const AstNodeExpr* indexp) {
+            return indexp->exists([this](const AstNodeVarRef* refp) {
+                return m_reduceLoopVarps.count(refp->varp());
+            });
+        };
         while (true) {
             if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
-                if (dynRow && selp->bitp()->exists([](const AstNodeVarRef* refp) {
-                        return refp->varp()->rand().isRandomizable();
-                    })) {
+                if (dynRow && randIndex(selp->bitp())) return true;
+                exprp = selp->fromp();
+            } else if (const AstNodeSel* const selp = VN_CAST(exprp, NodeSel)) {
+                // A row of a dynamic array or queue, from its front, by a state index
+                if (!isFrontElementSel(selp) || randIndex(selp->bitp())
+                    || reduceIndex(selp->bitp())) {
                     return true;
                 }
                 exprp = selp->fromp();
@@ -5124,8 +5142,7 @@ private:
             } else if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
                 exprp = selp->fromp();
             } else {
-                return VN_IS(exprp, AssocSel) || VN_IS(exprp, DynArraySel)
-                       || VN_IS(exprp, QueueSel) || VN_IS(exprp, CMethodHard);
+                return VN_IS(exprp, AssocSel) || VN_IS(exprp, CMethodHard);
             }
         }
     }
@@ -12951,9 +12968,15 @@ private:
             // Keep nested indices distinct when compared before scoping in constifyEdit.
             AstVar* const loopVarp = new AstVar{
                 fl, VVarType::BLOCKTEMP, m_uniqueNames.get("__Vreduce"), nodep->findIntDType()};
+            m_reduceLoopVarps.insert(loopVarp);
             AstForeachHeader* const headerp
                 = new AstForeachHeader{fl, nodep->fromp()->cloneTreePure(false), loopVarp};
 
+            // A row of a dynamic array or queue only has its elements once its array has its
+            // size too, as for a row selected outside a foreach over its array
+            if (isFrontElementSel(nodep->fromp())) {
+                gateOnCurrentSize(VN_AS(nodep->fromp(), NodeSel)->fromp());
+            }
             gateOnCurrentSize(nodep->fromp());
 
             // Determine SMT operation and its identity element, of the result's width (that of
@@ -13115,6 +13138,8 @@ private:
                     fl, textVarp, "", foreachp,
                     newTextApplyp(fl, textVarp, countVarp, smtOp, identity), countVarp));
             }
+            // The elements, and the reductions in them, are lowered, and the variable may go
+            m_reduceLoopVarps.erase(loopVarp);
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
