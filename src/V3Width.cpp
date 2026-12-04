@@ -12688,6 +12688,21 @@ class WidthVisitor final : public VNVisitor {
                     stringToIntegralError(pinp, cvtp->lhsp()->dtypep(), false);
                     continue;
                 }
+                // A stream argument of an output or inout formal of an unpacked bit-stream type is
+                // assigned the formal's bits after the call, and to the formal before it if an
+                // inout, as a whole (see V3Task); of one with a dynamically sized part, not yet
+                if (VN_IS(pinp, NodeStream) && !portp->isRef() && !portp->isConstRef()
+                    && (VN_IS(portDTypep, NodeUOrStructDType)
+                        || VN_IS(portDTypep, UnpackArrayDType))
+                    && hasDynamicArrayPart(portDTypep)) {
+                    pinp->v3warn(E_UNSUPPORTED, "Unsupported: Streaming concatenation as an "
+                                                    << portp->direction().prettyName()
+                                                    << " argument of dynamically sized type "
+                                                    << portDTypep->prettyDTypeNameQ() << ".");
+                    continue;
+                }
+                const bool unpackedStreamArg = portp->isWritable() && VN_IS(pinp, NodeStream)
+                                               && portDTypep->isStreamableFixedAggregate();
                 if ((portp->isRef() || portp->isConstRef()) && !matchingRefDTypes) {
                     if (portIfacep) {
                         pinp->v3error("Ref virtual interface argument "
@@ -12713,7 +12728,7 @@ class WidthVisitor final : public VNVisitor {
                                   << portp->prettyNameQ()
                                   << " requires a compatible interface type, parameters, and "
                                      "modport.");
-                } else if (portp->isWritable()) {
+                } else if (portp->isWritable() && !unpackedStreamArg) {
                     // Packed output arguments need an lvalue resize for the copy back. Unpacked
                     // arguments use array assignment conversions instead.
                     const int portWidth = portDTypep->elemDTypep()->width();
@@ -12729,6 +12744,7 @@ class WidthVisitor final : public VNVisitor {
                 if (portp->direction() != VDirection::REF
                     // A string literal input converts to an unpacked array of bytes below
                     && !(portp->isInput() && unpackedBytesFromString(pinp, portDTypep))
+                    && !unpackedStreamArg
                     && ((VN_IS(portDTypep, BasicDType) && pinDTypep->isAggregateType())
                         || (VN_IS(pinDTypep, BasicDType) && portDTypep->isAggregateType()))) {
                     pinp->v3error("Function Argument expects " << portDTypep->prettyDTypeNameQ()
@@ -12736,7 +12752,9 @@ class WidthVisitor final : public VNVisitor {
                                                                << pinDTypep->prettyDTypeNameQ());
                     continue;
                 }
-                if (!portp->basicp() || portp->basicp()->isOpaque()) {
+                if (unpackedStreamArg) {
+                    userIterate(pinp, WidthVP{SELF, FINAL, STREAM_USE_ASSIGN}.p());
+                } else if (!portp->basicp() || portp->basicp()->isOpaque()) {
                     // Output args: at return caller = callee, reverse direction.
                     pinp = checkClassAssign(nodep, "Function Argument", pinp, portDTypep,
                                             portp->direction() == VDirection::OUTPUT);
@@ -15007,6 +15025,22 @@ class WidthVisitor final : public VNVisitor {
                        << (isRead ? "\n" + nodep->warnMore()
                                         + "... Suggest use a static cast, or string method atoi()"
                                   : ""));
+    }
+    // Whether a type has a queue, dynamic or associative array part, also in an unpacked array
+    // element or unpacked structure member
+    static bool hasDynamicArrayPart(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefp();
+        if (const AstUnpackArrayDType* const adtypep = VN_CAST(dtypep, UnpackArrayDType)) {
+            return hasDynamicArrayPart(adtypep->subDTypep());
+        }
+        if (const AstStructDType* const sdtypep = VN_CAST(dtypep, StructDType)) {
+            if (sdtypep->packed()) return false;
+            for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+                if (hasDynamicArrayPart(itemp->dtypep())) return true;
+            }
+            return false;
+        }
+        return dtypep->isDynamicallySized() && !dtypep->isString();
     }
     AstNode* iterateCheck(AstNode* parentp, const char* side, AstNode* underp, Determ determ,
                           Stage stage, AstNodeDType* expDTypep, ExtendRule extendRule,
