@@ -51,6 +51,54 @@ class ElemSizes;
   constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
   static rand bit [6:0] st[][];
   constraint c_static {foreach (st[i]) st[i].size() < 4;}
+  rand bit [6:0] m[][];
+  rand bit [6:0] sb[][];
+  // In a foreach over an element, whose size the solve gives
+  constraint c_over_elem {
+    foreach (m[i]) m[i].size() == 3;
+    foreach (m[i]) foreach (m[i][j]) sb[j].size() == 3;
+  }
+endclass
+
+// Sizes of elements of an array selected by the index of a foreach over another array, other
+// than one side of a comparison, alone a hard constraint in a foreach over a dynamic array or
+// queue of integral or structure elements
+class SiblingSub;
+  rand bit [6:0] hb[][];
+endclass
+class SiblingCond;
+  int a[] = '{1, 1};
+  int c[] = '{0};
+  int r[2] = '{1, 1};
+  int aa[int] = '{0: 1};
+  SiblingSub hs[$];
+  bit [1:0] p;
+  string str = "ab";
+  bit [2:0] w[][];
+  rand bit [6:0] b[][];
+  rand bit [6:0] b2[][];
+  rand SiblingSub h;
+  constraint c_soft {foreach (a[i]) soft b[i].size() == 3;}
+  constraint c_if {foreach (a[i]) if (a[i] == 1) b[i].size() == 3;}
+  constraint c_impl {foreach (a[i]) (a[i] == 1) -> b[i].size() == 3;}
+  constraint c_outer {if (a.size() > 0) foreach (a[i]) b[i].size() == 3;}
+  constraint c_nested {foreach (a[i]) foreach (c[j]) b[i].size() == 3;}
+  constraint c_dist {foreach (a[i]) b[i].size() dist {1 := 1, 2 := 1};}
+  constraint c_held {foreach (a[i]) h.hb[i].size() == 3;}
+  constraint c_inside {foreach (a[i]) b[i].size() inside {1, 2};}
+  constraint c_not {foreach (a[i]) !(b[i].size() != 3);}
+  constraint c_expr {foreach (a[i]) b[i].size() + 1 == 4;}
+  constraint c_or {foreach (a[i]) b[i].size() == 3 || a[i] == 0;}
+  constraint c_fixed {foreach (r[i]) b[i].size() == 3;}
+  constraint c_assoc {foreach (aa[i]) b[i].size() == 3;}
+  constraint c_handles {foreach (hs[i]) b[i].size() == 3;}
+  constraint c_packed {foreach (p[i]) b[i].size() == 3;}
+  constraint c_string {foreach (str[i]) b[i].size() == 3;}
+  constraint c_two_dim {foreach (w[i, j]) b[i].size() > w[i][j];}
+  constraint c_two_sizes {
+    foreach (a[i]) b[i].size() == b2[i].size();
+    foreach (b[i]) b[i].size() == b2[i].size();
+  }
 endclass
 
 // IEEE 1800-2023 18.5.12 example
@@ -65,6 +113,7 @@ module t;
   SList head;
   Calls calls;
   ElemSizes elemSizes;
+  SiblingCond siblingCond;
   int res;
 
   initial begin
@@ -79,5 +128,7 @@ module t;
     res = calls.randomize();
     elemSizes = new;
     res = elemSizes.randomize();
+    siblingCond = new;
+    res = siblingCond.randomize();
   end
 endmodule
