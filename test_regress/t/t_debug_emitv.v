@@ -881,6 +881,12 @@ module escapes;
     }
   endgroup
   \cg.g \cg.i = new;
+
+  // Typedef of an anonymous unpacked struct with an unpacked dimension
+  typedef struct {
+    logic [3:0] a;
+  } uarr_t[2];
+  uarr_t uarr;
 endmodule
 
 package p;
