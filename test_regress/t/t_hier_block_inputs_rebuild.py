@@ -27,8 +27,16 @@ test.file_grep(test.obj_dir + '/vlt_sim.log', r'got=(\d+)', '23')
 # An input file that no Verilation needed now defines a macro the block uses
 test.write_wholefile(first, '`define TBI_REBUILD_ON\n')
 
+# Rebuild the model and its main through Makefile_obj, as the driver does, so its included
+# hierarchical rules re-Verilate
 test.run(logfile=test.obj_dir + '/rebuild.log',
-         cmd=['make', '-C', test.obj_dir, '-f', test.vm_prefix + '_hier.mk', 'hier_build'])
+         cmd=[
+             os.environ['MAKE'], '-C', test.obj_dir, '-f', test.t_dir + '/../Makefile_obj',
+             'VM_PREFIX=' + test.vm_prefix, 'TEST_OBJ_DIR=' + test.obj_dir,
+             'CPPFLAGS_DRIVER=-D' + test.name.upper(),
+             'DRIVER_MAIN=' + os.path.relpath(test.main_filename, test.obj_dir), 'OPT_FAST=-O0',
+             'OPT_GLOBAL=-O0', test.vm_prefix
+         ])
 
 test.execute(logfile=test.obj_dir + '/vlt_sim_rebuilt.log')
 test.file_grep(test.obj_dir + '/vlt_sim_rebuilt.log', r'got=(\d+)', '91')
