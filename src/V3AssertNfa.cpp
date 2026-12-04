@@ -11718,20 +11718,16 @@ class AssertNfaVisitor final : public VNVisitor {
         }
         return true;
     }
-    // A sequence of the nonempty matches of the sequence nodep (IEEE 1800-2023 16.9.2.1), or
-    // nullptr if not known: nodep itself if it matches no empty sequence, `r[*1:n]` for
-    // `r[*0:n]`, and an 'or' of those of its operands
+    // A sequence of the nonempty matches of the sequence nodep (IEEE 1800-2023 16.9.2.1):
+    // nodep itself if it matches no empty sequence, `r[*1:n]` for `r[*0:n]`, an 'or' of those
+    // of its operands, else `nodep intersect 1[*1:$]`, of its matches of a tick or more
+    // (16.9.6)
     static AstNodeExpr* newNonEmptyp(AstNodeExpr* nodep) {
         if (!mayMatchEmpty(nodep)) return nodep->cloneTreePure(false);
+        FileLine* const flp = nodep->fileline();
         if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
-            AstNodeExpr* const lhsp = newNonEmptyp(orp->lhsp());
-            if (!lhsp) return nullptr;
-            AstNodeExpr* const rhsp = newNonEmptyp(orp->rhsp());
-            if (!rhsp) {
-                VL_DO_DANGLING(lhsp->deleteTree(), lhsp);
-                return nullptr;
-            }
-            AstSOr* const newp = new AstSOr{orp->fileline(), lhsp, rhsp};
+            AstSOr* const newp
+                = new AstSOr{flp, newNonEmptyp(orp->lhsp()), newNonEmptyp(orp->rhsp())};
             newp->dtypeSetBit();
             return newp;
         }
@@ -11741,7 +11737,10 @@ class AssertNfaVisitor final : public VNVisitor {
             = repp && repp->maxCountp() ? VN_CAST(repp->maxCountp(), Const) : nullptr;
         if (!minp || !minp->isZero() || mayMatchEmpty(repp->exprp())
             || !(repp->unbounded() || (maxp && !maxp->isZero()))) {
-            return nullptr;
+            AstSConsRep* const anyp = new AstSConsRep{flp, new AstConst{flp, AstConst::BitTrue{}},
+                                                      new AstConst{flp, 1}, nullptr, true};
+            anyp->dtypeSetBit();
+            return new AstSIntersect{flp, nodep->cloneTreePure(false), anyp};
         }
         AstSConsRep* const newp = repp->cloneTreePure(false);
         AstNodeExpr* const countp = newp->countp();
@@ -11755,7 +11754,7 @@ class AssertNfaVisitor final : public VNVisitor {
     // match of s starts no consequent of |->, and one on its start tick of |=>, while
     // `prevp ##0 empty` never matches and `prevp ##1 empty` is `prevp ##0 1` (16.9.2.1). So
     // where the two forms differ, s is its nonempty matches t after a |=>, and the result is
-    // `(prevp ##0 t ##1 1) or prevp` into |-> after a |->, where t is known.
+    // `(prevp ##0 t ##1 1) or prevp` into |-> after a |->.
     static AstNodeExpr* newFlatAntecedent(AstNodeExpr* prevp, bool& overlapped,
                                           const AstImplication* implp) {
         FileLine* const flp = implp->fileline();
