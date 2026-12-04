@@ -20,7 +20,25 @@ import "DPI-C" function int dpii_unit(
   output unit_t o
 );
 
+// A member of an array of an anonymous structure, which C declares where used
+typedef struct {
+  int a;
+} inner_arr_t[2];
+typedef struct {
+  inner_arr_t m;
+  int k;
+} outer_t;
+import "DPI-C" function int dpii_outer(input outer_t i);
+
 module t;
+  initial begin
+    outer_t i;
+    i.m[0].a = 5;
+    i.m[1].a = 3;
+    i.k = 4;
+    `checkd(dpii_outer(i), 12);
+  end
+
   initial begin
     unit_t i;
     unit_t o;
