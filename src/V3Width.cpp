@@ -1648,6 +1648,9 @@ class WidthVisitor final : public VNVisitor {
                 userIterateAndNext(castp, WidthVP{SELF, BOTH}.p());
             }
             m_streamConcat = false;
+            // Not of a written stream; the operand of a cast is a value, also in an index of a
+            // target, as is an input argument (see processFTaskRefArgs)
+            if (!m_writerp || currentStreamUse() == STREAM_USE_CAST) streamOperandsInOrder(nodep);
             flattenStringArrayOperand(nodep);
             iterateCheckSelf(nodep, "RHS", nodep->rhsp(), SELF, BOTH);
             // A non-constant size is reported below, so without the generic error
@@ -5504,6 +5507,51 @@ class WidthVisitor final : public VNVisitor {
     // Whether widthing a parameter value alone, without a module, which must be constant, so it
     // needs no temporary, nor a warning when copying it if impure, e.g. calling only $error
     bool inParamValue() const { return !m_ftaskp && !m_modep; }
+    // Read the operands of a stream value of fixed-size operands, one of them impure, to
+    // temporaries, left to right, once each, as each is converted in turn (IEEE 1800-2023
+    // 11.4.14.1), so an operand is read before the side effects of those after it
+    void streamOperandsInOrder(AstNodeStream* const streamp) {
+        if (!VN_IS(streamp->lhsp(), Concat) || streamp->lhsp()->isPure() || inParamValue()
+            || VN_IS(streamp->lhsp()->dtypep(), StreamDType)) {
+            return;
+        }
+        std::vector<AstNodeExpr*> operandps;
+        std::vector<AstNodeExpr*> pendingps{streamp->lhsp()};
+        while (!pendingps.empty()) {
+            AstNodeExpr* const exprp = pendingps.back();
+            pendingps.pop_back();
+            if (AstConcat* const concatp = VN_CAST(exprp, Concat)) {
+                pendingps.push_back(concatp->rhsp());
+                pendingps.push_back(concatp->lhsp());
+            } else {
+                operandps.push_back(exprp);
+            }
+        }
+        FileLine* const fl = streamp->fileline();
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNodeExpr* const operandp : operandps) streamOperandTemp(operandp, stmtsp);
+        // Width the assignments under a holder, as iterating requires a node with a parent
+        AstBegin* const holderp = new AstBegin{fl, "[EditWrapper]", stmtsp, false};
+        userIterateAndNext(holderp->stmtsp(), nullptr);
+        stmtsp = holderp->stmtsp()->unlinkFrBackWithNext();
+        VL_DO_DANGLING(holderp->deleteTree(), holderp);
+        // Evaluated before the first operand
+        AstNodeExpr* firstp = streamp->lhsp();
+        while (AstConcat* const concatp = VN_CAST(firstp, Concat)) firstp = concatp->lhsp();
+        VNRelinker relinker;
+        firstp->unlinkFrBack(&relinker);
+        relinker.relink(new AstExprStmt{fl, stmtsp, firstp});
+    }
+    // Replace the stream operand 'operandp' with a reference to a temporary, appending the
+    // temporary's assignment to 'stmtspr'
+    void streamOperandTemp(AstNodeExpr* const operandp, AstNodeStmt*& stmtspr) {
+        FileLine* const fl = operandp->fileline();
+        AstVar* const varp = makeTempVarp(m_bitstreamTempNames.get(operandp), operandp,
+                                          operandp->dtypep()->skipRefToEnump());
+        operandp->replaceWith(new AstVarRef{fl, varp, VAccess::READ});
+        stmtspr = AstNode::addNext(
+            stmtspr, new AstAssign{fl, new AstVarRef{fl, varp, VAccess::WRITE}, operandp});
+    }
     // Return 'valuep' if pure, or else a reference to a temporary it is assigned to first
     AstNodeExpr* makeTemp(AstNodeExpr* const valuep, Bitstream& bits) {
         // Not for a written value, of an assignment target, which must stay one, nor where a
@@ -12604,6 +12652,10 @@ class WidthVisitor final : public VNVisitor {
                     handle.relink(newp);
                     pinp = newp;
                 }
+                // An output or inout argument writes its actual, as an assignment does; an input
+                // one is a value, also in an index of a target
+                VL_RESTORER(m_writerp);
+                m_writerp = portp->isWritable() ? argp : nullptr;
                 if (portp->isWritable()) {
                     V3LinkLValue::linkLValueSet(pinp, portp->direction().pinAccess(),
                                                 &m_memberMap);
@@ -12638,6 +12690,8 @@ class WidthVisitor final : public VNVisitor {
                 const AstArg* const argp = tconnect.second;
                 AstNodeExpr* const pinp = argp->exprp();
                 if (!pinp) continue;  // Argument error we'll find later
+                VL_RESTORER(m_writerp);
+                m_writerp = portp->isWritable() ? argp : nullptr;
                 // Do PRELIM again, because above accept may have exited early
                 // due to node replacement
                 userIterate(pinp, WidthVP{portp->dtypep(), PRELIM}.p());
@@ -14233,11 +14287,11 @@ class WidthVisitor final : public VNVisitor {
     }
 
     // Declare and return a temporary for a value, local to the function or property, or else of
-    // the module
+    // the module, as for a value of a function evaluated outside it
     AstVar* makeTempVarp(const string& name, AstNodeExpr* const valuep,
                          AstNodeDType* const dtypep) {
         AstVar* const varp = new AstVar{valuep->fileline(), VVarType::XTEMP, name, dtypep};
-        if (m_ftaskp) {
+        if (m_ftaskp && m_ftaskp != m_valueOutsideFTaskp) {
             varp->funcLocal(true);
             varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
             // Declare before use, including in non-inlined class methods.
