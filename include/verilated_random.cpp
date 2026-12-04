@@ -8272,6 +8272,43 @@ std::atomic<uint64_t> VlRandomizer::s_pendingAdded{0};
 std::atomic<uint64_t> VlRandomizer::s_statesCreated{0};
 #endif
 
+// Append to 'resultr' the sum of terms [lo, hi) of 'terms', which are 'termWidth' bits wide,
+// as 'width' bits. Each half of the terms is summed apart, only as wide as its sum can reach,
+// so the sum is exact, and the solver adds bit-vectors narrower than 'width' where it can.
+static void sumTextOf(std::string& resultr, const VlQueue<std::string>& terms, int lo, int hi,
+                      int termWidth, int width, const char* extendp) {
+    // A sum of n terms, signed or not, fits in ceil(log2(n)) more bits than a term
+    int ownWidth = termWidth;
+    for (int reach = 1; reach < hi - lo && ownWidth < width; reach *= 2) ++ownWidth;
+    if (ownWidth < width) {
+        resultr += "((_ ";
+        resultr += extendp;
+        resultr += ' ';
+        resultr += std::to_string(width - ownWidth);
+        resultr += ") ";
+    }
+    if (hi - lo == 1) {
+        resultr += terms.at(lo);
+    } else {
+        const int mid = lo + (hi - lo) / 2;
+        resultr += "(bvadd ";
+        sumTextOf(resultr, terms, lo, mid, termWidth, ownWidth, extendp);
+        resultr += ' ';
+        sumTextOf(resultr, terms, mid, hi, termWidth, ownWidth, extendp);
+        resultr += ')';
+    }
+    if (ownWidth < width) resultr += ')';
+}
+
+std::string VlRandomizer::sumText(const VlQueue<std::string>& terms, int termWidth, int width,
+                                  bool isSigned) {
+    if (!terms.size()) return "(_ bv0 " + std::to_string(width) + ")";
+    std::string result;
+    sumTextOf(result, terms, 0, terms.size(), termWidth, width,
+              isSigned ? "sign_extend" : "zero_extend");
+    return result;
+}
+
 void VlRandomizer::createState() {
 #ifdef VL_DEBUG
     ++s_statesCreated;
