@@ -838,6 +838,11 @@ module t (/*AUTOARG*/
 
   initial disable assert_observed_deferred_immediate;
 
+  initial begin
+    string repl;
+    repl = {sum{"x"}};  // AstReplicateN
+  end
+
   program p_nested;
     initial $display("nested");
   endprogram
