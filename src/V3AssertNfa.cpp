@@ -192,6 +192,7 @@ public:
         unsigned range;  // Its candidates start from 0 to range ticks after that tick
         unsigned count;  // Iterations of the boolean that match a candidate
         AstNodeExpr* exprp;  // The boolean, sampled; owned
+        bool queued;  // Too long for a ring, see SvaNfaLowering::newRepetitionQueueFailsp
     };
     std::vector<RepCounter> m_repCounters;
 
@@ -754,7 +755,8 @@ class SvaNfaBuilder final {
     // Most checks of addRepetitionMonitor, each a state of its own; a longer repetition is
     // counted
     static constexpr unsigned MAX_MONITOR_CHECKS = 32;
-    // Most ticks of the attempts addRepetitionCounter keeps, as bits of one variable
+    // Most ticks of the attempts addRepetitionCounter keeps as bits of one variable; it keeps
+    // those of a longer one in a queue
     static constexpr unsigned MAX_COUNTER_TICKS = 4096;
     bool checksRepetition(const AstSExpr* sexprp, AstSConsRep* repp, unsigned range) const {
         if (sexprp != m_attemptRootp) return false;
@@ -764,14 +766,16 @@ class SvaNfaBuilder final {
         if (exprp->exists([](const AstExprStmt*) { return true; })) return false;
         const unsigned count = getConstUInt(repp->countp());
         if (count <= MAX_MONITOR_CHECKS) return count > 0;
-        return range < MAX_COUNTER_TICKS && count < MAX_COUNTER_TICKS - range;
+        return true;
     }
 
     // Check `##[m:n] x[*lo:hi]` as addRepetitionMonitor does, by counting the attempts of each
     // age rather than with a check of each; see SvaNfaLowering::newRepetitionCounterFailsp
     void addRepetitionCounter(const RangeDelayRejectInfo& info) {
+        const bool queued
+            = info.range >= MAX_COUNTER_TICKS || info.repCount >= MAX_COUNTER_TICKS - info.range;
         m_graph.m_repCounters.push_back({info.startp, info.range, info.repCount,
-                                         sampled(info.repExprp->cloneTreePure(false))});
+                                         sampled(info.repExprp->cloneTreePure(false)), queued});
     }
 
     // Fail an attempt of `##[m:n] x[*lo:hi]`, x a boolean, on the tick its last candidate,
@@ -3630,6 +3634,7 @@ class SvaNfaLowering final {
     // again after its fail. The code is the same for any count; the history has a bit for
     // each age an attempt can have.
     AstNodeExpr* newRepetitionCounterFailsp(LowerCtx& c, SvaGraph::RepCounter& counter) {
+        if (counter.queued) return newRepetitionQueueFailsp(c, counter);
         FileLine* const flp = c.flp;
         const uint32_t range = counter.range;
         const uint32_t count = counter.count;
@@ -3763,6 +3768,156 @@ class SvaNfaLowering final {
                                         ? new AstAssignDly{flp, refp(histp, VAccess::WRITE),
                                                            newTypedConstp(flp, histDTypep, 0)}
                                         : nullptr;
+        addStateAlways(c, bodyp, clearp);
+        return refp(failsVarp, VAccess::READ);
+    }
+
+    // The attempts of a repetition counter failing on this tick, as newRepetitionCounterFailsp,
+    // of a range and a count too long for a ring of a bit for each age. A queue holds, in order,
+    // the tick each attempt pending starts its last candidate, and a register how many of them
+    // have started by this tick. On a tick x is false, those fail; on a tick a match of the
+    // repetition ends, the attempts it is a match of, with a candidate starting where it does,
+    // are matched (IEEE 1800-2023 16.7, 16.9.2). As each attempt is pushed and popped once, this
+    // costs a constant time a tick on average, and memory for the attempts pending.
+    AstNodeExpr* newRepetitionQueueFailsp(LowerCtx& c, SvaGraph::RepCounter& counter) {
+        FileLine* const flp = c.flp;
+        const uint64_t range = counter.range;
+        const uint64_t count = counter.count;
+        UASSERT_OBJ(range > 0, counter.startp, "Repetition counter without a ranged delay");
+        AstNodeDType* const u64p = m_modp->findUInt64DType();
+        const auto u32Const = [flp](uint32_t value) {
+            return new AstConst{flp, AstConst::WidthedValue{}, 32, value};
+        };
+        const auto u64Const = [flp](uint64_t value) {
+            AstConst* const constp = new AstConst{flp, AstConst::Unsized64{}, value};
+            constp->dtypeSetUInt64();
+            return constp;
+        };
+        const auto refp
+            = [flp](AstVar* varp, VAccess access) { return new AstVarRef{flp, varp, access}; };
+        const bool asyncDisable = isAsyncDisable(c.disableExprp);
+        FileLine* const queueFlp = asyncDisable ? new FileLine{flp} : flp;
+        if (asyncDisable) queueFlp->warnOff(V3ErrorCode::MULTIDRIVEN, true);
+        const std::string base = m_names.get("repq");
+        AstQueueDType* const queueDTypep = new AstQueueDType{flp, u64p, nullptr};
+        v3Global.rootp()->typeTablep()->addTypesp(queueDTypep);
+        AstVar* const queuep
+            = new AstVar{queueFlp, VVarType::MODULETEMP, base + "_queue", queueDTypep};
+        // This tick, the ticks x held before it, up to count, how many attempts of the queue
+        // have started their last candidate by this tick, and the fails of this tick
+        AstVar* const tickp = new AstVar{flp, VVarType::MODULETEMP, base + "_tick", u64p};
+        AstVar* const runp = new AstVar{flp, VVarType::MODULETEMP, base + "_run", m_u32DTypep};
+        AstVar* const startedp
+            = new AstVar{queueFlp, VVarType::MODULETEMP, base + "_started", m_u32DTypep};
+        AstVar* const failsVarp
+            = new AstVar{flp, VVarType::MODULETEMP, base + "_fails", m_u32DTypep};
+        // The attempts started by this tick while the queue is updated
+        AstVar* const leftp = new AstVar{flp, VVarType::MODULETEMP, base + "_left", m_u32DTypep};
+        for (AstVar* const varp : {queuep, tickp, runp, startedp, failsVarp, leftp}) {
+            varp->lifetime(VLifetime::STATIC_EXPLICIT);
+            m_modp->addStmtsp(varp);
+        }
+        AstNodeExpr* const xp = counter.exprp;
+        counter.exprp = nullptr;
+        AstNodeExpr* const startp = counter.startp->datap()->stateSigp;
+        const auto sizep = [&]() {
+            AstCMethodHard* const callp
+                = new AstCMethodHard{flp, refp(queuep, VAccess::READ), VCMethod::DYN_SIZE};
+            callp->dtypeSetUInt32();
+            return callp;
+        };
+        const auto elemp = [&](AstNodeExpr* indexp) {
+            return new AstQueueSel{flp, refp(queuep, VAccess::READ), indexp};
+        };
+        const auto queueStmtp = [&](VCMethod method, AstNodeExpr* argp) {
+            AstCMethodHard* const callp
+                = new AstCMethodHard{flp, refp(queuep, VAccess::READWRITE), method, argp};
+            callp->dtypeSetVoid();
+            return callp->makeStmt();
+        };
+        const auto popLoopp = [&](AstNodeExpr* condp, AstNodeStmt* stmtsp) {
+            AstLoop* const loopp = new AstLoop{flp};
+            loopp->addStmtsp(new AstLoopTest{flp, loopp, condp});
+            loopp->addStmtsp(queueStmtp(VCMethod::DYN_POP_FRONT, nullptr));
+            if (stmtsp) loopp->addStmtsp(stmtsp);
+            return loopp;
+        };
+        const auto decLeftp = [&]() {
+            return new AstAssign{flp, refp(leftp, VAccess::WRITE),
+                                 new AstSub{flp, refp(leftp, VAccess::READ), u32Const(1)}};
+        };
+
+        // The attempts whose last candidate has started fail on a tick x is false
+        AstNodeStmt* const combp
+            = new AstAssign{flp, refp(failsVarp, VAccess::WRITE), u32Const(0)};
+        combp->addNext(new AstIf{
+            flp, new AstLogNot{flp, xp->cloneTreePure(false)},
+            new AstAssign{flp, refp(failsVarp, VAccess::WRITE), refp(startedp, VAccess::READ)}});
+        m_modp->addStmtsp(newAssertAlways(flp, VAlwaysKwd::ALWAYS_COMB, nullptr, combp));
+
+        // Registers: the queue, cleared by a disable or a kill, and the run of x and the tick,
+        // which are of the inputs only
+        const auto clearsp = [&]() {
+            AstNodeStmt* const stmtp = queueStmtp(VCMethod::DYN_CLEAR, nullptr);
+            stmtp->addNext(new AstAssign{flp, refp(leftp, VAccess::WRITE), u32Const(0)});
+            return stmtp;
+        };
+        AstNodeStmt* updatep = nullptr;
+        // The attempts started fail, or those whose first candidate starts by the start of a
+        // match ending now, count - 1 ticks before, are matched; those started are at the front
+        AstNodeExpr* const leftNonzerop = new AstNeq{flp, refp(leftp, VAccess::READ), u32Const(0)};
+        AstNodeStmt* const failPopp = popLoopp(leftNonzerop, decLeftp());
+        AstNodeExpr* const matchNowp = new AstGte{flp, refp(runp, VAccess::READ),
+                                                  u32Const(static_cast<uint32_t>(count - 1))};
+        AstNodeExpr* const matchedp = new AstLogAnd{
+            flp, new AstNeq{flp, sizep(), u32Const(0)},
+            new AstLte{flp, new AstAdd{flp, elemp(u32Const(0)), u64Const(count)},
+                       new AstAdd{flp, refp(tickp, VAccess::READ), u64Const(range + 1)}}};
+        AstNodeStmt* const matchPopp
+            = popLoopp(matchedp, new AstIf{flp, leftNonzerop->cloneTreePure(false), decLeftp()});
+        updatep = AstNode::addNextNull<AstNodeStmt>(
+            updatep, new AstIf{flp, new AstLogNot{flp, xp->cloneTreePure(false)}, failPopp,
+                               new AstIf{flp, matchNowp, matchPopp}});
+        updatep->addNext(
+            new AstIf{flp, startp->cloneTreePure(false),
+                      queueStmtp(VCMethod::ARRAY_PUSH_BACK,
+                                 new AstAdd{flp, refp(tickp, VAccess::READ), u64Const(range)})});
+        AstNodeStmt* bodyp
+            = new AstAssign{flp, refp(leftp, VAccess::WRITE), refp(startedp, VAccess::READ)};
+        AstNodeExpr* keepp = notKillActive(c);
+        if (c.disableExprp) {
+            keepp = new AstLogAnd{flp, keepp,
+                                  new AstLogNot{flp, c.disableExprp->cloneTreePure(false)}};
+        }
+        bodyp->addNext(new AstIf{flp, keepp, updatep, clearsp()});
+        // Of the next tick, also the attempt next in the queue if it starts its last candidate
+        bodyp->addNext(new AstAssignDly{
+            flp, refp(startedp, VAccess::WRITE),
+            new AstAdd{flp, refp(leftp, VAccess::READ),
+                       new AstExtend{
+                           flp,
+                           new AstLogAnd{flp, new AstGt{flp, sizep(), refp(leftp, VAccess::READ)},
+                                         new AstEq{flp, elemp(refp(leftp, VAccess::READ)),
+                                                   new AstAdd{flp, refp(tickp, VAccess::READ),
+                                                              u64Const(1)}}},
+                           32}}});
+        AstNodeExpr* const runNextp
+            = new AstCond{flp, xp->cloneTreePure(false),
+                          new AstCond{flp,
+                                      new AstGte{flp, refp(runp, VAccess::READ),
+                                                 u32Const(static_cast<uint32_t>(count))},
+                                      refp(runp, VAccess::READ),
+                                      new AstAdd{flp, refp(runp, VAccess::READ), u32Const(1)}},
+                          u32Const(0)};
+        bodyp->addNext(new AstAssignDly{flp, refp(runp, VAccess::WRITE), runNextp});
+        bodyp->addNext(new AstAssignDly{flp, refp(tickp, VAccess::WRITE),
+                                        new AstAdd{flp, refp(tickp, VAccess::READ), u64Const(1)}});
+        VL_DO_DANGLING(xp->deleteTree(), xp);
+        AstNodeStmt* clearp = nullptr;
+        if (asyncDisable) {
+            clearp = queueStmtp(VCMethod::DYN_CLEAR, nullptr);
+            clearp->addNext(new AstAssignDly{flp, refp(startedp, VAccess::WRITE), u32Const(0)});
+        }
         addStateAlways(c, bodyp, clearp);
         return refp(failsVarp, VAccess::READ);
     }
