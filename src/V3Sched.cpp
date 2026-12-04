@@ -1562,7 +1562,7 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
+        extraTriggers.allocate("virtual interface member: " + entry.m_ifaceps.front()->name() + "."
                                + entry.m_memberp->name());
     }
 
@@ -3012,7 +3012,9 @@ VirtIfaceTriggers::IfaceTrigMap VirtIfaceTriggers::makeIfaceToTrigMap(const Trig
     IfaceTrigMap map;
     uint32_t index = firstIndex;
     for (const auto& entry : m_triggers) {
-        map[entry.m_ifacep].push_back(trigKit.extraTriggerIndex(index));
+        for (const AstIface* const ifacep : entry.m_ifaceps) {
+            map[ifacep].push_back(trigKit.extraTriggerIndex(index));
+        }
         ++index;
     }
     return map;
@@ -3134,7 +3136,7 @@ void schedule(AstNetlist* netlistp) {
                                                : std::numeric_limits<uint32_t>::max();
     const uint32_t firstVifTriggerIndex = extraTriggers.size();
     for (const auto& entry : virtIfaceTriggers.m_triggers) {
-        extraTriggers.allocate("virtual interface member: " + entry.m_ifacep->name() + "."
+        extraTriggers.allocate("virtual interface member: " + entry.m_ifaceps.front()->name() + "."
                                + entry.m_memberp->name());
     }
 
