@@ -1,0 +1,10 @@
+%Error: t/t_queue_bounded_var_bad.v:11:13: Expecting expression to be constant, but variable isn't const: 'n'
+                                         : ... note: In instance 't'
+   11 |     int q[$:n];
+      |             ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_queue_bounded_var_bad.v:12:13: Expecting expression to be constant, but variable isn't const: 'c'
+                                         : ... note: In instance 't'
+   12 |     int r[$:c + 1];
+      |             ^
+%Error: Exiting due to
