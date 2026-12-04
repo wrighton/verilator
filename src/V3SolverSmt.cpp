@@ -367,6 +367,26 @@ static std::string buildMemberPath(const AstNodeExpr* const exprp) {
     return buildMemberPath(memberRefp->fromp()) + "." + memberRefp->name();
 }
 
+// The member exprp reads through rand class handles alone, from a member of 'this', no
+// handle a static or of a rand_mode, so named buildMemberPath(exprp) where any object holding
+// it is solved; else nullptr
+static AstVar* handlePathMemberp(const AstNodeExpr* exprp) {
+    const AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef);
+    if (!memberRefp) return nullptr;
+    const AstNodeExpr* fromp = memberRefp->fromp();
+    while (true) {
+        const AstVarRef* const refp = VN_CAST(fromp, VarRef);
+        const AstMemberRef* const handlep = VN_CAST(fromp, MemberRef);
+        const AstVar* const varp = refp ? refp->varp() : handlep ? handlep->varp() : nullptr;
+        if (!varp || !RandDispatch::randHandleClassp(varp) || varp->lifetime().isStatic()
+            || RandomizeMode{.asUQuad = varp->user1()}.usesMode) {
+            return nullptr;
+        }
+        if (refp) return memberRefp->varp();
+        fromp = handlep->fromp();
+    }
+}
+
 // Whether dtypep is an array of arrays whose elements are class handles
 static bool isMultiDimHandleArray(AstNodeDType* dtypep) {
     dtypep = dtypep->skipRefp();
@@ -5407,11 +5427,21 @@ private:
     // that fromp names, if a select of it here is of an element term
     AstVar* scalarArrayVarp(const AstNodeExpr* fromp) const {
         if (m_structSel || m_nestedAccessp) return nullptr;
-        const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
-        return refp && refp->varp()->solverScalar() && refp->user1()
-                       && unpackedLevels(refp->varp()) == 1
-                   ? refp->varp()
-                   : nullptr;
+        AstVar* const varp = scalarRefVarp(fromp);
+        return varp && unpackedLevels(varp) == 1 ? varp : nullptr;
+    }
+    // The array a reference fromp in a constraint names if declared element by element: of
+    // 'this', or of an object through rand class handles (see handlePathMemberp)
+    static AstVar* scalarRefVarp(const AstNodeExpr* fromp) {
+        if (!fromp->user1()) return nullptr;
+        AstVar* const varp = VN_IS(fromp, NodeVarRef) ? VN_AS(fromp, NodeVarRef)->varp()
+                                                      : handlePathMemberp(fromp);
+        return varp && varp->solverScalar() ? varp : nullptr;
+    }
+    // The solver name of the array scalarRefVarp(fromp) found
+    static std::string scalarRefName(const AstNodeExpr* fromp) {
+        if (VN_IS(fromp, MemberRef)) return buildMemberPath(fromp);
+        return SmtUtil::smtSymbol(VN_AS(fromp, NodeVarRef)->varp()->name());
     }
     // The unpacked dimensions of varp
     static int unpackedLevels(const AstVar* varp) {
@@ -5420,7 +5450,8 @@ private:
     // The multi-dimensional array declared element by element (see SolverScalarArrayVisitor)
     // whose element selp selects, a select of a select to its every dimension, with into
     // indexpsr a copy of the index of each dimension, outermost first; else nullptr
-    AstVar* scalarElementVarp(AstArraySel* selp, std::vector<AstNodeExpr*>& indexpsr) const {
+    AstVar* scalarElementVarp(AstArraySel* selp, std::vector<AstNodeExpr*>& indexpsr,
+                              std::string& namer) const {
         if (m_structSel || m_nestedAccessp) return nullptr;
         std::vector<AstNodeExpr*> bitps;
         AstNodeExpr* fromp = selp;
@@ -5428,29 +5459,29 @@ private:
             bitps.push_back(levelp->bitp());
             fromp = levelp->fromp();
         }
-        const AstNodeVarRef* const refp = VN_CAST(fromp, NodeVarRef);
-        if (!refp || !refp->varp()->solverScalar() || !refp->user1() || bitps.size() < 2
-            || unpackedLevels(refp->varp()) != static_cast<int>(bitps.size())) {
+        AstVar* const varp = scalarRefVarp(fromp);
+        if (!varp || bitps.size() < 2 || unpackedLevels(varp) != static_cast<int>(bitps.size())) {
             return nullptr;
         }
         for (auto it = bitps.rbegin(); it != bitps.rend(); ++it) {
             indexpsr.push_back((*it)->cloneTreePure(false));
         }
-        return refp->varp();
+        namer = scalarRefName(fromp);
+        return varp;
     }
     // Replace selp, the SMT select of an element of scalar array varp at index indexp, with
     // the element's own constant, named by the randomizer as the constraint is built
-    AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, AstVar* varp, AstNodeExpr* indexp) {
-        return replaceWithElemTermp(selp, varp, std::vector<AstNodeExpr*>{indexp});
+    AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, const std::string& name,
+                                      AstNodeExpr* indexp) {
+        return replaceWithElemTermp(selp, name, std::vector<AstNodeExpr*>{indexp});
     }
     // As above, of the element at the index of each dimension, outermost first
-    AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, AstVar* varp,
+    AstSFormatF* replaceWithElemTermp(AstSFormatF* selp, const std::string& name,
                                       const std::vector<AstNodeExpr*>& indexps) {
         FileLine* const fl = selp->fileline();
         AstCMethodHard* const termp = new AstCMethodHard{
             fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
-            VCMethod::RANDOMIZER_ELEM_TERM,
-            new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(varp->name())}};
+            VCMethod::RANDOMIZER_ELEM_TERM, new AstConst{fl, AstConst::String{}, name}};
         for (AstNodeExpr* indexp : indexps) {
             // Of the array's select width, or the 32 bits of the solver's index sort
             UASSERT_OBJ(indexp->width() <= VL_IDATASIZE, indexp,
@@ -6098,6 +6129,8 @@ private:
             callp->addPinsp(namep);
             return callp->makeStmt();
         };
+        // Declared element by element, see SolverScalarArrayVisitor
+        if (varp->solverScalar()) regp->addNext(newGenCallp(VCMethod::RANDOMIZER_MARK_SCALAR));
         AstNodeExpr* activep = memberRefp ? newActivep(memberRefp->fromp(), true, false)
                                           : newStaticReachp(varp, memberRefp);
         AstNodeExpr* randModeArrayp = randMode.usesMode ? newStaticRandModeRefp(varp) : nullptr;
@@ -6965,6 +6998,7 @@ private:
                 nodep->bitp(newSmtIndexp(bitp, bitp->isSigned()));
             }
             AstVar* const scalarVarp = scalarArrayVarp(nodep->fromp());
+            const std::string scalarName = scalarVarp ? scalarRefName(nodep->fromp()) : "";
             // An index of solver terms, as q[$] of a queue whose size is solved has (see
             // visit(AstQueueSel)), selects through elemChain
             const bool solverIndex = indexIsRand || nodep->bitp()->user1();
@@ -7020,7 +7054,7 @@ private:
                 newp = replaceWithElemChainp(newp, scalarVarp,
                                              smtGuardp ? bitp->cloneTreePure(false) : nullptr);
             } else if (scalarVarp && !m_structSel) {
-                newp = replaceWithElemTermp(newp, scalarVarp, scalarIndexp);
+                newp = replaceWithElemTermp(newp, scalarName, scalarIndexp);
                 scalarIndexp = nullptr;
             }
             if (scalarIndexp) VL_DO_DANGLING(scalarIndexp->deleteTree(), scalarIndexp);
@@ -10404,21 +10438,24 @@ private:
             // Keep a pre-edit clone for the rand_mode hoist below.
             AstNodeExpr* const origp = nodep->cloneTree(false);
             AstVar* const scalarVarp = objectElem ? nullptr : scalarArrayVarp(nodep->fromp());
+            const std::string scalarName = scalarVarp ? scalarRefName(nodep->fromp()) : "";
             AstNodeExpr* const scalarIndexp
                 = scalarVarp ? nodep->bitp()->cloneTreePure(false) : nullptr;
             // Of an element of a multi-dimensional one, the indices of all its dimensions
             std::vector<AstNodeExpr*> elemIndexps;
-            AstVar* const elemVarp = objectElem ? nullptr : scalarElementVarp(nodep, elemIndexps);
+            std::string elemName;
+            AstVar* const elemVarp
+                = objectElem ? nullptr : scalarElementVarp(nodep, elemIndexps, elemName);
             AstNodeExpr* const indexp
                 = new AstSFormatF{fl, "#x%8x", false, nodep->bitp()->unlinkFrBack(&handle)};
             handle.relink(indexp);
             AstSFormatF* newp = editSMT(nodep, nodep->fromp(), indexp);
             if (scalarVarp) {
                 UASSERT_OBJ(newp, nodep, "A select has an SMT form");
-                newp = replaceWithElemTermp(newp, scalarVarp, scalarIndexp);
+                newp = replaceWithElemTermp(newp, scalarName, scalarIndexp);
             } else if (elemVarp) {
                 UASSERT_OBJ(newp, nodep, "A select has an SMT form");
-                newp = replaceWithElemTermp(newp, elemVarp, elemIndexps);
+                newp = replaceWithElemTermp(newp, elemName, elemIndexps);
             }
             if (!scalarVarp && !elemVarp) renameArrayExpr(newp, objectElem, elemFormat);
             if (newp && stateInRangep) editStateInRange(newp, stateInRangep, elemWidth);
@@ -13171,8 +13208,11 @@ public:
 // identifier has, as Verilator encodes "__" in those. Any other use keeps the array an SMT
 // array: a whole-array use (an equality, unique, inside, a method), a select at an index the
 // solver chooses or whose value needs one (a rand variable, an array size, a method call), a
-// select through another object, solve-before, rand_mode on the array or its elements, or an
-// explicit randomize() argument.
+// select through a handle not of handlePathMemberp, solve-before, rand_mode on the array or
+// its elements, or an explicit randomize() argument. An array of a class whose objects merge
+// into another's solve (see VlRandomizer::merge_nested) is declared element by element there
+// too, under the object's path, but is never sampled natively, nor selected at an offset from
+// '$', whose terms only its own solve declares.
 
 class SolverScalarArrayVisitor final : public VNVisitorConst {
     // Elements of a multi-dimensional array declared element by element, at most
@@ -13191,6 +13231,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     std::unordered_map<AstClass*, std::vector<AstVar*>> m_classCandidates;  // By class
     std::unordered_map<AstClass*, std::vector<AstClass*>> m_derivedps;  // Directly derived
     std::vector<AstClass*> m_mergeHolderps;  // Classes with a rand handle of a merged class
+    std::unordered_set<const AstVar*> m_mergedCandidates;  // Candidates of merged classes
     AstClass* m_classp = nullptr;  // Current class
     // Native arrays: candidates whose constraints read their elements only as the item of a
     // foreach over them, each element against constants (see FastConstraintBuilder::
@@ -13225,7 +13266,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // METHODS
     // Whether varp is a rand array member the solver could declare element by element
     bool candidateShape(AstVar* varp) const {
-        if (!varp->isRand() || varp->isRandC() || varp->globalConstrained()) return false;
+        if (!varp->isRand() || varp->isRandC()) return false;
         if (varp->lifetime().isStatic()) return false;
         if (m_elemModes.hasModes(varp)) return false;
         if (RandomizeMode{.asUQuad = varp->user1()}.usesMode) return false;
@@ -13247,7 +13288,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             }
             if (elemp->isNonPackedArray()) return false;
         }
-        return elemp->isIntegralOrPacked() && elemp->width() <= VL_QUADSIZE;
+        return elemp->isIntegralOrPacked();
     }
     // Whether an index's value is known before the solve, or if 'solved', is an expression of
     // variables the solver may give
@@ -13267,6 +13308,13 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     AstVar* refVarp(const AstNode* exprp) const {
         if (!m_randWith && VN_IS(exprp, MemberRef)) return nullptr;
         return withMemberVarp(exprp);
+    }
+    // The candidate a select from fromp selects, as refVarp, or through rand class handles
+    // (see handlePathMemberp)
+    AstVar* selectedVarp(const AstNodeExpr* fromp) const {
+        if (AstVar* const varp = refVarp(fromp)) return varp;
+        AstVar* const memberp = handlePathMemberp(fromp);
+        return memberp && m_candidates.count(memberp) ? memberp : nullptr;
     }
     static bool isArray(const AstVar* varp) {
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -13350,10 +13398,10 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
                 AstVar* const varp = VN_CAST(itemp, Var);
                 if (!varp) continue;
                 m_ownerps.emplace(varp, nodep);
-                // An object merged into another's solve has its variables renamed there
-                if (!m_dispatch.isMerged(nodep) && candidateShape(varp)) {
+                if (candidateShape(varp)) {
                     m_candidates.insert(varp);
                     m_classCandidates[nodep].push_back(varp);
+                    if (m_dispatch.isMerged(nodep)) m_mergedCandidates.insert(varp);
                 }
                 const AstClass* const handleClassp = RandDispatch::randHandleClassp(varp);
                 if (handleClassp && m_dispatch.isMerged(handleClassp)) mergeHolder = true;
@@ -13425,6 +13473,10 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             exclude(refp->varp());
             if (!m_collecting) addArrayRef(refp->varp(), refp);
         });
+        nodep->foreach([this](const AstMemberRef* refp) {
+            exclude(refp->varp());
+            if (!m_collecting) addArrayRef(refp->varp(), refp);
+        });
     }
     void visit(AstNodeFTaskRef* nodep) override {
         // Arguments of randomize() are random however declared, and arrays given as such stay
@@ -13450,7 +13502,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             levelps.push_back(levelp);
             fromp = levelp->fromp();
         }
-        AstVar* const varp = refVarp(fromp);
+        AstVar* const varp = selectedVarp(fromp);
         if (!varp || !m_candidates.count(varp)) return false;
         const int levels = varp->dtypep()->skipRefp()->dimensions(false).second;
         if (levels == 1) return false;
@@ -13467,7 +13519,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     void visit(AstArraySel* nodep) override {
         if (!m_collecting && m_inConstraint && visitElementChain(nodep)) return;
         if (!m_collecting && m_inConstraint) {
-            if (AstVar* const varp = refVarp(nodep->fromp())) {
+            if (AstVar* const varp = selectedVarp(nodep->fromp())) {
                 if (m_candidates.count(varp)) {
                     m_selectedRefs.insert(nodep->fromp());
                     m_indices.emplace_back(varp, nodep->bitp());
@@ -13527,7 +13579,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
                 bitps.push_back(levelp->bitp());
                 fromp = levelp->fromp();
             }
-            AstVar* const varp = refVarp(fromp);
+            AstVar* const varp = selectedVarp(fromp);
             if (varp && m_inCondItem && m_candidates.count(varp)
                 && varp->dtypep()->skipRefp()->dimensions(false).second > 1) {
                 m_condReads[varp].push_back(m_condForeachp);
@@ -13556,8 +13608,9 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             m_withRefs.insert(nodep->varp());
             addArrayRef(nodep->varp(), nodep);
         } else if (!m_collecting && m_inConstraint) {
-            // A select through another object is merged under a path; see merge_nested
-            exclude(nodep->varp());
+            // Through another object, only an element at a known index (see selectedVarp)
+            if (!m_selectedRefs.count(nodep)) exclude(nodep->varp());
+            m_notNatives.insert(nodep->varp());
             addArrayRef(nodep->varp(), nodep);
         }
         iterateChildrenConst(nodep);
@@ -13578,10 +13631,12 @@ public:
         // nativeSupported
         std::unordered_set<const AstVar*> nativeps;
         for (AstVar* const varp : m_candidates) {
+            if (m_mergedCandidates.count(varp)) continue;
             const auto itemsIt = m_nativeItems.find(varp);
             if (!v3Global.opt.fConstraintFast() || v3Global.opt.fourstate()
                 || itemsIt == m_nativeItems.end() || m_notNatives.count(varp)
                 || VN_IS(varp->dtypep()->skipRefp()->subDTypep()->skipRefToEnump(), EnumDType)
+                || RandomizeUtil::arrayElementDTypep(varp->dtypep())->width() > VL_QUADSIZE
                 || !FastConstraintBuilder::nativeSupported(m_nativeRefps.at(varp),
                                                            itemsIt->second)) {
                 continue;
@@ -13595,7 +13650,9 @@ public:
             if (!knownIndex(pair.second)) exclude(pair.first);
         }
         for (const auto& pair : m_offsets) {
-            if (!knownIndex(pair.second, true)) exclude(pair.first);
+            if (!knownIndex(pair.second, true) || m_mergedCandidates.count(pair.first)) {
+                exclude(pair.first);
+            }
         }
         for (const auto& pair : m_condReads) {
             for (AstConstraintForeach* const foreachp : pair.second) {
