@@ -16,7 +16,7 @@ test.scenarios('vltmt')
 # the MTasks on the thread pool, instead of serially when there is little work.
 test.enable_tsan()
 
-test.compile(verilator_flags2=['--binary', '-CFLAGS -DVL_THREADS_SERIAL_COST=0'], threads=2)
+test.compile(verilator_flags2=['--binary', '-CFLAGS -DVL_THREADS_SERIAL_COST=0'], threads=4)
 
 test.execute()
 

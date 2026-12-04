@@ -70,6 +70,9 @@
 # define VL_UNLIKELY(x) __builtin_expect(!!(x), 0)  // Prefer over C++20 [[unlikely]]
 # define VL_PREFETCH_RD(p) __builtin_prefetch((p), 0)
 # define VL_PREFETCH_RW(p) __builtin_prefetch((p), 1)
+# define VL_ATOMIC_LOAD_RELAXED(lvalue) __atomic_load_n(&(lvalue), __ATOMIC_RELAXED)
+# define VL_ATOMIC_STORE_RELAXED(lvalue, value) \
+    __atomic_store_n(&(lvalue), (value), __ATOMIC_RELAXED)
 #endif
 
 #if defined(__clang__) && defined(__has_feature)
@@ -206,6 +209,13 @@
 #endif
 #ifndef VL_PREFETCH_RW
 # define VL_PREFETCH_RW(p)  ///< Prefetch pointer argument with read/write intent
+#endif
+#ifndef VL_ATOMIC_LOAD_RELAXED
+/// Relaxed atomic load of a naturally aligned variable, which is accessed plainly where no
+/// other thread can access it. Without compiler support, a plain load.
+# define VL_ATOMIC_LOAD_RELAXED(lvalue) (lvalue)
+/// Relaxed atomic store, as VL_ATOMIC_LOAD_RELAXED
+# define VL_ATOMIC_STORE_RELAXED(lvalue, value) ((lvalue) = (value))
 #endif
 
 
