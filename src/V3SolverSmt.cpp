@@ -4355,8 +4355,8 @@ private:
     // selects by state indices, with each object of an array by its index or key as
     // createWriteVarForClassFields and the nested access path register it; false if a part of
     // exprp is not one of these. The element select starSelp is named '*', by any index.
-    static bool addSolverPathFormat(const AstNodeExpr* exprp, std::string& fmt,
-                                    AstNodeExpr*& argsp, const AstNodeExpr* starSelp = nullptr) {
+    bool addSolverPathFormat(const AstNodeExpr* exprp, std::string& fmt, AstNodeExpr*& argsp,
+                             const AstNodeExpr* starSelp = nullptr) const {
         if (const AstVarRef* const refp = VN_CAST(exprp, VarRef)) {
             fmt += refp->name();
             return true;
@@ -4400,7 +4400,7 @@ private:
         fmt += partFmt;
         if (!indexp) return true;
         FileLine* const fl = indexp->fileline();
-        AstNodeExpr* idxp = indexp->cloneTreePure(false);
+        AstNodeExpr* idxp = newKeyp(indexp->cloneTreePure(false));
         if (dynSelp) {
             // Registered by a 32-bit index
             if (idxp->width() < 32) {
@@ -6372,7 +6372,7 @@ private:
                 new AstConst{fl, AstConst::Unsized64{}, static_cast<uint64_t>(memberWidth)});
             AstSFormatF* const namep
                 = new AstSFormatF{fl, smtName + "." + idxFmt + "." + memberVarp->name(), false,
-                                  new AstVarRef{fl, iterVarp, VAccess::READ}};
+                                  newKeyp(new AstVarRef{fl, iterVarp, VAccess::READ})};
             if (activep) {
                 AstCMethodHard* const enablep = new AstCMethodHard{
                     fl, writeVarp->fromp()->cloneTree(false),
@@ -9967,6 +9967,7 @@ private:
     }
     // Width of an integral array index or key in the solver, that of its C++ type
     static int keySmtWidth(const AstNodeDType* const keyDtp) {
+        if (!keyDtp->isIntegralOrPacked()) return 64;  // String key, by newKeyp
         const int width = keyDtp->width();
         if (width <= 8) return 8;
         if (width <= 16) return 16;
@@ -9990,12 +9991,27 @@ private:
     }
     // Format of an array index or key in SMT names, normalized to standard bit widths
     static std::string keyHexFormat(const AstNodeDType* const keyDtp) {
-        if (!keyDtp->isIntegralOrPacked()) return "%32x";  // String key
         return "%" + std::to_string(keySmtWidth(keyDtp) / 4) + "x";
     }
-    void addStringNamePart(AstNodeExpr* const indexp, const std::string& fmt = "%32x") {
+    // The key of an associative array as formatted in SMT names: a string key by the 64-bit
+    // ordinal the randomizer numbers it with, as its characters, however many, are no name.
+    // Numbering a key again gives the same ordinal, so this has no effect a caller can see.
+    AstNodeExpr* newKeyp(AstNodeExpr* const keyp) const {
+        if (keyp->dtypep()->skipRefp()->isIntegralOrPacked()) return keyp;
+        FileLine* const fl = keyp->fileline();
+        AstCExpr* const ordinalp = new AstCExpr{fl, AstCExpr::Pure{}};
+        // Written, as numbering a new key adds it, so also not cast as a read value would be
+        ordinalp->add(
+            new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE});
+        ordinalp->add(".stringKeyOrdinal(");
+        ordinalp->add(keyp);
+        ordinalp->add(")");
+        ordinalp->dtypeSetUInt64();
+        return ordinalp;
+    }
+    void addStringNamePart(AstNodeExpr* const indexp, const std::string& fmt = "%16x") {
         if (m_nestedAccessp) {
-            AstNodeExpr* const bitp = indexp->cloneTreePure(false);
+            AstNodeExpr* const bitp = newKeyp(indexp->cloneTreePure(false));
             AstNodeExpr* const bitFormatp = new AstSFormatF{bitp->fileline(), fmt, false, bitp};
             AstSFormatF* const herep
                 = new AstSFormatF{indexp->fileline(), "%s.%s", false, bitFormatp};
@@ -10039,26 +10055,12 @@ private:
             return;
         }
         AstSFormatF* newp = nullptr;
-        if (keyIsString) {
+        if (keyIsString || keyIsPackedString) {
             addStringNamePart(bitp);
             VNRelinker handle;
-            AstNodeExpr* const idxp = new AstSFormatF{fl, (m_structSel ? "%32x" : "#x%32x"), false,
-                                                      nodep->bitp()->unlinkFrBack(&handle)};
-            handle.relink(idxp);
-            newp = editSMT(nodep, nodep->fromp(), idxp);
-        } else if (keyIsPackedString) {
-            AstCvtPackString* const stringp = VN_AS(nodep->bitp(), CvtPackString);
-            const size_t stringSize = VN_AS(stringp->lhsp(), Const)->width();
-            if (stringSize > 128) {
-                stringp->v3warn(
-                    CONSTRAINTIGN,
-                    "Unsupported: Constrained randomization of associative array keys of "
-                        << stringSize << "bits, limit is 128 bits");
-            }
-            addStringNamePart(nodep->bitp());
-            VNRelinker handle;
-            AstNodeExpr* const idxp = new AstSFormatF{fl, (m_structSel ? "%32x" : "#x%32x"), false,
-                                                      stringp->lhsp()->unlinkFrBack(&handle)};
+            AstNodeExpr* const idxp
+                = new AstSFormatF{fl, (m_structSel ? "%16x" : "#x%16x"), false,
+                                  newKeyp(nodep->bitp()->unlinkFrBack(&handle))};
             handle.relink(idxp);
             newp = editSMT(nodep, nodep->fromp(), idxp);
         } else {
@@ -15440,6 +15442,11 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstNodeVarRef* const varRefp = VN_AS(methodp->pinsp(), NodeVarRef);
             if (varRefp->varp()->lifetime().isStatic()) {
                 // There is no need to update pointer to a static variable
+                continue;
+            }
+            if (SmtUtil::holdsResizableArray(varRefp->dtypep())) {
+                // Its elements may differ from those registered, so it is registered again
+                updatep->addStmtsp(methodp->cloneTree(false)->makeStmt());
                 continue;
             }
             AstCMethodHard* const updateMethodp = new AstCMethodHard{

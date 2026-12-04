@@ -40,6 +40,9 @@ class Base;
   rand pair_t pair_queue[$];
   rand int assoc[string];
   rand pair_t pair_assoc[string];
+  rand bit [6:0] keyed_arr[2][int];
+  rand bit [6:0] uniq_queue[$];
+  rand bit [6:0] uniq_dyn[];
 
   rand static bit [5:0] stat_int;
 
@@ -64,6 +67,9 @@ class Base;
     foreach (pair_queue[i]) {pair_queue[i].lo != 0;}
     foreach (assoc[key]) {assoc[key] inside {[50 : 70]};}
     foreach (pair_assoc[key]) {pair_assoc[key].hi != 0;}
+    foreach (keyed_arr[i, key]) {keyed_arr[i][key] != 0;}
+    unique {uniq_queue};
+    unique {uniq_dyn};
   }
 endclass
 
@@ -79,6 +85,30 @@ endclass
 class Derv2 extends Derv;
 endclass
 
+
+// A natively sampled array of a copy of an object that solved it
+class NativeCopy;
+  rand bit [6:0] q[$];
+  rand bit [6:0] x;
+  constraint c1 {foreach (q[i]) q[i] inside {[10 : 20]};}
+  constraint c2 {x < 50;}
+endclass
+
+// A natively sampled fixed-size array of a copy of an object that sampled it
+class NativeFixedCopy;
+  rand bit [6:0] a[3];
+  constraint c1 {foreach (a[i]) a[i] inside {[30 : 40]};}
+endclass
+
+// Unique arrays grown after the object was randomized, then copied
+class GrownCopy;
+  rand bit [6:0] q[$];
+  rand bit [6:0] d[];
+  constraint c1 {
+    unique {q};
+    unique {d};
+  }
+endclass
 
 class Empty;
 endclass
@@ -116,6 +146,25 @@ module t;
                 copied.assoc["a"] >= 50 && copied.assoc["a"] <= 70 && derv.assoc["a"] == 0);
     `check_rand(copied, copied.pair_assoc["a"].hi,
                 copied.pair_assoc["a"].hi != 0 && derv.pair_assoc["a"].hi == 0);
+    // Elements added after new(), before the copy
+    `check_rand(copied, copied.assoc["c"],
+                copied.assoc["c"] >= 50 && copied.assoc["c"] <= 70 && derv.assoc["c"] == 0);
+    `check_rand(copied, copied.pair_assoc["c"].hi,
+                copied.pair_assoc["c"].hi != 0 && derv.pair_assoc["c"].hi == 0);
+    `check_rand(copied, copied.uniq_queue[1],
+                copied.uniq_queue[0] != copied.uniq_queue[1] && derv.uniq_queue[1] == 0);
+    `check_rand(copied, copied.uniq_dyn[1],
+                copied.uniq_dyn[0] != copied.uniq_dyn[1] && derv.uniq_dyn[1] == 0);
+    `check_rand(copied, copied.keyed_arr[1][4],
+                copied.keyed_arr[1][4] != 0 && derv.keyed_arr[1][4] == 0);
+  endtask
+
+  task add_elements;
+    derv.assoc["c"] = 0;
+    derv.pair_assoc["c"] = '{default: 0};
+    derv.uniq_queue = '{0, 0};
+    derv.uniq_dyn = new[2];
+    derv.keyed_arr[1][4] = 0;
   endtask
 
   initial begin
@@ -124,12 +173,14 @@ module t;
     bit [15:0] visited;
 
     derv = new;
+    add_elements();
     base_for_copy = derv;
     copied = new base_for_copy;
     test();
 
     derv2 = new;
     derv = derv2;
+    add_elements();
     base_for_copy = derv;
     copied = new base_for_copy;
     test();
@@ -138,6 +189,54 @@ module t;
     $cast(derv, copied);
     void'(derv.randomize());
     if (derv.z != 1) $stop;
+
+    begin
+      automatic NativeCopy native_orig = new;
+      automatic NativeCopy native_copy;
+      native_orig.q = '{0, 0, 0};
+      native_orig.c1.constraint_mode(0);
+      if (!bit'(native_orig.randomize())) $stop;
+      native_orig.q = '{0, 0, 0};
+      native_copy = new native_orig;
+      native_copy.c1.constraint_mode(1);
+      if (!bit'(native_copy.randomize())) $stop;
+      foreach (native_copy.q[i]) if (!(native_copy.q[i] inside {[10 : 20]})) $stop;
+      if (native_orig.q != '{0, 0, 0}) $stop;
+    end
+
+    begin
+      automatic NativeFixedCopy fixed_orig = new;
+      automatic NativeFixedCopy fixed_copy;
+      if (!bit'(fixed_orig.randomize())) $stop;
+      fixed_orig.a = '{0, 0, 0};
+      fixed_copy = new fixed_orig;
+      if (!bit'(fixed_copy.randomize())) $stop;
+      foreach (fixed_copy.a[i]) if (!(fixed_copy.a[i] inside {[30 : 40]})) $stop;
+      fixed_copy.c1.constraint_mode(0);
+      if (!bit'(fixed_copy.randomize())) $stop;
+      if (fixed_orig.a != '{0, 0, 0}) $stop;
+    end
+
+    begin
+      automatic GrownCopy grown_orig = new;
+      automatic GrownCopy grown_copy;
+      grown_orig.q = '{0, 0};
+      grown_orig.d = new[2];
+      if (!bit'(grown_orig.randomize())) $stop;
+      grown_orig.q.push_back(0);
+      grown_orig.q.push_back(0);
+      grown_orig.d = new[4];
+      grown_copy = new grown_orig;
+      repeat (3) begin
+        if (!bit'(grown_copy.randomize())) $stop;
+        foreach (grown_copy.q[i])
+          foreach (grown_copy.q[j]) if (i != j && grown_copy.q[i] == grown_copy.q[j]) $stop;
+        foreach (grown_copy.d[i])
+          foreach (grown_copy.d[j]) if (i != j && grown_copy.d[i] == grown_copy.d[j]) $stop;
+      end
+      if (grown_orig.q != '{grown_orig.q[0], grown_orig.q[1], 0, 0}) $stop;
+      if (grown_orig.d != '{0, 0, 0, 0}) $stop;
+    end
 
     cr1 = new;
     repeat (8) begin
