@@ -1428,6 +1428,43 @@ class ParamProcessor final {
         return found;
     }
 
+    // True if a type parameter's default names a declaration of its module, as another parameter
+    // or a typedef, so may be another type where other parameters are given
+    static bool defaultNamesModuleDecl(const AstParamTypeDType* paramTypep,
+                                       const AstNodeModule* modp) {
+        return paramTypep->exists([paramTypep, modp](const AstNode* np) {
+            const AstNode* declp = nullptr;
+            if (const AstRefDType* const refp = VN_CAST(np, RefDType)) {
+                declp = refp->typedefp() ? static_cast<const AstNode*>(refp->typedefp())
+                                         : refp->refDTypep();
+            } else if (const AstVarRef* const refp = VN_CAST(np, VarRef)) {
+                declp = refp->varp();
+            }
+            return declp && declp != paramTypep && declp->aboveLoopp() == modp;
+        });
+    }
+    // True if a cell gives a parameter other than the one of pin 'pinp' a value other than its
+    // default, or one not known to be its default. Parameter lists are short, so this scan for
+    // each pin is cheap.
+    static bool givesOtherParamOtherValue(const AstPin* paramsp, const AstPin* pinp) {
+        for (const AstPin* otherp = paramsp; otherp; otherp = VN_AS(otherp->nextp(), Pin)) {
+            if (otherp == pinp || !otherp->exprp()) continue;
+            if (const AstParamTypeDType* const typep = otherp->modPTypep()) {
+                const AstNodeDType* const givenp = VN_CAST(otherp->exprp(), NodeDType);
+                const AstNodeDType* const defaultp = typep->skipRefToNonRefp();
+                if (!givenp || !givenp->skipRefToNonRefp() || !defaultp
+                    || !givenp->skipRefToNonRefp()->matchingDType(defaultp)) {
+                    return true;
+                }
+            } else if (const AstVar* const varp = otherp->modVarp()) {
+                const AstConst* const givenp = VN_CAST(otherp->exprp(), Const);
+                const AstConst* const defaultp = VN_CAST(varp->valuep(), Const);
+                if (!givenp || !defaultp || !givenp->num().isCaseEq(defaultp->num())) return true;
+            }
+        }
+        return false;
+    }
+
     // Check if exprp's class matches origp's class after deparameterization.
     // Handles both the simple case (user4p link from defaultsResolved) and the
     // nested case where the default's inner class has non-default sub-parameters
@@ -1803,7 +1840,12 @@ class ParamProcessor final {
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)) {
+                // In the template, a default naming a declaration of the module is what it names
+                // with the defaults of the other parameters, so it is compared only for a cell
+                // giving the others their defaults
+                if ((exprp->matchingDType(origp) || classTypeMatchesDefaultClone(exprp, origp))
+                    && !(defaultNamesModuleDecl(modvarp, srcModp)
+                         && givesOtherParamOtherValue(paramsp, pinp))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
