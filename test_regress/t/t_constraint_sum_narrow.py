@@ -24,6 +24,9 @@ test.file_grep(test.stats, r'Optimizations, Constraint sums of narrower values\s
 # Each addition of a sum is only as wide as the largest total it can reach
 test.file_grep(test.stats,
                r'Optimizations, Constraint sum additions narrower than the sum\s+(\d+)', 526)
+# A sum over elements of values widened to its width adds the values
+test.file_grep(test.stats, r'Optimizations, Constraint reduction sums of narrower terms\s+(\d+)',
+               5)
 
 test.execute()
 
