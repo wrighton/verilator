@@ -4765,6 +4765,14 @@ void AstReplicate::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, sourceReplication);
     dumpJsonGen(str);
 }
+void AstReplicateN::dump(std::ostream& str) const {
+    Super::dump(str);
+    if (signedCount()) str << " [SIGNEDCOUNT]";
+}
+void AstReplicateN::dumpJson(std::ostream& str) const {
+    dumpJsonBoolFuncIf(str, signedCount);
+    dumpJsonGen(str);
+}
 void AstRtmdDTAtom::dump(std::ostream& str) const {
     Super::dump(str);
     str << " [" << keyword().ascii() << " w" << bits();
