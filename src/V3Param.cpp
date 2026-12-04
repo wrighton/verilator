@@ -338,6 +338,11 @@ class ParamProcessor final {
     // All module names that are loaded from source code
     // Generated modules by this visitor is not included
     VStringSet m_allModuleNames;
+    // Type parameters whose default as written names a declaration of their module (see
+    // defaultNamesModuleDecl), found before any template is elaborated, as elaborating a template
+    // as the specialization of a reference giving it no values folds its defaults in place. Only
+    // tested for membership, never iterated, and the templates are not deleted while it is read.
+    std::unordered_set<const AstParamTypeDType*> m_defaultsNamingModuleDecls;
 
     CloneMap m_originalParams;  // Map between parameters of copied parameteized classes and their
                                 // original nodes
@@ -1844,7 +1849,7 @@ class ParamProcessor final {
                 // with the defaults of the other parameters, so it is compared only for a cell
                 // giving the others their defaults
                 if ((exprp->matchingDType(origp) || classTypeMatchesDefaultClone(exprp, origp))
-                    && !(defaultNamesModuleDecl(modvarp, srcModp)
+                    && !(m_defaultsNamingModuleDecls.count(modvarp)
                          && givesOtherParamOtherValue(paramsp, pinp))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
@@ -2757,6 +2762,12 @@ public:
         for (AstNodeModule* const modp : nodep->modulespList()) {
             m_allModuleNames.insert(modp->name());
         }
+        nodep->foreach([this](const AstParamTypeDType* paramTypep) {
+            if (defaultNamesModuleDecl(paramTypep,
+                                       VN_CAST(paramTypep->aboveLoopp(), NodeModule))) {
+                m_defaultsNamingModuleDecls.emplace(paramTypep);
+            }
+        });
     }
     ~ParamProcessor() = default;
     VL_UNCOPYABLE(ParamProcessor);
