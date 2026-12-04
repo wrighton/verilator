@@ -168,8 +168,6 @@ module t;
       d12[0] = 12'h244;
       Cls#(u70_t)::get(d12[0]);
       `checkh(d12[0], 12'hdbb);
-      // A queue or associative array element is read and written by the call
-      // verilator lint_off SIDEEFFECT
       a12[5] = 12'he34;
       Cls#(u70_t)::get(a12[5]);
       `checkh(a12[5], 12'h1cb);
@@ -182,7 +180,6 @@ module t;
       q70 = '{70'h264};
       Cls#(u12_t)::get(q70[0]);
       `checkh(q70[0], 70'h000000000000000d9b);
-      // verilator lint_on SIDEEFFECT
     end
 
     $write("*-* All Finished *-*\n");
