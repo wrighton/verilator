@@ -11523,6 +11523,13 @@ class AssertNfaVisitor final : public VNVisitor {
                              && !repp->exprp()->isMultiCycleSva();
                   });
     }
+    // True if an implication's antecedent matches with several lengths, and its consequent waits
+    // with no length bound, as `a[*1:2] |-> c[->1] ##0 d`, whose waits the merged automaton
+    // shares between the attempts, so that the consequent of one attempt decides another
+    static bool variableAntecedentWait(const PropertyParts& parts, const AstNodeExpr* bodyp) {
+        return parts.hasImplication && !parts.isFollowedBy
+               && SvaNfaBuilder::isVariableLength(parts.triggerExprp) && hasUnboundedWait(bodyp);
+    }
     // True if the sequence nodep may have an empty match (IEEE 1800-2023 16.9.2.1), where
     // `empty ##0 s` and `s ##0 empty` never match, and `empty ##1 empty` is empty; true for an
     // operator it does not know
@@ -12188,10 +12195,13 @@ class AssertNfaVisitor final : public VNVisitor {
                                         assertAssertp && assertAssertp->passsp(),
                                         coverp != nullptr, assertAssertp != nullptr));
         // Attempt groups count the failures of each attempt of an antecedent of a repetition
-        // with no maximum count (IEEE 1800-2023 16.12.7, 16.14.1); the merged automaton still
-        // lowers what they refuse, as before
+        // with no maximum count, and of one of several lengths into a consequent with a wait of
+        // no length bound (IEEE 1800-2023 16.12.7, 16.14.1); the merged automaton still lowers
+        // what they refuse, as before
         const bool groupsCount = !groupsPicked && (!negated || groupsNegate(parts))
-                                 && !propertyControlp && unboundedRepAntecedent(groupParts);
+                                 && !propertyControlp
+                                 && (unboundedRepAntecedent(groupParts)
+                                     || variableAntecedentWait(groupParts, groupBodyp));
         const bool grouped = (groupsPicked || groupsCount)
                              && lowerAttemptGroups(assertp, groupParts, groupBodyp, senTreep,
                                                    disableExprp, negated);
