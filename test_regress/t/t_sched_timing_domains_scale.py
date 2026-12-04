@@ -36,7 +36,7 @@ def gen(filename, n):
 
 
 # The elements copied to compute the external domains of the variables, and their triggers,
-# and the triggers copied to compute the ordering domains of the logic reading them
+# and the trigger words copied to compute the ordering domains of the logic reading them
 def copied(n):
     gen(test.top_filename, n)
     test.compile(verilator_flags2=["--timing", "--stats"],
@@ -45,13 +45,13 @@ def copied(n):
     test.file_cache_clear()
     domains = test.file_grep(test.stats,
                              r'Scheduling, Timing, external domain elements copied\s+(\d+)')
-    triggers = test.file_grep(test.stats, r'Order, domain triggers copied\s+(\d+)')
+    triggers = test.file_grep(test.stats, r'Order, domain trigger words copied\s+(\d+)')
     return int(domains[0]), int(triggers[0])
 
 
 small = copied(SIZE_SMALL)
 large = copied(SIZE_LARGE)
-for name, smallCount, largeCount in zip(("External domain elements", "Order domain triggers"),
+for name, smallCount, largeCount in zip(("External domain elements", "Order domain trigger words"),
                                         small, large):
     if largeCount > RATIO_MAX * smallCount:
         test.error(f"{name} copied grew from {smallCount} to {largeCount}"
