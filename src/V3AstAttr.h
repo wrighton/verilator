@@ -1128,6 +1128,15 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_FUNC_ROUND_NEXT,         "func_round_next",        false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_FUNC_ROUND_START,        "func_round_start",       false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_HARD,                    "hard",                   false,  CLEAN,  false,      "r+") \
+    macro(RANDOMIZER_INLINE_BEGIN,            "inline_begin",           false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_INLINE_CAPTURE,          "inline_capture",         false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_INLINE_LOAD,             "inline_load",            false,  CLEAN,  false,      "rw") \
+    macro(RANDOMIZER_INLINE_PIN,              "inline_pin",             false,  CLEAN,  false,      "rrr") \
+    macro(RANDOMIZER_INLINE_RESIZE,           "inline_resize",          false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_SITE,             "inline_site",            false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_SIZED,            "inline_sized",           false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_VARS_BEGIN,       "inline_vars_begin",      false,  CLEAN,  false,      "") \
+    macro(RANDOMIZER_INLINE_VARS_END,         "inline_vars_end",        false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_KEEP_PRIOR,              "keep_prior",             false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_KEEP_SOLUTION,           "keep_solution",          false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_MARK_SCALAR,             "markScalar",             false,  CLEAN,  false,      "r") \
@@ -1139,6 +1148,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_PIN_FROZEN,              "pin_frozen",             false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_PIN_FROZEN_PREFIX,       "pin_frozen_prefix",      false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RANDC_HISTORY_FROM,      "randc_history_from",     false,  CLEAN,  false,      "r") \
+    macro(RANDOMIZER_RELEASE_INLINE,          "release_inline",         false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_RESTORE_SOLUTION,        "restore_solution",       false,  CLEAN,  false,      "") \
     macro(RANDOMIZER_SPREAD_BEGIN,            "spread_begin",           false,  CLEAN,  false,      "mrrrrrrr") \
     macro(RANDOMIZER_SPREAD_GUARD,            "spread_guard",           false,  CLEAN,  false,      "mrrrrr") \
