@@ -2269,12 +2269,34 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    // An x or z in a constant index of a select in a constraint, written or of a 4-state
+    // parameter, is an error (IEEE 1800-2023 18.3), with the text V3SolverSmt gives other
+    // values. The index is then 0, as otherwise the select is folded to its X value.
+    void checkConstraintIndex(AstNodeExpr* indexp) {
+        if (!m_constraintp && !m_inConstraintExpr) return;
+        const AstVarRef* const refp = VN_CAST(indexp, VarRef);
+        const AstVar* const paramp = refp && refp->varp()->isParam() ? refp->varp() : nullptr;
+        const AstConst* const valuep
+            = paramp ? VN_CAST(paramp->valuep(), Const) : VN_CAST(indexp, Const);
+        if (!valuep || !valuep->num().isAnyXZ()) return;
+        indexp->v3error("Constraint expression "
+                        << (paramp ? "reads parameter " + paramp->prettyNameQ() + " of" : "has")
+                        << " 4-state value '" << valuep->num().ascii()
+                        << "' (x, z or '?' bits), but constraints support only 2-state values"
+                           " (IEEE 1800-2023 18.3).");
+        AstConst* const zerop
+            = new AstConst{indexp->fileline(), AstConst::WidthedValue{}, indexp->width(), 0};
+        zerop->dtypeFrom(indexp);
+        indexp->replaceWith(zerop);
+        VL_DO_DANGLING(pushDeletep(indexp), indexp);
+    }
     void visit(AstSelBit* nodep) override {
         if (replaceSplitIfaceArraySel(nodep)) return;
         // Just a quick check as after V3Param these nodes instead are AstSel's
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->thsp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
+        checkConstraintIndex(nodep->bitp());
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             VL_DANGLING(nodep);
@@ -2364,6 +2386,8 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->leftp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->rightp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
+        checkConstraintIndex(nodep->leftp());
+        checkConstraintIndex(nodep->rightp());
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -2377,6 +2401,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->widthp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
+        checkConstraintIndex(nodep->bitp());
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
@@ -2390,6 +2415,7 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->fromp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->bitp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
         userIterateAndNext(nodep->widthp(), WidthVP{CONTEXT_DET, PRELIM}.p());  // FINAL in AstSel
+        checkConstraintIndex(nodep->bitp());
         AstNode* const selp = V3Width::widthSelNoIterEdit(nodep);
         if (selp != nodep) {
             nodep = nullptr;
