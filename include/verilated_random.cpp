@@ -3065,7 +3065,18 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             }
         }
     }
+    // The elements of the large uniqueness groups drawn distinct, see drawUnique, unless a soft
+    // constraint or a dist could prefer other values, or the solve chooses sizes; solved again
+    // without them if the other constraints do not allow them
     const VlRNG startRng = rngr;
+    const size_t drawStart = uniqueExprs.size();  // The first pin in uniqueExprs
+    size_t drawn = 0;  // The pins in uniqueExprs
+    const bool quietUnsat = m_quietUnsat;
+    if (!lazy.empty() && m_softConstraints.empty() && m_distPicks.empty() && !distDraws()
+        && (sizesSolved || m_resized.empty())) {
+        drawn = drawUnique(rngr, lazy, uniqueExprs);
+        m_quietUnsat = m_quietUnsat || drawn;
+    }
     bool refined = false;  // A group had only some of its elements constrained to differ
     bool result;
     m_spreadFailed = false;
@@ -3091,6 +3102,19 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
             } else {
                 result = nextFlat(rngr, sess, uniqueExprs);
             }
+            if (!result && drawn && m_unsat) {
+                // The draws do not satisfy the other constraints: solved as without them, the
+                // groups drawn refined from now on, from the start as without the draws
+                uniqueExprs.erase(uniqueExprs.begin() + drawStart,
+                                  uniqueExprs.begin() + drawStart + drawn);
+                drawn = 0;
+                m_quietUnsat = quietUnsat;
+                m_unsat = false;
+                if (!round && !keep) static_cast<VlRNG&>(rngr) = startRng;
+                sess.os() << "; unique draw failed\n";
+                --keep;
+                continue;
+            }
             if (!result || keep || checkOnly || sizesSolved || !sizeOverLimit()) break;
             m_randcUsedValues = randcUsed;
             m_keepSizes = true;
@@ -3109,6 +3133,7 @@ bool VlRandomizerState::nextSolve(VlRNGReseeds& rngr, bool checkOnly, const bool
         }
     }
     m_uniqueLazy = false;
+    m_quietUnsat = quietUnsat;
     if (!result && !kept.empty()) setValues(kept);
     // Only a final solve writes every variable: a size solve or an earlier function-call round
     // leaves values to the solves after it
@@ -6291,6 +6316,112 @@ bool VlRandomizerState::uniqueAllowed(const std::vector<std::string>& names,
         allowedr.push_back(std::move(allowed));
     }
     return true;
+}
+
+// Pin the elements of each lazily solved uniqueness group to distinct values drawn uniformly
+// from those the domains of the group allow every element alike, see uniqueDomainsUnsat: a
+// solve with the pins and without the group's 'distinct' then satisfies it by construction,
+// where a solver takes very long on the 'distinct' of a group of nearly as many elements as
+// values (a pigeonhole). A group of signed elements, without such domains, or with an array of
+// another group is not drawn, but refined, see refineUnique. Returns the pins added to exprsr.
+size_t VlRandomizerState::drawUnique(VlRNG& rngr,
+                                     const std::vector<std::pair<uint32_t, uint64_t>>& lazy,
+                                     std::vector<std::string>& exprsr) const {
+    const auto arrVarsp = std::make_shared<const ArrayInfoMap>(m_arr_vars);
+    // The arrays of more than one group
+    std::unordered_set<std::string> shared;
+    {
+        std::unordered_set<std::string> seen;
+        for (const auto& lazyGroup : lazy) {
+            for (const std::string& name : m_uniqueArrays.at(lazyGroup.first)) {
+                if (!seen.insert(name).second) shared.insert(name);
+            }
+        }
+    }
+    // Of each group, the values in disjoint ranges, their number, and the elements
+    struct Draw final {
+        UniqueRanges values;
+        uint64_t count;
+        std::vector<std::pair<const VlRandomVar*, int>> elements;
+    };
+    std::vector<Draw> draws;
+    for (const auto& lazyGroup : lazy) {
+        const std::unordered_set<std::string>& group = m_uniqueArrays.at(lazyGroup.first);
+        std::vector<std::string> names{group.begin(), group.end()};
+        std::sort(names.begin(), names.end());
+        std::vector<UniqueRanges> allowed;
+        if (!uniqueAllowed(names, allowed)) continue;
+        const UniqueDomain& domain = m_uniqueDomains.at(names.front()).front();
+        if (domain.isSigned || domain.width > VL_QUADSIZE
+            || std::any_of(allowed.begin(), allowed.end(),
+                           [&](const UniqueRanges& r) { return r != allowed.front(); })
+            || std::any_of(names.begin(), names.end(),
+                           [&](const std::string& name) { return shared.count(name); })) {
+            continue;
+        }
+        Draw draw;
+        for (const auto& range : allowed.front()) {
+            if (!draw.values.empty() && range.first <= draw.values.back().second + 1
+                && draw.values.back().second != std::numeric_limits<uint64_t>::max()) {
+                draw.values.back().second = std::max(draw.values.back().second, range.second);
+            } else {
+                draw.values.push_back(range);
+            }
+        }
+        bool widths = true;  // The elements are of the domain's width
+        for (const std::string& name : names) {
+            const VlRandomVar& var = *m_vars.at(name);
+            if (var.width() != domain.width) widths = false;
+            var.setArrayInfo(arrVarsp);
+            const int count = var.countMatchingElements(*arrVarsp, name);
+            for (int j = 0; j < count; ++j) draw.elements.emplace_back(&var, j);
+        }
+        draw.count = uniqueCount(draw.values, std::numeric_limits<uint64_t>::max());
+        if (widths && draw.count >= draw.elements.size()) draws.push_back(std::move(draw));
+    }
+    const size_t start = exprsr.size();
+    std::ostringstream os;
+    for (const Draw& draw : draws) {
+        // Distinct indices of the values, uniform: a partial shuffle of all of few values,
+        // else draws again of an index drawn already
+        const size_t elements = draw.elements.size();
+        std::vector<uint64_t> picks;
+        picks.reserve(elements);
+        if (draw.count <= 4 * elements) {
+            std::vector<uint64_t> all(draw.count);
+            for (uint64_t i = 0; i < draw.count; ++i) all[i] = i;
+            for (size_t i = 0; i < elements; ++i) {
+                std::swap(all[i], all[i + vl_fastBelow(rngr, draw.count - i)]);
+                picks.push_back(all[i]);
+            }
+        } else {
+            std::unordered_set<uint64_t> taken;
+            while (picks.size() < elements) {
+                const uint64_t pick = vl_fastBelow(rngr, draw.count);
+                if (taken.insert(pick).second) picks.push_back(pick);
+            }
+        }
+        for (size_t i = 0; i < elements; ++i) {
+            uint64_t index = picks[i];
+            uint64_t value = 0;
+            for (const auto& range : draw.values) {
+                if (index <= range.second - range.first) {
+                    value = range.first + index;
+                    break;
+                }
+                index -= range.second - range.first + 1;
+            }
+            const VlRandomVar& var = *draw.elements[i].first;
+            os.str("");
+            os << "(__Vbv (= ";
+            var.emitElement(os, draw.elements[i].second);
+            os << " #b";
+            for (int b = var.width() - 1; b >= 0; --b) os << ((value >> b) & 1 ? '1' : '0');
+            os << "))";
+            exprsr.push_back(os.str());
+        }
+    }
+    return exprsr.size() - start;
 }
 
 // Whether a uniqueness group of whole arrays has more elements than values for them, as a
