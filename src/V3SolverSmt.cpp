@@ -6844,6 +6844,11 @@ private:
                     return m_foreachIdxVars.count(refp->varp()) != 0;
                 })) {
                 gateOnCurrentSize(nodep->fromp());
+            } else if (!indexIsRand && isFrontElementSel(nodep->fromp())) {
+                // An element of a row at an index no foreach gives exists only once the row's
+                // array and the row have the sizes the solve gives them
+                gateOnCurrentSize(VN_AS(nodep->fromp(), NodeSel)->fromp());
+                gateOnCurrentSize(nodep->fromp());
             }
             // Queue/dynamic element: pre-edit clone for the rand_mode hoist, non-rand index
             // only. A std::randomize() with-clause argument carries no rand qualifier of its
