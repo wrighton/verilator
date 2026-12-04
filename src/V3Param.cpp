@@ -1463,6 +1463,28 @@ class ParamProcessor final {
         return match;
     }
 
+    // True if a type pin's type 'exprp' is the default of its parameter 'paramTypep', a default
+    // naming no declaration, so the same type in every specialization. The template's default is
+    // not widthed, so a widthed copy is compared.
+    static bool pinIsConstantDefault(const AstNodeDType* exprp,
+                                     const AstParamTypeDType* paramTypep) {
+        const AstRequireDType* const reqDtp = VN_CAST(paramTypep->getChildDTypep(), RequireDType);
+        if (!reqDtp || !reqDtp->subDTypep()) return false;
+        if (paramTypep->exists(
+                [](const AstNode* np) { return VN_IS(np, RefDType) || VN_IS(np, VarRef); })) {
+            return false;
+        }
+        // In a pin, as widthing and folding may replace the type
+        AstPin* const pinp = new AstPin{reqDtp->fileline(), 0, "__paramNumber0",
+                                        reqDtp->subDTypep()->cloneTree(false)};
+        V3Width::widthParamsEdit(VN_AS(pinp->exprp(), NodeDType));
+        V3Const::constifyParamsEdit(pinp->exprp());
+        const AstNodeDType* const typep = VN_AS(pinp->exprp(), NodeDType)->skipRefToNonRefp();
+        const bool same = typep && exprp->matchingDType(typep);
+        VL_DO_DANGLING(pinp->deleteTree(), pinp);
+        return same;
+    }
+
     static bool paramConstsEqualAtMaxWidth(AstConst* exprp, AstConst* origp) {
         // Return true if two integer constants are equal after sign-extending
         // both to max(width).  A typed parameter default (e.g. byte) is
@@ -1803,7 +1825,8 @@ class ParamProcessor final {
                                   << " violates parameter's forwarding type '"
                                   << modvarp->fwdType().ascii() << "'");
                 }
-                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)) {
+                if (exprp->similarDType(origp) || classTypeMatchesDefaultClone(exprp, origp)
+                    || (!skipWidthForTemplateStruct && pinIsConstantDefault(exprp, modvarp))) {
                     // Setting parameter to its default value.  Just ignore it.
                     // This prevents making additional modules, and makes coverage more
                     // obvious as it won't show up under a unique module page name.
