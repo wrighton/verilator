@@ -1,0 +1,34 @@
+%Error: t/t_class_param_type_cycle_bad.v:14:10: Recursive type definition
+        t/t_class_param_type_cycle_bad.v:14:10: ... Type chain: REFDTYPE 'T'
+   14 |   static T v;
+      |          ^
+        t/t_class_param_type_cycle_bad.v:12:10: ... Type chain: PARAMTYPEDTYPE 'T'
+   12 |     type T = Y#()::T2
+      |          ^
+        t/t_class_param_type_cycle_bad.v:12:20: ... Type chain: REFDTYPE 'T2'
+   12 |     type T = Y#()::T2
+      |                    ^~
+        t/t_class_param_type_cycle_bad.v:18:10: ... Type chain: PARAMTYPEDTYPE 'T2'
+   18 |     type T2 = X#()::T
+      |          ^~
+        t/t_class_param_type_cycle_bad.v:18:21: ... Type chain: REFDTYPE 'T'
+   18 |     type T2 = X#()::T
+      |                     ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_class_param_type_cycle_bad.v:20:10: Recursive type definition
+        t/t_class_param_type_cycle_bad.v:20:10: ... Type chain: REFDTYPE 'T2'
+   20 |   static T2 v;
+      |          ^~
+        t/t_class_param_type_cycle_bad.v:18:10: ... Type chain: PARAMTYPEDTYPE 'T2'
+   18 |     type T2 = X#()::T
+      |          ^~
+        t/t_class_param_type_cycle_bad.v:18:21: ... Type chain: REFDTYPE 'T'
+   18 |     type T2 = X#()::T
+      |                     ^
+        t/t_class_param_type_cycle_bad.v:12:10: ... Type chain: PARAMTYPEDTYPE 'T'
+   12 |     type T = Y#()::T2
+      |          ^
+        t/t_class_param_type_cycle_bad.v:12:20: ... Type chain: REFDTYPE 'T2'
+   12 |     type T = Y#()::T2
+      |                    ^~
+%Error: Exiting due to
