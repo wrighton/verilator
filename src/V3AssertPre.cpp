@@ -1487,10 +1487,11 @@ private:
                                   new AstLogNot{flp, lhsp}},
                     failp});
             }
-            AstDelay* const delayp = new AstDelay{flp, new AstConst{flp, 1}, false};
-            delayp->timeunit(m_modp->timeunit());
-            loopp->addStmtsp(new AstIf{
-                flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}}, delayp});
+            // Until the next clock tick, whose sampled values are checked next (IEEE 1800-2023
+            // 16.12.12)
+            loopp->addStmtsp(
+                new AstIf{flp, new AstLogNot{flp, new AstVarRef{flp, donep, VAccess::READ}},
+                          new AstEventControl{flp, newSenTree(nodep), nullptr}});
 
             // Main assertion block
             AstBegin* const bodyp = new AstBegin{flp, m_blockNames.get(""), nullptr, true};
