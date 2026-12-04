@@ -5748,6 +5748,10 @@ class WidthVisitor final : public VNVisitor {
                 dtp = np->virtRefDTypep();
             }
         }
+        if (!nodep->dtypeSkipRefp()) {
+            // A recursive type definition, reported by the skip, so continue with a bit
+            nodep->dtypeSetBit();
+        }
         if (AstWildcardArrayDType* const wildp
             = VN_CAST(nodep->dtypeSkipRefp(), WildcardArrayDType)) {
             nodep->dtypep(wildp);  // Skip RefDType like for other dynamic array types
