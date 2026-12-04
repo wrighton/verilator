@@ -214,6 +214,23 @@ module t;
       `checkd(bq.size(), 2);
     end
 
+    // Type parameters differing only in the queue bound
+    begin
+      typedef int qa_t[$:TWO + 1];
+      typedef int qb_t[$:TWO * 3];
+      typedef int qz_t[$:0];
+      typedef int qu_t[$];
+      int sa, sb, sz, su;
+      sa = Filler#(qa_t)::fill();
+      sb = Filler#(qb_t)::fill();
+      sz = Filler#(qz_t)::fill();
+      su = Filler#(qu_t)::fill();
+      `checkd(sa, 4);
+      `checkd(sb, 7);
+      `checkd(sz, 1);
+      `checkd(su, 8);
+    end
+
     begin
       typedef int bq1_t[$:1];
       typedef int bq2_t[$:2];
@@ -263,6 +280,36 @@ module t;
       `checkd(bounded_size(bq1_t'({<<{src}})), 2);
     end
 
+    begin
+      // Streams of a bounded queue into a fixed-size array
+      int bq[$:3];
+      int fa[3];
+      bq = '{1, 2};
+      fa = {>>{bq}};
+      `checkd(fa[0], 1);
+      `checkd(fa[1], 2);
+      `checkd(fa[2], 0);
+      fa = {<<int{bq}};
+      `checkd(fa[0], 2);
+      `checkd(fa[1], 1);
+      `checkd(fa[2], 0);
+    end
+
+    // Bounds given by constant function calls
+    begin
+      int pq[$:Pkg::lim(1)];
+      int cq[$:Cls::lim(0)];
+      int mq[$:lim(3)];
+      int ua[Pkg::lim(1)];
+      pq = '{1, 2, 3, 4, 5, 6};
+      cq = '{1, 2, 3, 4, 5, 6};
+      mq = '{1, 2, 3, 4, 5, 6};
+      `checkd(pq.size(), 4);
+      `checkd(cq.size(), 5);
+      `checkd(mq.size(), 3);
+      `checkd($size(ua), 3);
+    end
+
     // Bounds at and beyond the signed 32-bit boundary keep their capacity (IEEE 1800-2023 7.10)
     begin
       typedef int wide_t[$:32'h8000_0001];
@@ -310,36 +357,6 @@ module t;
       `checkd(dst[0][0], 16);
       `checkd(Filler#(wide_t)::fill(), 8);
       `checkd(Filler#(max_t)::fill(), 8);
-    end
-
-    // Bounds given by constant function calls
-    begin
-      int pq[$:Pkg::lim(1)];
-      int cq[$:Cls::lim(0)];
-      int mq[$:lim(3)];
-      int ua[Pkg::lim(1)];
-      pq = '{1, 2, 3, 4, 5, 6};
-      cq = '{1, 2, 3, 4, 5, 6};
-      mq = '{1, 2, 3, 4, 5, 6};
-      `checkd(pq.size(), 4);
-      `checkd(cq.size(), 5);
-      `checkd(mq.size(), 3);
-      `checkd($size(ua), 3);
-    end
-
-    begin
-      // Streams of a bounded queue into a fixed-size array
-      int bq[$:3];
-      int fa[3];
-      bq = '{1, 2};
-      fa = {>>{bq}};
-      `checkd(fa[0], 1);
-      `checkd(fa[1], 2);
-      `checkd(fa[2], 0);
-      fa = {<<int{bq}};
-      `checkd(fa[0], 2);
-      `checkd(fa[1], 1);
-      `checkd(fa[2], 0);
     end
 
     $write("*-* All Finished *-*\n");
