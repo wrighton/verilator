@@ -289,12 +289,10 @@ Summary:
 
    Specifies the maximum size of a fixed-size array for which array
    reduction methods (sum, product, and, or, xor) with a `with` clause in
-   constraint expressions are solved. Larger arrays have their reduction
-   constraints ignored with a `CONSTRAINTIGN` warning: the reduction is
-   evaluated on the array's current values, so randomization fails unless
-   they satisfy the constraint, and when they do, the values it picks need
-   not satisfy it. This bounds the solving time, which grows quickly with
-   the array size.
+   constraint expressions are solved. A constraint reducing a larger
+   random array is not solved, with a `CONSTRAINTIGN` warning, so
+   randomization fails while it is enabled. This bounds the solving time,
+   which grows quickly with the array size.
 
    Defaults to 64. Setting to 0 disables solving all such reductions.
 
