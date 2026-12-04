@@ -12714,23 +12714,41 @@ class WidthVisitor final : public VNVisitor {
     static bool refsUntypedFormal(const AstNode* nodep) {
         return nodep->exists([](const AstVarRef* refp) { return isUntypedFormal(refp->varp()); });
     }
-    // True if a reference to an untyped formal argument is an operand that an operator types
+    // True if a reference to an untyped formal argument is an operand that an operator types,
+    // or is converted to the type of a variable it is assigned to or of a function argument
     static bool typedOperandUntypedFormal(const AstVarRef* refp) {
+        if (!isUntypedFormal(refp->varp())) return false;
         // Logical and sequence operators take any operand as a boolean or a sequence. $past has
         // the type of its operand, so look through it.
         const AstNode* abovep = refp->firstAbovep();
         while (VN_IS(abovep, Past)) abovep = abovep->firstAbovep();
+        // As read, it is the value assigned, as by a match item to a local variable
+        if (VN_IS(abovep, NodeAssign)) return true;
+        if (VN_IS(abovep, Arg)) return VN_IS(abovep->aboveLoopp(), NodeFTaskRef);
         const AstNodeExpr* const parentp = VN_CAST(abovep, NodeExpr);
-        return isUntypedFormal(refp->varp())
-               && (VN_IS(parentp, NodeUniop) || VN_IS(parentp, NodeBiop)
-                   || VN_IS(parentp, NodeTriop) || VN_IS(parentp, NodeQuadop))
+        return (VN_IS(parentp, NodeUniop) || VN_IS(parentp, NodeBiop) || VN_IS(parentp, NodeTriop)
+                || VN_IS(parentp, NodeQuadop) || VN_IS(parentp, Cast) || VN_IS(parentp, CastParse))
                && !isLogicalOperator(parentp) && !parentp->isMultiCycleSva();
+    }
+    // True if an untyped formal argument is the actual argument of a typed formal of instance
+    // refp, which converts it to its type (IEEE 1800-2023 16.8.1)
+    static bool typedActualUntypedFormal(const AstSchemaRef* refp) {
+        // Connected without changes, so not written
+        for (const auto& tconnect :
+             V3Task::taskConnects(const_cast<AstSchemaRef*>(refp), /* makeChanges: */ false)) {
+            // Not of a formal left to its default, which is not given an actual argument here
+            if (isUntypedFormal(tconnect.first) || !tconnect.second) continue;
+            const AstNodeExpr* const actualp = tconnect.second->exprp();
+            if (actualp && refsUntypedFormal(actualp)) return true;
+        }
+        return false;
     }
     // True if a property or sequence uses an untyped formal argument where its type matters
     bool needsTypedFormals(const AstNodeSchema* taskp) {
-        // That is in a select, an edge, or as an operand of an operator, also through another
-        // property or sequence. Such a formal can only be typed with the actual argument (IEEE
-        // 1800-2023 16.8, 16.12).
+        // That is in a select, an edge, as an operand of an operator or cast, as a value assigned
+        // or a function argument, or in the actual argument of a typed formal, also through
+        // another property or sequence. Such a formal can only be typed with the actual argument
+        // (IEEE 1800-2023 16.8, 16.12).
         if (!VN_IS(taskp, Property) && !VN_IS(taskp, Sequence)) return false;
         const auto pair = m_needsTypedFormals.emplace(taskp, false);
         if (!pair.second) return pair.first->second;
@@ -12746,7 +12764,8 @@ class WidthVisitor final : public VNVisitor {
             }
             if (VN_IS(np, SenItem)) return refsUntypedFormal(np);
             if (const AstSchemaRef* const refp = VN_CAST(np, SchemaRef)) {
-                return refsUntypedFormal(refp) && needsTypedFormals(refp->schemap());
+                return refsUntypedFormal(refp)
+                       && (typedActualUntypedFormal(refp) || needsTypedFormals(refp->schemap()));
             }
             return false;
         });
