@@ -4582,6 +4582,13 @@ private:
         return selp;
     }
 
+    // Whether array exprp is selected by an index depending on a random variable, so which
+    // array it is is not known before solving
+    static bool randSelectedArray(const AstNodeExpr* exprp) {
+        return exprp->exists(
+            [](const AstNodeSel* selp) { return selp->bitp() && selp->bitp()->user1(); });
+    }
+
     // Whether a reduction cannot iterate over the row array selected by exprp
     static bool unsupportedRowSel(const AstNodeExpr* exprp) {
         // The rows of a queue, dynamic or associative array are not solver variables, and a
@@ -12010,6 +12017,38 @@ private:
             nodep->replaceWith(
                 newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
                               newTextApplyp(fl, textVarp, countVarp, "bvor", "#b0"), countVarp));
+            VL_DO_DANGLING(nodep->deleteTree(), nodep);
+            return;
+        }
+
+        const AstAssocArrayDType* const existsDtp
+            = nodep->method() == VCMethod::ASSOC_EXISTS
+                  ? VN_CAST(nodep->fromp()->dtypep()->skipRefp(), AssocArrayDType)
+                  : nullptr;
+        if (existsDtp && existsDtp->keyDTypep()->skipRefp()->isIntegralOrPacked()
+            && !randSelectedArray(nodep->fromp())) {
+            // A random key exists if it equals one of the keys the array has (IEEE 1800-2023
+            // 7.9.3); randomization makes no keys (18.4), so they are the ones it has now
+            AstNodeDType* const keyDtp = existsDtp->keyDTypep();
+            AstVar* const keyVarp = new AstVar{fl, VVarType::BLOCKTEMP, "__Vexists", keyDtp};
+            AstForeachHeader* const headerp
+                = new AstForeachHeader{fl, nodep->fromp()->unlinkFrBack(), keyVarp};
+            // One Bool term per key, as a disjunction of them solves in time linear in their
+            // number, unlike a 'bvor' of 1-bit terms
+            AstSFormatF* const termp
+                = new AstSFormatF{fl, "(= %s %s)", false,
+                                  formatCarrierValue(new AstVarRef{fl, keyVarp, VAccess::READ})};
+            termp->addExprsp(formatCarrierValue(nodep->pinsp()->unlinkFrBack()));
+            AstVar* const textVarp = newTextVarp(nodep);
+            AstVar* const countVarp = newTermCountVarp(nodep);
+            AstNodeStmt* const appendp = newTermAppendp(fl, textVarp, countVarp, termp);
+            AstSFormatF* const newp
+                = newTextBuildp(fl, textVarp, "", new AstForeach{fl, headerp, appendp},
+                                newTextApplyp(fl, textVarp, countVarp, "or", "false"), countVarp);
+            // exists() returns an int
+            nodep->replaceWith(new AstSFormatF{
+                fl, "((_ zero_extend " + cvtToStr(nodep->width() - 1) + ") (__Vbv %s))", false,
+                newp});
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
             return;
         }
