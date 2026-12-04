@@ -12413,6 +12413,14 @@ class WidthVisitor final : public VNVisitor {
         }
         return false;
     }
+    // Whether a replication of a string literal, which given a string is a string replication,
+    // so may have a count that is not constant (IEEE 1800-2023 11.4.12.2)
+    static bool isStringLiteralReplication(const AstNodeExpr* nodep) {
+        const AstReplicate* const repp = VN_CAST(nodep, Replicate);
+        if (!repp) return false;
+        const AstConst* const constp = VN_CAST(repp->srcp(), Const);
+        return constp && constp->num().isFromString();
+    }
     void processFTaskRefArgs(AstNodeFTaskRef* nodep) {
         VL_RESTORER(m_underCast);
         m_underCast = false;  // Arguments are checked independently of a cast of the result.
@@ -12488,6 +12496,7 @@ class WidthVisitor final : public VNVisitor {
                 else if (portp->basicp() && portp->basicp()->keyword() == VBasicDTypeKwd::STRING
                          && !VN_IS(pinp, CvtPackString)
                          && !VN_IS(pinp, SFormatF)  // Already generates a string
+                         && !isStringLiteralReplication(pinp)  // Takes the string type
                          && !VN_IS(portp->dtypep(), UnpackArrayDType)  // Unpacked array must match
                          && !portp->isDpiOpenArray()  // As must DPI open array
                          && !portp->isRef() && !portp->isConstRef()  // As must a ref
