@@ -181,6 +181,76 @@ else()
     endif()
 endif()
 
+# Compiler coroutine options, same detection as configure.ac, which keeps searching when the
+# check succeeds without an option. Models are compiled without the flags and language standard
+# of this build, so the check keeps only the toolchain settings, and runs on each configure.
+include(CheckCXXSourceCompiles)
+# Any configuration the check may build in
+set(coroutine_configs
+    ${CMAKE_CONFIGURATION_TYPES}
+    ${CMAKE_BUILD_TYPE}
+    ${CMAKE_TRY_COMPILE_CONFIGURATION}
+    Debug
+)
+list(TRANSFORM coroutine_configs TOUPPER)
+list(REMOVE_DUPLICATES coroutine_configs)
+foreach(config IN LISTS coroutine_configs)
+    set(saved_cxx_flags_${config} "${CMAKE_CXX_FLAGS_${config}}")
+    set(CMAKE_CXX_FLAGS_${config} "")
+endforeach()
+set(saved_cxx_flags "${CMAKE_CXX_FLAGS}")
+set(saved_cxx_standard "${CMAKE_CXX_STANDARD}")
+set(CMAKE_CXX_FLAGS "")
+set(CMAKE_CXX_STANDARD "")
+set(CFG_CXXFLAGS_COROUTINES "")
+foreach(
+    coroutine_flags
+    IN
+    ITEMS
+        "-fcoroutines-ts"
+        "-fcoroutines"
+        "-fcoroutines-ts -Wno-deprecated-experimental-coroutine"
+        "-std=gnu++20"
+)
+    set(CMAKE_REQUIRED_FLAGS "${coroutine_flags}")
+    string(
+        MAKE_C_IDENTIFIER "CFG_HAVE_COROUTINES${coroutine_flags}"
+        have_coroutines
+    )
+    unset(${have_coroutines} CACHE)
+    unset(${have_coroutines}_EXPERIMENTAL CACHE)
+    check_cxx_source_compiles(
+        "
+        #if defined(__clang__) && !defined(__cpp_impl_coroutine)
+        #define __cpp_impl_coroutine 1
+        #endif
+        #include <coroutine>
+        int main() { std::coroutine_handle<> h; (void)h; }
+        "
+        ${have_coroutines}
+    )
+    if(NOT ${have_coroutines})
+        check_cxx_source_compiles(
+            "
+            #include <experimental/coroutine>
+            int main() { std::experimental::coroutine_handle<> h; (void)h; }
+            "
+            ${have_coroutines}_EXPERIMENTAL
+        )
+    endif()
+    if(${have_coroutines} OR ${have_coroutines}_EXPERIMENTAL)
+        set(CFG_CXXFLAGS_COROUTINES "${coroutine_flags}")
+        break()
+    endif()
+endforeach()
+unset(CMAKE_REQUIRED_FLAGS)
+set(CMAKE_CXX_FLAGS "${saved_cxx_flags}")
+set(CMAKE_CXX_STANDARD "${saved_cxx_standard}")
+foreach(config IN LISTS coroutine_configs)
+    set(CMAKE_CXX_FLAGS_${config} "${saved_cxx_flags_${config}}")
+endforeach()
+message(STATUS "C++ coroutine options: ${CFG_CXXFLAGS_COROUTINES}")
+
 configure_file(include/verilated_config.h.in include/verilated_config.h @ONLY)
 configure_file(include/verilated.mk.in include/verilated.mk @ONLY)
 
