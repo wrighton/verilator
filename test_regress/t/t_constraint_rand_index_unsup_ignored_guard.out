@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_constraint_rand_index_unsup_ignored_guard.v:24:13: Unsupported: Randomized index into a non-random array selecting a non-integral value
+   24 |       (a[k] == h) || (x ** y == 4'd1);
+      |             ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
