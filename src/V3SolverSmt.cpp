@@ -736,15 +736,82 @@ class ConstraintExprVisitor final : public VNVisitor {
             VL_DO_DANGLING(deleteUnformatted(nodep), nodep);
             return new AstSFormatF{fl, "#x", false, nullptr};
         }
+        // An unpacked struct of integral values, as a variable of rand_mode(0) a comparison with
+        // a struct reads, is the concatenation of its values, as is the struct it is compared
+        // with. An unpacked array, which a select of its element may read, is kept for it.
+        if (VN_IS(nodep->dtypep()->skipRefp(), StructDType)) {
+            if (AstSFormatF* const formatp = getUnpackedConstFormat(nodep)) return formatp;
+        }
         return new AstSFormatF{nodep->fileline(), (nodep->width() & 3) ? "#b%b" : "#x%x", false,
                                nodep};
+    }
+    // Add to leafpsr the integral values of valuep, an integral value or an unpacked array or
+    // struct of them: the elements of an array from its left bound, the members of a struct in
+    // their order, which an equality of such values compares in turn (IEEE 1800-2023 7.4.6,
+    // 11.2.2). False if it holds a value of another kind, or is not pure, which reading each
+    // value would repeat. Takes valuep.
+    bool addUnpackedLeaves(AstNodeExpr* valuep, std::vector<AstNodeExpr*>& leafpsr) {
+        const AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
+        if (dtypep->isIntegralOrPacked()) {
+            leafpsr.push_back(valuep);
+            return true;
+        }
+        if (!valuep->isPure()) {
+            VL_DO_DANGLING(deleteUnformatted(valuep), valuep);
+            return false;
+        }
+        FileLine* const fl = valuep->fileline();
+        bool ok = true;
+        if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+            const int elements = arrayp->elementsConst();
+            for (int i = 0; ok && i < elements; ++i) {
+                const int offset = arrayp->declRange().ascending() ? i : elements - 1 - i;
+                ok = addUnpackedLeaves(new AstArraySel{fl, valuep->cloneTreePure(false), offset},
+                                       leafpsr);
+            }
+        } else if (VN_IS(dtypep, StructDType)) {
+            for (AstMemberDType* memberp = VN_AS(dtypep, StructDType)->membersp(); ok && memberp;
+                 memberp = VN_AS(memberp->nextp(), MemberDType)) {
+                ok = addUnpackedLeaves(new AstStructSel{fl, valuep->cloneTreePure(false), memberp},
+                                       leafpsr);
+            }
+        } else {
+            ok = false;
+        }
+        VL_DO_DANGLING(deleteUnformatted(valuep), valuep);
+        return ok;
+    }
+    // SMT constant with the values of nodep, an unpacked array or struct of integral values, as
+    // an element of an array of them a random index selects that a comparison reads: the
+    // concatenation of its values, which compares equal exactly when they do, not its object
+    // passed as a variadic argument. Nullptr if it is not one.
+    AstSFormatF* getUnpackedConstFormat(AstNodeExpr* nodep) {
+        const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+        if (dtypep->isIntegralOrPacked() || nonTrivialValue(dtypep)
+            || !(VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, StructDType))) {
+            return nullptr;
+        }
+        FileLine* const fl = nodep->fileline();
+        std::vector<AstNodeExpr*> leafps;
+        if (!addUnpackedLeaves(nodep, leafps)) {
+            for (AstNodeExpr* const leafp : leafps) VL_DO_DANGLING(pushDeletep(leafp), leafp);
+            return new AstSFormatF{fl, "#x", false, nullptr};
+        }
+        std::string text = "#b";
+        AstNodeExpr* argsp = nullptr;
+        for (AstNodeExpr* const leafp : leafps) {
+            text += "%b";
+            argsp = AstNode::addNext(argsp, leafp);
+        }
+        return new AstSFormatF{fl, text, false, argsp};
     }
     bool editFormat(AstNodeExpr* nodep) {
         if (nodep->user1()) return false;
         // Replace computable expression with SMT constant
         VNRelinker handle;
         nodep->unlinkFrBack(&handle);
-        handle.relink(getConstFormat(nodep));
+        AstSFormatF* const formatp = getUnpackedConstFormat(nodep);
+        handle.relink(formatp ? formatp : getConstFormat(nodep));
         return true;
     }
     AstNodeExpr* wrapWithCond(AstNodeExpr* const exprp, AstNodeExpr* const condp,
