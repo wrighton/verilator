@@ -3652,7 +3652,18 @@ inline const T& VL_STREAM_WHOLE_Q(const T& from, int elemBits, int unitBits, con
                                   int linenum) VL_MT_SAFE {
     const uint64_t bits = static_cast<uint64_t>(from.size()) * elemBits;
     if (VL_UNLIKELY(bits % unitBits))
-        Verilated::streamCastError(filename, linenum, bits, unitBits);
+        Verilated::streamCastError(filename, linenum, bits, unitBits, 0);
+    return from;
+}
+
+// Queue 'from' as is, with an error if its 'elemBits'-bit elements are not 'sizeBits' bits, as the
+// source of a bit-stream cast to a fixed-size type of that size must be (IEEE 1800-2023 6.24.3)
+template <typename T>
+inline const T& VL_STREAM_SIZED_Q(const T& from, int elemBits, uint64_t sizeBits,
+                                  const char* filename, int linenum) VL_MT_SAFE {
+    const uint64_t bits = static_cast<uint64_t>(from.size()) * elemBits;
+    if (VL_UNLIKELY(bits != sizeBits))
+        Verilated::streamCastError(filename, linenum, bits, 0, sizeBits);
     return from;
 }
 
