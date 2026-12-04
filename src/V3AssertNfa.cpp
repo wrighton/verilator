@@ -1659,15 +1659,17 @@ private:
         return implp && !implp->isFollowedBy() && isPlainBoolean(implp->lhsp())
                && !implp->rhsp()->exists([](const AstImplication*) { return true; });
     }
-    // The most aborts nested in one another in nodep
-    static int abortNestDepth(const AstNode* nodep) {
-        int most = 0;
-        for (const AstNode* const childp :
-             {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            for (const AstNode* np = childp; np; np = np->nextp())
-                most = std::max(most, abortNestDepth(np));
+    // Whether each attempt of nodep is decided on its first tick, as of aborts of a boolean or of
+    // an implication of booleans, so that no two attempts of it end on one tick
+    static bool decidedOnEntry(const AstNodeExpr* nodep) {
+        if (const AstAbortOn* const abortp = VN_CAST(nodep, AbortOn)) {
+            return decidedOnEntry(abortp->propp());
         }
-        return most + (VN_IS(nodep, AbortOn) ? 1 : 0);
+        if (const AstImplication* const implp = VN_CAST(nodep, Implication)) {
+            return implp->isOverlapped() && !implp->isFollowedBy() && isPlainBoolean(implp->lhsp())
+                   && isPlainBoolean(implp->rhsp());
+        }
+        return isPlainBoolean(nodep);
     }
     // Build `b or p` at the end of an asserted property, with b boolean
     BuildResult buildBoolOrProp(AstNodeExpr* boolp, AstNodeExpr* propp, SvaStateVertex* entryVtxp,
@@ -1715,14 +1717,6 @@ private:
             }
             acceptps.push_back(midp);
         }
-        // An attempt starting as the outer of two reject_on over an accept_on fires would not be
-        // rejected, so nests of three aborts with an accept_on are not built here
-        if (!acceptps.empty() && abortNestDepth(propp) >= 3) {
-            flp->v3warn(E_UNSUPPORTED, "Unsupported: property 'or' with an accept_on operand "
-                                       "in a nest of three aborts.");
-            freeUnlinkedCondp(prop.finalCondp);
-            return BuildResult::failWithError();
-        }
         // After an antecedent of variable length, the threads of several attempts would reach
         // the acceptance together and fail once
         if (!acceptps.empty() && m_variableAntecedent) {
@@ -1732,8 +1726,9 @@ private:
             return BuildResult::failWithError();
         }
         // Attempts passing together would pass once, as the merge vertex does not count them,
-        // also as failures of a negated property
-        if (!acceptps.empty() && m_countsPasses) {
+        // also as failures of a negated property, unless each attempt is decided on its first
+        // tick
+        if (!acceptps.empty() && m_countsPasses && !decidedOnEntry(propp)) {
             flp->v3warn(E_UNSUPPORTED, "Unsupported: property 'or' with an accept_on operand, "
                                        "negated or with a pass action.");
             freeUnlinkedCondp(prop.finalCondp);
