@@ -72,6 +72,16 @@ class RandIndexObject;
   endfunction
 endclass
 
+typedef bit [3:0] down_row_t[2:0];
+class ReversedRows;
+  rand bit [3:0] q[$][3];
+  rand bit [3:0] d[][2:0];
+  rand bit x;
+  bit sel;
+  constraint c { d[0] == q[0]; }
+  constraint c_cond { if ((sel ? down_row_t'(q[0]) : d[0]) == d[0]) x == 1; }
+endclass
+
 module t;
   Packet p;
   Wildcard w;
@@ -90,6 +100,10 @@ module t;
     begin
       automatic RandIndexObject o = new;
       void'(o.randomize());
+    end
+    begin
+      automatic ReversedRows r = new;
+      void'(r.randomize());
     end
   end
 endmodule
