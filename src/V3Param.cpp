@@ -440,6 +440,11 @@ class ParamProcessor final {
     // template as the specialization of a reference giving it no values folds the values and
     // types of its parameters in place
     std::unordered_map<const AstNode*, AstNode*> m_writtenParams;
+    // Type parameters whose default as written names a declaration of their module (see
+    // defaultNamesModuleDecl), found before any template is elaborated, as elaborating a template
+    // as the specialization of a reference giving it no values folds its defaults in place. Only
+    // tested for membership, never iterated, and the templates are not deleted while it is read.
+    std::unordered_set<const AstParamTypeDType*> m_defaultsNamingModuleDecls;
     // Whether the defaults as written of a module's or class's parameters are circular somewhere
     std::unordered_map<const AstNodeModule*, bool> m_defaultsCircular;
     // What is known of the parameters of the module a reference names, for all its pins, so is
@@ -2798,7 +2803,7 @@ class ParamProcessor final {
                 // cell giving the others their defaults.
                 if (dependentDefault >= 0 ? dependentDefault
                                           : (!defaultReferencesParamType(modvarp, srcModp)
-                                             && !(defaultNamesModuleDecl(modvarp, srcModp)
+                                             && !(m_defaultsNamingModuleDecls.count(modvarp)
                                                   && givesOtherParamOtherValue(paramsp, pinp))
                                              && (exprp->matchingDType(origp)
                                                  || classTypeMatchesDefaultClone(exprp, origp)))) {
@@ -5267,6 +5272,12 @@ public:
         }
         nodep->foreach([this](const AstNodeModule* modp) {
             if (modp->hasGParam()) keepWrittenParams(modp);
+        });
+        nodep->foreach([this](const AstParamTypeDType* paramTypep) {
+            if (defaultNamesModuleDecl(paramTypep,
+                                       VN_CAST(paramTypep->aboveLoopp(), NodeModule))) {
+                m_defaultsNamingModuleDecls.emplace(paramTypep);
+            }
         });
         nodep->foreach([this](const AstIfaceRefDType* dtypep) {
             if (dtypep->isVirtual() && dtypep->ifacep()) {
