@@ -49,10 +49,7 @@ public:
     // time we are called with the same argument.
     std::string get(const std::string& name) {
         if (!m_addSuffix) {
-            if (m_multiplicity.count(name) == 0) {
-                m_multiplicity[name] = 0;
-                return name;
-            }
+            if (m_multiplicity.emplace(name, 0).second) return name;
             return get(name + "__" + cvtToStr(m_multiplicity[name]++));
         }
         // NORMAL mode
