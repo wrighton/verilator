@@ -14,7 +14,10 @@ test.scenarios('simulator')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile()
+# No object of a C++ class, as of an array, is passed as a variadic argument of a format, which
+# clang rejects (-Wnon-pod-varargs) and GCC supports only conditionally
+test.compile(verilator_flags2=(
+    [] if 'clang' in test.cxx_version.lower() else ['-CFLAGS', '-Werror=conditionally-supported']))
 
 test.execute()
 

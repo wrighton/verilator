@@ -109,8 +109,46 @@ static bool isDivModPow(const AstNode* nodep) {
            || VN_IS(nodep, PowUS);
 }
 
+// Whether a value of dtypep is held by a C++ class that is not trivially copyable: a class
+// handle, a queue, a dynamic or associative array, or an unpacked array or struct of one
+static bool nonTrivialValue(const AstNodeDType* dtypep) {
+    dtypep = dtypep->skipRefp();
+    if (VN_IS(dtypep, ClassRefDType) || VN_IS(dtypep, QueueDType) || VN_IS(dtypep, DynArrayDType)
+        || VN_IS(dtypep, AssocArrayDType) || VN_IS(dtypep, WildcardArrayDType)) {
+        return true;
+    }
+    if (VN_IS(dtypep, UnpackArrayDType)) return nonTrivialValue(dtypep->subDTypep());
+    if (const AstNodeUOrStructDType* const structp = VN_CAST(dtypep, NodeUOrStructDType)) {
+        if (structp->packed()) return false;
+        for (const AstMemberDType* memberp = structp->membersp(); memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            if (nonTrivialValue(memberp->subDTypep())) return true;
+        }
+    }
+    return false;
+}
+
+// Values getConstFormat formats in no way that holds them, deleted once the lowering is done: a
+// caller may still read one, as createVarExprp does its variable reference
+static VNDeleter s_unformattedDeleter;
+
+// Delete nodep that way. A holder links it, as an argument of the format would, so a caller that
+// deletes a variable reference it finds unlinked, as a global constraint's is, leaves it.
+static void deleteUnformatted(AstNodeExpr* nodep) {
+    s_unformattedDeleter.pushDeletep(new AstSFormatF{nodep->fileline(), "", false, nodep});
+}
+
 // SMT constant with the value of nodep
 static AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
+    // A value of a class that is not trivially copyable, as an array of class handles a random
+    // index selects that a comparison reads, has no value for the solver: an empty literal,
+    // which the solver rejects, so randomize() fails, as it did when the value was formatted.
+    // Formatted, its object would be passed as a variadic argument, which C++ does not support.
+    if (nonTrivialValue(nodep->dtypep())) {
+        FileLine* const fl = nodep->fileline();
+        VL_DO_DANGLING(deleteUnformatted(nodep), nodep);
+        return new AstSFormatF{fl, "#x", false, nullptr};
+    }
     // Constraints support only 2-state values (IEEE 1800-2023 18.3): an x or z written in
     // one, also by a 4-state parameter, is an error. As a computable value is formatted
     // whole, without visiting it, its subtree is searched.
@@ -18324,6 +18362,7 @@ public:
         SolverSmtDistSetupVisitor::apply(v3Global.rootp(), m_derivedClasses, m_phasedDistClasses);
     }
     ~SolverSmtLowering() override {
+        s_unformattedDeleter.doDeletes();
         for (auto& sites : m_elemSizeSites) {
             for (ElemSizeSite& site : sites.second) {
                 if (site.guardp) VL_DO_DANGLING(site.guardp->deleteTree(), site.guardp);
