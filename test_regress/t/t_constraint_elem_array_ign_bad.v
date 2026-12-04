@@ -17,6 +17,7 @@ class Elem;
   rand bit [7:0] v;
   rand bit [7:0] w;
   rand bit [7:0] vals[3];
+  rand bit [7:0] grid[2][3];
   rand bit [7:0] dq[$];
   rand Leaf e;
   // Value members only: solved, not reported
@@ -31,6 +32,9 @@ class Elem;
   constraint c_unique {unique {vals};}
   constraint c_sum {vals.sum() with (int'(item)) < 25;}
   constraint c_cross {v + vals[0] < 200;}
+  // Reading a row of an array of more dimensions: not solved, reported; an element: solved
+  constraint c_row {grid[1].sum() with (int'(item)) < 25;}
+  constraint c_grid {grid[0][2] < 10;}
   function new();
     e = new;
   endfunction
@@ -44,8 +48,8 @@ class Holder;
   endfunction
 endclass
 
-// The containing object's own constraints reading such an array as a whole: solved, but unique,
-// which is reported
+// The containing object's own constraints reading such an array as a whole, unique ones
+// included: solved, not reported
 class WholeElem;
   rand bit [6:0] vals[3:1];
 endclass
