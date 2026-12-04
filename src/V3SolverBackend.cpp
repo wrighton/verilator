@@ -1198,6 +1198,24 @@ public:
         return new AstVarRef{classp->fileline(), classp->baseMostClassp(),
                              getCreateFlagVarp(classp), access};
     }
+    bool built(const AstClass* classp) const { return m_builtr.count(classp); }
+    // Value of VlRandomizeCall::Origin::MEMBER_WALK, fixed by the runtime
+    static constexpr uint32_t ORIGIN_MEMBER_WALK = 2;
+    // Leave the post phase of the class randomize() of classp, the statements of postIfp, to the
+    // call holding the copies of the object, if any: the object's flag is set then, and that
+    // call's post phase reaches the object
+    void deferPost(AstClass* classp, AstIf* postIfp, AstVar* originVarp) {
+        FileLine* const fl = postIfp->fileline();
+        AstNodeExpr* const heldp = newThisFlagRefp(classp, VAccess::READ);
+        // Only a call by the walk of an object holding it, VlRandomizeCall::Origin::MEMBER_WALK:
+        // a call by user code runs it before returning
+        AstNodeExpr* const walkedp = new AstEq{
+            fl, new AstVarRef{fl, originVarp, VAccess::READ},
+            new AstConst{fl, AstConst::WidthedValue{}, originVarp->width(), ORIGIN_MEMBER_WALK}};
+        AstNodeExpr* const leftp = new AstLogAnd{fl, walkedp, heldp};
+        postIfp->addThensp(
+            new AstIf{fl, new AstLogNot{fl, leftp}, postIfp->thensp()->unlinkFrBackWithNext()});
+    }
 };
 
 AstTask* RandSetupTasks::getCreate(AstClass* classp) {
@@ -1239,6 +1257,28 @@ AstNodeStmt* V3SolverLowering::addFailureRestore(AstFunc* funcp, AstClass* class
 void V3SolverLowering::buildFailureRestores() {
     RandomSaves saves{m_memberMap, m_derivedClassps, m_savedClasses, m_savedStateVarps};
     for (AstClass* const classp : m_restoreClassps) saves.build(classp);
+}
+void V3SolverLowering::deferNestedPost(AstClass* classp, AstIf* postIfp, AstVar* originVarp) {
+    RandomSaves saves{m_memberMap, m_derivedClassps, m_savedClasses, m_savedStateVarps};
+    // Only an object whose variables a call holding it copies has its post phase left to it
+    if (saves.built(classp) && !classp->isInterfaceClass()) {
+        saves.deferPost(classp, postIfp, originVarp);
+        m_walkedClasses.insert(classp);
+    }
+}
+void V3SolverLowering::markWalkCalls() {
+    // A handle of a class whose objects, of it or a derived class, may leave their post phases
+    std::unordered_set<const AstClass*> leavingps;
+    for (const AstClass* classp : m_walkedClasses) {
+        for (; classp && leavingps.insert(classp).second; classp = classp->baseClassp()) {}
+    }
+    for (const auto& call : m_walkCalls) {
+        if (!leavingps.count(call.first)) continue;
+        AstNodeStmt* const markp = call.second;
+        markp->replaceWith(new AstCStmt{markp->fileline(), "VlRandomizeCall::walkCall();"});
+        VL_DO_DANGLING(markp->deleteTree(), markp);
+    }
+    m_walkCalls.clear();
 }
 void V3SolverLowering::addDerivedClass(AstClass* classp) {
     // Also the classes implementing an interface class
