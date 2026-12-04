@@ -909,14 +909,19 @@ class RandomizeMarkVisitor final : public VNVisitor {
     // through what selects it: a random index of a select, or a node other than a select with
     // a state index, a member or the variable, that depends on one
     static bool handleRandDependent(const AstNode* const exprp) {
-        for (const AstNode* curp = exprp; curp; curp = curp->op1p()) {
+        const AstNode* curp = exprp;
+        while (true) {
             if (const AstNodeSel* const selp = VN_CAST(curp, NodeSel)) {
                 if (selp->bitp()->user1()) return true;
-            } else if (!VN_IS(curp, MemberRef) && !VN_IS(curp, StructSel)) {
+                curp = selp->fromp();
+            } else if (const AstMemberRef* const memberp = VN_CAST(curp, MemberRef)) {
+                curp = memberp->fromp();
+            } else if (const AstStructSel* const structSelp = VN_CAST(curp, StructSel)) {
+                curp = structSelp->fromp();
+            } else {
                 return !VN_IS(curp, NodeVarRef) && curp->user1();
             }
         }
-        return false;
     }
     // A comparison of class handles, as 'p != null' of a constraint, or of arrays of them, as
     // 'a == b' of 'Item a[3], b[3]', compares their values, which the solver does not choose,
