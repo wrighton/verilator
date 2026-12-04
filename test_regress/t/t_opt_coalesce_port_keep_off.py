@@ -12,7 +12,7 @@ import vltest_bootstrap
 test.scenarios('vlt_all')
 test.top_filename = "t/t_opt_coalesce_port_keep.v"
 
-test.compile(verilator_flags2=["--binary", "--stats", "-fno-coalesce"])
+test.compile(verilator_flags2=["--timing", "--stats", "-fno-coalesce"])
 
 test.execute()
 

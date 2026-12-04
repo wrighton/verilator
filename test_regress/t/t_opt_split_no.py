@@ -13,7 +13,7 @@ test.scenarios('simulator')
 
 test.compile(verilator_flags2=[
     "--stats",
-    "--binary",
+    "--timing",
     # To fill code coverage
     "--dumpi-V3Split",
     "9",
