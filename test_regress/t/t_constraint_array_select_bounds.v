@@ -245,19 +245,27 @@ module t;
       end
     end
 
-    // Test: the elements a foreach visits, as the size is solved
+    // Test: the elements a foreach visits, as the size is solved: each size in turn, then free
+    // draws, whose sizes stay in range
     begin
       automatic ForeachDims o = new;
-      automatic int sizes = 0;
-      repeat (12) begin
-        randomize_result = o.randomize();
+      for (int n = 1; n <= 3; ++n) begin
+        randomize_result = o.randomize() with {m.size() == n; q.size() == 4 - n;};
         `checkd(randomize_result, 1);
-        sizes |= 1 << o.m.size() | 1 << (o.q.size() + 4);
+        `checkd(o.m.size(), n);
+        `checkd(o.q.size(), 4 - n);
         foreach (o.m[i, j, k]) `checkh(o.m[i][j][k], 8'(i * 6 + j * 3 + k + 1));
         foreach (o.z[k]) `checkh(o.z[k], 8'(k + 8'h70));
         foreach (o.q[i]) `checkh(o.q[i], 8'(i + 8'h80));
       end
-      if (sizes != 'b11101110) `stop;
+      repeat (12) begin
+        randomize_result = o.randomize();
+        `checkd(randomize_result, 1);
+        if (o.m.size() < 1 || o.m.size() > 3 || o.q.size() < 1 || o.q.size() > 3) `stop;
+        foreach (o.m[i, j, k]) `checkh(o.m[i][j][k], 8'(i * 6 + j * 3 + k + 1));
+        foreach (o.z[k]) `checkh(o.z[k], 8'(k + 8'h70));
+        foreach (o.q[i]) `checkh(o.q[i], 8'(i + 8'h80));
+      end
     end
 
     // Test: a std::randomize() argument selected by a variable index
@@ -270,11 +278,11 @@ module t;
       `checkh(sarr[1], 8'd2);
     end
 
-    // Test: an element at a position past the end of a std::randomize() queue argument, whose
-    // size is not randomized, reads zero
+    // Test: an element at a constant position past the end of a std::randomize() queue
+    // argument, which no constraint resizes, reads zero (IEEE 1800-2023 7.4.5)
     begin
       automatic byte q[$];
-      randomize_result = std::randomize(q) with {q[q.size() - 1] == 5;};
+      randomize_result = std::randomize(q) with {q[0] == 5;};
       `checkd(randomize_result, 0);
       `checkd(q.size(), 0);
     end
