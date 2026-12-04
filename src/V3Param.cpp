@@ -1482,7 +1482,17 @@ class ParamProcessor final {
         AstClassRefDType* const origClonep = static_cast<AstClassRefDType*>(
             const_cast<AstClassRefDType*>(origClassRefp)->cloneTree(false));
         AstNodeModule* const resolvedModp = classRefDeparam(origClonep, origClassRefp->classp());
-        const bool match = resolvedModp && VN_CAST(resolvedModp, Class) == exprClassRefp->classp();
+        // The value too, if not yet deparameterized, as its class is then the template whatever
+        // its parameters
+        AstClassRefDType* const exprClonep
+            = exprClassRefp->paramsp()
+                  ? const_cast<AstClassRefDType*>(exprClassRefp)->cloneTree(false)
+                  : nullptr;
+        const AstNodeModule* const exprModp
+            = exprClonep ? classRefDeparam(exprClonep, exprClassRefp->classp())
+                         : exprClassRefp->classp();
+        const bool match = resolvedModp && VN_CAST(resolvedModp, Class) == exprModp;
+        if (exprClonep) VL_DO_DANGLING(exprClonep->deleteTree(), exprClonep);
         VL_DO_DANGLING(origClonep->deleteTree(), origClonep);
         m_defaultCloneInProgress.erase(origClassRefp->classp());
         return match;
