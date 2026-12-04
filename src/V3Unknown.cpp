@@ -373,7 +373,8 @@ class UnknownVisitor final : public VNVisitor {
             AstNodeStmt* elseStmtp = nullptr;
             const bool hasSideEffects = origStmtp->exists(
                 [](AstNode* const np) { return !np->isPure() || np->isTimingControl(); });
-            if (hasSideEffects) {
+            // The other parts of a concatenation target are written (IEEE 1800-2023 11.5.1)
+            if (hasSideEffects || VN_IS(prep->backp(), Concat)) {
                 // Copy original statement and replace `prep` with reference to tmp var to make
                 // sure that side effect will take place
                 ++m_statElses;
