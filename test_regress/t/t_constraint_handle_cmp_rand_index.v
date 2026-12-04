@@ -22,6 +22,15 @@ class Item;
   int v;
 endclass
 
+class Node;
+  rand Item p;
+endclass
+
+typedef struct {
+  rand Item p;
+  int w;
+} rec_t;
+
 class Fixed;
   Item a[4];
   Item h;
@@ -33,21 +42,30 @@ class QSlice;
   Item q[$];
   Item t[$];
   rand bit [1:0] k;
+  // A slice at a random index is not solved for, with a warning
+  // verilator lint_off CONSTRAINTIGN
   constraint c {q[k:k] == t;}
+  // verilator lint_on CONSTRAINTIGN
 endclass
 
 class DSlice;
   Item d[];
   Item t[];
   rand bit [1:0] k;
+  // A slice at a random index is not solved for, with a warning
+  // verilator lint_off CONSTRAINTIGN
   constraint c {d[k:k] == t;}
+  // verilator lint_on CONSTRAINTIGN
 endclass
 
 class RandQSlice;
   rand Item q[$];
   Item t[$];
   rand bit [1:0] k;
+  // A slice at a random index is not solved for, with a warning
+  // verilator lint_off CONSTRAINTIGN
   constraint c {q[k:k] == t;}
+  // verilator lint_on CONSTRAINTIGN
 endclass
 
 class Func;
@@ -60,9 +78,12 @@ class Func;
   constraint c {f(k) == h;}
 endclass
 
+// Also handles of random objects and structs a state index selects
 class StateIndex;
   Item a[4];
   Item q[$];
+  rand Node n[4];
+  rand rec_t r[4];
   Item h;
   Item t[$];
   bit [1:0] k;
@@ -70,6 +91,8 @@ class StateIndex;
   constraint c {
     a[k] == h;
     q[k:k] == t;
+    n[k].p == h;
+    r[k].p == h;
     x == 4'd9;
   }
 endclass
@@ -120,6 +143,9 @@ module t;
     repeat (4) si.q.push_back(null);
     si.q[2] = si.h;
     si.t.push_back(si.h);
+    foreach (si.n[i]) si.n[i] = new;
+    si.n[2].p = si.h;
+    si.r[2].p = si.h;
     si.k = 2;
     ok = si.randomize();
     `checkd(ok, 1);
