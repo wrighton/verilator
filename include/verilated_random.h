@@ -147,6 +147,9 @@ public:
     // for scalars, "(select arr idx...)" for array element j). Used by BSAT
     // to query/re-assert one whole element's value, not a single bit.
     virtual void emitElement(std::ostream& s, int j) const;
+    // The text emitElement() emits of element j of an array, built once, then again only
+    // where the element is registered again or declared otherwise
+    virtual const std::string& elementTerm(int j) const;
     // Emit the current runtime value of element j (see emitElement) as an SMT literal
     void emitConcreteValue(std::ostream& s, int j) const;
     virtual int totalWidth() const;
@@ -163,6 +166,8 @@ public:
     mutable std::map<std::string, int> count_cache;
     // Count the elements again, as registered again, see countMatchingElements
     void clearCounts() const { count_cache.clear(); }
+    // Drop the element texts elementTerm() built, as the elements are registered again
+    virtual void clearTerms() const {}
     int countMatchingElements(const ArrayInfoMap& arr_vars, const std::string& base_name) const {
         if (VL_LIKELY(count_cache.find(base_name) != count_cache.end()))
             return count_cache[base_name];
@@ -291,6 +296,33 @@ public:
     int totalWidth() const override {
         const int elementCounts = countMatchingElements(*m_arrVarsRefp, name());
         return width() * elementCounts;
+    }
+    // Of each element as elementTerm() built its text: the registration it was of, held so
+    // that no other is at its address, whether declared element by element, and the text
+    struct ElemTerm final {
+        std::shared_ptr<const ArrayInfo> infop;
+        bool scalar = false;
+        std::string term;
+    };
+    mutable std::vector<ElemTerm> m_elemTerms;
+    void clearTerms() const override { m_elemTerms.clear(); }
+    const std::string& elementTerm(int j) const override {
+        const auto it = m_arrVarsRefp->find({name(), j});
+        // drawUnique, the only caller, gives a j below the count of this map's keys {name(), 0},
+        // {name(), 1}, ... (countMatchingElements), so each is found
+        if (VL_UNCOVERABLE(it == m_arrVarsRefp->end())) {
+            // LCOV_EXCL_START
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "indexed_name not found in m_arr_vars");
+            // LCOV_EXCL_STOP
+        }
+        if (m_elemTerms.size() <= static_cast<size_t>(j)) m_elemTerms.resize(j + 1);
+        ElemTerm& elemTerm = m_elemTerms[j];
+        if (elemTerm.infop != it->second || elemTerm.scalar != scalar()) {
+            std::ostringstream os;
+            emitElement(os, j);
+            elemTerm = ElemTerm{it->second, scalar(), os.str()};
+        }
+        return elemTerm.term;
     }
     void emitElement(std::ostream& s, int j) const override {
         const auto it = m_arrVarsRefp->find({name(), j});
@@ -2435,9 +2467,13 @@ public:
             if (it == m_arr_vars.end()) break;
             m_arr_vars.erase(it);
         }
-        // The elements registered next are counted again, see countMatchingElements
+        // The elements registered next are counted again, see countMatchingElements, and their
+        // texts built again, see elementTerm
         const auto it = m_vars.find(name);
-        if (it != m_vars.end()) it->second->clearCounts();
+        if (it != m_vars.end()) {
+            it->second->clearCounts();
+            it->second->clearTerms();
+        }
     }
 
     // Name a new solver constant for the constraints, as the element index of an array
