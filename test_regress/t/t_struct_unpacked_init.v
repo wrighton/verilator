@@ -7,7 +7,8 @@
 // verilog_format: off
 `define stop $stop
 `define checkh(gotv, expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got='h%x exp='h%x\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
-`define checks(gotv, expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%s exp=%s\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checkr(gotv, expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got=%f exp=%f\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
+`define checks(gotv, expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
 module t;
@@ -69,6 +70,30 @@ module t;
   function automatic int invalid_index();
     calls++;
     return 3;
+  endfunction
+
+  typedef struct {
+    string m_strg = "ab";
+    string m_strg_esc = "a\"b\\c";
+    string m_strg_none;
+    real m_real = 1.1;
+    real m_real_none;
+    longint m_quad = 64'h1_2345_6789;
+    int m_int = -3;
+  } d_t;
+  typedef struct {
+    d_t m_in;
+    string m_strg = "out";
+  } nest_t;
+  class Cls;
+    d_t m_d;
+  endclass
+
+  function automatic void check_local();
+    d_t loc;
+    `checks(loc.m_strg, "ab");
+    `checkr(loc.m_real, 1.1);
+    `checkh(loc.m_quad, 64'h1_2345_6789);
   endfunction
 
   initial begin
@@ -222,6 +247,35 @@ module t;
     `checkh(matrix[index][inner_index].m_lo, P);
     `checkh(fixed_a[invalid_index()].m_lo, P);
     `checkh(calls, 1);
+    begin
+      d_t d;
+      d_t da[2];
+      nest_t n;
+      Cls c;
+      c = new;
+      $display("%p", d);
+      `checks(d.m_strg, "ab");
+      `checks(d.m_strg_esc, "a\"b\\c");
+      `checks(d.m_strg_none, "");
+      `checkr(d.m_real, 1.1);
+      `checkr(d.m_real_none, 0.0);
+      `checkh(d.m_quad, 64'h1_2345_6789);
+      `checkh(d.m_int, -3);
+      `checks(da[1].m_strg, "ab");
+      `checkr(da[1].m_real, 1.1);
+      `checkh(da[1].m_quad, 64'h1_2345_6789);
+      `checks(c.m_d.m_strg, "ab");
+      `checkr(c.m_d.m_real, 1.1);
+      `checks(n.m_in.m_strg, "ab");
+      `checkr(n.m_in.m_real, 1.1);
+      `checkh(n.m_in.m_quad, 64'h1_2345_6789);
+      `checks(n.m_strg, "out");
+      d.m_strg = "cd";
+      d.m_real = 3.3;
+      `checks(d.m_strg, "cd");
+      `checkr(d.m_real, 3.3);
+      check_local();
+    end
 
     $write("*-* All Finished *-*\n");
     $finish;
