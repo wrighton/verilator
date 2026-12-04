@@ -11,6 +11,14 @@ module t (
   integer cyc = 0;
 
   string s, s2;
+  logic [11:0] w = 12'h041;
+
+  function automatic string pass(string a);
+    return a;
+  endfunction
+  task automatic chk_len(string a, int exp);
+    if (a.len() != exp) $stop;
+  endtask
 
   // Test loop
   always @(posedge clk) begin
@@ -23,6 +31,13 @@ module t (
     if (cyc == 3 && s != "***") $stop;
     if (cyc == 4 && s != "****") $stop;
     if (cyc == 5 && s != "*****") $stop;
+    // A replication of a string literal given as a string argument is a string replication
+    chk_len({cyc{"ab"}}, 2 * cyc);
+    if (pass({cyc{"*"}}) != s) $stop;
+    if (pass({2{"ab"}}) != "abab") $stop;
+    // A replication of other values is not, so is converted as a whole
+    if (pass({2{w}}).len() != 3) $stop;
+    if (pass({2{12'h041}}).len() != 3) $stop;
     if (cyc == 5) begin
       $write("*-* All Finished *-*\n");
       $finish;
