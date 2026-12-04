@@ -2293,7 +2293,8 @@ class RandomizeMarkVisitor final : public VNVisitor {
         return constp && constp->num().isNull();
     }
     // Whether refp, of a member object, is read as the start of a select chain of members of
-    // objects only, ending at a scalar field whose path is one of solvedPaths
+    // objects only, ending at a scalar field whose path is one of solvedPaths, or at such a
+    // fixed-size array of values read by its elements
     static bool isScalarMemberChain(const AstVarRef* const refp,
                                     const std::set<std::string>& solvedPaths) {
         const AstNode* nodep = refp;
@@ -2303,8 +2304,22 @@ class RandomizeMarkVisitor final : public VNVisitor {
             path += "." + selp->name();
             nodep = selp;
         }
-        return nodep != refp && VN_AS(nodep, NodeExpr)->dtypep()->skipRefp()->isIntegralOrPacked()
-               && solvedPaths.count(path);
+        if (nodep == refp || !solvedPaths.count(path)) return false;
+        const AstNodeDType* const dtypep = VN_AS(nodep, NodeExpr)->dtypep()->skipRefp();
+        if (dtypep->isIntegralOrPacked()) return true;
+        // Or a fixed-size array of values, of one or more dimensions, read by its elements:
+        // one selected, or each by a foreach over it, as its elements are variables of the
+        // solve too
+        const AstNodeDType* elemDtp = dtypep;
+        while (const AstUnpackArrayDType* const arrp = VN_CAST(elemDtp, UnpackArrayDType)) {
+            elemDtp = arrp->subDTypep()->skipRefp();
+        }
+        if (elemDtp == dtypep || !elemDtp->isIntegralOrPacked()) return false;
+        if (const AstArraySel* const selp = VN_CAST(nodep->backp(), ArraySel)) {
+            return selp->fromp() == nodep;
+        }
+        const AstForeachHeader* const headerp = VN_CAST(nodep->backp(), ForeachHeader);
+        return headerp && headerp->fromp() == nodep;
     }
     // Whether clonep, the clone of constraint item origp, is dropped as it reads such a field,
     // setting droppedr if it or an item in it is. Of an if or a foreach that does not in its
