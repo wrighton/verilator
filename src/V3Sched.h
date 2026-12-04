@@ -25,6 +25,8 @@
 #include <array>
 #include <functional>
 #include <map>
+#include <memory>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -542,7 +544,8 @@ struct SuspendableCode final {
     std::unordered_set<const AstVarScope*> m_writes;  // Variables written
     std::unordered_set<const AstVar*> m_memberReads;  // Class members read
     std::unordered_set<const AstVar*> m_memberWrites;  // Class members written
-    std::unordered_set<const AstVarScope*> m_triggers;  // Variables in awaited sensitivities
+    // Variables in awaited sensitivities, shared by the code with the same
+    std::shared_ptr<const std::unordered_set<const AstVarScope*>> m_triggersp;
     bool m_zeroDelay = false;  // Runs, calls or is called with a delay that may be zero
     bool m_wakeAny = false;  // Awaits something else, e.g. a join, that anything may complete
     bool m_sideEffect = false;  // Has an output or DPI effect ordered against other processes
@@ -550,12 +553,33 @@ struct SuspendableCode final {
     bool m_foreign = false;  // Runs user C code or a DPI import, which may access through VPI
 };
 
+// The external domains of the variables written by suspendables, the sentrees they may wait
+// on. Many variables have the same, often large, set, which is stored once.
+struct ExternalDomains final {
+    std::set<std::set<AstSenTree*>> m_sets;  // Each distinct set of sentrees
+    std::map<const AstVarScope*, const std::set<AstSenTree*>*> m_domainps;  // Into m_sets
+    ExternalDomains() = default;
+    VL_UNCOPYABLE(ExternalDomains);
+    ExternalDomains(ExternalDomains&&) = default;
+    ExternalDomains& operator=(ExternalDomains&&) = default;
+};
+
+// The trigger indices of the external domains of the variables, made once for each set
+struct ExternalTriggers final {
+    std::map<const std::set<AstSenTree*>*, std::set<uint32_t>> m_sets;  // Of each set of domains
+    std::map<const AstVarScope*, const std::set<uint32_t>*> m_triggersps;  // Into m_sets
+    ExternalTriggers() = default;
+    VL_UNCOPYABLE(ExternalTriggers);
+    ExternalTriggers(ExternalTriggers&&) = default;
+    ExternalTriggers& operator=(ExternalTriggers&&) = default;
+};
+
 class TimingKit final {
     AstCFunc* m_resumeFuncp = nullptr;  // Global timing resume function
     AstCFunc* m_readyFuncp = nullptr;  // Global timing ready function
 
     // Additional var sensitivities for V3Order
-    std::map<const AstVarScope*, std::set<AstSenTree*>> m_externalDomains;
+    ExternalDomains m_externalDomains;
 
 public:
     std::vector<SuspendableCode> m_suspendables;  // Bodies of suspendable code
@@ -572,8 +596,7 @@ public:
     AstVarScope* m_reactReadyp = nullptr;
 
     // Trigger indices of the external domains of each variable
-    std::map<const AstVarScope*, std::vector<uint32_t>>
-    externalTriggerIndices(const TriggerKit& trigKit) const VL_MT_DISABLED;
+    ExternalTriggers externalTriggerIndices(const TriggerKit& trigKit) const VL_MT_DISABLED;
     // Get the delay scheduler variable
     static AstVarScope* getDelayScheduler(AstNetlist* const netlistp) VL_MT_DISABLED;
     // Creates a timing resume call (if needed, else returns null)
@@ -582,10 +605,9 @@ public:
     AstCCall* createReady(AstVarScope* trigVscp) VL_MT_DISABLED;
 
     TimingKit() = default;
-    TimingKit(ProcessList&& procList, AstNodeStmt* postUpdatesp,
-              std::map<const AstVarScope*, std::set<AstSenTree*>>&& externalDomains,
+    TimingKit(ProcessList&& procList, AstNodeStmt* postUpdatesp, ExternalDomains&& externalDomains,
               AstVarScope* zeroDelayDirtyp, std::vector<SuspendableCode>&& suspendables)
-        : m_externalDomains{externalDomains}
+        : m_externalDomains{std::move(externalDomains)}
         , m_suspendables{std::move(suspendables)}
         , m_procList{std::move(procList)}
         , m_postUpdatesp{postUpdatesp}
