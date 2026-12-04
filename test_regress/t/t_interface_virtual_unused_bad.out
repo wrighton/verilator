@@ -1,5 +1,11 @@
-%Error: t/t_interface_virtual_unused_bad.v:9:10: Can't find definition of scope/variable: 'missing_inst'
-    9 |   logic [missing_inst.w-1:0] data;
-      |          ^~~~~~~~~~~~
+%Error: t/t_interface_virtual_unused_bad.v:23:21: Can't find definition of scope/variable: 'missing_inst'
+   23 |   SubIf u_sub (.clk(missing_inst.clk));
+      |                     ^~~~~~~~~~~~
         ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_interface_virtual_unused_bad.v:16:10: Can't find definition of scope/variable: 'missing_inst'
+   16 |   logic [missing_inst.w-1:0] data;
+      |          ^~~~~~~~~~~~
+%Error: t/t_interface_virtual_unused_bad.v:18:14: Can't find definition of scope/variable: 'missing_inst'
+   18 |   SubIf #(.W(missing_inst.pw)) u_sub (.clk(1'b0));
+      |              ^~~~~~~~~~~~
 %Error: Exiting due to
