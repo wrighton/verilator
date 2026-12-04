@@ -168,6 +168,8 @@ class ConstraintExprVisitor final : public VNVisitor {
     VInsertionSet<AstVar*>* m_sizeConstrainedArraysp = nullptr;  // Arrays with size constraints
     AstNodeExpr* m_conditionp = nullptr;  // Condition under which current expression is defined
                                           // (nullptr == always defined)
+    bool m_overLimit = false;  // Constraint being formatted reduces a random array over the limit
+    std::string m_overLimitNote;  // Why the constraint emitted next fails, if it reduces one
     AstNodeFTask* m_prepareConstrainedArraysp = nullptr;  // Grow arrays for indexed struct access
     uint32_t* m_uniqueConstraintIdp = nullptr;  // Current ID of unique call
     V3UniqueNames& m_uniqueNames;  // Unique names of temporaries, and of blocks holding them
@@ -2524,8 +2526,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         // Outside a fold this constraint is emitted here with only its own names: those it
         // records, plus the folded names when it replaces an if (see visit(AstConstraintIf*))
         std::set<std::string> vars;
+        const bool foldTaker = nodep == m_foldTakerp;
         if (!m_wantSingle) {
-            if (nodep == m_foldTakerp) {
+            if (foldTaker) {
                 vars.swap(m_constraintVars);
                 m_foldTakerp = nullptr;
             }
@@ -2553,7 +2556,14 @@ class ConstraintExprVisitor final : public VNVisitor {
                 nodep->exprp(neqp);
             }
         }
+        // A branch of a folded if leaves m_overLimit to the constraint it is folded into
+        if (!m_wantSingle && !foldTaker) m_overLimit = false;
         iterateChildren(nodep);
+        if (m_overLimit && !m_wantSingle) {
+            m_overLimit = false;
+            pushDeletep(nodep->exprp()->unlinkFrBack());
+            nodep->exprp(new AstSFormatF{nodep->fileline(), "#b0", false, nullptr});
+        }
         if (m_wantSingle) {
             nodep->replaceWith(nodep->exprp()->unlinkFrBack());
             VL_DO_DANGLING(nodep->deleteTree(), nodep);
@@ -2585,6 +2595,9 @@ class ConstraintExprVisitor final : public VNVisitor {
         std::string prettyText;
         if (!v3Global.opt.protectIds()) {
             prettyText = nodep->fileline()->prettySource();
+            if (!m_overLimitNote.empty()) {
+                prettyText += " (" + m_overLimitNote + "; Suggest raise --constraint-array-limit)";
+            }
             size_t pos = 0;
             while ((pos = prettyText.find('"', pos)) != std::string::npos) {
                 prettyText.insert(pos, "\\");
@@ -2593,6 +2606,7 @@ class ConstraintExprVisitor final : public VNVisitor {
         }
         callp->addPinsp(
             new AstCExpr{nodep->fileline(), AstCExpr::Pure{}, "\"" + prettyText + "\""});
+        m_overLimitNote.clear();
         nodep->replaceWith(callp->makeStmt());
         VL_DO_DANGLING(nodep->deleteTree(), nodep);
     }
@@ -2658,13 +2672,24 @@ class ConstraintExprVisitor final : public VNVisitor {
                 if (AstUnpackArrayDType* const adtypep
                     = VN_CAST(nodep->fromp()->dtypep()->skipRefp(), UnpackArrayDType)) {
                     const int arraySize = adtypep->elementsConst();
-                    if (arraySize > v3Global.opt.constraintArrayLimit()) {
+                    // A random array would be solved apart from the reduction, so the
+                    // constraint fails instead; that of a state array is its value
+                    if (arraySize > v3Global.opt.constraintArrayLimit()
+                        && nodep->fromp()->user1()) {
                         nodep->v3warn(CONSTRAINTIGN,
                                       "Constraint array reduction ignored (array size "
                                           + cvtToStr(arraySize)
                                           + " exceeds --constraint-array-limit of "
                                           + cvtToStr(v3Global.opt.constraintArrayLimit())
-                                          + "), treating as state");
+                                          + "), so randomize() fails while the constraint is "
+                                            "enabled");
+                        m_overLimit = true;
+                        m_overLimitNote = "array " + nodep->fromp()->prettyNameQ() + " of size "
+                                          + cvtToStr(arraySize)
+                                          + " exceeds --constraint-array-limit of "
+                                          + cvtToStr(v3Global.opt.constraintArrayLimit());
+                    }
+                    if (arraySize > v3Global.opt.constraintArrayLimit()) {
                         nodep->user1(false);
                         if (editFormat(nodep)) return;
                         nodep->v3fatalSrc("Method not handled in constraints? " << nodep);
