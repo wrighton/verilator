@@ -386,6 +386,23 @@ static AstVar* handlePathMemberp(const AstNodeExpr* exprp) {
         fromp = handlep->fromp();
     }
 }
+// Whether 'refp' is a member through class handles from a variable, only
+static bool handlePath(const AstMemberRef* refp) {
+    for (const AstNodeExpr* fromp = refp->fromp();;) {
+        if (!VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) return false;
+        if (VN_IS(fromp, VarRef)) return true;
+        const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef);
+        if (!fromRefp) return false;
+        fromp = fromRefp->fromp();
+    }
+}
+// The class of the variable the handle path of 'refp' (see handlePath) is from, nullptr if
+// that is not a class member
+static AstClass* handlePathClassp(const AstMemberRef* refp) {
+    const AstNodeExpr* rootp = refp;
+    while (const AstMemberRef* const selp = VN_CAST(rootp, MemberRef)) rootp = selp->fromp();
+    return VN_CAST(VN_AS(rootp, VarRef)->varp()->user2p(), Class);
+}
 
 // Whether dtypep is an array of arrays whose elements are class handles
 static bool isMultiDimHandleArray(AstNodeDType* dtypep) {
@@ -450,9 +467,9 @@ public:
         return "__V" + smtSymbol(varp->name()) + "_size";
     }
     // Name of the variable holding the sizes of the elements of array of arrays varp for the
-    // solve, see SolverSmtLowering::lowerElemSize; with suffix, of another variable of them
-    static std::string elemSizesVarName(const AstVar* const varp, const std::string& suffix = "") {
-        return "__V" + smtSymbol(varp->name()) + "_elem_sizes" + suffix;
+    // solve, see SolverSmtLowering::lowerElemSize
+    static std::string elemSizesVarName(const AstVar* const varp) {
+        return "__V" + smtSymbol(varp->name()) + "_elem_sizes";
     }
     // Whether varp is a static member of a class neither base nor derived of classp, e.g. of a
     // rand sub-object, so not of the object classp solves
@@ -1267,16 +1284,6 @@ class FastConstraintBuilder final {
     static const AstNode* ownerOf(const AstNode* nodep) {
         while (nodep && !VN_IS(nodep, NodeModule)) nodep = nodep->backp();
         return nodep;
-    }
-    // Whether 'refp' is a member through class handles from a variable, only
-    static bool handlePath(const AstMemberRef* refp) {
-        for (const AstNodeExpr* fromp = refp->fromp();;) {
-            if (!VN_IS(fromp->dtypep()->skipRefp(), ClassRefDType)) return false;
-            if (VN_IS(fromp, VarRef)) return true;
-            const AstMemberRef* const fromRefp = VN_CAST(fromp, MemberRef);
-            if (!fromRefp) return false;
-            fromp = fromRefp->fromp();
-        }
     }
     void findTarget(AstNodeExpr* exprp) {
         exprp->foreach([&](AstNodeExpr* const nodep) {
@@ -3923,14 +3930,25 @@ struct SolverUniqueIds final {
 
 class ConstraintExprVisitor final : public VNVisitor {
 public:
+    // The array of arrays an element sizes variable is of
+    struct ElemSizeArray final {
+        AstVar* arrVarp;  // The array
+        AstMemberRef* mselp;  // The member select of it, if of a member object; owned
+    };
+    // The variables holding the sizes of the elements of arrays of arrays for the solve, see
+    // SolverSmtLowering::lowerElemSize
+    struct ElemSizesVars final {
+        std::unordered_map<const AstVar*, AstVar*> vars;  // Of arrays of this object
+        // Of arrays of member objects, by the class of the handle reaching them and the path
+        std::unordered_map<const AstClass*, std::unordered_map<std::string, AstVar*>> paths;
+        std::unordered_map<const AstVar*, ElemSizeArray> arrays;  // The array of each
+    };
     struct MemberSizeBindings final {
         const std::map<const AstVar*, AstVar*>& vars;  // Existing member SIZE proxies
         const std::set<std::string>& paths;  // Specific instances resized by this solve
         // Gated paths, each with a member select of it, owned by the map's owner
         std::map<std::string, AstMemberRef*>* gatedp = nullptr;
-        // Variables holding the sizes of the elements of arrays of arrays, see
-        // SolverSmtLowering::lowerElemSize
-        const std::unordered_map<const AstVar*, AstVar*>* elemSizesp = nullptr;
+        const ElemSizesVars* elemSizesp = nullptr;  // See ElemSizesVars
     };
 
 private:
@@ -3988,7 +4006,7 @@ private:
     const std::set<std::string>& m_sizedMemberPaths;  // Paths resized by this solve
     std::map<std::string, AstMemberRef*>* const m_gatedMemberPathsp;  // Gated, see bindings
     // Variables holding the sizes of the elements of arrays of arrays, if any
-    const std::unordered_map<const AstVar*, AstVar*>* const m_elemSizesVarsp;
+    const ElemSizesVars* const m_elemSizesVarsp;
     bool m_structSel = false;  // Marks when inside structSel
                                // (used to format "%s.%s" for struct arrays and nested structs)
     bool m_deferRandModeHoist = false;  // Wait for the complete struct member path
@@ -4762,33 +4780,49 @@ private:
                       });
         });
     }
-    // The variable holding the sizes of the elements of array of arrays arrVarp for the solve,
+    // The variable holding the sizes of the elements of array of arrays arrayp for the solve,
     // if it has one (see SolverSmtLowering::lowerElemSize), else nullptr
-    AstVar* elemSizesVarp(const AstVar* const arrVarp) const {
+    AstVar* elemSizesVarp(const AstNodeExpr* const arrayp) const {
         if (!m_elemSizesVarsp) return nullptr;
-        const auto it = m_elemSizesVarsp->find(arrVarp);
-        return it == m_elemSizesVarsp->end() ? nullptr : it->second;
+        if (const AstVarRef* const refp = VN_CAST(arrayp, VarRef)) {
+            const auto it = m_elemSizesVarsp->vars.find(refp->varp());
+            return it == m_elemSizesVarsp->vars.end() ? nullptr : it->second;
+        }
+        const AstMemberRef* const refp = VN_CAST(arrayp, MemberRef);
+        if (!refp || !handlePath(refp)) return nullptr;
+        const auto classIt = m_elemSizesVarsp->paths.find(handlePathClassp(refp));
+        if (classIt == m_elemSizesVarsp->paths.end()) return nullptr;
+        const auto it = classIt->second.find(buildMemberPath(refp));
+        return it == classIt->second.end() ? nullptr : it->second;
     }
-    // The array of arrays nodep, an element select of a variable holding the sizes of the
-    // elements of one, reads the size of an element of, if not by the first index of a foreach
-    // over that array; else nullptr. Linear, as the arrays with such variables are few, each
-    // with its own variable.
-    AstVar* siblingElemSizeArrayp(const AstNodeSel* const nodep) const {
+    // The array of arrays, as a new expression, the size of whose element nodep, an element
+    // select of a variable holding the sizes of the elements of one, reads, if not by the first
+    // index of a foreach over that array; else nullptr
+    AstNodeExpr* newSiblingElemSizeArrayp(const AstNodeSel* const nodep) const {
         const AstVarRef* const refp = VN_CAST(nodep->fromp(), VarRef);
         if (!refp || !m_elemSizesVarsp || (VN_IS(nodep, DynArraySel) && nodep->user2())) {
             return nullptr;
         }
-        for (const auto& itr : *m_elemSizesVarsp) {
-            if (itr.second != refp->varp()) continue;
-            const AstVarRef* const idxRefp = VN_CAST(nodep->bitp(), VarRef);
-            const auto dimIt = idxRefp ? m_foreachDims.find(idxRefp->varp()) : m_foreachDims.end();
-            if (dimIt != m_foreachDims.end() && dimIt->second.dim == 0) {
-                const AstVarRef* const overRefp = VN_CAST(dimIt->second.arrayp, VarRef);
-                if (overRefp && overRefp->varp() == itr.first) return nullptr;
+        const auto it = m_elemSizesVarsp->arrays.find(refp->varp());
+        if (it == m_elemSizesVarsp->arrays.end()) return nullptr;
+        const ElemSizeArray& arr = it->second;
+        const AstVarRef* const idxRefp = VN_CAST(nodep->bitp(), VarRef);
+        const auto dimIt = idxRefp ? m_foreachDims.find(idxRefp->varp()) : m_foreachDims.end();
+        if (dimIt != m_foreachDims.end() && dimIt->second.dim == 0) {
+            // Over the array, or over the sizes, as for one of a member object (see
+            // SolverSmtLowering::newElemSizesItemp)
+            const AstNodeExpr* const overp = dimIt->second.arrayp;
+            const AstVarRef* const overRefp = VN_CAST(overp, VarRef);
+            const AstMemberRef* const overMemberp = VN_CAST(overp, MemberRef);
+            if (overRefp ? overRefp->varp() == (arr.mselp ? refp->varp() : arr.arrVarp)
+                         : arr.mselp && overMemberp && handlePath(overMemberp)
+                               && buildMemberPath(overMemberp) == buildMemberPath(arr.mselp)) {
+                return nullptr;
             }
-            return const_cast<AstVar*>(itr.first);
         }
-        return nullptr;
+        if (arr.mselp) return arr.mselp->cloneTreePure(false);
+        return new AstVarRef{nodep->fileline(), VN_AS(arr.arrVarp->user2p(), NodeModule),
+                             arr.arrVarp, VAccess::READ};
     }
     // The array variable exprp selects an element of, through element selects only, else
     // nullptr
@@ -4836,17 +4870,17 @@ private:
         } else if (AstNodeSel* const elemSelp = VN_CAST(arrayp, NodeSel)) {
             // An element of an array of arrays the solve gives the sizes of the elements of,
             // first while they still have their sizes (see addElemSizeStage)
-            const AstVarRef* const elemArrRefp = VN_CAST(elemSelp->fromp(), VarRef);
-            if (!elemArrRefp || !(VN_IS(elemSelp, ArraySel) || isFrontElementSel(elemSelp))) {
-                return;
-            }
-            sizeVarp = elemSizesVarp(elemArrRefp->varp());
+            if (!VN_IS(elemSelp, ArraySel) && !isFrontElementSel(elemSelp)) return;
+            sizeVarp = elemSizesVarp(elemSelp->fromp());
             if (!sizeVarp) return;
             AstVarRef* const sizesRefp = new AstVarRef{fl, VN_AS(sizeVarp->user2p(), NodeModule),
                                                        sizeVarp, VAccess::READ};
             sizesRefp->user1(true);
             sizeRefp = new AstDynArraySel{fl, sizesRefp, elemSelp->bitp()->cloneTreePure(false)};
-            sizeRefp->user2(true);  // Not gated itself, see siblingElemSizeArrayp
+            sizeRefp->user2(true);  // Not gated itself, see newSiblingElemSizeArrayp
+            if (const AstMemberRef* const memberRefp = VN_CAST(elemSelp->fromp(), MemberRef)) {
+                ownersActivep = newActivep(memberRefp->fromp(), false, true);
+            }
         } else {
             return;
         }
@@ -6948,11 +6982,9 @@ private:
             }
             // The size of an element of an array selected other than by a foreach over it, so
             // of an element the array may have only after it is resized, likewise
-            if (AstVar* const arrVarp = siblingElemSizeArrayp(nodep)) {
-                AstVarRef* const arrRefp = new AstVarRef{fl, VN_AS(arrVarp->user2p(), NodeModule),
-                                                         arrVarp, VAccess::READ};
-                gateOnCurrentSize(arrRefp);
-                VL_DO_DANGLING(arrRefp->deleteTree(), arrRefp);
+            if (AstNodeExpr* const arrayp = newSiblingElemSizeArrayp(nodep)) {
+                gateOnCurrentSize(arrayp);
+                VL_DO_DANGLING(arrayp->deleteTree(), arrayp);
             }
             // Queue/dynamic element: pre-edit clone for the rand_mode hoist, non-rand index
             // only. A std::randomize() with-clause argument carries no rand qualifier of its
@@ -14424,10 +14456,10 @@ class SolverSmtLowering final : public V3SolverLowering {
     std::map<const AstConstraint*, AstTask*> m_constraintCheckTasks;
     std::map<const AstVar*, AstVar*> m_memberSizeVars;  // Size variables of member arrays
     // Of each array of arrays the size of whose elements a constraint reads, as a[i].size(),
-    // the variable holding those sizes for the solver, see lowerElemSize; and the inverse
-    std::unordered_map<const AstVar*, AstVar*> m_elemSizesVars;
-    std::unordered_map<const AstVar*, AstVar*> m_elemSizesArrays;
-    // Of each such array, the variable of the sizes of its elements before randomize()
+    // the variable holding those sizes for the solver, see lowerElemSize
+    ConstraintExprVisitor::ElemSizesVars m_elemSizesVars;
+    using ElemSizeArray = ConstraintExprVisitor::ElemSizeArray;
+    // Of each element sizes variable, the variable of the sizes before randomize()
     std::unordered_map<const AstVar*, AstVar*> m_elemSizesStartVars;
     // Of each element sizes variable, a variable standing for the index of an element in the
     // guards of the reads of its sizes (ElemSizeSite::guardp); owned, never in the tree
@@ -14442,9 +14474,9 @@ class SolverSmtLowering final : public V3SolverLowering {
     };
     // The reads of sizes of elements in each constraint, in order
     std::unordered_map<const AstConstraint*, std::vector<ElemSizeSite>> m_elemSizeSites;
-    // Of each such array, the tasks setting its sizes variables, the second the start one
+    // Of each element sizes variable, the tasks setting it and its start variable
     std::unordered_map<const AstVar*, std::pair<AstTask*, AstTask*>> m_elemSizesSyncTasks;
-    // The arrays of arrays the sizes of whose elements each constraint reads, in order
+    // The element sizes variables of the arrays of arrays each constraint reads, in order
     std::unordered_map<const AstConstraint*, VInsertionSet<AstVar*>> m_constraintElemSizes;
     // Member array paths the constraints declared in a class are gated on, each with a member
     // select of it (owned)
@@ -15247,14 +15279,31 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
     }
     // Whether constrp of classp is switched on, nullptr if always; a false constant if overridden,
-    // as never in force, though its arrays' sizes are still solved. Deleted later.
+    // as never in force, though its arrays' sizes are still solved; of one cloned from the
+    // constraint of an object, whether that is on in the object (IEEE 1800-2023 18.9), as
+    // wrapIfConstraintMode. Deleted later.
     AstNodeExpr* newRefOnp(AstClass* classp, AstConstraint* constrp,
                            const std::unordered_map<std::string, const AstConstraint*>& namedps) {
-        AstNodeExpr* const onp = namedps.at(constrp->name()) != constrp
-                                     ? new AstConst{constrp->fileline(), AstConst::BitFalse{}}
-                                     : newConstraintOnp(classp, constrp);
+        AstNodeExpr* onp;
+        const auto cloneIt = m_cloneObjps.find(constrp);
+        if (cloneIt != m_cloneObjps.end()) {
+            onp = newObjConstraintOnp(cloneIt->second.objp, cloneIt->second.origp);
+        } else if (namedps.at(constrp->name()) != constrp) {
+            onp = new AstConst{constrp->fileline(), AstConst::BitFalse{}};
+        } else {
+            onp = newConstraintOnp(classp, constrp);
+        }
         if (onp) pushDeletep(onp);  // Copied into each term
         return onp;
+    }
+    // Whether constrp of objp, unless an array of objects, is switched on, nullptr if always
+    AstNodeExpr* newObjConstraintOnp(AstNodeExpr* const objp, AstConstraint* const constrp) {
+        if (!VN_IS(objp->dtypep()->skipRefp(), ClassRefDType)) return nullptr;
+        AstNodeExpr* const modep = newObjConstraintModep(objp, constrp);
+        if (!modep) return nullptr;
+        FileLine* const fl = constrp->fileline();
+        return SmtUtil::logicOp(
+            new AstNeq{fl, modep, new AstConst{fl, AstConst::WidthedValue{}, 32, 0}}, modep);
     }
     // Add the terms of size references sizeRefs of a constraint switched on where onp holds
     static void addRefTerms(const std::vector<ConstraintSizeRef>& sizeRefs, AstNodeExpr* onp,
@@ -15313,12 +15362,12 @@ class SolverSmtLowering final : public V3SolverLowering {
                 deleteTerms(arrTerms);
                 continue;
             }
-            if (AstVar* const elemArrVarp = elemSizesArrayp(arrVarp)) {
+            if (m_elemSizesVars.arrays.count(arrVarp)) {
                 // The elements of an array of arrays keep the sizes they have before
                 // randomize(); one the solve adds, none
-                AstVar* const startVarp = getCreateElemSizesStartVar(elemArrVarp);
-                defaults.snapshotsp = AstNode::addNext(defaults.snapshotsp,
-                                                       newElemSizesSyncp(fl, elemArrVarp, true));
+                AstVar* const startVarp = getCreateElemSizesStartVar(arrVarp);
+                defaults.snapshotsp
+                    = AstNode::addNext(defaults.snapshotsp, newElemSizesSyncp(fl, arrVarp, true));
                 // Not always, so has a term, each of an element, at the index the guards use
                 AstNodeExpr* anyp = nullptr;
                 for (AstNodeExpr* const termp : arrTerms.termps) anyp = newOrp(anyp, termp);
@@ -15327,8 +15376,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 defaults.itemsp = AstNode::addNext(
                     defaults.itemsp,
                     newElemSizesItemp(
-                        fl, elemArrVarp, arrVarp,
-                        [&](AstNodeExpr* const sizep, AstVar* const idxVarp) {
+                        fl, arrVarp, [&](AstNodeExpr* const sizep, AstVar* const idxVarp) {
                             nonep->foreach([&](AstVarRef* const refp) {
                                 if (refp->varp() == guardIdxVarp) refp->varp(idxVarp);
                             });
@@ -17821,32 +17869,45 @@ class SolverSmtLowering final : public V3SolverLowering {
             randomizep->addStmtsp(newGenTextCallp(stateGenp, ".clear_size_exclusions()"));
         }
     }
-    // The arrays of arrays the constraints of classp read the sizes of the elements of
-    VInsertionSet<AstVar*> classElemSizeArrays(AstClass* const classp) const {
-        VInsertionSet<AstVar*> arrVars;
+    // The element sizes variables of the arrays of arrays the constraints of classp read the
+    // sizes of the elements of
+    VInsertionSet<AstVar*> classElemSizesVars(AstClass* const classp) const {
+        VInsertionSet<AstVar*> sizesVars;
         classp->foreachMember([&](AstClass*, AstConstraint* const constrp) {
             const auto it = m_constraintElemSizes.find(constrp);
             if (it != m_constraintElemSizes.end())
-                arrVars.insert(it->second.begin(), it->second.end());
+                sizesVars.insert(it->second.begin(), it->second.end());
         });
-        return arrVars;
+        return sizesVars;
     }
-    // Statement making the element sizes variable of array of arrays arrVarp, or if start the
-    // variable of their sizes before randomize(), hold the sizes its elements have: the solve
-    // uses those of the elements the size solve keeps (see gateOnCurrentSize)
-    AstNodeStmt* newElemSizesSyncp(FileLine* const fl, AstVar* const arrVarp,
+    // Add the arrays of arrays of element sizes variables sizesVars to arrVars, those of member
+    // objects to memberArrays
+    void addElemSizeArrays(const VInsertionSet<AstVar*>& sizesVars,
+                           VInsertionSet<AstVar*>& arrVars, MemberArrays& memberArrays) const {
+        for (AstVar* const sizesVarp : sizesVars) {
+            const ElemSizeArray& arr = m_elemSizesVars.arrays.at(sizesVarp);
+            if (arr.mselp) {
+                memberArrays.emplace(buildMemberPath(arr.mselp), arr.mselp);
+            } else {
+                arrVars.insert(arr.arrVarp);
+            }
+        }
+    }
+    // Statement making element sizes variable sizesVarp, or if start the variable of their
+    // sizes before randomize(), hold the sizes the elements of its array have: the solve uses
+    // those of the elements the size solve keeps (see gateOnCurrentSize)
+    AstNodeStmt* newElemSizesSyncp(FileLine* const fl, AstVar* const sizesVarp,
                                    const bool start = false) {
-        AstClass* const classp = VN_AS(arrVarp->user2p(), Class);
-        std::pair<AstTask*, AstTask*>& tasks = m_elemSizesSyncTasks[arrVarp];
+        AstClass* const classp = VN_AS(sizesVarp->user2p(), Class);
+        std::pair<AstTask*, AstTask*>& tasks = m_elemSizesSyncTasks[sizesVarp];
         AstTask*& taskp = start ? tasks.second : tasks.first;
         if (!taskp) {
-            taskp
-                = new AstTask{arrVarp->fileline(),
-                              SmtUtil::elemSizesVarName(arrVarp, start ? "_start_sync" : "_sync")};
+            taskp = new AstTask{sizesVarp->fileline(),
+                                sizesVarp->name() + (start ? "_start_sync" : "_sync")};
             taskp->classMethod(true);
-            taskp->addStmtsp(newElemSizesSyncStmtsp(arrVarp->fileline(), arrVarp,
-                                                    start ? getCreateElemSizesStartVar(arrVarp)
-                                                          : m_elemSizesVars.at(arrVarp)));
+            taskp->addStmtsp(
+                newElemSizesSyncStmtsp(sizesVarp->fileline(), sizesVarp,
+                                       start ? getCreateElemSizesStartVar(sizesVarp) : sizesVarp));
             classp->addMembersp(taskp);
             m_memberMap.insert(classp, taskp);
         }
@@ -17854,24 +17915,27 @@ class SolverSmtLowering final : public V3SolverLowering {
         callp->classOrPackagep(classp);
         return callp->makeStmt();
     }
-    // The variable holding the sizes of the elements of array of arrays arrVarp before
-    // randomize(), which they keep where no constraint on them is in force
-    AstVar* getCreateElemSizesStartVar(AstVar* const arrVarp) {
-        AstVar*& startVarp = m_elemSizesStartVars[arrVarp];
+    // The variable holding the sizes of element sizes variable sizesVarp before randomize(),
+    // which the elements keep where no constraint on them is in force
+    AstVar* getCreateElemSizesStartVar(AstVar* const sizesVarp) {
+        AstVar*& startVarp = m_elemSizesStartVars[sizesVarp];
         if (startVarp) return startVarp;
-        AstClass* const classp = VN_AS(arrVarp->user2p(), Class);
-        startVarp = new AstVar{arrVarp->fileline(), VVarType::MEMBER,
-                               SmtUtil::elemSizesVarName(arrVarp, "_start"),
-                               m_elemSizesVars.at(arrVarp)->dtypep()};
+        AstClass* const classp = VN_AS(sizesVarp->user2p(), Class);
+        startVarp = new AstVar{sizesVarp->fileline(), VVarType::MEMBER,
+                               sizesVarp->name() + "_start", sizesVarp->dtypep()};
         classp->addMembersp(startVarp);
         m_memberMap.insert(classp, startVarp);
         startVarp->user2p(classp);
         return startVarp;
     }
-    // Statements resizing sizesVarp to array of arrays arrVarp, and setting each of its
-    // elements to the size of the element of arrVarp
-    AstNodeStmt* newElemSizesSyncStmtsp(FileLine* const fl, AstVar* const arrVarp,
-                                        AstVar* const sizesVarp) {
+    // Statements resizing toVarp, element sizes variable sizesVarp or its start variable, to
+    // the array of arrays of sizesVarp, and setting each of its elements to the size of the
+    // element of the array; emptying it for the array of an object not randomized (IEEE
+    // 1800-2023 18.4, 18.8), so the solve gives the sizes of no element of it
+    AstNodeStmt* newElemSizesSyncStmtsp(FileLine* const fl, AstVar* const sizesVarp,
+                                        AstVar* const toVarp) {
+        AstVar* const arrVarp = m_elemSizesVars.arrays.at(sizesVarp).arrVarp;
+        const AstMemberRef* const mselp = m_elemSizesVars.arrays.at(sizesVarp).mselp;
         AstNodeDType* const elemDtp = sizesVarp->dtypep()->skipRefp()->subDTypep();
         const AstUnpackArrayDType* const unpackp
             = VN_CAST(arrVarp->dtypep()->skipRefp(), UnpackArrayDType);
@@ -17879,21 +17943,26 @@ class SolverSmtLowering final : public V3SolverLowering {
             = unpackp ? static_cast<AstNodeExpr*>(
                             new AstConst{fl, AstConst::WidthedValue{}, elemDtp->width(),
                                          static_cast<uint32_t>(unpackp->elementsConst())})
-                      : new AstCMethodHard{fl, newMemberVarRefp(fl, arrVarp, VAccess::READ),
+                      : new AstCMethodHard{fl, newSiblingRefp(fl, arrVarp, mselp, VAccess::READ),
                                            VCMethod::DYN_SIZE};
         arrSizep->dtypep(elemDtp);
-        AstCMethodHard* const resizep
-            = new AstCMethodHard{fl, newMemberVarRefp(fl, sizesVarp, VAccess::READWRITE),
-                                 VCMethod::DYN_RESIZE, arrSizep};
+        AstCMethodHard* const resizep = new AstCMethodHard{
+            fl, newMemberVarRefp(fl, toVarp, VAccess::READWRITE), VCMethod::DYN_RESIZE, arrSizep};
         resizep->dtypeSetVoid();
         AstVar* const idxVarp
             = new AstVar{fl, VVarType::BLOCKTEMP, m_randArrayUniqueNames.get(""), elemDtp};
         AstNodeStmt* const stmtsp = resizep->makeStmt();
         stmtsp->addNext(new AstForeach{
-            fl, new AstForeachHeader{fl, newMemberVarRefp(fl, arrVarp, VAccess::READ), idxVarp},
-            new AstAssign{fl, newIdxElemp(fl, sizesVarp, idxVarp, VAccess::WRITE),
-                          newIdxElemSizep(fl, arrVarp, idxVarp, elemDtp)}});
-        return stmtsp;
+            fl,
+            new AstForeachHeader{fl, newSiblingRefp(fl, arrVarp, mselp, VAccess::READ), idxVarp},
+            new AstAssign{fl, newIdxElemp(fl, toVarp, idxVarp, VAccess::WRITE),
+                          newIdxElemSizep(fl, arrVarp, idxVarp, elemDtp, mselp)}});
+        if (!mselp) return stmtsp;
+        AstCMethodHard* const clearp = new AstCMethodHard{
+            fl, newMemberVarRefp(fl, toVarp, VAccess::WRITE), VCMethod::DYN_CLEAR};
+        clearp->dtypeSetVoid();
+        return new AstIf{fl, newHandlesActivep(m_memberMap, mselp->fromp(), true, true), stmtsp,
+                         clearp->makeStmt()};
     }
     // Statements of addElemSizeStage, for all the arrays of arrays it resizes the elements of
     struct ElemSizeStmts final {
@@ -17915,14 +17984,16 @@ class SolverSmtLowering final : public V3SolverLowering {
         exprp->dtypeSetUInt32();
         return exprp;
     }
-    // Add to stmts those of array of arrays arrVarp, randomized by genp in funcp, with the
-    // text of the sizes excluded in exclVarp, setting anyNewVarp if an element is first
-    // recorded as over the limit, and bounding the sizes of those at capVarp
+    // Add to stmts those of the array of arrays of element sizes variable sizesVarp,
+    // randomized by genp in funcp, with the text of the sizes excluded in exclVarp, setting
+    // anyNewVarp if an element is first recorded as over the limit, and bounding the sizes of
+    // those at capVarp
     void addElemSizeStmts(ElemSizeStmts& stmts, AstFunc* const funcp, AstVar* const genp,
-                          AstVar* const arrVarp, AstVar* const exclVarp, AstVar* const anyNewVarp,
-                          AstVar* const capVarp) {
+                          AstVar* const sizesVarp, AstVar* const exclVarp,
+                          AstVar* const anyNewVarp, AstVar* const capVarp) {
         FileLine* const fl = funcp->fileline();
-        AstVar* const sizesVarp = m_elemSizesVars.at(arrVarp);
+        AstVar* const arrVarp = m_elemSizesVars.arrays.at(sizesVarp).arrVarp;
+        const AstMemberRef* const mselp = m_elemSizesVars.arrays.at(sizesVarp).mselp;
         AstNodeDType* const elemDtp = sizesVarp->dtypep()->skipRefp()->subDTypep();
         // A loop over the elements of overVarp, with the body makeBodyp of the index
         const auto newLoopp = [&](AstVar* const overVarp, const auto& makeBodyp) {
@@ -17950,11 +18021,12 @@ class SolverSmtLowering final : public V3SolverLowering {
                 return new AstStmtExpr{
                     fl, newArraySizeOkp(fl, arrVarp->prettyName() + "[]", sizep(idxVarp), genp)};
             }));
+        // Over the sizes, which an array of a member object not randomized has none of
         stmts.resizesp = AstNode::addNext(
-            stmts.resizesp, newLoopp(arrVarp, [&](AstVar* const idxVarp) -> AstNodeStmt* {
-                AstCMethodHard* const resizep
-                    = new AstCMethodHard{fl, newIdxElemp(fl, arrVarp, idxVarp, VAccess::READWRITE),
-                                         VCMethod::DYN_RESIZE, sizep(idxVarp)};
+            stmts.resizesp, newLoopp(sizesVarp, [&](AstVar* const idxVarp) -> AstNodeStmt* {
+                AstCMethodHard* const resizep = new AstCMethodHard{
+                    fl, newIdxElemp(fl, arrVarp, idxVarp, VAccess::READWRITE, mselp),
+                    VCMethod::DYN_RESIZE, sizep(idxVarp)};
                 resizep->dtypeSetVoid();
                 return resizep->makeStmt();
             }));
@@ -17982,13 +18054,19 @@ class SolverSmtLowering final : public V3SolverLowering {
                                             m_uniqueNames.get("__Velem_sized"), arrVarp->dtypep()};
         copyVarp->funcLocal(true);
         funcp->addDeclsp(copyVarp);
-        funcp->addStmtsp(new AstAssign{fl, new AstVarRef{fl, copyVarp, VAccess::WRITE},
-                                       newMemberVarRefp(fl, arrVarp, VAccess::READ)});
+        funcp->addStmtsp(
+            newIfNonNullp(fl,
+                          new AstAssign{fl, new AstVarRef{fl, copyVarp, VAccess::WRITE},
+                                        newSiblingRefp(fl, arrVarp, mselp, VAccess::READ)},
+                          mselp));
         for (AstNodeStmt** const restorespp : {&stmts.restoresp, &stmts.restoreBoundsp}) {
             *restorespp = AstNode::addNext(
-                *restorespp, new AstAssign{fl, newMemberVarRefp(fl, arrVarp, VAccess::WRITE),
-                                           new AstVarRef{fl, copyVarp, VAccess::READ}});
-            (*restorespp)->addNext(newElemSizesSyncp(fl, arrVarp));
+                *restorespp,
+                newIfNonNullp(fl,
+                              new AstAssign{fl, newSiblingRefp(fl, arrVarp, mselp, VAccess::WRITE),
+                                            new AstVarRef{fl, copyVarp, VAccess::READ}},
+                              mselp));
+            (*restorespp)->addNext(newElemSizesSyncp(fl, sizesVarp));
         }
         // Whether a solve in this call gave each element a size over the limit, as one the
         // constraints leave unbounded above
@@ -18020,8 +18098,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         }));
         // The sizes the elements have before they are resized, as before the call, but for
         // the elements the outer array's resize added, which have none
-        AstVar* const startVarp = getCreateElemSizesStartVar(arrVarp);
-        funcp->addStmtsp(newElemSizesSyncp(fl, arrVarp, true));
+        AstVar* const startVarp = getCreateElemSizesStartVar(sizesVarp);
+        funcp->addStmtsp(newElemSizesSyncp(fl, sizesVarp, true));
         // Pins of the sizes of the elements recorded, to boundp of the index
         const auto newBoundsp = [&](const std::string& op, const auto& boundp) {
             return newLoopp(sizesVarp, [&](AstVar* const idxVarp) -> AstNodeStmt* {
@@ -18053,14 +18131,15 @@ class SolverSmtLowering final : public V3SolverLowering {
                 return maxp;
             }));
     }
-    // After the final solve, which gave the sizes of the elements of the arrays of arrays
-    // arrVars, check those sizes and resize the elements to them; then set up the constraints
-    // again with the statements rebuildsp, and solve again with the sizes pinned, so that the
-    // constraints on the elements of the elements see them (IEEE 1800-2023 18.5.8.1). If that
-    // fails with those sizes, exclude them, put the elements back, and solve the sizes and then
-    // the elements again, up to s_sizeRetries times, as addSizeRetries does for array sizes.
+    // After the final solve, which gave the sizes of the elements of the arrays of arrays of
+    // element sizes variables sizesVars, check those sizes and resize the elements to them; then
+    // set up the constraints again with the statements rebuildsp, and solve again with the sizes
+    // pinned, so that the constraints on the elements of the elements see them (IEEE
+    // 1800-2023 18.5.8.1). If that fails with those sizes, exclude them, put the elements back,
+    // and solve the sizes and then the elements again, up to s_sizeRetries times, as
+    // addSizeRetries does for array sizes.
     void addElemSizeStage(AstFunc* const funcp, AstVar* const genp, AstVar* const sizeOkVarp,
-                          AstVar* const finalOkVarp, const VInsertionSet<AstVar*>& arrVars,
+                          AstVar* const finalOkVarp, const VInsertionSet<AstVar*>& sizesVars,
                           AstNodeStmt* const rebuildsp) {
         FileLine* const fl = funcp->fileline();
         AstNode* rebuildLastp = rebuildsp;
@@ -18110,8 +18189,8 @@ class SolverSmtLowering final : public V3SolverLowering {
         boundsVarp->funcLocal(true);
         funcp->addDeclsp(boundsVarp);
         ElemSizeStmts stmts;
-        for (AstVar* const arrVarp : arrVars) {
-            addElemSizeStmts(stmts, funcp, genp, arrVarp, exclVarp, anyNewVarp, capVarp);
+        for (AstVar* const sizesVarp : sizesVars) {
+            addElemSizeStmts(stmts, funcp, genp, sizesVarp, exclVarp, anyNewVarp, capVarp);
         }
         const auto okp = [&]() {
             return new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
@@ -18389,6 +18468,9 @@ public:
         for (auto& idxVar : m_elemSizesIdxVars) {
             VL_DO_DANGLING(idxVar.second->deleteTree(), idxVar.second);
         }
+        for (auto& arr : m_elemSizesVars.arrays) {
+            if (arr.second.mselp) VL_DO_DANGLING(arr.second.mselp->deleteTree(), arr.second.mselp);
+        }
         V3Stats::addStatSum("Randomize, Merged rand class handles", m_statNestedMerges);
         V3Stats::addStatSum("Randomize, Classes merging objects of their own class",
                             m_statKeyedMerges);
@@ -18482,7 +18564,7 @@ public:
                            && VN_IS(methodp->fromp(), NodeSel);
                 }
                 const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
-                return refp && m_elemSizesArrays.count(refp->varp());
+                return refp && m_elemSizesVars.arrays.count(refp->varp());
             })) {
             return false;
         }
@@ -18495,11 +18577,13 @@ public:
     // array, queue or fixed-size array member of dynamic arrays or queues of integral values, its
     // element selected by the first index of a foreach, over it, so of an element it has, or over
     // another array, so of an element it has once the solve gives its size, see
-    // siblingElemSizeArrayp, then only as siblingSizeRead reads it (IEEE 1800-2023 18.4,
+    // newSiblingElemSizeArrayp, then only as siblingSizeRead reads it (IEEE 1800-2023 18.4,
     // 18.5.7.1); a fixed-size one of a range from 0, which that index then gives the position of
-    // the element in.
-    AstVar* elemSizeArrayp(const AstCMethodHard* nodep,
-                           const AstConstraintForeach*& foreachpr) const {
+    // the element in. Also one of a member object reached through class handles, with mselpr its
+    // member select, by the index of a foreach over it alone, but for one with rand_mode() (IEEE
+    // 1800-2023 18.8), which the variable of the sizes the solve gives does not have.
+    AstVar* elemSizeArrayp(const AstCMethodHard* nodep, const AstConstraintForeach*& foreachpr,
+                           AstMemberRef*& mselpr) const {
         if (nodep->method() != VCMethod::DYN_SIZE || !nodep->fromp()->user1()
             || SmtUtil::isSolveBeforeItem(nodep)) {
             return nullptr;
@@ -18511,27 +18595,38 @@ public:
             return nullptr;
         }
         const AstVarRef* const refp = VN_CAST(selp->fromp(), VarRef);
+        AstMemberRef* const mselp = VN_CAST(selp->fromp(), MemberRef);
         const AstVarRef* const idxRefp = VN_CAST(selp->bitp(), VarRef);
-        if (!refp || !idxRefp) return nullptr;
+        if (!(refp || (mselp && handlePath(mselp) && handlePathClassp(mselp))) || !idxRefp) {
+            return nullptr;
+        }
         const AstConstraintForeach* foreachp = nullptr;
         for (const AstNode* np = nodep; !foreachp && (np = np->aboveLoopp());) {
             const AstConstraintForeach* const overp = VN_CAST(np, ConstraintForeach);
             if (!overp) continue;
             // Not over an element, whose size the solve may change after expanding the foreach
-            if (VN_IS(overp->headerp()->fromp(), VarRef)
+            const AstNodeExpr* const overArrayp = overp->headerp()->fromp();
+            const AstMemberRef* const overMemberp = VN_CAST(overArrayp, MemberRef);
+            if ((VN_IS(overArrayp, VarRef) || (overMemberp && handlePath(overMemberp)))
                 && overp->headerp()->elementsp() == idxRefp->varp()) {
                 foreachp = overp;
             }
         }
         if (!foreachp) return nullptr;
-        if (VN_AS(foreachp->headerp()->fromp(), VarRef)->varp() != refp->varp()
-            && !siblingSizeRead(nodep, foreachp, refp->varp())) {
+        const AstNodeExpr* const overArrayp = foreachp->headerp()->fromp();
+        const AstVarRef* const overRefp = VN_CAST(overArrayp, VarRef);
+        const bool overOwn = mselp ? VN_IS(overArrayp, MemberRef)
+                                         && buildMemberPath(overArrayp) == buildMemberPath(mselp)
+                                   : overRefp && overRefp->varp() == refp->varp();
+        if (!overOwn && (mselp || !overRefp || !siblingSizeRead(nodep, foreachp, refp->varp()))) {
             return nullptr;
         }
         foreachpr = foreachp;
-        AstVar* const varp = refp->varp();
+        mselpr = mselp;
+        AstVar* const varp = refp ? refp->varp() : mselp->varp();
         if (!varp->rand().isRandomizable() || varp->lifetime().isStatic()
-            || !VN_IS(varp->user2p(), Class)) {
+            || !VN_IS(varp->user2p(), Class)
+            || (mselp && RandomizeMode{.asUQuad = varp->user1()}.usesMode)) {
             return nullptr;
         }
         const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
@@ -18549,38 +18644,43 @@ public:
     // Get or create the variable holding the sizes of the elements of array of arrays arrVarp
     // for the solver, a dynamic array of their sizes, declared next to the array: the solve
     // gives its elements, and the elements of the array are resized to them (see
-    // addElemSizeStage). It has the rand_mode() of the array, so is kept with it.
-    AstVar* getCreateElemSizesVar(AstVar* const arrVarp, AstNodeDType* const intDtp) {
-        AstVar*& sizesVarp = m_elemSizesVars[arrVarp];
+    // addElemSizeStage). It has the rand_mode() of the array, so is kept with it. For the
+    // array of a member object, reached through member select mselp, a member of the class of
+    // the handle reaching it instead, which the constraints of that class and of those derived
+    // from it read it by.
+    AstVar* getCreateElemSizesVar(AstVar* const arrVarp, AstMemberRef* const mselp,
+                                  AstNodeDType* const intDtp) {
+        AstClass* const ownerp = mselp ? handlePathClassp(mselp) : VN_AS(arrVarp->user2p(), Class);
+        AstVar*& sizesVarp = mselp ? m_elemSizesVars.paths[ownerp][buildMemberPath(mselp)]
+                                   : m_elemSizesVars.vars[arrVarp];
         if (sizesVarp) return sizesVarp;
         FileLine* const fl = arrVarp->fileline();
-        AstClass* const classp = VN_AS(arrVarp->user2p(), Class);
         AstDynArrayDType* const dtypep = new AstDynArrayDType{fl, intDtp};
         dtypep->dtypep(dtypep);
         v3Global.rootp()->typeTablep()->addTypesp(dtypep);
-        sizesVarp = new AstVar{fl, VVarType::MEMBER, SmtUtil::elemSizesVarName(arrVarp), dtypep};
-        classp->addMembersp(sizesVarp);
-        m_memberMap.insert(classp, sizesVarp);
-        sizesVarp->user2p(classp);
-        sizesVarp->user1(arrVarp->user1());
-        m_elemSizesArrays.emplace(sizesVarp, arrVarp);
+        const std::string name = SmtUtil::elemSizesVarName(arrVarp);
+        sizesVarp
+            = new AstVar{fl, VVarType::MEMBER, mselp ? m_uniqueNames.get(name) : name, dtypep};
+        ownerp->addMembersp(sizesVarp);
+        m_memberMap.insert(ownerp, sizesVarp);
+        sizesVarp->user2p(ownerp);
+        if (!mselp) sizesVarp->user1(arrVarp->user1());
+        m_elemSizesVars.arrays.emplace(
+            sizesVarp, ElemSizeArray{arrVarp, mselp ? mselp->cloneTreePure(false) : nullptr});
         m_elemSizesIdxVars.emplace(sizesVarp, new AstVar{fl, VVarType::BLOCKTEMP, "__Vk", intDtp});
         return sizesVarp;
-    }
-    // The array of arrays sizesVarp holds the element sizes of, else nullptr
-    AstVar* elemSizesArrayp(const AstVar* const sizesVarp) const {
-        const auto it = m_elemSizesArrays.find(sizesVarp);
-        return it == m_elemSizesArrays.end() ? nullptr : it->second;
     }
     // Reference to member varp of its class
     static AstVarRef* newMemberVarRefp(FileLine* const fl, AstVar* const varp,
                                        const VAccess access) {
         return new AstVarRef{fl, VN_AS(varp->user2p(), NodeModule), varp, access};
     }
-    // Element at index idxVarp of array arrVarp, a member
+    // Element at index idxVarp of array arrVarp, a member, of the object of member select mselp
+    // if any
     static AstNodeExpr* newIdxElemp(FileLine* const fl, AstVar* const arrVarp,
-                                    AstVar* const idxVarp, const VAccess access) {
-        AstVarRef* const arrRefp = newMemberVarRefp(fl, arrVarp, access);
+                                    AstVar* const idxVarp, const VAccess access,
+                                    const AstMemberRef* const mselp = nullptr) {
+        AstNodeExpr* const arrRefp = newSiblingRefp(fl, arrVarp, mselp, access);
         AstVarRef* const idxRefp = new AstVarRef{fl, idxVarp, VAccess::READ};
         const AstNodeDType* const dtypep = arrVarp->dtypep()->skipRefp();
         if (VN_IS(dtypep, QueueDType)) return new AstQueueSel{fl, arrRefp, idxRefp};
@@ -18588,19 +18688,24 @@ public:
         if (VN_IS(dtypep, UnpackArrayDType)) return new AstArraySel{fl, arrRefp, idxRefp};
         return new AstDynArraySel{fl, arrRefp, idxRefp};
     }
-    // Size of the element at index idxVarp of array of arrays arrVarp
+    // Size of the element at index idxVarp of array of arrays arrVarp, of the object of member
+    // select mselp if any
     static AstNodeExpr* newIdxElemSizep(FileLine* const fl, AstVar* const arrVarp,
-                                        AstVar* const idxVarp, const AstNodeDType* const dtypep) {
+                                        AstVar* const idxVarp, const AstNodeDType* const dtypep,
+                                        const AstMemberRef* const mselp) {
         AstCMethodHard* const sizep = new AstCMethodHard{
-            fl, newIdxElemp(fl, arrVarp, idxVarp, VAccess::READ), VCMethod::DYN_SIZE};
+            fl, newIdxElemp(fl, arrVarp, idxVarp, VAccess::READ, mselp), VCMethod::DYN_SIZE};
         sizep->dtypep(const_cast<AstNodeDType*>(dtypep));
         return sizep;
     }
-    // Constraint item holding, for each element of array of arrays arrVarp, makeExprp of its
-    // size in the solve, an element of sizesVarp, and the index of the element
+    // Constraint item holding, for each element of the array of arrays of element sizes
+    // variable sizesVarp, makeExprp of its size in the solve, an element of sizesVarp, and the
+    // index of the element. Over the array, or for one of a member object over the sizes,
+    // which are of no element of it where the object is not randomized.
     template <typename T_MakeExpr>
-    AstConstraintForeach* newElemSizesItemp(FileLine* const fl, AstVar* const arrVarp,
-                                            AstVar* const sizesVarp, const T_MakeExpr& makeExprp) {
+    AstConstraintForeach* newElemSizesItemp(FileLine* const fl, AstVar* const sizesVarp,
+                                            const T_MakeExpr& makeExprp) {
+        const ElemSizeArray& arr = m_elemSizesVars.arrays.at(sizesVarp);
         AstNodeDType* const elemDtp = sizesVarp->dtypep()->skipRefp()->subDTypep();
         AstVar* const idxVarp
             = new AstVar{fl, VVarType::BLOCKTEMP, m_randArrayUniqueNames.get(""), elemDtp};
@@ -18614,7 +18719,10 @@ public:
         FileLine* const implicitFlp = new FileLine{fl};
         implicitFlp->column(0, 0);
         return new AstConstraintForeach{
-            fl, new AstForeachHeader{fl, newMemberVarRefp(fl, arrVarp, VAccess::READ), idxVarp},
+            fl,
+            new AstForeachHeader{
+                fl, newMemberVarRefp(fl, arr.mselp ? sizesVarp : arr.arrVarp, VAccess::READ),
+                idxVarp},
             new AstConstraintExpr{implicitFlp, exprp}};
     }
     // The site of nodep, a read of the size of the element selected by the first index of
@@ -18636,9 +18744,11 @@ public:
         }
         ElemSizeSite site{sizesVarp, nullptr, false};
         // Selected by the index of a foreach over another array, only of the elements at its
-        // indices, which the foreach gives
-        const AstVarRef* const overRefp = VN_AS(foreachp->headerp()->fromp(), VarRef);
-        const bool otherArray = overRefp->varp() != elemSizesArrayp(sizesVarp);
+        // indices, which the foreach gives; one of a member object only by one over it (see
+        // elemSizeArrayp)
+        const ElemSizeArray& arr = m_elemSizesVars.arrays.at(sizesVarp);
+        const bool otherArray
+            = !arr.mselp && VN_AS(foreachp->headerp()->fromp(), VarRef)->varp() != arr.arrVarp;
         if (otherArray) {
             site.guardp = newForeachIndexp(foreachp, m_elemSizesIdxVars.at(sizesVarp));
         }
@@ -18709,15 +18819,17 @@ public:
         return false;
     }
     // Replace nodep, a read of the size of an element of array of arrays arrVarp in constraint
-    // constrp, as a[i].size(), with element i of the variable holding those sizes for the solve
+    // constrp, as a[i].size(), through member select mselp if any, with element i of the
+    // variable holding those sizes for the solve
     void lowerElemSize(AstConstraint* const constrp, const AstConstraintForeach* const foreachp,
-                       AstCMethodHard* const nodep, AstVar* const arrVarp) {
+                       AstCMethodHard* const nodep, AstVar* const arrVarp,
+                       AstMemberRef* const mselp) {
         FileLine* const fl = nodep->fileline();
-        AstVar* const sizesVarp = getCreateElemSizesVar(arrVarp, nodep->findIntDType());
-        if (m_constraintElemSizes[constrp].insert(arrVarp)) {
+        AstVar* const sizesVarp = getCreateElemSizesVar(arrVarp, mselp, nodep->findIntDType());
+        if (m_constraintElemSizes[constrp].insert(sizesVarp)) {
             // The sizes are not negative
             constrp->addItemsp(
-                newElemSizesItemp(fl, arrVarp, sizesVarp, [&](AstNodeExpr* const sizep, AstVar*) {
+                newElemSizesItemp(fl, sizesVarp, [&](AstNodeExpr* const sizep, AstVar*) {
                     return new AstGteS{fl, sizep, new AstConst{fl, 0}};
                 }));
         }
@@ -18765,8 +18877,9 @@ public:
         // Replace '.size()' of a constrained array with a solver size variable
         FileLine* const fl = nodep->fileline();
         const AstConstraintForeach* foreachp = nullptr;
-        if (AstVar* const arrVarp = elemSizeArrayp(nodep, foreachp)) {
-            lowerElemSize(constrp, foreachp, nodep, arrVarp);
+        AstMemberRef* mselp = nullptr;
+        if (AstVar* const arrVarp = elemSizeArrayp(nodep, foreachp, mselp)) {
+            lowerElemSize(constrp, foreachp, nodep, arrVarp, mselp);
             return;
         }
         // The size of an associative array is not random (IEEE 1800-2023 18.4), so it stays
@@ -19060,9 +19173,9 @@ public:
                 randomizep->addStmtsp((new AstTaskRef{fl, prepareArraysTaskp})->makeStmt());
             }
             // The sizes of the elements of arrays of arrays, which the solve gives
-            const VInsertionSet<AstVar*> elemSizeArrays = classElemSizeArrays(nodep);
-            for (AstVar* const arrVarp : elemSizeArrays) {
-                randomizep->addStmtsp(newElemSizesSyncp(fl, arrVarp));
+            const VInsertionSet<AstVar*> elemSizesVars = classElemSizesVars(nodep);
+            for (AstVar* const sizesVarp : elemSizesVars) {
+                randomizep->addStmtsp(newElemSizesSyncp(fl, sizesVarp));
             }
             AstTaskRef* const setupTaskRefp = new AstTaskRef{fl, setupAllTaskp};
             randomizep->addStmtsp(setupTaskRefp->makeStmt());
@@ -19079,7 +19192,7 @@ public:
             }
 
             // A member object array is randomized with the outer object, after its resize
-            sizePhase = !sizeArrayVars.empty() || !memberArrays.empty() || !elemSizeArrays.empty();
+            sizePhase = !sizeArrayVars.empty() || !memberArrays.empty() || !elemSizesVars.empty();
             // Whether the solve sizes arrays, not only elements of arrays of arrays
             const bool sizes = !pinnedArrays.empty() || !memberArrays.empty();
             if (sizePhase) {
@@ -19088,8 +19201,9 @@ public:
                 // Before the solve, so outside of any function-call solve rounds
                 AstNodeStmt* copiesp = nullptr;
                 VInsertionSet<AstVar*> resizedArrays = pinnedArrays;
-                resizedArrays.insert(elemSizeArrays.begin(), elemSizeArrays.end());
-                undoResizep = newResizeUndop(randomizep, resizedArrays, memberArrays, copiesp);
+                MemberArrays resizedMembers = memberArrays;
+                addElemSizeArrays(elemSizesVars, resizedArrays, resizedMembers);
+                undoResizep = newResizeUndop(randomizep, resizedArrays, resizedMembers, copiesp);
                 roundsFirstp->addHereThisAsNext(copiesp);
                 priorPhasep = beginStagedPhase(randomizep, staged, nullptr, roundsFirstp);
                 AstNodeStmt* const regp = newStagedClassCallp(staged, genp);
@@ -19119,10 +19233,10 @@ public:
                                       (new AstTaskRef{fl, resizeAllTaskp})->makeStmt(), nullptr});
                     }
                     // The elements the resize added have their sizes too
-                    for (AstVar* const arrVarp : elemSizeArrays) {
+                    for (AstVar* const sizesVarp : elemSizesVars) {
                         randomizep->addStmtsp(
                             new AstIf{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
-                                      newElemSizesSyncp(fl, arrVarp)});
+                                      newElemSizesSyncp(fl, sizesVarp)});
                     }
                 };
                 addResizep();
@@ -19141,7 +19255,7 @@ public:
                 randomizep->addDeclsp(finalOkVarp);
                 // A failed solve after the elements of arrays of arrays are resized leaves the
                 // values the solve before it wrote (IEEE 1800-2023 18.6.3)
-                if (keepSolution || !elemSizeArrays.empty())
+                if (keepSolution || !elemSizesVars.empty())
                     randomizep->addStmtsp(newGenCallp(genp, VCMethod::RANDOMIZER_KEEP_PRIOR));
                 if (retry) randomizep->addStmtsp(newGenTextCallp(genp, ".quiet_unsat(true)"));
                 randomizep->addStmtsp(newFinalSolvep(fl, sizeOkVarp, finalOkVarp, genp));
@@ -19150,9 +19264,9 @@ public:
                                    roundsFirstp, setupLastp, rebuildAfterp, rebuildLastp,
                                    addResizep);
                 }
-                if (!elemSizeArrays.empty()) {
+                if (!elemSizesVars.empty()) {
                     addElemSizeStage(
-                        randomizep, genp, sizeOkVarp, finalOkVarp, elemSizeArrays,
+                        randomizep, genp, sizeOkVarp, finalOkVarp, elemSizesVars,
                         cloneStmtsp(VN_AS(rebuildAfterp->nextp(), NodeStmt), rebuildLastp));
                     // Else after the basic randomization, see finishClassRandomize
                     if (!keepSolution) {
@@ -19307,10 +19421,10 @@ public:
         randomizeFuncp->addDeclsp(localGenp);
 
         // The sizes of the elements of arrays of arrays, which the class constraints solve
-        const VInsertionSet<AstVar*> elemSizeArrays
-            = classGenp ? classElemSizeArrays(classp) : VInsertionSet<AstVar*>{};
-        for (AstVar* const arrVarp : elemSizeArrays) {
-            randomizeFuncp->addStmtsp(newElemSizesSyncp(nodep->fileline(), arrVarp));
+        const VInsertionSet<AstVar*> elemSizesVars
+            = classGenp ? classElemSizesVars(classp) : VInsertionSet<AstVar*>{};
+        for (AstVar* const sizesVarp : elemSizesVars) {
+            randomizeFuncp->addStmtsp(newElemSizesSyncp(nodep->fileline(), sizesVarp));
         }
         // Copy (derive) class constraints if present
         if (classGenp) {
@@ -19566,7 +19680,7 @@ public:
         // with-block sizes, so that the class constraints see their new elements
         const bool sizes
             = !pinnedArrays.empty() || !memberArrays.empty() || !inlineSizedArrays.empty();
-        const bool needsSizePhase = sizes || !elemSizeArrays.empty();
+        const bool needsSizePhase = sizes || !elemSizesVars.empty();
         AstVar* const retVarp = randomizeFuncp->fvarp();
         if (!basicp) {
             // randomize(null): every variable is state, so the constraints are only checked
@@ -19610,10 +19724,11 @@ public:
 
         AstNodeStmt* resizeCopiesp = nullptr;  // Placed before the solve, see newResizeUndop
         VInsertionSet<AstVar*> resizedArrays = sizedArrays;
-        resizedArrays.insert(elemSizeArrays.begin(), elemSizeArrays.end());
+        MemberArrays resizedMembers = memberArrays;
+        addElemSizeArrays(elemSizesVars, resizedArrays, resizedMembers);
         AstNodeStmt* const undoResizep
             = needsSizePhase
-                  ? newResizeUndop(randomizeFuncp, resizedArrays, memberArrays, resizeCopiesp)
+                  ? newResizeUndop(randomizeFuncp, resizedArrays, resizedMembers, resizeCopiesp)
                   : nullptr;
         if (needsSizePhase) {
             // Array elements randomized by their own randomize() keep the setup from being
@@ -19663,8 +19778,9 @@ public:
                 resizeStmtsp = AstNode::addNextNull(resizeStmtsp, newSizeVarAssign(fl, arrVarp));
             }
             // The elements the resize added have their sizes too
-            for (AstVar* const arrVarp : elemSizeArrays) {
-                resizeStmtsp = AstNode::addNextNull(resizeStmtsp, newElemSizesSyncp(fl, arrVarp));
+            for (AstVar* const sizesVarp : elemSizesVars) {
+                resizeStmtsp
+                    = AstNode::addNextNull(resizeStmtsp, newElemSizesSyncp(fl, sizesVarp));
             }
             // Resize constrained arrays before rebuilding constraints: both any
             // class-wide resize task (class-level size constraints) and this
@@ -19869,9 +19985,9 @@ public:
                              gatedOnlyMemberArrays(classp, memberArrays));
             // The setup again, for the solve after the elements of arrays of arrays are resized
             AstNodeStmt* const rebuildsp
-                = elemSizeArrays.empty() ? nullptr
-                                         : cloneStmtsp(VN_AS(rebuildAfterp->nextp(), NodeStmt),
-                                                       lastStmtp(randomizeFuncp));
+                = elemSizesVars.empty() ? nullptr
+                                        : cloneStmtsp(VN_AS(rebuildAfterp->nextp(), NodeStmt),
+                                                      lastStmtp(randomizeFuncp));
 
             // A failed solve after the elements of arrays of arrays are resized leaves the values
             // the solve before it wrote (IEEE 1800-2023 18.6.3), kept in a copy of the randomizer,
@@ -19902,8 +20018,8 @@ public:
                                      VN_AS(solveAfterp->nextp(), NodeStmt), sizeSolvep);
             }
             if (rebuildsp) {
-                addElemSizeStage(randomizeFuncp, localGenp, sizeOkVarp, finalOkVarp,
-                                 elemSizeArrays, rebuildsp);
+                addElemSizeStage(randomizeFuncp, localGenp, sizeOkVarp, finalOkVarp, elemSizesVars,
+                                 rebuildsp);
                 randomizeFuncp->addStmtsp(
                     newGenCallp(priorGenp, VCMethod::RANDOMIZER_END_PRIOR,
                                 new AstAnd{fl, new AstVarRef{fl, sizeOkVarp, VAccess::READ},
