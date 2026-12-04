@@ -117,6 +117,87 @@ class Fixed;
   }
 endclass
 
+// Of member objects, whose constraints are solved with those of the class holding them
+class Held;
+  rand bit en;
+  rand bit [3:0] x;
+  rand bit [2:0] f[3][];
+  rand bit [6:0] d[][$];
+  constraint c_f {
+    foreach (f[i]) {
+      if (en) f[i].size() inside {1, 2, 5};
+      unique {f[i]};
+    }
+  }
+  constraint c_d {
+    d.size() == 2;
+    foreach (d[i]) {
+      d[i].size() == i + int'(x) % 3;
+      foreach (d[i][j]) d[i][j] == 7'(x + j);
+    }
+  }
+  function new();
+    foreach (f[i]) f[i] = new[4];
+  endfunction
+endclass
+
+class Holder;
+  rand Held o;
+  rand Held p;
+  rand Held none;
+  constraint c {
+    o.x < 9;
+    p.x != o.x;
+    if (none != null) none.x == 1;
+  }
+  function new();
+    o = new;
+    p = new;
+  endfunction
+endclass
+
+class HolderSub extends Holder;
+  rand bit [3:0] y;
+  constraint c_sub {
+    y == o.x;
+    foreach (o.f[i]) o.f[i].size() != 2;
+  }
+endclass
+
+// Held through two class handles
+class DeepIn;
+  rand bit [2:0] f[][];
+  constraint c_own {f.size() == 2;}
+endclass
+class DeepMid;
+  rand DeepIn tx;
+  function new();
+    tx = new;
+  endfunction
+endclass
+class DeepTop;
+  rand DeepMid md;
+  constraint c_top {foreach (md.tx.f[i]) md.tx.f[i].size() == i + 2;}
+  function new();
+    md = new;
+  endfunction
+endclass
+
+// A constraint overriding one of a base class, which is then not in force
+class SizeBase;
+  rand bit [2:0] m[][];
+  constraint c_m {
+    m.size() == 2;
+    foreach (m[i]) m[i].size() == 1;
+  }
+endclass
+class SizeOverride extends SizeBase;
+  constraint c_m {
+    m.size() == 2;
+    foreach (m[i]) m[i].size() == 3;
+  }
+endclass
+
 // Of the last element of a queue of queues, which keeps its size
 class Back;
   rand bit [3:0] q[$][$];
@@ -464,6 +545,72 @@ module t;
     end
     // Test: each size occurs
     if (!seen[1] || !seen[2] || !seen[8]) `stop;
+  end
+
+  initial begin
+    automatic Holder h = new;
+    automatic HolderSub hs = new;
+    int ok;
+    bit seen[6];
+    // Test: the elements keep their sizes while no constraint on them is in force
+    repeat (10) begin
+      ok = h.randomize() with {o.en == 0; p.en == 0;};
+      `checkd(ok, 1);
+      foreach (h.o.f[i]) `checkd(h.o.f[i].size(), 4);
+      foreach (h.p.f[i]) `checkd(h.p.f[i].size(), 4);
+      `checkd(h.o.d.size(), 2);
+      foreach (h.o.d[i]) `checkd(h.o.d[i].size(), i + int'(h.o.x) % 3);
+      foreach (h.o.d[i, j]) `checkd(h.o.d[i][j], 7'(h.o.x + j));
+      foreach (h.p.d[i]) `checkd(h.p.d[i].size(), i + int'(h.p.x) % 3);
+    end
+    repeat (30) begin
+      ok = h.randomize() with {o.en == 1; p.en == 1;};
+      `checkd(ok, 1);
+      foreach (h.o.f[i]) begin
+        if (!(h.o.f[i].size() inside {1, 2, 5})) `stop;
+        seen[h.o.f[i].size()] = 1;
+        foreach (h.o.f[i][j]) for (int k = 0; k < j; ++k) if (h.o.f[i][k] == h.o.f[i][j]) `stop;
+      end
+      foreach (h.p.f[i]) if (!(h.p.f[i].size() inside {1, 2, 5})) `stop;
+    end
+    // Test: each size occurs
+    if (!seen[1] || !seen[2] || !seen[5]) `stop;
+    // Test: a constraint switched off in the object
+    foreach (h.o.f[i]) h.o.f[i] = new[3];
+    h.o.c_f.constraint_mode(0);
+    ok = h.randomize() with {o.en == 1;};
+    `checkd(ok, 1);
+    foreach (h.o.f[i]) `checkd(h.o.f[i].size(), 3);
+    h.o.c_f.constraint_mode(1);
+    // Test: an object not randomized
+    h.o.rand_mode(0);
+    ok = h.randomize() with {p.en == 1;};
+    `checkd(ok, 1);
+    foreach (h.o.f[i]) `checkd(h.o.f[i].size(), 3);
+    h.o.rand_mode(1);
+    repeat (10) begin
+      ok = hs.randomize() with {o.en == 1;};
+      `checkd(ok, 1);
+      `checkd(hs.y, hs.o.x);
+      foreach (hs.o.f[i]) if (!(hs.o.f[i].size() inside {1, 5})) `stop;
+      foreach (hs.o.d[i]) `checkd(hs.o.d[i].size(), i + int'(hs.o.x) % 3);
+    end
+  end
+
+  initial begin
+    automatic DeepTop dt = new;
+    automatic SizeOverride so = new;
+    int ok;
+    repeat (5) begin
+      ok = dt.randomize();
+      `checkd(ok, 1);
+      `checkd(dt.md.tx.f.size(), 2);
+      foreach (dt.md.tx.f[i]) `checkd(dt.md.tx.f[i].size(), i + 2);
+      ok = so.randomize();
+      `checkd(ok, 1);
+      `checkd(so.m.size(), 2);
+      foreach (so.m[i]) `checkd(so.m[i].size(), 3);
+    end
   end
 
   initial begin
