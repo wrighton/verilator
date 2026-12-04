@@ -38,7 +38,8 @@ module sub (
 endmodule
 
 // A port that an instance connects keeps its lowering at every instance: here not coerced, as
-// an instance connects a variable
+// an instance connects a variable, and its own driver drives the net, otherwise only driven z,
+// that another instance connects, whether or not a case comparison reads the port
 module mh (
     input wire [6:0] r,
     output logic hit
@@ -93,6 +94,7 @@ module t;
     `checkh(cw, 7'h66);
     `checkh(cp, 7'bzzzz110);
     `checkh(w.b.r === 7'h2a, 1'b1);
+    `checkh(w.n, 7'h2a);
     force a.r = 7'h03;
     force b.r = 7'h04;
     force m.r = 7'h05;
