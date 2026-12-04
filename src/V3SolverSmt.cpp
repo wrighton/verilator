@@ -11958,7 +11958,11 @@ private:
         const UniqueDomainBuilder builder{arrRefp->varp(), VN_AS(idxp, Var), elemp->width(),
                                           elemp->isSigned()};
         UniqueDomainBuilder::Ranges ranges;
-        if (!builder.ranges(itemp->exprp(), ranges)) return nullptr;
+        // Folded, as a bound of a parameter less one is left before V3Const
+        AstNodeExpr* const foldedp = V3Const::constifyEdit(itemp->exprp()->cloneTreePure(false));
+        const bool known = builder.ranges(foldedp, ranges);
+        VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        if (!known) return nullptr;
         FileLine* const fl = nodep->fileline();
         AstNodeModule* const genModp = VN_AS(m_genp->user2p(), NodeModule);
         AstCMethodHard* const domainp = new AstCMethodHard{
