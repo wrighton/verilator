@@ -3320,12 +3320,24 @@ class ConstVisitor final : public VNVisitor {
                 && varNotReferenced(nodep->op4p(), varp, level + 1));
     }
 
+    // Whether evaluating the destination 'nodep' has a side effect, as an index that calls a
+    // function, other than its writes, e.g. of an element of a queue
+    static bool destinationHasSideEffect(AstNodeExpr* const nodep) {
+        bool found = false;
+        nodep->foreach([&](AstNodeExpr* const exprp) {
+            found = found || (!VN_IS(exprp, Concat) && !exprp->isPure() && !exprp->isLValue());
+        });
+        return found;
+    }
     void splitConcatDestination(AstNodeAssign* nodep) {
         // A stream destination becomes a concatenation, which is split into assignments of its
         // parts now, as for a concatenation written as such, so a part outside its storage
         // writes nothing without skipping the others (IEEE 1800-2023 11.5.1)
-        // A stream of an unpacked source keeps its stream type, and is not split by part
-        if (VN_IS(nodep->lhsp(), Concat)
+        // A stream of an unpacked source keeps its stream type, and is not split by part. A
+        // destination with a side effect, as an index that calls a function, is split later,
+        // after its side effect is taken out of the assignment, so its source is read once
+        // (IEEE 1800-2023 10.4.1)
+        if (VN_IS(nodep->lhsp(), Concat) && !destinationHasSideEffect(nodep->lhsp())
             && !VN_IS(nodep->rhsp()->dtypep()->skipRefp(), StreamDType)) {
             replaceNodeAssign(nodep);
         }
