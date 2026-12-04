@@ -1154,6 +1154,7 @@ static constexpr bool validateArgsDescriptor(const char* descrp) {
     macro(RANDOMIZER_UNIQUE,                  "rand_unique",            false,  CLEAN,  false,      "rr") \
     macro(RANDOMIZER_UNIQUE_DOMAIN,           "unique_domain",          false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_UNIQUE_RANGE,            "unique_range",           false,  CLEAN,  false,      "rr") \
+    macro(RANDOMIZER_WARN_IGNORED,            "warn_ignored",           false,  CLEAN,  false,      "rrr") \
     macro(RANDOMIZER_MARK_RANDC,              "markRandc",              false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_MARK_HELD_LOOKUP,        "markHeldLookup",         false,  CLEAN,  false,      "r") \
     macro(RANDOMIZER_MARK_SIZE_VAR,           "markSizeVar",            false,  CLEAN,  false,      "r") \
