@@ -2528,6 +2528,11 @@ class TristateVisitor final : public TristateBaseVisitor {
                    || varp->declDirection() == VDirection::INOUT)
                && !aux.resolvedEnVarp;
     }
+    // Whether port varp is also driven by its module: an inout, or an input it writes, whose
+    // drivers V3Width left to be resolved with the incoming value
+    static bool drivenByModule(const AstVar* varp) {
+        return varp->declDirection() == VDirection::INOUT || varp->resolveWrittenInput();
+    }
     AstVar* getCreateRenVarp(AstVar* invarp) {
         AuxAstVar& aux = m_varAux(invarp);
         if (!aux.renVarp) {
@@ -2553,7 +2558,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         if (readsConnectionEn(refp)) {
             AstVarRef* const renp
                 = new AstVarRef{refp->fileline(), getCreateRenVarp(varp), VAccess::READ};
-            if (varp->declDirection() == VDirection::INOUT) {
+            if (drivenByModule(varp)) {
                 // Also as this module drives it, if its connection's enable is not known
                 enp = new AstOr{refp->fileline(), renp, enp};
             } else {
@@ -3640,14 +3645,16 @@ class TristateVisitor final : public TristateBaseVisitor {
                                                      xrefp->dotted(), VAccess::READ,
                                                      xrefp->inlinedDots()));
             }
-            if (aux.renVarp && !aux.resolvedEnVarp && !varp->isForced()) {
+            if (aux.renVarp && !aux.resolvedEnVarp && !varp->isForced()
+                && !varp->resolveWrittenInput()) {
                 return newPulledEnp(varp,
                                     newVarXRef(xrefp->fileline(), aux.renVarp, xrefp->dotted(),
                                                VAccess::READ, xrefp->inlinedDots()));
             }
-            // An inout port of another instance with no force domain is driven as its
-            // connection is, or by its module, whose enable a force of the port forces
-            if (aux.renVarp && !aux.resolvedEnVarp && varp->declDirection() == VDirection::INOUT) {
+            // An inout port of another instance with no force domain, or an input its module
+            // drives, is driven as its connection is, or by its module, whose enable a force of
+            // the port forces
+            if (aux.renVarp && !aux.resolvedEnVarp && drivenByModule(varp)) {
                 AstVar* const enVarp = getCreateForceEnVarp(varp);
                 return newPulledEnp(
                     varp, new AstOr{xrefp->fileline(),
