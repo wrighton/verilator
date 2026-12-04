@@ -4,8 +4,9 @@
 // SPDX-FileCopyrightText: 2026 Meta Platforms, Inc. and affiliates
 // SPDX-License-Identifier: CC0-1.0
 
-// s_always attempts pending at $finish do not fail after $assertfailoff.
-// Without it the same assertions fail, see t_prop_s_always_eos_count.
+// s_always attempts pending at $finish do not fail, as they started after $assertfailoff, whose
+// control applies to the attempts starting after it (IEEE 1800-2023 20.11). Without it the same
+// assertions fail, see t_prop_s_always_eos_count.
 
 `define stop $stop
 
@@ -21,8 +22,9 @@ module t (
 
   always @(posedge clk) begin
     cyc <= cyc + 1;
+    // Before the attempts of this tick start; those started before it completed by tick 7
+    if (cyc == 5) $assertfailoff;
     if (cyc == 10) begin
-      $assertfailoff;
       $write("*-* All Finished *-*\n");
       $finish;
     end
