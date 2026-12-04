@@ -334,7 +334,7 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
             emitUnpackedUOrSBody(sdtypep);
         }
     }
-    enum class AttributeType : uint8_t { WIDTH, DIMENSION };
+    enum class AttributeType : uint8_t { WIDTH, DIMENSION, RANDC };
     // Get member attribute based on type
     int getNodeAttribute(const AstMemberDType* itemp, AttributeType type) {
         const bool isArrayType = itemp->dtypep()->isNonPackedArray();
@@ -351,6 +351,17 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
         case AttributeType::DIMENSION: {
             // Return array dimension or 0 for non-arrays
             return isArrayType ? itemp->dtypep()->dimensions(true).second : 0;
+        }
+        case AttributeType::RANDC: {
+            // As a randc variable, a randc member cycles if an enum, of values the solver
+            // records in 64 bits, or of at most 32 bits, else is rand (V3Randomize)
+            if (!itemp->rand().isRandC()) return 0;
+            const AstNodeDType* dtypep = itemp->dtypep();
+            while (dtypep->isNonPackedArray()) dtypep = dtypep->subDTypep()->skipRefp();
+            const int width = getNodeAttribute(itemp, AttributeType::WIDTH);
+            return width <= 32 || (VN_IS(dtypep->skipRefToEnump(true), EnumDType) && width <= 64)
+                       ? 1
+                       : 0;
         }
         default: {
             return 0;
@@ -411,6 +422,9 @@ class EmitCHeader final : public EmitCBaseVisitorConst {
 
             putns(sdtypep, "\nstd::vector<int> memberDimension(void) const {\n");
             emitMemberVector<AttributeType::DIMENSION>(sdtypep);
+
+            putns(sdtypep, "\nstd::vector<int> memberRandc(void) const {\n");
+            emitMemberVector<AttributeType::RANDC>(sdtypep);
 
             needComma = false;
             putns(sdtypep, "\nstd::vector<const char*> memberEnumDomains(void) const {\n");
