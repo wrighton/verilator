@@ -377,12 +377,13 @@ module t;
       `checkd(randomize_result, 1);
       `checkd(sb.pre_count, 4);
       `checkd(sb.post_count, 4);
-      // Randomized by the pre_randomize() of the object holding it
+      // Randomized by the pre_randomize() of the object holding it, and again by the call of
+      // that object, as one of its members (IEEE 1800-2023 18.6.1, 18.6.2)
       sa.other = sb;
       randomize_result = sa.randomize();
       `checkd(randomize_result, 1);
-      `checkd(sb.pre_count, 5);
-      `checkd(sb.post_count, 5);
+      `checkd(sb.pre_count, 6);
+      `checkd(sb.post_count, 6);
       // An object reached through a handle from an object outside the cycle and through the
       // cycle, here sb through so.b and through sa.b1/b2, also runs its callbacks once
       begin
@@ -392,8 +393,8 @@ module t;
         so.b = sb;
         randomize_result = so.randomize();
         `checkd(randomize_result, 1);
-        `checkd(sb.pre_count, 6);
-        `checkd(sb.post_count, 6);
+        `checkd(sb.pre_count, 7);
+        `checkd(sb.post_count, 7);
       end
       sb.a = null;
     end
