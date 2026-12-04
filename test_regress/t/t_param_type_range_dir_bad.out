@@ -1,0 +1,6 @@
+%Error: t/t_param_type_range_dir_bad.v:30:12: Operator ASSIGN expected 'ifc' interface on Assign RHS but 'asc' is a different interface ('ifc__Tzdf30f4ce').
+                                            : ... note: In instance 't'
+   30 |     vd = s.asc;
+      |            ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
