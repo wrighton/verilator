@@ -57,6 +57,11 @@ typedef struct {
 } cfg_t;
 
 typedef struct {
+  rand bit [6:0] value;
+  bit [7:0] keep;
+} sitem_t;
+
+typedef struct {
   rand bit b1;
   rand bit [6:0] b7;
   rand int i32;
@@ -218,17 +223,17 @@ module t_scope_std_randomize;
         mixed.w95 > 95'h1_0000_0000_0000_0000;
         mixed.w95 < 95'h1_0000_0000_0000_0010;
         mixed.pages[1].is_valid == 1;
-        mixed.keep_i inside {[1:5]};
-        mixed.plain.base inside {[100:110]};
+        mixed.keep_i == 42;
+        mixed.plain.base == 64'h55;
         x == int'(mixed.b7) + 1;
       };
       `checkd(ok, 1);
       if (mixed.page.vpn >= 64'd100) `stop;
       if (mixed.w95 <= 95'h1_0000_0000_0000_0000 || mixed.w95 >= 95'h1_0000_0000_0000_0010) `stop;
       `checkd(mixed.pages[1].is_valid, 1);
-      if (mixed.keep_i < 1 || mixed.keep_i > 5) `stop;
+      `checkd(mixed.keep_i, 42);
       `checkd(x, int'(mixed.b7) + 1);
-      if (mixed.plain.base < 100 || mixed.plain.base > 110) `stop;
+      `checkh(mixed.plain.base, 64'h55);
       `checkd(mixed.plain.en, 1);
       `checkh(mixed.norand.vpn, 64'h77);
 
@@ -252,6 +257,46 @@ module t_scope_std_randomize;
     foreach (changes[i]) if (changes[i] == 0) `stop;
     if (q7_max == 0 || q7_max > 127) `stop;
     if (seen_dist[0] == 0 || seen_dist[1] == 0) `stop;
+  endtask
+
+  // Test a member without rand of a struct with a rand member is state (IEEE 1800-2023 18.4),
+  // for an element of an array, at a random index, and for other variables of the struct type
+  task automatic test_struct_state();
+    sitem_t arr[3];
+    sitem_t q[$];
+    sitem_t s1;
+    sitem_t s2;
+    int idx;
+    int ok;
+    repeat (10) begin
+      foreach (arr[i]) arr[i].keep = 8'(i + 1);
+      ok = std::randomize(arr) with {arr[0].keep == 8'd1; arr[1].value < 5;};
+      `checkd(ok, 1);
+      if (arr[1].value >= 5) `stop;
+      `checkh(arr[0].keep, 8'd1);
+      `checkh(arr[1].keep, 8'd2);
+      `checkh(arr[2].keep, 8'd3);
+      ok = std::randomize(arr) with {arr[0].keep == 8'd9;};
+      `checkd(ok, 0);
+      `checkh(arr[0].keep, 8'd1);
+
+      q = '{'{0, 8'h0a}, '{0, 8'h0b}, '{0, 8'h0c}};
+      ok = std::randomize(idx, q) with {idx inside {[0:2]}; q[idx].keep == 8'h0b;};
+      `checkd(ok, 1);
+      `checkd(idx, 1);
+      `checkh(q[0].keep, 8'h0a);
+      `checkh(q[2].keep, 8'h0c);
+
+      s1.keep = 8'h11;
+      s2.keep = 8'h22;
+      ok = std::randomize(s1) with {s1.keep == 8'h11; s1.value > 3;};
+      `checkd(ok, 1);
+      if (s1.value <= 3) `stop;
+      ok = std::randomize(s2) with {s2.value < 5;};
+      `checkd(ok, 1);
+      if (s2.value >= 5) `stop;
+      `checkh(s2.keep, 8'h22);
+    end
   endtask
 
   function bit run();
@@ -352,6 +397,7 @@ module t_scope_std_randomize;
     if (arr1[0] != 42) $stop;
 
     test_struct();
+    test_struct_state();
     disable_soft_prefix();
     disable_soft_guarded();
 
