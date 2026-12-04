@@ -1221,7 +1221,12 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                 // Not changint fmt == 'p' to fmt = 'g', as need fmts correct
             } else if (formatAttr == VL_VFORMATATTR_STRING) {
                 thingp = va_arg(ap, std::string*);
-                if (fmt != 'p' && fmt != 'x') fmt = 's';  // Override
+                if (fmt != 'p' && fmt != 'h' && fmt != 'x') fmt = 's';  // Override
+                // %h narrower than the characters' hex digits stays a string, as before
+                if (fmt == 'h' && widthSet && width
+                    && width < 2 * static_cast<const std::string*>(thingp)->size()) {
+                    fmt = 's';
+                }
             } else if (formatAttr == VL_VFORMATATTR_ENUM
                        || formatAttr == VL_VFORMATATTR_ENUM_SIGNED) {
                 const int numericAttr = formatAttr == VL_VFORMATATTR_ENUM_SIGNED
@@ -1420,9 +1425,13 @@ void _vl_vsformat(std::string& output, const std::string& format, int argc,
                     // string, or may have a runtime format
                     const std::string* const strp = static_cast<const std::string*>(thingp);
                     const int chars = static_cast<int>(strp->size());
-                    int truncFront = widthSet ? (chars - (static_cast<int>(width) / 2)) : 0;
+                    // A field width keeps the leading characters that fit, for V3SolverSmt's
+                    // fixed-width keys; a zero width is the minimum width, so keeps them all
+                    int truncFront
+                        = (widthSet && width) ? (chars - (static_cast<int>(width) / 2)) : 0;
                     if (truncFront < 0) truncFront = 0;
-                    lbits = std::max(chars, 1) * 8;  // An empty string formats as zero
+                    // As V3Number::displayed, an empty string formats as one zero digit
+                    lbits = chars ? chars * 8 : 4;
                     strwide.resize(VL_WORDS_I(lbits));
                     WDataOutP strwidep = WDataOutP::external(strwide.data());
                     lwp = strwidep;
