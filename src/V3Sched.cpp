@@ -596,9 +596,10 @@ void createSettle(AstNetlist* netlistp, AstCFunc* const initFuncp, SenExprBuilde
     const uint32_t inputChanged = trigKit.extraTriggerIndex(firstIterationTrigger);
 
     // Create and the body function
-    AstCFunc* const stlFuncp = V3Order::order(
-        {&comb, &hybrid}, trigKit, trigKit.vscp(), cgRefBindings, vifReads, "stl", false, true,
-        [=](const AstVarScope*, std::set<uint32_t>& triggers) { triggers.insert(inputChanged); });
+    const std::set<uint32_t> inputChangedTriggers{inputChanged};
+    AstCFunc* const stlFuncp
+        = V3Order::order({&comb, &hybrid}, trigKit, trigKit.vscp(), cgRefBindings, vifReads, "stl",
+                         false, true, [&](const AstVarScope*) { return &inputChangedTriggers; });
     util::splitCheck(stlFuncp);
 
     // Create the region evaluation function
@@ -1665,35 +1666,43 @@ IcoPublicFollow createIcoRegion(AstNetlist* netlistp, AstCFunc* const initFuncp,
     for (const auto& pair : publicAnalysis.m_outFlagps)
         outFlag2varp.emplace(pair.second, pair.first);
 
+    // The external triggers of a variable
+    const auto addIcoTriggers = [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
+        AstVar* const varp = vscp->varp();
+        // The flag standing for the change of a public variable 'ico' logic writes
+        const auto flagIt = outFlag2varp.find(vscp);
+        if (flagIt != outFlag2varp.end()) {
+            const auto outIt = inp2changedp.find(flagIt->second);
+            if (outIt != inp2changedp.end()) {
+                triggers.insert(trigKit.senItem2TrigIdx(outIt->second->sensesp()));
+            } else {
+                triggers.insert(firstIterTrigger);
+            }
+            return;
+        }
+        // If it has an explicit change detect trigger, use that,
+        // otherwise fall back to using the 'first iteration' trigger
+        auto it = inp2changedp.find(vscp);
+        if (it != inp2changedp.end()) {
+            triggers.insert(trigKit.senItem2TrigIdx(it->second->sensesp()));
+        } else if (varp->isPrimaryInish() || varp->isSigUserRWPublic() || varp->sampled()) {
+            triggers.insert(firstIterTrigger);
+        }
+        // Add other triggers
+        if (varp->isWrittenByDpi())
+            triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
+        addTriggeredIface(vscp, vifVscpToTrigIco, vifIfaceToTrigIco, virtIfaceTriggers, triggers);
+    };
+    // Each distinct set of external triggers, stored once
+    std::set<std::set<uint32_t>> icoTriggerSets;
+
     // Create and Order the body function
     AstCFunc* const icoFuncp = V3Order::order(
         {&logic}, trigKit, trigKit.vscp(), cgRefBindings, virtIfaceTriggers.m_clockedReads, "ico",
-        false, false, [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
-            AstVar* const varp = vscp->varp();
-            // The flag standing for the change of a public variable 'ico' logic writes
-            const auto flagIt = outFlag2varp.find(vscp);
-            if (flagIt != outFlag2varp.end()) {
-                const auto outIt = inp2changedp.find(flagIt->second);
-                if (outIt != inp2changedp.end()) {
-                    triggers.insert(trigKit.senItem2TrigIdx(outIt->second->sensesp()));
-                } else {
-                    triggers.insert(firstIterTrigger);
-                }
-                return;
-            }
-            // If it has an explicit change detect trigger, use that,
-            // otherwise fall back to using the 'first iteration' trigger
-            auto it = inp2changedp.find(vscp);
-            if (it != inp2changedp.end()) {
-                triggers.insert(trigKit.senItem2TrigIdx(it->second->sensesp()));
-            } else if (varp->isPrimaryInish() || varp->isSigUserRWPublic() || varp->sampled()) {
-                triggers.insert(firstIterTrigger);
-            }
-            // Add other triggers
-            if (varp->isWrittenByDpi())
-                triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
-            addTriggeredIface(vscp, vifVscpToTrigIco, vifIfaceToTrigIco, virtIfaceTriggers,
-                              triggers);
+        false, false, [&](const AstVarScope* vscp) {
+            std::set<uint32_t> triggers;
+            addIcoTriggers(vscp, triggers);
+            return &*icoTriggerSets.emplace(std::move(triggers)).first;
         });
     if (publicDetect && icoFuncp) {
         icoAfterCppFirstIteration(icoFuncp, trigKit, publicChangeDetect, firstIterTrigger);
@@ -3117,21 +3126,34 @@ void schedule(AstNetlist* netlistp) {
     addTriggerIndices(timingKit.m_procList, trigKit, false);
 
     // External triggers of variables. Trigger indices are the same in all regions, so share.
-    const std::map<const AstVarScope*, std::vector<uint32_t>> timingTriggers
-        = timingKit.externalTriggerIndices(trigKit);
+    const ExternalTriggers timingTriggers = timingKit.externalTriggerIndices(trigKit);
     const auto& vifVscpToTrig = virtIfaceTriggers.makeVscpToTrigMap(trigKit, firstVifTriggerIndex);
     const auto& vifIfaceToTrig
         = virtIfaceTriggers.makeIfaceToTrigMap(trigKit, firstVifTriggerIndex);
+    // The timing triggers of a variable with its other external triggers, made once for each
+    // distinct combination, as many variables share the same, often large, timing triggers
+    std::map<std::pair<const std::set<uint32_t>*, std::set<uint32_t>>, std::set<uint32_t>>
+        combinedTriggers;
     const V3Order::ExternalTriggersProvider externalTriggers
-        = [&](const AstVarScope* vscp, std::set<uint32_t>& triggers) {
-              auto it = timingTriggers.find(vscp);
-              if (it != timingTriggers.end())
-                  triggers.insert(it->second.begin(), it->second.end());
-              if (vscp->varp()->isWrittenByDpi()) {
-                  triggers.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
-              }
-              addTriggeredIface(vscp, vifVscpToTrig, vifIfaceToTrig, virtIfaceTriggers, triggers);
-          };
+        = [&](const AstVarScope* vscp) -> const std::set<uint32_t>* {
+        const auto it = timingTriggers.m_triggersps.find(vscp);
+        const std::set<uint32_t>* const timingp
+            = it != timingTriggers.m_triggersps.end() ? it->second : nullptr;
+        std::set<uint32_t> others;
+        if (vscp->varp()->isWrittenByDpi()) {
+            others.insert(trigKit.extraTriggerIndex(dpiExportTriggerIndex));
+        }
+        addTriggeredIface(vscp, vifVscpToTrig, vifIfaceToTrig, virtIfaceTriggers, others);
+        if (others.empty()) return timingp;
+        const auto pair = combinedTriggers.emplace(std::make_pair(timingp, std::move(others)),
+                                                   std::set<uint32_t>{});
+        if (pair.second) {
+            std::set<uint32_t>& triggers = pair.first->second;
+            triggers = pair.first->first.second;
+            if (timingp) triggers.insert(timingp->begin(), timingp->end());
+        }
+        return &pair.first->second;
+    };
 
     AstCFunc* const actFuncp = V3Order::order(
         {&logicRegions.m_pre, &logicRegions.m_act, &logicReplicas.m_act}, trigKit, trigKit.vscp(),

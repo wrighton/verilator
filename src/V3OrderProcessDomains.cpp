@@ -46,8 +46,11 @@ class V3OrderProcessDomains final {
     void processDomains() {
         // The triggers of the current vertex
         std::set<uint32_t> triggers;
-        // The external triggers of the variable of an incoming edge
-        std::set<uint32_t> externals;
+        // The external triggers of the variables of the incoming edges, if any
+        std::vector<const std::set<uint32_t>*> externalps;
+        // The domain of each domain with each set of external triggers, made once
+        std::map<std::pair<const OrderDomain*, const std::set<uint32_t>*>, const OrderDomain*>
+            withExternalps;
 
         // The graph is already in topological order, so can walk vertices once
         for (V3GraphVertex& it : m_graph.vertices()) {
@@ -59,13 +62,17 @@ class V3OrderProcessDomains final {
 
             // The explicit hybrid sensitivities of a logic vertex, if any
             const OrderDomain* const hybridp = lvtxp ? lvtxp->hybridp() : nullptr;
-            // The domain of each driver while all are the same, the domain of the vertex if
-            // nothing else adds triggers. A vertex reached only from one large domain, as all
-            // after the commit of the global NBA queue, then takes that domain, without copying
-            // its triggers, which would be quadratic in its size over all such vertices.
+            // The domain of each driver while all are the same, and the external triggers of
+            // each variable while all are the same, which give the domain of the vertex if
+            // nothing else adds triggers. Vertices reached only from one large domain, as all
+            // after the commit of the global NBA queue, or of variables with the same large
+            // external triggers, as all written by suspendables, then share their domain,
+            // without copying its triggers for each, which would be quadratic.
             const OrderDomain* samep = nullptr;
+            const std::set<uint32_t>* sameExternalp = nullptr;
             bool same = !hybridp;
-            // For each incoming edge, the source vertex's domain and the external domains of
+            externalps.clear();
+            // For each incoming edge, the source vertex's domain and the external triggers of
             // its variable
             for (V3GraphEdge& edge : vtxp->inEdges()) {
                 OrderEitherVertex* const fromVtxp = edge.fromp()->as<OrderEitherVertex>();
@@ -75,19 +82,33 @@ class V3OrderProcessDomains final {
                 if (!fromVtxp->domainMatters()) continue;
                 const OrderDomain* const fromDomainp = fromVtxp->domainp();
                 if (OrderVarVertex* const varVtxp = fromVtxp->cast<OrderVarVertex>()) {
-                    externals.clear();
-                    m_externalTriggers(varVtxp->vscp(), externals);
-                    if (!externals.empty()) same = false;
+                    const std::set<uint32_t>* const externalp
+                        = m_externalTriggers(varVtxp->vscp());
+                    if (externalp && !externalp->empty()) {
+                        externalps.push_back(externalp);
+                        if (!sameExternalp) sameExternalp = externalp;
+                        if (externalp != sameExternalp) same = false;
+                    }
                 }
                 if (!samep) samep = fromDomainp;
                 if (fromDomainp != samep) same = false;
             }
 
             const OrderDomain* domainp = nullptr;
-            if (same && samep) {
+            if (same && samep && !sameExternalp) {
                 domainp = samep;
+            } else if (same && samep) {
+                const OrderDomain*& withExternalp = withExternalps[{samep, sameExternalp}];
+                if (!withExternalp) {
+                    triggers = samep->triggers();
+                    triggers.insert(sameExternalp->begin(), sameExternalp->end());
+                    m_statTriggersCopied += samep->triggers().size() + sameExternalp->size();
+                    withExternalp = m_graph.domainp(triggers);
+                }
+                domainp = withExternalp;
             } else {
-                // Union the explicit hybrid sensitivities, and the domains of the drivers
+                // Union the explicit hybrid sensitivities, the domains of the drivers, and the
+                // external triggers of variables
                 triggers.clear();
                 if (hybridp) {
                     const std::set<uint32_t>& hybridTriggers = hybridp->triggers();
@@ -102,10 +123,10 @@ class V3OrderProcessDomains final {
                     const std::set<uint32_t>& fromTriggers = fromVtxp->domainp()->triggers();
                     triggers.insert(fromTriggers.begin(), fromTriggers.end());
                     m_statTriggersCopied += fromTriggers.size();
-                    // Add in any external domains of variables
-                    if (OrderVarVertex* const varVtxp = fromVtxp->cast<OrderVarVertex>()) {
-                        m_externalTriggers(varVtxp->vscp(), triggers);
-                    }
+                }
+                for (const std::set<uint32_t>* const externalp : externalps) {
+                    triggers.insert(externalp->begin(), externalp->end());
+                    m_statTriggersCopied += externalp->size();
                 }
                 domainp = m_graph.domainp(triggers);
             }
