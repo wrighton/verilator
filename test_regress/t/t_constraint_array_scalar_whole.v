@@ -66,7 +66,10 @@ endclass
 class MInner;
   rand bit [7:0] marr[2];
   rand bit [7:0] mk;
-  constraint c {marr[0] == 8'd1;}
+  constraint c {
+    marr[0] == 8'd1;
+    unique {marr};
+  }
 endclass
 class MInnerDerived extends MInner;
   constraint d {marr[1] == 8'd2;}
