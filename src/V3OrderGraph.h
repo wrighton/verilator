@@ -73,7 +73,9 @@
 #include "V3Graph.h"
 #include "V3Sched.h"
 
+#include <memory>
 #include <set>
+#include <unordered_map>
 #include <vector>
 
 class OrderLogicVertex;
@@ -92,24 +94,125 @@ enum OrderWeights : uint8_t {
 //======================================================================
 // Graph type
 
+// A set of trigger indices, as a bit set of the words from the first holding an index to the
+// last, so equal sets have equal words. Sets of many triggers, as the domains of logic after the
+// commit of the global NBA queue, take a bit for each, and unite word by word.
+class OrderTriggerSet final {
+    uint32_t m_firstWord = 0;  // Index of the first word in m_words
+    std::vector<uint64_t> m_words;  // The words from m_firstWord, none zero at either end
+
+    // Index of the lowest bit set in a word not zero
+    static uint32_t lowestBit(uint64_t word) {
+#if defined(__GNUC__) && !defined(VL_NO_BUILTINS)
+        return static_cast<uint32_t>(__builtin_ctzll(word));
+#else
+        uint32_t bit = 0;
+        while (!(word & 1)) {
+            ++bit;
+            word >>= 1;
+        }
+        return bit;
+#endif
+    }
+
+public:
+    void clear() {
+        m_firstWord = 0;
+        m_words.clear();
+    }
+    bool empty() const { return m_words.empty(); }
+    // Add a trigger index, not below those already added, as when adding those of an ordered
+    // set. Returns the number of words written, for complexity statistics.
+    size_t insert(uint32_t index) {
+        const uint32_t word = index / 64;
+        if (m_words.empty()) {
+            m_firstWord = word;
+            m_words.push_back(0);
+        } else {
+            UASSERT(word >= m_firstWord + m_words.size() - 1, "Trigger index added out of order");
+            m_words.resize(word - m_firstWord + 1, 0);
+        }
+        m_words[word - m_firstWord] |= uint64_t{1} << (index % 64);
+        return 1;
+    }
+    // Add the indices of another set. Returns the number of words written, for complexity
+    // statistics.
+    size_t insert(const OrderTriggerSet& other) {
+        if (other.m_words.empty()) return 0;
+        if (m_words.empty()) {
+            *this = other;
+            return m_words.size();
+        }
+        if (other.m_firstWord < m_firstWord) {
+            m_words.insert(m_words.begin(), m_firstWord - other.m_firstWord, 0);
+            m_firstWord = other.m_firstWord;
+        }
+        const size_t end = other.m_firstWord + other.m_words.size();
+        if (end > m_firstWord + m_words.size()) m_words.resize(end - m_firstWord, 0);
+        uint64_t* const wordsp = &m_words[other.m_firstWord - m_firstWord];
+        for (size_t i = 0; i < other.m_words.size(); ++i) wordsp[i] |= other.m_words[i];
+        return other.m_words.size();
+    }
+    // Number of indices
+    size_t count() const {
+        size_t result = 0;
+        for (uint64_t word : m_words) {
+#if defined(__GNUC__) && !defined(VL_NO_BUILTINS)
+            result += static_cast<size_t>(__builtin_popcountll(word));
+#else
+            for (; word; word &= word - 1) ++result;
+#endif
+        }
+        return result;
+    }
+    // Whether the set holds exactly one index
+    bool isSingle() const { return m_words.size() == 1 && !(m_words[0] & (m_words[0] - 1)); }
+    // Call 'f' with each index, in ascending order
+    template <typename T_Func>
+    void foreach(T_Func&& f) const {
+        for (size_t i = 0; i < m_words.size(); ++i) {
+            for (uint64_t word = m_words[i]; word; word &= word - 1) {
+                f(static_cast<uint32_t>((m_firstWord + i) * 64 + lowestBit(word)));
+            }
+        }
+    }
+    // The indices, in ascending order
+    std::vector<uint32_t> indices() const {
+        std::vector<uint32_t> result;
+        foreach([&](uint32_t index) { result.push_back(index); });
+        return result;
+    }
+    // The lowest index, of a set not empty
+    uint32_t front() const { return m_firstWord * 64 + lowestBit(m_words.front()); }
+    size_t hash() const {
+        uint64_t result = m_firstWord;
+        for (const uint64_t word : m_words) result = (result ^ word) * 0x100000001b3ULL + 1;
+        return static_cast<size_t>(result ^ (result >> 32));
+    }
+    bool operator==(const OrderTriggerSet& other) const {
+        return m_firstWord == other.m_firstWord && m_words == other.m_words;
+    }
+};
+
 // The sensitivity domain of a vertex: the set of trigger indices,
 // any of which being set means the logic needs to be executed.
 // Instances are interned in the OrderGraph, so can compare pointers.
 class OrderDomain final {
-    const std::set<uint32_t> m_triggers;  // The trigger indices
+    const OrderTriggerSet m_triggers;  // The trigger indices
 
 public:
-    explicit OrderDomain(const std::set<uint32_t>& triggers)
+    explicit OrderDomain(const OrderTriggerSet& triggers)
         : m_triggers{triggers} {}
 
-    const std::set<uint32_t>& triggers() const { return m_triggers; }
-    bool operator<(const OrderDomain& other) const { return m_triggers < other.m_triggers; }
+    const OrderTriggerSet& triggers() const { return m_triggers; }
 };
 
 class OrderGraph final : public V3Graph {
     const V3Sched::TriggerKit& m_trigKit;  // The TriggerKit of the triggers
     AstVarScope* const m_trigVscp;  // The trigger vector for this graph
-    std::set<OrderDomain> m_domains;  // The interned domains
+    // The interned domains, by the hash of their triggers, only looked up
+    std::unordered_map<size_t, std::vector<std::unique_ptr<OrderDomain>>> m_domains;
+    size_t m_nDomainTriggers = 0;  // Indices in the interned domains, for complexity statistics
 
 public:
     // CONSTRUCTOR
@@ -126,8 +229,20 @@ public:
     }
 
     // Get the interned instance of the given domain
+    const OrderDomain* domainp(const OrderTriggerSet& triggers) {
+        std::vector<std::unique_ptr<OrderDomain>>& domainps = m_domains[triggers.hash()];
+        for (const std::unique_ptr<OrderDomain>& internedp : domainps) {
+            if (internedp->triggers() == triggers) return internedp.get();
+        }
+        domainps.emplace_back(new OrderDomain{triggers});
+        m_nDomainTriggers += triggers.count();
+        return domainps.back().get();
+    }
+    size_t nDomainTriggers() const { return m_nDomainTriggers; }
     const OrderDomain* domainp(const std::set<uint32_t>& triggers) {
-        return &*m_domains.emplace(triggers).first;
+        OrderTriggerSet set;
+        for (const uint32_t index : triggers) set.insert(index);
+        return domainp(set);
     }
 
     // Methods to add edges representing constraints, utilizing the type system to help us ensure
