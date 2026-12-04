@@ -139,7 +139,62 @@ class mon5_c #(
   endfunction
 endclass
 
+// A type pin of the width its default reads but other bounds or direction is another type
+class vec_c #(
+    int W = 7,
+    type T = logic [W-1:0]
+);
+  static function int left();
+    return $left(T);
+  endfunction
+  static function int low();
+    return $low(T);
+  endfunction
+endclass
+class vec2_c #(
+    int W = 4,
+    type T = logic [1:0][W-1:0]
+);
+  static function int left();
+    return $left(T);
+  endfunction
+endclass
+interface vec_if #(
+    parameter int W = 7,
+    parameter type T = logic [W-1:0]
+);
+  T t;
+endinterface
+
 module t;
+  /* verilator lint_off ASCRANGE */
+  vec_if #(.T(logic [6:0])) vi_same ();
+  vec_if #(.W(7), .T(logic [0:6])) vi_rev ();
+  vec_if #(.W(7), .T(logic [7:1])) vi_off ();
+  /* verilator lint_on ASCRANGE */
+
+  initial begin
+    automatic vec_c #() v_none = new;
+    automatic vec_c #(7, logic [6:0]) v_same = v_none;
+    automatic vec2_c #() v2_none = new;
+    automatic vec2_c #(4, logic [1:0][3:0]) v2_same = v2_none;
+    automatic virtual vec_if vi = vi_same;
+    `checkd(vec_c#(7, logic [6:0])::left(), 6);
+    /* verilator lint_off ASCRANGE */
+    `checkd(vec_c#(7, logic [0:6])::left(), 0);
+    `checkd(vec_c#(7, logic [7:1])::low(), 1);
+    `checkd(vec2_c#(4, logic [0:1][3:0])::left(), 0);
+    /* verilator lint_on ASCRANGE */
+    `checkd(vec2_c#(4, logic [1:0][3:0])::left(), 1);
+    `checkd($left(vi.t), 6);
+    `checkd($left(vi_rev.t), 0);
+    vi_rev.t = 7'b1000000;
+    `checkd(vi_rev.t[0], 1'b1);
+    `checkd($low(vi_off.t), 1);
+    vi_off.t = 7'b0000001;
+    `checkd(vi_off.t[1], 1'b1);
+  end
+
   initial begin
     // The same specialization however written
     automatic mon_c #() m_none = new;
