@@ -354,6 +354,33 @@ void VlProcess::state(int s) {
     m_state = s;
 }
 
+void VlProcess::disableTree(bool kill) {
+    // Trees of processes are as deep as forks nest, so they are walked with a stack, as recursion
+    // could overflow the stack. A process is killed before its descendants and drops its
+    // fork..join counter after them.
+    // Pending work, last first: a process to visit (false), or a killed one to finish (true)
+    std::vector<std::pair<VlProcess*, bool>> stack;
+    const auto visit = [&stack](VlProcess* processp, bool killIt) {
+        if (killIt) {
+            processp->state(KILLED);
+            stack.emplace_back(processp, true);
+        }
+        // Children are taken now, as killing may resume coroutines that change them
+        for (auto it = processp->m_children.rbegin(); it != processp->m_children.rend(); ++it)
+            stack.emplace_back(*it, false);
+    };
+    visit(this, kill);
+    while (!stack.empty()) {
+        const std::pair<VlProcess*, bool> work = stack.back();
+        stack.pop_back();
+        if (work.second) {
+            work.first->m_forkSyncOnKillp = nullptr;
+        } else {
+            visit(work.first, !work.first->completed());
+        }
+    }
+}
+
 void VlForkSync::onKill(VlProcessRef process) {
     if (!process) return;
     process->forkSyncOnKill(m_state);

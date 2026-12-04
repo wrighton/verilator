@@ -340,6 +340,9 @@ class VlProcess final {
     // Thread-local current process pointer for hierarchical object seeding
     static thread_local VlProcess* t_currentp;
 
+    // Kill it if 'kill', and its live descendants
+    void disableTree(bool kill);
+
 public:
     // TYPES
     enum : int {  // Type int for compatibility with $c
@@ -386,20 +389,8 @@ public:
     void state(int s);
     // IEEE 1800-2023 9.7: killing a completed process still terminates its live
     // descendants, but leaves the process state unchanged
-    void disable() {
-        if (completed()) {
-            disableFork();
-            return;
-        }
-        state(KILLED);
-        disableFork();
-        m_forkSyncOnKillp = nullptr;
-    }
-    void disableFork() {
-        // childp->disable() may resume coroutines and mutate m_children
-        const std::set<VlProcess*> children = m_children;
-        for (VlProcess* childp : children) childp->disable();
-    }
+    void disable() { disableTree(!completed()); }
+    void disableFork() { disableTree(false); }
     void forkSyncOnKill(std::shared_ptr<VlForkSyncState> forkSyncp);
     void forkSyncOnKillClear(VlForkSyncState* forkSyncp);
     bool completed() const { return state() == FINISHED || state() == KILLED; }
