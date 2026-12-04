@@ -28,6 +28,7 @@
 
 #include "V3EmitCBase.h"
 #include "V3Sched.h"
+#include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -36,16 +37,24 @@ namespace V3Sched {
 //============================================================================
 // Trigger indices of the external domains of each variable
 
-std::map<const AstVarScope*, std::vector<uint32_t>>
-TimingKit::externalTriggerIndices(const TriggerKit& trigKit) const {
-    std::map<const AstVarScope*, std::vector<uint32_t>> result;
-    for (const auto& vscpDomains : m_externalDomains) {
-        std::vector<uint32_t>& indices = result[vscpDomains.first];
-        for (const AstSenTree* const domainp : vscpDomains.second) {
-            for (const AstSenItem* const itemp : domainp->sensespList()) {
-                indices.push_back(trigKit.senItem2TrigIdx(itemp));
+ExternalTriggers TimingKit::externalTriggerIndices(const TriggerKit& trigKit) const {
+    ExternalTriggers result;
+    // Made once for each distinct set of domains, many variables may share
+    size_t nIndices = 0;
+    for (const auto& vscpDomains : m_externalDomains.m_domainps) {
+        const auto pair = result.m_sets.emplace(vscpDomains.second, std::set<uint32_t>{});
+        if (pair.second) {
+            for (const AstSenTree* const domainp : *vscpDomains.second) {
+                for (const AstSenItem* const itemp : domainp->sensespList()) {
+                    pair.first->second.insert(trigKit.senItem2TrigIdx(itemp));
+                    ++nIndices;
+                }
             }
         }
+        result.m_triggersps.emplace(vscpDomains.first, &pair.first->second);
+    }
+    if (v3Global.opt.stats()) {
+        V3Stats::addStatSum("Scheduling, Timing, external domain elements copied", nIndices);
     }
     return result;
 }
