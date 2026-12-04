@@ -621,6 +621,11 @@ public:
 };
 static VlWarnedAt s_warnedAt;
 
+void VlRandomizerState::warn_ignored(const std::string& msg, const char* filename,
+                                     uint32_t linenum) {
+    if (s_warnedAt.add(filename, linenum)) VL_WARN_MT(filename, linenum, "", msg.c_str());
+}
+
 static void warnSolverReply(const std::string& reply) {
     static std::atomic<bool> s_warned{false};
     if (s_warned.exchange(true)) return;
