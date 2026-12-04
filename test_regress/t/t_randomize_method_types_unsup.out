@@ -1,8 +1,3 @@
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:23:15: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   23 |     dynarr[1].size < 10;
-      |               ^~~~
-                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
-                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
 %Error-UNSUPPORTED: t/t_randomize_method_types_unsup.v:15:12: Unsupported: random member variable with the type of the containing class, as the class constrains the size of an array
    15 |   rand Cls cls;
       |            ^~~
@@ -10,6 +5,8 @@
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:42:33: Unsupported: randomizing this expression, treating as state
    42 |   constraint c_ignored { soft q.unique()[0].y == 4'h5; }
       |                                 ^~~~~~
+                        ... For warning description see https://verilator.org/warn/CONSTRAINTIGN?v=latest
+                        ... Use "/* verilator lint_off CONSTRAINTIGN */" and lint_on around source to disable this message.
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:49:50: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
    49 |   constraint c_deep {foreach (d3[i, j]) d3[i][j].size() < 4;}
       |                                                  ^~~~
@@ -19,73 +16,76 @@
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:51:45: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
    51 |   constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
       |                                             ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:53:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   53 |   constraint c_static {foreach (st[i]) st[i].size() < 4;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:52:35: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   52 |   constraint c_fixed_const {fx[2].size() < 4;}
+      |                                   ^~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:54:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   54 |   constraint c_static {foreach (st[i]) st[i].size() < 4;}
       |                                              ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:59:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   59 |     foreach (m[i]) foreach (m[i][j]) sb[j].size() == 3;
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:60:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   60 |     foreach (m[i]) foreach (m[i][j]) sb[j].size() == 3;
       |                                            ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:81:47: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   81 |   constraint c_soft {foreach (a[i]) soft b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:82:47: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   82 |   constraint c_soft {foreach (a[i]) soft b[i].size() == 3;}
       |                                               ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:82:55: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   82 |   constraint c_if {foreach (a[i]) if (a[i] == 1) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:83:55: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   83 |   constraint c_if {foreach (a[i]) if (a[i] == 1) b[i].size() == 3;}
       |                                                       ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:83:57: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   83 |   constraint c_impl {foreach (a[i]) (a[i] == 1) -> b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:84:57: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   84 |   constraint c_impl {foreach (a[i]) (a[i] == 1) -> b[i].size() == 3;}
       |                                                         ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:84:61: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   84 |   constraint c_outer {if (a.size() > 0) foreach (a[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:85:61: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   85 |   constraint c_outer {if (a.size() > 0) foreach (a[i]) b[i].size() == 3;}
       |                                                             ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:85:59: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   85 |   constraint c_nested {foreach (a[i]) foreach (c[j]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:86:59: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   86 |   constraint c_nested {foreach (a[i]) foreach (c[j]) b[i].size() == 3;}
       |                                                           ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:86:42: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   86 |   constraint c_dist {foreach (a[i]) b[i].size() dist {1 := 1, 2 := 1};}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:87:42: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   87 |   constraint c_dist {foreach (a[i]) b[i].size() dist {1 := 1, 2 := 1};}
       |                                          ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:87:45: Unsupported: randomizing this expression, treating as state
-   87 |   constraint c_held {foreach (a[i]) h.hb[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:88:45: Unsupported: randomizing this expression, treating as state
+   88 |   constraint c_held {foreach (a[i]) h.hb[i].size() == 3;}
       |                                             ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:88:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   88 |   constraint c_inside {foreach (a[i]) b[i].size() inside {1, 2};}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:89:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   89 |   constraint c_inside {foreach (a[i]) b[i].size() inside {1, 2};}
       |                                            ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:89:43: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   89 |   constraint c_not {foreach (a[i]) !(b[i].size() != 3);}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:90:43: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   90 |   constraint c_not {foreach (a[i]) !(b[i].size() != 3);}
       |                                           ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:90:42: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   90 |   constraint c_expr {foreach (a[i]) b[i].size() + 1 == 4;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:91:42: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   91 |   constraint c_expr {foreach (a[i]) b[i].size() + 1 == 4;}
       |                                          ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:91:40: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   91 |   constraint c_or {foreach (a[i]) b[i].size() == 3 || a[i] == 0;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:92:40: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   92 |   constraint c_or {foreach (a[i]) b[i].size() == 3 || a[i] == 0;}
       |                                        ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:92:43: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   92 |   constraint c_fixed {foreach (r[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:93:43: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   93 |   constraint c_fixed {foreach (r[i]) b[i].size() == 3;}
       |                                           ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:93:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   93 |   constraint c_assoc {foreach (aa[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:94:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   94 |   constraint c_assoc {foreach (aa[i]) b[i].size() == 3;}
       |                                            ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:94:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   94 |   constraint c_handles {foreach (hs[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:95:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   95 |   constraint c_handles {foreach (hs[i]) b[i].size() == 3;}
       |                                              ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:95:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   95 |   constraint c_packed {foreach (p[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:96:44: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   96 |   constraint c_packed {foreach (p[i]) b[i].size() == 3;}
       |                                            ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:96:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   96 |   constraint c_string {foreach (str[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:97:46: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   97 |   constraint c_string {foreach (str[i]) b[i].size() == 3;}
       |                                              ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:97:48: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   97 |   constraint c_two_dim {foreach (w[i, j]) b[i].size() > w[i][j];}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:98:48: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+   98 |   constraint c_two_dim {foreach (w[i, j]) b[i].size() > w[i][j];}
       |                                                ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:99:25: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   99 |     foreach (a[i]) b[i].size() == b2[i].size();
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:100:25: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+  100 |     foreach (a[i]) b[i].size() == b2[i].size();
       |                         ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:99:41: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-   99 |     foreach (a[i]) b[i].size() == b2[i].size();
-      |                                         ^~~~
 %Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:100:41: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-  100 |     foreach (b[i]) b[i].size() == b2[i].size();
+  100 |     foreach (a[i]) b[i].size() == b2[i].size();
       |                                         ^~~~
-%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:102:50: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
-  102 |   constraint c_held_over {foreach (h.hb[i]) b[i].size() == 3;}
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:101:41: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+  101 |     foreach (b[i]) b[i].size() == b2[i].size();
+      |                                         ^~~~
+%Warning-CONSTRAINTIGN: t/t_randomize_method_types_unsup.v:103:50: Unsupported: size of an element of an array in a constraint, treating as state, so randomize() fails unless the element's size satisfies the constraint.
+  103 |   constraint c_held_over {foreach (h.hb[i]) b[i].size() == 3;}
       |                                                  ^~~~
 %Error: Exiting due to
