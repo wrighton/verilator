@@ -189,6 +189,13 @@ private:
     AstIf* m_disableSeqIfp = nullptr;  // Used for handling disable iff in sequences
     AstPExpr* m_pexprp = nullptr;  // Last AstPExpr
     bool m_underCover = false;  // True if the enclosing assertion is a cover
+    // The s_eventually whose process can report the property's outcome, see visit(AstPropSpec).
+    std::unordered_set<const AstEventually*> m_rootEventuallyps;
+    // Of the others, those an expression's outcome depends on, and those of the expressions
+    // looked at, see findLiveEventuallys
+    std::unordered_set<const AstEventually*> m_liveEventuallyps;
+    std::unordered_set<const AstEventually*> m_seenEventuallyps;
+    bool m_droppedCover = false;  // True if the enclosing assertion is a cover V3Assert removes
     bool m_negated = false;  // Under an odd number of property 'not's
     bool m_hasNonConsRep = false;  // True if the enclosing property has a nonconsecutive rep
     // Other:
@@ -1266,6 +1273,62 @@ private:
         sizep->dtypep(refp->findBasicDType(VBasicDTypeKwd::UINT32));
         return sizep;
     }
+    // Find, of the outermost expression around nodep, the s_eventually not as the property whose
+    // outcome it depends on: those whose opaque variable is left once it is constant folded with
+    // one for each of them, as V3Const folds the processes lowered from them, once for each
+    // expression.
+    void findLiveEventuallys(AstEventually* const nodep) {
+        AstNodeExpr* topp = nodep;
+        while (AstNodeExpr* const abovep = VN_CAST(topp->abovep(), NodeExpr)) topp = abovep;
+        // Those in the expression, other than inside another, and those inside one, by it
+        std::vector<AstEventually*> leafps;
+        std::unordered_map<const AstEventually*, const AstEventually*> outerOf;
+        topp->foreach([&](AstEventually* eventuallyp) {
+            if (m_rootEventuallyps.count(eventuallyp) || outerOf.count(eventuallyp)) return;
+            leafps.push_back(eventuallyp);
+            // Of nodep, its operand is in the process lowered from it
+            if (AstNodeExpr* const exprp = eventuallyp->exprp()) {
+                exprp->foreach(
+                    [&](const AstEventually* innerp) { outerOf.emplace(innerp, eventuallyp); });
+            }
+        });
+        for (AstEventually* const leafp : leafps) m_seenEventuallyps.insert(leafp);
+        for (const auto& pair : outerOf) m_seenEventuallyps.insert(pair.first);
+        // The expression is nodep.
+        if (topp == nodep) {
+            m_liveEventuallyps.insert(nodep);
+            return;
+        }
+        AstNodeExpr* const clonep = topp->cloneTreePure(false);
+        std::unordered_map<const AstVar*, const AstEventually*> leafOf;
+        std::vector<AstVar*> varps;
+        for (AstEventually* const leafp : leafps) {
+            FileLine* const flp = leafp->fileline();
+            // Each of its own name, as V3Const takes references to variables of one name as the
+            // same, so would fold two of them, as in an 'iff', as if of one s_eventually.
+            AstVar* const varp
+                = new AstVar{flp, VVarType::MODULETEMP,
+                             "__VeventuallyLeaf" + cvtToStr(varps.size()), leafp->dtypep()};
+            varps.push_back(varp);
+            leafOf.emplace(varp, leafp);
+            AstNode* const copyp = leafp->clonep();
+            copyp->replaceWith(new AstVarRef{flp, varp, VAccess::READ});
+            VL_DO_DANGLING(copyp->deleteTree(), copyp);
+        }
+        AstNodeExpr* const foldedp = V3Const::constifyEdit(clonep);
+        foldedp->foreach([&](const AstVarRef* refp) {
+            const auto it = leafOf.find(refp->varp());
+            if (it != leafOf.end()) m_liveEventuallyps.insert(it->second);
+        });
+        // One inside another is so as the outermost one, whose operand reports it if live
+        for (const auto& pair : outerOf) {
+            const AstEventually* outerp = pair.second;
+            while (outerOf.count(outerp)) outerp = outerOf.at(outerp);
+            if (m_liveEventuallyps.count(outerp)) m_liveEventuallyps.insert(pair.first);
+        }
+        VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        for (AstVar* const varp : varps) VL_DO_DANGLING(varp->deleteTree(), varp);
+    }
     // With a disable iff, a count of the times its condition turned true, which cancels the
     // attempts started before (IEEE 1800-2023 16.12.1): cancelp, if any, then runs, and an
     // attempt stops once the count differs from the one it started with. A $sampled in the
@@ -1306,6 +1369,7 @@ private:
     }
 
     void visit(AstEventually* nodep) override {
+        const bool root = m_rootEventuallyps.count(nodep);
         if (nodep->exprp()->isMultiCycleSva()) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: property/sequence operator inside "
                                              << nodep->verilogKwd());
@@ -1330,6 +1394,19 @@ private:
             nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return;
+        }
+        // Its process reports the outcome of the property, so elsewhere its outcome would be an
+        // operand of an expression: unless the expression does not depend on it, or the cover
+        // holding it is removed, see V3Assert, where it is removed as the expression folded
+        // would remove its process, before its operand is lowered
+        if (!root) {
+            if (!m_seenEventuallyps.count(nodep)) findLiveEventuallys(nodep);
+            if (m_droppedCover || !m_liveEventuallyps.count(nodep)) {
+                VL_DO_DANGLING(pushDeletep(sentreep), sentreep);
+                nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+                VL_DO_DANGLING(pushDeletep(nodep), nodep);
+                return;
+            }
         }
 
         FileLine* const flp = nodep->fileline();
@@ -1412,6 +1489,16 @@ private:
         if (m_hasCycleDelay) {
             nodep->v3warn(E_UNSUPPORTED, "Unsupported: cycle delay in s_eventually");
             nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            VL_DO_DANGLING(m_pexprp->deleteTree(), m_pexprp);
+            return;
+        }
+        // Not as the property, and the outcome depends on it, see above
+        if (!root) {
+            nodep->v3warn(E_UNSUPPORTED, "Unsupported: '" << nodep->verilogKwd()
+                                                          << "' as an operand of this property"
+                                                             " expression.");
+            nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitTrue{}});
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             VL_DO_DANGLING(m_pexprp->deleteTree(), m_pexprp);
             return;
@@ -2082,6 +2169,25 @@ private:
             const AstNodeDType* const propDtp = nodep->propp()->dtypep();
             nodep->propp(new AstSampled{nodep->fileline(), nodep->propp()->unlinkFrBack(),
                                         propDtp->dtypep(), true});
+        }
+        // The s_eventually as the property, also through implications and a not, which this pass
+        // lowers.
+        VL_RESTORER_CLEAR(m_rootEventuallyps);
+        VL_RESTORER(m_droppedCover);
+        m_droppedCover = coverp && !seqEvent && !v3Global.opt.coverageUser();
+        const AstNode* rootp = nodep->propp();
+        if (const AstSampled* const sampledp = VN_CAST(rootp, Sampled)) rootp = sampledp->exprp();
+        while (rootp) {
+            if (const AstImplication* const implp = VN_CAST(rootp, Implication)) {
+                rootp = implp->rhsp();
+            } else if (const AstLogNot* const notp = VN_CAST(rootp, LogNot)) {
+                rootp = notp->lhsp();
+            } else {
+                if (const AstEventually* const eventuallyp = VN_CAST(rootp, Eventually)) {
+                    m_rootEventuallyps.insert(eventuallyp);
+                }
+                rootp = nullptr;
+            }
         }
         // cover counts non-vacuous matches only (IEEE 1800-2023 16.15.2), so an
         // implication antecedent must hold; assert passes vacuously instead.
