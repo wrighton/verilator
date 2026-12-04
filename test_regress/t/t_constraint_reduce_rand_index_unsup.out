@@ -9,13 +9,10 @@
 %Warning-CONSTRAINTIGN: t/t_constraint_reduce_rand_index_unsup.v:25:15: Unsupported: Array reduction constraint on array selected from a non-fixed-size array or by a random index, treating as state
    25 |     m_dd[m_b].sum() with (item) == 0;
       |               ^~~
-%Warning-CONSTRAINTIGN: t/t_constraint_reduce_rand_index_unsup.v:26:13: Unsupported: Array reduction constraint on array selected from a non-fixed-size array or by a random index, treating as state
-   26 |     m_dd[1].sum() with (item) == 0;
-      |             ^~~
 %Warning-CONSTRAINTIGN: t/t_constraint_reduce_rand_index_unsup.v:27:13: Unsupported: Array reduction constraint on array selected from a non-fixed-size array or by a random index, treating as state
    27 |     m_ad[1].sum() with (item) == 0;
       |             ^~~
-%Warning-CONSTRAINTIGN: t/t_constraint_reduce_rand_index_unsup.v:28:12: Unsupported: Array reduction constraint on array selected from a non-fixed-size array or by a random index, treating as state
-   28 |     m_q[1].sum() with (item) == 0;
-      |            ^~~
+%Warning-CONSTRAINTIGN: t/t_constraint_reduce_rand_index_unsup.v:29:25: Unsupported: Array reduction constraint on array selected from a non-fixed-size array or by a random index, treating as state
+   29 |     m_dd.sum(r) with (r.sum() with (item)) == 0;
+      |                         ^~~
 %Error: Exiting due to
