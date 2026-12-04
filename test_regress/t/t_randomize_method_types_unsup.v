@@ -49,6 +49,7 @@ class ElemSizes;
   constraint c_deep {foreach (d3[i, j]) d3[i][j].size() < 4;}
   constraint c_of_arrays {foreach (d3[i]) d3[i].size() < 4;}
   constraint c_fixed {foreach (fx[i]) fx[i].size() < 4;}
+  constraint c_fixed_const {fx[2].size() < 4;}
   static rand bit [6:0] st[][];
   constraint c_static {foreach (st[i]) st[i].size() < 4;}
   rand bit [6:0] m[][];
