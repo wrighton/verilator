@@ -12627,8 +12627,21 @@ private:
         // Of the sum, the width and signedness its value wraps in
         callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.sump->width())});
         callp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.sump->isSigned()});
+        // The constant the sum equals, if one, as a parameter may be, of at most 64 bits
+        const AstConst* constp = VN_CAST(shape.totalp, Const);
+        if (const AstVarRef* const refp = VN_CAST(shape.totalp, VarRef)) {
+            if (refp->varp()->isParam()) constp = VN_CAST(refp->varp()->valuep(), Const);
+        }
+        // Of unsigned elements, whose values the sum adds as they are (see prePinSums)
+        const bool known
+            = constp && constp->width() <= VL_QUADSIZE && !constp->num().isFourState()
+              && !(constp->isSigned() && constp->num().isNegative())
+              && !shape.fromp->dtypep()->skipRefp()->subDTypep()->skipRefp()->isSigned();
+        callp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, known});
+        callp->addPinsp(new AstConst{fl, AstConst::Unsized64{}, known ? constp->toUQuad() : 0});
         callp->dtypeSetVoid();
         V3Stats::addStatSum("Optimizations, Randomize spreading sums", 1);
+        if (known) V3Stats::addStatSum("Optimizations, Randomize spreading sums of constants", 1);
         return callp->makeStmt();
     }
     // Registration of the values an unconditional foreach item over every dimension allows
