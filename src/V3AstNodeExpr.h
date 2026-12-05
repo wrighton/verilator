@@ -1726,6 +1726,7 @@ class AstEventually final : public AstNodeExpr {
     // @astgen op2 := loBoundp : Optional[AstNodeExpr]
     // @astgen op3 := hiBoundp : Optional[AstNodeExpr]
     const bool m_isStrong = false;  // s_ prefix
+    bool m_unused = false;  // The outcome of the property does not depend on it, see V3AssertNfa
 public:
     AstEventually(FileLine* fl, AstNodeExpr* exprp, AstNodeExpr* loBoundp, AstNodeExpr* hiBoundp,
                   bool isStrong)
@@ -1743,6 +1744,8 @@ public:
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { V3ERROR_NA_RETURN(""); }
     bool isStrong() const { return m_isStrong; }
+    bool unused() const { return m_unused; }
+    void unused(bool flag) { m_unused = flag; }
     string verilogKwd() const override { return isStrong() ? "s_eventually" : "eventually"; }
 };
 class AstExprStmt final : public AstNodeExpr {
