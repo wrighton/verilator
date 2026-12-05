@@ -2133,6 +2133,21 @@ public:
     AstNodeExpr* newAndFromInside(AstNodeExpr* exprp, AstNodeExpr* lhsp, AstNodeExpr* rhsp,
                                   bool typed = false);
 };
+class AstInsideTolerance final : public AstNodeExpr {
+    // Tolerance range in a value range list
+    // @astgen op1 := centerp : AstNodeExpr  // Center value
+    // @astgen op2 := tolerancep : AstNodeExpr  // Tolerance on each side of the center
+public:
+    AstInsideTolerance(FileLine* fl, AstNodeExpr* centerp, AstNodeExpr* tolerancep)
+        : ASTGEN_SUPER_InsideTolerance(fl) {
+        this->centerp(centerp);
+        this->tolerancep(tolerancep);
+    }
+    ASTGEN_MEMBERS_AstInsideTolerance;
+    string emitVerilog() override { return "[%l +/- %r]"; }
+    string emitC() override { V3ERROR_NA_RETURN(""); }
+    bool cleanOut() const override { return false; }  // NA
+};
 class AstLambdaArgRef final : public AstNodeExpr {
     // Lambda argument usage
     // These are not AstVarRefs because we need to be able to delete/clone lambdas during
