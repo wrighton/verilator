@@ -21,6 +21,8 @@ module t;
   int npass;
   int nfail;
   int nreal;
+  int ntol;
+  int ntolfail;
 
   always #5 clk = ~clk;
 
@@ -29,6 +31,10 @@ module t;
   else nfail++;
   a_real :
   assert property (@(posedge clk) y dist {[1.4 : 1.9] :/ 1}) nreal++;
+  // And a tolerance range of a real center
+  a_tolerance :
+  assert property (@(posedge clk) x dist {[1.0 +/- 0.25] :/ 1}) ntol++;
+  else ntolfail++;
 
   initial begin
     clk = 0;
@@ -37,6 +43,8 @@ module t;
     npass = 0;
     nfail = 0;
     nreal = 0;
+    ntol = 0;
+    ntolfail = 0;
     #12;
     x = 1.5;
     #10;
@@ -45,6 +53,8 @@ module t;
     `checkd(nfail, 1);
     `checkd(npass, 2);
     `checkd(nreal, 3);
+    `checkd(ntol, 1);
+    `checkd(ntolfail, 2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
