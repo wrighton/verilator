@@ -1180,6 +1180,8 @@ class TristateForceUnmodeledVisitor final : public VNVisitorConst {
             m_pinps.push_back(nodep);
         }
     }
+    // A class has no continuous assignment or port connection
+    void visit(AstClass*) override {}
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     TristateForceUnmodeledVisitor(AstNetlist* nodep, V3TristateForcePorts& blocked)
