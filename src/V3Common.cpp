@@ -43,20 +43,35 @@ VL_DEFINE_DEBUG_FUNCTIONS;
 //######################################################################
 // Common component builders
 
-string V3Common::makeToStringCall(AstNodeDType* nodep, const std::string& lhs) {
-    const std::string call = EmitCUtil::toStringCall(nodep, lhs);
-    if (!call.empty()) return call;
-    std::string stmt;
-    if (VN_IS(nodep->skipRefp(), BasicDType) && nodep->isWide()) {
-        stmt += "VL_TO_STRING_W(";
-        stmt += cvtToStr(nodep->widthWords());
-        stmt += ", ";
+AstCExpr* V3Common::newToStringCall(AstNodeDType* dtypep, AstNodeExpr* lhsp) {
+    AstCExpr* const callp = new AstCExpr{lhsp->fileline()};
+    // 'lhsp' goes where this mark is in the text of toStringCall, which has it once
+    static constexpr char LHS_MARK = '\x01';
+    const std::string call = EmitCUtil::toStringCall(dtypep, std::string(1, LHS_MARK));
+    if (!call.empty()) {
+        const size_t pos = call.find(LHS_MARK);
+        if (pos > 0) callp->add(call.substr(0, pos));
+        callp->add(lhsp);
+        if (pos + 1 < call.size()) callp->add(call.substr(pos + 1));
     } else {
-        stmt += "VL_TO_STRING(";
+        if (VN_IS(dtypep->skipRefp(), BasicDType) && dtypep->isWide()) {
+            callp->add("VL_TO_STRING_W(" + cvtToStr(dtypep->widthWords()) + ", ");
+        } else {
+            callp->add("VL_TO_STRING(");
+        }
+        callp->add(lhsp);
+        callp->add(")");
     }
-    stmt += lhs;
-    stmt += ")";
-    return stmt;
+    callp->dtypeSetString();
+    return callp;
+}
+
+// The member or variable 'name' of type 'dtypep', as an expression of that type, so later stages
+// know what it needs (see EmitCClassIncludes)
+static AstCExpr* newMemberExpr(FileLine* flp, const std::string& name, AstNodeDType* dtypep) {
+    AstCExpr* const exprp = new AstCExpr{flp, name};
+    exprp->dtypep(dtypep);
+    return exprp;
 }
 
 static void makeVlToString(AstIface* nodep) {
@@ -91,9 +106,12 @@ static void makeVlToString(AstNodeUOrStructDType* nodep) {
             stmt += ", ";
         }
         stmt += VIdProtect::protect(itemp->prettyName()) + ":\" + ";
-        stmt += V3Common::makeToStringCall(itemp->dtypep(), "obj."s + itemp->nameProtect());
-        stmt += ";";
-        funcp->addStmtsp(new AstCStmt{nodep->fileline(), stmt});
+        AstCStmt* const stmtp = new AstCStmt{nodep->fileline(), stmt};
+        stmtp->add(V3Common::newToStringCall(
+            itemp->dtypep(),
+            newMemberExpr(nodep->fileline(), "obj."s + itemp->nameProtect(), itemp->dtypep())));
+        stmtp->add(";");
+        funcp->addStmtsp(stmtp);
     }
     funcp->addStmtsp(new AstCStmt{nodep->fileline(), "out += \"}\";"});
 
@@ -132,10 +150,13 @@ static void makeToStringMiddle(AstClass* nodep) {
                 comma = ", ";
                 stmt += itemp->origNameProtect();
                 stmt += ":\" + ";
-                stmt += V3Common::makeToStringCall(itemp->dtypep(), itemp->nameProtect());
-                stmt += ";";
+                AstCStmt* const stmtp = new AstCStmt{nodep->fileline(), stmt};
+                stmtp->add(V3Common::newToStringCall(
+                    itemp->dtypep(),
+                    newMemberExpr(nodep->fileline(), itemp->nameProtect(), itemp->dtypep())));
+                stmtp->add(";");
                 nodep->user1(true);  // So what we extend dumps this
-                stmtsp = AstNode::addNextNull(stmtsp, new AstCStmt{nodep->fileline(), stmt});
+                stmtsp = AstNode::addNextNull(stmtsp, stmtp);
             }
         }
     }
