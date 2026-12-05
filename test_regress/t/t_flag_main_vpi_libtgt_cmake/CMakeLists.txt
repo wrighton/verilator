@@ -26,9 +26,9 @@ verilate(plib
     SOURCES "${TOP}"
 )
 
-# The model loading VPI libraries, linking the library by its target name, and the DPI export
-# of the library, which it references
-add_executable(Vt "${CMAKE_CURRENT_SOURCE_DIR}/keep.cpp")
+# The model loading VPI libraries, linking the library by its target name, though nothing it
+# links references the DPI export of the library
+add_executable(Vt)
 target_link_libraries(Vt PRIVATE plib)
 verilate(Vt
     PREFIX Vt
