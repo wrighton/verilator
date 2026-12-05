@@ -109,7 +109,9 @@ private:
         const void* m_rhsDatap;  // Pointer to RHS storage
         int m_bitLsb = 0;  // Bit's LSB
         int m_bitMsb = 0;  // Bit's MSB
-        int m_elemWidth = 0;  // Element width
+        // Element width; 0 for whole elements, or minus the width of a whole element forced as a
+        // bit range, which is read as a whole element until a bit range trims it
+        int m_elemWidth = 0;
         int m_forceId = 0;  // Identifies the force statement without reading its RHS storage
     };
 
@@ -143,6 +145,12 @@ private:
         auto it = std::lower_bound(m_entries.begin(), m_entries.end(), elem,
                                    [](const Entry& e, int idx) { return e.m_msb < idx; });
         while (it != m_entries.end() && it->m_lsb <= elem) {
+            if (it->m_elemWidth < 0) {
+                it->m_elemWidth = -it->m_elemWidth;
+                it->m_rhsLsb = 0;
+                it->m_rhsWidth = it->m_elemWidth;
+                it->m_bitMsb = it->m_elemWidth - 1;
+            }
             if (it->m_elemWidth == 0 || it->m_bitMsb < bitLsb || it->m_bitLsb > bitMsb) {
                 ++it;
                 continue;
@@ -338,7 +346,7 @@ public:
         for (auto it = std::lower_bound(m_entries.begin(), m_entries.end(), index,
                                         [](const Entry& e, int idx) { return e.m_msb < idx; });
              it != m_entries.end() && it->m_lsb <= index; ++it) {
-            if (it->m_elemWidth == 0) {
+            if (it->m_elemWidth <= 0) {
                 const int rhsIndex = index - it->m_rhsLsb;
                 result = static_cast<const T*>(it->m_rhsDatap)[rhsIndex];
             } else {
@@ -385,6 +393,14 @@ public:
         assert(rhsDatap);
         assert(elemWidth > 0);
         assert(0 <= bitLsb && bitLsb <= bitMsb && bitMsb < elemWidth);
+        if (bitLsb == 0 && bitMsb == elemWidth - 1) {
+            // The RHS's bit 0 is the element's, as trimElementBitRange assumes when it turns
+            // this entry into a bit range
+            assert(rhsLsb == bitLsb);
+            m_entries.insert(trimEntries(lsb, msb),
+                             Entry{lsb, msb, lsb, 1, rhsDatap, 0, 0, -elemWidth, forceId});
+            return;
+        }
         const std::size_t at = trimElementBitRange(lsb, bitLsb, bitMsb);
         m_entries.insert(m_entries.begin() + at,
                          Entry{lsb, msb, rhsLsb, bitMsb - rhsLsb + 1, rhsDatap, bitLsb, bitMsb,
