@@ -351,6 +351,52 @@ module force_top_child (
   end
 endmodule
 
+// A release returns a collapsed port and its net at once to the drivers of the net, here one
+// that did not change during the force, also through a port, or to high impedance
+module force_rel_drv (
+    output wire [6:0] o
+);
+  logic oe = 1;
+  assign o = oe ? 7'h25 : 7'bz;
+endmodule
+
+module force_rel_const #(
+    parameter logic [6:0] EXP = 7'h00
+) (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = 7'h61;
+    #2;
+    release p;
+    `checkh(p, EXP);
+  end
+endmodule
+
+module force_rel_var #(
+    parameter logic [6:0] EXP = 7'h00
+) (
+    input wire [6:0] p
+);
+  logic [6:0] val = 7'h52;
+  initial begin
+    #1;
+    force p = val;
+    #2;
+    release p;
+    `checkh(p, EXP);
+  end
+endmodule
+
+module force_rel_mid #(
+    parameter logic [6:0] EXP = 7'h00
+) (
+    input wire [6:0] p
+);
+  force_rel_var #(.EXP(EXP)) c (.p(p));
+endmodule
+
 module t (
     input wire [6:0] tw
 );
@@ -852,6 +898,29 @@ module t (
     `checkh(tw === 7'h24, 1'b0);
     #2;
     `checkh(ftw.p === tw, 1'b1);
+  end
+
+  // Released to the drivers of the shared net
+  wire [6:0] fr_steady, fr_chain, fr_undriven;
+  force_rel_drv frd0 (.o(fr_steady));
+  force_rel_drv frd1 (.o(fr_chain));
+  force_rel_const #(.EXP(7'h25)) frs (.p(fr_steady));
+  force_rel_mid #(.EXP(7'h25)) frm (.p(fr_chain));
+  force_rel_var #(.EXP(7'bz)) fru (.p(fr_undriven));
+  initial begin
+    #0.5;
+    `checkh(fr_steady, 7'h25);
+    `checkh(fr_chain, 7'h25);
+    `checkh(fr_undriven, 7'bz);
+    #1;
+    `checkh(fr_steady, 7'h61);
+    `checkh(fr_chain, 7'h52);
+    `checkh(fr_undriven, 7'h52);
+    #2;
+    `checkh(fr_steady, 7'h25);
+    `checkh(fr_chain, 7'h25);
+    `checkh(frm.c.p, 7'h25);
+    `checkh(fr_undriven, 7'bz);
   end
 
   initial begin
