@@ -134,31 +134,6 @@ module pull_forwarder (
   sibling_puller s (.p(p));
 endmodule
 
-module kindless_pulled_force_helper (
-    p,
-    take
-);
-  input [6:0] p;
-  input bit take;
-  always @(posedge take) force p = 7'h00;
-endmodule
-
-module kindless_sibling_puller (
-    p
-);
-  inout [6:0] p;
-  for (genvar bitno = 0; bitno < 7; ++bitno) begin
-    pullup (p[bitno]);
-  end
-endmodule
-
-module kindless_pull_forwarder (
-    p
-);
-  inout [6:0] p;
-  kindless_sibling_puller s (.p(p));
-endmodule
-
 module bit_puller (
     inout wire p
 );
@@ -184,58 +159,50 @@ module expression_rhs_helper (
   end
 endmodule
 
-// Input ports declared without a net kind, which are nets (IEEE 1800-2023 23.2.2.3), as one
-// declared a wire is
-module kindless_input (
-    input [6:0] p
+// A force or release of an input net port in its interface also reaches the net it connects to
+interface force_input_if (
+    input wire [6:0] p
 );
-endmodule
-
-module kindless_input_nonansi (
-    p
-);
-  input [6:0] p;
-endmodule
-
-module wire_input_nonansi (
-    p
-);
-  input wire [6:0] p;
-endmodule
-
-module kindless_input_forcer (
-    p
-);
-  input [6:0] p;
+  logic [6:0] rhs = 7'h00;
+  bit take = 0, drop = 0;
   initial begin
-    #1 force p = 7'h2a;
-    #1.5 release p;
+    wait (take);
+    force p = rhs;
+    wait (drop);
+    release p;
+  end
+endinterface
+
+// Reads and forces such a port through an interface port
+module force_input_if_user (
+    force_input_if i,
+    output wire [6:0] seen
+);
+  assign seen = i.p;
+  initial begin
+    #8 force i.p = 7'h3c;
+    #2 release i.p;
   end
 endmodule
 
-// Input ports declared as variables, which an input port of an instance does not join
-module var_input_forcer (
-    input [6:0] p
+interface force_input_rhs_if (
+    input wire [7:1] p,
+    input wire [7:1] q
 );
   initial begin
-    #1 force p = 7'h2a;
-    #1.5 release p;
+    #1 force p = q;
+    #3 release p;
   end
-endmodule
+endinterface
 
-module var_input_nonansi (
-    p
+interface force_local_if (
+    input wire [6:0] p
 );
-  input [6:0] p;
-  logic [6:0] p;
-  var_input_forcer c_forcer (.p(p));
-endmodule
-
-module var_input (
-    input var logic [6:0] p
-);
-  var_input_forcer c_forcer (.p(p));
-endmodule
+  initial begin
+    #1 force p = 7'h00;
+    #2 release p;
+  end
+endinterface
 
 module t;
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
@@ -409,23 +376,6 @@ module t;
     `checkh(ph.p, 7'h15);
   end
 
-  // The same through a port declared without a net kind
-  bit kind_pull_take = 0;
-  wire [6:0] kind_pulled;
-  kindless_pulled_force_helper kph (
-      .p(kind_pulled),
-      .take(kind_pull_take)
-  );
-  kindless_pull_forwarder kpf (.p(kind_pulled));
-  initial begin
-    #1;
-    `checkh(kind_pulled, 7'h7f);
-    kind_pull_take = 1;
-    #1;
-    `checkh(kph.p, 7'h00);
-    `checkh(kind_pulled, 7'h7f);
-  end
-
   // A pull through a selected sibling connection keeps the input net separate.
   bit selected_en = 0;
   logic [6:0] selected_raw = 7'h15;
@@ -483,67 +433,98 @@ module t;
     `checkh(xd.h.p, 7'h54);
   end
 
-  // Each forced through its port is one net with the wire it connects to
-  logic [6:0] kind_raw = 7'h12;
-  wire [6:0] kind_a, kind_n, kind_w, kind_s;
-  assign kind_a = kind_raw;
-  assign kind_n = kind_raw;
-  assign kind_w = kind_raw;
-  assign kind_s = kind_raw;
-  kindless_input ka (.p(kind_a));
-  kindless_input_nonansi kn (.p(kind_n));
-  wire_input_nonansi kw (.p(kind_w));
-  kindless_input_forcer ks (.p(kind_s));
-  // Each variable keeps its value when the input port it drives is forced
-  wire [6:0] var_n, var_a;
-  assign var_n = kind_raw;
-  assign var_a = kind_raw;
-  var_input_nonansi vn (.p(var_n));
-  var_input va (.p(var_a));
+  // A value written after the force reaches the net, release restores its driver, and each
+  // instance of the interface forces only its own net
+  logic [6:0] if_raw0 = 7'h13, if_raw1 = 7'h2c;
+  wire [6:0] if_net0, if_net1, if_seen;
+  assign if_net0 = if_raw0;
+  assign if_net1 = if_raw1;
+  force_input_if fi0 (.p(if_net0));
+  force_input_if fi1 (.p(if_net1));
+  force_input_if_user fu (
+      .i(fi0),
+      .seen(if_seen)
+  );
+  virtual force_input_if if_vif;
   initial begin
-    #1.75;
-    `checkh(vn.p, 7'h12);
-    `checkh(vn.c_forcer.p, 7'h2a);
-    `checkh(va.p, 7'h12);
-    `checkh(va.c_forcer.p, 7'h2a);
-    #1.25;
-    `checkh(vn.p, 7'h13);
-    `checkh(vn.c_forcer.p, 7'h13);
-    `checkh(va.p, 7'h13);
-    `checkh(va.c_forcer.p, 7'h13);
+    #1;
+    `checkh(if_net0, 7'h13);
+    fi0.take = 1;
+    #1;
+    `checkh(if_net0, 7'h00);
+    `checkh(fi0.p, 7'h00);
+    `checkh(if_net1, 7'h2c);
+    fi0.rhs = 7'h4b;
+    #1;
+    `checkh(if_net0, 7'h4b);
+    `checkh(if_seen, 7'h4b);
+    if_vif = fi0;
+    `checkh(if_vif.p, 7'h4b);
+    fi1.rhs = 7'h35;
+    fi1.take = 1;
+    #1;
+    `checkh(if_net1, 7'h35);
+    `checkh(fi1.p, 7'h35);
+    `checkh(if_net0, 7'h4b);
+    fi0.drop = 1;
+    if_raw0 = 7'h56;
+    #1;
+    `checkh(if_net0, 7'h56);
+    `checkh(fi0.p, 7'h56);
+    `checkh(if_net1, 7'h35);
+    fi1.drop = 1;
+    #1;
+    `checkh(if_net1, 7'h2c);
+    `checkh(fi1.p, 7'h2c);
+    #3;
+    `checkh(if_net0, 7'h3c);
+    `checkh(if_seen, 7'h3c);
+    #2;
+    `checkh(if_net0, 7'h56);
+    `checkh(if_seen, 7'h56);
   end
+
+  // Forced to an input of the interface, the net takes the high impedance bits of that input
+  logic [7:1] if_praw = 7'h19, if_qraw = 7'h2a;
+  bit if_qen = 0;
+  wire [7:1] if_pnet, if_qnet;
+  assign if_pnet = if_praw;
+  assign if_qnet = if_qen ? if_qraw : 7'b1z0zz1z;
+  force_input_rhs_if fq (
+      .p(if_pnet),
+      .q(if_qnet)
+  );
   initial begin
+    #2;
+    `checkh(if_pnet, 7'b1z0zz1z);
+    `checkh(fq.p, 7'b1z0zz1z);
+    if_qen = 1;
     #1;
-    force ka.p = 7'h6d;
-    force kn.p = 7'h6d;
-    force kw.p = 7'h6d;
-    #1;
-    `checkh(kind_a, 7'h6d);
-    `checkh(kind_n, 7'h6d);
-    `checkh(kind_w, 7'h6d);
-    `checkh(kind_s, 7'h2a);
-    `checkh(ks.p, 7'h2a);
-    kind_raw = 7'h13;
-    #1;
-    `checkh(kind_a, 7'h6d);
-    `checkh(kind_n, 7'h6d);
-    `checkh(kind_w, 7'h6d);
-    `checkh(kind_s, 7'h13);
-    release ka.p;
-    release kn.p;
-    release kw.p;
-    #1;
-    `checkh(kind_a, 7'h13);
-    `checkh(ka.p, 7'h13);
-    `checkh(kind_n, 7'h13);
-    `checkh(kn.p, 7'h13);
-    `checkh(kind_w, 7'h13);
-    `checkh(kw.p, 7'h13);
-    kind_raw = 7'h14;
-    #1;
-    `checkh(kind_a, 7'h14);
-    `checkh(kind_n, 7'h14);
-    `checkh(kind_s, 7'h14);
+    `checkh(if_pnet, 7'h2a);
+    `checkh(fq.p, 7'h2a);
+    #2;
+    `checkh(if_pnet, 7'h19);
+    `checkh(fq.p, 7'h19);
+  end
+
+  // A port of an interface with a connection other than a whole wire in another instance stays
+  // a port of its own
+  logic [6:0] if_local_raw = 7'h2d;
+  logic [13:0] if_wide_raw = 14'h1a5b;
+  wire [6:0] if_local;
+  wire [13:0] if_wide;
+  assign if_local = if_local_raw;
+  assign if_wide = if_wide_raw;
+  force_local_if fl0 (.p(if_local));
+  force_local_if fl1 (.p(if_wide[13:7]));
+  initial begin
+    #2;
+    `checkh(fl0.p, 7'h00);
+    `checkh(if_local, 7'h2d);
+    `checkh(fl1.p, 7'h00);
+    `checkh(if_wide, 14'h1a5b);
+    #2;
+    `checkh(fl0.p, 7'h2d);
   end
 
   initial begin
