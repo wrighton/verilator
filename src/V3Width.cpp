@@ -85,6 +85,7 @@
 #include "V3Number.h"
 #include "V3PreShell.h"
 #include "V3Randomize.h"
+#include "V3Simulate.h"
 #include "V3Stats.h"
 #include "V3String.h"
 #include "V3Task.h"
@@ -9494,10 +9495,13 @@ class WidthVisitor final : public VNVisitor {
                 AstPatternItem* patp = memberPatps[memp->index()];
                 if (!patp) {  // Default or default_type assignment
                     patp = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
-                    if (!patp) {  // Missed member, already reported
-                        consp->addItemsp(new AstConsStructItem{
-                            nodep->fileline(), memp,
-                            new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}}});
+                    if (!patp) {
+                        AstNodeExpr* valuep
+                            = SimulateVisitor::defaultOf(nodep->fileline(), memp->subDTypep());
+                        if (!valuep) {
+                            valuep = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
+                        }
+                        consp->addItemsp(new AstConsStructItem{nodep->fileline(), memp, valuep});
                         continue;
                     }
                     pushDeletep(patp);  // patp used below
@@ -9509,14 +9513,13 @@ class WidthVisitor final : public VNVisitor {
             }
             newp = consp;
         }
-        if (newp) {
-            if (proveNetPattern && patternNetExprMatches(newp, netProof)) {
-                m_patternNetPinProofs.emplace(netPatternPinp, std::move(netProof));
-            }
-            nodep->replaceWith(newp);
-        } else {
+        if (!newp) {
             nodep->v3error("Assignment pattern with no members");
+            newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
+        } else if (proveNetPattern && patternNetExprMatches(newp, netProof)) {
+            m_patternNetPinProofs.emplace(netPatternPinp, std::move(netProof));
         }
+        nodep->replaceWith(newp);
     }
 
     AstNodeExpr* nestedvalueConcat_patternStruct(AstStructDType* memp_vdtypep,
@@ -9779,11 +9782,11 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(newp), newp);
             newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
-        if (newp) {
-            nodep->replaceWith(newp);
-        } else {
+        if (!newp) {
             nodep->v3error("Assignment pattern with no members");
+            newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
+        nodep->replaceWith(newp);
         // UINFOTREE(9, newp, "", "apat-out");
     }
     // Return the key of an array pattern member, which must be a constant expression,
@@ -10242,11 +10245,11 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         if (!patmap.empty()) nodep->v3error("Assignment pattern with too many elements");
-        if (newp) {
-            nodep->replaceWith(newp);
-        } else {
+        if (!newp) {
             nodep->v3error("Assignment pattern with no members");
+            newp = new AstConst{nodep->fileline(), AstConst::BitFalseErroring{}};
         }
+        nodep->replaceWith(newp);
         // UINFOTREE(9, newp, "", "apat-out");
     }
     AstNodeExpr* patternMemberValueIterate(AstPatternItem* patp, AstNodeDType* dtypep) {
