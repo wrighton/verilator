@@ -9,7 +9,7 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d: got=%0d exp=%0d\n", `__FILE__, `__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A rand_mode(0) associative array is held with a constant-array default for missing keys
+// A rand_mode(0) associative array is held with its elements pinned, a missing key the default
 class HardArrayCore;
   rand logic [3:0] a[int];
   rand int unsigned idx;

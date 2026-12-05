@@ -20,14 +20,16 @@ test.execute(
     all_run_flags=['+verilator+solver+file+' + solver_log, '+verilator+rand+sampler+default'])
 # Every hard constraint in each core is necessary; their report order is arbitrary.
 test.files_identical_sorted(test.run_log_filename, test.golden_filename, is_logfile=True)
+# The held array is named with its elements pinned, in QF_ABV, in the core
 test.file_grep(
-    solver_log, r'(?s)\(set-option :produce-unsat-cores true\)\s+\(set-logic ALL\)'
-    r'(?:(?!\(reset\)).)*\(as const \(Array (?:(?!\(reset\)).)*:named __Vcons')
-# The soft-only constructor needs ALL in its initial solve, not in its hard-only replay.
+    solver_log, r'(?s)\(set-option :produce-unsat-cores true\)\s+\(set-logic QF_ABV\)'
+    r'(?:(?!\(reset\)).)*\(assert \(= \(select a #x[0-9a-f]+\) #b[01]{4}\)\)'
+    r'(?:(?!\(reset\)).)*\(__Vrd_a idx \(select a idx\) #x[0-9a-f]+\)\)\)\) :named __Vcons')
+# Likewise in the soft-only object's initial solve and its hard-only replay.
 test.file_grep(
     solver_log, r'(?s)\(set-option :produce-unsat-assumptions true\)(?:(?!\(reset\)).)*'
-    r'\(set-logic ALL\)(?:(?!\(reset\)).)*soft_v'
-    r'(?:(?!\(reset\)).)*\(as const \(Array ')
+    r'\(set-logic QF_ABV\)(?:(?!\(reset\)).)*'
+    r'\(assert \(= \(select a #x[0-9a-f]+\) #b[01]{4}\)\)(?:(?!\(reset\)).)*soft_v')
 test.file_grep(
     solver_log, r'(?s)\(set-option :produce-unsat-cores true\)\s+\(set-logic QF_ABV\)'
     r'(?:(?!\(reset\)).)*soft_v(?:(?!\(reset\)).)*:named __Vcons')

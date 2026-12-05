@@ -9,8 +9,8 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d: got=%0d exp=%0d\n", `__FILE__, `__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A rand_mode(0) associative array is held with a constant-array default for missing keys,
-// a fixed-size one without
+// A rand_mode(0) associative array is held with its elements pinned, a missing key reading the
+// default, a fixed-size one through a table of its values
 class ToggleArray;
   rand bit [3:0] a[int];
   rand bit [3:0] fixed_arr[2];
