@@ -151,6 +151,8 @@ public:
     static constexpr size_t RAND_HOLDERS_MAX = 8;
     // The declared class of handlep, if it reads a non-rand class handle variable
     static const AstClass* nonRandHandleClassp(const AstNodeExpr* handlep) VL_MT_DISABLED;
+    // The rand class handle variable handlep reads, else nullptr
+    static AstVar* randHandleVarp(const AstNodeExpr* handlep) VL_MT_DISABLED;
     // The rand class handles, outermost first, through which an object holds another, which
     // its randomize() then solves with it (IEEE 1800-2023 18.5.8); none for the object itself
     using HolderPath = std::vector<AstVar*>;
