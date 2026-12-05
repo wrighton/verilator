@@ -1299,6 +1299,7 @@ class VlTest:
     def compile(self, **kwargs) -> None:
         """Run simulation compiler.  Arguments similar to run(); default arguments are from self"""
         param = {
+            'cmake_flags': [],
             'expect_filename': None,
             'fails': False,
             'make_flags': [],
@@ -1526,6 +1527,7 @@ class VlTest:
                         "-DTEST_OPT_FAST=\"" + ("-Os" if param['benchmark'] else "-O0") + "\"",
                         "-DTEST_OPT_GLOBAL=\"" + ("-Os" if param['benchmark'] else "-O0") + "\"",
                         "-DTEST_VERILATION=\"" + ("1" if Args.verilation else "0") + "\"",
+                        *param['cmake_flags'],
                     ])
 
             if not param['fails'] and param['verilator_make_gmake']:
