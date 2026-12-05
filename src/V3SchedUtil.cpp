@@ -584,19 +584,32 @@ SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
     // The sole writer is only asked for of a variable a user's always_comb both writes and reads
     // (see computeImplicitSensitivities), so only those are tracked, and with none, nothing is
     std::unordered_set<const AstVarScope*> tracked;
-    netlistp->foreach([&](AstAlways* alwaysp) {
-        if (!alwaysp->userComb()) return;
-        std::unordered_set<const AstVarScope*> reads;
-        std::vector<const AstVarScope*> writes;
-        foreachLogicAccess(alwaysp, [&](const AstVarScope* vscp, VAccess access) {
-            if (access.isReadOrRW()) reads.emplace(vscp);
-            if (access.isWriteOrRW()) writes.push_back(vscp);
-        });
-        for (const AstVarScope* const vscp : writes) {
-            if (reads.count(vscp)) tracked.emplace(vscp);
+    size_t searchSteps = 0;  // Nodes examined to find the logic, for complexity
+    foreachScope(netlistp, [&](AstScope* scopep) {
+        for (AstNode* const blockp : scopep->blockspList()) {
+            ++searchSteps;
+            AstActive* const activep = VN_CAST(blockp, Active);
+            if (!activep) continue;
+            for (AstNodeProcedure* const procp : activep->procspList()) {
+                ++searchSteps;
+                AstAlways* const alwaysp = VN_CAST(procp, Always);
+                if (!alwaysp || !alwaysp->userComb()) continue;
+                std::unordered_set<const AstVarScope*> reads;
+                std::vector<const AstVarScope*> writes;
+                foreachLogicAccess(alwaysp, [&](const AstVarScope* vscp, VAccess access) {
+                    if (access.isReadOrRW()) reads.emplace(vscp);
+                    if (access.isWriteOrRW()) writes.push_back(vscp);
+                });
+                for (const AstVarScope* const vscp : writes) {
+                    if (reads.count(vscp)) tracked.emplace(vscp);
+                }
+            }
         }
     });
-    if (tracked.empty()) return {};
+    if (tracked.empty()) {
+        V3Stats::addStatSum("Scheduling, logic search steps", searchSteps);
+        return {};
+    }
     std::unordered_map<const AstCFunc*, FuncInfo> funcInfos;
     // The tracked writes and the calls to logic callees of the body 'nodep', not those under the
     // calls
@@ -654,25 +667,30 @@ SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
     };
     std::vector<const AstVarScope*> writes;
     std::vector<AstCFunc*> calleeps;
-    // Static initializers run before any process, so do not count as writers
-    netlistp->foreach([&](const AstActive* activep) {
-        if (activep->sentreep()->hasStatic()) return;
-        for (const AstNodeProcedure* const procp : activep->procspList()) {
-            writes.clear();
-            calleeps.clear();
-            scan(procp, false, writes, calleeps);
-            for (const AstVarScope* const vscp : writes) noteWrite(vscp, procp);
-            reach(procp, calleeps, false);
+    foreachScope(netlistp, [&](AstScope* scopep) {
+        for (AstNode* const blockp : scopep->blockspList()) {
+            ++searchSteps;
+            if (const AstActive* const activep = VN_CAST(blockp, Active)) {
+                // Static initializers run before any process, so do not count as writers
+                if (activep->sentreep()->hasStatic()) continue;
+                for (const AstNodeProcedure* const procp : activep->procspList()) {
+                    writes.clear();
+                    calleeps.clear();
+                    scan(procp, false, writes, calleeps);
+                    for (const AstVarScope* const vscp : writes) noteWrite(vscp, procp);
+                    reach(procp, calleeps, false);
+                }
+            } else if (AstCFunc* const funcp = VN_CAST(blockp, CFunc)) {
+                // Writes in functions called other than as logic, and outside the model, are
+                // other writers
+                if (isLogicCallee(funcp)) continue;  // Of the processes calling it
+                writes.clear();
+                calleeps.clear();
+                scan(funcp, false, writes, calleeps);
+                for (const AstVarScope* const vscp : writes) soleWriters[vscp] = nullptr;
+                reach(funcp, calleeps, true);
+            }
         }
-    });
-    // Writes in functions called other than as logic, and outside the model, are other writers
-    netlistp->foreach([&](AstCFunc* funcp) {
-        if (isLogicCallee(funcp)) return;  // Of the processes calling it
-        writes.clear();
-        calleeps.clear();
-        scan(funcp, false, writes, calleeps);
-        for (const AstVarScope* const vscp : writes) soleWriters[vscp] = nullptr;
-        reach(funcp, calleeps, true);
     });
     for (const auto& pair : funcInfos) {
         const FuncInfo& info = pair.second;
@@ -692,6 +710,7 @@ SoleWriterMap computeSoleWriters(AstNetlist* netlistp) {
             pair.second = nullptr;
         }
     }
+    V3Stats::addStatSum("Scheduling, logic search steps", searchSteps);
     return soleWriters;
 }
 
