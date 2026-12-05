@@ -5464,6 +5464,7 @@ void AstTypeTable::clearCache() {
     // Just clear out the maps; the search functions will be used to rebuild the map
     for (auto& itr : m_basicps) itr = nullptr;
     m_detailedMap.clear();
+    m_assocCursorp = nullptr;  // V3Dead may delete it
     // Clear generic()'s so dead detection will work
     for (AstNode* const nodep : typespList()) {
         if (AstBasicDType* const bdtypep = VN_CAST(nodep, BasicDType)) bdtypep->generic(false);
@@ -5491,6 +5492,14 @@ void AstTypeTable::dump(std::ostream& str) const {
     // Note get newline from caller too.
 }
 void AstTypeTable::dumpJson(std::ostream& str) const { dumpJsonGen(str); }
+AstCDType* AstTypeTable::findAssocCursorDType(FileLine* fl) {
+    if (VL_UNLIKELY(!m_assocCursorp)) {
+        AstCDType* const newp = new AstCDType{fl, "VlAssocCursor"};
+        addTypesp(newp);
+        m_assocCursorp = newp;
+    }
+    return m_assocCursorp;
+}
 AstBasicDType* AstTypeTable::findBasicDType(FileLine* fl, VBasicDTypeKwd kwd) {
     // Because the detailed map doesn't update m_basicps, check the detailed
     // map for this same node. Also adds this new node to the detailed map
