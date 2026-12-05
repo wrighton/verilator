@@ -10345,13 +10345,11 @@ private:
         keySetp->addPinsp(new AstConst{fl, static_cast<uint32_t>(keyWidth)});
         keySetp->addPinsp(new AstConst{fl, static_cast<uint32_t>(origp->width())});
         keySetp->dtypeSetVoid();
-        // In new(), as the array's registration
-        AstBegin* const initp
-            = m_inlineInitBlockp
-                  ? m_inlineInitBlockp
-                  : newInitBlockp(VN_AS(m_memberMap.findMember(
-                                            getLeftmostVarModulep(nullptr, refp->varp()), "new"),
-                                        NodeFTask));
+        // With the array's registration, so that a copy of the object registers its own
+        AstBegin* const initp = m_inlineInitBlockp
+                                    ? m_inlineInitBlockp
+                                    : newInitBlockp(m_randSetups.getCreate(VN_AS(
+                                          getLeftmostVarModulep(nullptr, refp->varp()), Class)));
         addRegistrationStmt(keySetp->makeStmt(), initp);
         AstNodeExpr* const keyp = cloneTextp(VN_AS(selp->exprsp()->nextp(), NodeExpr));
         VNRelinker handle;
@@ -16008,7 +16006,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstStmtExpr* const stmtExprp = VN_CAST(stmtp, StmtExpr);
             if (!stmtExprp) continue;
             AstCMethodHard* const methodp = VN_CAST(stmtExprp->exprp(), CMethodHard);
-            if (!methodp || methodp->method() != VCMethod::RANDOMIZER_WRITE_VAR) continue;
+            if (!methodp) continue;
+            // A copy reads its own associative arrays
+            if (methodp->method() == VCMethod::RANDOMIZER_KEY_SET) {
+                updatep->addStmtsp(methodp->cloneTree(false)->makeStmt());
+                continue;
+            }
+            if (methodp->method() != VCMethod::RANDOMIZER_WRITE_VAR) continue;
 
             AstNodeVarRef* const varRefp = VN_AS(methodp->pinsp(), NodeVarRef);
             if (varRefp->varp()->lifetime().isStatic()) {
