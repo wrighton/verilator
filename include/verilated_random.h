@@ -734,6 +734,8 @@ class VlRandomizerState VL_NOT_FINAL {
         const char* filename = "";  // Of the constraint, for the debug output
         uint32_t linenum = 0;  // Of the constraint, for the debug output
         std::vector<DistBucket> buckets;  // Of nonzero mass, in item order
+        std::vector<std::string> varNames;  // The variables its term names, see distVarNames
+        bool varNamesFound = false;  // varNames found, see preferredGroups
     };
     std::vector<DistSite> m_dists;  // In setup order
     // The words of a value, see dist_bucket()
@@ -1312,15 +1314,20 @@ class VlRandomizerState VL_NOT_FINAL {
     // nextSolve() of a final solve after disable_soft_guarded()
     bool nextGuarded(VlRNGReseeds& rngr);
     // "(distinct ...)" expression per unique-constrained array, of the large groups only of
-    // nearly as many elements as values if fullOnly, but none of those listed in lazyp
-    std::vector<std::string> buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp,
-                                              bool fullOnly = false) const;
+    // nearly as many elements as values, and not in preferredp, if fullOnly, but none of those
+    // listed in lazyp
+    std::vector<std::string>
+    buildUniqueExprs(std::vector<std::pair<uint32_t, uint64_t>>* lazyp, bool fullOnly = false,
+                     const std::unordered_set<uint32_t>* preferredp = nullptr) const;
     bool uniqueNearlyFull(uint32_t key, uint64_t elements) const;
     bool refineUnique(std::vector<std::pair<uint32_t, uint64_t>>& lazyr, int round,
                       std::vector<std::string>& exprsr, VlSolverSession& sess,
                       bool& refinedr) const;
+    // The uniqueness groups whose values are not drawn, see preferredGroups
+    std::unordered_set<uint32_t> preferredGroups();
     // Pin the elements of each lazily solved uniqueness group, see drawUnique
     size_t drawUnique(VlRNG& rngr, const std::vector<std::pair<uint32_t, uint64_t>>& lazy,
+                      const std::unordered_set<uint32_t>& preferred,
                       std::vector<std::string>& exprsr) const;
     uint64_t solverBits() const;
     // Add constraints that the names of a variable registered under several have one value
@@ -2619,6 +2626,8 @@ public:
     // The variable a term of a solver reply names: of an element of a scalar array, or the
     // array of a (select ...), whose indices are appended, or the term itself
     std::string termVarName(const std::string& term, std::vector<std::string>& indices) const;
+    // The registered variables a dist's solver term names, each once per naming
+    std::vector<std::string> distVarNames(const std::string& target) const;
     void clearAll();  // Clear both constraints and variables
     // Have the next clearConstraints() unregister the fields of the objects in a class handle
     // array, registered after this: returns whether this is the first since clearConstraints()
