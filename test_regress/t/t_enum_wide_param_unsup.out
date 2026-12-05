@@ -1,0 +1,5 @@
+%Error-UNSUPPORTED: t/t_enum_wide_param_unsup.v:15:24: Unsupported: enum next/prev method on enum with > 64 bits in constant expression
+   15 |   localparam my_t P1 = P0.next();
+      |                        ^~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
