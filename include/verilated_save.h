@@ -317,6 +317,13 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssertContro
     return os;
 }
 
+// A loop's position is not state; a restored loop finds its next element by index
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssocCursor&) { return os; }
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssocCursor& rhs) {
+    rhs = VlAssocCursor{};
+    return os;
+}
+
 // Cached target pointers belong to the constructed model, not to the saved state.
 inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssertCtlTable&) {
     return os;
