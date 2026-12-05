@@ -8980,27 +8980,30 @@ public:
                 callps.push_back(callp);
             }
         });
-        // The writes of each string variable, as text is built in temporaries the calls read
+        // Constraint text is built in variables marked as holding it (see AstVar::solverText),
+        // which the calls read, not in variables of the design, whose strings, as one a
+        // constraint reads the length of, are kept. The writes of each text variable, by
+        // assignments, never by $sformat (asserted).
         std::unordered_map<const AstVar*, std::vector<AstNode*>> writersp;
         netlistp->foreach([&](AstNodeAssign* assignp) {
-            if (const AstNodeVarRef* const refp = VN_CAST(assignp->lhsp(), NodeVarRef)) {
+            const AstNodeVarRef* const refp = VN_CAST(assignp->lhsp(), NodeVarRef);
+            if (refp && refp->varp()->solverText()) {
                 writersp[refp->varp()].push_back(assignp->rhsp());
             }
         });
-        netlistp->foreach([&](AstSFormat* formatp) {
-            if (const AstNodeVarRef* const refp = VN_CAST(formatp->lhsp(), NodeVarRef)) {
-                writersp[refp->varp()].push_back(formatp->fmtp());
-            }
+        netlistp->foreach([&](const AstSFormat* formatp) {
+            const AstNodeVarRef* const refp = VN_CAST(formatp->lhsp(), NodeVarRef);
+            UASSERT_OBJ(!refp || !refp->varp()->solverText(), formatp,
+                        "Constraint text variable written by $sformat");
         });
-        // The string variables a text read reads, to protect the text they hold too. Text is
-        // built in variables, by assignments and $sformat, not returned by functions, so a
-        // function's result is not followed.
+        // The text variables a text read reads, to protect the text they hold too. Text is
+        // built in variables, not returned by functions, so a function's result is not
+        // followed.
         std::vector<const AstVar*> textVarps;
         std::unordered_set<const AstVar*> textVarSet;
         const auto addTextVars = [&](AstNode* nodep) {
             nodep->foreach([&](const AstNodeVarRef* refp) {
-                const AstBasicDType* const basicp = refp->varp()->basicp();
-                if (basicp && basicp->isString() && textVarSet.insert(refp->varp()).second) {
+                if (refp->varp()->solverText() && textVarSet.insert(refp->varp()).second) {
                     textVarps.push_back(refp->varp());
                 }
             });
