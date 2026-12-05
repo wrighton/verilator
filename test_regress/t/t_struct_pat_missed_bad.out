@@ -1,0 +1,22 @@
+%Error: t/t_struct_pat_missed_bad.v:16:22: Assignment pattern missed initializing elements: 'real' 'r'
+                                         : ... note: In instance 't'
+   16 |   localparam s_t P = '{a: 1};   
+      |                      ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_struct_pat_missed_bad.v:16:22: Assignment pattern missed initializing elements: 'string' 's'
+                                         : ... note: In instance 't'
+   16 |   localparam s_t P = '{a: 1};   
+      |                      ^~
+%Error: t/t_struct_pat_missed_bad.v:16:22: Assignment pattern missed initializing elements: 'int$[0:1]' 'ua'
+                                         : ... note: In instance 't'
+   16 |   localparam s_t P = '{a: 1};   
+      |                      ^~
+%Error: t/t_struct_pat_missed_bad.v:24:9: Assignment pattern missed initializing elements: 'real' 'r'
+                                        : ... note: In instance 't'
+   24 |     v = '{a: 1, s: "", ua: '{0, 0}};   
+      |         ^~
+%Error: t/t_struct_pat_missed_bad.v:37:9: Assignment pattern missed initializing elements: 'class Cls' 'c'
+                                        : ... note: In instance 't'
+   37 |     v = '{a: 1};   
+      |         ^~
+%Error: Exiting due to
