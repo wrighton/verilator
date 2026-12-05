@@ -806,6 +806,15 @@ class VlRandomizerState VL_NOT_FINAL {
     ArrayInfoMap m_arr_vars;  // Tracks each element in array structures for iteration
     // Arrays whose elements must be distinct grouped by unique constraint
     std::map<uint32_t, std::unordered_set<std::string>> m_uniqueArrays;
+    struct KeySet final {  // An associative array read, see key_set()
+        int keyWidth;
+        int valueWidth;
+        std::function<void()> record;  // Records the array's current elements
+    };
+    std::map<std::string, KeySet> m_keySets;  // By array, ordered for a deterministic solver text
+    // Associative arrays of integral elements, named in the constraints also when their
+    // rand_mode() is off, as then pinned (see emitDeclares)
+    std::unordered_set<std::string> m_pinnedArrays;
     // The values a hard constraint allows every element of an array, see uniqueDomainsUnsat
     struct UniqueDomain final {
         size_t constraint;  // Index of the constraint on the first element, for its warning
@@ -1302,6 +1311,7 @@ class VlRandomizerState VL_NOT_FINAL {
     static std::string aliasExpr(const std::string& name, const std::string& otherName);
     void emitDefines(std::ostream& os) const;
     void emitDeclares(std::ostream& os, bool pinCurrent) const;
+    void emitKeySets(std::ostream& os) const;  // Associative array reads, see key_set()
     void emitChainDefines(std::ostream& os) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
     // A flat solve's logic, variables and constraints, and randc exclusions
@@ -2000,6 +2010,10 @@ public:
             m_vars[name] = std::make_shared<
                 const VlRandomArrayVarTemplate<VlAssocArray<T_Key, T_Value, T_KeyLess>>>(
                 name, width, &var, dimension, randmodeIdx, keyWidths);
+            if (dimension == 1
+                && (std::is_integral<T_Value>::value || VlIsVlWide<T_Value>::value)) {
+                m_pinnedArrays.insert(name);
+            }
         }
         if (dimension > 0) {
             m_index = 0;
@@ -2049,6 +2063,19 @@ public:
     // solve time, so a container resized by the solver is handled correctly.
     void rand_unique(const std::string& name, const uint32_t key) {
         m_uniqueArrays[key].insert(name);
+    }
+    // Define, in each solve, '__Vrd_<name>' reading associative array 'var' named 'name', of
+    // elements of 'valueWidth' bits, by a key of 'keyWidth' bits, see emitKeySets(). Each solve
+    // first records its current elements, which may differ from those it was registered with.
+    template <typename T_Key, typename T_Value, typename T_KeyLess>
+    void key_set(VlAssocArray<T_Key, T_Value, T_KeyLess>& var, const std::string& name,
+                 int keyWidth, int valueWidth) {
+        VlAssocArray<T_Key, T_Value, T_KeyLess>* const varp = &var;
+        m_keySets[name] = KeySet{keyWidth, valueWidth, [this, varp, name]() {
+                                     m_index = 0;
+                                     clear_arr_table(name);
+                                     record_arr_table(*varp, name, 1, {}, {});
+                                 }};
     }
     // Start the values a hard constraint, registered next, allows every element of an array
     void unique_domain(const std::string& name, uint32_t width, bool isSigned) {
@@ -2992,6 +3019,7 @@ public:
     VL_RANDOMIZER_FORWARD(inline_vars_end)
     VL_RANDOMIZER_FORWARD(keep_prior)
     VL_RANDOMIZER_FORWARD(keep_solution)
+    VL_RANDOMIZER_FORWARD(key_set)
     VL_RANDOMIZER_FORWARD(markHeldLookup)
     VL_RANDOMIZER_FORWARD(markResized)
     VL_RANDOMIZER_FORWARD(modifyMembers)
