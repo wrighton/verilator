@@ -25,6 +25,8 @@ typedef struct {
   string s;
 } str_t;
 
+typedef struct {bit [7:0] sub[3];} arr_t;
+
 class Eq;
   outer_t items[6];
   rec_t want[2];
@@ -51,6 +53,49 @@ class StrStruct;
   str_t u;
   rand bit [1:0] k;
   constraint c {a[k] == u;}
+endclass
+
+// An integral array member of an element a random index selects, compared with an array
+class ArrMember;
+  arr_t items[4];
+  bit [7:0] want[3];
+  rand bit [1:0] idx;
+  constraint c {items[idx].sub == want;}
+endclass
+
+class ArrMemberNe;
+  arr_t items[4];
+  bit [7:0] want[3];
+  rand bit [1:0] idx;
+  constraint c {items[idx].sub != want;}
+endclass
+
+// Of a struct whose member has a default value of an assignment pattern
+typedef struct {bit [7:0] sub[3] = '{8'd4, 8'd5, 8'd6};} arr_init_t;
+
+class ArrMemberInit;
+  arr_init_t items[4];
+  bit [7:0] want[3];
+  rand bit [1:0] idx;
+  constraint c {items[idx].sub == want;}
+endclass
+
+// Of an array member of two dimensions
+typedef struct {bit [3:0] grid[2][2];} grid_t;
+
+class GridMember;
+  grid_t items[4];
+  bit [3:0] want[2][2];
+  rand bit [1:0] idx;
+  constraint c {items[idx].grid == want;}
+endclass
+
+// Of a random struct array, compared with a random array
+class RandArrMember;
+  rand arr_t items[4];
+  rand bit [7:0] want[3];
+  rand bit [1:0] idx;
+  constraint c {items[idx].sub == want;}
 endclass
 
 class Rows;
@@ -107,6 +152,55 @@ module t;
         ok = ne.randomize();
         `checkd(ok, 1);
         `checkd(ne.items[ne.idx].sub != ne.want, 1);
+      end
+    end
+    begin
+      automatic ArrMember am = new;
+      automatic ArrMemberNe amn = new;
+      foreach (am.items[i]) foreach (am.items[i].sub[j]) am.items[i].sub[j] = 8'(i * 10 + j);
+      am.want = am.items[2].sub;
+      repeat (20) begin
+        ok = am.randomize();
+        `checkd(ok, 1);
+        `checkd(am.idx, 2);
+      end
+      amn.items = am.items;
+      amn.want = am.want;
+      repeat (20) begin
+        ok = amn.randomize();
+        `checkd(ok, 1);
+        `checkd(amn.items[amn.idx].sub != amn.want, 1);
+      end
+    end
+    begin
+      automatic ArrMemberInit ami = new;
+      `checkd(ami.items[3].sub[1], 5);
+      foreach (ami.items[i]) ami.items[i].sub[0] = 8'(i);
+      ami.want = ami.items[2].sub;
+      repeat (20) begin
+        ok = ami.randomize();
+        `checkd(ok, 1);
+        `checkd(ami.idx, 2);
+      end
+    end
+    begin
+      automatic GridMember gm = new;
+      foreach (gm.items[i]) begin
+        foreach (gm.items[i].grid[j, k]) gm.items[i].grid[j][k] = 4'(i * 4 + j * 2 + k);
+      end
+      gm.want = gm.items[1].grid;
+      repeat (20) begin
+        ok = gm.randomize();
+        `checkd(ok, 1);
+        `checkd(gm.idx, 1);
+      end
+    end
+    begin
+      automatic RandArrMember ram = new;
+      repeat (20) begin
+        ok = ram.randomize();
+        `checkd(ok, 1);
+        `checkd(ram.items[ram.idx].sub == ram.want, 1);
       end
     end
     begin
