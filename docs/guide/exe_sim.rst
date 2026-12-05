@@ -236,7 +236,15 @@ Options:
    symbols (``-rdynamic``). Of an archive made by :vlopt:`--lib-create`, only
    the DPI export functions, listed in the :file:`lib<name>.dynamic.list` file
    beside it, are exported. The symbols of libraries given as ``-l<name>`` are
-   not exported; add ``-LDFLAGS -rdynamic`` to export all symbols.
+   not exported; add ``-LDFLAGS -rdynamic`` to export all symbols. The same
+   holds for an executable built with the CMake ``verilate()`` command, for
+   its own sources, the object and archive files it links by path, and the
+   library targets made by :vlopt:`--lib-create` it links directly: the
+   symbols of other library targets it links by name, or indirectly, are not
+   exported; configure with ``-DVERILATOR_LINKER_DYNAMIC_LIST=OFF`` to export
+   all symbols, as it does also without ``nm``. A model verilated into a
+   library target gets neither the export nor the dl library, which the
+   executable linking it must then provide.
 
 .. option:: +verilator+wno+unsatconstr+<value>
 

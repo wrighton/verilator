@@ -550,6 +550,12 @@ include directories and link to the SystemC libraries.
    Optional. Extra arguments to Verilator. Do not specify :vlopt:`--Mdir`
    or :vlopt:`--prefix` here; use DIRECTORY or PREFIX.
 
+An executable target Verilated with :vlopt:`--vpi` exports the functions a
+VPI library it loads at runtime may call, see
+:vlopt:`+verilator+vpi+\<library\>[:\<bootstrap\>]`. The cache variable
+VERILATOR_LINKER_DYNAMIC_LIST holds whether the linker takes a list of the
+symbols to export; set it OFF to export all symbols instead.
+
 
 SystemC Link in CMake
 ---------------------
