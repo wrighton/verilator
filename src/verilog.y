@@ -7615,15 +7615,17 @@ coverValueRangeList<nodeExprp>:  // IEEE: covergroup_range_list
         ;
 
 coverValueRange<nodeExprp>:  // IEEE: covergroup_value_range
-                expr                                    { $$ = $1; }
+        // As covergroup_value_range, of a bin or binsof intersect, which keep a plain range;
+        // a transition ignores one (COVERIGN)
+                cgexpr                                  { $$ = $1; }
         |       coverValueRangeNonExpr                  { $$ = $1; }
         ;
 
 coverValueRangeNonExpr<nodeExprp>:  // IEEE: covergroup_value_range excluding a single expression
-                '[' expr ':' expr ']'                   { $$ = new AstInsideRange{$1, $2, $4}; }
-        |       '[' expr yP_PLUSSLASHMINUS expr ']'
+                '[' cgexpr ':' cgexpr ']'               { $$ = new AstInsideRange{$1, $2, $4}; }
+        |       '[' cgexpr yP_PLUSSLASHMINUS cgexpr ']'
                         { $$ = nullptr; BBUNSUP($1, "Unsupported: +/- range"); DEL($2, $4); }
-        |       '[' expr yP_PLUSPCTMINUS expr ']'
+        |       '[' cgexpr yP_PLUSPCTMINUS cgexpr ']'
                         { $$ = nullptr; BBUNSUP($1, "Unsupported: +%- range"); DEL($2, $4); }
         ;
 
