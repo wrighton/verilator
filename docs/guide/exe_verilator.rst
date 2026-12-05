@@ -1783,11 +1783,13 @@ Summary:
 .. option:: --output-groups-size <bytes>
 
    With :vlopt:`--output-groups`, limits the size of each concatenated .cpp
-   file, including the generated headers it includes, to the given number
-   of bytes. Groups that would exceed the limit are split into more groups,
-   so more files than requested by :vlopt:`--output-groups` may be
+   file, including the generated headers every file includes, to the given
+   number of bytes. Groups that would exceed the limit are split into more
+   groups, so more files than requested by :vlopt:`--output-groups` may be
    created. A single .cpp file larger than the limit is compiled on its
-   own. This bounds the compiler memory usage when grouping large designs.
+   own. If those headers alone reach the limit, no files are concatenated,
+   which is reported. This bounds the compiler memory usage when grouping
+   large designs.
 
    Defaults to 536870912 (512 MB). Zero disables the limit.
 
