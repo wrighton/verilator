@@ -245,12 +245,13 @@ supports members, methods, class extend, and class parameters.
 
 A class declared in a module refers to the variables and tasks of the
 instance it is declared in. When such a class refers to them and the module
-is instantiated more than once, Verilator makes a copy of the module, and of
-the modules above it, for each instance, so the class's static members are
-then also per instance; otherwise one class serves all instances. A class
-declared in an interface is not copied, as a virtual interface may refer to
-any instance, so when the interface is instantiated more than once, the class
-may not refer to the interface's variables, or call its tasks that use them.
+is instantiated more than once, Verilator makes a copy of the module, and
+of the modules above it, for each instance, so the class's static members
+are then also per instance; otherwise one class serves all instances. A
+class declared in an interface is not copied, as a virtual interface may
+refer to any instance, so when the interface is instantiated more than
+once, the class may not refer to the interface's variables, or call its
+tasks that use them.
 
 
 Dotted cross-hierarchy references
@@ -359,8 +360,8 @@ value.
 
 Tristate drivers are not supported inside functions and tasks; an inout
 there will be considered a two-state variable that is read and written
-instead of a four-state variable. Likewise, a z procedurally assigned to
-an element of an unpacked array, queue, or structure, or to a member of a
+instead of a four-state variable. Likewise, a z procedurally assigned to an
+element of an unpacked array, queue, or structure, or to a member of a
 class object, is stored as a two-state value, the same as an x.
 
 An input port of net kind that is driven inside its module, by a continuous
@@ -443,37 +444,37 @@ instance connects every bit of it to a bit of an inout port carried
 unchanged, as the domain would see only the drive state within the port's
 module. Such a port behaves as without force domains: it can read as high
 impedance while a driven value reaches it, a forced input port can compare
-equal to high impedance, and a force of such an inout port, or a read of such
-a forced input port, that cannot be represented that way is unsupported. A
-bit is carried through continuous assignments without a strength, buf gates
-included, to a net or four-state variable of the module, a constant select of
-it wholly in range, or a concatenation of those; through output, input and
-inout connections; and through hierarchical references read in those. It may
-pass constant selects, concatenations, replications, extensions, streaming
-concatenations, and conditionals whose arms both carry it (Verilator does not
-model the x an unknown condition gives there, IEEE 1800-2023 11.4.11). A
-variable that is pulled, aliased, writable public (``public_flat_rw``), or
-written otherwise, including by a procedural block, a hierarchical
-reference, or another instance's inout connection whose port is driven or
-written in its module, directly or through its own instances, or forced,
-carries nothing further on the bits so written, as does any other construct;
-a port forced only through hierarchical references does not so count for the
-connections of other instances of its module, as the force may name only
-one of them.
-An inout connection writes the bits of its actual when that is a variable, a
-constant select of one or a concatenation of those, and the whole of each
+equal to high impedance, and a force of such an inout port, or a read of
+such a forced input port, that cannot be represented that way is
+unsupported. A bit is carried through continuous assignments without a
+strength, buf gates included, to a net or four-state variable of the
+module, a constant select of it wholly in range, or a concatenation of
+those; through output, input and inout connections; and through
+hierarchical references read in those. It may pass constant selects,
+concatenations, replications, extensions, streaming concatenations, and
+conditionals whose arms both carry it (Verilator does not model the x an
+unknown condition gives there, IEEE 1800-2023 11.4.11). A variable that is
+pulled, aliased, writable public (``public_flat_rw``), or written
+otherwise, including by a procedural block, a hierarchical reference, or
+another instance's inout connection whose port is driven or written in its
+module, directly or through its own instances, or forced, carries nothing
+further on the bits so written, as does any other construct; a port forced
+only through hierarchical references does not so count for the connections
+of other instances of its module, as the force may name only one of them.
+An inout connection writes the bits of its actual when that is a variable,
+a constant select of one or a concatenation of those, and the whole of each
 variable it names otherwise; and a driven port counts as driving its whole
 actual, whichever bits it drives. A forced variable or input port carries
 nothing further either, as it is assumed to hold its forced value, while a
 forced inout port still carries, as it resolves its force with its other
-drivers. Forces are known only per variable of a module, not per instance or
-over time, so this holds whenever and wherever the variable is forced: a port
-fed through a variable or input port that some force names keeps its force
-domain in every instance of the module, before the force runs, after its
-release, and in instances never forced, and a port fed through a forced inout
-port stays out of a force domain while it is forced. The search does bounded
-work, past which ports stay eligible, as do ports with any instance that is
-unconnected or does not carry every bit.
+drivers. Forces are known only per variable of a module, not per instance
+or over time, so this holds whenever and wherever the variable is forced: a
+port fed through a variable or input port that some force names keeps its
+force domain in every instance of the module, before the force runs, after
+its release, and in instances never forced, and a port fed through a forced
+inout port stays out of a force domain while it is forced. The search does
+bounded work, past which ports stay eligible, as do ports with any instance
+that is unconnected or does not carry every bit.
 
 A forced net with a pull reads its pull, not high impedance, on its
 undriven bits while it is not forced (IEEE 1800-2023 6.6.5, 28.10).
