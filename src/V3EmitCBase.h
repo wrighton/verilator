@@ -26,6 +26,8 @@
 
 #include <cmath>
 #include <cstdarg>
+#include <unordered_map>
+#include <unordered_set>
 
 //######################################################################
 // Set user4p in all CFunc, Var, and coverage declarations to point to the
@@ -150,6 +152,48 @@ public:
         const string guard = "VL_FWD_" + className;
         return "#ifndef " + guard + "\n#define " + guard + "\nclass " + className + ";\n#endif\n";
     }
+
+    // The module whose header declares class or class package 'modp', or nullptr if neither
+    static const AstNodeModule* classHeaderp(const AstNodeModule* modp);
+    // Add to 'headersr' the class headers of the classes a value of 'dtypep' holds, through
+    // containers and structs. 'doner' holds the data types already visited.
+    static void addHeldClassHeaders(const AstNodeDType* dtypep,
+                                    std::unordered_set<const AstNodeModule*>& headersr,
+                                    std::unordered_set<const AstNodeDType*>& doner);
+};
+
+//######################################################################
+// Class header includes. The symbol table header includes no class header, as a design may have
+// very many classes, so code includes those of the classes it uses (see
+// EmitCUtil::classHeaderp), and of the classes those hold or extend, whose complete types the
+// classes' inline copy constructors and destructors need.
+
+class EmitCClassIncludes final {
+    // Class headers each class header needs, see needs()
+    std::unordered_map<const AstNodeModule*, std::vector<const AstNodeModule*>> m_needs;
+    // The class header of each class and class package, by name, built by needs()
+    std::unordered_map<std::string, const AstNodeModule*> m_headerByName;
+
+    const std::vector<const AstNodeModule*>& needs(const AstNodeModule* headerp);
+
+public:
+    // The class headers the given class header needs, which computeAll() computed
+    const std::vector<const AstNodeModule*>& neededBy(const AstNodeModule* headerp) const {
+        const auto it = m_needs.find(headerp);
+        UASSERT_OBJ(it != m_needs.end(), headerp, "Class header needs not computed");
+        return it->second;
+    }
+    // Compute what every class header needs, so neededBy() can be used, also in parallel
+    void computeAll();
+    // The '#include' lines of the given class headers and those they need, but for those in
+    // 'includedr', the headers already included, which gains them. Only uses neededBy().
+    std::string includesNotIn(const std::vector<const AstNodeModule*>& headers,
+                              std::unordered_set<const AstNodeModule*>& includedr) const;
+    // The given class headers and those they need
+    std::unordered_set<const AstNodeModule*>
+    closure(std::unordered_set<const AstNodeModule*> headers);
+    // The '#include' lines, sorted, of closure()
+    std::string includes(const std::unordered_set<const AstNodeModule*>& headers);
 };
 
 //######################################################################
@@ -184,18 +228,19 @@ public:
         struct Stmt final {
             std::string m_text;  // Statement text
             size_t m_cost;  // Cost of statement, for splitting
+            std::vector<const AstNodeModule*> m_classps;  // Class headers the statement needs
         };
 
     private:
         std::vector<Stmt> m_stmts;  // Statements
 
     public:
-        // Add a statement
-        void add(const std::string& stmt) {
+        // Add a statement, which needs the class headers 'classps'
+        void add(const std::string& stmt, std::vector<const AstNodeModule*> classps = {}) {
             const size_t cost = stmt.empty() || VString::startsWith(stmt, "//")
                                     ? 0  // Blanks and comments are free
                                     : AstNode::INSTR_COUNT_CTOR_DTOR;
-            m_stmts.push_back({stmt, cost});
+            m_stmts.push_back({stmt, cost, std::move(classps)});
         }
         size_t size() const { return m_stmts.size(); }
         const Stmt& operator[](size_t i) const { return m_stmts[i]; }
@@ -385,6 +430,23 @@ public:
     // Name of the instance member for the given scope
     static std::string instName(const AstScope* scopep) {
         return "vlInst." + VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+    }
+    // Whether the symbol table holds instances of the given module by pointer, so it needs
+    // only a declaration of the module's class. Class packages are held so, as there may be
+    // many, each with a class whose header the symbol table then need not include; but not with
+    // run time model descriptors, which locate variables by offset from the symbol table.
+    static bool instByPointer(const AstNodeModule* modp) {
+        return VN_IS(modp, ClassPackage) && !v3Global.opt.rtmd();
+    }
+    // The instance of the given scope, through symbol table pointer 'symsp' ("" for 'this')
+    static std::string instRef(const AstScope* scopep, const std::string& symsp = "vlSymsp->") {
+        if (instByPointer(scopep->modp())) return "(*" + symsp + instName(scopep) + ")";
+        return symsp + instName(scopep);
+    }
+    // Pointer to the instance of the given scope, through symbol table pointer 'vlSymsp'
+    static std::string instPtr(const AstScope* scopep) {
+        if (instByPointer(scopep->modp())) return "vlSymsp->" + instName(scopep);
+        return "&vlSymsp->" + instName(scopep);
     }
     // Argument list; if 'cpp', C++ rather than a C header
     string cFuncArgs(const AstCFunc* nodep, bool cpp = true);

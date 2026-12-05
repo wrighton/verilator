@@ -20,14 +20,17 @@
 #include "config_build.h"
 #include "verilatedos.h"
 
+class AstCExpr;
 class AstNodeDType;
+class AstNodeExpr;
 
 //============================================================================
 
 class V3Common final {
 public:
     static void commonAll() VL_MT_DISABLED;
-    static string makeToStringCall(AstNodeDType* nodep, const std::string& lhs);
+    // Expression converting 'lhsp', of type 'dtypep', to a string
+    static AstCExpr* newToStringCall(AstNodeDType* dtypep, AstNodeExpr* lhsp);
 };
 
 #endif  // Guard

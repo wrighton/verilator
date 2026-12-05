@@ -20,6 +20,8 @@
 
 #include "V3Task.h"
 
+#include <algorithm>
+
 //######################################################################
 // EmitCParentModule implementation
 
@@ -43,6 +45,141 @@ EmitCParentModule::EmitCParentModule() {
     for (AstNode* const modp : v3Global.rootp()->modulespList()) {
         setAll(VN_AS(modp, NodeModule));
     }
+}
+
+//######################################################################
+// EmitCUtil implementation
+
+const AstNodeModule* EmitCUtil::classHeaderp(const AstNodeModule* modp) {
+    if (VN_IS(modp, ClassPackage)) return modp;
+    const AstClass* const classp = VN_CAST(modp, Class);
+    if (!classp) return nullptr;
+    if (const AstNodeModule* const packagep = classp->classOrPackagep()) return packagep;
+    return classp;
+}
+
+void EmitCUtil::addHeldClassHeaders(const AstNodeDType* dtypep,
+                                    std::unordered_set<const AstNodeModule*>& headersr,
+                                    std::unordered_set<const AstNodeDType*>& doner) {
+    if (!dtypep) return;
+    dtypep = dtypep->skipRefp();
+    if (!doner.insert(dtypep).second) return;
+    if (const AstClassRefDType* const refp = VN_CAST(dtypep, ClassRefDType)) {
+        headersr.insert(classHeaderp(refp->classp()));
+    } else if (const AstNodeUOrStructDType* const sdtypep = VN_CAST(dtypep, NodeUOrStructDType)) {
+        if (sdtypep->classOrPackagep()) {
+            if (const AstNodeModule* const headerp = classHeaderp(sdtypep->classOrPackagep())) {
+                headersr.insert(headerp);
+            }
+        }
+        for (const AstMemberDType* const itemp : sdtypep->memberspList()) {
+            addHeldClassHeaders(itemp->subDTypep(), headersr, doner);
+        }
+    } else if (const AstAssocArrayDType* const adtypep = VN_CAST(dtypep, AssocArrayDType)) {
+        addHeldClassHeaders(adtypep->keyDTypep(), headersr, doner);
+        addHeldClassHeaders(adtypep->subDTypep(), headersr, doner);
+    } else {
+        addHeldClassHeaders(dtypep->subDTypep(), headersr, doner);
+    }
+}
+
+//######################################################################
+// EmitCClassIncludes implementation
+
+const std::vector<const AstNodeModule*>& EmitCClassIncludes::needs(const AstNodeModule* headerp) {
+    // With --lint-only there are no uses, but neither output files that include headers
+    UASSERT_OBJ(v3Global.classUsesDone() || v3Global.opt.lintOnly(), headerp,
+                "Class header includes read before V3CUse");
+    const auto pair = m_needs.emplace(headerp, std::vector<const AstNodeModule*>{});
+    std::vector<const AstNodeModule*>& needs = pair.first->second;
+    if (!pair.second) return needs;
+    if (m_headerByName.empty()) {
+        for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+            if (const AstNodeModule* const classHeaderp = EmitCUtil::classHeaderp(modp)) {
+                m_headerByName.emplace(modp->name(), classHeaderp);
+            }
+        }
+    }
+    std::unordered_set<const AstNodeModule*> found;
+    std::unordered_set<const AstNodeDType*> doneDTypes;
+    const AstClassPackage* const packagep = VN_CAST(headerp, ClassPackage);
+    const AstNodeModule* const classp = packagep ? packagep->classp() : nullptr;
+    for (const AstNodeModule* const modp : {headerp, classp}) {
+        if (!modp) continue;
+        for (const AstNode* const nodep : modp->stmtspList()) {
+            // Members, and the structs the header declares
+            if (VN_IS(nodep, Var) || VN_IS(nodep, Typedef)) {
+                EmitCUtil::addHeldClassHeaders(nodep->dtypep(), found, doneDTypes);
+            }
+            // The class headers the header includes itself (see V3CUse), as for the types of
+            // the arguments and locals of its functions
+            const AstCUse* const usep = VN_CAST(nodep, CUse);
+            if (usep && usep->useType().containsAny(VUseType::INT_INCLUDE)) {
+                const auto it = m_headerByName.find(usep->name());
+                if (it != m_headerByName.end()) found.insert(it->second);
+            }
+        }
+        if (const AstClass* const cp = VN_CAST(modp, Class)) {
+            for (const AstClassExtends* const extp : cp->extendspList()) {
+                found.insert(EmitCUtil::classHeaderp(extp->classp()));
+            }
+        }
+    }
+    found.erase(headerp);
+    needs.assign(found.begin(), found.end());
+    return needs;
+}
+
+void EmitCClassIncludes::computeAll() {
+    for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (EmitCUtil::classHeaderp(modp) == modp) needs(modp);
+    }
+}
+
+std::string
+EmitCClassIncludes::includesNotIn(const std::vector<const AstNodeModule*>& headers,
+                                  std::unordered_set<const AstNodeModule*>& includedr) const {
+    std::vector<const AstNodeModule*> todo;
+    std::vector<std::string> names;
+    for (const AstNodeModule* const headerp : headers) {
+        if (includedr.insert(headerp).second) todo.push_back(headerp);
+    }
+    while (!todo.empty()) {
+        const AstNodeModule* const headerp = todo.back();
+        todo.pop_back();
+        names.emplace_back(EmitCUtil::prefixNameProtect(headerp));
+        for (const AstNodeModule* const needp : neededBy(headerp)) {
+            if (includedr.insert(needp).second) todo.push_back(needp);
+        }
+    }
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (const std::string& name : names) text += "#include \"" + name + ".h\"\n";
+    return text;
+}
+
+std::unordered_set<const AstNodeModule*>
+EmitCClassIncludes::closure(std::unordered_set<const AstNodeModule*> headers) {
+    std::vector<const AstNodeModule*> todo{headers.begin(), headers.end()};
+    while (!todo.empty()) {
+        const AstNodeModule* const headerp = todo.back();
+        todo.pop_back();
+        for (const AstNodeModule* const needp : needs(headerp)) {
+            if (headers.insert(needp).second) todo.push_back(needp);
+        }
+    }
+    return headers;
+}
+
+std::string EmitCClassIncludes::includes(const std::unordered_set<const AstNodeModule*>& headers) {
+    std::vector<std::string> names;
+    for (const AstNodeModule* const headerp : closure(headers)) {
+        names.emplace_back(EmitCUtil::prefixNameProtect(headerp));
+    }
+    std::sort(names.begin(), names.end());
+    std::string text;
+    for (const std::string& name : names) text += "#include \"" + name + ".h\"\n";
+    return text;
 }
 
 //######################################################################
@@ -283,6 +420,7 @@ std::string EmitCBaseVisitorConst::emitSplitTextStmts(TextStmts& stmts, const st
                                                       const char* descriptionp,
                                                       const std::function<void()>& emitHeader) {
     const auto subFuncName = [&](size_t n) { return prefix + "__" + std::to_string(n); };
+    EmitCClassIncludes classIncludes;
     size_t nSubFunctions = 0;
     std::string funcName;  // Name of last sub-function, which is the root at the end
     // After the first level, statement 'j' is a call to sub-function 'calleeBase + j'
@@ -310,6 +448,11 @@ std::string EmitCBaseVisitorConst::emitSplitTextStmts(TextStmts& stmts, const st
             openNewOutputSourceFile(funcName, true, support, descriptionp);
             // Emit header
             emitHeader();
+            std::unordered_set<const AstNodeModule*> classps;
+            for (size_t j = splitStart; j < splitEnd; ++j) {
+                classps.insert(stmts[j].m_classps.begin(), stmts[j].m_classps.end());
+            }
+            puts(classIncludes.includes(classps));
             // Declare called sub-functions
             if (callsSubFuncs) {
                 puts("\n");
