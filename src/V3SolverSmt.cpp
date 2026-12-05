@@ -8497,6 +8497,69 @@ private:
         nodep->user1(false);
         return editFormat(nodep);
     }
+    // Whether dtypep is an unpacked struct whose members, and those of the unpacked structs it
+    // holds, are all random integral values, which the solver has variables for. A member leaf
+    // gets no enum domain or randc cycle history, so it is not of an enum or randc.
+    static bool isMemberwiseStructDType(const AstNodeDType* dtypep) {
+        const AstStructDType* const structp = VN_CAST(dtypep->skipRefp(), StructDType);
+        if (!structp || structp->packed()) return false;
+        for (const AstMemberDType* memberp = structp->membersp(); memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            const AstNodeDType* const subDTypep = memberp->subDTypep()->skipRefp();
+            const bool isEnum = VN_IS(memberp->subDTypep()->skipRefToEnump(), EnumDType);
+            const bool isPlainLeaf = subDTypep->isIntegralOrPacked() && !isEnum;
+            if (!memberp->rand().isRand() || memberp->rand().isRandC()
+                || (!isPlainLeaf && !isMemberwiseStructDType(subDTypep))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Whether exprp, a struct compared member by member, reads a variable, its members, and
+    // elements at indices that are not random, which reading each member repeats
+    static bool isMemberwiseOperand(const AstNodeExpr* exprp) {
+        if (const AstArraySel* const selp = VN_CAST(exprp, ArraySel)) {
+            return !selp->bitp()->user1() && selp->bitp()->isPure()
+                   && isMemberwiseOperand(selp->fromp());
+        }
+        if (const AstStructSel* const selp = VN_CAST(exprp, StructSel)) {
+            return selp->memberp()->rand().isRandomizable() && isMemberwiseOperand(selp->fromp());
+        }
+        // The solver may still write a static property not randomized
+        const AstVarRef* const refp = VN_CAST(exprp, VarRef);
+        return refp && !(refp->user1() && refp->varp()->lifetime().isStatic());
+    }
+    // Unpacked structs are equal when all their members are (IEEE 1800-2023 11.2.2): as the
+    // solver has no variable for a whole struct, compare its members one by one
+    void lowerStructEq(AstNodeBiop* const nodep) {
+        FileLine* const fl = nodep->fileline();
+        const bool eq = VN_IS(nodep, Eq);
+        AstNodeExpr* const lhsp = nodep->lhsp();
+        AstNodeExpr* const rhsp = nodep->rhsp();
+        std::vector<AstNodeExpr*> termps;
+        for (AstMemberDType* memberp = VN_AS(lhsp->dtypep()->skipRefp(), StructDType)->membersp();
+             memberp; memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            AstStructSel* const lselp = new AstStructSel{fl, lhsp->cloneTreePure(false), memberp};
+            lselp->user1(lhsp->user1());
+            AstStructSel* const rselp = new AstStructSel{fl, rhsp->cloneTreePure(false), memberp};
+            rselp->user1(rhsp->user1());
+            AstNodeBiop* const termp = eq ? static_cast<AstNodeBiop*>(new AstEq{fl, lselp, rselp})
+                                          : new AstNeq{fl, lselp, rselp};
+            termp->user1(lselp->user1() || rselp->user1());
+            termps.push_back(termp);
+        }
+        AstNodeExpr* const newp = eq ? newBalancedp<AstLogAnd>(fl, termps, 0, termps.size())
+                                     : newBalancedp<AstLogOr>(fl, termps, 0, termps.size());
+        newp->foreach([](AstNodeExpr* const exprp) {
+            if (VN_IS(exprp, LogAnd) || VN_IS(exprp, LogOr)) {
+                exprp->dtypeSetBit();
+                exprp->user1(true);
+            }
+        });
+        nodep->replaceWith(newp);
+        VL_DO_DANGLING(pushDeletep(nodep), nodep);
+        iterate(newp);
+    }
     // Fixed-size unpacked arrays are equal when all their elements are
     // (IEEE 1800-2023 7.4.6, 11.2.2). Their solver arrays also have elements outside the
     // declared range, which are free, so an SMT array disequality could hold with every element
@@ -8507,6 +8570,11 @@ private:
         if (editHandleCallCompare(nodep)) return;
         if (editOneHotCount(nodep)) return;
         if (editFormat(nodep)) return;
+        if (isMemberwiseStructDType(nodep->lhsp()->dtypep()) && isMemberwiseOperand(nodep->lhsp())
+            && isMemberwiseOperand(nodep->rhsp())) {
+            lowerStructEq(nodep);
+            return;
+        }
         if (stripReversingCvts(nodep)) {
             lowerStateRowEq(nodep);
             return;
@@ -9847,14 +9915,54 @@ private:
         }
         UASSERT_OBJ(aggregateSelp, nodep, "Struct array projection without an aggregate element");
         AstNodeExpr* const defaultp = newIndexedDefaultp(nodep, aggregateSelp);
-        // An unpacked array member of integral elements is an SMT array, so is its default
+        // An unpacked array member of integral elements is an SMT array of a random struct
+        // array, so is its default. Of a struct array not randomized, it is the concatenation of
+        // its values, see getConstFormat, so is its default.
         AstConsArray* const consp = VN_CAST(defaultp, ConsArray);
         if (consp && hasSmtArrayLeaf(consp->dtypep())) {
-            AstNodeExpr* const arrayp = newConsArrayFormatp(consp);
+            AstNodeExpr* arrayp;
+            if (!arraySelFromp(aggregateSelp)->user1()) {
+                std::string bits;
+                if (!addConsArrayBits(consp, bits)) {
+                    unsupportedAtRuntime(nodep, "Unsupported: Randomized index into a non-random "
+                                                "array selecting a member of a non-constant "
+                                                "default value");
+                }
+                arrayp = new AstSFormatF{consp->fileline(), "#b" + bits, false, nullptr};
+            } else {
+                arrayp = newConsArrayFormatp(consp);
+            }
             VL_DO_DANGLING(consp->deleteTree(), consp);
             return arrayp;
         }
         return VN_AS(iterateSubtreeReturnEdits(defaultp), NodeExpr);
+    }
+    // Add to bits the binary digits of the values of constant unpacked array consp, of its
+    // elements from its left bound, as getConstFormat concatenates them. False if one is not a
+    // constant, as a member default that is not a constant expression (IEEE 1800-2023 7.2.2),
+    // which adds zeros.
+    static bool addConsArrayBits(const AstConsArray* consp, std::string& bits) {
+        bool constant = true;
+        const AstUnpackArrayDType* const adtypep
+            = VN_AS(consp->dtypep()->skipRefp(), UnpackArrayDType);
+        const int elements = adtypep->elementsConst();
+        for (int i = 0; i < elements; ++i) {
+            const int offset = adtypep->declRange().ascending() ? i : elements - 1 - i;
+            const AstNodeExpr* valuep = consp->defaultp();
+            for (const AstConsArrayItem* itemp = consp->itemsp(); itemp;
+                 itemp = VN_AS(itemp->nextp(), ConsArrayItem)) {
+                if (itemp->index() == static_cast<uint64_t>(offset)) valuep = itemp->valuep();
+            }
+            if (const AstConsArray* const subp = VN_CAST(valuep, ConsArray)) {
+                constant &= addConsArrayBits(subp, bits);
+            } else if (const AstConst* const constp = VN_CAST(valuep, Const)) {
+                bits += constp->num().displayed(constp->fileline(), "%b");
+            } else {
+                bits.append(valuep->width(), '0');
+                constant = false;
+            }
+        }
+        return constant;
     }
     // Whether integral element select 'nodep' reads a fixed-size unpacked array member of a
     // struct array element chosen by a random index, which is lowered with the element select,
