@@ -385,6 +385,7 @@ module t (/*AUTOARG*/
     sum = sub.f(sum);
     $display("[%0t] sum = %d", $time, sum);
     $display("a?= %d", $c(1) ? $c32(20) : $c32(30));
+    if (sum inside {[20 +/- 2]}) $display("tolerance");
 
     $c(";");
     $display("%d", $c("0"));
