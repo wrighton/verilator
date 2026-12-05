@@ -13,4 +13,6 @@ endclass
 module t;
   // Bad: parameter values for a typedef in a parameterized class
   C#(bit)::U #(int) x;
+  // Bad: parameter values for a type parameter of a parameterized class
+  C#(bit)::T #(int) y;
 endmodule
