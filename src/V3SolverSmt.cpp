@@ -138,6 +138,43 @@ static void deleteUnformatted(AstNodeExpr* nodep) {
     s_unformattedDeleter.pushDeletep(new AstSFormatF{nodep->fileline(), "", false, nodep});
 }
 
+// Add to leafpsr the integral values of valuep, an integral value or an unpacked array or
+// struct of them: the elements of an array from its left bound, the members of a struct in
+// their order, which an equality of such values compares in turn (IEEE 1800-2023 7.4.6,
+// 11.2.2). False if it holds a value of another kind, or is not pure, as a read through a
+// handle that may be null is, which reading each value would repeat. Takes valuep.
+static bool addUnpackedLeaves(AstNodeExpr* valuep, std::vector<AstNodeExpr*>& leafpsr) {
+    const AstNodeDType* const dtypep = valuep->dtypep()->skipRefp();
+    if (dtypep->isIntegralOrPacked()) {
+        leafpsr.push_back(valuep);
+        return true;
+    }
+    if (!valuep->isPure()) {
+        VL_DO_DANGLING(deleteUnformatted(valuep), valuep);
+        return false;
+    }
+    FileLine* const fl = valuep->fileline();
+    bool ok = true;
+    if (const AstUnpackArrayDType* const arrayp = VN_CAST(dtypep, UnpackArrayDType)) {
+        const int elements = arrayp->elementsConst();
+        for (int i = 0; ok && i < elements; ++i) {
+            const int offset = arrayp->declRange().ascending() ? i : elements - 1 - i;
+            ok = addUnpackedLeaves(new AstArraySel{fl, valuep->cloneTreePure(false), offset},
+                                   leafpsr);
+        }
+    } else if (const AstStructDType* const structp = VN_CAST(dtypep, StructDType)) {
+        for (AstMemberDType* memberp = structp->membersp(); ok && memberp;
+             memberp = VN_AS(memberp->nextp(), MemberDType)) {
+            ok = addUnpackedLeaves(new AstStructSel{fl, valuep->cloneTreePure(false), memberp},
+                                   leafpsr);
+        }
+    } else {
+        ok = false;
+    }
+    VL_DO_DANGLING(deleteUnformatted(valuep), valuep);
+    return ok;
+}
+
 // SMT constant with the value of nodep
 static AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
     // A value of a class that is not trivially copyable, as an array of class handles a random
@@ -148,6 +185,29 @@ static AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
         FileLine* const fl = nodep->fileline();
         VL_DO_DANGLING(deleteUnformatted(nodep), nodep);
         return new AstSFormatF{fl, "#x", false, nullptr};
+    }
+    // An unpacked array or struct of integral values, as an element of an array of them a random
+    // index selects that a comparison reads, is the concatenation of its values, which compares
+    // equal exactly when they do, not its object passed as a variadic argument
+    const AstNodeDType* const dtypep = nodep->dtypep()->skipRefp();
+    if (!dtypep->isIntegralOrPacked()
+        && (VN_IS(dtypep, UnpackArrayDType) || VN_IS(dtypep, StructDType))) {
+        FileLine* const fl = nodep->fileline();
+        std::vector<AstNodeExpr*> leafps;
+        if (!addUnpackedLeaves(nodep, leafps)) {
+            for (AstNodeExpr* const leafp : leafps) {
+                VL_DO_DANGLING(deleteUnformatted(leafp), leafp);
+            }
+            return new AstSFormatF{fl, "#x", false, nullptr};
+        }
+        std::string text = "#b";
+        AstNodeExpr* argsp = nullptr;
+        for (AstNodeExpr* const leafp : leafps) {
+            checkTwoState(leafp);
+            text += "%b";
+            argsp = AstNode::addNext(argsp, leafp);
+        }
+        return new AstSFormatF{fl, text, false, argsp};
     }
     // Constraints support only 2-state values (IEEE 1800-2023 18.3): an x or z written in
     // one, also by a 4-state parameter, is an error. As a computable value is formatted
