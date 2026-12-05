@@ -1,0 +1,81 @@
+%Warning-ASYNCABORT: t/t_property_eventually_context_unsup.v:27:41: Asynchronous 'reject_on' evaluated only at the clock ticks of its property, as 'sync_reject_on' (IEEE 1800-2023 16.12.14).
+                                                                  : ... note: In instance 't'
+                                                                  : ... Later asynchronous aborts are evaluated the same way, and not reported.
+   27 |   assert property (@(posedge clk) a |-> reject_on (r) (s_eventually b));
+      |                                         ^~~~~~~~~
+                     ... For warning description see https://verilator.org/warn/ASYNCABORT?v=latest
+                     ... Use "/* verilator lint_off ASYNCABORT */" and lint_on around source to disable this message.
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:31:36: Unsupported: 's_eventually' in complex property expression
+                                                                 : ... note: In instance 't'
+   31 |   assert property (@(posedge clk) (s_eventually b) or c);
+      |                                    ^~~~~~~~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:40:36: Unsupported: 's_eventually' in complex property expression
+                                                                 : ... note: In instance 't'
+   40 |   assert property (@(posedge clk) (s_eventually b) or (s_eventually b));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:40:56: Unsupported: 's_eventually' in complex property expression
+                                                                 : ... note: In instance 't'
+   40 |   assert property (@(posedge clk) (s_eventually b) or (s_eventually b));
+      |                                                        ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:28:42: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   28 |   assert property (@(posedge clk) a iff (s_eventually b));
+      |                                          ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:36:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   36 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually c));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:36:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   36 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually c));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:37:41: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   37 |   assert property (@(posedge clk) not ((s_eventually b) iff (s_eventually c)));
+      |                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:37:62: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   37 |   assert property (@(posedge clk) not ((s_eventually b) iff (s_eventually c)));
+      |                                                              ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:38:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   38 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually b));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:38:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   38 |   assert property (@(posedge clk) (s_eventually b) iff (s_eventually b));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:39:36: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   39 |   assert property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                    ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:39:57: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   39 |   assert property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                                         ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:43:35: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   43 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c)) ++passes;
+      |                                   ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:43:56: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   43 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c)) ++passes;
+      |                                                        ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:55:35: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   55 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                   ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:55:56: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   55 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c));
+      |                                                        ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:56:35: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   56 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c)) begin
+      |                                   ^~~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_eventually_context_unsup.v:56:56: Unsupported: 's_eventually' as an operand of this property expression.
+                                                                 : ... note: In instance 't'
+   56 |   cover property (@(posedge clk) (s_eventually b) and (s_eventually c)) begin
+      |                                                        ^~~~~~~~~~~~
+%Error: Exiting due to
