@@ -31,4 +31,13 @@ randomize=0
 %Warning: t/t_constraint_value_cond_null.v:170: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 %Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:171: Unsatisfied constraint: 'constraint c_index_select {x == ((\q%d [qi].v > 3) ? y : 7'd5);}'
 %Warning: t/t_constraint_value_cond_null.v:172: randomize() constraint reads 'o%d.arr', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:190: randomize() constraint reads 'o.s', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:191: randomize() constraint reads 'o.s', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:192: randomize() constraint reads 'o.s.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:193: randomize() constraint reads 'o.s.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:194: Unsatisfied constraint: 'constraint c_elem {x == ((s[1].h.v > 3) ? y : 7'd4);}'
+%Warning: t/t_constraint_value_cond_null.v:206: randomize() constraint reads 'bvand.ite.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:207: randomize() constraint reads 'bvand.ite.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:208: randomize() constraint reads 'vlSelf.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:209: randomize() constraint reads 'vlSelf.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 *-* All Finished *-*
