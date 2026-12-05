@@ -17,11 +17,14 @@ if not test.have_solver:
 test.compile()
 
 if test.vlt_all:
-    # Each draw is evaluated in place, none is lifted ahead of the other draws, and none below
-    # a constant count of up to 2^32 is a call
+    # The draws are evaluated in order, so none is left among the arguments of a constraint;
+    # a 128-bit draw is only in the branch taking it, and none below a constant count of up to
+    # 2^32 is a call
     for filename in test.glob_some(test.obj_dir + "/" + test.vm_prefix + "*Classes*.cpp"):
-        test.file_grep_not(filename, r'__Vlef(Cond|Expr)')
+        test.file_grep_not(filename, r'(?s)constraint\.\w+\([^;]*VL_RANDOM')
         test.file_grep_not(filename, r'VL_RANDOM_BELOW_Q\(\s*(0x0{7}[0-9a-f]{9}|[0-9]{1,10})ULL\)')
+    test.file_grep(test.obj_dir + "/" + test.vm_prefix + "__Classes_0__0.cpp",
+                   r'\} else \{\s*__VlefCond_\d+ = VL_RANDOM_BELOW_Q\(')
 
 test.execute()
 
