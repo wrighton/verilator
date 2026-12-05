@@ -386,6 +386,8 @@ public:
         ENUM_PREV,                      // V3Width processes
         ENUM_NAME,                      // V3Width processes
         ENUM_VALID,                     // V3Width processes
+        ENUM_ORDINAL,                   // V3Width processes
+        ENUM_ITEMS,                     // V3Width processes
         //
         FUNC_ARG_PROTO,                 // V3WidthCommit processes
         FUNC_RETURN_PROTO,              // V3WidthCommit processes
@@ -424,6 +426,7 @@ public:
             "DT_PUBLIC",
             "ENUM_FIRST", "ENUM_LAST", "ENUM_NUM",
             "ENUM_NEXT", "ENUM_PREV", "ENUM_NAME", "ENUM_VALID",
+            "ENUM_ORDINAL", "ENUM_ITEMS",
             "FUNC_ARG_PROTO", "FUNC_RETURN_PROTO",
             "TYPEID", "TYPENAME",
             "VAR_FORCEABLE", "VAR_FSM_ARC_INCLUDE_COND",
