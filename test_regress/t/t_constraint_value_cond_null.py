@@ -16,6 +16,6 @@ if not test.have_solver:
 
 test.compile()
 
-test.execute(fails=True, expect_filename=test.golden_filename)
+test.execute(expect_filename=test.golden_filename)
 
 test.passes()
