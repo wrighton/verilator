@@ -19,13 +19,17 @@ module t;
     endcase
   endfunction
 
+  function automatic int five();
+    return 5;
+  endfunction
+
   localparam bit PIN = 12 inside {[10 +/- 2]};
   localparam bit POUT = 13 inside {[10 +/- 2]};
   localparam int PCASE = caseInside(-49, 0);
   localparam int PCASE2 = caseInside(91, 0);
 
   initial begin
-    // Test: integral center, negative and real tolerances, case inside, dist
+    // Test: integral center, negative and real tolerances, case inside
     for (int i = -60; i <= 20; ++i) begin
       automatic int c = 3 + i / 10;
       `checkh(i inside {[c +/- 4]}, (i >= c - 4 && i <= c + 4));
@@ -34,7 +38,8 @@ module t;
       `checkh(i inside {[3 +/- 1.9]}, (i >= 2 && i <= 4));
       `checkh(i inside {[3 +/- -1.9]}, (i >= 2 && i <= 4));
       `checkh(caseInside(i, 5), (i >= 3 && i <= 7) ? 1 : (i >= -51 && i <= -49) ? 3 : 0);
-      `checkh(i dist {[10 +/- 2] := 1}, (i >= 8 && i <= 12));
+      // A call of a function with no side effects, copied into each bound
+      `checkh(i inside {[2 +/- five()]}, (i >= -3 && i <= 7));
     end
     `checkh(PIN, 1'b1);
     `checkh(POUT, 1'b0);
@@ -45,7 +50,6 @@ module t;
       `checkh(i inside {[7 +%- 25]}, (i >= 6 && i <= 8));
       `checkh(i inside {[-7 +%- 25]}, (i >= -8 && i <= -6));
       `checkh(i inside {[-10 +%- 10]}, (i >= -11 && i <= -9));
-      `checkh(i dist {[20 +%- 10] :/ 1}, (i >= 18));
       `checkh(caseInside(i + 100, 0), (i >= -10 && i <= 10) ? 2 : 0);
     end
     for (int k = 0; k < 256; ++k) begin

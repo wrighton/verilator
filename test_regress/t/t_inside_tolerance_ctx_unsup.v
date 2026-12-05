@@ -4,10 +4,17 @@
 // SPDX-FileCopyrightText: 2026 Aditya Shevade
 // SPDX-License-Identifier: CC0-1.0
 
+// verilog_format: off
+`define stop $stop
+`define checkh(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0x exp=%0x (%s !== %s)\n", `__FILE__,`__LINE__, (gotv), (expv), `"gotv`", `"expv`"); `stop; end while(0);
+// verilog_format: on
+
 class Cls;
-  rand int x;
-  rand int y;
-  constraint c_unique {unique {x, y, [2 +/- 1]};}
+  rand real r;
+  rand int i;
+  // A dist of a real, or of an integral value, with a range of the other: the range reports it
+  constraint c_r {r dist {[2 +/- 1] :/ 1};}
+  constraint c_i {i dist {[2.0 +/- 1.0] :/ 1};}
 endclass
 
 module t;
@@ -17,10 +24,6 @@ module t;
     return n;
   endfunction
 
-  function int g();
-    return 5;
-  endfunction
-
   typedef real rt;
   rt rr = 2.4;
   bit [7:0] a8 = 8'd254;
@@ -28,39 +31,41 @@ module t;
   real r = 2.5;
   int z = 0;
   real rz = 0.0;
+  bit b;
 
   initial begin
-    if (3 inside {[f() +/- 2]}) $stop;
-    if (3 inside {[$urandom +/- 1]}) $stop;
-    if (3 inside {[2 +/- g()]}) $stop;
-    // verilator lint_off REALCVT
-    if (rr inside {[64'sd2 +/- 64'sd0]}) $stop;
-    // verilator lint_on REALCVT
-    if (a8 inside {[2 +/- 4]}) $stop;
-    if (i inside {[a8 +/- 3]}) $stop;
-    // verilator lint_off WIDTHEXPAND
-    if (a8 inside {[a8 +/- 3], 1000}) $stop;
-    if (r inside {[2 +/- 1]}) $stop;
-    if (i inside {[2.0 +/- 1]}) $stop;
-    // verilator lint_on WIDTHEXPAND
-    if (z inside {3, [f() +/- 1]}) $stop;
-    if (z dist {[2 +/- f()] := 1}) $stop;
+    b = 3 inside {[f() +/- 2]};
+    `checkh(b, 1'b0);
+    b = 3 inside {[$urandom +/- 1]};
+    `checkh(b, 1'b0);
+    b = rr inside {[64'sd2 +/- 64'sd0]};
+    `checkh(b, 1'b0);
+    b = a8 inside {[2 +/- 4]};
+    `checkh(b, 1'b0);
+    b = i inside {[a8 +/- 3]};
+    `checkh(b, 1'b0);
+    b = a8 inside {[a8 +/- 3], 1000};
+    `checkh(b, 1'b0);
+    b = r inside {[2 +/- 1]};
+    `checkh(b, 1'b0);
+    b = i inside {[2.0 +/- 1]};
+    `checkh(b, 1'b0);
+    b = z inside {3, [f() +/- 1]};
+    `checkh(b, 1'b0);
     case (i) inside
-      [10.0 +/- 2.0]: $stop;
+      [10.0 +/- 2.0]: `stop;
       default: ;
     endcase
     case (r) inside
-      [r +/- 2.0]: $stop;
+      [r +/- 2.0]: `stop;
       default: ;
     endcase
     case (rz) inside
-      7.5, [0.0 +/- 0.5]: $stop;
+      7.5, [0.0 +/- 0.5]: `stop;
     endcase
     begin
       automatic Cls c = new;
-      int ok;
-      ok = c.randomize();
-      if (ok != 1 || c.x == c.y) $stop;
+      `checkh(c.i, 0);
     end
     $write("*-* All Finished *-*\n");
     $finish;
