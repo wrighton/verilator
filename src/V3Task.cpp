@@ -3783,9 +3783,9 @@ V3TaskConnects V3Task::taskConnects(AstNodeFTaskRef* nodep, AstNode* taskDeclsp,
     return tconnects;
 }
 
-V3TaskConnects V3Task::taskConnects(AstSchemaRef* nodep) {
+V3TaskConnects V3Task::taskConnects(AstSchemaRef* nodep, bool makeChanges) {
     VInsertionSet<const AstVar*> argWrap;  // Stays empty without a V3TaskConnectState
-    return connectArgs(nodep, nodep->schemap(), nodep->schemap()->declsp(), nullptr, true,
+    return connectArgs(nodep, nodep->schemap(), nodep->schemap()->declsp(), nullptr, makeChanges,
                        argWrap);
 }
 
