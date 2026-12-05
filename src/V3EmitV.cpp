@@ -1161,6 +1161,14 @@ class EmitVBaseVisitorConst VL_NOT_FINAL : public VNVisitorConst {
         iterateAndNextConstNull(nodep->rhsp());
         puts("]");
     }
+    void visit(AstInsideTolerance* nodep) override {
+        // A percent tolerance range is of its tolerance, so shown as an absolute one
+        puts("[");
+        iterateAndNextConstNull(nodep->centerp());
+        puts(" +/- ");
+        iterateAndNextConstNull(nodep->tolerancep());
+        puts("]");
+    }
     void visit(AstRange* nodep) override {
         puts("[");
         if (VN_IS(nodep->leftp(), Const) && VN_IS(nodep->rightp(), Const)) {
