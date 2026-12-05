@@ -237,6 +237,51 @@ module var_input (
   var_input_forcer c_forcer (.p(p));
 endmodule
 
+// A force or release of an input net port in its interface also reaches the net it connects to
+interface force_input_if (
+    input wire [6:0] p
+);
+  logic [6:0] rhs = 7'h00;
+  bit take = 0, drop = 0;
+  initial begin
+    wait (take);
+    force p = rhs;
+    wait (drop);
+    release p;
+  end
+endinterface
+
+// Reads and forces such a port through an interface port
+module force_input_if_user (
+    force_input_if i,
+    output wire [6:0] seen
+);
+  assign seen = i.p;
+  initial begin
+    #8 force i.p = 7'h3c;
+    #2 release i.p;
+  end
+endmodule
+
+interface force_input_rhs_if (
+    input wire [7:1] p,
+    input wire [7:1] q
+);
+  initial begin
+    #1 force p = q;
+    #3 release p;
+  end
+endinterface
+
+interface force_local_if (
+    input wire [6:0] p
+);
+  initial begin
+    #1 force p = 7'h00;
+    #2 release p;
+  end
+endinterface
+
 module force_top_child (
     input wire [6:0] p
 );
@@ -295,7 +340,7 @@ module force_rel_mid #(
 endmodule
 
 // An input port declared without a port kind is a net of the default net type, here a wire,
-// so a force of such a port reaches the connected net
+// so a force of such a port, or of a bound port connected to one, reaches the connected net
 module force_kind_child (
     input [6:0] p
 );
@@ -307,6 +352,31 @@ module force_kind_child (
     release p;
   end
 endmodule
+
+module force_kind_dut (
+    input [6:0] d
+);
+endmodule
+
+interface force_kind_leaf_if (
+    input wire [6:0] p
+);
+  logic [6:0] val = 7'h4d;
+  initial begin
+    #1;
+    force p = val;
+    #2;
+    release p;
+  end
+endinterface
+
+interface force_kind_if (
+    input wire [6:0] d
+);
+  force_kind_leaf_if l (.p(d));
+endinterface
+
+bind force_kind_dut force_kind_if h (.*);
 
 // A pull on a sibling port reaches the net through a port declared without a port kind, so a
 // force does not collapse with that net
@@ -668,6 +738,100 @@ module t (
     `checkh(kind_s, 7'h14);
   end
 
+  // A value written after the force reaches the net, release restores its driver, and each
+  // instance of the interface forces only its own net
+  logic [6:0] if_raw0 = 7'h13, if_raw1 = 7'h2c;
+  wire [6:0] if_net0, if_net1, if_seen;
+  assign if_net0 = if_raw0;
+  assign if_net1 = if_raw1;
+  force_input_if fi0 (.p(if_net0));
+  force_input_if fi1 (.p(if_net1));
+  force_input_if_user fu (
+      .i(fi0),
+      .seen(if_seen)
+  );
+  virtual force_input_if if_vif;
+  initial begin
+    #1;
+    `checkh(if_net0, 7'h13);
+    fi0.take = 1;
+    #1;
+    `checkh(if_net0, 7'h00);
+    `checkh(fi0.p, 7'h00);
+    `checkh(if_net1, 7'h2c);
+    fi0.rhs = 7'h4b;
+    #1;
+    `checkh(if_net0, 7'h4b);
+    `checkh(if_seen, 7'h4b);
+    if_vif = fi0;
+    `checkh(if_vif.p, 7'h4b);
+    fi1.rhs = 7'h35;
+    fi1.take = 1;
+    #1;
+    `checkh(if_net1, 7'h35);
+    `checkh(fi1.p, 7'h35);
+    `checkh(if_net0, 7'h4b);
+    fi0.drop = 1;
+    if_raw0 = 7'h56;
+    #1;
+    `checkh(if_net0, 7'h56);
+    `checkh(fi0.p, 7'h56);
+    `checkh(if_net1, 7'h35);
+    fi1.drop = 1;
+    #1;
+    `checkh(if_net1, 7'h2c);
+    `checkh(fi1.p, 7'h2c);
+    #3;
+    `checkh(if_net0, 7'h3c);
+    `checkh(if_seen, 7'h3c);
+    #2;
+    `checkh(if_net0, 7'h56);
+    `checkh(if_seen, 7'h56);
+  end
+
+  // Forced to an input of the interface, the net takes the high impedance bits of that input
+  logic [7:1] if_praw = 7'h19, if_qraw = 7'h2a;
+  bit if_qen = 0;
+  wire [7:1] if_pnet, if_qnet;
+  assign if_pnet = if_praw;
+  assign if_qnet = if_qen ? if_qraw : 7'b1z0zz1z;
+  force_input_rhs_if fq (
+      .p(if_pnet),
+      .q(if_qnet)
+  );
+  initial begin
+    #2;
+    `checkh(if_pnet, 7'b1z0zz1z);
+    `checkh(fq.p, 7'b1z0zz1z);
+    if_qen = 1;
+    #1;
+    `checkh(if_pnet, 7'h2a);
+    `checkh(fq.p, 7'h2a);
+    #2;
+    `checkh(if_pnet, 7'h19);
+    `checkh(fq.p, 7'h19);
+  end
+
+  // A port of an interface with a connection other than a whole wire in another instance stays
+  // a port of its own
+  logic [6:0] if_local_raw = 7'h2d;
+  logic [13:0] if_wide_raw = 14'h1a5b;
+  wire [6:0] if_local;
+  wire [13:0] if_wide;
+  assign if_local = if_local_raw;
+  assign if_wide = if_wide_raw;
+  force_local_if fl0 (.p(if_local));
+  force_local_if fl1 (.p(if_wide[13:7]));
+  initial begin
+    #2;
+    `checkh(fl0.p, 7'h00);
+    `checkh(if_local, 7'h2d);
+    `checkh(fl1.p, 7'h00);
+    `checkh(if_wide, 14'h1a5b);
+    #2;
+    `checkh(fl0.p, 7'h2d);
+  end
+
   // A force does not reach an input port of the design top, driven from outside the design
   force_top_child ftw (.p(tw));
   initial begin
@@ -703,13 +867,15 @@ module t (
 
   // Forced through ports declared without a port kind
   logic [6:0] fk_raw = 7'h0a;
-  wire [6:0] fk_direct, fk_pull, fk_none_p, fk_none_q, fk_none_r;
+  wire [6:0] fk_direct, fk_bound, fk_pull, fk_none_p, fk_none_q, fk_none_r;
   assign fk_direct = fk_raw;
+  assign fk_bound = fk_raw;
   assign fk_pull = 7'h03;
   assign fk_none_p = fk_raw;
   assign fk_none_q = fk_raw;
   assign fk_none_r = fk_raw;
   force_kind_child fkc (.p(fk_direct));
+  force_kind_dut fkd (.d(fk_bound));
   force_pull_mid fkp (.p(fk_pull));
   force_top_child fkt (.p(ti));
   force_none_child fkn (
@@ -720,8 +886,11 @@ module t (
   initial begin
     #0.5;
     `checkh(fk_direct, 7'h0a);
+    `checkh(fkd.d, 7'h0a);
     #1;
     `checkh(fk_direct, 7'h4b);
+    `checkh(fk_bound, 7'h4d);
+    `checkh(fkd.d, 7'h4d);
     `checkh(fk_pull, 7'h03);
     `checkh(fkp.c.p, 7'h24);
     `checkh(fkt.p, 7'h24);
@@ -735,6 +904,8 @@ module t (
     #2;
     `checkh(fk_direct, 7'h3b);
     `checkh(fkc.p, 7'h3b);
+    `checkh(fk_bound, 7'h3b);
+    `checkh(fkd.d, 7'h3b);
     `checkh(fk_pull, 7'h03);
     `checkh(fkp.c.p, 7'h03);
     `checkh(fkt.p === ti, 1'b1);
