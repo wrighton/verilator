@@ -339,7 +339,35 @@ class StaticRandDerived extends StaticRand;
   rand bit [6:0] w;
 endclass
 
+class Pin;
+  rand bit [6:0] a;
+  rand bit [6:0] b = 7'd99;
+  constraint c {a < 7'd50;}
+endclass
+
+module sub (
+    input int i
+);
+endmodule
+
+interface ifc (
+    input int i
+);
+endinterface
+
 module t;
+  Pin pin = new;
+  Qux pinQux = new;
+  sub u_sub (.i(pin.randomize(a)));
+  ifc u_ifc (.i(pinQux.randomize(baz.bar.one)));
+  final begin
+    if (u_sub.i != 1) $stop;
+    if (pin.a >= 50 || pin.b != 99) $stop;
+    if (pin.a.rand_mode() != 1 || pin.b.rand_mode() != 1) $stop;
+    if (u_ifc.i != 1) $stop;
+    if (pinQux.baz.bar.zero != 0 || pinQux.baz.bar.zero.rand_mode() != 1) $stop;
+  end
+
   initial begin
     automatic StaticRandDerived srd = new;
     automatic MemberRandUser mru = new;
