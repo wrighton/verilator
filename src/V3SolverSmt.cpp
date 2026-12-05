@@ -1182,6 +1182,132 @@ using ElementBounds = std::unordered_map<const AstVar*, uint64_t>;
 // significant, see SolverFreeBitsVisitor. Looked up only, as ElementBounds.
 using FreeBits = std::unordered_map<const AstVar*, std::vector<std::pair<uint32_t, uint32_t>>>;
 
+// The expression nodep has the value of, as it widens it without changing it: by zero
+// extension of an unsigned value, or sign extension of a signed one
+static AstNode* unwidenedp(AstNode* nodep) {
+    while (true) {
+        // V3WidthCommit replaced each cast by the expression it casts
+        UASSERT_OBJ(!VN_IS(nodep, CastWrap), nodep, "Cast after V3WidthCommit");
+        AstNode* fromp = nullptr;
+        if (const AstExtend* const extendp = VN_CAST(nodep, Extend)) {
+            if (!extendp->lhsp()->isSigned()) fromp = extendp->lhsp();
+        } else if (const AstExtendS* const extendp = VN_CAST(nodep, ExtendS)) {
+            if (extendp->lhsp()->isSigned()) fromp = extendp->lhsp();
+        }
+        if (!fromp) return nodep;
+        nodep = fromp;
+    }
+}
+// Of a sum constraint, what spreading marks of it (see spread_sum)
+struct SpreadSumShape final {
+    AstNodeExpr* fromp = nullptr;  // The array summed, or the row of one
+    AstNodeExpr* totalp = nullptr;  // The side the sum equals
+    const AstCMethodHard* methodp = nullptr;  // The sum method, else of a chain of additions
+    const AstNodeExpr* sump = nullptr;  // The sum, of whose width its value wraps
+};
+// Of a side of an equality, into shaper, the array whose elements it sums, if any: that of a
+// sum method without 'with', or with one that only widens each element, as 'with
+// (32'(item))', or the fixed-size array of the chain of additions of each of its elements
+// once that V3Width expands such a sum to
+static bool summedArrayOf(AstNodeExpr* exprp, SpreadSumShape& shaper) {
+    exprp = VN_AS(unwidenedp(exprp), NodeExpr);
+    if (const AstCMethodHard* const callp = VN_CAST(exprp, CMethodHard)) {
+        if (callp->method() != VCMethod::ARRAY_R_SUM) return false;
+        if (const AstWith* const withp = callp->withp()) {
+            // The element, as $signed() leaves it, of the element's signedness
+            const AstLambdaArgRef* const itemp = VN_CAST(unwidenedp(withp->exprp()), LambdaArgRef);
+            const AstNodeDType* const elemDtp = callp->fromp()->dtypep()->skipRefp()->subDTypep();
+            if (withp->exprp()->nextp() || !itemp || itemp->index()
+                || itemp->isSigned() != elemDtp->isSigned()) {
+                return false;
+            }
+        }
+        shaper.fromp = callp->fromp();
+        shaper.methodp = callp;
+        shaper.sump = callp;
+        return true;
+    }
+    std::vector<AstNodeExpr*> addends;
+    std::vector<AstNodeExpr*> stack{exprp};
+    while (!stack.empty()) {
+        AstNodeExpr* const termp = stack.back();
+        stack.pop_back();
+        if (AstAdd* const addp = VN_CAST(termp, Add)) {
+            stack.push_back(addp->rhsp());
+            stack.push_back(addp->lhsp());
+        } else {
+            addends.push_back(termp);
+        }
+    }
+    if (addends.size() < 2) return false;
+    AstNodeExpr* arrayp = nullptr;
+    std::vector<bool> seen;  // Elements added, by index
+    for (AstNodeExpr* const addendp : addends) {
+        const AstArraySel* const selp = VN_CAST(addendp, ArraySel);
+        const AstConst* const idxp = selp ? VN_CAST(selp->bitp(), Const) : nullptr;
+        if (!idxp) return false;
+        if (!arrayp) {
+            arrayp = selp->fromp();
+            const AstUnpackArrayDType* const adtypep
+                = VN_CAST(arrayp->dtypep()->skipRefp(), UnpackArrayDType);
+            if (!adtypep || static_cast<size_t>(adtypep->elementsConst()) != addends.size()) {
+                return false;
+            }
+            seen.assign(addends.size(), false);
+        } else if (!selp->fromp()->sameTree(arrayp)) {
+            return false;
+        }
+        const uint32_t index = idxp->toUInt();
+        if (index >= seen.size() || seen[index]) return false;
+        seen[index] = true;
+    }
+    shaper.fromp = arrayp;
+    shaper.sump = exprp;
+    return true;
+}
+// Into shaper, of a hard constraint 'X[k].sum() == E' (or 'E == X[k].sum()') directly in a
+// foreach of the one index rowVarp, whose expression of it alone selects the row of the rand
+// array X that is summed, or of such a constraint 'X.sum() == E' if not in a foreach, the
+// sum: one whose elements spreading ties as compositions of their sum (see spread_sum), of
+// elements of at most 32 bits
+static bool spreadSumShape(const AstConstraintExpr* exprp, bool inForeach, const AstVar* rowVarp,
+                           SpreadSumShape& shaper) {
+    if (exprp->isSoft() || exprp->isDisableSoft() || (inForeach && !rowVarp)) return false;
+    const AstEq* const eqp = VN_CAST(exprp->exprp(), Eq);
+    if (!eqp) return false;
+    shaper.totalp = eqp->rhsp();
+    if (!summedArrayOf(eqp->lhsp(), shaper)) {
+        shaper.totalp = eqp->lhsp();
+        if (!summedArrayOf(eqp->rhsp(), shaper)) return false;
+    }
+    const AstNodeExpr* arrayp = shaper.fromp;
+    if (inForeach) {
+        const AstNodeSel* const selp = VN_CAST(shaper.fromp, NodeSel);
+        const AstQueueSel* const queueSelp = VN_CAST(selp, QueueSel);
+        if (!selp || !(VN_IS(selp, ArraySel) || VN_IS(selp, DynArraySel) || queueSelp)
+            || (queueSelp && queueSelp->fromBack()) || selp->bitp()->width() > VL_IDATASIZE) {
+            return false;
+        }
+        // Of the row's index alone
+        const auto readsVar = [&](bool row) {
+            return selp->bitp()->exists(
+                [&](const AstNodeVarRef* refp) { return (refp->varp() == rowVarp) == row; });
+        };
+        if (!readsVar(true) || readsVar(false)) return false;
+        arrayp = selp->fromp();
+    }
+    const AstVarRef* const arrayRefp = VN_CAST(arrayp, VarRef);
+    if (!arrayRefp || !arrayRefp->varp()->rand().isRandomizable()) return false;
+    const AstNodeDType* const rowDtp = shaper.fromp->dtypep()->skipRefp();
+    if (!VN_IS(rowDtp, UnpackArrayDType) && !VN_IS(rowDtp, DynArrayDType)
+        && !VN_IS(rowDtp, QueueDType)) {
+        return false;
+    }
+    const AstNodeDType* const elemDtp = rowDtp->subDTypep()->skipRefp();
+    return elemDtp->isIntegralOrPacked() && elemDtp->width() <= VL_IDATASIZE
+           && shaper.sump->width() <= VL_QUADSIZE;
+}
+
 // Of the rand variables of all constraints, those read with another rand variable, as in
 // 'x < y', or in a soft, dist, uniqueness or ordering constraint, and of each the top-level
 // conditionals of constraints it is read in: what an if / else if chain's share of the
@@ -1203,6 +1329,8 @@ struct SpreadCoupling final {
     // FastConstraintBuilder::buildRowSpread)
     std::unordered_set<const AstVar*> elemCoupled;
     std::unordered_map<const AstVar*, int> elemDists;  // Hard dists of such elements
+    // Rand arrays of rows each a sum of a row of spreads (see spreadSumShape)
+    std::unordered_set<const AstVar*> summed;
     // Whether the item of a foreach, constraining its array's element alone, is described
     std::function<bool(AstConstraintForeach*, AstConstraintExpr*)> elemDescribed;
     const ElemRandModes* elemModesp = nullptr;  // Arrays with per-element rand_mode()
@@ -1273,6 +1401,14 @@ struct SpreadCoupling final {
         });
         return varps;
     }
+    // Record the array of rows of a sum of each row foreachp constrains (see spreadSumShape)
+    void addSummed(const AstConstraintExpr* exprp, const AstConstraintForeach* foreachp) {
+        const AstVar* const rowVarp
+            = foreachp ? VN_CAST(foreachp->headerp()->elementsp(), Var) : nullptr;
+        SpreadSumShape shape;
+        if (!rowVarp || rowVarp->nextp() || !spreadSumShape(exprp, true, rowVarp, shape)) return;
+        summed.insert(VN_AS(VN_AS(shape.fromp, NodeSel)->fromp(), VarRef)->varp());
+    }
     void couple(const AstNode* nodep, bool always) {
         const std::unordered_set<const AstVar*> varps = randVars(nodep);
         if (always || varps.size() > 1) coupled.insert(varps.begin(), varps.end());
@@ -1295,6 +1431,7 @@ struct SpreadCoupling final {
             }
             coupleElements(itemp, foreachp);
             if (AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr)) {
+                addSummed(exprp, foreachp);
                 const AstDist* const distp = VN_CAST(exprp->exprp(), Dist);
                 const AstNodeVarRef* const distRefp
                     = distp && !exprp->isSoft() ? VN_CAST(distp->exprp(), NodeVarRef) : nullptr;
@@ -2406,6 +2543,133 @@ private:
         if (allp) *allp = all;
         return stmtsp;
     }
+    // Of an array a sum of each row of spreads (see spreadSumShape), what its elements are
+    // described of (see buildSummedSpread)
+    struct SummedArray final {
+        AstNodeExpr* arrayp;  // The reference to it a foreach iterates
+        const AstVar* varp;  // The array
+        const AstVar* rowIdxp;  // The index of its rows
+        int rowLo;  // Of the indices of its rows, the lowest
+        int colLo;  // Of the indices of the elements of a row, the lowest
+        const AstNodeDType* leafDtp;  // Of an element
+    };
+    // Whether indexp is the storage index of foreach index idxVarp, of a dimension of lowest
+    // index lo: it, less lo if not zero
+    static bool isStorageIndex(const AstNodeExpr* indexp, const AstVar* idxVarp, int lo) {
+        if (lo) {
+            const AstSub* const subp = VN_CAST(indexp, Sub);
+            const AstConst* const constp = subp ? VN_CAST(subp->rhsp(), Const) : nullptr;
+            if (!constp || constp->toSInt() != lo) return false;
+            indexp = subp->lhsp();
+        }
+        return isForeachIndex(indexp, idxVarp);
+    }
+    // The array a select of an element or a row from the front selects from, and into
+    // indexpr its index, else nullptr
+    static const AstNodeExpr* frontSelFromp(const AstNodeExpr* nodep,
+                                            const AstNodeExpr*& indexpr) {
+        const AstNodeSel* const selp = VN_CAST(nodep, NodeSel);
+        const AstQueueSel* const queueSelp = VN_CAST(nodep, QueueSel);
+        if (!selp || !(VN_IS(selp, ArraySel) || VN_IS(selp, DynArraySel) || queueSelp)
+            || (queueSelp && queueSelp->fromBack())) {
+            return nullptr;
+        }
+        indexpr = selp->bitp();
+        return selp->fromp();
+    }
+    // Into stmtspr, the descriptions of the hard items itemsp that constrain the element of the
+    // iteration of 'summed' at its row and column colIdxp, all they read of the array, against
+    // constants
+    static void describeSummedItems(AstNode* itemsp, const SummedArray& summed,
+                                    const AstVar* colIdxp, AstVar* genp, V3UniqueNames& names,
+                                    AstNodeStmt*& stmtspr) {
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
+            if (!exprp || exprp->isSoft() || exprp->isDisableSoft() || VN_IS(exprp->exprp(), Dist)
+                || SpreadCoupling::randVars(exprp)
+                       != std::unordered_set<const AstVar*>{summed.varp}) {
+                continue;
+            }
+            FastConstraintBuilder builder{genp, names};
+            builder.m_spreadArrayp = summed.arrayp;
+            builder.m_spreadOnly = true;
+            builder.m_viewWidth = summed.leafDtp->width();
+            builder.m_viewSigned = summed.leafDtp->isSigned();
+            // The element of the iteration, read as all the item reads of the array
+            int refs = 0;
+            int elements = 0;
+            exprp->exprp()->foreach([&](const AstNodeVarRef* refp) {
+                if (refp->varp() == summed.varp) ++refs;
+            });
+            exprp->exprp()->foreach([&](AstNodeExpr* nodep) {
+                const AstNodeExpr* colp = nullptr;
+                const AstNodeExpr* rowp = nullptr;
+                const AstNodeExpr* const rowSelp = frontSelFromp(nodep, colp);
+                const AstNodeExpr* const fromp = rowSelp ? frontSelFromp(rowSelp, rowp) : nullptr;
+                if (!fromp || !fromp->sameTree(summed.arrayp)) return;
+                if (!isStorageIndex(rowp, summed.rowIdxp, summed.rowLo)
+                    || !isStorageIndex(colp, colIdxp, summed.colLo)
+                    || (builder.m_targetp && !builder.m_targetp->sameTree(nodep))) {
+                    builder.m_supported = false;
+                }
+                builder.m_targetp = nodep;
+                ++elements;
+            });
+            if (!builder.m_targetp || !builder.m_supported || refs != elements) continue;
+            builder.m_viewp = builder.m_targetp;
+            const Ranges ranges = builder.parse(exprp->exprp());
+            if (!builder.m_supported) continue;
+            stmtspr = AstNode::addNext(
+                stmtspr, builder.newDomainp(exprp->fileline(), ranges, false, nullptr));
+            V3Stats::addStatSum("Optimizations, Randomize spreading targets of summed rows", 1);
+        }
+    }
+    // Of a foreach 'foreachp' over a two-dimensional rand array of integral elements a sum of
+    // each row of spreads (see SpreadCoupling::summed), the descriptions of the hard items that
+    // constrain the element of each iteration against constants: of the foreach if over both
+    // dimensions, one index each, or of each foreach in it over the row of its iteration, of
+    // one index. Targets of spreading only, which keep the values the elements of a sum are
+    // drawn among (see spread_sum) in their ranges; else nullptr.
+    static AstNodeStmt* buildSummedSpread(AstConstraintForeach* foreachp, AstVar* genp,
+                                          V3UniqueNames& names, const SpreadCoupling& coupling) {
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        const AstVarRef* const arrayRefp = VN_CAST(arrayp, VarRef);
+        const AstVar* const rowIdxp = VN_CAST(foreachp->headerp()->elementsp(), Var);
+        if (!arrayRefp || !rowIdxp || !coupling.summed.count(arrayRefp->varp())) return nullptr;
+        const AstNodeDType* const arrayDtp = arrayp->dtypep()->skipRefp();
+        const AstNodeDType* const rowDtp = arrayDtp->subDTypep()->skipRefp();
+        const AstNodeDType* const leafDtp = rowDtp->subDTypep()->skipRefToEnump();
+        if (!VN_IS(leafDtp, BasicDType)) return nullptr;
+        const AstUnpackArrayDType* const arrayUnpackp = VN_CAST(arrayDtp, UnpackArrayDType);
+        const AstUnpackArrayDType* const rowUnpackp = VN_CAST(rowDtp, UnpackArrayDType);
+        const SummedArray summed{arrayp,
+                                 arrayRefp->varp(),
+                                 rowIdxp,
+                                 arrayUnpackp ? arrayUnpackp->lo() : 0,
+                                 rowUnpackp ? rowUnpackp->lo() : 0,
+                                 leafDtp};
+        AstNodeStmt* stmtsp = nullptr;
+        if (const AstVar* const colIdxp = VN_CAST(rowIdxp->nextp(), Var)) {
+            if (!colIdxp->nextp()) {
+                describeSummedItems(foreachp->bodyp(), summed, colIdxp, genp, names, stmtsp);
+            }
+            return stmtsp;
+        }
+        if (rowIdxp->nextp()) return nullptr;
+        for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
+            AstConstraintForeach* const innerp = VN_CAST(itemp, ConstraintForeach);
+            const AstVar* const colIdxp
+                = innerp ? VN_CAST(innerp->headerp()->elementsp(), Var) : nullptr;
+            const AstNodeExpr* rowp = nullptr;
+            const AstNodeExpr* const fromp
+                = colIdxp ? frontSelFromp(innerp->headerp()->fromp(), rowp) : nullptr;
+            if (colIdxp && !colIdxp->nextp() && fromp && fromp->sameTree(arrayp)
+                && isStorageIndex(rowp, rowIdxp, summed.rowLo)) {
+                describeSummedItems(innerp->bodyp(), summed, colIdxp, genp, names, stmtsp);
+            }
+        }
+        return stmtsp;
+    }
     // The condition of a branch of an if / else if chain of constraints, on the target, as the
     // guard of the spreading targets described after it (see spread_guard): the first of the
     // chain if first, and the 'else' if otherwise, which ranges do not describe; of a chain
@@ -3154,6 +3418,10 @@ public:
                     if (AstNodeStmt* const rowp
                         = buildRowSpread(foreachp, genp, *namesp, *couplingp)) {
                         stmtp->addNext(rowp);
+                    }
+                    if (AstNodeStmt* const leafp
+                        = buildSummedSpread(foreachp, genp, *namesp, *couplingp)) {
+                        stmtp->addNext(leafp);
                     }
                 }
             }
@@ -4283,6 +4551,8 @@ private:
     VDouble0 m_statStateMembersAtIndex;  // See editStateMemberAtIndex
     VDouble0 m_statKeySetReads;  // See newKeySetReadp
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
+    // The index of the innermost constraint-foreach, if it has one alone
+    const AstVar* m_foreachRowVarp = nullptr;
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
     struct ForeachDim final {
         const AstNodeExpr* arrayp;  // Array the foreach iterates
@@ -12295,6 +12565,62 @@ private:
         }
         return false;
     }
+    // The hint for spreading (see spread_sum) of a sum constraint spreadSumShape finds, of the
+    // row of each iteration of a foreach, or of the whole array, with the total the sum equals
+    // if an unsigned rand variable or its element of the row's index; if a sum method, one the
+    // solver has; else nullptr
+    AstNodeStmt* newSpreadSump(const AstConstraintExpr* nodep) const {
+        if (m_wantSingle || nodep == m_foldTakerp) return nullptr;
+        // A conditional's items take editSingle, so the others are those of the holder of the
+        // constraint or of the innermost foreach
+        UASSERT_OBJ(m_foreachBodyp ? nodep->aboveLoopp() == m_foreachBodyp
+                                   : !VN_IS(nodep->aboveLoopp(), ConstraintIf),
+                    nodep, "Spread sum of a conditional item, not of editSingle");
+        SpreadSumShape shape;
+        if (!spreadSumShape(nodep, m_foreachBodyp, m_foreachRowVarp, shape)
+            || (shape.methodp && !shape.fromp->user1())
+            || (m_foreachBodyp && unsupportedRowSel(shape.fromp))) {
+            return nullptr;
+        }
+        AstNodeExpr* const rowp = m_foreachBodyp ? VN_AS(shape.fromp, NodeSel)->bitp() : nullptr;
+        const AstVar* const arrayVarp
+            = VN_AS(rowp ? VN_AS(shape.fromp, NodeSel)->fromp() : shape.fromp, VarRef)->varp();
+        FileLine* const fl = nodep->fileline();
+        AstCMethodHard* const callp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_SPREAD_SUM,
+            new AstConst{fl, AstConst::String{}, SmtUtil::smtSymbol(arrayVarp->name())}};
+        callp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, rowp == nullptr});
+        callp->addPinsp(rowp ? rowp->cloneTreePure(false) : new AstConst{fl, 0U});
+        // The rand variable, or the element of a rand array of one dimension by an index read
+        // as the row's, the sum equals, if it is one
+        const AstNodeExpr* const totalp = VN_AS(unwidenedp(shape.totalp), NodeExpr);
+        const AstVarRef* totalRefp = VN_CAST(totalp, VarRef);
+        AstNodeExpr* totalIndexp = nullptr;
+        if (const AstNodeSel* const selp = VN_CAST(totalp, NodeSel)) {
+            const AstQueueSel* const queueSelp = VN_CAST(selp, QueueSel);
+            totalRefp = VN_CAST(selp->fromp(), VarRef);
+            totalIndexp = selp->bitp();
+            const bool front = VN_IS(selp, ArraySel) || VN_IS(selp, DynArraySel)
+                               || (queueSelp && !queueSelp->fromBack());
+            if (!front || !rowp || !totalIndexp->sameTree(rowp)) totalRefp = nullptr;
+        }
+        const bool total = totalRefp && totalRefp->varp()->rand().isRandomizable()
+                           && totalp->dtypep()->skipRefp()->isIntegralOrPacked()
+                           && !totalp->isSigned() && totalp->width() <= VL_QUADSIZE;
+        callp->addPinsp(
+            new AstConst{fl, AstConst::String{},
+                         total ? SmtUtil::smtSymbol(totalRefp->varp()->name()) : std::string{}});
+        callp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, !total || !totalIndexp});
+        callp->addPinsp(total && totalIndexp ? totalIndexp->cloneTreePure(false)
+                                             : new AstConst{fl, 0U});
+        // Of the sum, the width and signedness its value wraps in
+        callp->addPinsp(new AstConst{fl, static_cast<uint32_t>(shape.sump->width())});
+        callp->addPinsp(new AstConst{fl, AstConst::BitTrue{}, shape.sump->isSigned()});
+        callp->dtypeSetVoid();
+        V3Stats::addStatSum("Optimizations, Randomize spreading sums", 1);
+        return callp->makeStmt();
+    }
     // Registration of the values an unconditional foreach item over every dimension allows
     // every element of a whole random array, before the item's own constraints, nullptr if
     // unknown
@@ -12364,6 +12690,9 @@ private:
         VL_RESTORER(m_foreachBodyp);
         VL_RESTORER_COPY(m_foreachIdxVars);
         VL_RESTORER_COPY(m_foreachDims);
+        VL_RESTORER(m_foreachRowVarp);
+        const AstNode* const idxp = nodep->headerp()->elementsp();
+        m_foreachRowVarp = idxp && !idxp->nextp() ? VN_CAST(idxp, Var) : nullptr;
         int dim = 0;
         for (AstNode* const elemp : nodep->headerp()->elementspList()) {
             if (const AstVar* const varp = VN_CAST(elemp, Var)) {
@@ -13219,6 +13548,8 @@ private:
                 nodep->exprp(neqp);
             }
         }
+        // Taken before the constraint is formatted, placed if it is kept
+        AstNodeStmt* const sumHintp = newSpreadSump(nodep);
         VL_RESTORER_CLEAR(m_positiveInsides);
         markPositiveInsides(nodep->exprp());
         VL_RESTORER(m_sizeGatep);
@@ -13250,8 +13581,16 @@ private:
                 VL_DO_DANGLING(pushDeletep(carrierIt->second->unlinkFrBack()), carrierIt->second);
                 m_disableCarriers.erase(carrierIt);
             }
+            if (sumHintp) VL_DO_DANGLING(pushDeletep(sumHintp), sumHintp);
             VL_DO_DANGLING(pushDeletep(nodep->unlinkFrBack()), nodep);
             return;
+        }
+        if (sumHintp) {
+            if (m_foreachBodyp) {
+                m_foreachBodyp->addDeclsp(sumHintp);
+            } else {
+                nodep->addHereThisAsNext(sumHintp);
+            }
         }
         // Before any size gate is added around the payload
         if (!foldTaker && nodep->isSoft()) {
