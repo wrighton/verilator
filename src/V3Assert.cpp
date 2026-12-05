@@ -1351,6 +1351,17 @@ bool V3AssertCommon::refsSvaFormal(const AstNode* nodep) {
     });
 }
 
+bool AstRand::s_drawsPure = false;
+
+V3AssertDrawsPure::V3AssertDrawsPure() {
+    AstRand::s_drawsPure = true;
+    VIsCached::clearCacheTree();
+}
+V3AssertDrawsPure::~V3AssertDrawsPure() {
+    AstRand::s_drawsPure = false;
+    VIsCached::clearCacheTree();
+}
+
 AstNode* V3AssertCommon::checkSvaUnboundedActuals(
     AstNode* nodep, const std::unordered_map<const AstVar*, AstNodeExpr*>& portMap,
     AstNode* instp) {
@@ -2543,6 +2554,25 @@ public:
 
 //######################################################################
 // AssertVisitor
+
+// While in scope, random draws are impure, also within a V3AssertDrawsPure, for the lowering of
+// procedural statements, whose copies may not draw again
+class AssertDrawsImpure final {
+    const bool m_drawsPure = AstRand::s_drawsPure;  // Whether draws were pure before
+public:
+    AssertDrawsImpure() {
+        if (!m_drawsPure) return;
+        AstRand::s_drawsPure = false;
+        VIsCached::clearCacheTree();
+    }
+    ~AssertDrawsImpure() {
+        if (!m_drawsPure) return;
+        AstRand::s_drawsPure = true;
+        VIsCached::clearCacheTree();
+    }
+    VL_UNCOPYABLE(AssertDrawsImpure);
+    VL_UNMOVABLE(AssertDrawsImpure);
+};
 
 class AssertVisitor final : public VNVisitor {
     // CONSTANTS
@@ -4655,8 +4685,13 @@ class AssertVisitor final : public VNVisitor {
                 // If one has a side effect, evaluate each once, in order, for the check and the
                 // statement.
                 bool lift = false;
-                for (const AstIf* ifp = nodep; !priority && ifp; ifp = VN_CAST(ifp->elsesp(), If))
-                    lift |= !ifp->condp()->isPure();
+                {
+                    // The check evaluates each condition again, so also a random draw
+                    const AssertDrawsImpure drawsImpure;
+                    for (const AstIf* ifp = nodep; !priority && ifp;
+                         ifp = VN_CAST(ifp->elsesp(), If))
+                        lift |= !ifp->condp()->isPure();
+                }
                 AstIf* ifp = nodep;
                 AstIf* lastifp = nodep;
                 AstNodeExpr* propp = nullptr;
@@ -4836,9 +4871,13 @@ class AssertVisitor final : public VNVisitor {
                 }
             }
         }
-        if (std::all_of(exprps.begin(), exprps.end(),
-                        [](AstNodeExpr* exprp) { return exprp->isPure(); })) {
-            return;
+        {
+            // The check evaluates each item again, so also a random draw
+            const AssertDrawsImpure drawsImpure;
+            if (std::all_of(exprps.begin(), exprps.end(),
+                            [](AstNodeExpr* exprp) { return exprp->isPure(); })) {
+                return;
+            }
         }
         // An item expression could change what the case expression reads
         if (!exprLifted && !VN_IS(nodep->exprp(), Const)) {
@@ -4855,7 +4894,12 @@ class AssertVisitor final : public VNVisitor {
         // because this phase is before V3Scope and V3Case is not. Doing it before V3Scope ensures
         // that V3Scope will take care of a scope creation
         // We also need to do it before V3Begin, co that pragmas like `unique0` also work correctly
-        const bool exprLifted = !nodep->exprp()->isPure();
+        bool exprLifted;
+        {
+            // The expression is compared with each item, so also a random draw
+            const AssertDrawsImpure drawsImpure;
+            exprLifted = !nodep->exprp()->isPure();
+        }
         if (exprLifted) {
             ++m_statLiftedCaseExprs;
             liftExpr(nodep, nodep->exprp());
