@@ -333,7 +333,7 @@ public:
 
     void splitSizeInc(size_t count) { m_splitSize += count; }
     void splitSizeInc(const AstNode* nodep) {
-        splitSizeInc(static_cast<size_t>(nodep->nodeCount()));
+        splitSizeInc(AstTriggered::emittedNodeCount(nodep));
     }
     bool splitNeeded() const { return m_splitSize >= m_splitLimit; }
 
