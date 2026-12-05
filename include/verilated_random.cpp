@@ -67,6 +67,12 @@ static constexpr size_t compositionShuffleParts = 4;
 // passes over its parts making independent draws add up, and the moves of its chain per part
 static constexpr int compositionRepairPasses = 4;
 static constexpr uint64_t compositionMovesPerPart = 128;
+// Of a composition of values of two runs apart (see drawGappedComposition), the sums of ways it
+// counts, most, so its tables, of a double each, take at most 64 MiB, as of 4608 values of
+// {1 :/ 94, [120:128] :/ 6} summing to 92160, which counts 4332335; and the most it counts a
+// value, past which a solve of so few values, each of so many, takes less time
+static constexpr uint64_t gappedMaxCells = uint64_t{1} << 23;
+static constexpr uint64_t gappedMaxCellsPerValue = uint64_t{1} << 14;
 
 // Whether drawWeightedComposition draws count values totalling total exactly
 static bool vl_compositionExact(size_t count, QData total) {
@@ -5973,6 +5979,217 @@ bool VlRandomizerState::drawWeightedComposition(VlRNG& rngr,
     return true;
 }
 
+// The sum of two values of logarithms a and b, as a logarithm, of none 0
+static double vl_logAdd(double a, double b) {
+    if (a < b) std::swap(a, b);
+    return std::isinf(b) && b < 0 ? a : a + std::log1p(std::exp(b - a));
+}
+
+// One of logs, the logarithms of the odds of each, drawn by its index; of logs at least one finite
+static size_t vl_pickLog(VlRNG& rngr, const std::vector<double>& logs) {
+    static constexpr QData drawUnits = QData{1} << 53;
+    const double top = *std::max_element(logs.begin(), logs.end());
+    double mass = 0;
+    for (const double value : logs) mass += std::exp(value - top);
+    double pick = mass * static_cast<double>(vl_fastBelow(rngr, drawUnits)) / drawUnits;
+    // The last of odds above none takes what pick leaves, rounding aside
+    size_t last = logs.size() - 1;
+    while (std::isinf(logs[last])) --last;
+    for (size_t i = 0; i < last; ++i) {
+        pick -= std::exp(logs[i] - top);
+        if (pick < 0) return i;
+    }
+    return last;
+}
+
+// Into runsr, the runs of weights, of count values totalling total, with how many values each
+// may hold: false unless two, and the values make up total, and the ways of each are few
+// enough to count (see gappedMaxCells, gappedMaxCellsPerValue)
+bool VlRandomizerState::gappedRuns(const ValueWeights& weights, size_t count, QData total,
+                                   std::vector<GappedRun>& runsr) {
+    std::vector<ValuePiece> pieces = weights.pieces;
+    std::sort(pieces.begin(), pieces.end(),
+              [](const ValuePiece& a, const ValuePiece& b) { return a.first < b.first; });
+    for (const ValuePiece& piece : pieces) {
+        if (runsr.empty() || piece.first > runsr.back().lo + runsr.back().len) {
+            runsr.emplace_back();
+            runsr.back().lo = piece.first;
+        }
+        GappedRun& run = runsr.back();
+        run.len = std::max(run.len, piece.first + piece.count - run.lo);
+        run.excess.pieces.push_back({piece.first - run.lo, piece.count, piece.weight});
+        run.excess.total += piece.weight * static_cast<double>(piece.count);
+    }
+    // Of two runs, whose ways together are of each number of values the first holds; of more,
+    // of each way of sharing the values among them
+    if (runsr.size() != 2) return false;
+    // The values each run may hold: the others all at their least, or at their most
+    const QData least = runsr.front().lo;
+    const QData most = runsr.back().lo + runsr.back().len - 1;
+    if (total < count * least || total > count * most) return false;
+    const uint64_t maxCells = std::min<uint64_t>(gappedMaxCells, count * gappedMaxCellsPerValue);
+    uint64_t cells = 0;
+    for (GappedRun& run : runsr) {
+        QData bound = count;
+        if (run.lo > least) {
+            bound = std::min<QData>(bound, (total - count * least) / (run.lo - least));
+        }
+        const QData high = run.lo + run.len - 1;
+        if (high < most) bound = std::min<QData>(bound, (count * most - total) / (most - high));
+        run.most = static_cast<size_t>(bound);
+        // Counted without wrapping: the excesses of the most values, then all their rows
+        const bool few = !run.most || run.len - 1 <= maxCells / run.most;
+        const uint64_t rowCells
+            = few ? (run.most * (run.len - 1) + 1) * run.excess.pieces.size() : 0;
+        if (!few || rowCells > maxCells || run.most + 1 > (maxCells - cells) / rowCells) {
+            VL_DEBUG_IF(VL_DBG_MSGF("- randomize: sum of %" PRIu64
+                                    " values not drawn by runs, of more"
+                                    " sums of ways than %" PRIu64 "\n",
+                                    static_cast<uint64_t>(count), maxCells););
+            return false;
+        }
+        cells += (run.most + 1) * rowCells;
+    }
+    return true;
+}
+
+// Into run.ways, the ways of the run, of one more value at a time, by its weights over windows
+// of the ways before, as of drawWeightedComposition, by sums within blocks of a piece's count
+void VlRandomizerState::gappedWays(GappedRun& run) {
+    const double none = -std::numeric_limits<double>::infinity();
+    std::vector<double> pre;
+    std::vector<double> suf;
+    run.ways.assign(run.most + 1, {});
+    run.ways[0] = {0.0};
+    for (size_t k = 1; k <= run.most; ++k) {
+        std::vector<double> last = run.ways[k - 1];
+        std::vector<double>& row = run.ways[k];
+        row.assign(k * (run.len - 1) + 1, none);
+        last.resize(row.size(), none);  // Of no ways past its end
+        pre.resize(row.size());
+        suf.resize(row.size());
+        for (const ValuePiece& piece : run.excess.pieces) {
+            const size_t len = static_cast<size_t>(std::min<QData>(piece.count, row.size()));
+            for (size_t j = 0; j < row.size(); ++j) {
+                pre[j] = (j % len) != 0 ? vl_logAdd(last[j], pre[j - 1]) : last[j];
+            }
+            for (size_t j = row.size(); j-- > 0;) {
+                suf[j] = (j + 1) % len != 0 && j + 1 < row.size() ? vl_logAdd(last[j], suf[j + 1])
+                                                                  : last[j];
+            }
+            const double weight = std::log(piece.weight);
+            for (size_t e = static_cast<size_t>(piece.first); e < row.size(); ++e) {
+                const size_t high = e - static_cast<size_t>(piece.first);
+                double window;
+                if (high + 1 < len) {
+                    window = pre[high];
+                } else {
+                    const size_t low = high + 1 - len;
+                    window = (low % len) != 0 ? vl_logAdd(suf[low], pre[high]) : suf[low];
+                }
+                if (window != none) row[e] = vl_logAdd(row[e], weight + window);
+            }
+        }
+    }
+}
+
+// Into the values valuesr of run r, as runOf gives them, the held values of the run making up
+// excess over its least, one at a time, each by its weight and the ways of the rest making up
+// the excess left
+void VlRandomizerState::drawRunValues(VlRNG& rngr, const GappedRun& run, size_t r, size_t held,
+                                      QData excess, const std::vector<size_t>& runOf,
+                                      std::vector<QData>& valuesr) {
+    const double none = -std::numeric_limits<double>::infinity();
+    size_t rest = held;
+    std::vector<double> weightOf;
+    std::vector<double> logs;
+    for (size_t i = 0; i < runOf.size(); ++i) {
+        if (runOf[i] != r) continue;
+        --rest;
+        const QData restMost = rest * (run.len - 1);
+        const QData low = excess > restMost ? excess - restMost : 0;
+        const QData high = std::min(excess, run.len - 1);
+        weightOf.assign(high - low + 1, 0.0);
+        for (const ValuePiece& piece : run.excess.pieces) {
+            const QData from = std::max(piece.first, low);
+            const QData to = std::min(piece.first + piece.count - 1, high);
+            for (QData x = from; x <= to; ++x) weightOf[x - low] += piece.weight;
+        }
+        logs.clear();
+        for (QData x = low; x <= high; ++x) {
+            const double ways = run.ways[rest][excess - x];
+            logs.push_back(
+                weightOf[x - low] > 0 && ways != none ? std::log(weightOf[x - low]) + ways : none);
+        }
+        const QData x = low + vl_pickLog(rngr, logs);
+        valuesr[i] = run.lo + x;
+        excess -= x;
+    }
+}
+
+bool VlRandomizerState::drawGappedComposition(VlRNG& rngr, const ValueWeights& weights,
+                                              size_t count, QData total,
+                                              std::vector<QData>& valuesr) {
+    const double none = -std::numeric_limits<double>::infinity();
+    std::vector<GappedRun> runs;
+    if (!gappedRuns(weights, count, total, runs)) return false;
+    for (GappedRun& run : runs) gappedWays(run);
+    // How many values the first run holds and the excess of the two over their least, by the
+    // weight of all the ways of making those up, the order of the values aside. Of each number
+    // of values up to count, the logarithm of its factorial, in time linear in count
+    // (std::lgamma would write the global signgam).
+    std::vector<double> logFactorial(count + 1, 0.0);
+    for (size_t i = 2; i <= count; ++i) {
+        logFactorial[i] = logFactorial[i - 1] + std::log(static_cast<double>(i));
+    }
+    // Of the excess left, the logarithm of the weight of each split between the runs, of k values
+    // of the first
+    const auto splitWays = [&](size_t k, QData left, std::vector<std::pair<QData, double>>& out) {
+        const std::vector<double>& first = runs[0].ways[k];
+        const std::vector<double>& second = runs[1].ways[count - k];
+        out.clear();
+        for (QData e = left >= second.size() ? left - second.size() + 1 : 0;
+             e < first.size() && e <= left; ++e) {
+            if (first[e] != none && second[left - e] != none) {
+                out.emplace_back(e, first[e] + second[left - e]);
+            }
+        }
+    };
+    std::vector<std::pair<QData, double>> splits;
+    std::vector<size_t> ks;
+    std::vector<double> logs;
+    for (size_t k = count > runs[1].most ? count - runs[1].most : 0;
+         k <= std::min(count, runs[0].most); ++k) {
+        // Not below zero, as the second run holds at most its most values
+        splitWays(k, total - k * runs[0].lo - (count - k) * runs[1].lo, splits);
+        double weight = none;
+        for (const auto& split : splits) weight = vl_logAdd(weight, split.second);
+        if (weight == none) continue;
+        ks.push_back(k);
+        logs.push_back(weight + logFactorial[count] - logFactorial[k] - logFactorial[count - k]);
+    }
+    if (ks.empty()) return false;  // Of a sum within a gap, which nothing makes up
+    const size_t k = ks[vl_pickLog(rngr, logs)];
+    const QData left = total - k * runs[0].lo - (count - k) * runs[1].lo;
+    splitWays(k, left, splits);
+    logs.clear();
+    for (const auto& split : splits) logs.push_back(split.second);
+    const QData firstExcess = splits[vl_pickLog(rngr, logs)].first;
+    const size_t held[2] = {k, count - k};
+    // Which values are of which run, in a uniform order, as the weights are each value's
+    std::vector<size_t> runOf;
+    for (size_t r = 0; r < runs.size(); ++r) runOf.insert(runOf.end(), held[r], r);
+    for (size_t i = runOf.size(); i > 1; --i) {
+        std::swap(runOf[i - 1], runOf[vl_fastBelow(rngr, i)]);
+    }
+    valuesr.assign(count, 0);
+    drawRunValues(rngr, runs[0], 0, held[0], firstExcess, runOf, valuesr);
+    drawRunValues(rngr, runs[1], 1, held[1], left - firstExcess, runOf, valuesr);
+    VL_DEBUG_IF(VL_DBG_MSGF("- randomize: sum of %" PRIu64 " values drawn by runs\n",
+                            static_cast<uint64_t>(count)););
+    return true;
+}
+
 size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
     VL_REQUIRES(sess.m_mutex) {
     // The arrays of sums of constants, of their elements each a term
@@ -6094,13 +6311,29 @@ size_t VlRandomizerState::prePinSums(VlRNG& rngr, VlSolverSession& sess)
             drawn.names.push_back(std::move(termName));
             drawn.sitesp.push_back(sitep);
         }
+        // Of runs apart too many to count exactly, drawn by runs if each is of the same weights
+        const bool byRuns
+            = weighted && gapped && !vl_compositionExact(group.terms.size(), hint.value);
+        if (byRuns && std::any_of(weights.begin(), weights.end(), [&](const ValueWeights& w) {
+                const std::vector<ValuePiece>& firstPieces = weights.front().pieces;
+                return w.pieces.size() != firstPieces.size()
+                       || !std::equal(w.pieces.begin(), w.pieces.end(), firstPieces.begin(),
+                                      [](const ValuePiece& a, const ValuePiece& b) {
+                                          return a.first == b.first && a.count == b.count
+                                                 && a.weight == b.weight;
+                                      });
+            })) {
+            continue;
+        }
         // Of a sum that cannot wrap
-        if (!usable || (weighted && gapped && !vl_compositionExact(group.terms.size(), hint.value))
-            || hint.value > most || (hint.width < VL_QUADSIZE && (most >> hint.width))) {
+        if (!usable || hint.value > most || (hint.width < VL_QUADSIZE && (most >> hint.width))) {
             continue;
         }
         bool made = false;
-        if (weighted) {
+        if (byRuns) {
+            made = drawGappedComposition(rngr, weights.front(), group.terms.size(), hint.value,
+                                         drawn.values);
+        } else if (weighted) {
             made = drawWeightedComposition(rngr, weights, hint.value, drawn.values);
         } else {
             std::vector<QData> parts;
