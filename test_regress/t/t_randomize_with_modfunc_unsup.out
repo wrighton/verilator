@@ -1,0 +1,8 @@
+%Error-UNSUPPORTED: t/t_randomize_with_modfunc_unsup.v:20:31: Unsupported: Module function call in 'randomize() with' with arguments from the randomized object or constraint
+   20 |     void'(o.randomize() with {plus3(x) < 10;});
+      |                               ^~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_randomize_with_modfunc_unsup.v:21:53: Unsupported: Module function call in 'randomize() with' with arguments from the randomized object or constraint
+   21 |     void'(o.randomize() with {foreach (arr[j]) x != plus3(j);});
+      |                                                     ^~~~~
+%Error: Exiting due to

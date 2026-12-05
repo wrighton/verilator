@@ -398,6 +398,8 @@ static bool reachesThroughRandHandle(const AstClass* classp, const AstClass* dec
     });
 }
 
+using ClassDeclModMap = std::unordered_map<const AstClass*, const AstNodeModule*>;
+
 //######################################################################
 // Visitor that marks classes needing a randomize() method
 
@@ -572,6 +574,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     std::unordered_map<const AstVar*, const AstClass*> m_staticDeclClassps;
     size_t m_staticReachSteps = 0;  // Statistic tracking
     RandDispatch& m_dispatch;  // Rand class handles whose objects' constraints dispatch
+    ClassDeclModMap m_classDeclModps;  // Non-class module declaring each class
     AstClass* m_classp = nullptr;  // Current class
     AstNode* m_constraintExprGenp = nullptr;  // Current constraint or constraint if expression
     AstNodeModule* m_modp = nullptr;  // Current module
@@ -2599,6 +2602,7 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstClass* nodep) override {
         VL_RESTORER(m_classp);
         VL_RESTORER(m_modp);
+        m_classDeclModps.emplace(nodep, m_classp ? m_classDeclModps.at(m_classp) : m_modp);
         m_modp = m_classp = nodep;
         m_classps.push_back(nodep);
         iterateChildrenConst(nodep);
@@ -3120,6 +3124,7 @@ public:
         V3Stats::addStatSum("Randomize, Element index nodes visited", m_statElementIndexNodes);
         V3Stats::addStat("Randomize, Constraint name search steps", m_statConstraintNameSteps);
     }
+    const ClassDeclModMap& classDeclModps() const { return m_classDeclModps; }
 };
 
 enum class CaptureMode : uint8_t {
@@ -3146,6 +3151,7 @@ class CaptureVisitor final : public VNVisitor {
     AstNodeModule* m_callerp;  // Module of the outer context (for capturing `this`)
     AstClass* m_targetp;  // Module of inner context (for symbol lookup)
     std::map<const AstVar*, AstVar*> m_varCloneMap;  // Map original var nodes to their clones
+    std::unordered_map<const AstArg*, AstVar*> m_callVars;  // Holders of calls evaluated by caller
     std::set<AstNode*> m_ignore;  // Nodes to ignore for capturing
     std::unordered_set<const AstVar*> m_constraintIterators;  // Enclosing foreach loop variables
     std::unordered_set<const AstVar*> m_ownedDecls;  // Declarations owned by the expression
@@ -3156,6 +3162,7 @@ class CaptureVisitor final : public VNVisitor {
     // Static class members some reference in the expression marks random, see
     // getVarRefCaptureMode
     std::unordered_set<const AstVar*> m_randomStatics;
+    const AstNodeModule* const m_targetDeclModp;  // Non-class module declaring the target class
 
     // METHODS
 
@@ -3283,6 +3290,32 @@ class CaptureVisitor final : public VNVisitor {
         m_argsp = AstNode::addNext(m_argsp, new AstArg{nodep->fileline(), "", newVarRefp});
     }
 
+    void captureCallByValue(AstNodeFTaskRef* nodep) {
+        if (nodep->exists([&](const AstNode* np) {
+                const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef);
+                return VN_IS(np, LambdaArgRef)
+                       || (refp && m_constraintIterators.count(refp->varp()));
+            })) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: Module function call in 'randomize() with' with arguments "
+                          "from the randomized object or constraint");
+            return;
+        }
+        FileLine* const fl = nodep->fileline();
+        AstVar* const varp
+            = new AstVar{fl, VVarType::BLOCKTEMP, "__Vcall" + std::to_string(m_callVars.size()),
+                         nodep->dtypep()};
+        varp->funcLocal(true);
+        varp->direction(VDirection::INPUT);
+        varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+        AstVarRef* const refp = new AstVarRef{fl, varp, VAccess::READ};
+        m_ignore.emplace(refp);
+        nodep->replaceWith(refp);
+        AstArg* const argp = new AstArg{fl, "", nodep};
+        m_callVars.emplace(argp, varp);
+        m_argsp = AstNode::addNext(m_argsp, argp);
+    }
+
     void captureRefByThis(AstNodeVarRef* nodep, CaptureMode /*capModeFlags*/) {
         AstVar* const thisp = importThisp(nodep->fileline());
         AstVarRef* const thisRefp = new AstVarRef{nodep->fileline(), thisp, nodep->access()};
@@ -3339,8 +3372,14 @@ class CaptureVisitor final : public VNVisitor {
             iterateChildren(nodep);
             return;
         }
+        AstNodeModule* const taskModp = VN_AS(nodep->taskp()->user2p(), NodeModule);
+        // A class declared outside the function's module cannot call it, so the caller does
+        if (m_targetDeclModp && VN_IS(taskModp, Module) && m_targetDeclModp != taskModp) {
+            captureCallByValue(nodep);
+            return;
+        }
         iterateChildren(nodep);
-        AstClass* const classp = VN_CAST(nodep->taskp()->user2p(), Class);
+        AstClass* const classp = VN_CAST(taskModp, Class);
         if ((classp == m_callerp) && VN_IS(m_callerp, Class)) {
             AstArg* const argsp = nodep->argsp();
             if (argsp) argsp->unlinkFrBackWithNext();
@@ -3410,11 +3449,13 @@ class CaptureVisitor final : public VNVisitor {
 public:
     explicit CaptureVisitor(AstNode* const nodep, AstNodeModule* callerp, AstClass* const targetp,
                             bool randomizesThis = false,
-                            const std::unordered_set<const AstVar*>* randomArgps = nullptr)
+                            const std::unordered_set<const AstVar*>* randomArgps = nullptr,
+                            const AstNodeModule* targetDeclModp = nullptr)
         : m_callerp{callerp}
         , m_targetp{targetp}
         , m_randomizesThis{randomizesThis}
-        , m_randomArgps{randomArgps} {
+        , m_randomArgps{randomArgps}
+        , m_targetDeclModp{targetDeclModp} {
         // Collected first, so an unmarked reference to one is not captured by value
         nodep->foreachAndNext([&](const AstVarRef* refp) {
             if (refp->user1() && refp->varp()->lifetime().isStatic()
@@ -3438,9 +3479,12 @@ public:
                     varrefp->classOrPackagep(nullptr);
                 }
                 funcp->addDeclsp(getVar(varrefp->varp()));
-            } else {
-                UASSERT_OBJ(VN_IS(argp->exprp(), ThisRef), argp->exprp(), "Wrong arg expression");
+            } else if (VN_IS(argp->exprp(), ThisRef)) {
                 funcp->addDeclsp(m_thisp);
+            } else {
+                const auto it = m_callVars.find(argp);
+                UASSERT_OBJ(it != m_callVars.end(), argp->exprp(), "Wrong arg expression");
+                funcp->addDeclsp(it->second);
             }
         }
     }
@@ -3641,6 +3685,7 @@ class RandomizeVisitor final : public VNVisitor {
     std::unordered_map<const AstClass*, AstVar*> m_randSetupDoneVarps;
     // Per function, its call of pre_randomize(), see addPrePostCall
     std::unordered_map<const AstNodeFTask*, AstNodeStmt*> m_preRandomizeCallps;
+    const ClassDeclModMap& m_classDeclModps;  // Non-class module declaring each class
 
     // METHODS
     AstVar* createStdRandomGenerator(AstNodeModule* const modp) {
@@ -8424,8 +8469,9 @@ class RandomizeVisitor final : public VNVisitor {
 
         // Detach the expression and prepare variable copies
         // (randomize() in class method is a FuncRef, not a MethodCall)
-        const CaptureVisitor captured{withp->exprp(), m_modp, classp, !VN_IS(nodep, MethodCall),
-                                      &randomArgps};
+        const CaptureVisitor captured{withp->exprp(), m_modp,
+                                      classp,         !VN_IS(nodep, MethodCall),
+                                      &randomArgps,   m_classDeclModps.at(classp)};
         // Add function arguments
         captured.addFunctionArguments(randomizeFuncp);
         if (capturedpr) *capturedpr = withp->exprp()->cloneTree(true);
@@ -8643,14 +8689,15 @@ public:
     // CONSTRUCTORS
     RandomizeVisitor(AstNetlist* nodep, const ClonedConstraints& cloneObjps,
                      const std::unordered_set<AstVar*>& elemModeArrays,
-                     const RandDispatch& dispatch)
+                     const RandDispatch& dispatch, const ClassDeclModMap& classDeclModps)
         : m_inlineUniqueNames{"__Vrandwith"}
         , m_elemModes{elemModeArrays}
         , m_dispatch{dispatch}
         , m_cloneObjps{cloneObjps}
         , m_solverp{v3Global.solverBackendp()->newLowering(m_memberMap, m_uniqueNames, m_modeVars,
                                                            m_elemModes, cloneObjps, dispatch,
-                                                           deleter())} {
+                                                           deleter())}
+        , m_classDeclModps{classDeclModps} {
         nodep->foreach([&](AstClass* const classp) {
             if (!classp->extendsp()) return;
             m_derivedClasses[classp->extendsp()->classp()].push_back(classp);
@@ -9091,7 +9138,8 @@ void V3Randomize::randomizeNetlist(AstNetlist* nodep) {
         const RandomizeMarkVisitor markVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
         // Once the handles solved by constraints are marked
         dispatch.findJointSolves(nodep);
-        const RandomizeVisitor randomizeVisitor{nodep, cloneObjps, elemModeArrays, dispatch};
+        const RandomizeVisitor randomizeVisitor{nodep, cloneObjps, elemModeArrays, dispatch,
+                                                markVisitor.classDeclModps()};
         for (const auto& it : cloneObjps) it.second.objp->deleteTree();
     }
     addEnumDomains(nodep);
