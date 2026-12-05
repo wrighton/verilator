@@ -148,6 +148,12 @@ especially with tracing. In addition to the above, for best results, use
 OPT="-march=native", the latest Clang compiler (about 10% faster than GCC),
 and link statically.
 
+When the C++ compiler supports it, the generated Makefile compiles the
+model, the runtime library, and the C++ files given on the Verilator
+command line with "-fno-devirtualize-speculatively", and the CMake
+``verilate()`` command compiles the Verilated files with it. This shortens
+compiling large models with GCC without changing their behavior.
+
 Generally, the answer to which optimization level gives the best user
 experience depends on the use case, and some experimentation can pay
 dividends. For a speedy debug cycle during development, especially on large
