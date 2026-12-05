@@ -4078,8 +4078,7 @@ value_rangeNonExpr<nodeExprp>:  // IEEE: value_range/open_value_range excluding 
         //                      // IEEE-2023: '[' '$' ':' expr ']'
         //                      // Skipped as '$' is part of our expr
         //                      // IEEE-2023: '[' expr ':' '$' ']'
-        |       '[' expr yP_PLUSSLASHMINUS expr ']'
-                        { $$ = nullptr; BBUNSUP($1, "Unsupported: +/- range"); DEL($2, $4); }
+        |       '[' expr yP_PLUSSLASHMINUS expr ']'     { $$ = new AstInsideTolerance{$1, $2, $4}; }
         |       '[' expr yP_PLUSPCTMINUS expr ']'
                         { $$ = nullptr; BBUNSUP($1, "Unsupported: +%- range"); DEL($2, $4); }
         ;
@@ -7602,9 +7601,27 @@ coverBracedList<nodeExprp>:  // IEEE: braced covergroup_range_list in bins_or_op
 
 coverRangeList<nodeExprp>:  // IEEE: range_list/covergroup_range_list containing at least one bracketed range
         // Separate from coverValueList so expression-only braces have a single parse.
-                value_rangeNonExpr                      { $$ = $1; }
-        |       coverValueList ',' value_rangeNonExpr   { $$ = addNextNull($1, $3); }
-        |       coverRangeList ',' value_range          { $$ = addNextNull($1, $3); }
+                coverValueRangeNonExpr                  { $$ = $1; }
+        |       coverValueList ',' coverValueRangeNonExpr  { $$ = addNextNull($1, $3); }
+        |       coverRangeList ',' coverValueRange      { $$ = addNextNull($1, $3); }
+        ;
+
+coverValueRangeList<nodeExprp>:  // IEEE: covergroup_range_list
+                coverValueRange                         { $$ = $1; }
+        |       coverValueRangeList ',' coverValueRange  { $$ = addNextNull($1, $3); }
+        ;
+
+coverValueRange<nodeExprp>:  // IEEE: covergroup_value_range
+                expr                                    { $$ = $1; }
+        |       coverValueRangeNonExpr                  { $$ = $1; }
+        ;
+
+coverValueRangeNonExpr<nodeExprp>:  // IEEE: covergroup_value_range excluding a single expression
+                '[' expr ':' expr ']'                   { $$ = new AstInsideRange{$1, $2, $4}; }
+        |       '[' expr yP_PLUSSLASHMINUS expr ']'
+                        { $$ = nullptr; BBUNSUP($1, "Unsupported: +/- range"); DEL($2, $4); }
+        |       '[' expr yP_PLUSPCTMINUS expr ']'
+                        { $$ = nullptr; BBUNSUP($1, "Unsupported: +%- range"); DEL($2, $4); }
         ;
 
 trans_list<nodep>:  // ==IEEE: trans_list
@@ -7782,10 +7799,9 @@ select_expression_r<nodep>:
                         { $$ = new AstCoverBinsof{$1, new AstCoverpointRef{$3->fileline(), $3}}; }
         |       '!' yBINSOF '(' bins_expression ')'
                         { $$ = new AstCoverBinsof{$1, new AstCoverpointRef{$4->fileline(), $4}, true}; }
-        //                      // IEEE: covergroup_range_list has the same syntax as range_list
-        |       yBINSOF '(' bins_expression ')' yINTERSECT '{' range_list '}'
+        |       yBINSOF '(' bins_expression ')' yINTERSECT '{' coverValueRangeList '}'
                         { $$ = new AstCoverBinsof{$1, new AstCoverpointRef{$3->fileline(), $3}, false, $7}; }
-        |       '!' yBINSOF '(' bins_expression ')' yINTERSECT '{' range_list '}'
+        |       '!' yBINSOF '(' bins_expression ')' yINTERSECT '{' coverValueRangeList '}'
                         { $$ = new AstCoverBinsof{$1, new AstCoverpointRef{$4->fileline(), $4}, true, $8}; }
         |       yWITH__PAREN '(' cgexpr ')'
                         { $$ = nullptr; BBCOVERIGN($1, "Unsupported: 'with' in coverage select expression"); DEL($3); }
