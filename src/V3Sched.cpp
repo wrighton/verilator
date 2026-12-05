@@ -218,10 +218,14 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
     VNDeleter deleter;  // Deletes the AstActives once their processes are moved
     const util::SoleWriterMap soleWriters = util::computeSoleWriters(netlistp);
     size_t selfWritten = 0;  // Variables excluded from the sensitivity of their always_comb
+    size_t searchSteps = 0;  // Nodes examined to find the logic, for complexity
     SenTreeFinder finder{netlistp};
 
-    netlistp->foreach([&](AstScope* scopep) {
-        scopep->foreach([&](AstActive* activep) {
+    util::foreachScope(netlistp, [&](AstScope* scopep) {
+        for (AstNode* const blockp : scopep->blockspList()) {
+            ++searchSteps;
+            AstActive* const activep = VN_CAST(blockp, Active);
+            if (!activep) continue;
             AstSenTree* const senTreep = activep->sentreep();
             ProcessList* logicClassp = nullptr;
             if (senTreep->hasStatic()) {
@@ -311,10 +315,11 @@ LogicClasses gatherLogicClasses(AstNetlist* netlistp) {
                 logicClassp->add({scopep, senTreep, procp, std::move(implicitSensitivities)});
             }
             VL_DO_DANGLING(deleter.pushDeletep(activep->unlinkFrBack()), activep);
-        });
+        }
     });
 
     V3Stats::addStat("Scheduling, always_comb self-written sensitivities", selfWritten);
+    V3Stats::addStatSum("Scheduling, logic search steps", searchSteps);
 
     return result;
 }
