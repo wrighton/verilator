@@ -9912,8 +9912,13 @@ class LinkDotResolveVisitor final : public VNVisitor {
                         "Package/class scope operand should be reduced by now");
             if (AstClassOrPackageRef* const cpackagerefp = VN_CAST(cpackagep, ClassOrPackageRef)) {
                 if (m_statep->forParamed() && nodep->paramsp()) {
-                    const AstNodeModule* const scopep = cpackagerefp->classOrPackageSkipp();
-                    if (scopep && scopep->hasParameterList()) {
+                    AstNodeModule* const scopep = cpackagerefp->classOrPackageSkipp();
+                    // A typedef or type parameter given parameter values is reported below
+                    const VSymEnt* const memberp
+                        = scopep ? m_statep->getNodeSym(scopep)->findIdFlatNoRef(nodep->name())
+                                 : nullptr;
+                    if (scopep && scopep->hasParameterList()
+                        && (!memberp || VN_IS(memberp->nodep(), Class))) {
                         nodep->v3warn(E_UNSUPPORTED,
                                       "Unsupported: Deferred qualified type reference "
                                       "during parameter specialization : "
