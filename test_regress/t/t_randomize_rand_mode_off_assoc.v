@@ -205,6 +205,16 @@ module t;
       `checkh(ok, 1);
       `checkh(lc.k, 6);
     end
+    // An array of no key, read by a random key, reads its default
+    begin
+      automatic Late e = new;
+      e.aa.rand_mode(0);
+      repeat (2) begin
+        ok = e.randomize();
+        `checkh(ok, 1);
+        `checkh(e.v, 33'h0);
+      end
+    end
     $write("*-* All Finished *-*\n");
     $finish;
   end
