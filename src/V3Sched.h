@@ -180,6 +180,21 @@ AstSenTree* changeSenTree(SenTreeFinder& finder, AstNodeProcedure* procp,
                           const std::unordered_set<const AstVarScope*>& vscps,
                           const ReadRangesList& triggers, VEdgeType edge = VEdgeType::ET_HYBRID);
 
+// Call 'f' with each scope. V3Scope puts each in the statements of its module, the top one in
+// the AstTopScope there, so its logic is found without walking the bodies of the logic.
+template <typename T_Callable>
+void foreachScope(AstNetlist* netlistp, T_Callable&& f) {
+    for (AstNodeModule* const modp : netlistp->modulespList()) {
+        for (AstNode* const nodep : modp->stmtspList()) {
+            if (AstScope* const scopep = VN_CAST(nodep, Scope)) {
+                f(scopep);
+            } else if (AstTopScope* const topScopep = VN_CAST(nodep, TopScope)) {
+                f(topScopep->scopep());
+            }
+        }
+    }
+}
+
 // The only process writing each variable, or nullptr if it has other writers
 using SoleWriterMap = std::unordered_map<const AstVarScope*, const AstNodeProcedure*>;
 SoleWriterMap computeSoleWriters(AstNetlist* netlistp);
