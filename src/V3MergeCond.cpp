@@ -294,7 +294,7 @@ class CodeMotionAnalysisVisitor final : public VNVisitorConst {
         }
     }
 
-    void analyzeVarRef(AstVarRef* nodep) {
+    void analyzeVarRef(const AstVarRef* nodep) {
         AstVar* const varp = nodep->varp();
         analyzeAccess(varp, nodep->access());
         if (varp->isSigPublic() || varp->isWrittenByDpi() || varp->isReadByDpi()) {
