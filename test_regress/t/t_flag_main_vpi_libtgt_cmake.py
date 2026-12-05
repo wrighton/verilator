@@ -37,19 +37,22 @@ test.run(logfile=test.obj_dir + "/build.log",
 test.run(logfile=test.obj_dir + "/pli_compile.log",
          cmd=[os.environ['CXX'], *test.pli_flags, "-DIS_VPI", test.pli_filename])
 
+# Where no list of the symbols to export is made, as without a linker that takes one, the DPI
+# export function, which nothing in the executable references, is not linked, as documented
+if not glob.glob(test.obj_dir + "/**/Vt__dynamic_exe*.list", recursive=True):
+    test.skip("Linker takes no dynamic list")
+
 test.execute(executable=test.obj_dir + "/Vt",
              all_run_flags=["+verilator+vpi+" + test.obj_dir + "/libvpi.so"],
              check_finished=True,
              expect_filename=test.golden_filename)
 
-# The executable exports the library's DPI export, and, with a linker that takes a list of the
-# symbols to export, none of the library's model symbols
+# The executable exports the library's DPI export, and none of the library's model symbols
 exported = test.run_capture("nm -D --defined-only " + test.obj_dir + "/Vt")
 if not re.search(r' px$', exported, re.M):
     test.error("Not exported: px")
-if glob.glob(test.obj_dir + "/**/Vt__dynamic_exe*.list", recursive=True):
-    leaked = [line for line in exported.splitlines() if re.search(r' [^u] .*Vplib', line)]
-    if leaked:
-        test.error("Exported symbols of the library's model, e.g. " + leaked[0])
+leaked = [line for line in exported.splitlines() if re.search(r' [^u] .*Vplib', line)]
+if leaked:
+    test.error("Exported symbols of the library's model, e.g. " + leaked[0])
 
 test.passes()
