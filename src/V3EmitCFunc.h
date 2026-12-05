@@ -260,6 +260,38 @@ protected:
         puts(");\n");
     }
 
+private:
+    // Most terms of a trigger test ORed in one chain
+    static constexpr size_t TRIGGER_CHAIN_MAX = 16;
+
+    // Emit 'count' terms of a trigger test from 'begin', ORed as a balanced tree of short chains,
+    // as the time and memory a C++ compiler takes grow with the square of the depth of a chain of
+    // operators
+    void emitTriggeredTerms(AstTriggered* nodep,
+                            const std::vector<std::pair<uint32_t, uint64_t>>& terms, size_t begin,
+                            size_t count) {
+        if (count > TRIGGER_CHAIN_MAX) {
+            // Each half has more than one term
+            const size_t half = count / 2;
+            puts("(");
+            emitTriggeredTerms(nodep, terms, begin, half);
+            puts(")\n| (");
+            emitTriggeredTerms(nodep, terms, begin + half, count - half);
+            puts(")");
+            return;
+        }
+        for (size_t i = begin; i < begin + count; ++i) {
+            if (i != begin) puts("\n| ");
+            const bool allOnes = terms[i].second == ~0ULL;
+            if (!allOnes) {
+                puts("(" + V3Number{nodep, 64}.setQuad(terms[i].second).emitC() + " & ");
+            }
+            iterateConst(nodep->trigRefp());
+            puts("[" + std::to_string(terms[i].first) + "U]");
+            if (!allOnes) puts(")");
+        }
+    }
+
 public:
     // METHODS
     bool displayEmitHeader(AstNode* nodep);
@@ -2077,16 +2109,7 @@ public:
             wordMasks[VL_BITWORD_Q(index)] |= VL_BIT_Q(index);
         }
         putns(nodep, "((");
-        bool first = true;
-        for (const auto& wordMask : wordMasks) {
-            if (!first) puts("\n| ");
-            first = false;
-            const bool allOnes = wordMask.second == ~0ULL;
-            if (!allOnes) puts("(" + V3Number{nodep, 64}.setQuad(wordMask.second).emitC() + " & ");
-            iterateConst(nodep->trigRefp());
-            puts("[" + std::to_string(wordMask.first) + "U]");
-            if (!allOnes) puts(")");
-        }
+        emitTriggeredTerms(nodep, {wordMasks.begin(), wordMasks.end()}, 0, wordMasks.size());
         puts(") != 0ULL)");
     }
     // Terminals
