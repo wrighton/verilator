@@ -1,12 +1,12 @@
-%Warning-STMTDLY: t/t_net_delay.v:90:14: Ignoring delay on this statement due to --no-timing
-                                       : ... note: In instance 't.u_out'
-   90 |   wire [3:0] #3 o;
+%Warning-STMTDLY: t/t_net_delay.v:100:14: Ignoring delay on this statement due to --no-timing
+                                        : ... note: In instance 't.u_out'
+  100 |   wire [3:0] #3 o;
       |              ^
                   ... For warning description see https://verilator.org/warn/STMTDLY?v=latest
                   ... Use "/* verilator lint_off STMTDLY */" and lint_on around source to disable this message.
-%Warning-STMTDLY: t/t_net_delay.v:80:14: Ignoring delay on this statement due to --no-timing
+%Warning-STMTDLY: t/t_net_delay.v:90:14: Ignoring delay on this statement due to --no-timing
                                        : ... note: In instance 't.u_in'
-   80 |   wire [3:0] #3 i;
+   90 |   wire [3:0] #3 i;
       |              ^
 %Warning-STMTDLY: t/t_net_delay.v:18:10: Ignoring delay on this statement due to --no-timing
                                        : ... note: In instance 't'
@@ -42,12 +42,12 @@
                                       : ... note: In instance 't'
    56 |     #1 begin
       |     ^
-%Warning-ASSIGNDLY: t/t_net_delay.v:62:10: Ignoring timing control on this assignment/primitive due to --no-timing
+%Warning-ASSIGNDLY: t/t_net_delay.v:76:10: Ignoring timing control on this assignment/primitive due to --no-timing
                                          : ... note: In instance 't'
-   62 |   assign #3 slc[6:3] = cyc;
+   76 |   assign #3 slc[6:3] = cyc;
       |          ^
-%Warning-STMTDLY: t/t_net_delay.v:65:5: Ignoring delay on this statement due to --no-timing
+%Warning-STMTDLY: t/t_net_delay.v:79:5: Ignoring delay on this statement due to --no-timing
                                       : ... note: In instance 't'
-   65 |     #1 begin
+   79 |     #1 begin
       |     ^
 %Error: Exiting due to
