@@ -5,4 +5,7 @@
 %Error-UNSUPPORTED: t/t_inside_tolerance_unsup.v:20:18: Unsupported: +%- range
    20 |       bins b2 = {[1490 +%- 10]};
       |                  ^
+%Error-UNSUPPORTED: t/t_inside_tolerance_unsup.v:28:60: Unsupported: +/- range
+   28 |     cx: cross cpa, cpb {bins two = binsof (cpa) intersect {[2 +/- 1]};}
+      |                                                            ^
 %Error: Exiting due to
