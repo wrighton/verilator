@@ -375,13 +375,14 @@ module t;
   // A random value of a force of parts, one outside the net, is drawn once, also under a
   // condition
   wire [6:0] random_net = '0;
-  int unsigned random_draws[2];
+  int unsigned random_draws[3];
   int unsigned random_next;
   bit random_gate;
   initial begin
     void'($urandom(12345));
     random_draws[0] = $urandom;
     random_draws[1] = $urandom;
+    random_draws[2] = $urandom;
     random_gate = random_draws[1] != 0;
     // verilator lint_off SELRANGE
     void'($urandom(12345));
@@ -398,33 +399,29 @@ module t;
     `checkh(random_next, random_draws[1]);
     `checkh(random_net, {random_draws[0][0], 6'h0});
     release {random_net[9], random_net[6]};
-    // A random draw in the value of a force wholly outside the net is not drawn
+    // The value of a force wholly outside the net is still evaluated when the force executes,
+    // drawing once, though nothing is stored (IEEE 1800-2023 10.6, 11.5.1)
     void'($urandom(12345));
     force random_net[9] = 1'($urandom);
     random_next = $urandom;
     release random_net[9];
-    `checkh(random_next, random_draws[0]);
+    `checkh(random_next, random_draws[1]);
     void'($urandom(12345));
     force random_net[9] = random_gate ? 1'($urandom) : 1'b0;
     random_next = $urandom;
     release random_net[9];
-    `checkh(random_next, random_draws[0]);
+    `checkh(random_next, random_draws[1]);
     void'($urandom(12345));
     force {random_net[9], random_net[8]} = 2'($urandom);
     random_next = $urandom;
     release {random_net[9], random_net[8]};
-    `checkh(random_next, random_draws[0]);
-    // A random draw in a condition is not drawn either, unless branch coverage counts the
-    // condition, which then still draws it
+    `checkh(random_next, random_draws[1]);
+    // So is a random draw in a condition, and one in the branch it selects
     void'($urandom(12345));
     force random_net[9] = 1'($urandom) ? 1'($urandom) : 1'b0;
     random_next = $urandom;
     release random_net[9];
-`ifdef TEST_BRANCH_COVERAGE
-    `checkh(random_next, random_draws[1]);
-`else
-    `checkh(random_next, random_draws[0]);
-`endif
+    `checkh(random_next, random_draws[0][0] ? random_draws[2] : random_draws[1]);
     // verilator lint_on SELRANGE
   end
 

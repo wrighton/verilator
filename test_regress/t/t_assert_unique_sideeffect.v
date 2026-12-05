@@ -44,6 +44,9 @@ module t;
   endfunction
 
   int y;
+  process p;
+  int r;
+  int e;
   initial begin
     // All conditions of a unique or unique0 if, each once
     unique if (f(0, 1'b1)) y = 1;
@@ -142,6 +145,28 @@ module t;
     priority if (flip()) y = 5;
     else if (1'b1) y = 6;
     `checkd(y, 5);
+
+    // A random draw of a condition is drawn once, for the statement and its check
+    p = process::self();
+    p.srandom(5);
+    unique0 if ($urandom % 2 == 0) y = 1;
+    else if ($urandom % 3 == 7) y = 2;
+    r = $urandom;
+    p.srandom(5);
+    void'($urandom);
+    void'($urandom);
+    e = $urandom;
+    `checkd(r, e);
+    p.srandom(9);
+    unique if ($urandom % 2 == 0) y = 1;
+    else if ($urandom % 2 == 1) y = 2;
+    else y = 3;
+    r = $urandom;
+    p.srandom(9);
+    void'($urandom);
+    void'($urandom);
+    e = $urandom;
+    `checkd(r, e);
     $write("*-* All Finished *-*\n");
     $finish;
   end
