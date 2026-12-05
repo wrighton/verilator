@@ -5141,6 +5141,20 @@ bool VlRandomizerState::spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vec
     } else {
         fastTargets(targets, large, nullptr);
     }
+    // A size a solve keeping sizes leaves free, to a value of its range, see boundSizes
+    for (const auto& sizeRange : m_sizeRanges) {
+        // A size boundSizes found is a registered variable
+        const auto it = m_vars.find(sizeRange.first);
+        if (VL_UNCOVERABLE(it == m_vars.end())) {
+            // LCOV_EXCL_START
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "Internal: size not registered");
+            continue;
+            // LCOV_EXCL_STOP
+        }
+        FastTarget& targetr = targets[it->second->datap(0)];
+        targetr = FastTarget{{sizeRange.second}, it->second->width(), false, 0};
+        targetr.count = rangesCount(targetr.ranges);
+    }
     // The terms of each row chain's selector and targets; a selector's tie dropped drops
     // them all, its chain then in droppedRows, and they are tied as others are
     std::unordered_set<int> droppedRows;
@@ -6629,6 +6643,7 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
                                    const std::vector<std::string>& uniqueExprs,
                                    std::vector<std::string>& boundedr) VL_REQUIRES(sess.m_mutex) {
     boundedr.clear();
+    m_sizeRanges.clear();
     if (!m_keepSizes) return true;
     // In name order, so the solver is given the same text from run to run
     const std::map<std::string, IData> sizes{m_sizeStarts.begin(), m_sizeStarts.end()};
@@ -6674,6 +6689,66 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
     if (status == VlSolverStatus::SAT && overs.size() > 1) status = allows(allWithin);
     if (status == VlSolverStatus::SAT && overs.size() > 1) pin(allWithin);
     if (status == VlSolverStatus::UNSAT) status = VlSolverStatus::SAT;
+    // Within the limit together, those the constraints bound below it, as by their sum, are
+    // spread within the range they then have, see spreadTerms; the others keep their size if
+    // the constraints allow it, else take the least they allow
+    std::vector<std::string> ranged;
+    if (overs.size() > 1) {
+        for (auto it = overs.begin(); it != overs.end() && status == VlSolverStatus::SAT;) {
+            status = allows("(bvuge " + it->first + ' ' + hex(limit) + ')');
+            if (status == VlSolverStatus::UNSAT) {
+                status = VlSolverStatus::SAT;
+                ranged.push_back(it->first);
+                it = overs.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    // Into valuer, the least, else the most, value of name the constraints allow, if one is
+    // within the limit: found by doubling a bound from 0 till the constraints allow it, else
+    // no longer allow it, then by bisection, so in checks of the order of the value's bits
+    const auto bound
+        = [&](const std::string& name, bool most, IData& valuer) VL_REQUIRES(sess.m_mutex) {
+              const std::string op = most ? "(bvuge " : "(bvule ";
+              // The values from lo to hi hold the bound
+              IData lo = 0;
+              IData hi = 0;
+              for (IData step = most ? 1 : 0;; step = step * 2 + !most) {
+                  if (step >= limit || step > limit / 2) step = limit;
+                  status = allows(op + name + ' ' + hex(step) + ')');
+                  if (status == VlSolverStatus::UNSAT) {
+                      status = VlSolverStatus::SAT;
+                      if (most) {
+                          hi = step - 1;
+                          break;
+                      }
+                      lo = step + 1;
+                  } else if (status != VlSolverStatus::SAT) {
+                      return;
+                  } else if (!most) {
+                      hi = step;
+                      break;
+                  } else {
+                      lo = step;
+                  }
+                  if (step == limit) {
+                      hi = limit;
+                      break;
+                  }
+              }
+              while (lo < hi && status == VlSolverStatus::SAT) {
+                  const IData mid = most ? hi - (hi - lo) / 2 : lo + (hi - lo) / 2;
+                  status = allows(op + name + ' ' + hex(mid) + ')');
+                  if (status == VlSolverStatus::SAT) {
+                      (most ? lo : hi) = mid;
+                  } else if (status == VlSolverStatus::UNSAT) {
+                      most ? (hi = mid - 1) : (lo = mid + 1);
+                      status = VlSolverStatus::SAT;
+                  }
+              }
+              valuer = lo;
+          };
     for (const auto& size : overs) {
         if (status != VlSolverStatus::SAT) break;
         const std::string& name = size.first;
@@ -6689,22 +6764,23 @@ bool VlRandomizerState::boundSizes(VlSolverSession& sess,
                 status = VlSolverStatus::SAT;
                 continue;
             }
-            IData lo = 0;
-            IData hi = limit;
-            while (lo < hi && status == VlSolverStatus::SAT) {
-                const IData mid = lo + (hi - lo) / 2;
-                status = allows("(bvule " + name + ' ' + hex(mid) + ')');
-                if (status == VlSolverStatus::SAT) {
-                    hi = mid;
-                } else if (status == VlSolverStatus::UNSAT) {
-                    lo = mid + 1;
-                    status = VlSolverStatus::SAT;
-                }
-            }
+            IData least = 0;
+            bound(name, false, least);
             if (status != VlSolverStatus::SAT) break;
-            value = hex(lo);
+            value = hex(least);
         }
         pin("(= " + name + ' ' + value + ')');
+    }
+    for (const std::string& name : ranged) {
+        FastRange range{0, 0, 1, 1};
+        IData least = 0;
+        IData most = 0;
+        bound(name, false, least);
+        bound(name, true, most);
+        if (status != VlSolverStatus::SAT) break;
+        range.lo = least;
+        range.hi = most;
+        m_sizeRanges.emplace(name, range);
     }
     if (status != VlSolverStatus::SAT && status != VlSolverStatus::UNSAT) return false;
     if (!pins.empty()) {
