@@ -12001,9 +12001,48 @@ class AssertNfaVisitor final : public VNVisitor {
                 [](const AstVarRef* refp) { return refp->varp()->isAssertLocal(); });
         });
     }
+    // Whether nodep folds to constant false
+    static bool foldsFalse(AstNodeExpr* nodep) {
+        AstNodeExpr* const foldedp = V3Const::constifyEdit(nodep->cloneTreePure(false));
+        const AstConst* const constp = VN_CAST(foldedp, Const);
+        const bool isFalse = constp && constp->num().isEqZero();
+        VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        return isFalse;
+    }
+    // Whether the sequence nodep never matches: a Boolean that folds to false, a concatenation or
+    // an and or intersect with one, or an or of two (IEEE 1800-2023 16.9)
+    static bool neverMatches(AstNodeExpr* nodep) {
+        if (AstSExpr* const sexprp = VN_CAST(nodep, SExpr)) {
+            return (sexprp->preExprp() && neverMatches(sexprp->preExprp()))
+                   || neverMatches(sexprp->exprp());
+        }
+        if (VN_IS(nodep, SAnd) || VN_IS(nodep, SIntersect)) {
+            AstNodeBiop* const biopp = VN_AS(nodep, NodeBiop);
+            return neverMatches(biopp->lhsp()) || neverMatches(biopp->rhsp());
+        }
+        if (AstSOr* const orp = VN_CAST(nodep, SOr)) {
+            return neverMatches(orp->lhsp()) && neverMatches(orp->rhsp());
+        }
+        // A copy of one with side effects is not folded
+        return !nodep->isMultiCycleSva() && nodep->isPure() && foldsFalse(nodep);
+    }
+    // Mark the s_eventually in the consequent of an implication whose antecedent never matches,
+    // so succeeds vacuously (IEEE 1800-2023 16.12.7): the property's outcome does not depend on
+    // them, see V3AssertPre, which drops one as an operand of an expression.
+    static void markUnusedEventuallys(AstNode* propp) {
+        propp->foreach([](AstImplication* implp) {
+            if (implp->isFollowedBy()
+                || !implp->rhsp()->exists([](const AstEventually*) { return true; })
+                || !neverMatches(implp->lhsp())) {
+                return;
+            }
+            implp->rhsp()->foreach([](AstEventually* eventuallyp) { eventuallyp->unused(true); });
+        });
+    }
     void processAssertion(AstNodeCoverOrAssert* assertp) {
         m_loweringp->resetAcksKill();
         if (assertp->immediate()) return;
+        markUnusedEventuallys(assertp->propp());
 
         lowerBooleanSeqOps(assertp->propp(), countsMatches(assertp));
         AstPropSpec* const propp = prepareAssertionProp(assertp);
