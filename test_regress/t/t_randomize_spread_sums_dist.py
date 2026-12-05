@@ -16,8 +16,11 @@ if not test.have_solver:
 
 test.compile(verilator_flags2=['--binary', '--stats', '--constraint-array-limit', '512'])
 
-test.file_grep(test.stats, r'Optimizations, Randomize spreading sums\s+(\d+)', 23)
-test.file_grep(test.stats, r'Optimizations, Randomize spreading sums of constants\s+(\d+)', 21)
+test.file_grep(test.stats, r'Optimizations, Randomize spreading sums\s+(\d+)', 29)
+test.file_grep(test.stats, r'Optimizations, Randomize spreading sums of constants\s+(\d+)', 27)
+# The conditions on state alone whose branches are described: Guarded's, Mixed's, and
+# GuardedOff's of an element, but none of GuardedOff's others nor GuardedNull's
+test.file_grep(test.stats, r'Optimizations, Randomize spreading conditions\s+(\d+)', 3)
 
 test.execute()
 
