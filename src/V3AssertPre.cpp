@@ -1294,11 +1294,8 @@ private:
         });
         for (AstEventually* const leafp : leafps) m_seenEventuallyps.insert(leafp);
         for (const auto& pair : outerOf) m_seenEventuallyps.insert(pair.first);
-        // The expression is nodep.
-        if (topp == nodep) {
-            m_liveEventuallyps.insert(nodep);
-            return;
-        }
+        // A concurrent property is under the $sampled visit(AstPropSpec) put above it
+        UASSERT_OBJ(topp != nodep, nodep, "s_eventually not as the property outside one");
         AstNodeExpr* const clonep = topp->cloneTreePure(false);
         std::unordered_map<const AstVar*, const AstEventually*> leafOf;
         std::vector<AstVar*> varps;
@@ -1320,12 +1317,6 @@ private:
             const auto it = leafOf.find(refp->varp());
             if (it != leafOf.end()) m_liveEventuallyps.insert(it->second);
         });
-        // One inside another is so as the outermost one, whose operand reports it if live
-        for (const auto& pair : outerOf) {
-            const AstEventually* outerp = pair.second;
-            while (outerOf.count(outerp)) outerp = outerOf.at(outerp);
-            if (m_liveEventuallyps.count(outerp)) m_liveEventuallyps.insert(pair.first);
-        }
         VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
         for (AstVar* const varp : varps) VL_DO_DANGLING(varp->deleteTree(), varp);
     }
