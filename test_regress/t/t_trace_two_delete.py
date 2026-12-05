@@ -40,6 +40,6 @@ test.compile(make_main=False, verilator_flags2=flags + ['--exe', test.pli_filena
 test.execute()
 
 # The values of 'b' stop changing once it is deleted
-test.vcd_identical(test.trace_filename, test.golden_filename)
+test.vcd_identical(test.trace_vcd_filename, test.golden_filename)
 
 test.passes()
