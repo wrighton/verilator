@@ -49,6 +49,10 @@ module t;
   outer u (so);
   virtual ifc vi;
   Cls c;
+  Cls objs[2];
+  Cls h;
+  int idx;
+  int nchanged;
 
   initial begin
     i.s = 0;
@@ -68,6 +72,18 @@ module t;
     c = new;
     c.write(c);
     `checkd(c.read(c), 5);
+    // Conditionals of one condition, around writes through another handle to the object
+    foreach (objs[k]) objs[k] = new;
+    idx = 1;
+    nchanged = 0;
+    objs[1].m = 6;
+    if (objs[1].m != 6) `stop;
+    h = objs[idx];
+    h.m = 2;
+    if (objs[1].m != 6) ++nchanged;
+    objs[idx].m = 3;
+    if (objs[1].m != 6) ++nchanged;
+    `checkd(nchanged, 2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
