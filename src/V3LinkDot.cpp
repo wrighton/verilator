@@ -5657,6 +5657,14 @@ class LinkDotResolveVisitor final : public VNVisitor {
     bool randTargetUnresolved() const {
         return m_statep->forPrimary() && m_currentWithp && m_randMethodCallp && !m_randSymp;
     }
+    // Declared in a scope inside the current 'with'
+    bool declaredInWith(const string& name) const {
+        for (VSymEnt* symp = m_curSymp;; symp = symp->fallbackp()) {
+            UASSERT_OBJ(symp, m_currentWithp, "Lookup scope outside of 'with'");
+            if (symp->findIdFlat(name)) return true;
+            if (symp->nodep() == m_currentWithp) return false;
+        }
+    }
     // Is 'nodep', found in a class, read through an object (member variable or method)?
     static bool isObjectMember(const AstNode* nodep) {
         if (const AstVar* const varp = VN_CAST(nodep, Var)) return !varp->isParam();
@@ -7322,7 +7330,9 @@ class LinkDotResolveVisitor final : public VNVisitor {
             VSymEnt* lookupSymp = m_ds.m_dotSymp;
             // Restricted 'with (id_list)': only id_list names bind into target class.
             if (m_randSymp
-                && (!m_currentWithp || m_currentWithp->nameResolvesToTarget(nodep->name()))) {
+                && (!m_currentWithp
+                    || (m_currentWithp->nameResolvesToTarget(nodep->name())
+                        && !(first && declaredInWith(nodep->name()))))) {
                 foundp = m_randSymp->findIdFlat(nodep->name());
                 if (foundp && m_currentWithp && m_currentWithp->restricted()) {
                     m_restrictedNamesUsed.insert(nodep->name());
