@@ -1,2 +1,2 @@
-%Warning: t/t_constraint_rand_index_struct_eq.v:53: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
+%Warning: t/t_constraint_rand_index_struct_eq.v:55: randomize() returns 0: Unsupported: Randomized index into a non-random array selecting a non-integral value
 *-* All Finished *-*
