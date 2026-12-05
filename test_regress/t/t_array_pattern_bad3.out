@@ -125,4 +125,80 @@
                                       : ... Suggest use an unpacked array concatenation {...} to splice arrays
    54 |       arr = '{q, '0, '1};   
       |               ^
+%Error: t/t_array_pattern_bad3.v:60:12: Assignment pattern missed initializing elements: 0
+                                      : ... note: In instance 't'
+   60 |       a2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:60:12: Assignment pattern missed initializing elements: 1
+                                      : ... note: In instance 't'
+   60 |       a2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:60:12: Assignment pattern with too many elements
+                                      : ... note: In instance 't'
+   60 |       a2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:60:12: Assignment pattern with no members
+                                      : ... note: In instance 't'
+   60 |       a2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:61:12: Assignment pattern missed initializing elements: 1
+                                      : ... note: In instance 't'
+   61 |       v2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:61:12: Assignment pattern missed initializing elements: 0
+                                      : ... note: In instance 't'
+   61 |       v2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:61:12: Assignment pattern with too many elements
+                                      : ... note: In instance 't'
+   61 |       v2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:61:12: Assignment pattern with no members
+                                      : ... note: In instance 't'
+   61 |       v2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:62:12: Assignment pattern missed initializing elements: 1
+                                      : ... note: In instance 't'
+   62 |       p2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:62:12: Assignment pattern missed initializing elements: 0
+                                      : ... note: In instance 't'
+   62 |       p2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:62:12: Assignment pattern with too many elements
+                                      : ... note: In instance 't'
+   62 |       p2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:62:12: Assignment pattern with no members
+                                      : ... note: In instance 't'
+   62 |       p2 = '{5: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:78:11: Assignment pattern missed initializing elements: 'int' 'b'
+                                      : ... note: In instance 't'
+   78 |       s = '{a: 1};   
+      |           ^~
+%Error: t/t_array_pattern_bad3.v:78:11: Assignment pattern missed initializing elements: 'real' 'r'
+                                      : ... note: In instance 't'
+   78 |       s = '{a: 1};   
+      |           ^~
+%Error: t/t_array_pattern_bad3.v:79:16: Assignment pattern missed initializing elements: 'int' 'a'
+                                      : ... note: In instance 't'
+   79 |       o = '{s: '{b: 2, r: 1.0}};   
+      |                ^~
+%Error: t/t_array_pattern_bad3.v:79:11: Assignment pattern missed initializing elements: 'int' 'd'
+                                      : ... note: In instance 't'
+   79 |       o = '{s: '{b: 2, r: 1.0}};   
+      |           ^~
+%Error: t/t_array_pattern_bad3.v:80:14: Assignment pattern key 'b' not found as member
+                                      : ... note: In instance 't'
+   80 |       sp = '{b: 1};   
+      |              ^
+%Error: t/t_array_pattern_bad3.v:80:12: Assignment pattern missed initializing elements: 'logic' 'a'
+                                      : ... note: In instance 't'
+   80 |       sp = '{b: 1};   
+      |            ^~
+%Error: t/t_array_pattern_bad3.v:80:12: Assignment pattern with no members
+                                      : ... note: In instance 't'
+   80 |       sp = '{b: 1};   
+      |            ^~
 %Error: Exiting due to
