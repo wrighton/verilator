@@ -645,6 +645,10 @@ public:
 
 //######################################################################
 
+// V3LinkLevel puts the wrapper at level 1 and the wrapped design tops at level 2. These
+// retain their primary-INOUT ABI.
+static constexpr int DESIGN_TOP_LEVEL = 2;
+
 // Wire or tri net of instantiating module modp a pin connects whole to a wire or tri port, both
 // packed and of the same type, with no delay, drive strength, or public access, the net not
 // forceable or folded to a constant, else nullptr. An input or inout port declared without a net
@@ -658,10 +662,10 @@ static AstVar* forceNetp(const AstPin* pinp, const AstNodeModule* modp) {
     const AstVar* const portp = pinp->modVarp();
     const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
     AstVar* const netp = refp ? refp->varp() : nullptr;
-    // A port of modp, as a pin references only variables of its module
+    // A port of modp, as a pin references only variables of its module, if not a design top,
+    // whose inputs are driven from outside the design
     const bool inputChain = netp && netp->isInput() && netp->declDirection() == VDirection::INPUT
-                            && !netp->isPrimaryIO() && !netp->isFuncLocalSticky()
-                            && !modp->isTop();
+                            && !netp->isFuncLocalSticky() && modp->level() > DESIGN_TOP_LEVEL;
     const bool plain = netp && plainNet(netp) && plainNet(portp) && (!netp->isIO() || inputChain)
                        && portp->dtypep()->skipRefp()->isIntegralOrPacked()
                        && netp->dtypep()->skipRefp()->sameTree(portp->dtypep()->skipRefp())
@@ -2092,10 +2096,6 @@ class TristateVisitor final : public TristateBaseVisitor {
     std::unordered_set<const AstVar*> m_zInputs;
     // Wired-AND nets an input of m_zInputs drives, tristate so a z of the input is resolved
     std::unordered_set<const AstVar*> m_zInputWiredps;
-
-    // V3LinkLevel puts the wrapper at level 1 and the wrapped design tops at level 2. These
-    // retain their primary-INOUT ABI.
-    static constexpr int DESIGN_TOP_LEVEL = 2;
 
     struct AuxAstVar final {
         AstPull* pullp = nullptr;  // pullup/pulldown direction (whole variable)

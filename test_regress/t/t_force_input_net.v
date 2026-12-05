@@ -340,7 +340,20 @@ module force_xref_up_b (
   force_xref_up_child c (.p(p));
 endmodule
 
-module t;
+module force_top_child (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = 7'h24;
+    #2;
+    release p;
+  end
+endmodule
+
+module t (
+    input wire [6:0] tw
+);
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
   logic en0 = 1, en1 = 1, take0 = 0, take1 = 0, drop0 = 0, drop1 = 0;
   wire [6:0] seen0, seen1;
@@ -829,6 +842,16 @@ module t;
     #3;
     `checkh(xu_a, 7'h0c);
     `checkh(xu_b, 7'h0c);
+  end
+
+  // A force does not reach an input port of the design top, driven from outside the design
+  force_top_child ftw (.p(tw));
+  initial begin
+    #2;
+    `checkh(ftw.p, 7'h24);
+    `checkh(tw === 7'h24, 1'b0);
+    #2;
+    `checkh(ftw.p === tw, 1'b1);
   end
 
   initial begin
