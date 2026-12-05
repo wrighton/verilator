@@ -11056,18 +11056,13 @@ class WidthVisitor final : public VNVisitor {
             if (!argp || !argp->exprp() || portp->isWritable()) continue;
             if (!portp->didWidth()) userIterate(portp, nullptr);
             AstNodeDType* const portDTypep = portp->dtypep()->skipRefToEnump();
-            if (VN_IS(portDTypep, EnumDType)) continue;
             VL_RESTORER(m_underCast);
             m_underCast = true;
             FileLine* const flp = new FileLine{argp->exprp()->fileline()};
             flp->warnOff(V3ErrorCode::REALCVT, true);
             argp->exprp()->fileline(flp);
             userIterate(argp->exprp(), WidthVP{portDTypep, PRELIM}.p());
-            if (argp->exprp()->isString() && !portDTypep->isString()) {
-                iterateCheckSelf(nodep, "Function Argument", argp->exprp(), SELF, FINAL);
-            } else {
-                iterateCheckAssign(nodep, "Function Argument", argp->exprp(), FINAL, portDTypep);
-            }
+            iterateCheckAssign(nodep, "Function Argument", argp->exprp(), FINAL, portDTypep);
             convertedps.emplace(argp);
         }
         for (AstArg* const argp : nodep->argspList()) {
