@@ -68,6 +68,11 @@ static constexpr int freeDropRounds = 16;  // Unsat cores dropped from free elem
 static constexpr int diversityCoreFew = 4;  // Terms of an unsat core picked from as it is
 // Elements past which a model's array is read whole, one value, rather than by element
 static constexpr int modelWholeRead = 64;
+// Elements of an array of arrays in all, and of each of its arrays, from which it is read by
+// its arrays whole: below either, the solver's fixed cost of answering an array whole
+// outweighs what it saves on its elements
+static constexpr int modelByArraysTotal = 1024;
+static constexpr int modelByArraysEach = 4;
 // Terms of a solve-before layer, before the last, past which it is not spread (see
 // solvePhaseValues)
 static constexpr int diversityLayerTerms = 8;
@@ -6802,11 +6807,21 @@ void VlRandomizerState::warnUnsatConstraint(size_t n) const {
     VL_WARN_MT(filename.c_str(), linenum, "", msg.c_str());
 }
 
+// Whether an array of dimensions, of an element registered of it, is read whole: of one or two
+// dimensions of indices of at most 32 bits
+static bool wholeRead(const ArrayInfo& info, int dimensions) {
+    const std::vector<size_t>& widths = info.m_idxWidths;
+    return (dimensions == 1 || dimensions == 2) && widths.size() == static_cast<size_t>(dimensions)
+           && std::all_of(widths.begin(), widths.end(),
+                          [](size_t width) { return width <= VL_IDATASIZE; });
+}
+
 bool VlRandomizerState::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mutex) {
     std::iostream& os = sess.os();
     // Writes the terms asking for the model's values, and returns how many variables and
-    // elements they ask for. A large one-dimensional array is asked whole, into wholep if
-    // given: a solver can take time linear in the array for each of its elements asked
+    // elements they ask for. A large array of one dimension is asked whole, and one of two by
+    // each of its arrays whole, into wholep if given: a solver can take time linear in the
+    // array for each of its elements asked
     const auto emitTerms = [&](std::ostream& termsr, std::unordered_set<std::string>* wholep) {
         size_t requested = 0;
         // One copy of the elements registered, which all the arrays read
@@ -6822,12 +6837,45 @@ bool VlRandomizerState::applyModel(VlSolverSession& sess) VL_REQUIRES(sess.m_mut
                 requested += count;
                 const auto firstIt = m_arr_vars.find({varr.name(), 0});
                 // A scalar array has no solver array; see elemTerm
-                if (wholep && count > modelWholeRead && varr.isArray() && varr.dimension() == 1
-                    && !varr.scalar() && firstIt != m_arr_vars.end()
-                    && firstIt->second->m_idxWidths[0] <= VL_IDATASIZE) {
-                    wholep->insert(varr.name());
-                    termsr << ' ' << varr.name();
-                    continue;
+                if (wholep && count > modelWholeRead && varr.isArray() && !varr.scalar()
+                    && firstIt != m_arr_vars.end()
+                    && wholeRead(*firstIt->second, varr.dimension())) {
+                    if (varr.dimension() == 1) {
+                        wholep->insert(varr.name());
+                        termsr << ' ' << varr.name();
+                        continue;
+                    }
+                    // Each array of an array of arrays, as its elements first name it, if they
+                    // are enough to be read so for less than by element, see
+                    // modelByArraysTotal; the first of them is firstIt, so there is one
+                    if (count >= modelByArraysTotal) {
+                        std::vector<IData> outers;
+                        std::unordered_map<IData, int> counts;
+                        for (int k = 0;; ++k) {
+                            const auto elemIt = m_arr_vars.find({varr.name(), k});
+                            if (elemIt == m_arr_vars.end()) break;
+                            const IData outer = elemIt->second->m_indices[0];
+                            int& elements = counts[outer];
+                            if (!elements) outers.push_back(outer);
+                            ++elements;
+                        }
+                        if (std::all_of(counts.begin(), counts.end(),
+                                        [](const std::pair<const IData, int>& entry) {
+                                            return entry.second >= modelByArraysEach;
+                                        })) {
+                            wholep->insert(varr.name());
+                            // The index of an array, in hex digits of its width
+                            constexpr int bitsPerHexDigit = 4;
+                            const size_t digits
+                                = firstIt->second->m_idxWidths[0] / bitsPerHexDigit;
+                            for (const IData outer : outers) {
+                                termsr << " (select " << varr.name() << " #x" << std::hex
+                                       << std::setw(digits) << std::setfill('0') << outer
+                                       << std::dec << ')';
+                            }
+                            continue;
+                        }
+                    }
                 }
             } else {
                 ++requested;
@@ -6934,6 +6982,10 @@ bool VlRandomizerState::parseModel(std::istream& is, size_t requested,
     // Array base name -> its registered elements by name, as the reply names them
     std::unordered_map<std::string, std::unordered_map<std::string, const ArrayInfo*>>
         elementsByName;
+    // Array asked whole (see applyModel) -> its registered elements, by the index of their
+    // array if an array of arrays
+    std::unordered_map<std::string, std::unordered_map<IData, std::vector<const ArrayInfo*>>>
+        elementsByOuter;
     while (true) {
         if (VL_UNCOVERABLE(!(is >> c))) return false;  // Balanced reply breaks at ')' first
         if (c == ')') break;
@@ -6967,28 +7019,50 @@ bool VlRandomizerState::parseModel(std::istream& is, size_t requested,
         }
         skipped = skipped || m_disabledVars.count(name) || m_unnamedMembers.count(name)
                   || (m_sizeSolve && !m_sizeVars.count(name));
-        // An array asked whole (see applyModel): each element registered, from the stores
-        if (wholep && wholep->count(name) && indices.empty()) {
+        // An array asked whole (see applyModel), or one array of an array of arrays: each
+        // element registered of it, from the stores
+        const size_t storesDim = indices.size();  // The dimension the stores index
+        if (wholep && wholep->count(name) && static_cast<int>(storesDim) + 1 == varr.dimension()) {
+            const auto firstIt = m_arr_vars.find({name, 0});
             std::unordered_map<IData, std::string> stores;
             std::string base;
-            const auto firstIt = m_arr_vars.find({name, 0});
             if (firstIt == m_arr_vars.end()
-                || !smtArrayStores(value, firstIt->second->m_idxWidths[0], varr.width(), stores,
-                                   base)) {
+                || (storesDim && !smtLiteralOfWidth(indices[0], firstIt->second->m_idxWidths[0]))
+                || !smtArrayStores(value, firstIt->second->m_idxWidths[storesDim], varr.width(),
+                                   stores, base)) {
                 *fallbackp = true;
                 return false;
             }
-            for (int k = 0;; ++k) {
-                const auto elemIt = m_arr_vars.find({name, k});
-                if (elemIt == m_arr_vars.end()) break;
-                const ArrayInfo& info = *elemIt->second;
+            IData outer = 0;  // Of an array of arrays, the index of the array
+            if (storesDim) {
+                parseSMTNum(firstIt->second->m_idxWidths[0], WDataOutP::external(&outer),
+                            indices[0]);
+            }
+            // The elements registered, by the index of their array of an array of arrays
+            auto& byOuter = elementsByOuter[name];
+            if (byOuter.empty()) {
+                for (int k = 0;; ++k) {
+                    const auto elemIt = m_arr_vars.find({name, k});
+                    if (elemIt == m_arr_vars.end()) break;
+                    const ArrayInfo& info = *elemIt->second;
+                    byOuter[storesDim ? info.m_indices[0] : 0].push_back(&info);
+                }
+            }
+            // An array not asked, of no element registered, is no model of the one asked
+            const auto outerIt = byOuter.find(outer);
+            if (outerIt == byOuter.end()) {
+                *fallbackp = true;
+                return false;
+            }
+            for (const ArrayInfo* const infop : outerIt->second) {
+                const ArrayInfo& info = *infop;
                 if (!answered.insert(info.m_name).second) {
                     VL_WARN_MT(__FILE__, __LINE__, "randomize",
                                "Internal: Unable to parse solver's response: repeated variable");
                     return false;
                 }
                 if (skipped) continue;
-                const auto storeIt = stores.find(info.m_indices[0]);
+                const auto storeIt = stores.find(info.m_indices[storesDim]);
                 std::ostringstream ss;
                 ss << "#x" << std::hex << std::setw(8) << std::setfill('0') << info.m_index;
                 staged.emplace_back(&varr, ss.str(),
