@@ -1449,6 +1449,7 @@ class ConstVisitor final : public VNVisitor {
     VDouble0 m_statCondExprRedundant;  // Conditional repeated expressions
     VDouble0 m_statIfCondExprRedundant;  // Conditional repeated expressions
     VDouble0 m_statLogicPurities;  // Purities computed to convert LogAnd/LogOr to bitwise
+    VDouble0 m_statIfSameAssignPurities;  // Purities computed to merge if/else assignments
     VDouble0 m_statMemberAccessVisits;  // Nodes visited by containsMemberAccessRecurse
     VDouble0 m_statSelSelPadded;  // Selects of selects reading the value padded above
     VDouble0 m_statLoopCoveredDefaults;  // Assignments a following loop overwrites
@@ -2552,7 +2553,7 @@ class ConstVisitor final : public VNVisitor {
                || (!node1p->isLargerThan(SAME_TREE_MAX_NODES)
                    && AstNode::sameGateTree(node1p, node2p) && node1p->isPure());
     }
-    bool ifSameAssign(const AstIf* nodep) {
+    bool ifSameAssign(const AstIf* nodep, const AstCond* lastCondp) {
         const AstNodeAssign* const thensp = VN_CAST(nodep->thensp(), NodeAssign);
         const AstNodeAssign* const elsesp = VN_CAST(nodep->elsesp(), NodeAssign);
         if (!thensp || thensp->nextp()) return false;  // Must be SINGLE statement
@@ -2565,9 +2566,8 @@ class ConstVisitor final : public VNVisitor {
         if (!thensp->rhsp()->gateTree()) return false;
         // On an if/else chain, the else is the Cond the last transform made from the IF below,
         // whose values are known gate trees. Walking them again on every level is quadratic.
-        AstNodeExpr* const elseGatep = elsesp->rhsp() == m_ifSameAssignCondp
-                                           ? m_ifSameAssignCondp->condp()
-                                           : elsesp->rhsp();
+        AstNodeExpr* const elseGatep
+            = elsesp->rhsp() == lastCondp ? lastCondp->condp() : elsesp->rhsp();
         if (!elseGatep->gateTree()) return false;
         // Must not create an expression with unpacked array type
         if (VN_IS(thensp->rhsp()->dtypep()->skipRefp(), UnpackArrayDType)) return false;
@@ -2586,11 +2586,15 @@ class ConstVisitor final : public VNVisitor {
         if (m_doCpp) {  // Do not combine ifs cretaed by V3Premit
             if (VN_IS(thensp->lhsp(), VarRef) && thensp->lhsp()->isWide()) return false;
         }
-        // Only do it if not calls and both pure, otherwise undoes V3LiftExpr
-        return !VN_IS(thensp->rhsp(), NodeFTaskRef)  //
-               && !VN_IS(elsesp->rhsp(), NodeFTaskRef)  //
-               && thensp->rhsp()->isPure()  //
-               && elsesp->rhsp()->isPure();
+        // Only do it if not calls and both pure, otherwise undoes V3LiftExpr. Of the Cond the
+        // last transform made, only the condition is not known pure, as for the gate tree.
+        if (VN_IS(thensp->rhsp(), NodeFTaskRef) || VN_IS(elsesp->rhsp(), NodeFTaskRef)) {
+            return false;
+        }
+        const uint64_t purityCnt = VIsCached::setCntGbl();
+        const bool pure = thensp->rhsp()->isPure() && elseGatep->isPure();
+        m_statIfSameAssignPurities += VIsCached::setCntGbl() - purityCnt;
+        return pure;
     }
     bool operandIfIf(const AstIf* nodep) {
         if (nodep->elsesp()) return false;
@@ -5502,6 +5506,10 @@ class ConstVisitor final : public VNVisitor {
             m_tailIfp = m_tailBlockp ? nodep : nullptr;
             iterateChildren(nodep);
         }
+        // Take the Cond the last ifSameAssign transform made: it is this IF's else value when made
+        // from the IF in its else, and is kept for no later IF
+        const AstCond* const lastCondp = m_ifSameAssignCondp;
+        m_ifSameAssignCondp = nullptr;
         if (m_doNConst) {
             if (const AstConst* const constp = VN_CAST(nodep->condp(), Const)) {
                 AstNode* keepp = nullptr;
@@ -5582,7 +5590,7 @@ class ConstVisitor final : public VNVisitor {
                 ifp->branchPred(nodep->branchPred().invert());
                 nodep->replaceWith(ifp);
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
-            } else if (ifSameAssign(nodep)) {
+            } else if (ifSameAssign(nodep, lastCondp)) {
                 UINFO(4,
                       "IF({a}) ASSIGN({b},{c}) else ASSIGN({b},{d}) => ASSIGN({b}, {a}?{c}:{d})");
                 AstNodeAssign* const thensp = VN_AS(nodep->thensp(), NodeAssign);
@@ -6452,6 +6460,8 @@ public:
         V3Stats::addStatSum("Optimizations, If cond redundant expressions",
                             m_statIfCondExprRedundant);
         V3Stats::addStatSum("Optimizations, Const logic purities computed", m_statLogicPurities);
+        V3Stats::addStatSum("Optimizations, Const if/else assignment purities computed",
+                            m_statIfSameAssignPurities);
         V3Stats::addStatSum("Optimizations, Concat assignments split", m_statConcatAssignSplits);
         V3Stats::addStatSum("Optimizations, Concat merges", m_statConcatMerge);
         V3Stats::addStatSum("Optimizations, Member access predicate node visits",
