@@ -2144,7 +2144,7 @@ public:
         this->tolerancep(tolerancep);
     }
     ASTGEN_MEMBERS_AstInsideTolerance;
-    string emitVerilog() override { return "[%l +/- %r]"; }
+    string emitVerilog() override { V3ERROR_NA_RETURN(""); }
     string emitC() override { V3ERROR_NA_RETURN(""); }
     bool cleanOut() const override { return false; }  // NA
 };
