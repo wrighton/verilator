@@ -6565,13 +6565,17 @@ size_t VlRandomizerState::drawUnique(VlRNG& rngr,
             continue;
         }
         Draw draw;
-        for (const auto& range : allowed.front()) {
-            if (!draw.values.empty() && range.first <= draw.values.back().second + 1
-                && draw.values.back().second != std::numeric_limits<uint64_t>::max()) {
-                draw.values.back().second = std::max(draw.values.back().second, range.second);
-            } else {
-                draw.values.push_back(range);
+        // Ordered, disjoint and apart, as the compiler unites the ranges of a domain (see
+        // UniqueDomainBuilder::unite), and uniqueAllowed intersects such ones
+        draw.values = allowed.front();
+        for (size_t i = 1; i < draw.values.size(); ++i) {
+            // LCOV_EXCL_START
+            if (VL_UNCOVERABLE(draw.values[i - 1].second == std::numeric_limits<uint64_t>::max()
+                               || draw.values[i].first <= draw.values[i - 1].second + 1)) {
+                VL_FATAL_MT(__FILE__, __LINE__, "randomize",
+                            "Internal: Ranges of a uniqueness domain not ordered and apart");
             }
+            // LCOV_EXCL_STOP
         }
         bool widths = true;  // The elements are of the domain's width
         for (const std::string& name : names) {
