@@ -479,12 +479,14 @@ connections without pulls or hierarchical drivers and each force has a
 supported drive state, and not when every instance connects a value carried
 from an inout port, as described above. Such a value may be a variable of
 the module or interface, or one read through a hierarchical reference such
-as a member of an interface port, that is not forced. An input port of a
-design top, driven from outside the design, does not collapse with the
-ports it connects to. When the force is released, the shared net
-immediately takes the value of its drivers again, or high impedance if it
-has none (IEEE 1800-2023 10.6.2). Otherwise, the input remains a separate
-port.
+as a member of an interface port, that is not forced. An input port
+declared without a port kind is a net of the default net type
+(IEEE 1800-2023 23.2.2.3), taken as a wire when the default net type is
+wire or tri. An input port of a design top, driven from outside the design,
+does not collapse with the ports it connects to. When the force is
+released, the shared net immediately takes the value of its drivers again,
+or high impedance if it has none (IEEE 1800-2023 10.6.2). Otherwise, the
+input remains a separate port.
 
 A continuously written net input that any instance connects to a value,
 such as a variable, a hierarchical reference to a variable, a select by a
