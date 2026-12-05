@@ -767,13 +767,25 @@ static AstNodeStmt* createForeachAssoc(FileLine* fl, AstBegin* blockp, AstVar* v
     more_varp->funcLocal(varp->isFuncLocal());
     blockp->addDeclsp(more_varp);
 
-    AstNodeExpr* const firstp
-        = new AstCMethodHard{fl, subfromp->cloneTreePure(false), VCMethod::ASSOC_FIRST,
+    // Keeps the iterator at __Vnext, so finding the element after it takes constant time
+    AstCDType* const cursorDtypep = v3Global.rootp()->typeTablep()->findAssocCursorDType(fl);
+    AstVar* const cursorVarp
+        = new AstVar{fl, VVarType::BLOCKTEMP, varp->name() + "__Vcursor", cursorDtypep};
+    cursorVarp->usedLoopIdx(true);
+    cursorVarp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+    cursorVarp->funcLocal(varp->isFuncLocal());
+    cursorVarp->noReset(true);  // first() sets it
+    blockp->addDeclsp(cursorVarp);
+
+    AstCMethodHard* const firstp
+        = new AstCMethodHard{fl, subfromp->cloneTreePure(false), VCMethod::ASSOC_FIRST_CURSOR,
                              new AstVarRef{fl, next_varp, VAccess::READWRITE}};
+    firstp->addPinsp(new AstVarRef{fl, cursorVarp, VAccess::READWRITE});
     firstp->dtypeSetInt();
-    AstNodeExpr* const nextp
-        = new AstCMethodHard{fl, subfromp->cloneTreePure(false), VCMethod::ASSOC_NEXT,
+    AstCMethodHard* const nextp
+        = new AstCMethodHard{fl, subfromp->cloneTreePure(false), VCMethod::ASSOC_NEXT_CURSOR,
                              new AstVarRef{fl, next_varp, VAccess::READWRITE}};
+    nextp->addPinsp(new AstVarRef{fl, cursorVarp, VAccess::READWRITE});
     nextp->dtypeSetInt();
 
     // _Vmore = array.first(__Vnext)
