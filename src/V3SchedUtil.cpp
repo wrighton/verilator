@@ -175,6 +175,8 @@ static std::vector<bool> splitCheckBreakable(const AstCFunc* ofuncp) {
 }
 
 size_t emittedNodeSizeEstimate(const AstNode* nodep) {
+    // EmitC tests each word of the trigger vector a trigger test reads with a term of its own
+    if (const AstTriggered* const trigp = VN_CAST(nodep, Triggered)) return trigp->nWords();
     if (!nodep->isWide()) return 1;
     // V3Expand evaluates a concatenation, an extension or a constant select of a wide value by
     // taking the words of its operands, which are counted themselves, so it is not counted per
