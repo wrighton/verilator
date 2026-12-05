@@ -16911,15 +16911,27 @@ class SolverSmtLowering final : public V3SolverLowering {
         return new AstConstraintIf{fl, new AstRedOr{fl, gatep}, chainp, nullptr};
     }
 
+    // 64 random bits for a dist, from the generator of the object in a randomize() of an
+    // object, of the class m_solveClassp, else from the process's (IEEE 1800-2023 18.14); the
+    // caller may widen them
+    AstNodeExpr* newDistRandp(FileLine* const fl) const {
+        AstNodeExpr* const randp = m_solveClassp
+                                       ? static_cast<AstNodeExpr*>(new AstRandRNG{fl, nullptr})
+                                       : new AstRand{fl, nullptr, false};
+        randp->dtypeSetUInt64();
+        return randp;
+    }
+
     // A dist draw below a count of up to 2^this takes 64 random bits, see newRandBelow
     static constexpr int DIST_DRAW_NARROW_BITS = 32;
 
     // A random value below the 64-bit count countp, of at most 2^maxBits: 64 random bits
     // modulo a count known to be at most 2^DIST_DRAW_NARROW_BITS, or a constant power of two,
-    // else a call of VL_RANDOM_BELOW_Q in that place, which does the same for such a count
-    // and takes 128 random bits modulo another, so a count near 2^64 is not picked mostly
-    // from its low values.
-    static AstNodeExpr* newRandBelow(FileLine* const fl, const int maxBits, AstNodeExpr* countp) {
+    // else a call of VL_RANDOM_BELOW_Q, or of VL_RANDOM_RNG_BELOW_Q of the object's generator
+    // (see newDistRandp), in that place, which does the same for such a count and takes 128
+    // random bits modulo another, so a count near 2^64 is not picked mostly from its low
+    // values.
+    AstNodeExpr* newRandBelow(FileLine* const fl, const int maxBits, AstNodeExpr* countp) const {
         // Folded now, as it would be later, so that a count folding to a constant, as of a
         // range whose bounds are the same, is known as one; one with x bits is an error
         // reported later, so is left as it is
@@ -16936,12 +16948,13 @@ class SolverSmtLowering final : public V3SolverLowering {
         if (maxBits <= DIST_DRAW_NARROW_BITS
             || (countConstp
                 && (count <= (1ULL << DIST_DRAW_NARROW_BITS) || (count & (count - 1)) == 0))) {
-            AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-            randp->dtypeSetUInt64();
-            return new AstModDiv{fl, randp, countp};
+            return new AstModDiv{fl, newDistRandp(fl), countp};
         }
-        // Impure, as an AstRand is: a draw changes the random state
-        AstCExpr* const callp = new AstCExpr{fl, "VL_RANDOM_BELOW_Q(", VL_QUADSIZE};
+        // Impure, as an AstRand is: a draw changes the random state, of the object's generator
+        // or of the process's
+        AstCExpr* const callp = new AstCExpr{
+            fl, m_solveClassp ? "VL_RANDOM_RNG_BELOW_Q(__Vm_rng, " : "VL_RANDOM_BELOW_Q(",
+            VL_QUADSIZE};
         callp->add(countp);
         callp->add(")");
         return callp;
@@ -16952,7 +16965,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         FileLine* const fl = distp->fileline();
         const int distWidth = distp->exprp()->width();
         const int countWidth = piece.countp->width();
-        AstNodeExpr* offsetp = new AstRand{fl, nullptr, false};
+        AstNodeExpr* offsetp = newDistRandp(fl);
         if (countWidth > VL_QUADSIZE) {
             // A count of more than 64 bits, of more than 2^64 values or of bounds not constant
             // (see newDistRangeSize): drawn with 64 bits more than the count, the offset is
@@ -17018,11 +17031,7 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* const distExprCopyp = distp->exprp()->cloneTreePure(false);
         AstNodeExpr* valuep = newPieceValue(distp, pieces.front());
         if (pieces.size() > 1) {
-            const auto newRandp = [fl]() {
-                AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
-                randp->dtypeSetUInt64();
-                return randp;
-            };
+            const auto newRandp = [this, fl]() { return newDistRandp(fl); };
             const auto newTotalp = [&]() {
                 return new AstAdd{fl, pieces[0].countp->cloneTreePure(false),
                                   pieces[1].countp->cloneTreePure(false)};
@@ -17442,7 +17451,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                 if (width == VL_QUADSIZE) {
                     drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
                 } else {
-                    AstNodeExpr* const randp = new AstRand{fl, nullptr, false};
+                    AstNodeExpr* const randp = newDistRandp(fl);
                     setWidth(randp);
                     drawp = new AstModDiv{fl, randp, new AstVarRef{fl, totalVarp, VAccess::READ}};
                 }

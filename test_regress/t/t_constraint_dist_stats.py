@@ -30,9 +30,9 @@ def constraint_setup(class_name):
     return bodies[0]
 
 
-# A staged wide range takes one thread RNG draw per call.
-if len(re.findall(r'\bVL_RANDOM_Q\s*\(', constraint_setup('DistLegacyWide'))) != 1:
-    test.error('Staged wide DIST must take one thread RNG draw')
+# A staged wide range takes one draw per call, of the object's generator.
+if len(re.findall(r'\bVL_RANDOM_RNG_Q\s*\(__Vm_rng\)', constraint_setup('DistLegacyWide'))) != 1:
+    test.error('Staged wide DIST must take one draw of the object generator')
 
 run_flags = ['+verilator+wno+unsatconstr+1']
 test.execute(all_run_flags=run_flags)
