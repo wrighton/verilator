@@ -7591,10 +7591,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 && m_inoutPulledps.count(forceNetVarp)) {
                 forceNetVarp = nullptr;
             }
-            // Prevent constant folding before the force-domain aliases resolve.
+            // Prevent constant folding before the force-domain aliases resolve. As a net, a
+            // release restores its drivers' value rather than keeping the forced one.
             if (inDeclProcessing && forceNetVarp) {
                 m_tgraph.setTristate(forceNetVarp);
                 forceNetVarp->setForcedByCode();
+                forceNetVarp->isContinuously(true);
                 getCreateEnVarp(forceNetVarp, false, m_modp)->setForcedByCode();
             }
             const bool unconnected = !nodep->exprp();
