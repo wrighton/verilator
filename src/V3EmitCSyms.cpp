@@ -170,6 +170,12 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     void emitVarTables();
     void buildHierTableRows();
     void emitScopeHier(TextStmts& stmts, bool destroy);
+    // The module, if the symbol table holds it by pointer, as code reaching it then needs its
+    // header
+    static std::vector<const AstNodeModule*> modpsIfByPointer(const AstNodeModule* modp) {
+        if (instByPointer(modp)) return {modp};
+        return {};
+    }
     void emitSymImp(const AstNetlist* netlistp);
     void emitDpiHdr();
     void emitDpiLinkageMacro(const std::string& name, const std::string& windowsValue);
@@ -344,7 +350,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
     static std::string insertVarStatement(const ScopeVarData& svd, const AstScope* const scopep,
                                           const AstVar* const varp, const int udim, const int pdim,
                                           const std::string& bounds) {
-        const std::string varExpr = "vlSymsp->" + instName(scopep) + "." + varName(varp);
+        const std::string varExpr = instRef(scopep) + "." + varName(varp);
         const std::string vlEnumType = varp->vlEnumType();
         const bool needsEntSize = needsEmittedEntSize(vlEnumType);
 
@@ -480,7 +486,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += "vlSymsp->" + protect("__Vscopep_" + svd.m_scopeName);
         stmt += needsEntSize ? "->varInsertSized(\"" : "->varInsert(\"";
         stmt += V3OutFormatter::quoteNameControls(prettyName) + '"';
-        const std::string varExpr = "vlSymsp->" + instName(scopep) + "." + cName;
+        const std::string varExpr = instRef(scopep) + "." + cName;
         // A parameter is emitted 'static const', so its members are const too and
         // need the same cast the whole-parameter insert uses.
         if (svd.m_varp->isParam()) {
@@ -616,8 +622,8 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         const size_t nRows = rows.size();
         stmts.emplace_back("vlSymsp->" + protect("__Vscopep_" + svd.m_scopeName)
                            + "->varsInsertFromTable(" + varTableName(modClassName, std::move(rows))
-                           + ", " + std::to_string(nRows) + ", &(vlSymsp->" + instName(scopep)
-                           + "." + elemCName + "));");
+                           + ", " + std::to_string(nRows) + ", &(" + instRef(scopep) + "."
+                           + elemCName + "));");
     }
 
     std::string insertForceableVarStatement(const ScopeVarData& svd, const AstScope* const scopep,
@@ -628,7 +634,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += "vlSymsp->" + protect("__Vscopep_" + svd.m_scopeName) + "->forceableVarInsert(\"";
         stmt += V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty)) + '"';
 
-        const std::string varExpr = "vlSymsp->" + instName(scopep) + "." + varName(varp);
+        const std::string varExpr = instRef(scopep) + "." + varName(varp);
 
         assert(!varp->isParam());  // Forceable params do not make sense
         stmt += ", &(";
@@ -640,7 +646,7 @@ class EmitCSyms final : EmitCBaseVisitorConst {
         stmt += varp->vlEnumDir();  // VLVD_IN etc
         stmt += ", &(";
         // The read helper is a separate member with its own path and protected name.
-        stmt += "vlSymsp->" + instName(scopep) + "." + varName(varp->forceRdVarp());
+        stmt += instRef(scopep) + "." + varName(varp->forceRdVarp());
         stmt += "), \"" + V3OutFormatter::quoteNameControls(protect(svd.m_varBasePretty))
                 + "__VforceRd" + '"';
         stmt += ", {";
@@ -1039,7 +1045,12 @@ void EmitCSyms::emitSymHdr() {
     for (AstNodeModule* const nodep : v3Global.rootp()->modulespList()) {
         if (nodep->isConstPool()) continue;  // Special emit rules
         if (VN_IS(nodep, Class)) continue;
-        putns(nodep, "#include \"" + EmitCUtil::prefixNameProtect(nodep) + ".h\"\n");
+        if (instByPointer(nodep)) {
+            // Held by pointer, so its header is included only where used
+            putns(nodep, "class " + EmitCUtil::prefixNameProtect(nodep) + ";\n");
+        } else {
+            putns(nodep, "#include \"" + EmitCUtil::prefixNameProtect(nodep) + ".h\"\n");
+        }
     }
 
     if (v3Global.dpi()) {
@@ -1119,7 +1130,9 @@ void EmitCSyms::emitSymHdr() {
         const AstScope* const scopep = itpair.first;
         const AstNodeModule* const modp = itpair.second;
         if (VN_IS(modp, Class)) continue;
-        ofp()->printf("%-30s ", EmitCUtil::prefixNameProtect(modp).c_str());
+        const std::string typeName
+            = EmitCUtil::prefixNameProtect(modp) + (instByPointer(modp) ? "*" : "");
+        ofp()->printf("%-30s ", typeName.c_str());
         putns(scopep, VIdProtect::protectIf(scopep->nameDotless(), scopep->protect()) + ";\n");
     }
     puts("} vlInst;\n};\n");
@@ -1381,8 +1394,15 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
         const AstScope* const scopep = itpair.first;
         const AstNodeModule* const modp = itpair.second;
         if (modp->isTop()) continue;
-        stmts.add("VL_INPLACE_CONSTRUCT(vlSymsp->" + instName(scopep) + ", vlSymsp, "
-                  + EmitCUtil::instNameExpr(scopep->prettyName(), scopep->protect()) + ");");
+        const std::string namep = EmitCUtil::instNameExpr(scopep->prettyName(), scopep->protect());
+        if (instByPointer(modp)) {
+            stmts.add("VL_INPLACE_CONSTRUCT(*vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
+                          + ");",
+                      {modp});
+        } else {
+            stmts.add("VL_INPLACE_CONSTRUCT(vlSymsp->" + instName(scopep) + ", vlSymsp, " + namep
+                      + ");");
+        }
     }
 
     if (v3Global.opt.profPgo()) {
@@ -1429,8 +1449,7 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
         }
         stmt += ".";
         stmt += protName.substr(protName.rfind('.') + 1);
-        stmt += " = &vlSymsp->";
-        stmt += instName(scopep) + ";";
+        stmt += " = " + instPtr(scopep) + ";";
         stmts.add(stmt);
     }
 
@@ -1457,8 +1476,9 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
             // first is used by AstCoverDecl's call to __vlCoverInsert
             const bool first = !modp->user1();
             modp->user1(true);
-            stmts.add("vlSymsp->" + instName(scopep) + "." + protect("__Vconfigure") + "("
-                      + (first ? "true" : "false") + ");");
+            stmts.add(instRef(scopep) + "." + protect("__Vconfigure") + "("
+                          + (first ? "true" : "false") + ");",
+                      modpsIfByPointer(modp));
         }
     }
 
@@ -1635,7 +1655,7 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                 const std::string tableName = varTableName(modClassName, std::move(rows));
                 stmts.add("vlSymsp->" + protect("__Vscopep_" + scopeName)
                           + "->varsInsertFromTable(" + tableName + ", " + std::to_string(rowCount)
-                          + ", &(vlSymsp->" + instName(instScopep) + "));");
+                          + ", &(" + instRef(instScopep) + "));");
             }
             if (!m_paramRows.empty()) {
                 const size_t rowCount = m_paramRows.size();
@@ -1647,7 +1667,7 @@ EmitCSyms::TextStmts EmitCSyms::getSymCtorStmts() {
                           + varTableName(modClassName, std::move(m_paramRows)) + ", "
                           + std::to_string(rowCount) + ", " + ptrsName + ");");
             }
-            for (const std::string& r : residual) stmts.add(r);
+            for (const std::string& r : residual) stmts.add(r, modpsIfByPointer(modp));
         }
     }
 
@@ -1685,7 +1705,14 @@ EmitCSyms::TextStmts EmitCSyms::getSymDtorStmts() {
         const AstScope* const scopep = itpair.first;
         const AstNodeModule* const modp = itpair.second;
         if (modp->isTop()) continue;
-        stmts.add("VL_INPLACE_DESTRUCT(vlSymsp->" + instName(scopep) + ");");
+        if (instByPointer(modp)) {
+            stmts.add("VL_INPLACE_DESTRUCT(*vlSymsp->" + instName(scopep) + "); std::allocator<"
+                          + EmitCUtil::prefixNameProtect(modp) + ">{}.deallocate(vlSymsp->"
+                          + instName(scopep) + ", 1);",
+                      {modp});
+        } else {
+            stmts.add("VL_INPLACE_DESTRUCT(vlSymsp->" + instName(scopep) + ");");
+        }
     }
     return stmts;
 }
@@ -1708,6 +1735,18 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
 
     openNewOutputSourceFile(symClassName(), true, true, "Symbol table implementation internals");
     emitSymImpPreamble();
+    // The headers of the instances held by pointer, whose storage the constructor here
+    // allocates and the tables here index, and those the statements left in this file need
+    std::unordered_set<const AstNodeModule*> modps;
+    for (const ScopeModPair& itpair : m_scopes) {
+        if (instByPointer(itpair.second)) modps.insert(itpair.second);
+    }
+    for (const TextStmts* const stmtsp : {&ctorStmts, &dtorStmts}) {
+        for (const TextStmts::Stmt& stmt : *stmtsp) {
+            modps.insert(stmt.m_modps.begin(), stmt.m_modps.end());
+        }
+    }
+    puts(headerIncludes(modps));
     emitVarTables();
 
     const AstScope* const topScopep = netlistp->topScopep()->scopep();
@@ -1748,6 +1787,34 @@ void EmitCSyms::emitSymImp(const AstNetlist* netlistp) {
         puts("    , _vm_pgoProfiler{" + std::to_string(v3Global.currentHierBlockCost()) + "}\n");
     }
     puts("{\n");
+    // The storage of the instances held by pointer is allocated before any instance is made,
+    // so if that fails, only the storage allocated so far is freed
+    std::string allocStmts;
+    std::string undoStmts;
+    size_t made = 0;
+    for (const ScopeModPair& itpair : m_scopes) {
+        if (!instByPointer(itpair.second)) continue;
+        const std::string inst = instName(itpair.first);
+        const std::string allocator
+            = "std::allocator<" + EmitCUtil::prefixNameProtect(itpair.second) + ">{}";
+        allocStmts += inst + " = " + allocator + ".allocate(1);\n++undo.made;\n";
+        undoStmts = "if (made > " + std::to_string(made) + ") " + allocator + ".deallocate(symsp->"
+                    + inst + ", 1);\n" + undoStmts;
+        ++made;
+    }
+    if (made) {
+        puts("struct Undo final {\n");
+        puts(symClassName() + "* const symsp;\n");
+        puts("size_t made = 0;\n");
+        puts("bool done = false;\n");
+        puts("~Undo() {\n");
+        puts("if (done) return;\n");
+        puts(undoStmts);
+        puts("}\n");
+        puts("} undo{this};\n");
+        puts(allocStmts);
+        puts("undo.done = true;\n");
+    }
     puts(symClassName() + "__ctor(this, namep);\n");
     puts("}\n");
 

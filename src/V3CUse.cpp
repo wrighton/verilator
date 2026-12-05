@@ -24,7 +24,8 @@
 //      Create CUse for implementation include of classes used by base class members
 //   Each function:
 //      Create CUse for implementation include of classes used by its locals, statements
-//      and parameters of called functions
+//      and parameters of called functions, and of modules the symbol table holds by pointer
+//      whose members it references
 //   Each node is visited at most twice, once for header and once for implementation uses
 // Constant pool:
 //   Create CUse for implementation include of classes used by variable types
@@ -35,6 +36,7 @@
 
 #include "V3CUse.h"
 
+#include "V3EmitCBase.h"
 #include "V3Stats.h"
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -58,6 +60,8 @@ class CUseVisitor final : public VNVisitorConst {
 
     // MEMBERS
     AstNodeModule* const m_modp;  // Current module
+    // The module of each variable and function of a module the symbol table holds by pointer
+    const std::unordered_map<const AstNode*, const AstNodeModule*>& m_byPointerOf;
     std::map<std::string, std::pair<FileLine*, VUseType>> m_didUse;  // What we already used
     bool m_impOnly = false;  // Inside implementation, no need to include in header
 
@@ -71,9 +75,10 @@ class CUseVisitor final : public VNVisitorConst {
     void addNewUse(const AstNode* const nodep, VUseType useType, const AstNodeModule* const modp) {
         if (modp == m_modp) return;
         if (m_impOnly) {
-            // Implementation files include Syms header, which should have every non-class already
-            // included
-            if (!VN_IS(modp, Class)) return;
+            // Implementation files include the Syms header, which includes every module but the
+            // classes and the modules it holds by pointer (see
+            // EmitCBaseVisitorConst::instByPointer)
+            if (!VN_IS(modp, Class) && !EmitCBaseVisitorConst::instByPointer(modp)) return;
             useType = VUseType::IMP_INCLUDE;
         }
         auto e = m_didUse.emplace(modp->name(), std::make_pair(nodep->fileline(), useType));
@@ -82,7 +87,17 @@ class CUseVisitor final : public VNVisitorConst {
         }
     }
 
+    void addByPointerUse(const AstNode* const nodep, const AstNode* const targetp) {
+        // A reference to a member of a module the symbol table holds by pointer needs its header
+        const auto it = m_byPointerOf.find(targetp);
+        if (it != m_byPointerOf.end()) addNewUse(nodep, VUseType::IMP_INCLUDE, it->second);
+    }
+
     // VISITORS
+    void visit(AstNodeVarRef* nodep) override {
+        if (m_impOnly) addByPointerUse(nodep, nodep->varp());
+        visit(static_cast<AstNode*>(nodep));
+    }
     void visit(AstClassRefDType* nodep) override {
         addNewUse(nodep, VUseType::INT_FWD_CLASS | VUseType::IMP_INCLUDE, nodep->classp());
     }
@@ -109,6 +124,7 @@ class CUseVisitor final : public VNVisitorConst {
     void visit(AstNodeCCall* nodep) override {
         UASSERT_OBJ(m_impOnly, nodep, "Call outside of implementation file");
         if (alreadyVisited(nodep)) return;
+        addByPointerUse(nodep, nodep->funcp());
         // Parameter types are needed even if argument has other type.
         iterateAndNextConstNull(nodep->funcp()->argsp());
         iterateConstNull(nodep->dtypep());
@@ -118,6 +134,8 @@ class CUseVisitor final : public VNVisitorConst {
         UASSERT_OBJ(m_impOnly, nodep, "Return outside of implementation file");
         UASSERT_OBJ(!alreadyVisited(nodep), nodep, "Visited same return twice");
         iterateConst(nodep->lhsp()->dtypep());
+        // As for the members of modules the symbol table holds by pointer it references
+        iterateConst(nodep->lhsp());
     }
     void visit(AstNodeDType* nodep) override {
         if (alreadyVisited(nodep)) return;  // Process once
@@ -149,8 +167,10 @@ class CUseVisitor final : public VNVisitorConst {
 
 public:
     // CONSTRUCTORS
-    explicit CUseVisitor(AstNodeModule* modp)
-        : m_modp{modp} {
+    CUseVisitor(AstNodeModule* modp,
+                const std::unordered_map<const AstNode*, const AstNodeModule*>& byPointerOf)
+        : m_modp{modp}
+        , m_byPointerOf{byPointerOf} {
         if (modp->isConstPool()) {
             // Constant pool has no header file, so all its uses are implementation includes
             VL_RESTORER(m_impOnly);
@@ -188,11 +208,18 @@ public:
 
 void V3CUse::cUseAll() {
     UINFO(2, __FUNCTION__ << ":");
+    std::unordered_map<const AstNode*, const AstNodeModule*> byPointerOf;
+    for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+        if (!EmitCBaseVisitorConst::instByPointer(modp)) continue;
+        for (const AstNode* const nodep : modp->stmtspList()) {
+            if (VN_IS(nodep, Var) || VN_IS(nodep, CFunc)) byPointerOf.emplace(nodep, modp);
+        }
+    }
     // Call visitor separately for each module, so visitor state is cleared
     for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
         // Insert under this module; someday we should e.g. make Ast
         // for each output file and put under that
-        CUseVisitor{modp};
+        CUseVisitor{modp, byPointerOf};
     }
     V3Global::dumpCheckGlobalTree("cuse", 0, dumpTreeEitherLevel() >= 3);
 }

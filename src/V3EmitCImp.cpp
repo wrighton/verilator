@@ -59,7 +59,8 @@ class EmitCImp final : public EmitCFunc {
     static std::set<std::string> impIncludes(const std::vector<AstNodeModule*>& modps) {
         std::set<std::string> includeLines;
         for (const AstNodeModule* const modp : modps) {
-            if (VN_IS(modp, Class)) {
+            // The Syms header includes neither classes nor modules it holds by pointer
+            if (VN_IS(modp, Class) || instByPointer(modp)) {
                 includeLines.insert("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
             }
             forModCUse(modp, VUseType::IMP_INCLUDE, [&](const std::string& classInclude) {

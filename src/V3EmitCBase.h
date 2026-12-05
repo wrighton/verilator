@@ -164,18 +164,19 @@ public:
         struct Stmt final {
             std::string m_text;  // Statement text
             size_t m_cost;  // Cost of statement, for splitting
+            std::vector<const AstNodeModule*> m_modps;  // Modules whose headers it needs
         };
 
     private:
         std::vector<Stmt> m_stmts;  // Statements
 
     public:
-        // Add a statement
-        void add(const std::string& stmt) {
+        // Add a statement, which needs the headers of 'modps'
+        void add(const std::string& stmt, std::vector<const AstNodeModule*> modps = {}) {
             const size_t cost = stmt.empty() || VString::startsWith(stmt, "//")
                                     ? 0  // Blanks and comments are free
                                     : AstNode::INSTR_COUNT_CTOR_DTOR;
-            m_stmts.push_back({stmt, cost});
+            m_stmts.push_back({stmt, cost, std::move(modps)});
         }
         size_t size() const { return m_stmts.size(); }
         const Stmt& operator[](size_t i) const { return m_stmts[i]; }
@@ -342,6 +343,33 @@ public:
     // Name of the instance member for the given scope
     static std::string instName(const AstScope* scopep) {
         return "vlInst." + VIdProtect::protectIf(scopep->nameDotless(), scopep->protect());
+    }
+    // Whether the symbol table holds instances of the given module by pointer, so its header
+    // needs only a declaration of the module's class, and code includes the module's header
+    // where used. Class packages are held so, as there may be very many; but not with run time
+    // model descriptors, which locate variables by offset from the symbol table.
+    static bool instByPointer(const AstNodeModule* modp) {
+        return VN_IS(modp, ClassPackage) && !v3Global.opt.rtmd();
+    }
+    // The instance of the given scope, through symbol table pointer 'symsp' ("" for 'this')
+    static std::string instRef(const AstScope* scopep, const std::string& symsp = "vlSymsp->") {
+        if (instByPointer(scopep->modp())) return "(*" + symsp + instName(scopep) + ")";
+        return symsp + instName(scopep);
+    }
+    // Pointer to the instance of the given scope
+    static std::string instPtr(const AstScope* scopep) {
+        if (instByPointer(scopep->modp())) return "vlSymsp->" + instName(scopep);
+        return "&vlSymsp->" + instName(scopep);
+    }
+    // The '#include' lines, sorted, of the headers of 'modps'
+    static std::string headerIncludes(const std::unordered_set<const AstNodeModule*>& modps) {
+        std::set<std::string> lines;
+        for (const AstNodeModule* const modp : modps) {
+            lines.insert("#include \"" + EmitCUtil::prefixNameProtect(modp) + ".h\"\n");
+        }
+        std::string text;
+        for (const std::string& line : lines) text += line;
+        return text;
     }
     // Argument list; if 'cpp', C++ rather than a C header
     string cFuncArgs(const AstCFunc* nodep, bool cpp = true);

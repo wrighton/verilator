@@ -249,6 +249,11 @@ std::string EmitCBaseVisitorConst::emitSplitTextStmts(TextStmts& stmts, const st
             openNewOutputSourceFile(funcName, true, support, descriptionp);
             // Emit header
             emitHeader();
+            std::unordered_set<const AstNodeModule*> modps;
+            for (size_t j = splitStart; j < splitEnd; ++j) {
+                modps.insert(stmts[j].m_modps.begin(), stmts[j].m_modps.end());
+            }
+            puts(headerIncludes(modps));
             // Declare called sub-functions
             if (callsSubFuncs) {
                 puts("\n");
