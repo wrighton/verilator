@@ -477,8 +477,10 @@ with its eligible wire connections (IEEE 1800-2023 23.3.3.7). This optional
 collapse applies only when all instances have compatible whole-net
 connections without pulls or hierarchical drivers and each force has a
 supported drive state, and not when every instance connects a value carried
-from an inout port, as described above. Otherwise, the input remains a
-separate port.
+from an inout port, as described above. Such a value may be a variable of
+the module or interface, or one read through a hierarchical reference such
+as a member of an interface port, that is not forced. Otherwise, the input
+remains a separate port.
 
 A continuously written net input that any instance connects to a value,
 such as a variable, a hierarchical reference to a variable, a select by a
