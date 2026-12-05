@@ -244,7 +244,11 @@ Options:
    exported; configure with ``-DVERILATOR_LINKER_DYNAMIC_LIST=OFF`` to export
    all symbols, as it does also without ``nm``. A model verilated into a
    library target gets neither the export nor the dl library, which the
-   executable linking it must then provide.
+   executable linking it must then provide. Where the linker takes no
+   dynamic list, a DPI export function in an archive member nothing in the
+   executable references, as with :vlopt:`--output-split` or for a
+   hierarchical block in a CMake build, is not linked, so a loaded library
+   cannot call it.
 
 .. option:: +verilator+wno+unsatconstr+<value>
 
