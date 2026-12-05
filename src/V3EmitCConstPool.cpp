@@ -24,6 +24,7 @@
 
 #include <algorithm>
 #include <cinttypes>
+#include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
@@ -55,6 +56,14 @@ class EmitCConstPool final : public EmitCConstInit {
             return ap->name() < bp->name();
         });
 
+        // The class headers of the classes the constants hold (see EmitCClassIncludes)
+        std::unordered_set<const AstNodeModule*> classps;
+        std::unordered_set<const AstNodeDType*> doneDTypes;
+        for (const AstVar* const varp : varps) {
+            EmitCUtil::addHeldClassHeaders(varp->dtypep(), classps, doneDTypes);
+        }
+        const std::string classIncludes = EmitCClassIncludes{}.includes(classps);
+
         for (const AstVar* varp : varps) {
             if (splitNeeded()) {
                 // Splitting file, so using parallel build.
@@ -68,6 +77,7 @@ class EmitCConstPool final : public EmitCConstInit {
                                         "Constant pool");
                 puts("\n");
                 puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+                puts(classIncludes);
             }
 
             puts("\n");

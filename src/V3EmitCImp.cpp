@@ -26,12 +26,70 @@
 #include <map>
 #include <set>
 #include <tuple>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
 // Internal EmitC implementation
+
+//######################################################################
+// Class headers a function uses (see EmitCClassIncludes): those of the classes it references, and
+// of its own class
+
+class EmitCClassUseVisitor final : public VNVisitorConst {
+    // MEMBERS
+    std::unordered_set<const AstNodeModule*> m_headers;  // Class headers found
+    std::unordered_set<const AstNodeDType*> m_doneDTypes;  // Data types visited
+
+    // METHODS
+    void addModule(const AstNodeModule* modp) {
+        if (const AstNodeModule* const headerp = EmitCUtil::classHeaderp(modp)) {
+            m_headers.insert(headerp);
+        }
+    }
+    void addDType(const AstNodeDType* dtypep) {
+        EmitCUtil::addHeldClassHeaders(dtypep, m_headers, m_doneDTypes);
+    }
+
+    // VISITORS
+    void visit(AstNodeVarRef* nodep) override {
+        addModule(EmitCParentModule::get(nodep->varp()));
+        addDType(nodep->dtypep());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNodeCCall* nodep) override {
+        addModule(EmitCParentModule::get(nodep->funcp()));
+        addDType(nodep->dtypep());
+        // An argument converts to the type of its parameter
+        for (const AstVar* const argp : nodep->funcp()->argspList()) addDType(argp->dtypep());
+        iterateChildrenConst(nodep);
+    }
+    void visit(AstNode* nodep) override {
+        addDType(nodep->dtypep());
+        iterateChildrenConst(nodep);
+    }
+
+    // CONSTRUCTORS
+    explicit EmitCClassUseVisitor(AstCFunc* funcp) {
+        addModule(EmitCParentModule::get(funcp));
+        iterateConst(funcp);
+    }
+    ~EmitCClassUseVisitor() override = default;
+
+public:
+    // The class headers 'funcp' uses
+    static std::vector<const AstNodeModule*> headers(AstCFunc* funcp) {
+        const EmitCClassUseVisitor visitor{funcp};
+        return {visitor.m_headers.begin(), visitor.m_headers.end()};
+    }
+};
+
+// Class headers each function uses, see EmitCClassUseVisitor
+using EmitCFuncClassHeaders
+    = std::unordered_map<const AstCFunc*, std::vector<const AstNodeModule*>>;
 
 class EmitCImp final : public EmitCFunc {
     // TYPES
@@ -48,6 +106,10 @@ class EmitCImp final : public EmitCFunc {
 
     // MEMBERS
     const std::vector<AstNodeModule*>& m_modps;  // Modules emitted into the same output files
+    const EmitCClassIncludes& m_classIncludes;  // What the class headers need
+    const EmitCFuncClassHeaders& m_funcClassHeaders;  // Class headers each function uses
+    std::vector<const AstNodeModule*> m_modClassHeaders;  // Class headers of the modules
+    std::unordered_set<const AstNodeModule*> m_included;  // Class headers the file includes
     const bool m_slow;  // Creating __Slow file
     V3UniqueNames m_uniqueNames;  // Generates unique file names
     const std::string m_fileBaseName;  // Base name of the output files
@@ -61,11 +123,21 @@ class EmitCImp final : public EmitCFunc {
         puts("// See " + EmitCUtil::topClassName() + ".h for the primary calling header\n");
         puts("\n");
         puts("#include \"" + EmitCUtil::pchClassName() + ".h\"\n");
+        // The classes emitted here, with what their inline functions need, see
+        // EmitCClassIncludes. The symbol table header includes no class headers, so each file
+        // includes those its own code uses, before the code using them.
+        m_included.clear();
+        emitClassIncludes(m_modClassHeaders);
         for (const AstNodeModule* const modp : m_modps) {
             emitSystemCSection(modp, VSystemCSectionType::IMP_HDR);
         }
         // Need to emit new lazy declarations
         m_lazyDecls.reset();
+    }
+
+    // Include the given class headers, and those they need, unless already included
+    void emitClassIncludes(const std::vector<const AstNodeModule*>& headers) {
+        puts(m_classIncludes.includesNotIn(headers, m_included));
     }
 
     // Open the first common implementation file, or split it if needed
@@ -124,9 +196,14 @@ class EmitCImp final : public EmitCFunc {
             return;
         }
 
-        // Other variables are constructed whole, even if aggregates
+        // Other variables are constructed whole, even if aggregates, which needs the classes they
+        // hold complete
+        std::unordered_set<const AstNodeModule*> heldps;
+        std::unordered_set<const AstNodeDType*> doneDTypes;
+        EmitCUtil::addHeldClassHeaders(varp->dtypep(), heldps, doneDTypes);
+        const std::vector<const AstNodeModule*> classps{heldps.begin(), heldps.end()};
         if (destroy) {
-            stmts.add("VL_INPLACE_DESTRUCT(" + name + ");");
+            stmts.add("VL_INPLACE_DESTRUCT(" + name + ");", classps);
             return;
         }
         const AstBasicDType* const basicp = VN_CAST(varp->dtypeSkipRefp(), BasicDType);
@@ -138,7 +215,7 @@ class EmitCImp final : public EmitCFunc {
             // Delay scheduler needs the context pointer
             args = ", *vlSelf->vlSymsp->_vm_contextp__";
         }
-        stmts.add("VL_INPLACE_CONSTRUCT(" + name + args + ");");
+        stmts.add("VL_INPLACE_CONSTRUCT(" + name + args + ");", classps);
     }
     // Gather the statements constructing/destroying members in anonymous unions, and split
     // them into sub-functions if needed. As this emits files, no output file can be open.
@@ -174,6 +251,9 @@ class EmitCImp final : public EmitCFunc {
         openCommonImpFile();
         // Cost of the 'ctor'/'dtor' functions and their C++ wrappers, plus the statements below
         splitSizeInc(4 * AstNode::INSTR_COUNT_CTOR_DTOR);
+        for (const TextStmts* const stmtsp : {&ctorDtor.m_ctorStmts, &ctorDtor.m_dtorStmts}) {
+            for (const TextStmts::Stmt& stmt : *stmtsp) emitClassIncludes(stmt.m_classps);
+        }
 
         // ctor
         if (modp->ctorVarReset()) {
@@ -338,6 +418,15 @@ class EmitCImp final : public EmitCFunc {
     void emitSavableImp(const AstNodeModule* modp) {
         if (v3Global.opt.savable()) {
             openCommonImpFile();
+            // Serializing the members needs the classes they hold
+            std::unordered_set<const AstNodeModule*> heldps;
+            std::unordered_set<const AstNodeDType*> doneDTypes;
+            for (const AstNode* const nodep : modp->stmtspList()) {
+                if (const AstVar* const varp = VN_CAST(nodep, Var)) {
+                    EmitCUtil::addHeldClassHeaders(varp->dtypep(), heldps, doneDTypes);
+                }
+            }
+            emitClassIncludes({heldps.begin(), heldps.end()});
             puts("\n// Savable\n");
             for (int de = 0; de < 2; ++de) {
                 const string classname = de ? "VerilatedDeserialize" : "VerilatedSerialize";
@@ -481,13 +570,26 @@ class EmitCImp final : public EmitCFunc {
     // VISITORS
     void visit(AstCFunc* nodep) override {
         if (splitNeeded()) splitOutputFile();
+        emitClassIncludes(m_funcClassHeaders.at(nodep));
         EmitCFunc::visit(nodep);
     }
 
-    EmitCImp(const std::vector<AstNodeModule*>& modps, const std::string& fileBaseName, bool slow)
+    EmitCImp(const std::vector<AstNodeModule*>& modps, const EmitCClassIncludes& classIncludes,
+             const EmitCFuncClassHeaders& funcClassHeaders, const std::string& fileBaseName,
+             bool slow)
         : m_modps{modps}
+        , m_classIncludes{classIncludes}
+        , m_funcClassHeaders{funcClassHeaders}
         , m_slow{slow}
         , m_fileBaseName{fileBaseName} {
+        for (const AstNodeModule* const modp : m_modps) {
+            const AstNodeModule* const headerp = EmitCUtil::classHeaderp(modp);
+            if (headerp
+                && std::find(m_modClassHeaders.begin(), m_modClassHeaders.end(), headerp)
+                       == m_modClassHeaders.end()) {
+                m_modClassHeaders.push_back(headerp);
+            }
+        }
         UINFO(5, "  Emitting implementation of " << fileBaseName);
 
         // Emit implementations of common parts
@@ -509,8 +611,10 @@ public:
     }
 
     static std::vector<AstCFile*> main(const std::vector<AstNodeModule*>& modps,
+                                       const EmitCClassIncludes& classIncludes,
+                                       const EmitCFuncClassHeaders& funcClassHeaders,
                                        const std::string& fileBaseName, bool slow) VL_MT_STABLE {
-        EmitCImp emitCImp{modps, fileBaseName, slow};
+        EmitCImp emitCImp{modps, classIncludes, funcClassHeaders, fileBaseName, slow};
         return emitCImp.getAndClearCfileps();
     }
 };
@@ -604,6 +708,23 @@ void V3EmitC::emitcImp() {
                                 EmitCUtil::topClassName() + "_" + VIdProtect::protect(suffix));
         }
 
+        // What class headers need, and the class headers each function uses, found before
+        // emitting in parallel
+        EmitCClassIncludes classIncludes;
+        classIncludes.computeAll();
+        EmitCFuncClassHeaders funcClassHeaders;
+        for (const auto& group : groups) {
+            for (AstNodeModule* const modp : group.first) {
+                for (AstNode* const nodep : modp->stmtspList()) {
+                    if (AstCFunc* const funcp = VN_CAST(nodep, CFunc)) {
+                        if (EmitCImp::isImpFunc(funcp)) {
+                            funcClassHeaders.emplace(funcp, EmitCClassUseVisitor::headers(funcp));
+                        }
+                    }
+                }
+            }
+        }
+
         V3ThreadScope threadScope;
 
         // Emit each group
@@ -611,8 +732,9 @@ void V3EmitC::emitcImp() {
             for (const bool slow : {true, false}) {
                 cfiles.emplace_back();
                 std::vector<AstCFile*>& cfileps = cfiles.back();
-                threadScope.enqueue([&group, slow, &cfileps] {
-                    cfileps = EmitCImp::main(group.first, group.second, slow);
+                threadScope.enqueue([&group, &classIncludes, &funcClassHeaders, slow, &cfileps] {
+                    cfileps = EmitCImp::main(group.first, classIncludes, funcClassHeaders,
+                                             group.second, slow);
                 });
             }
         }
