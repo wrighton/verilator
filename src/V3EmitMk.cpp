@@ -881,10 +881,32 @@ public:
                 // Runtime VPI library loading (+verilator+vpi+<lib>) needs the executable to
                 // export its VPI symbols so the dlopen'd library can resolve them, plus the
                 // dl library for dlopen/dlsym.  The exact flags are probed at configure time
-                // (CFG_LDFLAGS_DYNAMIC / CFG_LDLIBS_DYNAMIC in verilated.mk).
+                // (CFG_LDFLAGS_DYNAMIC / CFG_LDLIBS_DYNAMIC in verilated.mk).  Where the linker
+                // takes a list of the symbols to export, only those of
+                // V3EmitMk::emitDynamicList and those the user's objects and archives define
+                // are exported.
                 of.puts("# Runtime VPI library loading (+verilator+vpi+) link requirements\n");
+                of.puts("ifneq ($(CFG_LDFLAGS_DYNAMIC_LIST),)\n");
+                of.puts("VM_DYNAMIC_LIST = $(VM_PREFIX)__dynamic_exe.list\n");
+                of.puts("LDFLAGS += $(CFG_LDFLAGS_DYNAMIC_LIST)$(VM_DYNAMIC_LIST)\n");
+                of.puts("else\n");
                 of.puts("LDFLAGS += $(CFG_LDFLAGS_DYNAMIC)\n");
+                of.puts("endif\n");
                 of.puts("LDLIBS += $(CFG_LDLIBS_DYNAMIC)\n");
+                of.puts("# User object and archive files, whose symbols are also exported\n");
+                of.puts(
+                    "VM_DYNAMIC_USER_FILES = $(VK_USER_OBJS) $(sort $(wildcard $(filter %.o %.a,"
+                    "$(VM_USER_LDLIBS_FILES) $(LDLIBS) $(LDFLAGS))))\n");
+                of.puts("# The list to export: the model's, and the symbols of the user files\n");
+                of.puts("$(VM_PREFIX)__dynamic_exe.list: $(VM_PREFIX)__dynamic.list"
+                        " $(VM_DYNAMIC_USER_FILES)\n");
+                // Of an archive made by --lib-create, its DPI exports from the list beside it
+                of.puts("\t{ sed '$$d' $<; for f in $(VM_DYNAMIC_USER_FILES); do"
+                        " if [ -f \"$${f%.a}.dynamic.list\" ];"
+                        " then sed -e '1d' -e '$$d' \"$${f%.a}.dynamic.list\";"
+                        " else $(NM) -g --defined-only \"$$f\""
+                        " | awk 'NF == 3 { print \"  \" $$3 \";\" }'; fi; done;"
+                        " echo '};'; } > $@\n");
                 of.puts("\n");
             }
         }
@@ -910,9 +932,11 @@ public:
         if (v3Global.opt.exe()) {
             of.puts("\n### Link rules... (from --exe)\n");
             // '{prefix}__ALL.a', contains all hierarchical libraries
+            // The export list is named in LDFLAGS, so is not linked from $^
             of.puts(v3Global.opt.exeName()
                     + ": $(VK_USER_OBJS) $(VK_GLOBAL_OBJS) $(VM_PREFIX)__ALL.a"
-                      " $(VM_USER_LDLIBS_FILES)\n");
+                      " $(VM_USER_LDLIBS_FILES)"
+                    + (v3Global.opt.vpi() ? " | $(VM_DYNAMIC_LIST)" : "") + "\n");
             // User library files are in LDLIBS, so do not also link them from $^
             of.puts("\t$(LINK) $(LDFLAGS) $(filter-out $(VM_USER_LDLIBS_FILES),$^) $(LOADLIBES) "
                     "$(LDLIBS) $(LIBS) $(SC_LIBS) -o $@\n");
@@ -1095,6 +1119,42 @@ public:
 void V3EmitMk::emitmk() {
     UINFO(2, __FUNCTION__ << ":");
     const EmitMk emitter;
+}
+
+void V3EmitMk::emitDynamicList() {
+    UINFO(2, __FUNCTION__ << ":");
+    // The globs also match any C function of the user's beginning so, which is harmless
+    std::set<std::string> names{"sv*", "vpi_*"};  // Sorted, for a stable file
+    for (AstNode* const nodep : v3Global.rootp()->topModulep()->stmtspList()) {
+        const AstCFunc* const funcp = VN_CAST(nodep, CFunc);
+        if (funcp && funcp->dpiExportDispatcher()) names.emplace(funcp->name());
+    }
+    // Those of the hierarchical blocks, from the lists their Verilation, done before, wrote
+    if (v3Global.opt.hierTop()) {
+        for (const auto& blockOpt : v3Global.opt.hierBlocks()) {
+            const std::string name = blockOpt.second.mangledName();
+            const std::string filename
+                = v3Global.opt.makeDir() + "/V" + name + "/lib" + name + ".dynamic.list";
+            const std::unique_ptr<std::ifstream> ifp{V3File::new_ifstream(filename)};
+            UASSERT(!ifp->fail(),
+                    "Hierarchical block's Verilation wrote no export list: " << filename);
+            std::string line;
+            while (std::getline(*ifp, line)) {
+                // Its names are on lines "  {name};"
+                if (VString::startsWith(line, "  ") && VString::endsWith(line, ";")) {
+                    names.emplace(line.substr(2, line.size() - 3));
+                }
+            }
+        }
+    }
+    // A library's, beside it, see VM_DYNAMIC_LIST
+    const std::string filename = v3Global.opt.libCreate().empty()
+                                     ? v3Global.opt.prefix() + "__dynamic.list"
+                                     : "lib" + v3Global.opt.libCreate() + ".dynamic.list";
+    V3OutMkFile of{v3Global.opt.makeDir() + "/" + filename};
+    of.puts("{\n");
+    for (const std::string& name : names) of.puts("  " + name + ";\n");
+    of.puts("};\n");
 }
 
 void V3EmitMk::emitHierVerilation(const V3HierGraph* graphp) {
