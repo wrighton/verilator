@@ -153,6 +153,40 @@ module t;
       end
     end
 
+    // rand join picks one alternative of a production by weight
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      randsequence(main)
+        main: rand join alt count_3;
+        alt: count_1 := 3 | count_2 := 1 | count_5 := 0;
+        count_1: { ++counts[1]; };
+        count_2: { ++counts[2]; };
+        count_3: { ++counts[3]; };
+        count_5: { ++counts[5]; };
+      endsequence
+    end
+    `check_within_30_percent(counts[1], COUNT * 3 / 4);
+    `check_within_30_percent(counts[2], COUNT * 1 / 4);
+    `checkd(counts[3], COUNT);
+    `checkd(counts[5], 0);
+
+    // rand join keeps the order of the picked alternative
+    prep();
+    for (int i = 0; i < COUNT; ++i) begin
+      seq = 0;
+      randsequence(main)
+        main: rand join alt count_4;
+        alt: { seq = seq * 10 + 1; } { seq = seq * 10 + 2; } | { seq = seq * 10 + 3; };
+        count_4: { ++counts[4]; };
+      endsequence
+      if (seq == 12) ++counts[6];
+      else if (seq == 3) ++counts[7];
+      else `stop;
+    end
+    `checkd(counts[4], COUNT);
+    `check_within_30_percent(counts[6], COUNT * 1 / 2);
+    `check_within_30_percent(counts[7], COUNT * 1 / 2);
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
