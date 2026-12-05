@@ -5714,9 +5714,10 @@ class TristateVisitor final : public TristateBaseVisitor {
             m_varAux(varp).resolvedEnVarp = getCreateEnVarp(varp, false, m_modp);
             return;
         }
+        // Skip inout ports of interfaces, which other modules may drive through references
         if (m_modp->level() <= DESIGN_TOP_LEVEL || !varp->isInout() || !varp->isForced()
             || varp->isForceable() || !varp->dtypep()->skipRefp()->isIntegralOrPacked()
-            || m_remoteInoutps.count(varp)) {
+            || m_remoteInoutps.count(varp) || VN_IS(m_modp, Iface)) {
             return;
         }
         AstVar* const newp
@@ -9456,7 +9457,7 @@ public:
             if (varp->isForced()) inputps.emplace(varp);
         }
         for (AstNode* const nodep : netlistp->modulespList()) {
-            if (!haveForce || VN_IS(nodep, Iface)) continue;
+            if (!haveForce) continue;
             VL_RESTORER(m_modp);
             m_modp = VN_AS(nodep, NodeModule);
             for (AstNode* const stmtp : m_modp->stmtspList()) {
@@ -9467,7 +9468,7 @@ public:
         std::vector<AstVar*> inputReadps;
         const std::unordered_set<const AstVar*>& aliasps = eligible.aliasps;
         for (AstNode* const nodep : netlistp->modulespList()) {
-            if (!haveForce || VN_IS(nodep, Iface)) continue;
+            if (!haveForce) continue;
             VL_RESTORER(m_modp);
             m_modp = VN_AS(nodep, NodeModule);
             m_modp->foreach(

@@ -159,6 +159,51 @@ module expression_rhs_helper (
   end
 endmodule
 
+// A force or release of an input net port in its interface also reaches the net it connects to
+interface force_input_if (
+    input wire [6:0] p
+);
+  logic [6:0] rhs = 7'h00;
+  bit take = 0, drop = 0;
+  initial begin
+    wait (take);
+    force p = rhs;
+    wait (drop);
+    release p;
+  end
+endinterface
+
+// Reads and forces such a port through an interface port
+module force_input_if_user (
+    force_input_if i,
+    output wire [6:0] seen
+);
+  assign seen = i.p;
+  initial begin
+    #8 force i.p = 7'h3c;
+    #2 release i.p;
+  end
+endmodule
+
+interface force_input_rhs_if (
+    input wire [7:1] p,
+    input wire [7:1] q
+);
+  initial begin
+    #1 force p = q;
+    #3 release p;
+  end
+endinterface
+
+interface force_local_if (
+    input wire [6:0] p
+);
+  initial begin
+    #1 force p = 7'h00;
+    #2 release p;
+  end
+endinterface
+
 module t;
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
   logic en0 = 1, en1 = 1, take0 = 0, take1 = 0, drop0 = 0, drop1 = 0;
@@ -386,6 +431,100 @@ module t;
     #1;
     `checkh(xd.n, 7'h54);
     `checkh(xd.h.p, 7'h54);
+  end
+
+  // A value written after the force reaches the net, release restores its driver, and each
+  // instance of the interface forces only its own net
+  logic [6:0] if_raw0 = 7'h13, if_raw1 = 7'h2c;
+  wire [6:0] if_net0, if_net1, if_seen;
+  assign if_net0 = if_raw0;
+  assign if_net1 = if_raw1;
+  force_input_if fi0 (.p(if_net0));
+  force_input_if fi1 (.p(if_net1));
+  force_input_if_user fu (
+      .i(fi0),
+      .seen(if_seen)
+  );
+  virtual force_input_if if_vif;
+  initial begin
+    #1;
+    `checkh(if_net0, 7'h13);
+    fi0.take = 1;
+    #1;
+    `checkh(if_net0, 7'h00);
+    `checkh(fi0.p, 7'h00);
+    `checkh(if_net1, 7'h2c);
+    fi0.rhs = 7'h4b;
+    #1;
+    `checkh(if_net0, 7'h4b);
+    `checkh(if_seen, 7'h4b);
+    if_vif = fi0;
+    `checkh(if_vif.p, 7'h4b);
+    fi1.rhs = 7'h35;
+    fi1.take = 1;
+    #1;
+    `checkh(if_net1, 7'h35);
+    `checkh(fi1.p, 7'h35);
+    `checkh(if_net0, 7'h4b);
+    fi0.drop = 1;
+    if_raw0 = 7'h56;
+    #1;
+    `checkh(if_net0, 7'h56);
+    `checkh(fi0.p, 7'h56);
+    `checkh(if_net1, 7'h35);
+    fi1.drop = 1;
+    #1;
+    `checkh(if_net1, 7'h2c);
+    `checkh(fi1.p, 7'h2c);
+    #3;
+    `checkh(if_net0, 7'h3c);
+    `checkh(if_seen, 7'h3c);
+    #2;
+    `checkh(if_net0, 7'h56);
+    `checkh(if_seen, 7'h56);
+  end
+
+  // Forced to an input of the interface, the net takes the high impedance bits of that input
+  logic [7:1] if_praw = 7'h19, if_qraw = 7'h2a;
+  bit if_qen = 0;
+  wire [7:1] if_pnet, if_qnet;
+  assign if_pnet = if_praw;
+  assign if_qnet = if_qen ? if_qraw : 7'b1z0zz1z;
+  force_input_rhs_if fq (
+      .p(if_pnet),
+      .q(if_qnet)
+  );
+  initial begin
+    #2;
+    `checkh(if_pnet, 7'b1z0zz1z);
+    `checkh(fq.p, 7'b1z0zz1z);
+    if_qen = 1;
+    #1;
+    `checkh(if_pnet, 7'h2a);
+    `checkh(fq.p, 7'h2a);
+    #2;
+    `checkh(if_pnet, 7'h19);
+    `checkh(fq.p, 7'h19);
+  end
+
+  // A port of an interface with a connection other than a whole wire in another instance stays
+  // a port of its own
+  logic [6:0] if_local_raw = 7'h2d;
+  logic [13:0] if_wide_raw = 14'h1a5b;
+  wire [6:0] if_local;
+  wire [13:0] if_wide;
+  assign if_local = if_local_raw;
+  assign if_wide = if_wide_raw;
+  force_local_if fl0 (.p(if_local));
+  force_local_if fl1 (.p(if_wide[13:7]));
+  initial begin
+    #2;
+    `checkh(fl0.p, 7'h00);
+    `checkh(if_local, 7'h2d);
+    `checkh(fl1.p, 7'h00);
+    `checkh(if_wide, 14'h1a5b);
+    #2;
+    `checkh(fl0.p, 7'h2d);
   end
 
   initial begin
