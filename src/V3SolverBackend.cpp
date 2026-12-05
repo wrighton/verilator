@@ -210,6 +210,17 @@ const AstClass* RandomizeUtil::nonRandHandleClassp(const AstNodeExpr* handlep) {
     return classRefp ? classRefp->classp() : nullptr;
 }
 
+AstVar* RandomizeUtil::randHandleVarp(const AstNodeExpr* handlep) {
+    if (!handlep || !handlep->isClassHandleValue()) return nullptr;
+    AstVar* varp = nullptr;
+    if (const AstMemberRef* const refp = VN_CAST(handlep, MemberRef)) {
+        varp = refp->varp();
+    } else if (const AstNodeVarRef* const refp = VN_CAST(handlep, NodeVarRef)) {
+        varp = refp->varp();
+    }
+    return varp && varp->rand().isRandomizable() ? varp : nullptr;
+}
+
 std::vector<RandomizeUtil::HolderPath>
 RandomizeUtil::holderPaths(AstClass* classp, const AstClass* readClassp, bool requireGlobal,
                            size_t& candidatesr, bool ownHandles) {
