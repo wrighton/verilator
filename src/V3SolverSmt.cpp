@@ -4743,8 +4743,9 @@ private:
     // caller to place after it, and by the item of each, its calls to make pass its text
     AstConstraintIf* m_disableCarrierp = nullptr;
     std::unordered_map<const AstConstraintExpr*, AstNodeStmt*> m_disableCarriers;
-    // Lowering an implication in an expression, whose antecedent is no guard condition
-    bool m_valueImplication = false;
+    // Lowering a condition in a value, the antecedent of an implication in an expression or the
+    // selector of a '?:', which is no guard condition
+    bool m_valueCondition = false;
     // Residual guard predicates validate reduction receivers after their iterators are bound.
     bool m_inGuardPredicate = false;
     bool m_inSum = false;  // Within a sum whether to narrow was decided for, see editNarrowSum
@@ -9827,6 +9828,35 @@ private:
             return getConstFormat(exprp);
         }
         FileLine* const fl = exprp->fileline();
+        const StateSample sample = makeStateSample(exprp);
+        if (!sample.blockp) return getConstFormat(exprp);
+        // The current visitor may still own exprp; edit only its fresh clone.
+        VL_DO_DANGLING(pushDeletep(exprp), exprp);
+        AstBegin* const blockp = sample.blockp;
+        AstVar* const valueVarp = newGuardVarp(fl, blockp, sample.valuep->dtypep());
+        blockp->addStmtsp(
+            new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
+                          new AstConst{fl, AstConst::DTyped{}, sample.valuep->dtypep()}});
+        blockp->addStmtsp(
+            new AstIf{fl, newNoGuardErrorp(sample.errorVarp),
+                      new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), sample.valuep}});
+        if (sample.checked) {
+            blockp->addStmtsp(
+                new AstIf{fl, newGuardRefp(sample.errorVarp), newGuardErrorSetp(blockp)});
+        }
+        return getConstFormat(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
+    }
+    // The statements that makeStateSample makes to sample a STATE subtree.
+    struct StateSample final {
+        AstBegin* blockp = nullptr;  // The statements, nullptr if there are none
+        AstVar* errorVarp = nullptr;  // Set by them where a read is an evaluation error
+        AstNodeExpr* valuep = nullptr;  // The clone of exprp they edit, its value where none is
+        bool checked = false;  // Whether a read through a class handle is checked (see GuardRead)
+    };
+    // Make the statements sampling STATE subtree exprp as the state operands of guards are
+    // sampled (see editGuardReceivers).
+    StateSample makeStateSample(AstNodeExpr* const exprp) {
+        FileLine* const fl = exprp->fileline();
         AstBegin* const blockp
             = new AstBegin{fl, m_uniqueNames.get("__VguardNative"), nullptr, true};
         AstVar* const errorVarp = newGuardVarp(fl, blockp, blockp->findBitDType());
@@ -9840,20 +9870,9 @@ private:
         if (!read.sampled) {
             VL_DO_DANGLING(valuep->deleteTree(), valuep);
             VL_DO_DANGLING(blockp->deleteTree(), blockp);
-            return getConstFormat(exprp);
+            return {};
         }
-        // The current visitor may still own exprp; edit only its fresh clone.
-        VL_DO_DANGLING(pushDeletep(exprp), exprp);
-        AstVar* const valueVarp = newGuardVarp(fl, blockp, valuep->dtypep());
-        blockp->addStmtsp(new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE),
-                                        new AstConst{fl, AstConst::DTyped{}, valuep->dtypep()}});
-        blockp->addStmtsp(
-            new AstIf{fl, newNoGuardErrorp(errorVarp),
-                      new AstAssign{fl, newGuardRefp(valueVarp, VAccess::WRITE), valuep}});
-        if (read.checked) {
-            blockp->addStmtsp(new AstIf{fl, newGuardRefp(errorVarp), newGuardErrorSetp(blockp)});
-        }
-        return getConstFormat(new AstExprStmt{fl, blockp, newGuardRefp(valueVarp)});
+        return {blockp, errorVarp, valuep, read.checked};
     }
     void visit(AstLogIf* nodep) override {
         // A guard read when the item is set up guards what its consequent records for
@@ -9874,8 +9893,8 @@ private:
         FileLine* const fl = nodep->fileline();
         // Only of a constraint implication is the antecedent a guard condition whose index reads
         // are checked (see newGuardSelValidp), not of one in an expression
-        VL_RESTORER(m_valueImplication);
-        m_valueImplication = !nodep->user2();
+        VL_RESTORER(m_valueCondition);
+        m_valueCondition = !nodep->user2();
         AstCond* const condp
             = new AstCond{fl, nodep->lhsp()->unlinkFrBack(), nodep->rhsp()->unlinkFrBack(),
                           new AstConst{fl, AstConst::BitTrue{}}};
@@ -9996,12 +10015,32 @@ private:
         valuep->noSubst(true);
         m_valuePreparationp->addDeclsp(selectorp);
         m_valuePreparationp->addDeclsp(valuep);
-        m_valuePreparationp->addStmtsp(new AstAssign{
-            fl, new AstVarRef{fl, selectorp, VAccess::WRITE}, nodep->condp()->unlinkFrBack()});
+        // A read through a null handle in the selector is an evaluation error, unlike one at an
+        // invalid index, which reads the default (IEEE 1800-2023 11.4.11, 18.5.12).
+        StateSample sample;
+        {
+            VL_RESTORER(m_valueCondition);
+            m_valueCondition = true;
+            sample = makeStateSample(nodep->condp());
+        }
+        AstNodeStmt* const selectp
+            = new AstAssign{fl, new AstVarRef{fl, selectorp, VAccess::WRITE},
+                            sample.blockp ? sample.valuep : nodep->condp()->unlinkFrBack()};
         AstBegin* const thenp = newValueConditionalArm(nodep->thenp(), valuep);
         AstBegin* const elsep = newValueConditionalArm(nodep->elsep(), valuep);
-        m_valuePreparationp->addStmtsp(
-            new AstIf{fl, new AstVarRef{fl, selectorp, VAccess::READ}, thenp, elsep});
+        AstNodeStmt* const pickp
+            = new AstIf{fl, new AstVarRef{fl, selectorp, VAccess::READ}, thenp, elsep};
+        if (sample.blockp) {
+            // The error is checked again after the selector is evaluated, as a 'with' of a
+            // reduction in it may find a handle null itself.
+            sample.blockp->addStmtsp(new AstIf{fl, newNoGuardErrorp(sample.errorVarp), selectp});
+            sample.blockp->addStmtsp(new AstIf{fl, newGuardRefp(sample.errorVarp),
+                                               newGuardErrorSetp(sample.blockp), pickp});
+            m_valuePreparationp->addStmtsp(sample.blockp);
+        } else {
+            m_valuePreparationp->addStmtsp(selectp);
+            m_valuePreparationp->addStmtsp(pickp);
+        }
         nodep->replaceWith(
             new AstSFormatF{fl, "%s", false, new AstVarRef{fl, valuep, VAccess::READ}});
         VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -11524,9 +11563,9 @@ private:
     // (see newGuardSelInRangep), or nullptr where not checked: an element of a random array,
     // or at a random index, a random operand of the guard (IEEE 1800-2023 18.5.12), also in an
     // element an index the solver picks may select, which reads as zero where invalid, and in
-    // the antecedent of an implication in an expression, which is no guard condition
+    // a condition in a value, which is no guard condition (see m_valueCondition)
     AstNodeExpr* newGuardSelValidp(AstNodeSel* selp) const {
-        if (m_valueImplication || m_inRandIndexElems || selp->fromp()->user1()
+        if (m_valueCondition || m_inRandIndexElems || selp->fromp()->user1()
             || selp->bitp()->user1()) {
             return nullptr;
         }
@@ -15817,11 +15856,11 @@ public:
 
 //######################################################################
 // Find whether a constraint setup task reads a path of two or more class handles, and writes no
-// class handle, so that NullPathReadVisitor reads its paths once
+// class handle a path may read, so that NullPathReadVisitor reads its paths once
 
 class NullPathDepthVisitor final : public VNVisitorConst {
     bool m_deep = false;  // Reads a path of two or more handles
-    bool m_writes = false;  // Writes a class handle
+    bool m_writes = false;  // Writes a class handle a path may read
 
     void checkWrite(const AstNodeExpr* nodep, const VAccess& access) {
         if (access.isWriteOrRW() && VN_IS(nodep->dtypep()->skipRefp(), ClassRefDType)) {
@@ -15840,7 +15879,10 @@ class NullPathDepthVisitor final : public VNVisitorConst {
         }
         iterateChildrenConst(nodep);
     }
-    void visit(AstNodeVarRef* nodep) override { checkWrite(nodep, nodep->access()); }
+    void visit(AstNodeVarRef* nodep) override {
+        // A path starts at a class member (see isNullPathHandle), so a temporary is no part of it
+        if (nodep->varp()->isClassMember()) checkWrite(nodep, nodep->access());
+    }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
     explicit NullPathDepthVisitor(AstNodeFTask* funcp) { iterateChildrenConst(funcp); }
