@@ -1,0 +1,23 @@
+%Error: t/t_struct_member_default_const_bad.v:20:20: Expecting expression to be constant, but variable isn't const: 'SK'
+   20 |     bit [7:0] sk = SK;
+      |                    ^~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: t/t_struct_member_default_const_bad.v:21:20: Expecting expression to be constant, but variable isn't const: 'p'
+   21 |     bit [7:0] pp = p;
+      |                    ^
+%Error: t/t_struct_member_default_const_bad.v:28:22: Expecting expression to be constant, but variable isn't const: 'K'
+   28 |   bit [7:0] k = pkg::K;
+      |                      ^
+%Error: t/t_struct_member_default_const_bad.v:29:22: Expecting expression to be constant, but variable isn't const: 'V'
+   29 |   bit [7:0] v = pkg::V;
+      |                      ^
+%Error: t/t_struct_member_default_const_bad.v:30:20: Expecting expression to be constant, but can't convert a RAND to constant.
+   30 |   bit [7:0] r = 8'($urandom);
+      |                    ^~~~~~~~
+%Error: t/t_struct_member_default_const_bad.v:31:20: Expecting expression to be constant, but can't convert a TIME to constant.
+   31 |   bit [7:0] m = 8'($time);
+      |                    ^~~~~
+%Error: t/t_struct_member_default_const_bad.v:32:20: Expecting expression to be constant, but can't convert a CEXPRUSER to constant.
+   32 |   bit [7:0] x = 8'($c("7"));
+      |                    ^~
+%Error: Exiting due to
