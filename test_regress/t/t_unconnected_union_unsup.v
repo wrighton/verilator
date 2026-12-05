@@ -9,10 +9,17 @@ typedef union {
   logic [2:0] b;
 } uunion_t;
 
+typedef struct {
+  logic x;
+  uunion_t u;
+} sunion_t;
+
 module t;
   wire [2:0] o;
+  wire os;
   // verilator lint_off PINMISSING
   sub sub (.o);
+  sub_s sub_s (.o(os));
   // verilator lint_on PINMISSING
 endmodule
 
@@ -22,5 +29,12 @@ module sub (
     output wire [2:0] o
 );
   assign o = iu.a;
+endmodule
+
+module sub_s (
+    input sunion_t is,
+    output wire o
+);
+  assign o = is.x;
 endmodule
 `nounconnected_drive
