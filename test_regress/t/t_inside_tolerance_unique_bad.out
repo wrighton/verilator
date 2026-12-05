@@ -1,0 +1,5 @@
+%Error: t/t_inside_tolerance_unique_bad.v:11:38: Unique constraint member is a tolerance range, but 'the range_list in a uniqueness_constraint shall contain only expressions that denote singular or array variables' (IEEE 1800-2023 18.5.4).
+   11 |   constraint c_unique {unique {x, y, [2 +/- 1]};}
+      |                                      ^
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
