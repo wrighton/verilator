@@ -1161,6 +1161,8 @@ class VlRandomizerState VL_NOT_FINAL {
         SumKey total;  // The variable and its element or -1 the sum equals, if named
         int width = 0;  // Of the sum, whose value wraps in it
         bool isSigned = false;  // Whether the sum is signed
+        bool known = false;  // Whether the sum equals a constant, value
+        QData value = 0;
     };
     std::map<SumKey, SumHint> m_spreadSums;  // Ordered, the rows of each array together
     // Of a solve keeping sizes, the range of each size the constraints bound below the limit,
@@ -1622,6 +1624,32 @@ class VlRandomizerState VL_NOT_FINAL {
     // Out of termsr, the whole elements of each group of a sum (see spread_sum), into groupsr,
     // in the order of their first terms
     void takeSumGroups(std::vector<PinTerm>& termsr, std::vector<SumGroup>& groupsr) const;
+    // The values an element may take, each of a weight: pieces of consecutive values, each
+    // value of its piece's weight, and the pieces' total weight
+    struct ValuePiece final {
+        QData first;
+        QData count;
+        double weight;  // Of each value
+    };
+    struct ValueWeights final {
+        std::vector<ValuePiece> pieces;
+        double total = 0;  // Of all values
+    };
+    // Into valuesr, a value of each of weights, together totalling total, drawn with odds of
+    // the product of their weights among all such values: exactly while count times the
+    // total is small (see compositionMaxCells), else by a chain of moves keeping the total,
+    // whose odds tend to those (see prePinSums); false if no values found made it up
+    static bool drawWeightedComposition(VlRNG& rngr, const std::vector<ValueWeights>& weights,
+                                        QData total, std::vector<QData>& valuesr);
+    // Of each sum equal to a constant, the elements of a group of its (see spread_sum) drawn
+    // before the solve, each by the weights of its dist, else uniformly in the ranges its
+    // constraints against constants allow, together making up the constant, and kept, with
+    // m_prePinned, if the constraints hold them all: then the number of literals __Vpre<k>
+    // the session's last check assumed, holding them, else 0
+    size_t prePinSums(VlRNG& rngr, VlSolverSession& sess);
+    // The elements prePinSums kept, which no draw or spreading changes
+    std::set<std::pair<const VlRandomVar*, int>> m_prePinned;
+    std::unordered_set<std::string> m_prePinnedTerms;  // Their solver terms
     // Into totalsr, of the variable, or its element, each of groups sums to, its draw, where
     // the sums cannot wrap
     void sumTotals(const std::vector<SumGroup>& groups,
@@ -1805,11 +1833,12 @@ public:
     /// variable named totalName, if not empty: all of it if totalWhole, else its element
     /// totalRow, which spreading ties to a value the elements make up.
     void spread_sum(const std::string& name, bool whole, IData row, const std::string& totalName,
-                    bool totalWhole, IData totalRow, IData sumWidth, bool sumSigned) {
+                    bool totalWhole, IData totalRow, IData sumWidth, bool sumSigned,
+                    bool totalKnown, QData totalValue) {
         m_spreadSums.emplace(
             std::make_pair(name, whole ? -1 : static_cast<int64_t>(row)),
             SumHint{std::make_pair(totalName, totalWhole ? -1 : static_cast<int64_t>(totalRow)),
-                    static_cast<int>(sumWidth), sumSigned});
+                    static_cast<int>(sumWidth), sumSigned, totalKnown, totalValue});
     }
     /// Add an interval, its weight and the weight's scale to the current constraint.
     void fast_range(QData lo, QData hi, QData weight, QData scale) {
