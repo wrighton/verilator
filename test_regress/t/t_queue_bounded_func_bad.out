@@ -1,0 +1,8 @@
+%Error: t/t_queue_bounded_func_bad.v:13:13: Expecting expression to be constant, but can't determine constant for FUNCREF 'lim'
+                                          : ... note: In instance 't'
+        t/t_queue_bounded_func_bad.v:10:12: ... Location of non-constant VARREF 'v': Language violation: reference to non-function-local variable
+        t/t_queue_bounded_func_bad.v:13:13: ... Called from 'lim()' with parameters:
+   13 |     int q[$:lim()];
+      |             ^~~
+        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+%Error: Exiting due to
