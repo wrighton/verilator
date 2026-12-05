@@ -128,6 +128,7 @@ class V3Global final {
     bool m_useCovergroup = false;  // Has covergroup declarations
     bool m_useRandomizeMethods = false;  // Need to define randomize() class methods
     bool m_hasPrintedObjects = false;  // Design has format args printed with to_string()
+    bool m_classUsesDone = false;  // V3CUse made the AstCUse of every class and class package
     uint64_t m_currentHierBlockCost = 0;  // Total cost of this hier block, used for scheduling
     // For a --hierarchical plan, input files each input file needs for macros or directives;
     // under "", those every hierarchical Verilation needs for their configuration
@@ -240,6 +241,8 @@ public:
     void setHasAssignDeassign() { m_hasAssignDeassign = true; }
     bool usesForce() const { return m_usesForce; }
     void setUsesForce() { m_usesForce = true; }
+    bool classUsesDone() const VL_MT_SAFE { return m_classUsesDone; }
+    void setClassUsesDone() { m_classUsesDone = true; }
     V3HierGraph* hierGraphp() const { return m_hierGraphp; }
     void hierGraphp(V3HierGraph* graphp) { m_hierGraphp = graphp; }
     V3SolverBackend* solverBackendp() const { return m_solverBackendp; }
