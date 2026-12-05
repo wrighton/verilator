@@ -9,8 +9,8 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d: got=%0d exp=%0d\n", `__FILE__, `__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
-// A scalar solve-before session still sends a state-array constructor.
-// A rand_mode(0) associative array is held with a constant-array default for missing keys
+// A scalar solve-before session still sends the held array.
+// A rand_mode(0) associative array is held with its elements pinned, a missing key the default
 class PhaseState;
   rand logic [3:0] state_arr[int];
   rand int unsigned idx;
@@ -27,7 +27,7 @@ class PhaseState;
   endfunction
 endclass
 
-// A state-array constructor in a soft constraint still needs ALL during phased solving.
+// A held array in a soft constraint is held likewise during phased solving.
 class PhaseSoftOnly;
   rand logic [4:0] state_arr[int];
   rand int unsigned soft_idx;
