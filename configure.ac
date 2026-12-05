@@ -671,6 +671,7 @@ CFG_CXX_FLAGS_CMAKE="-faligned-new"
 m4_foreach([cflag],[
         [-fbracket-depth=4096],
         [-fcf-protection=none],
+        [-fno-devirtualize-speculatively],
         [-Xclang -fno-pch-timestamp],
         [-mno-cet],
         [-Qunused-arguments],
