@@ -630,6 +630,7 @@ interface leaf_driver (
   assign p = value;
 endinterface
 
+// Each backing case has its own formal declaration.
 module packed_backing_sink (
     input wire [7:0] p,
     input wire [7:0] value
@@ -650,6 +651,36 @@ bind basic_backing_sink leaf_driver driver (
     .value(value)
 );
 
+module struct_backing_sink (
+    input wire [7:0] p,
+    input wire [7:0] value
+);
+endmodule
+bind struct_backing_sink leaf_driver driver (
+    .p(p),
+    .value(value)
+);
+
+module struct_array_backing_sink (
+    input wire [7:0] p,
+    input wire [7:0] value
+);
+endmodule
+bind struct_array_backing_sink leaf_driver driver (
+    .p(p),
+    .value(value)
+);
+
+module lane_backing_sink (
+    input wire [7:0] p,
+    input wire [7:0] value
+);
+endmodule
+bind lane_backing_sink leaf_driver driver (
+    .p(p),
+    .value(value)
+);
+
 module passive_leaf_sink (
     input wire [7:0] p,
     output wire [7:0] seen
@@ -662,8 +693,32 @@ module leaf_cases(output bit done);
 
   logic [7:0] value;
   wire [1:0][3:0] packed_net;
-  packed_backing_sink negative (
+  packed_backing_sink packed_backing (
       .p(halves_t'{packed_net[1], packed_net[0]}),
+      .value(value)
+  );
+
+  wire halves_t struct_net;
+  struct_backing_sink struct_backing (
+      .p(halves_t'{struct_net[7:4], struct_net[3:0]}),
+      .value(value)
+  );
+
+  typedef struct packed {
+    logic [1:0] high;
+    logic [1:0] low;
+  } quarter_t;
+  wire quarter_t [1:0] struct_array_net;
+  struct_array_backing_sink struct_array_backing (
+      .p(halves_t'{struct_array_net[1], struct_array_net[0]}),
+      .value(value)
+  );
+
+  // verilator lint_off ASCRANGE
+  wire [1:3][3:0] lane_net;
+  // verilator lint_on ASCRANGE
+  lane_backing_sink lane_backing (
+      .p(halves_t'{lane_net[1], lane_net[3]}),
       .value(value)
   );
 
@@ -688,9 +743,19 @@ module leaf_cases(output bit done);
       value = 8'ha3 ^ {8{step[0]}} ^ (8'(step >> 1) << 4);
       forward_value = 8'h5c ^ {8{step[0]}} ^ 8'(step >> 1);
       #1;
-      // Scalar members do not make the packed-array backing declaration scalar.
-      `checkh(packed_net[1], 4'bzzzz);
-      `checkh(packed_net[0], 4'bzzzz);
+      // Constant selects of a packed-array net receive the bound output driver.
+      `checkh(packed_net[1], value[7:4]);
+      `checkh(packed_net[0], value[3:0]);
+      // Only the selected lanes of an ascending packed-array net receive the driver.
+      `checkh(lane_net[1], value[7:4]);
+      `checkh(lane_net[2], 4'bzzzz);
+      `checkh(lane_net[3], value[3:0]);
+      // Selects of a packed-structure net are not destinations.
+      `checkh(struct_net.high, 4'bzzzz);
+      `checkh(struct_net.low, 4'bzzzz);
+      // Nor are elements of a packed-array net of packed structures.
+      `checkh(struct_array_net[1], 4'bzzzz);
+      `checkh(struct_array_net[0], 4'bzzzz);
       // Separate basic-net leaves must still receive the bound output driver.
       `checkh(basic_high, value[7:4]);
       `checkh(basic_low, value[3:0]);
@@ -797,12 +862,292 @@ module member_cases(output bit done);
   end
 endmodule
 
+package frame_types;
+  // verilator lint_off ASCRANGE
+  typedef logic [1:3][6:0] lanes_t;
+  // verilator lint_on ASCRANGE
+  typedef struct packed {
+    logic flag;
+    logic [4:0] count;
+    lanes_t lanes;
+    logic [1:0][32:0] words;
+  } frame_t;
+  // The same bits as basic integral members
+  typedef struct packed {
+    logic flag;
+    logic [4:0] count;
+    logic [20:0] lanes;
+    logic [65:0] words;
+  } flat_t;
+endpackage
+
+// Input ports driven inside the sink itself
+interface frame_sink_if (
+    input logic [$bits(frame_types::frame_t)-1:0] data
+);
+  logic [$bits(frame_types::frame_t)-1:0] data_drv;
+  // verilator lint_off ASSIGNIN
+  assign data = data_drv;
+  // verilator lint_on ASSIGNIN
+endinterface
+module frame_sink_mod (
+    input logic [$bits(frame_types::frame_t)-1:0] data
+);
+  logic [$bits(frame_types::frame_t)-1:0] data_drv;
+  // verilator lint_off ASSIGNIN
+  assign data = data_drv;
+  // verilator lint_on ASSIGNIN
+endmodule
+
+// The pattern members are net ports of the instantiating module.
+module frame_wire_harness (
+    input wire flag,
+    input wire [4:0] count,
+    input wire frame_types::lanes_t lanes,
+    input wire [1:0][32:0] words
+);
+  frame_sink_if sink (.data(frame_types::frame_t'{flag, count, lanes, words}));
+endmodule
+// Input ports with only a data type are nets (IEEE 1800-2023 23.2.2.3).
+module frame_logic_harness (
+    input logic flag,
+    input logic [4:0] count,
+    input frame_types::lanes_t lanes,
+    input logic [1:0][32:0] words
+);
+  frame_sink_if sink (.data(frame_types::frame_t'{flag, count, lanes, words}));
+endmodule
+module frame_out_harness (
+    output wire flag,
+    output wire [4:0] count,
+    output wire frame_types::lanes_t lanes,
+    output wire [1:0][32:0] words
+);
+  frame_sink_if sink (.data(frame_types::frame_t'{flag, count, lanes, words}));
+endmodule
+module frame_flat_harness (
+    input wire flag,
+    input wire [4:0] count,
+    input wire [20:0] lanes,
+    input wire [65:0] words
+);
+  frame_sink_if sink (.data(frame_types::flat_t'{flag, count, lanes, words}));
+endmodule
+module frame_mod_harness (
+    input wire flag,
+    input wire [4:0] count,
+    input wire frame_types::lanes_t lanes,
+    input wire [1:0][32:0] words
+);
+  frame_sink_mod sink (.data(frame_types::frame_t'{flag, count, lanes, words}));
+endmodule
+// A member-keyed pattern is a value (IEEE 1800-2023 10.9).
+module frame_named_harness (
+    input wire flag,
+    input wire [4:0] count,
+    input wire frame_types::lanes_t lanes,
+    input wire [1:0][32:0] words
+);
+  frame_sink_if sink (
+      .data(frame_types::frame_t'{flag: flag, count: count, lanes: lanes, words: words})
+  );
+endmodule
+// Variable ports are values, as an inout cannot connect to a variable (IEEE 1800-2023 23.3.3.3).
+module frame_var_harness (
+    input wire [$bits(frame_types::frame_t)-1:0] init,
+    output logic flag,
+    output logic [4:0] count,
+    output frame_types::lanes_t lanes,
+    output logic [1:0][32:0] words
+);
+  always_comb {flag, count, lanes, words} = init;
+  frame_sink_if sink (.data(frame_types::frame_t'{flag, count, lanes, words}));
+endmodule
+
+module frame_cases(output bit done);
+  import frame_types::*;
+  localparam int STEPS = 4;
+  function automatic frame_t frame_at(int step);
+    return {31'h5a3c_1e0f, 31'h2b6d_4c97, 31'h1357_9bdf} ^ {93{step[0]}} ^ (93'(step) << 40);
+  endfunction
+
+  wire wire_flag;
+  wire [4:0] wire_count;
+  wire lanes_t wire_lanes;
+  wire [1:0][32:0] wire_words;
+  frame_wire_harness wire_ports (
+      .flag(wire_flag),
+      .count(wire_count),
+      .lanes(wire_lanes),
+      .words(wire_words)
+  );
+  bit wire_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      frame_t frame;
+      frame = frame_at(step);
+      wire_ports.sink.data_drv = frame;
+      #1;
+      `checkh({wire_flag, wire_count, wire_lanes, wire_words}, frame);
+    end
+    wire_done = 1;
+  end
+
+  wire logic_flag;
+  wire [4:0] logic_count;
+  wire lanes_t logic_lanes;
+  wire [1:0][32:0] logic_words;
+  frame_logic_harness logic_ports (
+      .flag(logic_flag),
+      .count(logic_count),
+      .lanes(logic_lanes),
+      .words(logic_words)
+  );
+  bit logic_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      logic_ports.sink.data_drv = ~frame_at(step);
+      #1;
+      `checkh({logic_flag, logic_count, logic_lanes, logic_words}, ~frame_at(step));
+    end
+    logic_done = 1;
+  end
+
+  wire out_flag;
+  wire [4:0] out_count;
+  wire lanes_t out_lanes;
+  wire [1:0][32:0] out_words;
+  frame_out_harness out_ports (
+      .flag(out_flag),
+      .count(out_count),
+      .lanes(out_lanes),
+      .words(out_words)
+  );
+  bit out_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      frame_t frame;
+      frame = frame_at(step);
+      out_ports.sink.data_drv = {frame[45:0], frame[92:46]};
+      #1;
+      `checkh({out_flag, out_count, out_lanes, out_words}, {frame[45:0], frame[92:46]});
+    end
+    out_done = 1;
+  end
+
+  wire flat_flag;
+  wire [4:0] flat_count;
+  wire [20:0] flat_lanes;
+  wire [65:0] flat_words;
+  frame_flat_harness flat_ports (
+      .flag(flat_flag),
+      .count(flat_count),
+      .lanes(flat_lanes),
+      .words(flat_words)
+  );
+  bit flat_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      flat_ports.sink.data_drv = frame_at(step) ^ 93'h1f_0000_0000;
+      #1;
+      `checkh({flat_flag, flat_count, flat_lanes, flat_words}, frame_at(step) ^ 93'h1f_0000_0000);
+    end
+    flat_done = 1;
+  end
+
+  wire mod_flag;
+  wire [4:0] mod_count;
+  wire lanes_t mod_lanes;
+  wire [1:0][32:0] mod_words;
+  frame_mod_harness mod_ports (
+      .flag(mod_flag),
+      .count(mod_count),
+      .lanes(mod_lanes),
+      .words(mod_words)
+  );
+  bit mod_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      mod_ports.sink.data_drv = frame_at(step) ^ 93'h3_0f0f_0f0f;
+      #1;
+      `checkh({mod_flag, mod_count, mod_lanes, mod_words}, frame_at(step) ^ 93'h3_0f0f_0f0f);
+    end
+    mod_done = 1;
+  end
+
+  // Local packed-array nets of the instantiating module
+  wire local_flag;
+  wire [4:0] local_count;
+  wire lanes_t local_lanes;
+  wire [1:0][32:0] local_words;
+  frame_sink_mod local_sink (.data(frame_t'{local_flag, local_count, local_lanes, local_words}));
+  bit local_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      local_sink.data_drv = ~frame_at(step) ^ 93'h7;
+      #1;
+      `checkh({local_flag, local_count, local_lanes, local_words}, ~frame_at(step) ^ 93'h7);
+    end
+    local_done = 1;
+  end
+
+  wire named_flag;
+  wire [4:0] named_count;
+  wire lanes_t named_lanes;
+  wire [1:0][32:0] named_words;
+  frame_named_harness named_ports (
+      .flag(named_flag),
+      .count(named_count),
+      .lanes(named_lanes),
+      .words(named_words)
+  );
+  bit named_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      named_ports.sink.data_drv = frame_at(step);
+      #1;
+      `checkh(named_flag, 1'bz);
+      `checkh(named_count, 5'bzzzzz);
+      `checkh(named_lanes, {21{1'bz}});
+      `checkh(named_words, {66{1'bz}});
+    end
+    named_done = 1;
+  end
+
+  logic [$bits(frame_t)-1:0] var_init;
+  wire var_flag;
+  wire [4:0] var_count;
+  wire lanes_t var_lanes;
+  wire [1:0][32:0] var_words;
+  frame_var_harness var_ports (
+      .init(var_init),
+      .flag(var_flag),
+      .count(var_count),
+      .lanes(var_lanes),
+      .words(var_words)
+  );
+  bit var_done;
+  initial begin
+    for (int step = 0; step < STEPS; ++step) begin
+      var_ports.sink.data_drv = frame_at(step);
+      var_init = ~frame_at(step) ^ 93'h5;
+      #1;
+      `checkh({var_flag, var_count, var_lanes, var_words}, var_init);
+    end
+    var_done = 1;
+  end
+
+  assign done = &{wire_done, logic_done, out_done, flat_done, mod_done, local_done, named_done,
+                  var_done};
+endmodule
+
 module t;
-  wire [3:0] done;
+  wire [4:0] done;
   pattern_cases patterns (.done(done[0]));
   bound_cases bounds (.done(done[1]));
   leaf_cases leaves (.done(done[2]));
   member_cases members (.done(done[3]));
+  frame_cases frames (.done(done[4]));
   initial begin
     wait (&done);
     $write("*-* All Finished *-*\n");

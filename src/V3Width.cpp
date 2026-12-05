@@ -9560,8 +9560,7 @@ class WidthVisitor final : public VNVisitor {
             m_provingPatternSelects = true;
             for (AstMemberDType* const memp : vdtypep->memberspList()) {
                 AstPatternItem* const itemp = memberPatps[memp->index()];
-                const AstBasicDType* const basicp
-                    = VN_CAST(memp->subDTypep()->skipRefToEnump(), BasicDType);
+                const AstBasicDType* const basicp = packedBasicp(memp->subDTypep());
                 if (!itemp || !basicp || !basicp->isIntegralOrPacked() || basicp->isOpaque()
                     || memp->subDTypep()->isFourstate() != vdtypep->isFourstate()) {
                     proveNetPattern = false;
@@ -17526,18 +17525,26 @@ class WidthVisitor final : public VNVisitor {
         target.selects.erase(target.selects.begin());
         return target == source;
     }
-    // A typed local scalar net leaf; constant geometry identifies its storage interval.
+    // The basic type of every bit of a packed array or basic type, or nullptr if there is none,
+    // as for a packed structure or union, unlike basicp()
+    static const AstBasicDType* packedBasicp(const AstNodeDType* dtypep) {
+        dtypep = dtypep->skipRefToEnump();
+        while (const AstPackArrayDType* const arrayp = VN_CAST(dtypep, PackArrayDType)) {
+            dtypep = arrayp->subDTypep()->skipRefToEnump();
+        }
+        return VN_CAST(dtypep, BasicDType);
+    }
+    // A typed local net leaf; constant geometry identifies its storage interval.
     static bool patternNetLeaf(AstNodeExpr* exprp, PatternNetLeaf& leaf) {
         if (!sourceNetLeaf(exprp, leaf.storage) || leaf.storage.crossesUnpacked
             || !leaf.storage.scope.empty() || leaf.storage.varp->isWiredNet())
             return false;
-        const AstNodeDType* const dtypep = leaf.storage.varp->dtypep()->skipRefToEnump();
-        const AstBasicDType* const basicp = VN_CAST(dtypep, BasicDType);
+        const AstBasicDType* const basicp = packedBasicp(leaf.storage.varp->dtypep());
         if (!basicp || !basicp->isIntegralOrPacked() || basicp->isOpaque()
             || leaf.storage.fourstate != basicp->isFourstate())
             return false;
         const int offset = leaf.storage.packedOffset();
-        return offset >= 0 && int64_t{offset} + leaf.storage.width <= basicp->width();
+        return offset >= 0 && int64_t{offset} + leaf.storage.width <= leaf.storage.varp->width();
     }
     static bool patternNetLeavesDisjoint(const std::vector<PatternNetLeaf>& leaves) {
         // The bits of each leaf as its net, lowest bit and highest bit, ordered by net then bit
@@ -18114,9 +18121,12 @@ public:
                     // The local driver and the incoming value share the formal, not the actual.
                     varp->setResolveWrittenInput();
                 }
+                // A proven net pattern matches the formal's width and state type, so connects
+                // its nets as a concatenation of them does.
+                if (!valuePinCoercible(pinp)) continue;
+            } else if (!sourceNetPinMatches(pinp, NetProjection::ANY)) {
                 continue;
             }
-            if (!sourceNetPinMatches(pinp, NetProjection::ANY)) continue;
             // A concatenation connects each of its parts to bits of the port, as a whole
             std::vector<DriveConn> pinConnList;
             AstNodeExpr* const exprp = VN_CAST(pinp->exprp(), NodeExpr);

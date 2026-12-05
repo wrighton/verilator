@@ -371,10 +371,11 @@ patterns (e.g. to a variable, a constant, a narrower net, an unpacked array
 element, or a net of a module other than an interface by a hierarchical
 reference), or to an input port that is not coerced. A supported pattern is
 positional, describes a packed structure whose members have basic integral
-types, and maps each member to constant bits of a local net declared with a
-basic integral type, disjoint from the other members, without changing
-their width or state type (IEEE 1800-2023 10.9 and A.8.5). Members backed
-by a packed array or packed structure net, or by a nested member, are not
+types or packed arrays of them, and maps each member to constant bits of a
+net or net port of the instantiating module declared with such a type,
+disjoint from the other members, without changing their width or state type
+(IEEE 1800-2023 10.9 and A.8.5). Members backed by a packed structure or
+union net, or by a packed array of them, or by a nested member, are not
 supported. Member-keyed, type-keyed, default and untyped patterns are input
 values, not coercion destinations.
 
