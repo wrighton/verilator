@@ -228,7 +228,15 @@ Options:
    Runtime loading is supported on POSIX platforms only (it relies on the
    executable exporting its VPI symbols to the loaded library); on Windows the
    argument is rejected and the VPI code must instead be statically linked
-   into the model.
+   into the model. Where the linker supports a dynamic list
+   (``-Wl,--dynamic-list``), the executable exports only the VPI and svdpi
+   functions, the model's DPI export functions, and the functions and data of
+   the :vlopt:`--exe` sources and of the object and archive files given to
+   the link, which a loaded library may call; otherwise it exports all its
+   symbols (``-rdynamic``). Of an archive made by :vlopt:`--lib-create`, only
+   the DPI export functions, listed in the :file:`lib<name>.dynamic.list` file
+   beside it, are exported. The symbols of libraries given as ``-l<name>`` are
+   not exported; add ``-LDFLAGS -rdynamic`` to export all symbols.
 
 .. option:: +verilator+wno+unsatconstr+<value>
 

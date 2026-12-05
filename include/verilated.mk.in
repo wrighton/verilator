@@ -57,6 +57,10 @@ CFG_LDLIBS_THREADS = @CFG_LDLIBS_THREADS@
 # Linker flags/libraries for runtime VPI library loading (+verilator+vpi+<lib>)
 CFG_LDFLAGS_DYNAMIC = @CFG_LDFLAGS_DYNAMIC@
 CFG_LDLIBS_DYNAMIC = @CFG_LDLIBS_DYNAMIC@
+# Linker flag exporting only the symbols of the list file appended to it, empty if unsupported
+CFG_LDFLAGS_DYNAMIC_LIST = @CFG_LDFLAGS_DYNAMIC_LIST@
+# Lists the symbols of object files, for the symbols of user objects to export
+NM = @NM@
 
 ######################################################################
 # Programs
