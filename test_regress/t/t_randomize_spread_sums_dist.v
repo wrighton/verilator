@@ -301,6 +301,53 @@ class SignedSum;
   }
 endclass
 
+// Elements of a range of the branch a state variable selects in each iteration, summing to a
+// constant: drawn by the ranges of the branch taken, each call
+class Guarded;
+  int mode;
+  rand bit [15:0] x[16];
+  constraint c {
+    foreach (x[i]) {if (mode == 0) {x[i] inside {[1 : 8]};} else {x[i] inside {[5 : 20]};}}
+    x.sum() with (32'(item)) == 100;
+  }
+endclass
+
+class ModeHolder;
+  int mode;
+endclass
+
+// Elements of a branch a condition selects that is not known before the solve: of a random
+// variable, of a member through a handle, or of the iteration; and of one of an element, known
+class GuardedOff;
+  rand bit [3:0] sel;
+  ModeHolder h = new;
+  int modes[2];
+  rand bit [15:0] a[8];
+  rand bit [15:0] b[8];
+  rand bit [15:0] c[8];
+  rand bit [15:0] d[8];
+  constraint k {
+    foreach (a[i]) {if (sel == 0) {a[i] inside {[1 : 8]};} else {a[i] inside {[1 : 9]};}}
+    a.sum() with (32'(item)) == 40;
+    foreach (b[i]) if (h.mode == 0) b[i] inside {[1 : 8]};
+    b.sum() with (32'(item)) == 40;
+    foreach (c[i]) if (i < 4) c[i] inside {[1 : 8]};
+    c.sum() with (32'(item)) == 40;
+    foreach (d[i]) if (modes[1] == 0) d[i] inside {[1 : 8]};
+    d.sum() with (32'(item)) == 40;
+  }
+endclass
+
+// Elements of a branch a condition through a null handle selects, which fails randomize()
+class GuardedNull;
+  ModeHolder h;
+  rand bit [15:0] n[8];
+  constraint k {
+    foreach (n[i]) if (h.mode == 0) n[i] inside {[1 : 8]};
+    n.sum() with (32'(item)) == 40;
+  }
+endclass
+
 module t;
   // Read by a class of the module, as a parameter, not a constant
   localparam int MIXED_TOTAL = 320;
@@ -325,8 +372,24 @@ module t;
     }
   endclass
 
+
   // The odds the tests check against, as methods, not inlined and unrolled at each call
   class Odds;
+    // Of n elements each of lo to hi summing to total, the odds of one being v
+    static function real rangeOdds(int lo, int hi, int n, int total, int v);
+      real ways[0:16][0:127];
+      foreach (ways[k, t]) ways[k][t] = k == 0 && t == 0 ? 1.0 : 0.0;
+      for (int k = 1; k < n; ++k) begin
+        for (int t = 0; t <= total; ++t) begin
+          for (int x = lo; x <= hi && x <= t; ++x) ways[k][t] += ways[k-1][t-x];
+        end
+      end
+      begin
+        automatic real all = 0.0;
+        for (int x = lo; x <= hi && x <= total; ++x) all += ways[n-1][total-x];
+        return v > total ? 0.0 : ways[n-1][total-v] / all;
+      end
+    endfunction
     // Of RunsCounted, of how many values the second run holds, k, of odds of each C(256, k) *
     // 3^k * the ways of 256 values of 0 to 9 making up the excess 4096 - 15 * k: the mean and
     // the standard deviation
@@ -452,6 +515,9 @@ module t;
     automatic RunsSplit rs = new;
     automatic RunsWeighted rw = new;
     automatic FewWide fw = new;
+    automatic Guarded gd = new;
+    automatic GuardedOff go = new;
+    automatic GuardedNull gn = new;
     automatic int randomize_result;
     automatic real ways[0:320];  // Of 15 elements, the weight of all ways of making up each sum
     automatic real next[0:320];
@@ -920,6 +986,73 @@ module t;
       randomize_result = br.randomize();
       `checkd(randomize_result, 0);
       randomize_result = gr.randomize();
+      `checkd(randomize_result, 0);
+    end
+    // Test: of a branch a state variable selects in each iteration, changed between calls, the
+    // odds of an element of each branch's range: of the first, of each value, of the second, of
+    // 5 to 10 and above
+    begin
+      automatic int seen[2][0:20];
+      for (int call = 0; call < 200; ++call) begin
+        automatic int sum = 0;
+        gd.mode = call % 2;
+        randomize_result = gd.randomize();
+        `checkd(randomize_result, 1);
+        foreach (gd.x[i]) begin
+          if (gd.mode == 0 ? gd.x[i] < 1 || gd.x[i] > 8 : gd.x[i] < 5 || gd.x[i] > 20) `stop;
+          sum += int'(gd.x[i]);
+          ++seen[gd.mode][int'(gd.x[i])];
+        end
+        `checkd(sum, 100);
+      end
+      for (int mode = 0; mode < 2; ++mode) begin
+        automatic real chi2 = 0.0;
+        automatic int lo = mode == 0 ? 1 : 5;
+        automatic int slots = mode == 0 ? 8 : 7;
+        for (int slot = 0; slot < slots; ++slot) begin
+          automatic real expected = 0.0;
+          automatic int got = 0;
+          // Of the second, the last slot is of 11 and above
+          automatic int top = mode == 1 && slot == slots - 1 ? 20 : lo + slot;
+          for (int v = lo + slot; v <= top; ++v) begin
+            expected += 1600.0 * Odds::rangeOdds(lo, mode == 0 ? 8 : 20, 16, 100, v);
+            got += seen[mode][v];
+          end
+          chi2 += (got - expected) ** 2 / expected;
+        end
+        // Of 7 and 6 degrees of freedom, at odds of 1e-6
+        if (chi2 > (mode == 0 ? 40.5 : 38.3)) begin
+          $write("%%Error: %s:%0d: mode=%0d chi2=%f\n", `__FILE__, `__LINE__, mode, chi2);
+          `stop;
+        end
+      end
+    end
+    // Test: of a branch a condition not known before the solve selects, the values hold, and
+    // of the elements the condition on the index leaves free, some over 8, as nearly every
+    // solution has, of calls each of a new object
+    begin
+      automatic int over = 0;
+      for (int call = 0; call < 10; ++call) begin
+        automatic int sums[4];
+        go = new;
+        randomize_result = go.randomize();
+        `checkd(randomize_result, 1);
+        foreach (go.a[i]) begin
+          if (go.a[i] < 1 || go.a[i] > (go.sel == 0 ? 8 : 9)) `stop;
+          if (go.b[i] < 1 || go.b[i] > 8) `stop;
+          if (i < 4 && (go.c[i] < 1 || go.c[i] > 8)) `stop;
+          if (go.d[i] < 1 || go.d[i] > 8) `stop;
+          over += int'(i >= 4 && go.c[i] > 8);
+          sums[0] += int'(go.a[i]);
+          sums[1] += int'(go.b[i]);
+          sums[2] += int'(go.c[i]);
+          sums[3] += int'(go.d[i]);
+        end
+        foreach (sums[n]) `checkd(sums[n], 40);
+      end
+      if (over == 0) `stop;
+      // Test: of a condition through a null handle, which the solve reads, randomize() fails
+      randomize_result = gn.randomize();
       `checkd(randomize_result, 0);
     end
     // Test: a sum equal to a variable not random
