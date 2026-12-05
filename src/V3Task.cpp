@@ -3789,6 +3789,11 @@ V3TaskConnects V3Task::taskConnects(AstSchemaRef* nodep) {
                        argWrap);
 }
 
+V3TaskConnects V3Task::taskConnects(AstRSProdItem* nodep) {
+    VInsertionSet<const AstVar*> argWrap;  // Unused: no changes are made
+    return connectArgs(nodep, nodep->prodp(), nodep->prodp()->portsp(), nullptr, false, argWrap);
+}
+
 void V3Task::taskConnectWrap(AstNodeFTaskRef* nodep, const V3TaskConnects& tconnects,
                              V3TaskConnectState* statep,
                              const VInsertionSet<const AstVar*>& argWrap) {
