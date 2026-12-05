@@ -1,6 +1,6 @@
-%Error: t/t_typedef_param_scope_bad.v:15:12: Parameter values applied to 'U', which is not a parameterized class (IEEE 1800-2023 A.2.2.1)
-                                           : ... note: In instance 't'
+%Error-UNSUPPORTED: t/t_typedef_param_scope_bad.v:15:12: Unsupported: Deferred qualified type reference during parameter specialization : 'U'
+                                                       : ... note: In instance 't'
    15 |   C#(bit)::U #(int) x;
       |            ^
-        ... See the manual at https://verilator.org/verilator_doc.html?v=latest for more assistance.
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
 %Error: Exiting due to
