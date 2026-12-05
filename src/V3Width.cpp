@@ -5735,6 +5735,7 @@ class WidthVisitor final : public VNVisitor {
         if (nodep->valuep()) {
             userIterateAndNext(nodep->valuep(), WidthVP{nodep->dtypep(), PRELIM}.p());
             iterateCheckAssign(nodep, "Initial value", nodep->valuep(), FINAL, nodep->dtypep());
+            V3Const::constifyParamsEdit(nodep->valuep());
         }
     }
     void visit(AstStructSel* nodep) override {
