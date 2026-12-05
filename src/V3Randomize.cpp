@@ -796,6 +796,15 @@ class RandomizeMarkVisitor final : public VNVisitor {
             }
             if (varp && varp->rand().isRandomizable()) varp->globalConstrained(true);
         });
+        // So is the object of a rand handle a function is called with: as a random argument,
+        // its members are solved before the call (IEEE 1800-2023 18.5.11)
+        nodep->foreach([](const AstNodeFTaskRef* callp) {
+            for (const AstArg* const argp : callp->argspList()) {
+                if (AstVar* const varp = RandomizeUtil::randHandleVarp(argp->exprp())) {
+                    varp->globalConstrained(true);
+                }
+            }
+        });
         // V3Width made a static member selected through rand class handles a VarRef of its
         // class, so the handles it is reached through are found by the class
         UASSERT_OBJ(classp, nodep, "No class for the constraint");
@@ -3031,7 +3040,11 @@ class RandomizeMarkVisitor final : public VNVisitor {
     void visit(AstArg* nodep) override {
         iterateChildrenConst(nodep);
         if (!m_constraintExprGenp && !m_inStdWith) return;
-        nodep->user1(dependsOnRandValue(nodep->exprp()));
+        // So does a call with a rand class handle of a random object, as the rand members of
+        // its object are solved before the call, see markSelectedHandles
+        const AstNodeExpr* const exprp = nodep->exprp();
+        nodep->user1(dependsOnRandValue(exprp)
+                     || (RandomizeUtil::randHandleVarp(exprp) && exprp->user1()));
     }
     void visit(AstDistItem* nodep) override {
         iterateChildrenConst(nodep);
@@ -5339,6 +5352,13 @@ class RandomizeVisitor final : public VNVisitor {
                     // an array/assoc/queue/unpacked array of class handles.
                     const AstVarRef* const refp = VN_CAST(rootp, VarRef);
                     if (refp && handleClassp(refp->varp())) owns = true;
+                }
+            });
+            // Or a rand handle passed to a function, see markSelectedHandles
+            constrp->foreach([&](const AstNodeFTaskRef* callp) {
+                for (const AstArg* const argp : callp->argspList()) {
+                    const AstVar* const varp = RandomizeUtil::randHandleVarp(argp->exprp());
+                    if (varp && varp->globalConstrained()) owns = true;
                 }
             });
             return owns;
