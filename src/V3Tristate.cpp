@@ -2073,6 +2073,129 @@ public:
 
 //######################################################################
 
+//######################################################################
+// The nodes of each kind the analyses before TristateVisitor's iteration look for, in the order
+// AstNode::foreach finds them, found in one walk of the netlist, not one per analysis. Nodes
+// added later are not in it.
+
+class TristateNodeIndex final {
+    std::vector<AstNode*> m_aliasps;  // AstAlias
+    std::vector<AstNode*> m_assignps;  // AstNodeAssign
+    std::vector<AstNode*> m_assignWps;  // AstAssignW
+    std::vector<AstNode*> m_caseps;  // AstCase
+    std::vector<AstNode*> m_cellps;  // AstCell
+    std::vector<AstNode*> m_forceps;  // AstAssignForce
+    std::vector<AstNode*> m_ftaskps;  // AstNodeFTask
+    std::vector<AstNode*> m_ftaskRefps;  // AstNodeFTaskRef
+    std::vector<AstNode*> m_ifaceps;  // AstIface
+    std::vector<AstNode*> m_moduleps;  // AstModule
+    std::vector<AstNode*> m_pinps;  // AstPin
+    std::vector<AstNode*> m_pullps;  // AstPull
+    std::vector<AstNode*> m_selps;  // AstSel
+    std::vector<AstNode*> m_varps;  // AstVar
+
+    // The nodes of kind T_Node, specialized below for each kind indexed
+    template <typename T_Node>
+    const std::vector<AstNode*>& nodesOf() const = delete;
+
+public:
+    explicit TristateNodeIndex(AstNetlist* netlistp) {
+        netlistp->foreach([this](AstNode* nodep) {
+            if (VN_IS(nodep, NodeAssign)) {
+                m_assignps.push_back(nodep);
+                if (VN_IS(nodep, AssignW)) m_assignWps.push_back(nodep);
+                if (VN_IS(nodep, AssignForce)) m_forceps.push_back(nodep);
+            } else if (VN_IS(nodep, Alias)) {
+                m_aliasps.push_back(nodep);
+            } else if (VN_IS(nodep, Case)) {
+                m_caseps.push_back(nodep);
+            } else if (VN_IS(nodep, Cell)) {
+                m_cellps.push_back(nodep);
+            } else if (VN_IS(nodep, NodeFTask)) {
+                m_ftaskps.push_back(nodep);
+            } else if (VN_IS(nodep, NodeFTaskRef)) {
+                m_ftaskRefps.push_back(nodep);
+            } else if (VN_IS(nodep, Iface)) {
+                m_ifaceps.push_back(nodep);
+            } else if (VN_IS(nodep, Module)) {
+                m_moduleps.push_back(nodep);
+            } else if (VN_IS(nodep, Pin)) {
+                m_pinps.push_back(nodep);
+            } else if (VN_IS(nodep, Pull)) {
+                m_pullps.push_back(nodep);
+            } else if (VN_IS(nodep, Sel)) {
+                m_selps.push_back(nodep);
+            } else if (VN_IS(nodep, Var)) {
+                m_varps.push_back(nodep);
+            }
+        });
+    }
+    // Call f on each node of the kind it takes, as AstNode::foreach of the netlist would
+    template <typename T_Callable>
+    void foreach(T_Callable&& f) const {
+        using T_Node = typename FunctionArgNoPointerNoCV<T_Callable, 0>::type;
+        for (AstNode* const nodep : nodesOf<T_Node>()) f(static_cast<T_Node*>(nodep));
+    }
+};
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstAlias>() const {
+    return m_aliasps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstNodeAssign>() const {
+    return m_assignps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstAssignW>() const {
+    return m_assignWps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstCase>() const {
+    return m_caseps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstCell>() const {
+    return m_cellps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstAssignForce>() const {
+    return m_forceps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstNodeFTask>() const {
+    return m_ftaskps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstNodeFTaskRef>() const {
+    return m_ftaskRefps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstIface>() const {
+    return m_ifaceps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstModule>() const {
+    return m_moduleps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstPin>() const {
+    return m_pinps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstPull>() const {
+    return m_pullps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstSel>() const {
+    return m_selps;
+}
+template <>
+const std::vector<AstNode*>& TristateNodeIndex::nodesOf<AstVar>() const {
+    return m_varps;
+}
+
+//######################################################################
+
 class TristateVisitor final : public TristateBaseVisitor {
     // NODE STATE
     //   *::user1p              -> pointer to output enable __en expressions
@@ -3251,7 +3374,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Reject a force of a port whose value comes through a construct whose high impedance the
     // forced ports' enables do not model, rather than give its reads a wrong enable
-    void rejectUnmodeledForcePorts(AstNetlist* netlistp) {
+    void rejectUnmodeledForcePorts(const TristateNodeIndex& nodes) {
         // Variables whose value reaches a forced port, through the values of continuous
         // assignments and port connections, each with that port
         std::unordered_map<const AstVar*, const AstVar*> feedps;
@@ -3260,17 +3383,17 @@ class TristateVisitor final : public TristateBaseVisitor {
             if (feedps.emplace(varp, portp).second) pendingps.push_back(varp);
         };
         std::unordered_map<const AstVar*, std::vector<const AstNodeAssign*>> writersp;
-        netlistp->foreach([&](const AstAssignW* assignp) {
+        nodes.foreach([&](const AstAssignW* assignp) {
             assignp->lhsp()->foreach(
                 [&](const AstNodeVarRef* refp) { writersp[refp->varp()].push_back(assignp); });
         });
         std::unordered_map<const AstVar*, std::vector<const AstPin*>> connectionsp;
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             const AstVar* const portp = pinp->modVarp();
             if (!portp || !pinp->exprp()) return;
             connectionsp[portp].push_back(pinp);
         });
-        netlistp->foreach([&](const AstVar* varp) {
+        nodes.foreach([&](const AstVar* varp) {
             if (varp->isIO() && varp->isForced()) feeds(varp, varp);
         });
         for (size_t i = 0; i < pendingps.size(); ++i) {
@@ -3294,7 +3417,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         // Nets an output of an instance drives
         std::unordered_set<const AstVar*> outDrivenps;
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             const AstVarRef* const refp = VN_CAST(pinp->exprp(), VarRef);
             if (refp && pinp->modVarp() && pinp->modVarp()->isWritable()
                 && !pinp->modVarp()->isInout()) {
@@ -3334,7 +3457,7 @@ class TristateVisitor final : public TristateBaseVisitor {
               };
         // An alias passes on no enable of the only driver of the nets it joins, which matters
         // when that driver's value may be z: from a port, or a constant with a z bit
-        netlistp->foreach([&](const AstAlias* aliasp) {
+        nodes.foreach([&](const AstAlias* aliasp) {
             const AstVar* portp = nullptr;
             std::vector<const AstNodeAssign*> driverps;
             aliasp->foreach([&](const AstNodeVarRef* refp) {
@@ -3377,7 +3500,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         // An interface net feeding a forced input port, fed from an inout port, through the inout
         // port it connects resolves its drivers where the enable of a force of z is not paired
         std::unordered_set<const AstVar*> ifaceNetps;
-        netlistp->foreach([&](const AstIface* ifacep) {
+        nodes.foreach([&](const AstIface* ifacep) {
             ifacep->foreach([&](const AstVar* varp) {
                 if (varp->isNet()) ifaceNetps.emplace(varp);
             });
@@ -3391,7 +3514,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
         // A select with a side effect in its index of a port a force that may run targets: the
         // force's value changes re-evaluate it more often than IEEE 1800-2023 10.3.2 allows
-        netlistp->foreach([&](const AstSel* selp) {
+        nodes.foreach([&](const AstSel* selp) {
             const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef);
             if (refp && refp->access().isReadOnly() && refp->varp()->isIO()
                 && liveForcedps.count(refp->varp()) && !selp->lsbp()->isPure()) {
@@ -4961,9 +5084,9 @@ class TristateVisitor final : public TristateBaseVisitor {
         }
 
     public:
-        explicit BitsConst(AstNetlist* netlistp) {
+        explicit BitsConst(const TristateNodeIndex& nodes) {
             // The value of each net's driver, null for a net with another writer
-            netlistp->foreach([&](const AstNodeAssign* assignp) {
+            nodes.foreach([&](const AstNodeAssign* assignp) {
                 const AstVarRef* const refp = VN_CAST(assignp->lhsp(), VarRef);
                 const bool whole = refp && VN_IS(assignp, AssignW) && !assignp->timingControlp();
                 assignp->lhsp()->foreach([&](const AstNodeVarRef* lhsRefp) {
@@ -4972,12 +5095,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                     if (!pair.second) pair.first->second = nullptr;
                 });
             });
-            netlistp->foreach([&](const AstPin* pinp) {
+            nodes.foreach([&](const AstPin* pinp) {
                 if (!pinp->exprp() || !pinp->modVarp() || !pinp->modVarp()->isWritable()) return;
                 pinp->exprp()->foreach(
                     [&](const AstNodeVarRef* refp) { m_valueps[refp->varp()] = nullptr; });
             });
-            netlistp->foreach([&](const AstAlias* aliasp) {
+            nodes.foreach([&](const AstAlias* aliasp) {
                 aliasp->foreach(
                     [&](const AstNodeVarRef* refp) { m_valueps[refp->varp()] = nullptr; });
             });
@@ -4994,7 +5117,7 @@ class TristateVisitor final : public TristateBaseVisitor {
     // a port of the top, through continuous and procedural assignments, forces, initial
     // values, port connections, aliases and hierarchical references. One walk of the
     // value-flow graph from those sources, linear in its size.
-    void findZCapable(AstNetlist* netlistp) {
+    void findZCapable(AstNetlist* netlistp, const TristateNodeIndex& nodes) {
         std::unordered_map<const AstVar*, std::vector<const AstVar*>> succsp;
         std::unordered_set<const AstVar*> drivenps;
         std::vector<const AstVar*> sourceps;
@@ -5046,16 +5169,16 @@ class TristateVisitor final : public TristateBaseVisitor {
             nodep->foreach([&](const AstNodeVarRef* refp) { varps.push_back(refp->varp()); });
             return varps;
         };
-        netlistp->foreach([&](const AstNodeAssign* assignp) {
+        nodes.foreach([&](const AstNodeAssign* assignp) {
             flows(assignp->rhsp(), varsOf(assignp->lhsp()));
         });
-        netlistp->foreach([&](const AstPull* pullp) {
+        nodes.foreach([&](const AstPull* pullp) {
             for (const AstVar* const varp : varsOf(pullp->lhsp())) {
                 drivenps.emplace(varp);
                 originps.push_back(varp);
             }
         });
-        netlistp->foreach([&](const AstAlias* aliasp) {
+        nodes.foreach([&](const AstAlias* aliasp) {
             const std::vector<const AstVar*> itemps = varsOf(aliasp);
             for (size_t i = 1; i < itemps.size(); ++i) {
                 succsp[itemps[i - 1]].push_back(itemps[i]);
@@ -5063,7 +5186,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 join(itemps[i - 1], itemps[i]);
             }
         });
-        netlistp->foreach([&](const AstVar* varp) {
+        nodes.foreach([&](const AstVar* varp) {
             if (const AstNode* const valuep = varp->valuep()) flows(valuep, {varp});
         });
         // The inputs and inouts of each module, found once per module, not once per instance
@@ -5080,7 +5203,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             }
             return pair.first->second;
         };
-        netlistp->foreach([&](const AstCell* cellp) {
+        nodes.foreach([&](const AstCell* cellp) {
             std::unordered_set<const AstVar*> connectedps;
             for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                 const AstVar* const portp = pinp->modVarp();
@@ -5169,7 +5292,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 }
             };
             originate();
-            BitsConst bitsConst{netlistp};
+            BitsConst bitsConst{nodes};
             for (const AstVar* const varp : drivenps) {
                 if (varp->isNet() && !originatedps.count(varp) && bitsConst(varp)
                     && originatedps.emplace(varp).second) {
@@ -5259,17 +5382,17 @@ class TristateVisitor final : public TristateBaseVisitor {
     }
     // Find the variables a force that may run targets: forces only in a task or function never
     // called are dormant
-    void findLiveForces(AstNetlist* netlistp) {
+    void findLiveForces(const TristateNodeIndex& nodes) {
         std::unordered_set<const AstNodeFTask*> calledps;
-        netlistp->foreach([&](const AstNodeFTaskRef* refp) {
+        nodes.foreach([&](const AstNodeFTaskRef* refp) {
             if (refp->taskp()) calledps.emplace(refp->taskp());
         });
         std::unordered_set<const AstAssignForce*> dormantps;
-        netlistp->foreach([&](const AstNodeFTask* ftaskp) {
+        nodes.foreach([&](const AstNodeFTask* ftaskp) {
             if (calledps.count(ftaskp)) return;
             ftaskp->foreach([&](const AstAssignForce* forcep) { dormantps.emplace(forcep); });
         });
-        netlistp->foreach([&](AstAssignForce* forcep) {
+        nodes.foreach([&](AstAssignForce* forcep) {
             if (dormantps.count(forcep)) return;
             if (const AstNodeVarRef* const refp = forceTargetRefp(forcep->lhsp())) {
                 m_liveForcedps.emplace(refp->varp());
@@ -5280,14 +5403,14 @@ class TristateVisitor final : public TristateBaseVisitor {
     // nets of its module with continuous drivers of whole nets or constant selects, only ports,
     // variables and constants, through operators passing their high impedance on: their enable
     // is formed from the connection's
-    void findFormedRemotes(AstNetlist* netlistp) {
+    void findFormedRemotes(const TristateNodeIndex& nodes) {
         std::unordered_map<const AstVar*, std::vector<const AstAssignW*>> writersp;
-        netlistp->foreach([&](const AstAssignW* assignp) {
+        nodes.foreach([&](const AstAssignW* assignp) {
             assignp->lhsp()->foreach(
                 [&](const AstNodeVarRef* refp) { writersp[refp->varp()].push_back(assignp); });
         });
         std::unordered_set<const AstVar*> aliasedps;
-        netlistp->foreach([&](const AstAlias* aliasp) {
+        nodes.foreach([&](const AstAlias* aliasp) {
             aliasp->foreach([&](const AstNodeVarRef* refp) { aliasedps.emplace(refp->varp()); });
         });
         // The output pins connecting each variable, with their cells, and each cell's pins by
@@ -5296,7 +5419,7 @@ class TristateVisitor final : public TristateBaseVisitor {
             outPinsp;
         std::unordered_map<const AstCell*, std::unordered_map<const AstVar*, const AstPin*>>
             cellPinsp;
-        netlistp->foreach([&](const AstCell* cellp) {
+        nodes.foreach([&](const AstCell* cellp) {
             auto& pinsp = cellPinsp[cellp];
             for (const AstPin* pinp = cellp->pinsp(); pinp; pinp = VN_AS(pinp->nextp(), Pin)) {
                 if (!pinp->modVarp()) continue;
@@ -5476,7 +5599,7 @@ class TristateVisitor final : public TristateBaseVisitor {
         };
         std::unordered_map<const AstVar*, bool> portps;
         std::unordered_map<const AstVar*, bool> unformedps;  // See m_unformedForcedps
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             const AstVar* const portp = pinp->modVarp();
             if (!portp || !portp->isForced()) return;
             // An input with no force domain of its own, each connection of which may carry a z
@@ -9040,6 +9163,10 @@ public:
     // CONSTRUCTORS
     TristateVisitor(AstNetlist* netlistp, const V3TristateForcePorts& forcePorts) {
         m_tgraph.clearAndCheck();
+        // Valid until the netlist is iterated: before that, only the __Vxen variables below are
+        // added, and the analyses reading variables pass over those, as neither ports nor
+        // initialized
+        const TristateNodeIndex nodes{netlistp};
         // Resolve an enable in the variable's own module even when its first observer is
         // a case comparison in a module processed later. Do not make ordinary variables
         // tristate merely because they are compared with Z.
@@ -9068,7 +9195,7 @@ public:
             }
         });
         // So does a case statement, see compareCaseEnables
-        netlistp->foreach([this](const AstCase* const casep) {
+        nodes.foreach([this](const AstCase* const casep) {
             if (casep->caseInside()) return;
             const AstNodeExpr* basep = casep->exprp();
             while (true) {
@@ -9096,10 +9223,10 @@ public:
         std::unordered_map<const AstVar*, int> writerCounts;
         // Input ports an instance connects
         std::unordered_set<const AstVar*> connectedPortps;
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             if (pinp->exprp() && pinp->modVarp()) connectedPortps.emplace(pinp->modVarp());
         });
-        netlistp->foreach([&](const AstAssignW* assignp) {
+        nodes.foreach([&](const AstAssignW* assignp) {
             assignp->rhsp()->foreach([this](const AstVarXRef* xrefp) {
                 if (xrefp->varp()->isInout()) m_varAux(xrefp->varp()).xrefRead = true;
             });
@@ -9122,14 +9249,14 @@ public:
                 ++writerCounts[refp->varp()];
             });
         });
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             if (!pinp->modVarp() || !pinp->modVarp()->isWritable() || !pinp->exprp()) return;
             pinp->exprp()->foreach(
                 [&](const AstNodeVarRef* refp) { ++writerCounts[refp->varp()]; });
         });
         // Modules under an instance are processed before it, so first find the inputs its
         // connections make tristate
-        netlistp->foreach([&](const AstPin* pinp) {
+        nodes.foreach([&](const AstPin* pinp) {
             const AstVar* const varp = pinp->modVarp();
             const AstConst* const constp = VN_CAST(pinp->exprp(), Const);
             if (varp && varp->direction() == VDirection::INPUT
@@ -9141,7 +9268,7 @@ public:
         // in (IEEE 1800-2023 6.6.3), unlike a 0 (for a wired-OR net a z, read as 0, is the
         // same as no part)
         // Only of an instance, whose reads of the input take the enable of its connection
-        netlistp->foreach([&](const AstModule* modp) {
+        nodes.foreach([&](const AstModule* modp) {
             if (modp->level() <= 2 || modp->hierBlock()) return;
             modp->foreach([&](const AstAssignW* assp) {
                 const AstVarRef* const lhsp = VN_CAST(assp->lhsp(), VarRef);
@@ -9160,7 +9287,7 @@ public:
         // A z written across hierarchy to an interface net makes it tristate for every module
         // driving it, so record those nets before any module is processed; a module driving
         // the net with a plain assign may come before the one writing the z
-        netlistp->foreach([&](const AstNodeAssign* assp) {
+        nodes.foreach([&](const AstNodeAssign* assp) {
             // A force is no driver: its value is paired with the read state by the force
             if (VN_IS(assp, AssignForce) || !zReachesValue(assp->rhsp())) return;
             assp->lhsp()->foreach([&](const AstVarXRef* xrefp) {
@@ -9241,17 +9368,17 @@ public:
         m_remoteInputps = std::move(eligible.remote.inputps);
         m_unresolvedWriterps = std::move(eligible.xrefWrittenps);
         m_unresolvedWriterps.insert(eligible.aliasps.begin(), eligible.aliasps.end());
-        netlistp->foreach([this](AstAssignForce* forcep) {
+        nodes.foreach([this](AstAssignForce* forcep) {
             const AstNodeVarRef* const refp = forceTargetRefp(forcep->lhsp());
             if (!refp) return;
             if (!VN_IS(forcep->rhsp(), Const)) m_varForcedps.emplace(refp->varp());
             if (!forceExprNeverZ(forcep->rhsp())) m_zForcedps.emplace(refp->varp());
         });
-        findZCapable(netlistp);
+        findZCapable(netlistp, nodes);
         if (haveForce) {
-            findLiveForces(netlistp);
-            rejectUnmodeledForcePorts(netlistp);
-            findFormedRemotes(netlistp);
+            findLiveForces(nodes);
+            rejectUnmodeledForcePorts(nodes);
+            findFormedRemotes(nodes);
             reportUnmodeledForces();
         }
         std::unordered_set<const AstVar*> inputps;
