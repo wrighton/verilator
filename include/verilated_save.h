@@ -301,6 +301,14 @@ inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, std::string& r
     // cppcheck-suppress cstyleCast  // NOLINTNEXTLINE(google-readability-casting)
     return os.read((void*)(rhs.data()), len);
 }
+
+// A loop's position is not state; a restored loop finds its next element by index
+inline VerilatedSerialize& operator<<(VerilatedSerialize& os, const VlAssocCursor&) { return os; }
+inline VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VlAssocCursor& rhs) {
+    rhs = VlAssocCursor{};
+    return os;
+}
+
 VerilatedSerialize& operator<<(VerilatedSerialize& os, VerilatedContext* rhsp);
 VerilatedDeserialize& operator>>(VerilatedDeserialize& os, VerilatedContext* rhsp);
 

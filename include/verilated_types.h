@@ -31,6 +31,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cstring>
 #include <deque>
 #include <functional>
 #include <initializer_list>
@@ -2202,6 +2203,31 @@ struct VlWildcardKeyLess final {
     }
 };
 
+// Position of a foreach loop in an associative array: the map iterator at the loop index. It is
+// valid only while the array still names this cursor; see VlAssocArray::next(index, cursor).
+class VlAssocCursor final {
+    template <typename, typename, typename>
+    friend class VlAssocArray;
+    const void* m_arrayp = nullptr;  // Array the iterator is into
+    alignas(void*) unsigned char m_iter[sizeof(void*)]{};  // The iterator, copied bytewise
+};
+
+// The cursor whose iterator into an associative array is valid, if any. Atomic, as concurrent
+// loops only reading the array set it. A copy of an array has none.
+class VlAssocCursorSlot final {
+    std::atomic<const VlAssocCursor*> m_cursorp{nullptr};
+
+public:
+    VlAssocCursorSlot() = default;
+    VlAssocCursorSlot(const VlAssocCursorSlot&) {}
+    VlAssocCursorSlot& operator=(const VlAssocCursorSlot&) = delete;
+    bool holds(const VlAssocCursor& cursor) const {
+        return m_cursorp.load(std::memory_order_relaxed) == &cursor;
+    }
+    void set(const VlAssocCursor& cursor) { m_cursorp.store(&cursor, std::memory_order_relaxed); }
+    void clear() { m_cursorp.store(nullptr, std::memory_order_relaxed); }
+};
+
 template <typename T_Key, typename T_Value, typename T_KeyLess = std::less<T_Key>>
 class VlAssocArray final {
 private:
@@ -2219,6 +2245,8 @@ private:
     Map m_map;  // State of the assoc array
     T_Value m_defaultValue;  // Default value
     bool m_hasExplicitDefault = false;  // m_defaultValue is given by the user, e.g. '{default: x}
+    // Cursor whose iterator is valid; cleared by every change that can invalidate iterators
+    mutable VlAssocCursorSlot m_cursorSlot;
 
 public:
     // CONSTRUCTORS
@@ -2245,9 +2273,31 @@ public:
         , m_hasExplicitDefault{other.m_hasExplicitDefault} {}
     ~VlAssocArray() = default;
     VlAssocArray(const VlAssocArray&) = default;
-    VlAssocArray(VlAssocArray&&) = default;
-    VlAssocArray& operator=(const VlAssocArray&) = default;
-    VlAssocArray& operator=(VlAssocArray&&) = default;
+    VlAssocArray(VlAssocArray&& rhs)
+        : m_map{std::move(rhs.m_map)}
+        , m_defaultValue{std::move(rhs.m_defaultValue)}
+        , m_hasExplicitDefault{rhs.m_hasExplicitDefault} {
+        rhs.m_cursorSlot.clear();
+    }
+    VlAssocArray& operator=(const VlAssocArray& rhs) {
+        if (this != &rhs) {
+            m_cursorSlot.clear();
+            m_map = rhs.m_map;
+            m_defaultValue = rhs.m_defaultValue;
+            m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+        }
+        return *this;
+    }
+    VlAssocArray& operator=(VlAssocArray&& rhs) {
+        if (this != &rhs) {
+            m_cursorSlot.clear();
+            rhs.m_cursorSlot.clear();
+            m_map = std::move(rhs.m_map);
+            m_defaultValue = std::move(rhs.m_defaultValue);
+            m_hasExplicitDefault = rhs.m_hasExplicitDefault;
+        }
+        return *this;
+    }
     // Insert entries as the constructor does, e.g. for a long constant in parts
     void addItems(std::initializer_list<std::pair<const T_Key, T_Value>> init) {
         m_map.insert(init);
@@ -2266,13 +2316,21 @@ public:
     int size() const { return m_map.size(); }
     bool empty() const { return m_map.empty(); }
     // Clear array. Verilog: function void delete([input index])
-    void clear() { m_map.clear(); }
+    void clear() {
+        m_cursorSlot.clear();
+        m_map.clear();
+    }
     /// Clear array and the default the user gave it, as resetting the variable does
     void clearWithDefault() {
         clear();
         m_hasExplicitDefault = false;
     }
-    void erase(const T_Key& index) { m_map.erase(index); }
+    void erase(const T_Key& index) {
+        const auto it = m_map.find(index);
+        if (it == m_map.end()) return;
+        m_cursorSlot.clear();
+        m_map.erase(it);
+    }
     // Return 0/1 if element exists. Verilog: function int exists(input index)
     int exists(const T_Key& index) const { return m_map.find(index) != m_map.end(); }
     // inside (set membership operator)
@@ -2302,6 +2360,54 @@ public:
         indexr = it->first;
         return 1;
     }
+    // first(indexr) and next(indexr) for a foreach loop, which steps from the cursor's iterator
+    // in constant time while it is valid
+    int first(T_Key& indexr, VlAssocCursor& cursor) const {
+        return first(indexr, cursor, CursorFits{});
+    }
+    int next(T_Key& indexr, VlAssocCursor& cursor) const {
+        return next(indexr, cursor, CursorFits{});
+    }
+
+private:
+    // Whether an iterator can be kept in a cursor; if not, loops step by index only
+    using CursorFits
+        = std::integral_constant<bool,
+                                 std::is_trivially_copyable<const_iterator>::value
+                                     && sizeof(const_iterator) <= sizeof(VlAssocCursor::m_iter)
+                                     && alignof(const_iterator) <= alignof(void*)>;
+    int first(T_Key& indexr, VlAssocCursor&, std::false_type) const { return first(indexr); }
+    int next(T_Key& indexr, VlAssocCursor&, std::false_type) const { return next(indexr); }
+    int first(T_Key& indexr, VlAssocCursor& cursor, std::true_type) const {
+        const const_iterator it = m_map.cbegin();
+        if (it == m_map.cend()) return 0;
+        indexr = it->first;
+        cursorSet(cursor, it);
+        return 1;
+    }
+    int next(T_Key& indexr, VlAssocCursor& cursor, std::true_type) const {
+        const_iterator it;
+        if (VL_LIKELY(cursor.m_arrayp == this && m_cursorSlot.holds(cursor))) {
+            // Nothing invalidated the iterator, which is at indexr, since it was kept, so the
+            // element after it is the one upper_bound(indexr) finds
+            std::memcpy(&it, cursor.m_iter, sizeof(it));
+            ++it;
+        } else {
+            it = m_map.upper_bound(indexr);
+        }
+        if (VL_UNLIKELY(it == m_map.cend())) return 0;
+        indexr = it->first;
+        cursorSet(cursor, it);
+        return 1;
+    }
+    void cursorSet(VlAssocCursor& cursor, const_iterator it) const {
+        cursor.m_arrayp = this;
+        std::memcpy(cursor.m_iter, &it, sizeof(it));
+        // Concurrent loops reading the array write it only as they take the slot over
+        if (!m_cursorSlot.holds(cursor)) m_cursorSlot.set(cursor);
+    }
+
+public:
     // Return prev element. Verilog: function int prev(ref index)
     int prev(T_Key& indexr) const {
         auto it = m_map.lower_bound(indexr);

@@ -3430,6 +3430,12 @@ class WidthVisitor final : public VNVisitor {
         // visit
         VL_DO_DANGLING(userIterate(newp, nullptr), newp);
     }
+    void visit(AstCDType* nodep) override {
+        // An internal C++ object has no Verilog range or subtype to resolve.
+        // Its constructor and emitted C++ type own its storage and initialization.
+        if (nodep->didWidthAndSet()) return;
+        nodep->dtypep(nodep);
+    }
     void visit(AstConstraintRefDType* nodep) override {
         if (nodep->didWidthAndSet()) return;  // This node is a dtype & not both PRELIMed+FINALed
         nodep->dtypep(nodep);
