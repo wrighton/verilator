@@ -534,6 +534,64 @@ public:
         ++m_putClassCount;
     }
 
+    // Add to 'headersr' the class headers 'modp's header includes for the types it uses (see
+    // V3CUse), given the class header modules by name
+    static void addIncludedClassHeaders(
+        const AstNodeModule* modp,
+        const std::unordered_map<std::string, const AstNodeModule*>& classHeaderps,
+        std::unordered_set<const AstNodeModule*>& headersr) {
+        for (const AstNode* const nodep : modp->stmtspList()) {
+            const AstCUse* const usep = VN_CAST(nodep, CUse);
+            if (!usep || !usep->useType().containsAny(VUseType::INT_INCLUDE)) continue;
+            const auto it = classHeaderps.find(usep->name());
+            if (it != classHeaderps.end()) headersr.insert(it->second);
+        }
+    }
+    // The names of the class headers the precompiled header does not include, being included
+    // only by the files using their classes. It includes, through the symbol table header, the
+    // headers of the class packages held by value, the class headers module headers include, and
+    // those these headers include in turn.
+    static std::unordered_set<std::string> classHeadersNotInPch() {
+        std::unordered_map<std::string, const AstNodeModule*> classHeaderps;
+        std::unordered_set<const AstNodeModule*> pchps;
+        for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+            if (EmitCUtil::classHeaderp(modp) == modp) {
+                classHeaderps.emplace(modp->name(), modp);
+                if (VN_IS(modp, ClassPackage) && !EmitCBaseVisitorConst::instByPointer(modp)) {
+                    pchps.insert(modp);
+                }
+            }
+        }
+        for (const AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+            if (!EmitCUtil::classHeaderp(modp) && !modp->isConstPool()) {
+                addIncludedClassHeaders(modp, classHeaderps, pchps);
+            }
+        }
+        // Close over the class headers those need and include
+        EmitCClassIncludes classIncludes;
+        std::vector<const AstNodeModule*> todo{pchps.begin(), pchps.end()};
+        while (!todo.empty()) {
+            const AstNodeModule* const headerp = todo.back();
+            todo.pop_back();
+            std::unordered_set<const AstNodeModule*> nextps{classIncludes.needs(headerp).begin(),
+                                                            classIncludes.needs(headerp).end()};
+            addIncludedClassHeaders(headerp, classHeaderps, nextps);
+            if (const AstClassPackage* const packagep = VN_CAST(headerp, ClassPackage)) {
+                addIncludedClassHeaders(packagep->classp(), classHeaderps, nextps);
+            }
+            for (const AstNodeModule* const nextp : nextps) {
+                if (pchps.insert(nextp).second) todo.push_back(nextp);
+            }
+        }
+        std::unordered_set<std::string> names;
+        for (const auto& pair : classHeaderps) {
+            if (!pchps.count(pair.second)) {
+                names.emplace(EmitCUtil::prefixNameProtect(pair.second));
+            }
+        }
+        return names;
+    }
+
     void emitClassMake() {
         std::vector<FileOrConcatenatedFilesList> vmClassesSlowList;
         std::vector<FileOrConcatenatedFilesList> vmClassesFastList;
@@ -542,12 +600,15 @@ public:
             std::vector<FilenameWithScore> fastFiles;
             uint64_t slowTotalScore = 0;
             uint64_t fastTotalScore = 0;
-            // Generated headers are part of every translation unit through the precompiled header
+            // Generated headers are part of every translation unit through the precompiled header,
+            // but for the class headers it does not include (see EmitCClassIncludes)
+            const std::unordered_set<std::string> classHeaders = classHeadersNotInPch();
             uint64_t headerBytes = 0;
 
             for (AstNodeFile* const nodep : v3Global.rootp()->filespList()) {
                 const AstCFile* const cfilep = VN_CAST(nodep, CFile);
-                if (cfilep && VString::endsWith(cfilep->name(), ".h")) {
+                if (cfilep && VString::endsWith(cfilep->name(), ".h")
+                    && !classHeaders.count(V3Os::filenameNonDirExt(cfilep->name()))) {
                     headerBytes += fileSize(cfilep);
                 }
                 if (cfilep && cfilep->source() && cfilep->support() == false) {
@@ -564,6 +625,12 @@ public:
             if (v3Global.opt.outputGroupsSize()) {
                 const uint64_t maxTuBytes = static_cast<uint64_t>(v3Global.opt.outputGroupsSize());
                 maxGroupBytes = maxTuBytes > headerBytes ? maxTuBytes - headerBytes : 0;
+                if (!maxGroupBytes) {
+                    v3info("--output-groups-size '" << maxTuBytes << "' is not above the "
+                                                    << headerBytes
+                                                    << " bytes of generated headers every file"
+                                                       " includes, so no files are grouped.");
+                }
             }
 
             vmClassesSlowList = EmitGroup::singleConcatenatedFilesList(
