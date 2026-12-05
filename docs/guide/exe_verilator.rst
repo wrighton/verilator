@@ -1565,6 +1565,10 @@ Summary:
    :file:`lib<name>.so` respectively. This is done because some simulators
    require a dynamic library, but the static library is arguably easier to
    use if possible. :vlopt:`--protect-lib` implies :vlopt:`--protect-ids`.
+   The DPI export functions of the library are listed in
+   :file:`lib<name>.dynamic.list`; keep it beside the static library for a
+   :vlopt:`--vpi` executable linking it to export them, see
+   :vlopt:`+verilator+vpi+\<library\>[:\<bootstrap\>]`.
 
    When using :vlopt:`--lib-create`, it is advised to also use
    :vlopt:`--timescale-override /1fs <--timescale-override>` to ensure the

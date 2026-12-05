@@ -30,6 +30,10 @@ public:
     static const size_t PARALLEL_FILE_CNT_THRESHOLD = 128;
 
     static void emitmk() VL_MT_DISABLED;
+    // The list of the symbols of the model a VPI library loaded at runtime may use, for the
+    // linker to export (CFG_LDFLAGS_DYNAMIC_LIST): the VPI and svdpi functions, and the DPI
+    // export functions, also of hierarchical blocks, or of a library made by --lib-create
+    static void emitDynamicList() VL_MT_DISABLED;
     static void emitHierVerilation(const V3HierGraph* planp) VL_MT_DISABLED;
 };
 
