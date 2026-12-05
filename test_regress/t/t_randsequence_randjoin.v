@@ -187,6 +187,23 @@ module t;
     `check_within_30_percent(counts[6], COUNT * 1 / 2);
     `check_within_30_percent(counts[7], COUNT * 1 / 2);
 
+    // rand join of productions whose other alternative, of weight 0, returns or breaks
+    prep();
+    randsequence(main)
+      main: repeat (COUNT) one;
+      one: { seq = 0; } joined {
+        if (seq == 123) ++counts[1];
+        else if (seq == 132 || seq == 312) ++counts[2];
+        else `stop;
+      };
+      joined: rand join leave_ret leave_brk;
+      leave_ret: { seq = seq * 10 + 1; } { seq = seq * 10 + 2; } := 1 | { return; } := 0;
+      leave_brk: { seq = seq * 10 + 3; } := 1 | do_brk := 0;
+      do_brk: { break; };
+    endsequence
+    `checkd(counts[1] + counts[2], COUNT);
+    `checkd(counts[1] > 0 && counts[2] > 0, 1'b1);
+
     $write("*-* All Finished *-*\n");
     $finish;
   end
