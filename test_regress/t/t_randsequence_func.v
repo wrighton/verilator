@@ -23,6 +23,12 @@ module t;
     for (int i = 0; i < COUNT; ++i) counts[i] = 0;
   endtask
 
+  int calls;
+  function automatic int next_call();
+    ++calls;
+    return calls;
+  endfunction
+
   initial begin
     // Single-port and no-port productions
     prep();
@@ -74,6 +80,36 @@ module t;
     end
     `checkd(sum, COUNT * (7 + 50 + 100));
     `checkd(hits, COUNT * 3);
+
+    sum = 0;
+    hits = 0;
+    seq = 0;
+    for (int i = 0; i < COUNT; ++i) begin
+      // verilog_format: off
+      randsequence(main)
+        main : add2(i % 3, i + 1) outer(i * 2) countdown(i % 4);
+        void outer(int k) : leaf(k - i);
+        void countdown(int n) : { sum = sum + n; hits = hits + 1; } if (n > 1) countdown(n - 1);
+        void add2(int a, int b) : { sum = sum + a + b; hits = hits + 1; };
+        void leaf(int v) : { sum = sum + v; hits = hits + 1; };
+      endsequence
+      // verilog_format: on
+      seq = seq + (i % 3) + (i + 1) + i + (i % 4) * (i % 4 + 1) / 2;
+    end
+    `checkd(sum, seq);
+    `checkd(hits, COUNT * 2 + COUNT / 4 * (1 + 1 + 2 + 3));
+
+    calls = 0;
+    sum = 0;
+    // verilog_format: off
+    randsequence(main)
+      main : pair(next_call(), next_call()) repeat (2) single(next_call());
+      void pair(int a, int b) : { sum = sum * 10 + a; sum = sum * 10 + b; };
+      void single(int v) : { sum = sum * 10 + v; };
+    endsequence
+    // verilog_format: on
+    `checkd(calls, 4);
+    `checkd(sum, 1234);
 
     $write("*-* All Finished *-*\n");
     $finish;
