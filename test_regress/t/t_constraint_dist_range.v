@@ -9,6 +9,9 @@
 `define checkd(gotv,expv) do if ((gotv) !== (expv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 `define check_range(gotv,minv,maxv) do if ((gotv) < (minv) || (gotv) > (maxv)) begin $write("%%Error: %s:%0d:  got=%0d exp=%0d-%0d\n", `__FILE__,`__LINE__, (gotv), (minv), (maxv)); `stop; end while(0);
 `define check_tol(gotv,expv) `check_range((gotv), (expv)*(100-TOL_PCT)/100, (expv)*(100+TOL_PCT)/100)
+// Count of nv draws of probability pnum/pden within 5 standard deviations: a correct draw fails
+// with a probability below 1e-6
+`define check_p(gotv,nv,pnum,pden) do begin real p_, m_, s_; p_ = real'(pnum) / real'(pden); m_ = real'(nv) * p_; s_ = 5.0 * $sqrt(m_ * (1.0 - p_)); if (real'(gotv) < m_ - s_ || real'(gotv) > m_ + s_) begin $write("%%Error: %s:%0d:  got=%0d exp=%0.1f+-%0.1f\n", `__FILE__,`__LINE__, (gotv), m_, s_); `stop; end end while(0);
 // verilog_format: on
 
 // Scalar: uniform over [0:9] (10% each)
@@ -311,9 +314,148 @@ class DistEmptyRangeBound;
   }
 endclass
 
+// A ':=' range with a bound solved with the dist weighs by the number of values it is solved
+// with (IEEE 1800-2023 18.5.3). Each class alternates two sizes of the range between calls.
+
+// Size 1 or 4: 100 is 1/2 or 1/5
+class SolvedSpan;
+  rand bit [6:0] x, y, z;
+  int unsigned span;
+  constraint c {
+    y < 7'd50;
+    z == y + 7'(span);
+    x dist {
+      [y : z] := 1,
+      7'd100 := 1
+    };
+  }
+endclass
+
+// The range last, size 4 or 1: 100 is 1/2 or 4/5
+class SolvedLast;
+  rand bit [6:0] x, y;
+  bit [6:0] lo;
+  constraint c {
+    y == lo;
+    x dist {
+      7'd100 := 4,
+      [y : 7'd50] := 1
+    };
+  }
+endclass
+
+// Signed, the range between two values, size 16 or 2: the range is 4/5 or 1/3
+class SolvedMiddle;
+  rand int x, y;
+  int lo;
+  constraint c {
+    y == lo;
+    x dist {
+      100 := 2,
+      [y : 9] := 1,
+      200 := 2
+    };
+  }
+endclass
+
+// The range of weight 0 or 1, size 4: 100 is 2/5 or 2/9
+class SolvedWeightZero;
+  rand bit [6:0] x, y;
+  int unsigned wt;
+  constraint c {
+    y == 7'd10;
+    x dist {
+      7'd100 := 2,
+      [y : 7'd13] := wt,
+      7'd101 := 3
+    };
+  }
+endclass
+
+// Of 64 bits, to all ones, size 3 or 1: 5 is 1/4 or 1/2
+class SolvedWide64;
+  rand bit [63:0] x, y;
+  bit [63:0] lo;
+  constraint c {
+    y == lo;
+    x dist {
+      [y : 64'hffff_ffff_ffff_ffff] := 1,
+      64'd5 := 1
+    };
+  }
+endclass
+
+// Of none or 8 values of the expression: 14 is 1/4, or the range 2/3
+// verilator lint_off WIDTHEXPAND
+class SolvedNoValue;
+  rand bit [3:0] x;
+  rand int y;
+  int lo;
+  constraint c {
+    y == lo;
+    x dist {
+      [y : y + 7] := 1,
+      4'd14 := 1,
+      4'd15 := 3
+    };
+  }
+endclass
+
+// Signed, of none or 4 values of the expression, of -8 to 7 (IEEE 1800-2023 11.4.13, 18.5.3):
+// 5 is 1/4, or the range 1/2
+class SolvedNoValueSigned;
+  rand bit signed [3:0] x;
+  rand int y;
+  int lo;
+  constraint c {
+    y == lo;
+    x dist {
+      [y : y + 3] := 1,
+      4'sd5 := 1,
+      4'sd6 := 3
+    };
+  }
+endclass
+// verilator lint_on WIDTHEXPAND
+
+// Bounds solved jointly with the dist, so weighted only approximately: constraints hold
+class SolvedFree;
+  rand bit [7:0] x, y, z;
+  constraint c {
+    y < 8'd16;
+    z < 8'd16;
+    x dist {
+      [y : z] := 1,
+      8'd100 := 4
+    };
+  }
+endclass
+
+// The only item, or with one of no weight
+class SolvedOnly;
+  rand bit [6:0] x, y, z;
+  constraint c {
+    y < 7'd50;
+    z == y + 7'd3;
+    x dist {[y : z] := 1};
+  }
+endclass
+class SolvedOnlyZero;
+  rand bit [6:0] x, y, z;
+  constraint c {
+    y < 7'd50;
+    z == y + 7'd3;
+    x dist {
+      [y : z] := 1,
+      7'd100 := 0
+    };
+  }
+endclass
+
 module t;
   parameter int N = 2000;  // randomize() calls per test
   parameter int TOL_PCT = 30;  // +-% tolerance on expected counts
+  localparam int NS = 600;  // randomize() calls of each size of a solved range
 
   initial begin
     int randomize_result;
@@ -735,6 +877,137 @@ module t;
         else `checkd(obj.x >= 10 && obj.x <= 19, 1'b1);
       end
       `check_tol(five, N / 2)
+    end
+
+    begin
+      automatic SolvedSpan obj = new();
+      int hundred[2];
+      hundred = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.span = (i % 2 == 0) ? 0 : 3;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x == 100) hundred[i%2]++;
+        else `checkd(obj.x >= obj.y && obj.x <= obj.z, 1'b1);
+      end
+      `check_p(hundred[0], NS, 1, 2)
+      `check_p(hundred[1], NS, 1, 5)
+    end
+    begin
+      automatic SolvedLast obj = new();
+      int hundred[2];
+      hundred = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.lo = (i % 2 == 0) ? 7'd47 : 7'd50;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x == 100) hundred[i%2]++;
+        else `checkd(obj.x >= obj.lo && obj.x <= 50, 1'b1);
+      end
+      `check_p(hundred[0], NS, 1, 2)
+      `check_p(hundred[1], NS, 4, 5)
+    end
+    begin
+      automatic SolvedMiddle obj = new();
+      int inRange[2];
+      inRange = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.lo = (i % 2 == 0) ? -6 : 8;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x != 100 && obj.x != 200) begin
+          `checkd(obj.x >= obj.lo && obj.x <= 9, 1'b1);
+          inRange[i%2]++;
+        end
+      end
+      `check_p(inRange[0], NS, 4, 5)
+      `check_p(inRange[1], NS, 1, 3)
+    end
+    begin
+      automatic SolvedWeightZero obj = new();
+      int hundred[2];
+      hundred = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.wt = (i % 2 == 0) ? 0 : 1;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x == 100) hundred[i%2]++;
+        else if (obj.x != 101) `checkd(obj.wt != 0 && obj.x >= 10 && obj.x <= 13, 1'b1);
+      end
+      `check_p(hundred[0], NS, 2, 5)
+      `check_p(hundred[1], NS, 2, 9)
+    end
+    begin
+      automatic SolvedWide64 obj = new();
+      int five[2];
+      five = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.lo = (i % 2 == 0) ? ~64'd2 : ~64'd0;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (obj.x == 5) five[i%2]++;
+        else `checkd(obj.x >= obj.lo, 1'b1);
+      end
+      `check_p(five[0], NS, 1, 4)
+      `check_p(five[1], NS, 1, 2)
+    end
+    begin
+      automatic SolvedNoValue obj = new();
+      int count[2];
+      count = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.lo = (i % 2 == 0) ? 20 : 2;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (i % 2 == 0) begin
+          `checkd(obj.x == 14 || obj.x == 15, 1'b1);
+          if (obj.x == 14) count[0]++;
+        end else if (obj.x != 14 && obj.x != 15) begin
+          `checkd(obj.x >= 2 && obj.x <= 9, 1'b1);
+          count[1]++;
+        end
+      end
+      `check_p(count[0], NS, 1, 4)
+      `check_p(count[1], NS, 2, 3)
+    end
+    begin
+      automatic SolvedNoValueSigned obj = new();
+      int count[2];
+      count = '{0, 0};
+      for (int i = 0; i < 2 * NS; ++i) begin
+        obj.lo = (i % 2 == 0) ? -20 : -6;
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        if (i % 2 == 0) begin
+          `checkd(obj.x == 5 || obj.x == 6, 1'b1);
+          if (obj.x == 5) count[0]++;
+        end else if (obj.x != 5 && obj.x != 6) begin
+          `checkd(obj.x >= -6 && obj.x <= -3, 1'b1);
+          count[1]++;
+        end
+      end
+      `check_p(count[0], NS, 1, 4)
+      `check_p(count[1], NS, 1, 2)
+    end
+    begin
+      automatic SolvedFree obj = new();
+      repeat (NS / 10) begin
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(obj.x == 100 || (obj.x >= obj.y && obj.x <= obj.z), 1'b1);
+      end
+    end
+    begin
+      automatic SolvedOnly obj = new();
+      automatic SolvedOnlyZero objz = new();
+      repeat (NS / 10) begin
+        randomize_result = obj.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(obj.x >= obj.y && obj.x <= obj.z, 1'b1);
+        randomize_result = objz.randomize();
+        `checkd(randomize_result, 1);
+        `checkd(objz.x >= objz.y && objz.x <= objz.z, 1'b1);
+      end
     end
 
     $write("*-* All Finished *-*\n");
