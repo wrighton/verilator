@@ -2506,22 +2506,69 @@ private:
                                          AstNodeFTask* setupTaskp = nullptr) {
         // Whether every item is described, which an early return leaves false
         if (allp) *allp = false;
-        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
         const AstNodeDType* const elemDtp = spreadArrayElement(foreachp);
         if (!elemDtp) return nullptr;
-        AstNodeStmt* stmtsp = nullptr;
+        ElementItems items{foreachp, elemDtp, {},         genp,      names,
+                           guarded,  dists,   nullPathsp, setupTaskp};
+        for (const AstNode* const elemp : foreachp->headerp()->elementspList()) {
+            if (const AstVar* const varp = VN_CAST(elemp, Var)) items.idxVarps.push_back(varp);
+        }
         bool all = true;
-        for (AstNode* const itemp : VNList<AstNode>{foreachp->bodyp()}) {
+        AstNodeStmt* const stmtsp = describeElementItems(items, foreachp->bodyp(), all);
+        if (allp) *allp = all;
+        return stmtsp;
+    }
+    // Of a foreach buildSpreadArray describes, what describeElementItems describes its items by
+    struct ElementItems final {
+        AstConstraintForeach* const foreachp = nullptr;
+        const AstNodeDType* const elemDtp = nullptr;  // Of an element of its array
+        std::vector<const AstVar*> idxVarps;  // Its indices
+        AstVar* const genp = nullptr;
+        V3UniqueNames& names;
+        const bool guarded = false;
+        const bool dists = false;
+        NullPathSetups* const nullPathsp = nullptr;
+        AstNodeFTask* const setupTaskp = nullptr;
+    };
+    // The descriptions of items itemsp of such a foreach (see buildSpreadArray), and of those
+    // under the branch a conditional on state takes, constant in the call, as it reads no index
+    // of the foreach, nor anything through a class handle, which may be null; all is cleared
+    // unless every item is described
+    static AstNodeStmt* describeElementItems(const ElementItems& items, AstNode* itemsp,
+                                             bool& all) {
+        AstConstraintForeach* const foreachp = items.foreachp;
+        AstNodeExpr* const arrayp = foreachp->headerp()->fromp();
+        AstNodeStmt* stmtsp = nullptr;
+        for (AstNode* const itemp : VNList<AstNode>{itemsp}) {
+            if (AstConstraintIf* const ifp = VN_CAST(itemp, ConstraintIf)) {
+                AstNodeExpr* const condp = ifp->condp();
+                if (!stateExpression(condp) || checkedReceiver(condp)
+                    || readsIndex(condp, items.idxVarps)) {
+                    all = false;
+                    continue;
+                }
+                AstNodeStmt* const thensp = describeElementItems(items, ifp->thensp(), all);
+                AstNodeStmt* const elsesp
+                    = ifp->elsesp() ? describeElementItems(items, ifp->elsesp(), all) : nullptr;
+                if (thensp || elsesp) {
+                    stmtsp = AstNode::addNext<AstNodeStmt, AstNodeStmt>(
+                        stmtsp,
+                        new AstIf{ifp->fileline(), condp->cloneTreePure(false), thensp, elsesp});
+                    V3Stats::addStatSum("Optimizations, Randomize spreading conditions", 1);
+                }
+                continue;
+            }
             AstConstraintExpr* const exprp = VN_CAST(itemp, ConstraintExpr);
             AstDist* const distp = exprp ? VN_CAST(exprp->exprp(), Dist) : nullptr;
-            if (!exprp || exprp->isDisableSoft() || (distp && !dists)) {
+            if (!exprp || exprp->isDisableSoft() || (distp && !items.dists)) {
                 all = false;
                 continue;
             }
-            FastConstraintBuilder builder{genp, names};
-            builder.m_guarded = guarded;
+            FastConstraintBuilder builder{items.genp, items.names};
+            builder.m_guarded = items.guarded;
             Ranges ranges;
-            const bool described = describeElementItem(foreachp, elemDtp, exprp, builder, ranges);
+            const bool described
+                = describeElementItem(foreachp, items.elemDtp, exprp, builder, ranges);
             // A soft one, which may be dropped, does not count as a hard range would
             if (exprp->isSoft()) all = false;
             if (!described) {
@@ -2536,11 +2583,10 @@ private:
                     builder.newCallp(exprp->fileline(), VCMethod::RANDOMIZER_SPREAD_HELD)
                         ->makeStmt());
             }
-            stmtsp
-                = AstNode::addNext(stmtsp, newIfNonNullp(arrayp, domainp, nullPathsp, setupTaskp));
+            stmtsp = AstNode::addNext(
+                stmtsp, newIfNonNullp(arrayp, domainp, items.nullPathsp, items.setupTaskp));
             V3Stats::addStat("Optimizations, Randomize spreading targets", 1);
         }
-        if (allp) *allp = all;
         return stmtsp;
     }
     // Of an array a sum of each row of spreads (see spreadSumShape), what its elements are
