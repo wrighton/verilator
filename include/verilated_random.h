@@ -1641,6 +1641,36 @@ class VlRandomizerState VL_NOT_FINAL {
     // whose odds tend to those (see prePinSums); false if no values found made it up
     static bool drawWeightedComposition(VlRNG& rngr, const std::vector<ValueWeights>& weights,
                                         QData total, std::vector<QData>& valuesr);
+    // Into valuesr, count values of weights, whose values are two runs of consecutive values
+    // apart, together totalling total, drawn as drawWeightedComposition's exact draw: how many
+    // values each run holds, and their sum, by the weight of all the ways of making those up
+    // (see gappedMaxCells), then which values those are, of each run alone; false if the
+    // runs are more than two, no values make up total, or counting would take too long
+    static bool drawGappedComposition(VlRNG& rngr, const ValueWeights& weights, size_t count,
+                                      QData total, std::vector<QData>& valuesr);
+    // Of the values of weights of runs of consecutive values apart (see drawGappedComposition),
+    // a run: its pieces from its least value, as excess over it, how many values it may hold,
+    // and of each number of values it holds, of each excess, the logarithm of the weight of
+    // the ways of making it up
+    struct GappedRun final {
+        QData lo = 0;
+        QData len = 0;  // Of consecutive values
+        ValueWeights excess;
+        size_t most = 0;  // Values it may hold
+        std::vector<std::vector<double>> ways;
+    };
+    // Into runsr, the runs of weights, of count values totalling total, with how many values
+    // each may hold: false unless two, the values make up total, and the ways of each are few
+    // enough to count (see gappedMaxCells)
+    static bool gappedRuns(const ValueWeights& weights, size_t count, QData total,
+                           std::vector<GappedRun>& runsr);
+    // Into run.ways, the ways of run, of one more value at a time
+    static void gappedWays(GappedRun& run);
+    // Into the values valuesr of run r, as runOf gives them, its held values making up excess
+    // over its least, one at a time, each by its weight and the ways of the rest
+    static void drawRunValues(VlRNG& rngr, const GappedRun& run, size_t r, size_t held,
+                              QData excess, const std::vector<size_t>& runOf,
+                              std::vector<QData>& valuesr);
     // Of each sum equal to a constant, the elements of a group of its (see spread_sum) drawn
     // before the solve, each by the weights of its dist, else uniformly in the ranges its
     // constraints against constants allow, together making up the constant, and kept, with
