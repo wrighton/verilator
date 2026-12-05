@@ -4200,6 +4200,9 @@ private:
     // The guards, read when the item is set up, of the implications being formatted,
     // outermost first (see visit(AstLogIf))
     std::vector<AstNodeExpr*> m_setupGuardps;
+    // Lowering the index of a select of a non-random array at a random index (see
+    // editStateArraySel), whose unsupported parts are reported as reads of that select
+    bool m_inStateIndex = false;
     bool m_inSoftItem = false;  // Keep soft payload/name grouping when deferring array layouts
     AstNodeExpr* m_layoutRootp = nullptr;  // Positive hard conjunct currently allowed to split
     VMemberMap& m_memberMap;  // Member names cached for fast lookup
@@ -5140,7 +5143,7 @@ private:
         // Replace incomputable (result-dependent) expression with SMT expression
         if (smtExpr.empty()) smtExpr = nodep->emitSMT();  // Might need child width (AstExtend)
         if (smtExpr == "") {
-            if (readsStateRandIndex(nodep)) {
+            if (m_inStateIndex || readsStateRandIndex(nodep)) {
                 unsupportedAtRuntime(nodep, "Unsupported expression inside constraint");
             } else {
                 nodep->v3warn(E_UNSUPPORTED, "Unsupported expression inside constraint");
@@ -6348,6 +6351,8 @@ private:
         // The value of the element at the index: a function of '?i' defined once per
         // randomize(), so that other reads of the array, e.g. in a foreach, add no text
         AstSFormatF* const newp = new AstSFormatF{nodep->fileline(), "(%s %s)", false, valuep};
+        VL_RESTORER(m_inStateIndex);
+        m_inStateIndex = true;
         // The index formatted again for the validity, as its formatting may declare variables
         AstNodeExpr* const validIndexp = existsp ? smtIndexp->cloneTreePure(false) : nullptr;
         newp->addExprsp(VN_AS(iterateSubtreeReturnEdits(smtIndexp), NodeExpr));
