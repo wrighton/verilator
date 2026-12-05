@@ -8080,35 +8080,39 @@ const std::string& VlRandomizerState::elemTermAt(const std::string& name,
     if (varIt == m_vars.end()) return unregisteredTerm(name, indices);
     const VlRandomVar& var = *varIt->second;
     var.scalar(true);
-    // Elements are registered in row-major order of a fixed-size array, so the last one has
-    // the largest index of each dimension, and an element at indices within those is the
-    // one of its row-major ordinal
-    const auto lastIt = m_arr_vars.lower_bound({name, std::numeric_limits<int>::max()});
-    if (lastIt != m_arr_vars.begin() && std::prev(lastIt)->first.first == name) {
-        const std::vector<IData>& lasts = std::prev(lastIt)->second->m_indices;
-        if (lasts.size() == indices.size()) {
-            uint64_t ordinal = 0;
-            bool within = true;
-            for (size_t level = 0; level < indices.size() && within; ++level) {
-                within = indices[level] <= lasts[level];
-                ordinal *= static_cast<uint64_t>(lasts[level]) + 1;
-                ordinal += indices[level];
-            }
-            const auto it
-                = within && ordinal <= static_cast<uint64_t>(std::numeric_limits<int>::max())
-                      ? m_arr_vars.find({name, static_cast<int>(ordinal)})
-                      : m_arr_vars.end();
-            if (it != m_arr_vars.end() && it->second->m_indices == indices) {
-                std::string term;
-                if (m_nestedIntop) {
-                    // Merged, named as in the solve it merges into (see merge_nested)
-                    VlRandomVar::elementNameOf(term, m_nestedPath + '.' + name, indices, "__Vs");
-                } else {
-                    term = var.elementName(indices);
-                }
-                return *m_elemTerms.emplace(std::move(term)).first;
-            }
+    // Elements are registered in row-major order, of a fixed-size array or of rows of the
+    // sizes they have, so in the order of their indices: the element is found by bisection
+    const auto endIt = m_arr_vars.lower_bound({name, std::numeric_limits<int>::max()});
+    int lo = 0;
+    int hi = endIt != m_arr_vars.begin() && std::prev(endIt)->first.first == name
+                 ? std::prev(endIt)->first.second + 1
+                 : 0;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        const auto midIt = m_arr_vars.find({name, mid});
+        // Registered without gaps, ordinals 0 to the last
+        if (VL_UNCOVERABLE(midIt == m_arr_vars.end())) {
+            // LCOV_EXCL_START
+            VL_FATAL_MT(__FILE__, __LINE__, "randomize", "Internal: gap in m_arr_vars");
+            break;
+            // LCOV_EXCL_STOP
         }
+        if (midIt->second->m_indices < indices) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    const auto it = m_arr_vars.find({name, lo});
+    if (it != m_arr_vars.end() && it->second->m_indices == indices) {
+        std::string term;
+        if (m_nestedIntop) {
+            // Merged, named as in the solve it merges into (see merge_nested)
+            VlRandomVar::elementNameOf(term, m_nestedPath + '.' + name, indices, "__Vs");
+        } else {
+            term = var.elementName(indices);
+        }
+        return *m_elemTerms.emplace(std::move(term)).first;
     }
     // Of no index a chain reads (see elemChain): no solver index selects such an array
     const std::string array = m_nestedIntop ? m_nestedPath + '.' + name : name;
