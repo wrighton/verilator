@@ -1,6 +1,10 @@
-%Error-UNSUPPORTED: t/t_unconnected_union_unsup.v:15:7: Unsupported: `unconnected_drive of input with unpacked union type: 'iu'
+%Error-UNSUPPORTED: t/t_unconnected_union_unsup.v:21:7: Unsupported: `unconnected_drive of input with unpacked union type: 'iu'
                                                       : ... note: In instance 't'
-   15 |   sub sub (.o);
+   21 |   sub sub (.o);
       |       ^~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_unconnected_union_unsup.v:22:9: Unsupported: `unconnected_drive of input containing an unpacked union: 'is'
+                                                      : ... note: In instance 't'
+   22 |   sub_s sub_s (.o(os));
+      |         ^~~~~
 %Error: Exiting due to
