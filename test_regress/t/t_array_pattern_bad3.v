@@ -53,6 +53,32 @@ module t (
       int q[$];
       arr = '{q, '0, '1};  // Bad, a queue is not an element
     end
+    begin
+      int a2[2];
+      logic [1:0] v2;
+      logic [1:0][3:0] p2;
+      a2 = '{5: 1};  // Bad
+      v2 = '{5: 1};  // Bad
+      p2 = '{5: 1};  // Bad
+    end
+    begin
+      typedef struct {
+        int a;
+        int b;
+        real r;
+      } s_t;
+      typedef struct {
+        s_t s;
+        int d;
+      } o_t;
+      typedef struct packed {logic a;} sp_t;
+      s_t s;
+      o_t o;
+      sp_t sp;
+      s = '{a: 1};  // Bad
+      o = '{s: '{b: 2, r: 1.0}};  // Bad
+      sp = '{b: 1};  // Bad
+    end
   end
 
 endmodule
