@@ -27,7 +27,7 @@ module t (
   wire e = crc[33] & crc[37];
   bit ha[END + 4], hb[END + 4], hc[END + 4], hd[END + 4], he[END + 4];
 
-  int n_pass[6], n_fail[6];
+  int n_pass[10], n_fail[10];
 
   assert property (@(posedge clk) disable iff (cyc > END) a |=> c[*0:1] |-> (b until d))
     ++n_pass[0];
@@ -47,10 +47,24 @@ module t (
   assert property (@(posedge clk) disable iff (cyc > END)
                    a |=> c[*0:1] |-> (b s_until_with d)) ++n_pass[5];
   else ++n_fail[5];
+  // Antecedents matching empty whose nonempty matches are no repetition or 'or' of such
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |-> (c[*0:1] ##1 e[*0:1]) |=> (b until d)) ++n_pass[6];
+  else ++n_fail[6];
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |-> (c[*0:1])[*2] |=> (b until d)) ++n_pass[7];
+  else ++n_fail[7];
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |-> (c[*0:1] or (c[*0:1] ##1 e[*0:1])) |=> (b until d)) ++n_pass[8];
+  else ++n_fail[8];
+  assert property (@(posedge clk) disable iff (cyc > END)
+                   a |=> (c[*0:1] ##1 e[*0:1]) |-> (b until d)) ++n_pass[9];
+  else ++n_fail[9];
 
   // The ends of the matches from st of the antecedent of kind k, st - 1 for an empty match:
-  // a, a[*1:2], c[*0:1], c[*0:2], (c ##1 e)[*0:1], (c[*0:1] or e); last is the tick deciding
-  // the last, END + 1 if not reached
+  // a, a[*1:2], c[*0:1], c[*0:2], (c ##1 e)[*0:1], (c[*0:1] or e), (c[*0:1] ##1 e[*0:1]),
+  // (c[*0:1])[*2], (c[*0:1] or (c[*0:1] ##1 e[*0:1])); last is the tick deciding the last,
+  // END + 1 if not reached
   int m_ends[$];
   function automatic int matchEnds(int k, int st);
     int last = st;
@@ -77,8 +91,16 @@ module t (
         last = st + 1;
         if (he[st + 1]) m_ends.push_back(st + 1);
       end
-    end else if (hc[st] || he[st]) begin
-      m_ends.push_back(st);
+    end else if (k == 5) begin
+      if (hc[st] || he[st]) m_ends.push_back(st);
+    end else begin
+      // c, or e after an empty c[*0:1], end on st; c ##1 e, or c c, on st + 1
+      if (hc[st] || (k != 7 && he[st])) m_ends.push_back(st);
+      if (hc[st]) begin
+        if (st + 1 > END) return END + 1;
+        last = st + 1;
+        if (k == 7 ? hc[st + 1] : he[st + 1]) m_ends.push_back(st + 1);
+      end
     end
     return last;
   endfunction
@@ -99,9 +121,9 @@ module t (
   // other form than its outer one: a fail on the first tick an until fails, else a pass once
   // each antecedent has no more matches and each until passed
   function automatic int attempt(int i, int s);
-    const int outer[6] = '{0, 0, 1, 0, 0, 0};
-    const int inner[6] = '{2, 2, 3, 4, 5, 2};
-    const bit outerOv[6] = '{0, 1, 1, 1, 1, 0};
+    const int outer[10] = '{0, 0, 1, 0, 0, 0, 0, 0, 0, 0};
+    const int inner[10] = '{2, 2, 3, 4, 5, 2, 6, 7, 8, 6};
+    const bit outerOv[10] = '{0, 1, 1, 1, 1, 0, 1, 1, 1, 0};
     int ends[$];
     int fail = END + 1;
     int done = matchEnds(outer[i], s);
@@ -136,15 +158,15 @@ module t (
       he[cyc] = e;
     end
     if (cyc == END + 3) begin
-      automatic int p[6] = '{0, 0, 0, 0, 0, 0}, f[6] = '{0, 0, 0, 0, 0, 0};
-      for (int i = 0; i < 6; ++i) begin
+      automatic int p[10] = '{default: 0}, f[10] = '{default: 0};
+      for (int i = 0; i < 10; ++i) begin
         for (int s = 0; s <= END; ++s) begin
           automatic int res = attempt(i, s);
           if (res == 1) ++p[i];
           if (res == 2) ++f[i];
         end
       end
-      for (int i = 0; i < 6; ++i) begin
+      for (int i = 0; i < 10; ++i) begin
         `checkd(n_pass[i], p[i]);
         `checkd(n_fail[i], f[i]);
       end
@@ -155,6 +177,10 @@ module t (
       `checkd(f[3], 56);
       `checkd(f[4], 66);
       `checkd(f[5], 50);
+      `checkd(f[6], 67);
+      `checkd(f[7], 68);
+      `checkd(f[8], 67);
+      `checkd(f[9], 44);
       $write("*-* All Finished *-*\n");
       $finish;
     end
