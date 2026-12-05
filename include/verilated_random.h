@@ -1163,6 +1163,9 @@ class VlRandomizerState VL_NOT_FINAL {
         bool isSigned = false;  // Whether the sum is signed
     };
     std::map<SumKey, SumHint> m_spreadSums;  // Ordered, the rows of each array together
+    // Of a solve keeping sizes, the range of each size the constraints bound below the limit,
+    // within the limit together, which spreading ties it within (see boundSizes)
+    std::unordered_map<std::string, FastRange> m_sizeRanges;
     // The values the dists drew (see solveDist), by the solver term of each dist expression
     std::unordered_map<std::string, QData> m_distValues;
     // The constraints fast_range adds to the last of
