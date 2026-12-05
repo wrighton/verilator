@@ -21,7 +21,8 @@
 #         | garbage_assume | garbage_at | garbage_model | garbage_status | garbage_values
 #         | high_digit | indent | limit_unsupported | low_digit | model_trunc | multiline
 #         | mute_at
-#         | no_digits | none | octal | oor_assume | phase_bare | phase_dup | phase_elem_bin
+#         | no_digits | none | octal | oor_assume | outer_all | outer_asarray | outer_extra
+#         | outer_lets | outer_narrow | outer_twice | phase_bare | phase_dup | phase_elem_bin
 #         | phase_elem_dup | phase_elem_h | phase_elem_other | phase_hex_h | phase_junk
 #         | phase_model | phase_narrow | phase_partial | phase_short | phase_trunc | phase_var
 #         | phase_whole_asarray | phase_whole_bv | phase_whole_bv_bad | phase_whole_bv_open
@@ -109,6 +110,12 @@
 #   none             - forward every reply unchanged
 #   octal            - replace the Nth model reply with octal values
 #   oor_assume       - answer the unsat assumptions with an out-of-range literal
+#   outer_all        - answer each array of g as all 7 in every reply asking g by array
+#   outer_asarray    - as whole_asarray, for g[0] in the Nth reply asking g by array
+#   outer_extra      - as outer_lets, answering also g[99], not asked
+#   outer_lets       - as whole_lets, for g[0] in the Nth reply asking g by array
+#   outer_narrow     - as outer_lets, naming g[0] by a narrower index
+#   outer_twice      - answer g[0] twice in the Nth reply asking g by array
 #   phase_bare       - replace the Nth x phase value reply with a pair that is not in a list
 #   phase_dup        - replace the Nth x phase value reply with x answered twice
 #   phase_elem_bin   - replace the Nth e/w phase value reply with binary indices
@@ -276,6 +283,8 @@ WHOLE_MODES = {
     "whole_twice":
     "",
 }
+# Modes acting on g[0] of the array of arrays g, as the WHOLE_MODES of the same names on d
+OUTER_MODES = tuple("outer_" + m for m in ("all", "asarray", "extra", "lets", "narrow", "twice"))
 # Modes acting on a status found from the push scopes of the commands
 CELL_MODES = ("err_cell", )
 # Modes acting on the status the solver sends after answering unsat
@@ -577,7 +586,7 @@ done = bool(once) and os.path.exists(once)
 marker_next = False  # err_marker: the next status follows an error holding the marker
 junk_next = False  # whole_fail: the next reply is replaced too
 cut_next = False  # wide_core_cut: the next status is answered unknown
-whole_seen = 0  # Replies asking d whole
+whole_seen = 0  # Replies asking d whole, or g by array
 sat_scope = None  # err_cell: the scope of the last sat
 depth = 0  # Paren depth of the reply being forwarded, so wrapped ones stay intact
 inside = False  # Inside an SMT string literal, where parens do not nest
@@ -615,8 +624,9 @@ for line in proc.stdout:
         counted = at_reply_start and line.startswith("((x")
     elif mode in PHASE_VALUE_MODES:
         counted = at_reply_start and line.startswith(PHASE_VALUE_MODES[mode][0])
-    elif mode in WHOLE_MODES:
-        counted = at_reply_start and line.startswith("((__Vd_size")
+    elif mode in WHOLE_MODES or mode in OUTER_MODES:
+        sizes = ("__Vd_size", ) if mode in WHOLE_MODES else ("select __Vg_elem_", "__Vg_elem_")
+        counted = at_reply_start and line.lstrip("(").startswith(sizes)
     elif mode in ASSUME_MODES:
         counted = at_reply_start and re.match(r"\(__Va\d", line) is not None
     elif mode in CORE_MODES:
@@ -632,31 +642,41 @@ for line in proc.stdout:
         emit('(error "injected command rejected, then')
         emit("vl_resync")
         emit('in its text")')
-    # The Nth reply asking d whole, among the replies answering its size
-    if mode in WHOLE_MODES and counted and not done:
+    # The Nth reply asking d whole, or g by array (every one for outer_all), among those of sizes
+    if (mode in WHOLE_MODES or mode in OUTER_MODES) and counted and not done:
         whole_text = "\n".join(read_full(line))
         depth, inside = 0, False
-        start = whole_text.find("(d ")
+        key = "(d " if mode in WHOLE_MODES else "((select g #x00000000) "
+        start = whole_text.find("((select g #x" if mode == "outer_all" else key)
         whole_seen += start >= 0
         if start < 0 or whole_seen < at:
             emit(whole_text)
             continue
-        done = True
-        end = start
-        nest = 0
-        for end in range(start, len(whole_text)):
-            nest += {"(": 1, ")": -1}.get(whole_text[end], 0)
-            if nest == 0:
-                break
-        entry = whole_text[start:end + 1]
+        done = mode != "outer_all"
         if mode == "whole_error":
             emit('(error "line 1 column 13: unsupported term")')
             continue
-        if mode == "whole_twice":
-            entry += " " + entry
-        else:
-            entry = "(d " + WHOLE_MODES[mode] + ")"
-        emit(whole_text[:start] + entry + whole_text[end + 1:])
+        while start >= 0:
+            end = start
+            nest = 0
+            for end in range(start, len(whole_text)):
+                nest += {"(": 1, ")": -1}.get(whole_text[end], 0)
+                if nest == 0:
+                    break
+            entry = whole_text[start:end + 1]
+            if mode in ("whole_twice", "outer_twice"):
+                entry += " " + entry
+            elif mode == "outer_all":
+                entry = entry[:entry.index(")") + 1] + " " + WA + ")"
+            elif mode in ("outer_extra", "outer_narrow"):
+                head = "((select g #x0) " if mode == "outer_narrow" else key
+                extra = ") ((select g #x00000063) " + WA if mode == "outer_extra" else ""
+                entry = head + WHOLE_MODES["whole_lets"] + extra + ")"
+            else:
+                entry = key + WHOLE_MODES[mode.replace("outer_", "whole_")] + ")"
+            whole_text = whole_text[:start] + entry + whole_text[end + 1:]
+            start = -1 if done else whole_text.find("((select g #x", start + len(entry))
+        emit(whole_text)
         junk_next = mode == "whole_fail"
         continue
     # wide_core: an unsat assumptions reply names every literal assumed
