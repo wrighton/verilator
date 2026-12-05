@@ -91,7 +91,7 @@ class Apart;
   }
 endclass
 
-// Of a sum too large to draw exactly, of runs of values apart: solved as before
+// Of a sum too large to draw exactly, of two runs of values apart: drawn by runs
 class ApartWide;
   rand bit [15:0] a[20];
   constraint c {
@@ -101,6 +101,141 @@ class ApartWide;
       [60000 : 65535] :/ 50
     };
     a.sum() with (32'(item)) == 60019;
+  }
+endclass
+
+// Of two runs apart, too many to count exactly: drawn by how many each run holds
+class MaxMode;
+  rand bit [7:0] m[512];
+  constraint c {
+    foreach (m[i])
+    m[i] dist {
+      1 :/ 94,
+      [120 : 128] :/ 6
+    };
+    m.sum() with (32'(item)) == 4096;
+  }
+endclass
+
+// Of two runs of many values each, by the odds of how many each holds, of a sum too large to
+// draw exactly
+class RunsCounted;
+  rand bit [7:0] v[256];
+  constraint c {
+    foreach (v[i])
+    v[i] dist {
+      [0 : 9] := 1,
+      [15 : 24] := 3
+    };
+    v.sum() with (32'(item)) == 4096;
+  }
+endclass
+
+// Of two runs, the one of 6000 to 6009 holding ten values in any sum making up the total, by
+// the odds of the values of each and their order
+class RunsSplit;
+  rand bit [15:0] v[20];
+  constraint c {
+    foreach (v[i])
+    v[i] dist {
+      [0 : 4] := 1,
+      [6000 : 6009] := 1
+    };
+    v.sum() with (32'(item)) == 60030;
+  }
+endclass
+
+// Of two runs, the first of two pieces of weights apart holding half the values, the other of
+// one value, by the odds of the values of each piece
+class RunsWeighted;
+  rand bit [15:0] v[64];
+  constraint c {
+    foreach (v[i])
+    v[i] dist {
+      [0 : 4] := 1,
+      [5 : 9] := 3,
+      6000 := 1
+    };
+    v.sum() with (32'(item)) == 192144;
+  }
+endclass
+
+// Of two runs, of few values of many ways each: solved as before, as a solve of so few is quicker
+class FewWide;
+  rand bit [31:0] v[8];
+  constraint c {
+    foreach (v[i])
+    v[i] dist {
+      0 :/ 50,
+      [100 : 116608] :/ 50
+    };
+    v.sum() with (32'(item)) == 400000;
+  }
+endclass
+
+// Of three runs apart: solved as before
+class ThreeRuns;
+  rand bit [15:0] t[12];
+  constraint c {
+    foreach (t[i])
+    t[i] dist {
+      1 :/ 1,
+      [30000 : 30001] :/ 1,
+      [60000 : 60001] :/ 1
+    };
+    t.sum() with (32'(item)) == 90010;
+  }
+endclass
+
+// Of two runs too wide to count the ways of: solved as before
+class WideRuns;
+  rand bit [17:0] w[40];
+  constraint c {
+    foreach (w[i])
+    w[i] dist {
+      [0 : 59999] :/ 1,
+      [100000 : 159999] :/ 1
+    };
+    w.sum() with (32'(item)) == 139000;
+  }
+endclass
+
+// Of two runs, of weights not each element's alike: solved as before
+class HeteroRuns;
+  rand bit [15:0] h[20];
+  constraint c {
+    foreach (h[i])
+    h[i] dist {
+      1 :/ 50,
+      [60000 : 65535] :/ (i == 0 ? 10 : 50)
+    };
+    h.sum() with (32'(item)) == 60019;
+  }
+endclass
+
+// Of two runs, of a sum within a gap, which nothing makes up: fails
+class GapRuns;
+  rand bit [16:0] g[20];
+  constraint c {
+    foreach (g[i])
+    g[i] dist {
+      [3000 : 3009] :/ 1,
+      [60000 : 60009] :/ 1
+    };
+    g.sum() with (32'(item)) == 117500;
+  }
+endclass
+
+// Of two runs, of a sum below the least: fails
+class BelowRuns;
+  rand bit [15:0] b[20];
+  constraint c {
+    foreach (b[i])
+    b[i] dist {
+      [3000 : 3009] :/ 1,
+      [60000 : 60009] :/ 1
+    };
+    b.sum() with (32'(item)) == 55000;
   }
 endclass
 
@@ -190,6 +325,99 @@ module t;
     }
   endclass
 
+  // The odds the tests check against, as methods, not inlined and unrolled at each call
+  class Odds;
+    // Of RunsCounted, of how many values the second run holds, k, of odds of each C(256, k) *
+    // 3^k * the ways of 256 values of 0 to 9 making up the excess 4096 - 15 * k: the mean and
+    // the standard deviation
+    static function void runsCounted(output real mean, output real sd);
+      real ways[0:2304];
+      real more[0:2304];
+      real logOdds[0:256];
+      real top = -1.0e300;
+      real all = 0.0;
+      mean = 0.0;
+      sd = 0.0;
+      foreach (ways[e]) ways[e] = e == 0 ? 1.0 : 0.0;
+      for (int n = 1; n <= 256; ++n) begin
+        foreach (more[e]) begin
+          more[e] = 0.0;
+          for (int x = 0; x <= 9 && x <= e; ++x) more[e] += ways[e-x];
+        end
+        // Scaled alike, as only the ratios of the ways count
+        foreach (ways[e]) ways[e] = more[e] / 10.0;
+      end
+      for (int k = 0; k <= 256; ++k) begin
+        logOdds[k] = -1.0e300;
+        if (4096 - 15 * k >= 0 && 4096 - 15 * k <= 2304 && ways[4096-15*k] > 0) begin
+          logOdds[k] = $ln(ways[4096-15*k]) + k * $ln(3.0);
+          for (int i = 0; i < k; ++i) logOdds[k] += $ln(real'(256 - i)) - $ln(real'(i + 1));
+        end
+        if (logOdds[k] > top) top = logOdds[k];
+      end
+      for (int k = 0; k <= 256; ++k) begin
+        all += $exp(logOdds[k] - top);
+        mean += k * $exp(logOdds[k] - top);
+      end
+      mean /= all;
+      for (int k = 0; k <= 256; ++k) sd += (k - mean) ** 2 * $exp(logOdds[k] - top);
+      sd = $sqrt(sd / all);
+    endfunction
+    // Of RunsSplit, of the odds of each split of the excess of 30 between the runs of count
+    // values each, ten, the mean of the first run's values
+    static function real runsSplitLow(int count);
+      real lowWays[0:40];  // Of ten values of 0 to 4, of each sum
+      real highWays[0:90];  // Of ten values of 0 to 9
+      real more[0:90];
+      real all = 0.0;
+      real lowMean = 0.0;
+      foreach (lowWays[e]) lowWays[e] = e == 0 ? 1.0 : 0.0;
+      foreach (highWays[e]) highWays[e] = e == 0 ? 1.0 : 0.0;
+      for (int n = 0; n < count; ++n) begin
+        foreach (more[e]) begin
+          more[e] = 0.0;
+          for (int x = 0; x <= 4 && x <= e && e <= 40; ++x) more[e] += lowWays[e-x];
+        end
+        foreach (lowWays[e]) lowWays[e] = more[e];
+        foreach (more[e]) begin
+          more[e] = 0.0;
+          for (int x = 0; x <= 9 && x <= e; ++x) more[e] += highWays[e-x];
+        end
+        highWays = more;
+      end
+      for (int low = 0; low <= 30; ++low) begin
+        all += lowWays[low] * highWays[30-low];
+        lowMean += low * lowWays[low] * highWays[30-low];
+      end
+      return lowMean / (count * all);
+    endfunction
+    // Of RunsWeighted, of how many of the first run's count values making up excess, 32 and
+    // 144, are of the heavier piece, of the odds of each value, of its weight and the ways of the
+    // rest: the mean and the standard deviation
+    static function void runsWeighted(int count, int excess, output real mean,
+                                      output real deviation);
+      real ways[0:32][0:144];  // Of n values of the first run, of each sum
+      real one = 0.0;  // Of a value, the odds it is of the heavier piece
+      real two = 0.0;  // Of two values, both
+      for (int n = 0; n <= count; ++n) begin
+        for (int e = 0; e <= excess; ++e) begin
+          ways[n][e] = n == 0 && e == 0 ? 1.0 : 0.0;
+          for (int x = 0; n > 0 && x <= 9 && x <= e; ++x) begin
+            ways[n][e] += (x < 5 ? 1.0 : 3.0) * ways[n-1][e-x];
+          end
+        end
+      end
+      for (int x = 5; x <= 9; ++x) begin
+        one += 3.0 * ways[count-1][excess-x] / ways[count][excess];
+        for (int y = 5; y <= 9; ++y) begin
+          two += 9.0 * ways[count-2][excess-x-y] / ways[count][excess];
+        end
+      end
+      mean = count * one;
+      deviation = $sqrt(mean + count * (count - 1) * two - mean ** 2);
+    endfunction
+  endclass
+
   // Of a value of Mixed's dist, its weight
   function automatic real weight(int v);
     if (v < 1 || v > 128) return 0.0;
@@ -214,6 +442,16 @@ module t;
     automatic LargeAgainst la = new;
     automatic SoftSum ss = new;
     automatic SignedSum sg = new;
+    automatic MaxMode mm = new;
+    automatic ThreeRuns tr = new;
+    automatic WideRuns wr = new;
+    automatic BelowRuns br = new;
+    automatic HeteroRuns hr = new;
+    automatic GapRuns gr = new;
+    automatic RunsCounted rc = new;
+    automatic RunsSplit rs = new;
+    automatic RunsWeighted rw = new;
+    automatic FewWide fw = new;
     automatic int randomize_result;
     automatic real ways[0:320];  // Of 15 elements, the weight of all ways of making up each sum
     automatic real next[0:320];
@@ -463,6 +701,226 @@ module t;
         $write("%%Error: %s:%0d: distinct=%0d\n", `__FILE__, `__LINE__, distinct);
         `stop;
       end
+    end
+    // Test: of two runs apart, the odds of an element of 1 and of each of 120 to 128: of k of
+    // 128 elements and the rest 1, their sum 3584 - 119 * k over 120 each, of the ways of
+    // making up each excess of k values of 0 to 8
+    begin
+      automatic real logComp[0:31][0:248];
+      automatic real odds[10];  // Of 1, then of each of 120 to 128
+      automatic real logOdds[29:30];
+      automatic real most = -1.0e300;
+      automatic real all = 0;
+      automatic int seen[10];
+      foreach (logComp[k, e]) logComp[k][e] = k == 0 && e == 0 ? 0.0 : -1.0e300;
+      for (int k = 1; k <= 31; ++k) begin
+        for (int e = 0; e <= 248; ++e) begin
+          automatic real top = -1.0e300;
+          automatic real sum = 0;
+          for (int x = 0; x <= 8 && x <= e; ++x) begin
+            if (logComp[k-1][e-x] > top) top = logComp[k-1][e-x];
+          end
+          if (top <= -1.0e299) continue;
+          for (int x = 0; x <= 8 && x <= e; ++x) sum += $exp(logComp[k-1][e-x] - top);
+          logComp[k][e] = top + $ln(sum);
+        end
+      end
+      // Only 29 or 30 of the values over 1 make up the sum
+      for (int k = 29; k <= 30; ++k) begin
+        automatic real logChoose = 0;
+        for (int i = 0; i < k; ++i) logChoose += $ln(real'(512 - i) / real'(i + 1));
+        logOdds[k] = logChoose + (512 - k) * $ln(94.0) + k * $ln(6.0 / 9.0) +
+            logComp[k][3584-119*k];
+        if (logOdds[k] > most) most = logOdds[k];
+      end
+      for (int k = 29; k <= 30; ++k) begin
+        automatic real p = $exp(logOdds[k] - most);
+        automatic int excess = 3584 - 119 * k;
+        odds[0] += p * (512 - k) / 512.0;
+        for (int j = 0; j <= 8 && j <= excess; ++j) begin
+          odds[1+j] += p * k / 512.0 * $exp(logComp[k-1][excess-j] - logComp[k][excess]);
+        end
+        all += p;
+      end
+      for (int call = 0; call < 10; ++call) begin
+        automatic int sum = 0;
+        randomize_result = mm.randomize();
+        `checkd(randomize_result, 1);
+        foreach (mm.m[i]) begin
+          if (mm.m[i] != 1 && (mm.m[i] < 120 || mm.m[i] > 128)) `stop;
+          sum += int'(mm.m[i]);
+          ++seen[mm.m[i] == 1 ? 0 : mm.m[i] - 119];
+        end
+        `checkd(sum, 4096);
+      end
+      chi2 = 0;
+      foreach (seen[k]) begin
+        automatic real e = 10 * 512 * odds[k] / all;
+        chi2 += (seen[k] - e) ** 2 / e;
+      end
+      // Of chi-squared of 9 degrees of freedom, a value exceeded with a chance below 1e-6
+      if (chi2 > 42.7) begin
+        $write("%%Error: %s:%0d: chi2=%f\n", `__FILE__, `__LINE__, chi2);
+        `stop;
+      end
+    end
+    // Test: of two runs of many values each, how many the second holds, k, of odds of each
+    // C(256, k) * 3^k * the ways of 256 values of 0 to 9 making up the excess 4096 - 15 * k:
+    // each within 6 standard deviations of the mean, and their mean within 5 of the mean's
+    begin
+      automatic real mean;
+      automatic real sd;
+      automatic real seenMean = 0.0;
+      Odds::runsCounted(mean, sd);
+      for (int call = 0; call < 16; ++call) begin
+        automatic int k = 0;
+        automatic int sum = 0;
+        randomize_result = rc.randomize();
+        `checkd(randomize_result, 1);
+        foreach (rc.v[i]) begin
+          if (rc.v[i] > 24 || (rc.v[i] > 9 && rc.v[i] < 15)) `stop;
+          sum += int'(rc.v[i]);
+          k += int'(rc.v[i] >= 15);
+        end
+        `checkd(sum, 4096);
+        if ((k - mean) ** 2 > 36 * sd ** 2) begin
+          $write("%%Error: %s:%0d: k=%0d mean=%f sd=%f\n", `__FILE__, `__LINE__, k, mean, sd);
+          `stop;
+        end
+        seenMean += k / 16.0;
+      end
+      if ((seenMean - mean) ** 2 > 25 * sd ** 2 / 16) begin
+        $write("%%Error: %s:%0d: mean=%f of %f\n", `__FILE__, `__LINE__, seenMean, mean);
+        `stop;
+      end
+    end
+    // Test: of two runs holding ten values each in any sum, their excess of 30 over their
+    // least split by the ways of each making up its part: the mean of the first run's values,
+    // of the odds of each split; that of the first value of the second run alike that of all
+    // its values; and of the first ten values, five of the second run, all within 5 standard
+    // deviations
+    begin
+      automatic real lowMean = Odds::runsSplitLow(10);
+      automatic real lowSum = 0.0;
+      automatic real lowSquares = 0.0;
+      automatic real highSum = 0.0;
+      automatic real highSquares = 0.0;
+      automatic real firstSum = 0.0;
+      automatic int front = 0;
+      for (int call = 0; call < 64; ++call) begin
+        automatic int sum = 0;
+        automatic bit first = 1;
+        randomize_result = rs.randomize();
+        `checkd(randomize_result, 1);
+        foreach (rs.v[i]) begin
+          automatic int value = int'(rs.v[i]);
+          sum += value;
+          if (value < 6000) begin
+            if (value > 4) `stop;
+            lowSum += value;
+            lowSquares += value * value;
+          end
+          else begin
+            if (value > 6009) `stop;
+            highSum += value - 6000;
+            highSquares += (value - 6000) ** 2;
+            if (first) firstSum += value - 6000;
+            first = 0;
+            front += int'(i < 10);
+          end
+        end
+        `checkd(sum, 60030);
+      end
+      begin
+        automatic real lowSd = $sqrt(lowSquares / 640 - (lowSum / 640) ** 2);
+        automatic real highSd = $sqrt(highSquares / 640 - (highSum / 640) ** 2);
+        if ((lowSum / 640 - lowMean) ** 2 > 25 * lowSd ** 2 / 640) begin
+          $write("%%Error: %s:%0d: low mean=%f of %f\n", `__FILE__, `__LINE__, lowSum / 640,
+                 lowMean);
+          `stop;
+        end
+        if ((firstSum / 64 - highSum / 640) ** 2 > 25 * highSd ** 2 / 64) begin
+          $write("%%Error: %s:%0d: first=%f all=%f\n", `__FILE__, `__LINE__, firstSum / 64,
+                 highSum / 640);
+          `stop;
+        end
+        // Of ten drawn of 20 holding ten, a variance of 10 * 0.25 * 10 / 19 a call
+        if ((front - 320) ** 2 > 25 * 64 * 2.5 * 10 / 19) begin
+          $write("%%Error: %s:%0d: front=%0d\n", `__FILE__, `__LINE__, front);
+          `stop;
+        end
+      end
+    end
+    // Test: of two runs, the first of pieces of weights 1 and 3 holding 32 values making up 144,
+    // of each call how many are of the heavier, their mean within 5 standard deviations of the
+    // mean of the odds of each value, of its weight and the ways of the rest
+    begin
+      automatic real mean;
+      automatic real deviation;
+      automatic real seen = 0.0;
+      Odds::runsWeighted(32, 144, mean, deviation);
+      for (int call = 0; call < 64; ++call) begin
+        automatic int sum = 0;
+        automatic int count = 0;
+        randomize_result = rw.randomize();
+        `checkd(randomize_result, 1);
+        foreach (rw.v[i]) begin
+          sum += int'(rw.v[i]);
+          if (rw.v[i] > 9 && rw.v[i] != 6000) `stop;
+          count += int'(rw.v[i] >= 5 && rw.v[i] <= 9);
+        end
+        `checkd(sum, 192144);
+        seen += count / 64.0;
+      end
+      if ((seen - mean) ** 2 > 25 * deviation ** 2 / 64) begin
+        $write("%%Error: %s:%0d: heavy=%f of %f sd=%f\n", `__FILE__, `__LINE__, seen, mean,
+               deviation);
+        `stop;
+      end
+    end
+    // Test: of two runs of few values of many ways each, the values hold
+    for (int call = 0; call < 4; ++call) begin
+      automatic longint sum = 0;
+      randomize_result = fw.randomize();
+      `checkd(randomize_result, 1);
+      foreach (fw.v[i]) begin
+        if (fw.v[i] != 0 && (fw.v[i] < 100 || fw.v[i] > 116608)) `stop;
+        sum += longint'(fw.v[i]);
+      end
+      `checkd(sum, 400000);
+    end
+    // Test: of three runs apart, of two too wide to count, and of weights not alike, the values
+    // hold
+    begin
+      automatic int sum = 0;
+      randomize_result = tr.randomize();
+      `checkd(randomize_result, 1);
+      foreach (tr.t[i]) begin
+        if (!(tr.t[i] inside {1, [30000 : 30001], [60000 : 60001]})) `stop;
+        sum += int'(tr.t[i]);
+      end
+      `checkd(sum, 90010);
+      sum = 0;
+      randomize_result = wr.randomize();
+      `checkd(randomize_result, 1);
+      foreach (wr.w[i]) begin
+        if (wr.w[i] > 59999 && (wr.w[i] < 100000 || wr.w[i] > 159999)) `stop;
+        sum += int'(wr.w[i]);
+      end
+      `checkd(sum, 139000);
+      sum = 0;
+      randomize_result = hr.randomize();
+      `checkd(randomize_result, 1);
+      foreach (hr.h[i]) begin
+        if (hr.h[i] != 1 && hr.h[i] != 60000) `stop;
+        sum += int'(hr.h[i]);
+      end
+      `checkd(sum, 60019);
+      // Test: of a sum below the least, or within a gap, no values
+      randomize_result = br.randomize();
+      `checkd(randomize_result, 0);
+      randomize_result = gr.randomize();
+      `checkd(randomize_result, 0);
     end
     // Test: a sum equal to a variable not random
     randomize_result = st.randomize();
