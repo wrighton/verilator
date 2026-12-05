@@ -445,6 +445,12 @@ class InlineCFuncsVisitor final : public VNVisitor {
         iterateChildrenConst(nodep);
     }
 
+    // A trigger test is emitted with a term for each word of the trigger vector it tests
+    void visit(AstTriggered* nodep) override {
+        if (m_cfuncVtxp) m_cfuncVtxp->sizeInc(nodep->nWords());
+        iterateChildrenConst(nodep);
+    }
+
     // Base node
     void visit(AstNode* nodep) override {
         if (m_cfuncVtxp) m_cfuncVtxp->sizeInc();
