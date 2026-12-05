@@ -104,6 +104,9 @@ test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widt
 test.file_grep_any(
     test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_widthcommit.tree.json"),
     r'"type":"VARXREF"[^}]*"viaInstance":true')
+# A tolerance range, as parsed, before it is made a range
+test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_linkparse.tree.v"),
+                   r"\['sh14 \+/- 'sh2\]")
 # The write keeping the forced value on a release
 test.file_grep_any(test.glob_some(test.obj_dir + "/" + test.vm_prefix + "_*_force.tree"),
                    r'VARREF .* \[RELEASE\]')
