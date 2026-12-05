@@ -1,5 +1,43 @@
-%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:22: Unsatisfied constraint: 'constraint c {!((item.flag == 1) ? pick : 1'b0);}'
+%Warning: t/t_constraint_value_cond_null.v:30: randomize() constraint reads 'item.flag', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 randomize=0
-%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:32: Unsatisfied constraint: 'constraint c {x == ((a.v > 3 && b.v > 3) ? y : 7'd2);}'
-%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:42: Unsatisfied constraint: 'constraint c {x == ((a.sum() with (int'(items[item.index].v) * item) > 0) ? y : 7'd2);}'
+%Warning: t/t_constraint_value_cond_null.v:40: randomize() constraint reads 'a.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:50: Unsatisfied constraint: 'constraint c {x == ((a.sum() with (int'(items[item.index].v) * item) > 0) ? y : 7'd2);}'
+%Warning: t/t_constraint_value_cond_null.v:77: randomize() constraint reads 'b.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:78: randomize() constraint reads 'b.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:79: randomize() constraint reads 'c.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:80: Unsatisfied constraint: 'constraint c_index {x == ((arr[b.k].v > 3) ? y : 7'd4);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:81: Unsatisfied constraint: 'constraint c_elem {x == ((arr[b.k].v > 3) ? y : 7'd5);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:83: Unsatisfied constraint: 'constraint c_key {x == ((m["k"].v > 3) ? y : 7'd6);}'
+%Warning: t/t_constraint_value_cond_null.v:126: randomize() constraint reads 'o.h', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:127: randomize() constraint reads 'o.h', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:128: randomize() constraint reads 'o.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:129: randomize() constraint reads 'o.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:95: randomize() constraint reads 'first.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:110: randomize() constraint reads 'hs[1].arr', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:115: randomize() constraint reads 'm[].arr', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:140: Unsatisfied constraint: 'constraint c_index {x == ((arr[c.f()].v > 3) ? y : 7'd2);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:141: Unsatisfied constraint: 'constraint c_call {x == (((a.f() + int'(b.v)) > 3) ? y : 7'd3);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:142: Unsatisfied constraint: 'constraint c_read {x == (((a.f() + int'(b.v)) > 3) ? y : 7'd4);}'
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:143: Unsatisfied constraint: 'constraint c_result {x == ((a.next().v > 3) ? y : 7'd5);}'
+%Warning: t/t_constraint_value_cond_null.v:144: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:145: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:146: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:147: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:174: randomize() constraint reads 'h%d.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:175: randomize() constraint reads 'h%d.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:176: randomize() constraint reads 'h.x.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:177: randomize() constraint reads 'h.x.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:178: randomize() constraint reads 'TOP.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:179: randomize() constraint reads 'TOP.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:180: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:181: Unsatisfied constraint: 'constraint c_index_select {x == ((\q%d [qi].v > 3) ? y : 7'd5);}'
+%Warning: t/t_constraint_value_cond_null.v:182: randomize() constraint reads 'o%d.arr', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:198: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:199: Unsatisfied constraint: 'constraint c_select_o {x == ((a.sum() with (int'(o.items[item.index].v) * item) > 0) ? y : 7'd2);}'
+%Warning: t/t_constraint_value_cond_null.v:200: randomize() constraint reads a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning-UNSATCONSTR: t/t_constraint_value_cond_null.v:201: Unsatisfied constraint: 'constraint c_select_e {x == ((a.sum() with (int'(o.items[item.index].v) * item) > 0) ? y : 7'd3);}'
+%Warning: t/t_constraint_value_cond_null.v:202: randomize() constraint reads 'b.h', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:203: randomize() constraint reads 'b.h', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:204: randomize() constraint reads 'b.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
+%Warning: t/t_constraint_value_cond_null.v:205: randomize() constraint reads 'b.h.v', a member of a null handle, so randomize() returns 0 (IEEE 1800-2023 18.5.12); warned once
 *-* All Finished *-*
