@@ -4181,6 +4181,7 @@ private:
     VDouble0 m_statFreshInsides;  // Statistic tracking
     VDouble0 m_statElemGuardNames;  // Guards named once for all elements, see newTableTermp
     VDouble0 m_statStateMembersAtIndex;  // See editStateMemberAtIndex
+    VDouble0 m_statKeySetReads;  // See newKeySetReadp
     AstBegin* m_foreachBodyp = nullptr;  // Holder of the body of the innermost constraint-foreach
     std::set<const AstVar*> m_foreachIdxVars;  // Index vars of all enclosing constraint-foreaches
     struct ForeachDim final {
@@ -7056,11 +7057,17 @@ private:
         // rand_mode() only affects rand variables, so not the size variable of an array of
         // the object, which is pinned instead.
         const bool classHandleArray = RandomizeUtil::isClassHandleArray(varp);
+        // An associative array of integral elements with rand_mode() off is solved with its
+        // elements pinned to their current values (see VlRandomizerState::emitDeclares), so is
+        // named as when on, also where a random key selects from it
+        const AstNodeDType* const dtypep = varp->dtypep()->skipRefp();
+        const bool pinnedArray = !m_nestedAccessp && VN_IS(dtypep, AssocArrayDType)
+                                 && dtypep->subDTypep()->skipRefp()->isIntegralOrPacked();
         AstNodeExpr* const handlesActivep
             = memberRefp && !classHandleArray && varp->rand().isRandomizable()
                   ? newActivep(memberRefp->fromp(), true, false)
                   : newStaticReachp(varp, memberRefp);
-        if ((!randMode.usesMode || classHandleArray) && !handlesActivep) {
+        if ((!randMode.usesMode || classHandleArray || pinnedArray) && !handlesActivep) {
             // Global constraints keep nodep alive for write_var processing
             if (!isGlobalConstrained) VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return memberRefp && varp->isRandSizeVar() ? newNullCheckedSizep(memberRefp, exprp)
@@ -10307,6 +10314,56 @@ private:
             m_nestedAccessp->addVarNamePart(herep, indexKey(indexp));
         }
     }
+    // A copy of the text 'textp', its blocks renamed so as to stay distinct
+    AstNodeExpr* cloneTextp(AstNodeExpr* textp) {
+        AstNodeExpr* const clonep = textp->cloneTree(false);
+        clonep->foreach(
+            [this](AstBegin* const beginp) { beginp->name(m_uniqueNames.get(beginp->name())); });
+        return clonep;
+    }
+    // A random key into a rand associative array of integral elements reads the array's default
+    // for a key it does not hold (IEEE 1800-2023 7.8.6), whatever the array's rand_mode() (18.8),
+    // as randomization creates no keys. For the element select 'selp' of 'origp', by a key of
+    // 'keyWidth' bits, register the array's keys (see VlRandomizer::key_set) and return the read
+    // through them, else 'selp'.
+    AstSFormatF* newKeySetReadp(AstAssocSel* origp, AstSFormatF* selp, int keyWidth) {
+        AstVarRef* const refp = VN_CAST(origp->fromp(), VarRef);
+        if (!refp || m_structSel || m_nestedAccessp
+            || !origp->dtypep()->skipRefp()->isIntegralOrPacked()
+            || !refp->varp()->rand().isRandomizable()) {
+            return selp;
+        }
+        FileLine* const fl = origp->fileline();
+        const std::string name = solverVarName(refp);
+        // The solve writes the array's elements back
+        AstVarRef* const arrayp = refp->cloneTreePure(false);
+        arrayp->access(VAccess::READWRITE);
+        AstCMethodHard* const keySetp = new AstCMethodHard{
+            fl, new AstVarRef{fl, VN_AS(m_genp->user2p(), NodeModule), m_genp, VAccess::READWRITE},
+            VCMethod::RANDOMIZER_KEY_SET, arrayp};
+        keySetp->addPinsp(new AstConst{fl, AstConst::String{}, name});
+        keySetp->addPinsp(new AstConst{fl, static_cast<uint32_t>(keyWidth)});
+        keySetp->addPinsp(new AstConst{fl, static_cast<uint32_t>(origp->width())});
+        keySetp->dtypeSetVoid();
+        // In new(), as the array's registration
+        AstBegin* const initp
+            = m_inlineInitBlockp
+                  ? m_inlineInitBlockp
+                  : newInitBlockp(VN_AS(m_memberMap.findMember(
+                                            getLeftmostVarModulep(nullptr, refp->varp()), "new"),
+                                        NodeFTask));
+        addRegistrationStmt(keySetp->makeStmt(), initp);
+        AstNodeExpr* const keyp = cloneTextp(VN_AS(selp->exprsp()->nextp(), NodeExpr));
+        VNRelinker handle;
+        selp->unlinkFrBack(&handle);
+        AstSFormatF* const newp
+            = new AstSFormatF{fl, "(__Vrd_" + name + " %s %s %s)", false, keyp};
+        newp->addExprsp(selp);
+        newp->addExprsp(getConstFormat(newAssocDefaultp(origp->fromp())));
+        handle.relink(newp);
+        ++m_statKeySetReads;
+        return newp;
+    }
     void visit(AstAssocSel* nodep) override {
         if (editFormat(nodep)) return;
         checkTwoStateIndex(nodep->bitp());
@@ -10376,6 +10433,9 @@ private:
             }
         }
         if (newp && m_structSel && newp->name() == "(select %s %s)") { newp->name("%s.%s"); }
+        if (newp && keyIsRand) {
+            newp = newKeySetReadp(VN_AS(origp, AssocSel), newp, keySmtWidth(keyDtp));
+        }
         if (newp && !keyIsRand && origp->dtypep()->skipRefp()->isIntegralOrPacked()) {
             // Randomization creates no key, so an element whose key does not exist reads as the
             // array's default (IEEE 1800-2023 7.8.6, 18.4)
@@ -13817,6 +13877,8 @@ public:
                             m_statElemGuardNames);
         V3Stats::addStatSum("Randomize, Members without rand read at random indexes",
                             m_statStateMembersAtIndex);
+        V3Stats::addStatSum("Randomize, Associative array reads by a random key through its keys",
+                            m_statKeySetReads);
     }
     // Constraint items calling functions with random arguments
     const std::vector<ConstraintFuncCall>& funcCalls() const { return m_funcCalls; }
