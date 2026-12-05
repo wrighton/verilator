@@ -83,6 +83,21 @@ class BoundedInline;
   rand bit [4:0] bq[$:3];
 endclass
 
+class BoundedHeld;
+  rand BoundedInline h;
+  constraint c_size {h.bq.size() inside {[1:6]};}
+  function new();
+    h = new;
+  endfunction
+endclass
+
+class BoundedHolder;
+  rand BoundedInline h;
+  function new();
+    h = new;
+  endfunction
+endclass
+
 module t;
   // randomize() with on objects never plainly randomized applies the class size constraints
   initial begin
@@ -139,7 +154,7 @@ module t;
       int ok;
       int size;
       int seen[int];
-      repeat (20) begin
+      repeat (60) begin
         ok = b.randomize();
         `checkd(ok, 1);
         `checkd(b.bq.size() inside {[2:4]}, 1'b1);
@@ -153,13 +168,32 @@ module t;
       `checkd(ok, 0);
       `checkd(b.bq.size(), size);
       seen.delete();
-      repeat (30) begin
+      repeat (60) begin
         ok = bi.randomize() with {bq.size() inside {[1:6]};};
         `checkd(ok, 1);
         `checkd(bi.bq.size() inside {[1:4]}, 1'b1);
         seen[bi.bq.size()] = 1;
       end
       `checkd(seen.num(), 4);
+    end
+
+    // Also a bounded queue of a member object
+    begin
+      automatic BoundedHeld bh = new;
+      automatic BoundedHolder bo = new;
+      int ok;
+      int seen[int];
+      repeat (60) begin
+        ok = bh.randomize();
+        `checkd(ok, 1);
+        `checkd(bh.h.bq.size() inside {[1:4]}, 1'b1);
+        seen[bh.h.bq.size()] = 1;
+      end
+      `checkd(seen.num(), 4);
+      repeat (5) begin
+        ok = bo.randomize() with {h.bq.size() == 5;};
+        `checkd(ok, 0);
+      end
     end
 
     $write("*-* All Finished *-*\n");
