@@ -15,4 +15,8 @@
                                                         : ... note: In instance 't'
    53 |   property prop_always(p);
       |            ^~~~~~~~~~~
+%Error-UNSUPPORTED: t/t_property_recursive_unsup.v:59:12: Unsupported: Recursive property call: 'p_concat1'
+                                                        : ... note: In instance 't'
+   59 |   property p_concat1(v);
+      |            ^~~~~~~~~
 %Error: Exiting due to
