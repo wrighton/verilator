@@ -15,7 +15,7 @@ test.top_filename = "t/t_inside_tolerance_ctx_unsup.v"
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile(verilator_flags2=['--bbox-unsup'])
+test.compile(verilator_flags2=['--bbox-unsup', '-Wno-WIDTHEXPAND'])
 
 test.execute()
 

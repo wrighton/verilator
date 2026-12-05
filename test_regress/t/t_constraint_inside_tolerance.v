@@ -35,7 +35,8 @@ module t;
       if (o.z < 0) ++nlo;
       seen[o.x] = 1;
     end
-    `checkh(nlo > 20 && nlo < 180, 1'b1);
+    // 5 values of weight 1 against 1 of weight 1 shared: 5 in 6 below 0, within 5 sigma
+    `checkh(nlo >= 140 && nlo <= 193, 1'b1);
     `checkh(seen.size() > 4, 1'b1);
 
     // Test: inline constraint
