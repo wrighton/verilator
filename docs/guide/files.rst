@@ -53,6 +53,11 @@ For --cc/--sc, it creates:
      - Make include file for compiling (from --make gmake)
    - - *{prefix}*\ _classes.mk
      - Make include file with class names (from --make gmake)
+   - - *{prefix}*\ __dynamic.list
+     - Linker list of the symbols of the model a VPI library loaded at
+       runtime may use (from --vpi)
+   - - lib\ *{name}*.dynamic.list
+     - List of the DPI export functions of the library (from --lib-create)
    - - *{prefix}*.h
      - Model header
    - - *{prefix}*.cpp
