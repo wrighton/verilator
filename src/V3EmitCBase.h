@@ -174,9 +174,9 @@ class EmitCClassIncludes final {
     // The class header of each class and class package, by name, built by needs()
     std::unordered_map<std::string, const AstNodeModule*> m_headerByName;
 
-    const std::vector<const AstNodeModule*>& needs(const AstNodeModule* headerp);
-
 public:
+    // The class headers the given class header needs: those of the classes it holds or extends
+    const std::vector<const AstNodeModule*>& needs(const AstNodeModule* headerp);
     // The class headers the given class header needs, which computeAll() computed
     const std::vector<const AstNodeModule*>& neededBy(const AstNodeModule* headerp) const {
         const auto it = m_needs.find(headerp);
