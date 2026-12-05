@@ -11041,6 +11041,10 @@ class WidthVisitor final : public VNVisitor {
         }
     }
 
+    void visit(AstRSProdList* nodep) override {
+        if (nodep->weightp()) iterateCheckReal(nodep, "weight", nodep->weightp(), BOTH);
+        userIterateAndNext(nodep->prodsp(), nullptr);
+    }
     void visit(AstRSRule* nodep) override {
         if (nodep->weightp()) iterateCheckUInt32(nodep, "weight", nodep->weightp(), BOTH);
         userIterateAndNext(nodep->prodlistsp(), nullptr);
