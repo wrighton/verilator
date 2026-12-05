@@ -1,0 +1,14 @@
+%Error-UNSUPPORTED: t/t_sequence_first_match_always_unsup.v:22:41: Unsupported: property/sequence operator inside always (IEEE 1800-2023 16.12.11)
+                                                                 : ... note: In instance 't'
+   22 |   assert property (@(posedge clk) a |-> always [0:2] first_match(s_two));
+      |                                         ^~~~~~
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error-UNSUPPORTED: t/t_sequence_first_match_always_unsup.v:23:41: Unsupported: property/sequence operator inside always (IEEE 1800-2023 16.12.11)
+                                                                 : ... note: In instance 't'
+   23 |   assert property (@(posedge clk) a |-> s_always [0:2] first_match(s_inner));
+      |                                         ^~~~~~~~
+%Error-UNSUPPORTED: t/t_sequence_first_match_always_unsup.v:24:41: Unsupported: property/sequence operator inside always (IEEE 1800-2023 16.12.11)
+                                                                 : ... note: In instance 't'
+   24 |   assert property (@(posedge clk) a |-> always [0:2] first_match(s_arg(s_two)));
+      |                                         ^~~~~~
+%Error: Exiting due to
