@@ -874,9 +874,8 @@ bool DfgVertex::isCheaperThanLoad() const {
     if (is<DfgVertexVar>()) return true;
     if (is<DfgPrev>()) return true;
     // Array sels are just address computation, but the address itself can be expensive
-    if (const DfgArraySel* aselp = cast<DfgArraySel>()) {
-        if (aselp->bitp()->is<DfgMatchMasked>()) return false;
-        return true;
+    if (const DfgArraySel* const aselp = cast<DfgArraySel>()) {
+        return aselp->bitp()->isCheaperThanLoad();
     }
     // Small select from variable
     if (const DfgSel* const selp = cast<DfgSel>()) {
