@@ -2504,9 +2504,11 @@ AstNodeBiop* AstEqWild::newTyped(FileLine* fl, AstNodeExpr* lhsp, AstNodeExpr* r
 void AstEventually::dump(std::ostream& str) const {
     Super::dump(str);
     if (isStrong()) str << " [STRONG]";
+    if (unused()) str << " [UNUSED]";
 }
 void AstEventually::dumpJson(std::ostream& str) const {
     dumpJsonBoolFuncIf(str, isStrong);
+    dumpJsonBoolFuncIf(str, unused);
     dumpJsonGen(str);
 }
 AstExecGraph::AstExecGraph(FileLine* fl, const string& name, AstVarScope* trigVscp) VL_MT_DISABLED
