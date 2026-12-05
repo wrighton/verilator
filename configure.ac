@@ -567,6 +567,12 @@ if test "$CFG_CXXFLAGS_NO_MODULES" = ""; then
 fi
 AC_SUBST(CFG_CXXFLAGS_NO_MODULES)
 
+# Flag to compile Verilated model files without speculative devirtualization,
+# whose analysis can take time growing with the calls times the members of the
+# root class of a model
+_MY_CXX_CHECK_SET(CFG_CXXFLAGS_NO_DEVIRT,-fno-devirtualize-speculatively)
+AC_SUBST(CFG_CXXFLAGS_NO_DEVIRT)
+
 # Flag to select newest language standard supported
 # Macros work such that first option that passes is the one we take
 # Currently enable c++17/c++14 due to packaged SystemC dependency

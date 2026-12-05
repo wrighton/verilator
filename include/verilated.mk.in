@@ -38,6 +38,8 @@ CFG_CXXFLAGS_STD = @CFG_CXXFLAGS_STD@
 CFG_CXXFLAGS_STD_NEWEST = @CFG_CXXFLAGS_STD_NEWEST@
 # Compiler flags to use to turn off unused and generated code warnings, such as -Wno-div-by-zero
 CFG_CXXFLAGS_NO_UNUSED = @CFG_CXXFLAGS_NO_UNUSED@
+# Compiler flag to compile Verilated files without speculative devirtualization
+CFG_CXXFLAGS_NO_DEVIRT = @CFG_CXXFLAGS_NO_DEVIRT@
 # Compiler flag to disable C++ modules for generated code and the runtime
 CFG_CXXFLAGS_NO_MODULES = @CFG_CXXFLAGS_NO_MODULES@
 # Compiler flags that turn on extra warnings
@@ -322,26 +324,30 @@ ifneq ($(VM_DEFAULT_RULES),0)
 # passed on the Verilator command line.
 #
 # These rules put OPT_FAST/OPT_SLOW/OPT_GLOBAL before the other flags to
-# allow USER_CPPFLAGS to override them
+# allow USER_CPPFLAGS to override them. Only the Verilated files are compiled
+# with CFG_CXXFLAGS_NO_DEVIRT, before the other flags for the same reason.
   %.o: %.cpp
 	$(OBJCACHE) $(CXX) $(OPT_FAST) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) -c -o $@ $<
 
   $(VK_OBJS_FAST): %.o: %.cpp $(VK_PCH_FAST)
-	$(OBJCACHE) $(CXX) $(OPT_FAST) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(VK_PCH_I_FAST) -c $<
+	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(VK_PCH_I_FAST) -c $<
 
   $(VK_OBJS_SLOW): %.o: %.cpp $(VK_PCH_SLOW)
-	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(VK_PCH_I_SLOW) -c $<
+	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(VK_PCH_I_SLOW) -c $<
 
   $(VK_GLOBAL_OBJS): %.o: %.cpp
-	$(OBJCACHE) $(CXX) $(OPT_GLOBAL) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) -c -o $@ $<
+	$(OBJCACHE) $(CXX) $(OPT_GLOBAL) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) -c -o $@ $<
+
+  $(VM_PREFIX)__ALL.o: $(VM_PREFIX)__ALL.cpp
+	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) -c -o $@ $<
 
 # Precompile a header file
 # PCH's compiler flags must match exactly the rules' above FAST/SLOW
 # arguments used for the .cpp files, or the PCH file won't be used.
   %.fast.gch: %
-	$(OBJCACHE) $(CXX) $(OPT_FAST) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
+	$(OBJCACHE) $(CXX) $(OPT_FAST) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
   %.slow.gch: %
-	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
+	$(OBJCACHE) $(CXX) $(OPT_SLOW) $(CFG_CXXFLAGS_NO_DEVIRT) $(VK_MODEL_CPPFLAGS) $(VK_MODEL_CXXFLAGS) $(CFG_CXXFLAGS_PCH) $< -o $@
 
 endif
 
