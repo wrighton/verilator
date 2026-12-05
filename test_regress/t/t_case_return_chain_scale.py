@@ -7,21 +7,24 @@
 # SPDX-FileCopyrightText: 2026 Wilson Snyder
 # SPDX-License-Identifier: LGPL-3.0-only OR Artistic-2.0
 
-import re
-
 import vltest_bootstrap
 
 test.scenarios('vlt')
 test.top_filename = test.obj_dir + "/t_case_return_chain_scale.v"
 
 # Case items in each of two functions, one returning, one assigning in each item.
-# Only measures V3Const time, the model is not built.
-SIZE_SMALL = 1000
-SIZE_LARGE = SIZE_SMALL * 4
-# Linear scaling gives 4x, quadratic gives 16x
-MAX_RATIO = 8
-# Ignore the ratio when V3Const is fast enough that timer noise dominates
-MIN_SECONDS = 0.25
+# Only the work of V3Const is checked, by counts, the model is not built.
+SIZE_SMALL = 500
+SIZE_LARGE = SIZE_SMALL * 8
+# Linear scaling gives 8x, quadratic gives 64x
+RATIO_MIN = 4
+RATIO_MAX = 16
+# Verilate whatever an identical earlier verilation left, with the stack the deep '?:' chain
+# needs, counting operations as debug builds do
+FLAGS = [
+    "--stats", "--debug", "--debugi 0", "--no-debug-check", "--no-skip-identical",
+    "--unlimited-stack"
+]
 
 
 def gen(filename, n):
@@ -48,23 +51,19 @@ def gen(filename, n):
         fh.write("endmodule\n")
 
 
-def const_seconds(n):
+def verilation(n):
     gen(test.top_filename, n)
-    test.compile(verilator_flags2=["--stats", "--no-debug-check"],
-                 make_main=False,
-                 verilator_make_gmake=False)
-    with open(test.stats, 'r', encoding="utf8") as fh:
-        times = re.findall(r'Stage, Elapsed time \(sec\), \d+_const\s+(\S+)', fh.read())
-    if not times:
-        test.error("Const elapsed time not found in " + test.stats)
-    return sum(float(t) for t in times)
+    test.compile(verilator_flags2=FLAGS, make_main=False, verilator_make_gmake=False)
+    purities = test.file_grep(
+        test.stats, r'Optimizations, Const if/else assignment purities computed\s+(\d+)')
+    return (int(purities[0]) if purities else 0), test.op_count_read(test.stats)
 
 
-small = const_seconds(SIZE_SMALL)
-large = const_seconds(SIZE_LARGE)
-if large > MIN_SECONDS and large > small * MAX_RATIO:
-    test.error("V3Const time scaled superlinearly with case items: " +
-               f"{SIZE_SMALL} items took {small:.3f}s, " +
-               f"{SIZE_LARGE} items took {large:.3f}s (over {MAX_RATIO}x)")
+small_purities, small_ops = verilation(SIZE_SMALL)
+large_purities, large_ops = verilation(SIZE_LARGE)
+if large_purities > small_purities * RATIO_MAX:
+    test.error("Purities computed to merge if/else assignments scaled superlinearly: " +
+               f"{small_purities} for {SIZE_SMALL} items, {large_purities} for {SIZE_LARGE}")
+test.op_count_ok(small_ops, large_ops, RATIO_MIN, RATIO_MAX, r'_const$')
 
 test.passes()
