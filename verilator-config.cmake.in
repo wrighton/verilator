@@ -743,13 +743,28 @@ function(verilate TARGET)
     endforeach()
     target_sources(${TARGET} PRIVATE ${VHD_SOURCES})
 
+    # Without speculative devirtualization when the compiler takes it, as the Makefile compiles
+    set(VERILATE_NO_DEVIRT_SPEC)
+    if(
+        "$<$<COMPILE_LANGUAGE:CXX>:-fno-devirtualize-speculatively>"
+            IN_LIST
+            VERILATOR_CFLAGS
+    )
+        set(VERILATE_NO_DEVIRT_SPEC -fno-devirtualize-speculatively)
+    endif()
+
     # Add the compile flags only on Verilated sources
     foreach(
         VSLOW
         ${${VERILATE_PREFIX}_CLASSES_SLOW}
         ${${VERILATE_PREFIX}_SUPPORT_SLOW}
     )
-        foreach(OPT_SLOW ${VERILATE_OPT_SLOW} ${${VERILATE_PREFIX}_USER_CFLAGS})
+        foreach(
+            OPT_SLOW
+            ${VERILATE_NO_DEVIRT_SPEC}
+            ${VERILATE_OPT_SLOW}
+            ${${VERILATE_PREFIX}_USER_CFLAGS}
+        )
             set_property(
                 SOURCE "${VSLOW}"
                 APPEND_STRING
@@ -762,7 +777,12 @@ function(verilate TARGET)
         ${${VERILATE_PREFIX}_CLASSES_FAST}
         ${${VERILATE_PREFIX}_SUPPORT_FAST}
     )
-        foreach(OPT_FAST ${VERILATE_OPT_FAST} ${${VERILATE_PREFIX}_USER_CFLAGS})
+        foreach(
+            OPT_FAST
+            ${VERILATE_NO_DEVIRT_SPEC}
+            ${VERILATE_OPT_FAST}
+            ${${VERILATE_PREFIX}_USER_CFLAGS}
+        )
             set_property(
                 SOURCE "${VFAST}"
                 APPEND_STRING
@@ -773,6 +793,7 @@ function(verilate TARGET)
     foreach(VGLOBAL ${${VERILATE_PREFIX}_GLOBAL})
         foreach(
             OPT_GLOBAL
+            ${VERILATE_NO_DEVIRT_SPEC}
             ${VERILATE_OPT_GLOBAL}
             ${${VERILATE_PREFIX}_USER_CFLAGS}
         )
