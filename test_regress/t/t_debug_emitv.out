@@ -327,6 +327,21 @@ module t;
             $display("a?= %d", ((| $c(32'sh1)) ? $c(
                                                     32'sh14)
                                  : $c(32'sh1e)));
+            if (((sum >= (((32'sh14 - 32'sh2) <= (32'sh14 
+                                                  + 
+                                                  32'sh2))
+                           ? (32'sh14 - 32'sh2) : (
+                                                   32'sh14 
+                                                   + 
+                                                   32'sh2))) 
+                 && (sum <= (((32'sh14 - 32'sh2) <= 
+                              (32'sh14 + 32'sh2)) ? 
+                             (32'sh14 + 32'sh2) : (
+                                                   32'sh14 
+                                                   - 
+                                                   32'sh2))))) begin
+                $display("tolerance");
+            end
             $c(;);
             $display("%d", $c(0));
             fd = $fopen("/dev/null");
@@ -447,7 +462,7 @@ module t;
                 if ((SUB_B !== 2'h1)) begin
                     begin
                         $write("%%Error: %s:%0d:  got=%0d exp=%0d\n", "t/t_debug_emitv.v", 
-                               32'sh1c6, SUB_B, 2'h1);
+                               32'sh1c7, SUB_B, 2'h1);
                         $stop;
                     end
                 end
