@@ -76,6 +76,9 @@ class tri_class_forcer;
   static task force_n13();
     force t.n13 = 7'b10zz01z;
   endtask
+  static task release_n13();
+    release t.n13;
+  endtask
 endclass
 
 module tri_upward_src;
@@ -350,6 +353,12 @@ module t;
     tri_class_forcer::force_n13();
     #1;
     `checkh(n13 === 7'b10zz01z, 1'b1);
+    tri_class_forcer::release_n13();
+    #1;
+    `checkh(n13 === 7'bz, 1'b1);
+    en13 = 1;
+    #1;
+    `checkh(n13, 7'h11);
   end
 
   // A hierarchical Z force needs no independent high impedance read of its target.
