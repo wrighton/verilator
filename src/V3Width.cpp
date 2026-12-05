@@ -16151,6 +16151,16 @@ class WidthVisitor final : public VNVisitor {
             capturep->dtypeFrom(capturep->resultp());
             return capturep;
         }
+        if (attrType != VAttrType::ENUM_NAME && adtypep->isWide() && inParamValue()) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: enum next/prev method on enum with > 64 bits"
+                          " in constant expression");
+            AstNodeExpr* const newp
+                = new AstConst{nodep->fileline(), V3Number{nodep, adtypep->width(), 0}};
+            newp->dtypeFrom(adtypep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return newp;
+        }
         const uint64_t msbdim = enumMaxValue(adtypep);
         const bool assoc = msbdim > ENUM_LOOKUP_BITS;
         AstNodeExpr* newp;
