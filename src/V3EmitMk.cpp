@@ -888,7 +888,9 @@ public:
                 of.puts("# Runtime VPI library loading (+verilator+vpi+) link requirements\n");
                 of.puts("ifneq ($(CFG_LDFLAGS_DYNAMIC_LIST),)\n");
                 of.puts("VM_DYNAMIC_LIST = $(VM_PREFIX)__dynamic_exe.list\n");
-                of.puts("LDFLAGS += $(CFG_LDFLAGS_DYNAMIC_LIST)$(VM_DYNAMIC_LIST)\n");
+                of.puts("VM_DYNAMIC_RSP = $(VM_PREFIX)__dynamic_exe.rsp\n");
+                of.puts("LDFLAGS += $(CFG_LDFLAGS_DYNAMIC_LIST)$(VM_DYNAMIC_LIST)"
+                        " -Wl,@$(VM_DYNAMIC_RSP)\n");
                 of.puts("else\n");
                 of.puts("LDFLAGS += $(CFG_LDFLAGS_DYNAMIC)\n");
                 of.puts("endif\n");
@@ -907,6 +909,14 @@ public:
                         " else $(NM) -g --defined-only \"$$f\""
                         " | awk 'NF == 3 { print \"  \" $$3 \";\" }'; fi; done;"
                         " echo '};'; } > $@\n");
+                // The linker links an archive member only for a symbol the executable uses, so
+                // DPI exports only a VPI library calls, in a member of their own as with
+                // --output-split, are made undefined to have them linked
+                of.puts("$(VM_PREFIX)__dynamic_exe.rsp: $(VM_PREFIX)__dynamic.list"
+                        " $(VM_DYNAMIC_USER_FILES)\n");
+                of.puts("\tfor l in $< $(wildcard $(patsubst %.a,%.dynamic.list,"
+                        "$(filter %.a,$(VM_DYNAMIC_USER_FILES)))); do"
+                        " sed -n 's/^  \\([^*]*\\);$$/--undefined=\\1/p' \"$$l\"; done > $@\n");
                 of.puts("\n");
             }
         }
@@ -932,11 +942,13 @@ public:
         if (v3Global.opt.exe()) {
             of.puts("\n### Link rules... (from --exe)\n");
             // '{prefix}__ALL.a', contains all hierarchical libraries
-            // The export list is named in LDFLAGS, so is not linked from $^
+            // The export list and the undefined symbols are named in LDFLAGS, so are not linked
+            // from $^
             of.puts(v3Global.opt.exeName()
                     + ": $(VK_USER_OBJS) $(VK_GLOBAL_OBJS) $(VM_PREFIX)__ALL.a"
                       " $(VM_USER_LDLIBS_FILES)"
-                    + (v3Global.opt.vpi() ? " | $(VM_DYNAMIC_LIST)" : "") + "\n");
+                    + (v3Global.opt.vpi() ? " | $(VM_DYNAMIC_LIST) $(VM_DYNAMIC_RSP)" : "")
+                    + "\n");
             // User library files are in LDLIBS, so do not also link them from $^
             of.puts("\t$(LINK) $(LDFLAGS) $(filter-out $(VM_USER_LDLIBS_FILES),$^) $(LOADLIBES) "
                     "$(LDLIBS) $(LIBS) $(SC_LIBS) -o $@\n");
