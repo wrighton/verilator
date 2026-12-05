@@ -88,6 +88,8 @@ class RandSequenceVisitor final : public VNVisitor {
     std::unordered_map<AstVar*, AstNodeModule*> m_localizes;
     std::map<std::string, AstVar*> m_localizeNames;  // Ordered names of function inouts
     std::unordered_map<const AstVar*, AstVar*> m_localizeRemaps;  // New ports for old vars
+    // Production tasks each production task of the current randsequence calls, in source order
+    std::unordered_map<const AstNodeFTask*, std::vector<AstNodeFTask*>> m_prodCallees;
 
     // METHODS
     void findLocalizes(AstRandSequence* nodep) {
@@ -174,12 +176,44 @@ class RandSequenceVisitor final : public VNVisitor {
         return newp;
     }
 
-    void newProdFunc(AstRSProd* nodep) {
+    AstTask* newProdFunc(AstRSProd* nodep) {
         // Task, as time may pass
         AstTask* const newp = new AstTask{nodep->fileline(), m_rsp->name() + "_" + nodep->name()};
         m_modp->addStmtsp(newp);
         m_prodFuncps.emplace(nodep, newp);
         UINFOTREE(9, newp, "newProd", "");
+        return newp;
+    }
+
+    // The state of a production task in markRecursive
+    enum class ProdVisit : uint8_t { NONE, VISITING, DONE };
+    // Visit the calls of production task funcp depth first, marking recursive each task a call
+    // returns to while its own calls are visited, which closes a cycle of calls
+    void markRecursiveCalls(AstNodeFTask* funcp,
+                            std::unordered_map<const AstNodeFTask*, ProdVisit>& states) {
+        states[funcp] = ProdVisit::VISITING;
+        const auto it = m_prodCallees.find(funcp);
+        if (it != m_prodCallees.end()) {
+            for (AstNodeFTask* const calleep : it->second) {
+                const ProdVisit state = states[calleep];
+                if (state == ProdVisit::VISITING) {
+                    calleep->recursive(true);
+                } else if (state == ProdVisit::NONE) {
+                    markRecursiveCalls(calleep, states);
+                }
+            }
+        }
+        states[funcp] = ProdVisit::DONE;
+    }
+    // Mark recursive a task of each cycle of calls among the production tasks funcps, as
+    // V3Width does for user tasks before the productions are made, so that V3Task, which
+    // inlines tasks not marked recursive, does not inline the tasks of a cycle into each other
+    // without end (IEEE 1800-2023 18.17 allows productions to recurse)
+    void markRecursive(const std::vector<AstNodeFTask*>& funcps) {
+        std::unordered_map<const AstNodeFTask*, ProdVisit> states;
+        for (AstNodeFTask* const funcp : funcps) {
+            if (states[funcp] == ProdVisit::NONE) markRecursiveCalls(funcp, states);
+        }
     }
 
     // Statements of a rule, its code block followed by its productions
@@ -440,8 +474,9 @@ class RandSequenceVisitor final : public VNVisitor {
         if (nodep->prodp()) m_startProdp = nodep->prodp();  // Has a start production selected
 
         // Build production functions
+        std::vector<AstNodeFTask*> prodFuncps;
         for (AstRSProd* const prodp : nodep->prodspList()) {
-            newProdFunc(prodp);
+            prodFuncps.push_back(newProdFunc(prodp));
             // Don't iterate yet, need to have tasks we can reference
         }
 
@@ -462,6 +497,8 @@ class RandSequenceVisitor final : public VNVisitor {
             if (!prodHasRandJoin.count(prodp)) VL_DO_DANGLING(iterate(prodp), prodp);
         }
         UINFOTREE(9, nodep, "RS Tree post-it", "-");
+        markRecursive(prodFuncps);
+        m_prodCallees.clear();
 
         // Replace randsequence with call to randsequence start function
         AstTask* const startFuncp = newStartFunc(nodep);
@@ -560,10 +597,6 @@ class RandSequenceVisitor final : public VNVisitor {
             iterateAndNextNull(randcasep);
         }
 
-        // V3Task needs to know if we ended up making a recursive function
-        m_prodFuncp->foreach([&](AstNodeFTaskRef* const nodep) {
-            if (nodep->taskp() == m_prodFuncp) m_prodFuncp->recursive(true);
-        });
         UINFOTREE(9, m_prodFuncp, "rsprod-task-done " << nodep, "-");
 
         // Done with production, should have moved everything to new task
@@ -579,6 +612,9 @@ class RandSequenceVisitor final : public VNVisitor {
         UASSERT_OBJ(m_prodFuncp, nodep, "RSProdItem not under production");
         AstRSProd* const foundp = nodep->prodp();
         UASSERT_OBJ(foundp, nodep, "Unlinked production reference");
+        const auto funcIt = m_prodFuncps.find(foundp);
+        UASSERT_OBJ(funcIt != m_prodFuncps.end(), nodep, "No production function made");
+        m_prodCallees[m_prodFuncp].push_back(funcIt->second);
         // Pass through caller-side argument list (IEEE 1800-2023 18.17.7).
         AstArg* const userArgsp
             = nodep->argsp() ? nodep->argsp()->unlinkFrBackWithNext() : nullptr;
