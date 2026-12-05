@@ -15072,9 +15072,10 @@ class NullPathReadVisitor final : public VNVisitor {
             AstNode* const nextp = nodep->nextp();
             AstIf* const ifp = VN_CAST(nodep, If);
             if (ifp && flagOf(ifp) == flagp) {
-                if (AstNodeStmt* const keptp = set ? ifp->thensp() : ifp->elsesp()) {
-                    ifp->addHereThisAsNext(keptp->unlinkFrBackWithNext());
-                }
+                AstNodeStmt* const keptp = set ? ifp->thensp() : ifp->elsesp();
+                if (keptp) ifp->addHereThisAsNext(keptp->unlinkFrBackWithNext());
+                // The statements now start where the if did
+                if (stmtsp == ifp) stmtsp = keptp ? keptp : nextp;
                 VL_DO_DANGLING(pushDeletep(ifp->unlinkFrBack()), ifp);
             }
             nodep = nextp;
