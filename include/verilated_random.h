@@ -2645,8 +2645,9 @@ public:
     /// Warn of 'msg', a constraint this randomize() ignores, once for filename:linenum
     void warn_ignored(const std::string& msg, const char* filename, uint32_t linenum);
     /// Whether randomize() may give the array 'name' the 'size' elements its constraints
-    /// solved for, see VerilatedContext::randArrayMax. If not, warns, naming the array
-    /// declared at filename:linenum, and makes this randomize() fail.
+    /// solved for, see VerilatedContext::randArrayMax. If not, makes this randomize() fail,
+    /// warning, unless it has already failed, of the array and of the constraint sizing it at
+    /// filename:linenum.
     bool array_size_ok(IData size, const char* name, const char* filename, uint32_t linenum);
     // varNames are the solver variables the constraint names, kept without copying until
     // clearConstraints(), so they must live that long (the generated code passes literals)
