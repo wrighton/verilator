@@ -165,6 +165,16 @@ public:
                             V3UniqueNames& names) VL_MT_DISABLED;
 };
 
+// While in scope, unseeded random draws are pure, as the assertion lowering copies them as it did
+// before they were impure (see AstRand::isPure)
+class V3AssertDrawsPure final {
+public:
+    V3AssertDrawsPure() VL_MT_DISABLED;
+    ~V3AssertDrawsPure() VL_MT_DISABLED;
+    VL_UNCOPYABLE(V3AssertDrawsPure);
+    VL_UNMOVABLE(V3AssertDrawsPure);
+};
+
 class V3Assert final {
 public:
     static void assertAll(AstNetlist* nodep) VL_MT_DISABLED;
