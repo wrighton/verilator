@@ -34,6 +34,7 @@
 #include <sstream>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 // Shorthands for dumping fields that use func name as key
@@ -5423,7 +5424,12 @@ AstVarScope* AstTopScope::createTemp(const string& name, AstNodeDType* dtypep) {
 AstTriggered::AstTriggered(FileLine* fl, AstVarScope* trigVscp,
                            const std::vector<uint32_t>& indices)
     : ASTGEN_SUPER_Triggered(fl)
-    , m_indices{indices} {
+    , m_indices{indices}
+    , m_nWords{[&]() {
+        std::unordered_set<uint32_t> words;
+        for (const uint32_t index : indices) words.emplace(VL_BITWORD_Q(index));
+        return words.size();
+    }()} {
     UASSERT(!m_indices.empty(), "AstTriggered requires at least one trigger index");
     trigRefp(new AstVarRef{fl, trigVscp, VAccess::READ});
     dtypeSetBit();
@@ -5440,6 +5446,14 @@ void AstTriggered::dumpJson(std::ostream& str) const {
     }
     dumpJsonStr(str, "indices", text);
     dumpJsonGen(str);
+}
+size_t AstTriggered::emittedNodeCount(const AstNode* nodep) {
+    size_t count = 0;
+    nodep->foreach([&](const AstNode* itemp) {
+        const AstTriggered* const trigp = VN_CAST(itemp, Triggered);
+        count += trigp ? trigp->nWords() : 1;
+    });
+    return count;
 }
 AstTypeTable::AstTypeTable(FileLine* fl)
     : ASTGEN_SUPER_TypeTable(fl) {
