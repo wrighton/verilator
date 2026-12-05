@@ -155,6 +155,13 @@ define_property(
 
 define_property(
     TARGET
+    PROPERTY VERILATOR_VPI
+    BRIEF_DOCS "Verilator VPI enabled"
+    FULL_DOCS "Verilator VPI enabled"
+)
+
+define_property(
+    TARGET
     PROPERTY VERILATOR_COVERAGE
     BRIEF_DOCS "Verilator coverage enabled"
     FULL_DOCS "Verilator coverage enabled"
@@ -268,6 +275,88 @@ function(json_get_list RET JSON SECTION VARIABLE)
     endforeach()
 
     set(${RET} ${JL} PARENT_SCOPE)
+endfunction()
+
+# Script writing OUTPUT, the list of symbols LIST names without its closing "};", plus the
+# external symbols the objects OBJECTS define, but those of the sources SKIP names, those the
+# object and archive files LINKS names define, of an archive made by --lib-create only those its
+# lib<name>.dynamic.list names, and those the lists LIBLISTS of the library targets made by
+# --lib-create name, then "};". The file ARGS sets OBJECTS, LINKS, SKIP and LIBLISTS, which
+# for a large model would not fit in a command argument.
+set(_VERILATOR_DYNAMIC_SCRIPT
+    [=[
+cmake_minimum_required(VERSION 3.19)
+function(_verilator_dynamic_nm FILE)
+    execute_process(
+        COMMAND "${NM}" -g --defined-only "${FILE}"
+        OUTPUT_VARIABLE VSYMBOLS
+        RESULT_VARIABLE VRESULT
+        ERROR_QUIET
+    )
+    if(NOT VRESULT EQUAL 0)
+        message(WARNING "${NM} failed on ${FILE}, so its symbols are not exported")
+        return()
+    endif()
+    string(REGEX MATCHALL "[^\n]+" VLINES "${VSYMBOLS}")
+    foreach(VLINE ${VLINES})
+        if(VLINE MATCHES "^[^ ]+ [^ ]+ ([^ ]+)$")
+            string(APPEND VLIST "  ${CMAKE_MATCH_1};\n")
+        endif()
+    endforeach()
+    set(VLIST "${VLIST}" PARENT_SCOPE)
+endfunction()
+function(_verilator_dynamic_lib_list FILE)
+    file(READ "${FILE}" VLIBSYMBOLS)
+    string(REGEX REPLACE "^{[ \t\r]*\n" "" VLIBSYMBOLS "${VLIBSYMBOLS}")
+    string(REGEX REPLACE "};[ \t\r\n]*$" "" VLIBSYMBOLS "${VLIBSYMBOLS}")
+    set(VLIST "${VLIST}${VLIBSYMBOLS}" PARENT_SCOPE)
+endfunction()
+include("${ARGS}")
+file(READ "${LIST}" VLIST)
+string(REGEX REPLACE "};[ \t\r\n]*$" "" VLIST "${VLIST}")
+foreach(VOBJ ${OBJECTS})
+    get_filename_component(VNAME "${VOBJ}" NAME)
+    string(REGEX REPLACE "\\.(o|obj)$" "" VNAME "${VNAME}")
+    if(NOT VNAME IN_LIST SKIP)
+        _verilator_dynamic_nm("${VOBJ}")
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES LINKS)
+foreach(VLINK ${LINKS})
+    if(IS_ABSOLUTE "${VLINK}" AND EXISTS "${VLINK}" AND VLINK MATCHES "\\.(a|o)$")
+        string(REGEX REPLACE "\\.a$" ".dynamic.list" VLIBLIST "${VLINK}")
+        if(VLINK MATCHES "\\.a$" AND EXISTS "${VLIBLIST}")
+            _verilator_dynamic_lib_list("${VLIBLIST}")
+        else()
+            _verilator_dynamic_nm("${VLINK}")
+        endif()
+    endif()
+endforeach()
+list(REMOVE_DUPLICATES LIBLISTS)
+foreach(VLIBLIST ${LIBLISTS})
+    _verilator_dynamic_lib_list("${VLIBLIST}")
+endforeach()
+string(APPEND VLIST "};\n")
+file(WRITE "${OUTPUT}" "${VLIST}")
+]=]
+)
+
+# Collect the lists of the symbols to export of the library targets made by --lib-create that
+# TARGET links, once all its links are known
+function(_verilator_dynamic_lib_lists TARGET)
+    get_target_property(VLINKS ${TARGET} LINK_LIBRARIES)
+    foreach(VLINK ${VLINKS})
+        if(TARGET "${VLINK}")
+            get_target_property(VLIBLIST "${VLINK}" VERILATOR_DYNAMIC_LIST)
+            if(VLIBLIST)
+                set_property(
+                    TARGET ${TARGET}
+                    APPEND
+                    PROPERTY VERILATOR_DYNAMIC_LIB_LISTS "${VLIBLIST}"
+                )
+            endif()
+        endif()
+    endforeach()
 endfunction()
 
 function(verilate TARGET)
@@ -483,11 +572,13 @@ function(verilate TARGET)
         json_get_bool(JOPTIONS_SYSTEM_C "${MANIFEST}" options system_c)
         json_get_bool(JOPTIONS_COVERAGE "${MANIFEST}" options coverage)
         json_get_bool(JOPTIONS_DPI "${MANIFEST}" options dpi)
+        json_get_string(JOPTIONS_LIB_CREATE "${MANIFEST}" options lib_create)
         json_get_bool(JOPTIONS_USE_TIMING "${MANIFEST}" options use_timing)
         json_get_int(JOPTIONS_THREADS "${MANIFEST}" options threads)
         json_get_bool(JOPTIONS_TRACE_FST "${MANIFEST}" options trace_fst)
         json_get_bool(JOPTIONS_TRACE_SAIF "${MANIFEST}" options trace_saif)
         json_get_bool(JOPTIONS_TRACE_VCD "${MANIFEST}" options trace_vcd)
+        json_get_bool(JOPTIONS_VPI "${MANIFEST}" options vpi)
 
         json_get_list(JSOURCES_GLOBAL "${MANIFEST}" sources global)
         json_get_list(JSOURCES_CLASSES_SLOW "${MANIFEST}" sources classes_slow)
@@ -523,6 +614,8 @@ function(verilate TARGET)
             "set(${VERILATE_PREFIX}_COVERAGE ${JOPTIONS_COVERAGE})\n"
             "# DPI generated?  0/1\n"
             "set(${VERILATE_PREFIX}_DPI ${JOPTIONS_DPI})\n"
+            "# Library made, if any (from --lib-create)\n"
+            "set(${VERILATE_PREFIX}_LIB_CREATE \"${JOPTIONS_LIB_CREATE}\")\n"
             "# Timing mode?  0/1\n"
             "set(${VERILATE_PREFIX}_TIMING ${JOPTIONS_USE_TIMING})\n"
             "# Threaded output mode?  1/N threads (from --threads)\n"
@@ -533,6 +626,8 @@ function(verilate TARGET)
             "set(${VERILATE_PREFIX}_TRACE_SAIF ${JOPTIONS_TRACE_SAIF})\n\n"
             "# VCD Tracing output mode?  0/1 (from --trace-vcd)\n"
             "set(${VERILATE_PREFIX}_TRACE_VCD ${JOPTIONS_TRACE_VCD})\n"
+            "# VPI enabled?  0/1 (from --vpi)\n"
+            "set(${VERILATE_PREFIX}_VPI ${JOPTIONS_VPI})\n"
             "### Sources...\n"
             "# Global classes, need linked once per executable\n"
             "set(${VERILATE_PREFIX}_GLOBAL ${JSOURCES_GLOBAL})\n"
@@ -727,6 +822,138 @@ function(verilate TARGET)
         set_property(TARGET ${TARGET} PROPERTY VERILATOR_TRACE_STRUCTS ON)
     endif()
 
+    if(NOT "${${VERILATE_PREFIX}_LIB_CREATE}" STREQUAL "")
+        # The symbols to export of an executable loading VPI libraries that links this library
+        set_property(
+            TARGET ${TARGET}
+            PROPERTY
+                VERILATOR_DYNAMIC_LIST
+                    "${VDIR}/lib${${VERILATE_PREFIX}_LIB_CREATE}.dynamic.list"
+        )
+    endif()
+
+    if(${VERILATE_PREFIX}_VPI)
+        # If any verilate() call specifies VPI, define VM_VPI in the final build
+        set_property(TARGET ${TARGET} PROPERTY VERILATOR_VPI ON)
+        get_target_property(VERILATE_TARGET_TYPE ${TARGET} TYPE)
+        if(VERILATE_TARGET_TYPE STREQUAL "EXECUTABLE")
+            # Runtime VPI library loading (+verilator+vpi+<lib>) needs the executable to export
+            # the functions a library it loads may call, listed in __dynamic.list, or else all
+            # its symbols, and the dl library for dlopen/dlsym
+            set(VERILATE_DYNAMIC_LIST
+                "${VDIR}/${VERILATE_PREFIX}__dynamic.list"
+            )
+            if(NOT DEFINED VERILATOR_LINKER_DYNAMIC_LIST)
+                # Whether the linker takes a list of the symbols to export, probed with a list of
+                # its own, as the model's is written only when it is Verilated
+                set(VERILATE_DYNAMIC_LIST_PROBE
+                    "${CMAKE_BINARY_DIR}/CMakeFiles/verilator_dynamic_list_probe.list"
+                )
+                file(WRITE "${VERILATE_DYNAMIC_LIST_PROBE}" "{ vpi_*; };\n")
+                include(CheckLinkerFlag)
+                check_linker_flag(
+                    CXX
+                    "LINKER:--dynamic-list=${VERILATE_DYNAMIC_LIST_PROBE}"
+                    VERILATOR_LINKER_DYNAMIC_LIST
+                )
+            endif()
+            # With the external symbols of the user's objects, which the list cannot name, added
+            # to it when linking, into a list of each configuration
+            if(VERILATOR_LINKER_DYNAMIC_LIST AND CMAKE_NM)
+                set(VERILATE_DYNAMIC_CONFIG "$<$<BOOL:$<CONFIG>>:_$<CONFIG>>")
+                set(VERILATE_DYNAMIC_EXE_LIST
+                    "${VDIR}/${VERILATE_PREFIX}__dynamic_exe${VERILATE_DYNAMIC_CONFIG}.list"
+                )
+                set(VERILATE_DYNAMIC_EXE_ARGS
+                    "${VDIR}/${VERILATE_PREFIX}__dynamic_exe${VERILATE_DYNAMIC_CONFIG}.cmake"
+                )
+                foreach(VSKIP ${GENERATED_SOURCES} ${${VERILATE_PREFIX}_GLOBAL})
+                    get_filename_component(VSKIP "${VSKIP}" NAME)
+                    set_property(
+                        TARGET ${TARGET}
+                        APPEND
+                        PROPERTY VERILATOR_DYNAMIC_SKIP "${VSKIP}"
+                    )
+                endforeach()
+                # Once, as the hierarchical top's verilate() call is made again
+                get_target_property(
+                    VERILATE_DYNAMIC_EXE_LISTS
+                    ${TARGET}
+                    VERILATOR_DYNAMIC_EXE_LISTS
+                )
+                if(
+                    NOT VERILATE_DYNAMIC_EXE_LIST IN_LIST VERILATE_DYNAMIC_EXE_LISTS
+                )
+                    set_property(
+                        TARGET ${TARGET}
+                        APPEND
+                        PROPERTY
+                            VERILATOR_DYNAMIC_EXE_LISTS
+                                "${VERILATE_DYNAMIC_EXE_LIST}"
+                    )
+                    get_target_property(
+                        VERILATE_DYNAMIC_DEFERRED
+                        ${TARGET}
+                        VERILATOR_DYNAMIC_DEFERRED
+                    )
+                    if(NOT VERILATE_DYNAMIC_DEFERRED)
+                        set_property(
+                            TARGET ${TARGET}
+                            PROPERTY VERILATOR_DYNAMIC_DEFERRED ON
+                        )
+                        # Evaluated, as the arguments of a deferred call are evaluated when it is made
+                        string(
+                            CONCAT VERILATE_DYNAMIC_DEFER
+                            "cmake_language(DEFER DIRECTORY [[${CMAKE_SOURCE_DIR}]]"
+                            " CALL _verilator_dynamic_lib_lists [[${TARGET}]])"
+                        )
+                        cmake_language(EVAL CODE "${VERILATE_DYNAMIC_DEFER}")
+                    endif()
+                    file(
+                        GENERATE OUTPUT "${VERILATE_DYNAMIC_EXE_ARGS}"
+                        CONTENT
+                            "set(OBJECTS [==[$<TARGET_OBJECTS:${TARGET}>]==])
+    set(LINKS [==[$<TARGET_PROPERTY:${TARGET},LINK_LIBRARIES>]==])
+    set(SKIP [==[$<TARGET_PROPERTY:${TARGET},VERILATOR_DYNAMIC_SKIP>]==])
+    set(LIBLISTS [==[$<TARGET_PROPERTY:${TARGET},VERILATOR_DYNAMIC_LIB_LISTS>]==])
+    "
+                    )
+                    set(VERILATE_DYNAMIC_SCRIPT
+                        "${CMAKE_BINARY_DIR}/CMakeFiles/verilator_dynamic_list.cmake"
+                    )
+                    file(
+                        WRITE "${VERILATE_DYNAMIC_SCRIPT}"
+                        "${_VERILATOR_DYNAMIC_SCRIPT}"
+                    )
+                    add_custom_command(
+                        TARGET ${TARGET}
+                        PRE_LINK
+                        COMMAND
+                            ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}"
+                            "-DLIST=${VERILATE_DYNAMIC_LIST}"
+                            "-DOUTPUT=${VERILATE_DYNAMIC_EXE_LIST}"
+                            "-DARGS=${VERILATE_DYNAMIC_EXE_ARGS}" -P
+                            "${VERILATE_DYNAMIC_SCRIPT}"
+                        VERBATIM
+                    )
+                    target_link_options(
+                        ${TARGET}
+                        PRIVATE
+                            "LINKER:--dynamic-list=${VERILATE_DYNAMIC_EXE_LIST}"
+                    )
+                endif()
+                set_property(
+                    TARGET ${TARGET}
+                    APPEND
+                    PROPERTY LINK_DEPENDS "${VERILATE_DYNAMIC_LIST}"
+                )
+            else()
+                set_target_properties(${TARGET} PROPERTIES ENABLE_EXPORTS ON)
+            endif()
+            target_link_libraries(${TARGET} PUBLIC ${CMAKE_DL_LIBS})
+        endif()
+    endif()
+
     # Add the compile flags only on Verilated sources
     target_include_directories(${TARGET} PUBLIC ${VDIR})
     target_sources(
@@ -819,6 +1046,7 @@ function(verilate TARGET)
             VM_TRACE_VCD=$<BOOL:$<TARGET_PROPERTY:VERILATOR_TRACE_VCD>>
             VM_TRACE_FST=$<BOOL:$<TARGET_PROPERTY:VERILATOR_TRACE_FST>>
             VM_TRACE_SAIF=$<BOOL:$<TARGET_PROPERTY:VERILATOR_TRACE_SAIF>>
+            VM_VPI=$<BOOL:$<TARGET_PROPERTY:VERILATOR_VPI>>
     )
     # verilate() may be called repeatedly on one target, each call with its own
     # prefix, so only the first model defines these; redefining them would warn
