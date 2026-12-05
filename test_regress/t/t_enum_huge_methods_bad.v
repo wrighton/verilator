@@ -16,6 +16,7 @@ module t (
   my_t e;
 
   int cyc;
+  int i_cast;
 
   // Check runtime
   always @(posedge clk) begin
@@ -25,7 +26,7 @@ module t (
       e <= E01;
     end
     else if (cyc == 1) begin
-      e <= e.next();
+      i_cast <= $cast(e, 160'h1);
       e <= ELARGE;
     end
     else if (cyc == 99) begin
