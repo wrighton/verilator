@@ -6121,14 +6121,16 @@ private:
         return varp->dtypep()->skipRefp()->dimensions(false).second;
     }
     // The multi-dimensional array declared element by element (see SolverScalarArrayVisitor)
-    // whose element selp selects, a select of a select to its every dimension, with into
-    // indexpsr a copy of the index of each dimension, outermost first; else nullptr
-    AstVar* scalarElementVarp(AstArraySel* selp, std::vector<AstNodeExpr*>& indexpsr,
+    // whose element selp selects, a select of a select to its every dimension, from the front
+    // of a dynamic one, with into indexpsr a copy of the index of each dimension, outermost
+    // first, and into namer its solver name; else nullptr
+    AstVar* scalarElementVarp(AstNodeSel* selp, std::vector<AstNodeExpr*>& indexpsr,
                               std::string& namer) const {
         if (m_structSel || m_nestedAccessp) return nullptr;
         std::vector<AstNodeExpr*> bitps;
         AstNodeExpr* fromp = selp;
-        while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+        while (AstNodeSel* const levelp = VN_CAST(fromp, NodeSel)) {
+            if (!VN_IS(levelp, ArraySel) && !isFrontElementSel(levelp)) break;
             bitps.push_back(levelp->bitp());
             fromp = levelp->fromp();
         }
@@ -7749,6 +7751,12 @@ private:
             const bool solverIndex = indexIsRand || nodep->bitp()->user1();
             AstNodeExpr* scalarIndexp
                 = scalarVarp && !solverIndex ? nodep->bitp()->cloneTreePure(false) : nullptr;
+            // Of an element of a multi-dimensional one, the indices of all its dimensions
+            std::vector<AstNodeExpr*> elemIndexps;
+            std::string elemName;
+            AstVar* const elemVarp = scalarVarp || solverIndex || !isFrontElementSel(nodep)
+                                         ? nullptr
+                                         : scalarElementVarp(nodep, elemIndexps, elemName);
             iterateChildren(nodep);
             AstNodeExpr* bitp = nodep->bitp()->unlinkFrBack();
             AstSFormatF* newp;
@@ -7801,6 +7809,8 @@ private:
             } else if (scalarVarp && !m_structSel) {
                 newp = replaceWithElemTermp(newp, scalarName, scalarIndexp);
                 scalarIndexp = nullptr;
+            } else if (elemVarp && !m_structSel) {
+                newp = replaceWithElemTermp(newp, elemName, elemIndexps);
             }
             if (scalarIndexp) VL_DO_DANGLING(scalarIndexp->deleteTree(), scalarIndexp);
             // The state guard is outermost, as the solver guard reads the array's size
@@ -14603,7 +14613,11 @@ public:
 // arrays gets (see solverLogic() in the runtime). A rand array that the constraints read only
 // element by element, each at an index known before the solve, is declared as one bit-vector
 // constant per element instead, named <array>__Vs<8 hex digits of the index>, a name no user
-// identifier has, as Verilator encodes "__" in those. Any other use keeps the array an SMT
+// identifier has, as Verilator encodes "__" in those. An array of two dimensions of which one
+// is a dynamic array or a queue is declared so at the sizes it has, where its rows (the arrays
+// of each outer index) are read by their size or a reduction, at an index known before the
+// solve, or element by element; a dynamic array or queue of one dimension also where a
+// reduction reads it, unrolled over its elements. Any other use keeps the array an SMT
 // array: a whole-array use (an equality, unique, inside, a method), a select at an index the
 // solver chooses or whose value needs one (a rand variable, an array size, a method call), a
 // select through a handle not of handlePathMemberp, solve-before, rand_mode on the array or
@@ -14635,6 +14649,8 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // foreach over them, each element against constants (see FastConstraintBuilder::
     // nativeSupported); their elements are sampled, not solved
     std::unordered_set<const AstVar*> m_notNatives;  // Candidates read otherwise
+    // Dynamic arrays and queues of one dimension a reduction reads, declared element by element
+    std::unordered_set<AstVar*> m_dynReduced;
     // The items of the foreachs over each candidate, with the foreach's index
     std::unordered_map<AstVar*, std::vector<std::pair<AstConstraintExpr*, const AstVar*>>>
         m_nativeItems;
@@ -14674,9 +14690,13 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             return false;
         }
         const AstNodeDType* elemp = dtypep->subDTypep()->skipRefp();
-        if (dtypep->dimensions(false).second != 1) {
+        const AstUnpackArrayDType* const unpackp = VN_CAST(dtypep, UnpackArrayDType);
+        if (dtypep->dimensions(false).second == 2 && (!unpackp || !VN_IS(elemp, UnpackArrayDType))
+            && isArrayLevel(elemp)) {
+            // An array of arrays of which one is dynamic, declared at the sizes it has
+            elemp = elemp->subDTypep()->skipRefp();
+        } else if (dtypep->dimensions(false).second != 1) {
             // A fixed-size array of fixed-size arrays, of at most scalarArrayMaxLeaves elements
-            const AstUnpackArrayDType* const unpackp = VN_CAST(dtypep, UnpackArrayDType);
             if (!unpackp) return false;
             uint64_t leaves = unpackp->elementsConst();
             while (const AstUnpackArrayDType* const levelp = VN_CAST(elemp, UnpackArrayDType)) {
@@ -14687,6 +14707,31 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             if (elemp->isNonPackedArray()) return false;
         }
         return elemp->isIntegralOrPacked();
+    }
+    // The unpacked dimensions of varp
+    static int unpackedLevels(const AstVar* varp) {
+        return varp->dtypep()->skipRefp()->dimensions(false).second;
+    }
+    // Whether varp is an array of which a level is a dynamic array or a queue
+    static bool hasDynamicLevel(const AstVar* varp) {
+        for (const AstNodeDType* dtypep = varp->dtypep()->skipRefp(); isArrayLevel(dtypep);
+             dtypep = dtypep->subDTypep()->skipRefp()) {
+            if (!VN_IS(dtypep, UnpackArrayDType)) return true;
+        }
+        return false;
+    }
+    // Whether dtypep is of an array of one level, a dynamic array, queue or fixed-size array
+    static bool isArrayLevel(const AstNodeDType* dtypep) {
+        return VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType)
+               || VN_IS(dtypep, UnpackArrayDType);
+    }
+    // The select of an element or a row nodep is, of a fixed-size array, a dynamic array or a
+    // queue, from its front; else nullptr
+    static AstNodeSel* levelSelp(AstNode* nodep) {
+        AstNodeSel* const selp = VN_CAST(nodep, NodeSel);
+        if (VN_IS(selp, ArraySel) || VN_IS(selp, DynArraySel)) return selp;
+        const AstQueueSel* const queueSelp = VN_CAST(selp, QueueSel);
+        return queueSelp && !queueSelp->fromBack() ? selp : nullptr;
     }
     // Whether an index's value is known before the solve, or if 'solved', is an expression of
     // variables the solver may give
@@ -14713,12 +14758,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // reads by element: of a one-dimensional fixed-size array, as many as a reduction is lowered
     // for (see --constraint-array-limit)
     static bool isElementReduction(const AstCMethodHard* nodep, const AstVar* varp) {
-        const VCMethod method = nodep->method();
-        if (method != VCMethod::ARRAY_R_SUM && method != VCMethod::ARRAY_R_PRODUCT
-            && method != VCMethod::ARRAY_R_AND && method != VCMethod::ARRAY_R_OR
-            && method != VCMethod::ARRAY_R_XOR) {
-            return false;
-        }
+        if (!isElementwise(nodep->method())) return false;
         const AstUnpackArrayDType* const arrayDtp
             = VN_CAST(varp->dtypep()->skipRefp(), UnpackArrayDType);
         return arrayDtp && arrayDtp->dimensions(false).second == 1
@@ -14754,6 +14794,52 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // its derived classes. That excludes candidates, whose referencing classes then declare
     // them whole in turn. Each such class is handled once, so this is linear in the
     // references and candidates, times the classes related by inheritance to one class.
+    // Into relatedpsr, the classes whose arrays a randomizer solving classp's constraints
+    // solves: its bases, itself and its derived classes
+    void relatedClasses(AstClass* classp, std::vector<AstClass*>& relatedpsr) const {
+        for (AstClass* basep = classp->extendsp() ? classp->extendsp()->classp() : nullptr; basep;
+             basep = basep->extendsp() ? basep->extendsp()->classp() : nullptr) {
+            relatedpsr.push_back(basep);
+        }
+        std::vector<AstClass*> derivedps{classp};
+        while (!derivedps.empty()) {
+            AstClass* const derivedp = derivedps.back();
+            derivedps.pop_back();
+            relatedpsr.push_back(derivedp);
+            const auto it = m_derivedps.find(derivedp);
+            if (it != m_derivedps.end()) {
+                derivedps.insert(derivedps.end(), it->second.begin(), it->second.end());
+            }
+        }
+    }
+    // A dynamic array or queue declared element by element as an array of rows, or as a
+    // reduction reads it, was declared whole, as were the fixed-size arrays solved with it (see
+    // excludeMixed); those fixed-size arrays stay whole, so then do the arrays solved with them
+    void excludeFixedBesideRows() {
+        std::unordered_set<AstClass*> seedps;  // Classes reading such an array
+        for (AstVar* const varp : m_candidates) {
+            if (!m_dynReduced.count(varp)
+                && (unpackedLevels(varp) != 2 || !hasDynamicLevel(varp))) {
+                continue;
+            }
+            const auto refIt = m_arrayRefs.find(varp);
+            if (refIt == m_arrayRefs.end()) continue;
+            for (AstClass* const classp : refIt->second) seedps.insert(classp);
+        }
+        if (std::any_of(seedps.begin(), seedps.end(),
+                        [&](const AstClass* classp) { return m_dispatch.isMerged(classp); })) {
+            seedps.insert(m_mergeHolderps.begin(), m_mergeHolderps.end());
+        }
+        std::vector<AstClass*> relatedps;
+        for (AstClass* const classp : seedps) relatedClasses(classp, relatedps);
+        for (AstClass* const relatedp : relatedps) {
+            const auto it = m_classCandidates.find(relatedp);
+            if (it == m_classCandidates.end()) continue;
+            for (AstVar* const varp : it->second) {
+                if (!hasDynamicLevel(varp)) exclude(varp);
+            }
+        }
+    }
     void excludeMixed() {
         std::vector<AstClass*> pending;  // Classes declaring an array whole, to handle
         std::unordered_set<AstClass*> mixedps;  // Those found so far
@@ -14773,20 +14859,7 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
                 for (AstClass* const holderp : m_mergeHolderps) addMixed(holderp);
             }
             std::vector<AstClass*> relatedps;  // Bases, itself, and derived classes
-            for (AstClass* basep = classp->extendsp() ? classp->extendsp()->classp() : nullptr;
-                 basep; basep = basep->extendsp() ? basep->extendsp()->classp() : nullptr) {
-                relatedps.push_back(basep);
-            }
-            std::vector<AstClass*> derivedps{classp};
-            while (!derivedps.empty()) {
-                AstClass* const derivedp = derivedps.back();
-                derivedps.pop_back();
-                relatedps.push_back(derivedp);
-                const auto it = m_derivedps.find(derivedp);
-                if (it != m_derivedps.end()) {
-                    derivedps.insert(derivedps.end(), it->second.begin(), it->second.end());
-                }
-            }
+            relatedClasses(classp, relatedps);
             for (AstClass* const relatedp : relatedps) {
                 const auto it = m_classCandidates.find(relatedp);
                 if (it == m_classCandidates.end()) continue;
@@ -14891,6 +14964,17 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
             if (!m_collecting) addArrayRef(refp->varp(), refp);
         });
     }
+    void visit(AstConstraintUnique* nodep) override {
+        // A uniqueness group of an array of arrays of dynamic size reads it as registered
+        if (!m_collecting) {
+            nodep->foreach([this](const AstNodeVarRef* refp) {
+                if (unpackedLevels(refp->varp()) > 1 && hasDynamicLevel(refp->varp())) {
+                    exclude(refp->varp());
+                }
+            });
+        }
+        iterateChildrenConst(nodep);
+    }
     void visit(AstNodeFTaskRef* nodep) override {
         // Arguments of randomize() are random however declared, and arrays given as such stay
         // whole
@@ -14908,24 +14992,24 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     // select of each, the indices recorded, as of an element; a select of fewer selects an
     // array, which as a whole use leaves the candidate's reference unselected. Its children are
     // visited here, but for the selects of the chain, which this handles. Whether handled.
-    bool visitElementChain(AstArraySel* nodep) {
-        std::vector<AstArraySel*> levelps;
+    bool visitElementChain(AstNodeSel* nodep) {
+        std::vector<AstNodeSel*> levelps;
         AstNodeExpr* fromp = nodep;
-        while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+        while (AstNodeSel* const levelp = levelSelp(fromp)) {
             levelps.push_back(levelp);
             fromp = levelp->fromp();
         }
         AstVar* const varp = selectedVarp(fromp);
         if (!varp || !m_candidates.count(varp)) return false;
-        const int levels = varp->dtypep()->skipRefp()->dimensions(false).second;
+        const int levels = unpackedLevels(varp);
         if (levels == 1) return false;
         if (m_inCondItem) m_condReads[varp].push_back(m_condForeachp);
         if (levels == static_cast<int>(levelps.size())) {
             m_selectedRefs.insert(fromp);
-            for (AstArraySel* const levelp : levelps) m_indices.emplace_back(varp, levelp->bitp());
+            for (AstNodeSel* const levelp : levelps) m_indices.emplace_back(varp, levelp->bitp());
         }
         m_notNatives.insert(varp);
-        for (AstArraySel* const levelp : levelps) iterateConst(levelp->bitp());
+        for (AstNodeSel* const levelp : levelps) iterateConst(levelp->bitp());
         iterateConst(fromp);
         return true;
     }
@@ -14945,9 +15029,11 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     // An element of a dynamic array or queue, also q[$ - k] if 'fromBack'
     void visitDynElement(AstNodeSel* nodep, bool fromBack) {
+        if (!m_collecting && m_inConstraint && !fromBack && visitElementChain(nodep)) return;
         if (!m_collecting && m_inConstraint) {
             if (AstVar* const varp = refVarp(nodep->fromp())) {
-                if (m_candidates.count(varp)) {
+                // Of an array of rows, a row, as q[$] is, leaves the array whole
+                if (m_candidates.count(varp) && unpackedLevels(varp) == 1) {
                     m_selectedRefs.insert(nodep->fromp());
                     if (fromBack) {
                         // At an index the solver may give, see elemChain
@@ -14965,8 +15051,26 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
     }
     void visit(AstDynArraySel* nodep) override { visitDynElement(nodep, false); }
     void visit(AstQueueSel* nodep) override { visitDynElement(nodep, nodep->fromBack()); }
+    // Whether a method of an array reads its elements only one by one, at indices known before
+    // the solve: a reduction, unrolled over the elements of an array of dynamic size as the
+    // constraint is built
+    static bool isElementwise(VCMethod method) {
+        return method == VCMethod::ARRAY_R_SUM || method == VCMethod::ARRAY_R_PRODUCT
+               || method == VCMethod::ARRAY_R_AND || method == VCMethod::ARRAY_R_OR
+               || method == VCMethod::ARRAY_R_XOR;
+    }
     void visit(AstCMethodHard* nodep) override {
         if (!m_collecting && m_inConstraint) {
+            // The size, a variable of its own, or a reduction of a row of a two-dimensional
+            // candidate of a dynamic level, selected at an index known before the solve
+            AstNodeSel* const rowp = levelSelp(nodep->fromp());
+            AstVar* const rowVarp = rowp ? refVarp(rowp->fromp()) : nullptr;
+            if (rowVarp && m_candidates.count(rowVarp) && hasDynamicLevel(rowVarp)
+                && unpackedLevels(rowVarp) == 2
+                && (nodep->method() == VCMethod::DYN_SIZE || isElementwise(nodep->method()))) {
+                m_selectedRefs.insert(rowp->fromp());
+                m_indices.emplace_back(rowVarp, rowp->bitp());
+            }
             if (AstVar* const varp = selectedVarp(nodep->fromp())) {
                 if (m_candidates.count(varp)) {
                     if (nodep->method() == VCMethod::DYN_SIZE) {
@@ -14976,6 +15080,12 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
                         // Of its elements, each a term, see the lowering of the reduction
                         m_selectedRefs.insert(nodep->fromp());
                         m_notNatives.insert(varp);
+                    } else if (isElementwise(nodep->method()) && refVarp(nodep->fromp())
+                               && hasDynamicLevel(varp) && unpackedLevels(varp) == 1) {
+                        // Of a dynamic array or queue, as many as it has
+                        m_selectedRefs.insert(nodep->fromp());
+                        m_notNatives.insert(varp);
+                        m_dynReduced.insert(varp);
                     }
                 }
                 // A method of a non-random array is a value, but for 'inside' its elements
@@ -14992,13 +15102,12 @@ class SolverScalarArrayVisitor final : public VNVisitorConst {
         if (!m_collecting && m_inConstraint) {
             AstNodeExpr* fromp = nodep->fromp();
             std::vector<AstNodeExpr*> bitps;
-            while (AstArraySel* const levelp = VN_CAST(fromp, ArraySel)) {
+            while (AstNodeSel* const levelp = levelSelp(fromp)) {
                 bitps.push_back(levelp->bitp());
                 fromp = levelp->fromp();
             }
             AstVar* const varp = selectedVarp(fromp);
-            if (varp && m_inCondItem && m_candidates.count(varp)
-                && varp->dtypep()->skipRefp()->dimensions(false).second > 1) {
+            if (varp && m_inCondItem && m_candidates.count(varp) && unpackedLevels(varp) > 1) {
                 m_condReads[varp].push_back(m_condForeachp);
             }
             if (varp && (bitps.empty() || m_candidates.count(varp))) {
@@ -15087,6 +15196,7 @@ public:
                 }
             }
         }
+        excludeFixedBesideRows();
         excludeMixed();
         size_t natives = 0;
         for (AstVar* const varp : m_candidates) {
