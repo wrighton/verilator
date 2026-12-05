@@ -51,6 +51,12 @@ public:
     static AstNodeExpr* constifyEdit(AstNodeExpr* exprp) VL_MT_DISABLED {
         return VN_AS(constifyEdit(static_cast<AstNode*>(exprp)), NodeExpr);
     }
+    // Copy of an expression with its unseeded $random draws, and if 'urandom' also its $urandom
+    // draws, replaced by constants, to check the purity of the rest of it
+    static AstNodeExpr* cloneWithoutDraws(AstNodeExpr* nodep, bool urandom) VL_MT_DISABLED;
+    // Copy of an expression evaluated instead of it, or that may draw again, warning of its side
+    // effects other than unseeded random draws as cloneTreePure does
+    static AstNodeExpr* cloneTreePureButDraws(AstNodeExpr* nodep) VL_MT_DISABLED;
     // Only the current node and lower, with special SenTree optimization
     // Return new node that may have replaced nodep
     static AstNode* constifyExpensiveEdit(AstNode* nodep) VL_MT_DISABLED;
