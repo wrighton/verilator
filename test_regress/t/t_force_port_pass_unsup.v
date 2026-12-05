@@ -98,6 +98,34 @@ module pass_sfx_side (
   pass_sfx_leaf leaf (fwd);
 endmodule
 
+// The same, with a class declared between the select and the instance
+module pass_sfx_class_leaf (
+    input wire p
+);
+endmodule
+
+module pass_sfx_class_hop (
+    inout wire src
+);
+  pass_sfx_class_leaf leaf (src);
+endmodule
+
+module pass_sfx_class_side (
+    inout wire [1:0] src,
+    input bit sel
+);
+  int calls = 0;
+  function automatic bit pick(input bit i);
+    ++calls;
+    return i;
+  endfunction
+  wire fwd = src[pick(sel)];
+  class pass_sfx_cls;
+    int x;
+  endclass
+  pass_sfx_class_leaf leaf (fwd);
+endmodule
+
 // A forced port read through a select with a side effect in its index
 module pass_side (
     inout wire [1:0] p,
@@ -207,6 +235,13 @@ module t;
       s
   );
   initial #1 force sfx_hop.leaf.p = 1'b0;
+  wire [1:0] sfxc_n = n2;
+  pass_sfx_class_hop sfxc_hop (sfxc_n[0]);
+  pass_sfx_class_side sfxc_side (
+      sfxc_n,
+      s
+  );
+  initial #1 force sfxc_hop.leaf.p = 1'b0;
 
   wire [1:0] side_n = n2;
   pass_side side (
