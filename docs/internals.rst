@@ -706,26 +706,25 @@ The coroutines get resumed at trigger evaluation time, evaluate their local
 triggers, optionally await the post update step, and if the trigger is set,
 await proper resumption in the 'act' eval step.
 
-A coroutine whose event control waits only on one event variable, referenced
-directly rather than through a class or virtual interface handle, without an
-``iff`` condition, and whose storage outlives the wait (a static event, a
-member of the class of the waiting method, or any event when events are
-assignable), does not evaluate a trigger. It awaits
+A coroutine whose event control waits only on one event variable,
+referenced directly rather than through a class or virtual interface
+handle, without an ``iff`` condition, and whose storage outlives the wait
+(a static event, a member of the class of the waiting method, or any event
+when events are assignable), does not evaluate a trigger. It awaits
 ``eventTrigger(event)``, which adds it to the wait list of the event.
 Firing the event puts that list on the scheduler's chain of pending lists,
 and the next trigger evaluation moves the waiting coroutines to the
-resumption step; they resume in the order they started waiting. A wait
-list only holds coroutines that waited before the event fired
-(IEEE 1800-2023 15.5.2), so a later wait starts a new list, and only the
-newest list of an event refers to it. Killing a waiting process puts it on
-the killed chain of its wait list. In ordinary evaluation, the next trigger
-evaluation drops it from its slot, and compacts the list once half of its
-slots are empty. Named-event wait lists are not drained once ``$finish`` is
-pending, as for other named-event waits, and the waiters left on them are
-destroyed when the model finishes or is destroyed, after their wait lists
-are released. The lists drained together are drained in the order they
-became live, so their waiters resume in the same order on any number of
-threads.
+resumption step; they resume in the order they started waiting. A wait list
+only holds coroutines that waited before the event fired (IEEE 1800-2023
+15.5.2), so a later wait starts a new list, and only the newest list of an
+event refers to it. Killing a waiting process puts it on the killed chain
+of its wait list. In ordinary evaluation, the next trigger evaluation drops
+it from its slot, and compacts the list once half of its slots are empty.
+Named-event wait lists are not drained once ``$finish`` is pending, as for
+other named-event waits, and the waiters left on them are destroyed when
+the model finishes or is destroyed, after their wait lists are released.
+The lists drained together are drained in the order they became live, so
+their waiters resume in the same order on any number of threads.
 
 In a model with parallel MTasks, only firing an event may happen in
 parallel, and for the wait list it only puts the list on the pending chain,
@@ -1770,17 +1769,18 @@ size worth enumerating, then draws one cell and enumerates it, which gives
 a near-uniform sample of the whole space. Both the estimate and the
 leftover solutions are cached, so the following calls are answered without
 asking the solver again. Cases outside its assumptions, such as ``randc``
-variables, soft constraints, problems over 1024 bits, or the first call with
-a set of constraints, fall back to pinning each variable or array element to
-a random value with assumption literals. A pin that conflicts with the
-constraints is dropped; if its variable can still change, it is pinned again
-in halves, down to single bits. Wide data whose parts cannot change
-independently, such as data limited to a few constants, is not split that far.
-Once the same part of several elements of an array conflicts, it is dropped for
-all the other elements at once, and whether it can change is checked on a few
-of them, so a large array costs a few checks per level rather than one per
-element. One call spends at most a fixed number of solver checks on this, and a
-smaller number of satisfied ones, the slow ones on large problems.
+variables, soft constraints, problems over 1024 bits, or the first call
+with a set of constraints, fall back to pinning each variable or array
+element to a random value with assumption literals. A pin that conflicts
+with the constraints is dropped; if its variable can still change, it is
+pinned again in halves, down to single bits. Wide data whose parts cannot
+change independently, such as data limited to a few constants, is not split
+that far. Once the same part of several elements of an array conflicts, it
+is dropped for all the other elements at once, and whether it can change is
+checked on a few of them, so a large array costs a few checks per level
+rather than one per element. One call spends at most a fixed number of
+solver checks on this, and a smaller number of satisfied ones, the slow
+ones on large problems.
 
 The runtime classes used for handling the randomization are defined in
 ``verilated_random.h`` and ``verilated_random.cpp``.
