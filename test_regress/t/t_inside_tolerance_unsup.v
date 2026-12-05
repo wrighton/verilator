@@ -21,4 +21,11 @@ module t;
     }
   endgroup
 
+  // A tolerance range of a binsof intersect, in a cross of coverpoints with bins
+  covergroup cg2;
+    cpa: coverpoint v {bins low[] = {[0 : 3]};}
+    cpb: coverpoint b;
+    cx: cross cpa, cpb {bins two = binsof (cpa) intersect {[2 +/- 1]};}
+  endgroup
+
 endmodule
