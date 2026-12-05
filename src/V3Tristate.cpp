@@ -1217,6 +1217,28 @@ public:
 };
 
 //######################################################################
+// Sets of variables merged when connected
+
+class TristateNetSets final {
+    std::unordered_map<const AstVar*, const AstVar*> m_parentps;  // Parent of each member
+
+public:
+    // The representative of the set of varp, which becomes a member
+    const AstVar* find(const AstVar* varp) {
+        while (true) {
+            const AstVar*& parentpr = m_parentps.emplace(varp, varp).first->second;
+            if (parentpr == varp) return varp;
+            parentpr = m_parentps[parentpr];
+            varp = parentpr;
+        }
+    }
+    void unite(const AstVar* ap, const AstVar* bp) {
+        const AstVar* const rootp = find(bp);
+        m_parentps[find(ap)] = rootp;
+    }
+};
+
+//######################################################################
 // Forced input net ports that may be one net with all their connections
 
 // A port whose read state can be supplied by its parent without resolving local drivers.
@@ -1240,8 +1262,11 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_netps;  // Its connections
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_rhsInputps;  // Force RHS ports
     std::unordered_map<const AstVar*, std::vector<const AstVar*>>
-        m_rhsVarps;  // Local RHS variables
+        m_rhsVarps;  // RHS variables, read here or through a hierarchical reference
     std::unordered_set<const AstVar*> m_cellOutputps;  // Variables written by instance outputs
+    // Variables a continuous assignment drives with a z constant, by declaration: a variable
+    // qualifies for every instance of its module when any assignment of it does
+    std::unordered_set<const AstVar*> m_zDrivenps;
     // Pulls on a formal propagate to the nets connected to its instances.
     std::unordered_map<const AstVar*, std::vector<const AstVar*>> m_pullActualps;
     // Written other than by a force or release, or forced with a value of an enable not known
@@ -1455,14 +1480,14 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
     void visit(AstAssignForce* nodep) override {
         AstNodeExpr* lhsp = nodep->lhsp();
         while (const AstSel* const selp = VN_CAST(lhsp, Sel)) lhsp = selp->fromp();
-        // A constant, or a variable of the module of the force
+        // A constant, or a variable or net read here or through a hierarchical reference
         const AstNodeExpr* rhsp = nodep->rhsp();
         bool constantSelect = true;
         while (const AstSel* const selp = VN_CAST(rhsp, Sel)) {
             constantSelect &= VN_IS(selp->lsbp(), Const);
             rhsp = selp->fromp();
         }
-        const AstVarRef* const rhsRefp = VN_CAST(rhsp, VarRef);
+        const AstNodeVarRef* const rhsRefp = VN_CAST(rhsp, NodeVarRef);
         AstVar* const inputRhsp = forceInputRhsVarp(nodep->rhsp());
         // Inout ports this module forces, through any target
         nodep->lhsp()->foreach([&](const AstVarRef* refp) {
@@ -1470,20 +1495,28 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
                 m_localForcedps.emplace(refp->varp());
             }
         });
-        const bool localVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isNet()
-                              && !rhsRefp->varp()->isIO() && !rhsRefp->varp()->isForced();
-        const bool known
-            = constantSelect
-              && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || localVar);
+        const bool rhsVar = VN_IS(lhsp, VarRef) && rhsRefp && !rhsRefp->varp()->isIO()
+                            && !rhsRefp->varp()->isForced();
+        const bool known = constantSelect
+                           && (VN_IS(rhsp, Const) || (VN_IS(lhsp, VarRef) && inputRhsp) || rhsVar);
         if (const AstNodeVarRef* const refp = VN_CAST(lhsp, NodeVarRef)) {
             if (!known) m_writtenps.emplace(refp->varp());
             if (inputRhsp) m_rhsInputps[refp->varp()].push_back(inputRhsp);
-            if (localVar) m_rhsVarps[refp->varp()].push_back(rhsRefp->varp());
+            if (rhsVar) m_rhsVarps[refp->varp()].push_back(rhsRefp->varp());
         }
         iterateAndNextConstNull(nodep->rhsp());
     }
     void visit(AstRelease*) override {}
+    // Whether a value is a constant containing z bits, or a condition selecting one, as a
+    // tristate driver is
+    static bool drivesZ(const AstNodeExpr* exprp) {
+        if (const AstConst* const constp = VN_CAST(exprp, Const)) return constp->num().hasZ();
+        const AstCond* const condp = VN_CAST(exprp, Cond);
+        return condp && (drivesZ(condp->thenp()) || drivesZ(condp->elsep()));
+    }
     void visit(AstAssignW* nodep) override {
+        const AstNodeVarRef* const lhsRefp = VN_CAST(nodep->lhsp(), NodeVarRef);
+        if (lhsRefp && drivesZ(nodep->rhsp())) m_zDrivenps.emplace(lhsRefp->varp());
         // A strength may drop the inout's value, so such an assignment is another writer
         if (m_findRemote && !nodep->strengthSpecp() && forceTargetRuns(nodep->lhsp(), nullptr)) {
             std::vector<const AstVar*> writtenps;
@@ -2004,8 +2037,9 @@ public:
     struct Eligible final {
         // Input net ports nothing but a force writes, each connection of which is a plain wire
         // with no pull, alias or hierarchical writer, forced in their module with a constant, a
-        // variable of the module, or an input of rhsInputps, and from another module with a
-        // constant. Collapsing them is optional coercion (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
+        // variable or tristate net read there or through a hierarchical reference, or an input
+        // of rhsInputps, and from another module with a constant. Collapsing them is optional
+        // coercion (IEEE 1800-2023 23.3.3.1, 23.3.3.7).
         std::unordered_set<const AstVar*> inputps;
         // Whole force values of inputs nothing writes, reading no pull through any connection,
         // so their incoming enable is their drive state
@@ -2053,6 +2087,21 @@ public:
                 }
             }
         }
+        // Input ports connected to each other, or to the same net, which only a force to a net
+        // needs
+        TristateNetSets connectedNets;
+        const bool netValue = std::any_of(
+            visitor.m_rhsVarps.begin(), visitor.m_rhsVarps.end(), [](const auto& rhsPair) {
+                return std::any_of(rhsPair.second.begin(), rhsPair.second.end(),
+                                   [](const AstVar* rhsp) { return rhsp->isNet(); });
+            });
+        if (netValue) {
+            for (const auto& netsPair : visitor.m_netps) {
+                for (const AstVar* const netp : netsPair.second) {
+                    connectedNets.unite(netp, netsPair.first);
+                }
+            }
+        }
         for (const auto& pair : visitor.m_plainps) {
             bool ok = pair.second && !visitor.m_writtenps.count(pair.first)
                       && !visitor.m_pulledps.count(pair.first)
@@ -2070,6 +2119,13 @@ public:
             for (const AstVar* const rhsp : visitor.m_rhsVarps[pair.first]) {
                 if (rhsp->dtypep()->skipRefp()->isFourstate()
                     && visitor.m_cellOutputps.count(rhsp)) {
+                    ok = false;
+                }
+                // A net has the enable of its drivers when one of them is tristate and it has
+                // no pull, and is not connected to the port through input ports
+                if (!rhsp->isNet()) continue;
+                if (!visitor.m_zDrivenps.count(rhsp) || visitor.m_pulledps.count(rhsp)
+                    || connectedNets.find(rhsp) == connectedNets.find(pair.first)) {
                     ok = false;
                 }
             }
@@ -2314,7 +2370,8 @@ class TristateVisitor final : public TristateBaseVisitor {
             = false;  // An unconnected input port its module drives, see readsConnectionEn
         bool xrefWritten = false;  // Written through a hierarchical reference
         bool caseEnBeforeGraph = false;  // A comparison requested an enable before graphing
-        bool hierCaseEn = false;  // A hierarchical case comparison needs the resolved enable
+        // A hierarchical case comparison or force value reads the resolved enable
+        bool hierReadEn = false;
         bool pulled = false;  // Has a pull, known once graphed
         // Bits a pull in this module pulls, known once graphed, so before any read takes them
         std::vector<bool> graphedPullBits;
@@ -4897,7 +4954,7 @@ class TristateVisitor final : public TristateBaseVisitor {
                 if (!m_varAux(invarp).bitPulls.empty()) {
                     UINFO(9, "propagate per-bit pulls to " << outvarp);
                 }
-            } else if (invarp->user1p() || m_varAux(invarp).hierCaseEn
+            } else if (invarp->user1p() || m_varAux(invarp).hierReadEn
                        || (m_varAux(invarp).xrefNetCaseEn && !writtenElsewhere(invarp))) {
                 envarp = getCreateEnVarp(invarp, false);
             }
@@ -9462,7 +9519,7 @@ public:
             if (const AstVarXRef* const refp = VN_CAST(basep, VarXRef)) {
                 AstVar* const varp = refp->varp();
                 if (!varp->isNet() && !varp->isIO() && constp->num().hasZ()) {
-                    m_varAux(varp).hierCaseEn = true;
+                    m_varAux(varp).hierReadEn = true;
                 }
                 // A port of another instance compares the enable of its connection
                 if (varp->isIO()) m_varAux(varp).xrefRead = true;
@@ -9486,7 +9543,7 @@ public:
             }
             if (const AstVarXRef* const refp = VN_CAST(basep, VarXRef)) {
                 AstVar* const varp = refp->varp();
-                if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierCaseEn = true;
+                if (!varp->isNet() && !varp->isIO()) m_varAux(varp).hierReadEn = true;
                 if (varp->isIO()) m_varAux(varp).xrefRead = true;
                 if (varp->isNet() && !varp->isIO()) m_varAux(varp).xrefNetCaseEn = true;
             }
@@ -9643,9 +9700,15 @@ public:
         m_remoteInputps = std::move(eligible.remote.inputps);
         m_unresolvedWriterps = std::move(eligible.xrefWrittenps);
         m_unresolvedWriterps.insert(eligible.aliasps.begin(), eligible.aliasps.end());
-        nodes.foreach([this](AstAssignForce* forcep) {
+        nodes.foreach([this, &eligible](AstAssignForce* forcep) {
             const AstNodeVarRef* const refp = forceTargetRefp(forcep->lhsp());
             if (!refp) return;
+            // An eligible input forced to a variable read through a hierarchical reference takes
+            // the resolved enable of that variable
+            const AstVarXRef* const rhsXrefp = VN_CAST(forceRhsRefp(forcep->rhsp()), VarXRef);
+            if (rhsXrefp && eligible.inputps.count(refp->varp())) {
+                m_varAux(rhsXrefp->varp()).hierReadEn = true;
+            }
             if (!VN_IS(forcep->rhsp(), Const)) m_varForcedps.emplace(refp->varp());
             if (!forceExprNeverZ(forcep->rhsp())) m_zForcedps.emplace(refp->varp());
         });
