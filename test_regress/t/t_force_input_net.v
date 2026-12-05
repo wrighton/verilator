@@ -204,6 +204,142 @@ interface force_local_if (
   end
 endinterface
 
+// A force of an input net port to a variable read through a hierarchical reference also
+// reaches the net the port connects to
+interface force_xref_bus_if (
+    input logic clk
+);
+  logic valid = 1'b0;
+  logic [30:0] addr = 31'h0;
+  logic [2:0] prot = 3'h0;
+  bit oe = 0;
+  logic [6:0] val = 7'h55;
+  logic [6:0] data;
+  // verilator lint_off ASCRANGE
+  logic [1:7] asc = 7'b1011001;
+  // verilator lint_on ASCRANGE
+  wire [6:0] net_data;
+  assign net_data = val;
+  always_comb data = {oe ? val[6:3] : 4'bz, val[2:0]};
+endinterface
+
+// Forced from a nested interface instance
+interface force_xref_wrap_if (
+    input logic clk,
+    input wire valid,
+    input wire [30:0] addr,
+    input wire [2:0] prot,
+    input wire [6:0] data,
+    input wire [3:1] mid,
+    // verilator lint_off ASCRANGE
+    input wire [2:5] part,
+    // verilator lint_on ASCRANGE
+    input wire [6:0] from_net
+);
+  force_xref_bus_if bus (.clk(clk));
+  initial begin
+    #1;
+    force valid = bus.valid;
+    force addr = bus.addr;
+    force prot = bus.prot;
+    force data = bus.data;
+    force mid = bus.data[4:2];
+    force part = bus.asc[3:6];
+    force from_net = bus.net_data;
+    #4;
+    release valid;
+    release addr;
+    release prot;
+    release data;
+    release mid;
+    release part;
+    release from_net;
+  end
+endinterface
+
+interface force_xref_src_if;
+  bit oe = 1;
+  logic [6:0] val = 7'h15;
+  logic [6:0] data;
+  always_comb data = oe ? val : 7'bz;
+  modport mp(input data);
+endinterface
+
+module force_xref_leaf;
+  bit oe = 1;
+  logic [6:0] val = 7'h2b;
+  logic [6:0] data;
+  logic [6:0] held = 7'h12;
+  always_comb data = oe ? val : 7'bz;
+  bit drive = 1;
+  logic [6:0] task_data;
+  task automatic update_task_data();
+    task_data = drive ? 7'h19 : 7'bz;
+  endtask
+  always @(drive) update_task_data();
+  initial update_task_data();
+endmodule
+
+// Forced from an interface port with a modport, and from a module instance
+module force_xref_mod (
+    force_xref_src_if.mp s,
+    input wire [6:0] data,
+    input wire [6:0] leaf_data,
+    input wire [6:0] task_data,
+    input wire [6:0] from_forced
+);
+  force_xref_leaf l ();
+  initial begin
+    #1;
+    force data = s.data;
+    force leaf_data = l.data;
+    force task_data = l.task_data;
+    force l.held = 7'h3d;
+    force from_forced = l.held;
+    #4;
+    release data;
+    release leaf_data;
+    release task_data;
+    release from_forced;
+  end
+endmodule
+
+// Forced through an upward reference, resolving to a different variable in each instance
+module force_xref_up_child (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = src.data;
+    #4;
+    release p;
+  end
+endmodule
+
+module force_xref_up_zsrc;
+  bit oe = 1;
+  logic [6:0] data;
+  always_comb data = oe ? 7'h26 : 7'bz;
+endmodule
+
+module force_xref_up_src;
+  logic [6:0] data = 7'h31;
+endmodule
+
+module force_xref_up_a (
+    input wire [6:0] p
+);
+  force_xref_up_zsrc src ();
+  force_xref_up_child c (.p(p));
+endmodule
+
+module force_xref_up_b (
+    input wire [6:0] p
+);
+  force_xref_up_src src ();
+  force_xref_up_child c (.p(p));
+endmodule
+
 module t;
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
   logic en0 = 1, en1 = 1, take0 = 0, take1 = 0, drop0 = 0, drop1 = 0;
@@ -525,6 +661,174 @@ module t;
     `checkh(if_wide, 14'h1a5b);
     #2;
     `checkh(fl0.p, 7'h2d);
+  end
+
+  // Each wrapper instance forces its own nets to the values of its nested interface instance,
+  // high impedance bits included, until released to the drivers of the nets
+  logic xb_clk = 0;
+  logic [6:0] xb_raw0 = 7'h0a, xb_raw1 = 7'h21;
+  wire xb_valid0, xb_valid1;
+  wire [30:0] xb_addr0, xb_addr1;
+  wire [2:0] xb_prot0, xb_prot1;
+  wire [6:0] xb_data0, xb_data1, xb_net0, xb_net1;
+  wire [3:1] xb_mid0, xb_mid1;
+  // verilator lint_off ASCRANGE
+  wire [2:5] xb_part0, xb_part1;
+  // verilator lint_on ASCRANGE
+  assign xb_valid0 = xb_raw0[0];
+  assign xb_addr0 = {24'h0, xb_raw0};
+  assign xb_prot0 = xb_raw0[2:0];
+  assign xb_data0 = xb_raw0;
+  assign xb_mid0 = xb_raw0[3:1];
+  assign xb_part0 = xb_raw0[3:0];
+  assign xb_net0 = xb_raw0;
+  assign xb_valid1 = xb_raw1[0];
+  assign xb_addr1 = {24'h0, xb_raw1};
+  assign xb_prot1 = xb_raw1[2:0];
+  assign xb_data1 = xb_raw1;
+  assign xb_mid1 = xb_raw1[3:1];
+  assign xb_part1 = xb_raw1[3:0];
+  assign xb_net1 = xb_raw1;
+  force_xref_wrap_if xw0 (
+      .clk(xb_clk),
+      .valid(xb_valid0),
+      .addr(xb_addr0),
+      .prot(xb_prot0),
+      .data(xb_data0),
+      .mid(xb_mid0),
+      .part(xb_part0),
+      .from_net(xb_net0)
+  );
+  force_xref_wrap_if xw1 (
+      .clk(xb_clk),
+      .valid(xb_valid1),
+      .addr(xb_addr1),
+      .prot(xb_prot1),
+      .data(xb_data1),
+      .mid(xb_mid1),
+      .part(xb_part1),
+      .from_net(xb_net1)
+  );
+  initial begin
+    xw0.bus.valid = 1'b1;
+    xw0.bus.addr = 31'h1234567;
+    xw0.bus.prot = 3'h5;
+    xw1.bus.addr = 31'h7654321;
+    xw1.bus.prot = 3'h2;
+    xw1.bus.oe = 1;
+    xw1.bus.val = 7'h2a;
+    xw1.bus.asc = 7'b0100110;
+    #2;
+    `checkh(xb_valid0, 1'b1);
+    `checkh(xb_addr0, 31'h1234567);
+    `checkh(xb_prot0, 3'h5);
+    `checkh(xb_data0, 7'bzzzz101);
+    `checkh(xb_mid0, 3'bzz1);
+    `checkh(xb_part0, 4'hc);
+    `checkh(xb_valid1, 1'b0);
+    `checkh(xb_addr1, 31'h7654321);
+    `checkh(xb_prot1, 3'h2);
+    `checkh(xb_data1, 7'h2a);
+    `checkh(xb_mid1, 3'h2);
+    `checkh(xb_part1, 4'h3);
+    `checkh(xw0.from_net, 7'h55);
+    xw0.bus.oe = 1;
+    xw0.bus.addr = 31'h2468ace;
+    xw1.bus.oe = 0;
+    xw1.bus.valid = 1'b1;
+    xb_raw0 = 7'h3e;
+    xb_raw1 = 7'h46;
+    #1;
+    `checkh(xb_data0, 7'h55);
+    `checkh(xb_mid0, 3'h5);
+    `checkh(xb_addr0, 31'h2468ace);
+    `checkh(xb_data1, 7'bzzzz010);
+    `checkh(xb_mid1, 3'bzz0);
+    `checkh(xb_valid1, 1'b1);
+    #3;
+    `checkh(xb_valid0, 1'b0);
+    `checkh(xb_addr0, 31'h3e);
+    `checkh(xb_prot0, 3'h6);
+    `checkh(xb_data0, 7'h3e);
+    `checkh(xb_mid0, 3'h7);
+    `checkh(xb_part0, 4'he);
+    `checkh(xb_data1, 7'h46);
+    `checkh(xb_valid1, 1'b0);
+    `checkh(xb_part1, 4'h6);
+    `checkh(xw0.from_net, 7'h3e);
+  end
+
+  // Forced from an interface port with a modport and from a module instance, each instance
+  // forces its own nets
+  force_xref_src_if xs0 ();
+  force_xref_src_if xs1 ();
+  logic [6:0] xm_raw = 7'h0c;
+  wire [6:0] xm_data0, xm_data1, xm_leaf, xm_task, xm_forced, xm_unused0, xm_unused1, xm_unused2;
+  assign xm_data0 = xm_raw;
+  assign xm_data1 = xm_raw;
+  assign xm_leaf = xm_raw;
+  assign xm_task = xm_raw;
+  assign xm_forced = xm_raw;
+  force_xref_mod xm0 (
+      .s(xs0),
+      .data(xm_data0),
+      .leaf_data(xm_leaf),
+      .task_data(xm_task),
+      .from_forced(xm_forced)
+  );
+  force_xref_mod xm1 (
+      .s(xs1),
+      .data(xm_data1),
+      .leaf_data(xm_unused0),
+      .task_data(xm_unused1),
+      .from_forced(xm_unused2)
+  );
+  initial begin
+    xs1.oe = 0;
+    xs1.val = 7'h33;
+    #2;
+    `checkh(xm_data0, 7'h15);
+    `checkh(xm_data1, 7'bz);
+    `checkh(xm_leaf, 7'h2b);
+    `checkh(xm_task, xm0.l.task_data);
+    `checkh(xm0.from_forced, 7'h3d);
+    xs0.oe = 0;
+    xs1.oe = 1;
+    xm0.l.oe = 0;
+    xm0.l.drive = 0;
+    xm_raw = 7'h4d;
+    #1;
+    `checkh(xm_data0, 7'bz);
+    `checkh(xm_data1, 7'h33);
+    `checkh(xm_leaf, 7'bz);
+    `checkh(xm_task, xm0.l.task_data);
+    `checkh(xm0.task_data, xm0.l.task_data);
+    #3;
+    `checkh(xm_data0, 7'h4d);
+    `checkh(xm_data1, 7'h4d);
+    `checkh(xm_leaf, 7'h4d);
+    `checkh(xm_task, 7'h4d);
+    `checkh(xm0.from_forced, 7'h4d);
+  end
+
+  // Forced through upward references to different variables
+  logic [6:0] xu_raw = 7'h0c;
+  wire [6:0] xu_a, xu_b;
+  assign xu_a = xu_raw;
+  assign xu_b = xu_raw;
+  force_xref_up_a xua (.p(xu_a));
+  force_xref_up_b xub (.p(xu_b));
+  initial begin
+    #2;
+    `checkh(xu_a, 7'h26);
+    `checkh(xu_b, 7'h31);
+    xua.src.oe = 0;
+    #1;
+    `checkh(xu_a, 7'bz);
+    `checkh(xu_b, 7'h31);
+    #3;
+    `checkh(xu_a, 7'h0c);
+    `checkh(xu_b, 7'h0c);
   end
 
   initial begin
