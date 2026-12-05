@@ -21,6 +21,7 @@
 #include "verilatedos.h"
 
 #include "V3Ast.h"
+#include "V3Const.h"
 #include "V3UniqueNames.h"
 
 //######################################################################
@@ -485,7 +486,9 @@ public:
     // reference
     static AstNodeExpr* newIffCondp(const AstSenItem* senItemp) {
         AstNodeExpr* const condp = senItemp->condp();
-        return wrapExprWithNullCheck(senItemp->fileline(), condp->cloneTreePure(false), condp);
+        // Evaluated instead of the condition, so its random draws are not drawn twice
+        return wrapExprWithNullCheck(senItemp->fileline(), V3Const::cloneTreePureButDraws(condp),
+                                     condp);
     }
 
     // Returns the trigger value at initialization with --x-initial-edge, or nullptr if none

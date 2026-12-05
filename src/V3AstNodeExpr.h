@@ -2496,14 +2496,20 @@ public:
     bool cleanOut() const override { return false; }
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
-    bool isPure() override { return !seedp(); }
+    // Each evaluation draws a new value, changing the random state, except that the assertion
+    // lowering copies an unseeded draw as it did before it was impure, see V3AssertDrawsPure
+    bool isPure() override { return s_drawsPure && !seedp(); }
     bool isSystemFunc() const override { return true; }
     int instrCount() const override { return INSTR_COUNT_PLI; }
     bool sameNode(const AstNode* /*samep*/) const override { return true; }
     bool combinable(const AstRand* samep) const {
-        return !seedp() && !samep->seedp() && urandom() == samep->urandom();
+        // Not $urandom, whose draws are part of the random stability of a process
+        // (IEEE 1800-2023 18.14)
+        return !seedp() && !samep->seedp() && !urandom() && !samep->urandom();
     }
     bool urandom() const { return m_urandom; }
+    // Unseeded draws are pure, while a V3AssertDrawsPure is in scope
+    static bool s_drawsPure;
 };
 class AstRandRNG final : public AstNodeExpr {
     // Random used in a class using VlRNG
@@ -2520,6 +2526,7 @@ public:
                         : "VL_RANDOM_RNG_%nq(__Vm_rng)";
     }
     bool cleanOut() const override { return false; }
+    bool isPure() override { return false; }  // Changes the random state of its object
     bool isGateOptimizable() const override { return false; }
     bool isPredictOptimizable() const override { return false; }
     bool isSystemFunc() const override { return true; }
