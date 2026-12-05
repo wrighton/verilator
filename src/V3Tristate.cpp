@@ -3556,11 +3556,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 reject(pair.first, "through an interface net", pair.second);
             }
         }
-        // A select with a side effect in its index of a port a force that may run targets: the
-        // force's value changes re-evaluate it more often than IEEE 1800-2023 10.3.2 allows
+        // A select with a side effect in its index of an inout port a force that may run
+        // targets: forming the read's enable evaluates the index again, so the side effect runs
+        // twice per evaluation, where IEEE 1800-2023 10.3.2 evaluates the select once
         nodes.foreach([&](const AstSel* selp) {
             const AstNodeVarRef* const refp = VN_CAST(selp->fromp(), NodeVarRef);
-            if (refp && refp->access().isReadOnly() && refp->varp()->isIO()
+            if (refp && refp->access().isReadOnly() && refp->varp()->isInout()
                 && liveForcedps.count(refp->varp()) && !selp->lsbp()->isPure()) {
                 reject(selp, "through a select with a side effect", refp->varp());
             }
