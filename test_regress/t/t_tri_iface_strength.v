@@ -157,6 +157,18 @@ interface force_defaults;
     else release value;
 endinterface
 
+// Forced in the interface to an input, the net is high impedance while that input is undriven
+interface force_input_defaults (
+    input wire [6:0] data
+);
+  bit local_force = 1'b0;
+  wire [6:0] value;
+  assign (weak0, weak1) value = 7'h2a;
+  always @(local_force)
+    if (local_force) force value = data;
+    else release value;
+endinterface
+
 module force_driver (
     force_defaults p,
     input bit enable,
@@ -385,6 +397,24 @@ module t;
     forced.local_force = 1'b0;
     #1;
     `checkh(forced.value, 7'h0c);
+  end
+
+  bit input_enable = 1'b0;
+  wire [6:0] input_data;
+  assign input_data = input_enable ? 7'h59 : 7'bz;
+  force_input_defaults forced_input (.data(input_data));
+  initial begin
+    #1;
+    `checkh(forced_input.value, 7'h2a);
+    forced_input.local_force = 1'b1;
+    #1;
+    `checkh(forced_input.value, 7'bz);
+    input_enable = 1'b1;
+    #1;
+    `checkh(forced_input.value, 7'h59);
+    forced_input.local_force = 1'b0;
+    #1;
+    `checkh(forced_input.value, 7'h2a);
   end
 
   // Forced bits of a floating net are driven until release.
