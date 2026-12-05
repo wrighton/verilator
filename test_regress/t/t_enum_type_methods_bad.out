@@ -3,9 +3,6 @@
    24 |     e.next(increment);
       |            ^~~~~~~~~
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_enum_type_methods_bad.v:24:5: Unsupported: enum next/prev method on enum with > 64 bits
-   24 |     e.next(increment);
-      |     ^
 %Error-UNSUPPORTED: t/t_enum_type_methods_bad.v:33:37: Unsupported: enum next/prev with non-constant argument in constraint or 'with' clause
                                                      : ... note: In instance 't'
    33 |     constraint c_step { x == y.next(r); }
