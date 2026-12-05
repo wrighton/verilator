@@ -1273,6 +1273,21 @@ private:
         sizep->dtypep(refp->findBasicDType(VBasicDTypeKwd::UINT32));
         return sizep;
     }
+    // Whether the statements stmtsp run anything, as more than empty blocks
+    static bool runsStatements(const AstNode* stmtsp) {
+        for (const AstNode* np = stmtsp; np; np = np->nextp()) {
+            if (np->exists([](const AstNode* subp) { return !VN_IS(subp, Begin); })) return true;
+        }
+        return false;
+    }
+    // Whether nodep folds to constant true
+    static bool foldsTrue(AstNodeExpr* nodep) {
+        AstNodeExpr* const foldedp = V3Const::constifyEdit(nodep->cloneTreePure(false));
+        const AstConst* const constp = VN_CAST(foldedp, Const);
+        const bool isTrue = constp && constp->num().isNeqZero();
+        VL_DO_DANGLING(foldedp->deleteTree(), foldedp);
+        return isTrue;
+    }
     // Find, of the outermost expression around nodep, the s_eventually not as the property whose
     // outcome it depends on: those whose opaque variable is left once it is constant folded with
     // one for each of them, as V3Const folds the processes lowered from them, once for each
@@ -1392,7 +1407,9 @@ private:
         // would remove its process, before its operand is lowered
         if (!root) {
             if (!m_seenEventuallyps.count(nodep)) findLiveEventuallys(nodep);
-            if (m_droppedCover || !m_liveEventuallyps.count(nodep)) {
+            // Or as V3AssertNfa found, or as each attempt is disabled (IEEE 1800-2023 16.12.1)
+            if (m_droppedCover || nodep->unused() || !m_liveEventuallyps.count(nodep)
+                || (m_disablep && m_disablep->isPure() && foldsTrue(m_disablep))) {
                 VL_DO_DANGLING(pushDeletep(sentreep), sentreep);
                 nodep->replaceWith(new AstConst{nodep->fileline(), AstConst::BitFalse{}});
                 VL_DO_DANGLING(pushDeletep(nodep), nodep);
@@ -2177,7 +2194,10 @@ private:
         // lowers.
         VL_RESTORER_CLEAR(m_rootEventuallyps);
         VL_RESTORER(m_droppedCover);
-        m_droppedCover = coverp && !seqEvent && !v3Global.opt.coverageUser();
+        // Without coverage, V3Assert keeps only a cover with a pass statement, which it runs, so
+        // one that runs anything
+        m_droppedCover = coverp && !seqEvent && !v3Global.opt.coverageUser()
+                         && !runsStatements(coverp->passsp());
         const AstNode* rootp = nodep->propp();
         if (const AstSampled* const sampledp = VN_CAST(rootp, Sampled)) rootp = sampledp->exprp();
         while (rootp) {
