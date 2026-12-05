@@ -26,6 +26,8 @@
 
 #include "V3CUse.h"
 
+#include "V3EmitCBase.h"
+
 VL_DEFINE_DEBUG_FUNCTIONS;
 
 //######################################################################
@@ -41,6 +43,7 @@ class CUseVisitor final : public VNVisitorConst {
     // MEMBERS
     AstNodeModule* const m_modp;  // Current module
     std::map<std::string, std::pair<FileLine*, VUseType>> m_didUse;  // What we already used
+    std::unordered_set<const AstNodeModule*> m_classHeaders;  // Class headers included
 
     // METHODS
     void addNewUse(const AstNode* nodep, VUseType useType, const string& name) {
@@ -73,6 +76,10 @@ class CUseVisitor final : public VNVisitorConst {
         AstNodeUOrStructDType* const stypep = VN_CAST(nodep->skipRefp(), NodeUOrStructDType);
         if (stypep && stypep->classOrPackagep()) {
             addNewUse(nodep, VUseType::INT_INCLUDE, stypep->classOrPackagep()->name());
+            if (const AstNodeModule* const headerp
+                = EmitCUtil::classHeaderp(stypep->classOrPackagep())) {
+                m_classHeaders.insert(headerp);
+            }
             iterateChildrenConst(stypep);
         } else if (const AstClassRefDType* const classp
                    = VN_CAST(nodep->skipRefp(), ClassRefDType)) {
@@ -100,6 +107,15 @@ public:
     explicit CUseVisitor(AstNodeModule* modp)
         : m_modp{modp} {
         iterateConst(modp);
+        // A module header, unlike a class header, is not included only with the class headers
+        // its class headers need (see EmitCClassIncludes), so it includes those itself, as does
+        // the model header, which includes the class headers used also by forward declaration
+        if (!EmitCUtil::classHeaderp(modp)) {
+            for (const AstNodeModule* const headerp :
+                 EmitCClassIncludes{}.closure(m_classHeaders)) {
+                addNewUse(modp, VUseType::INT_INCLUDE | VUseType::INT_FWD_CLASS, headerp->name());
+            }
+        }
 
         for (const auto& used : m_didUse) {
             AstCUse* const newp = new AstCUse{used.second.first, used.second.second, used.first};
@@ -116,12 +132,19 @@ public:
 
 void V3CUse::cUseAll() {
     UINFO(2, __FUNCTION__ << ":");
-    // Call visitor separately for each module, so visitor state is cleared
-    for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
-        if (modp->isConstPool()) continue;  // Special emit rules
-        // Insert under this module; someday we should e.g. make Ast
-        // for each output file and put under that
-        CUseVisitor{modp};
+    // Call visitor separately for each module, so visitor state is cleared. Classes and class
+    // packages first, as the uses of other modules follow the includes of their headers (see
+    // EmitCClassIncludes).
+    for (const bool classes : {true, false}) {
+        for (AstNodeModule* const modp : v3Global.rootp()->modulespList()) {
+            if (modp->isConstPool()) continue;  // Special emit rules
+            const bool isClass = EmitCUtil::classHeaderp(modp);
+            if (isClass != classes) continue;
+            // Insert under this module; someday we should e.g. make Ast
+            // for each output file and put under that
+            CUseVisitor{modp};
+        }
+        if (classes) v3Global.setClassUsesDone();
     }
     V3Global::dumpCheckGlobalTree("cuse", 0, dumpTreeEitherLevel() >= 3);
 }
