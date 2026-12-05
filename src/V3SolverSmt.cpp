@@ -5493,7 +5493,7 @@ private:
     }
     // Register the random variables in a function call's arguments, false if unsupported
     bool addFuncArgVars(const AstNodeFTaskRef* nodep) {
-        std::vector<AstNodeExpr*> leafps;
+        std::vector<AstNodeExpr*> leafps;  // Cloned
         bool supported = true;
         // A call depends on random variables only through its arguments
         nodep->argsp()->foreachAndNext([&](AstNodeVarRef* refp) {
@@ -5508,22 +5508,58 @@ private:
             if (const AstMemberRef* const selp = VN_CAST(leafp, MemberRef)) {
                 random &= selp->varp()->rand().isRandomizable();
             }
+            // The rand members of the object of a rand handle are random arguments
+            if (leafp->isClassHandleValue()) {
+                if (random) addHandleArgVars(leafp, leafps);
+                return;
+            }
             if (!random) return;
             // Only an integral variable, or an array of integral elements, can be solved on its
             // own before the call
             supported &= isFuncArgDType(leafp->dtypep());
-            leafps.push_back(leafp);
+            leafps.push_back(leafp->cloneTreePure(false));
         });
-        if (!supported) return false;
+        if (!supported) {
+            for (AstNodeExpr* const leafp : leafps) VL_DO_DANGLING(pushDeletep(leafp), leafp);
+            return false;
+        }
         VL_RESTORER(m_inFuncArg);
         VL_RESTORER(m_funcArgSizing);
         m_inFuncArg = true;
         for (AstNodeExpr* const leafp : leafps) {
             const AstNodeDType* const dtypep = leafp->dtypep()->skipRefp();
             m_funcArgSizing = VN_IS(dtypep, DynArrayDType) || VN_IS(dtypep, QueueDType);
-            pushDeletep(formatCarrierValue(leafp->cloneTreePure(false)));
+            pushDeletep(formatCarrierValue(leafp));
         }
         return true;
+    }
+    // Whether a call has a rand class handle as an argument, see addHandleArgVars
+    static bool randHandleArg(const AstNodeFTaskRef* nodep) {
+        for (const AstArg* const argp : nodep->argspList()) {
+            const AstNodeExpr* const exprp = argp->exprp();
+            if (RandomizeUtil::randHandleVarp(exprp) && exprp->user1()) return true;
+        }
+        return false;
+    }
+    // Add to leafps a select of each rand member of the object of handlep, a rand handle passed
+    // to a function, that can be solved before the call, as V3Randomize solves the object with
+    // the class of the constraint
+    static void addHandleArgVars(AstNodeExpr* handlep, std::vector<AstNodeExpr*>& leafps) {
+        const AstVar* const handleVarp = RandomizeUtil::randHandleVarp(handlep);
+        if (!handleVarp || !handleVarp->globalConstrained()) return;
+        const AstClassRefDType* const classRefp
+            = VN_AS(handlep->dtypep()->skipRefp(), ClassRefDType);
+        classRefp->classp()->foreachMember([&](AstClass*, AstVar* varp) {
+            if (!varp->rand().isRandomizable() || !varp->globalConstrained()
+                || !isFuncArgDType(varp->dtypep())) {
+                return;
+            }
+            AstNodeExpr* const selp
+                = RandomizeUtil::newMemberRefp(handlep->fileline(), handlep, varp);
+            selp->dtypep(varp->dtypep());
+            selp->user1(true);
+            leafps.push_back(selp);
+        });
     }
 
     // Bottom-up user1 propagation on inlined expression tree
@@ -13874,7 +13910,10 @@ private:
             return;
         }
 
-        AstNodeExpr* const retExprp = extractReturnExpr(nodep, funcp);
+        // A call with a rand class handle is made once the rand members of its object are
+        // solved, as the solver has no value for the handle itself
+        AstNodeExpr* const retExprp
+            = randHandleArg(nodep) ? nullptr : extractReturnExpr(nodep, funcp);
         if (!retExprp) {
             // IEEE 1800-2023 18.5.11: The random arguments are solved before the constraint,
             // which then uses the call's result as state
