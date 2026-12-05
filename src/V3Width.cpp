@@ -6528,7 +6528,8 @@ class WidthVisitor final : public VNVisitor {
     }
     // Type a dist expression and its items as one common type
     void widthDistCommon(AstDist* nodep) {
-        const AstBasicDType* const dtypep = VN_CAST(nodep->exprp()->dtypep(), BasicDType);
+        const AstBasicDType* const dtypep
+            = VN_CAST(nodep->exprp()->dtypep()->skipRefp(), BasicDType);
         AstNodeDType* subDTypep;
         if (dtypep && dtypep->isString()) {
             subDTypep = nodep->findStringDType();
