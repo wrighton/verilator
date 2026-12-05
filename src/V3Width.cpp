@@ -16003,8 +16003,7 @@ class WidthVisitor final : public VNVisitor {
                 maxval = vconstp->toUQuad();
         }
         if (adtypep->itemsp()->width() > 64) {
-            errNodep->v3warn(E_UNSUPPORTED,
-                             "Unsupported: enum next/prev method on enum with > 64 bits");
+            errNodep->v3warn(E_UNSUPPORTED, "Unsupported: $cast to enum with > 64 bits");
             return 64;
         }
         return maxval;
@@ -16073,6 +16072,7 @@ class WidthVisitor final : public VNVisitor {
         } else {
             nodep->v3fatalSrc("Bad case");
         }
+        std::unordered_map<uint64_t, const AstConst*> wideKeyps;  // Wide value per ordinal
 
         // Find valid values and populate
         std::map<uint64_t, AstNodeExpr*> values;
@@ -16088,6 +16088,7 @@ class WidthVisitor final : public VNVisitor {
                 UASSERT_OBJ(vconstp, nodep, "Enum item without constified value");
                 if (!vconstp->num().isAnyXZ()) {  // Can 2-state runtime decode
                     const uint64_t i = nodep->isWide() ? ++ordinal : vconstp->toUQuad();
+                    if (nodep->isWide()) wideKeyps[i] = vconstp;
                     if (attrType == VAttrType::ENUM_NAME) {
                         values[i] = new AstConst{flp, AstConst::String{},
                                                  V3Number::displayedEnumName(itemp)};
@@ -16113,7 +16114,11 @@ class WidthVisitor final : public VNVisitor {
             consp->dtypep(vardtypep);
             for (const auto& itr : values) {
                 V3Number key{nodep, nodep->width()};
-                key.setQuad(itr.first);
+                if (nodep->isWide()) {
+                    key.opAssign(wideKeyps.at(itr.first)->num());
+                } else {
+                    key.setQuad(itr.first);
+                }
                 consp->addItemsp(new AstConsAssocItem{flp, new AstConst{flp, key}, itr.second});
             }
             valuep = consp;
@@ -16174,8 +16179,19 @@ class WidthVisitor final : public VNVisitor {
             VL_DO_DANGLING(pushDeletep(nodep), nodep);
             return newp;
         }
-        const uint64_t msbdim = enumMaxValue(nodep, adtypep);
-        const bool assoc = msbdim > ENUM_LOOKUP_BITS;
+        if (adtypep->isWide() && inParamValue()) {
+            nodep->v3warn(E_UNSUPPORTED,
+                          "Unsupported: enum next/prev method on enum with > 64 bits"
+                          " in constant expression");
+            AstNodeExpr* const newp
+                = new AstConst{nodep->fileline(), V3Number{nodep, adtypep->width(), 0}};
+            newp->dtypeFrom(adtypep);
+            VL_DO_DANGLING(pushDeletep(nodep), nodep);
+            return newp;
+        }
+        // Wide values are keys of an associative table
+        const uint64_t msbdim = adtypep->isWide() ? 0 : enumMaxValue(nodep, adtypep);
+        const bool assoc = adtypep->isWide() || msbdim > ENUM_LOOKUP_BITS;
         AstNodeExpr* newp;
         if (assoc) {
             AstVarRef* const tabRefp = enumVarRefp(adtypep, attrType, true, 0, step);
