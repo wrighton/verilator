@@ -397,8 +397,96 @@ module force_rel_mid #(
   force_rel_var #(.EXP(EXP)) c (.p(p));
 endmodule
 
+// An input port declared without a port kind is a net of the default net type, here a wire,
+// so a force of such a port, or of a bound port connected to one, reaches the connected net
+module force_kind_child (
+    input [6:0] p
+);
+  logic [6:0] val = 7'h4b;
+  initial begin
+    #1;
+    force p = val;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_kind_dut (
+    input [6:0] d
+);
+endmodule
+
+interface force_kind_leaf_if (
+    input wire [6:0] p
+);
+  logic [6:0] val = 7'h4d;
+  initial begin
+    #1;
+    force p = val;
+    #2;
+    release p;
+  end
+endinterface
+
+interface force_kind_if (
+    input wire [6:0] d
+);
+  force_kind_leaf_if l (.p(d));
+endinterface
+
+bind force_kind_dut force_kind_if h (.*);
+
+// A pull on a sibling port reaches the net through a port declared without a port kind, so a
+// force does not collapse with that net
+module force_pull_leaf (
+    input wire [6:0] p
+);
+  pullup (p[0]);
+endmodule
+
+module force_pull_child (
+    input wire [6:0] p
+);
+  initial begin
+    #1;
+    force p = 7'h24;
+    #2;
+    release p;
+  end
+endmodule
+
+module force_pull_mid (
+    input [6:0] p
+);
+  force_pull_leaf l (.p(p));
+  force_pull_child c (.p(p));
+endmodule
+
+// verilog_format: off
+`default_nettype none
+// verilog_format: on
+// With no default net type, a variable port is not a net, while a wire port is. That a port
+// declared without a port kind is not a net either is Verilator behavior; IEEE 1800-2023
+// 22.8 and 23.2.2.3 leave it unspecified.
+module force_none_child (
+    input [6:0] p,
+    input wire [6:0] q,
+    input var logic [6:0] r
+);
+  initial begin
+    #1;
+    force p = 7'h1d;
+    force q = 7'h2e;
+    force r = 7'h3f;
+  end
+endmodule
+// verilog_format: off
+`default_nettype wire
+// verilog_format: on
+
 module t (
-    input wire [6:0] tw
+    input wire [6:0] tw,
+    input [6:0] ti
 );
   logic [6:0] raw0 = 7'h11, raw1 = 7'h22;
   logic en0 = 1, en1 = 1, take0 = 0, take1 = 0, drop0 = 0, drop1 = 0;
@@ -921,6 +1009,52 @@ module t (
     `checkh(fr_chain, 7'h25);
     `checkh(frm.c.p, 7'h25);
     `checkh(fr_undriven, 7'bz);
+  end
+
+  // Forced through ports declared without a port kind
+  logic [6:0] fk_raw = 7'h0a;
+  wire [6:0] fk_direct, fk_bound, fk_pull, fk_none_p, fk_none_q, fk_none_r;
+  assign fk_direct = fk_raw;
+  assign fk_bound = fk_raw;
+  assign fk_pull = 7'h03;
+  assign fk_none_p = fk_raw;
+  assign fk_none_q = fk_raw;
+  assign fk_none_r = fk_raw;
+  force_kind_child fkc (.p(fk_direct));
+  force_kind_dut fkd (.d(fk_bound));
+  force_pull_mid fkp (.p(fk_pull));
+  force_top_child fkt (.p(ti));
+  force_none_child fkn (
+      .p(fk_none_p),
+      .q(fk_none_q),
+      .r(fk_none_r)
+  );
+  initial begin
+    #0.5;
+    `checkh(fk_direct, 7'h0a);
+    `checkh(fkd.d, 7'h0a);
+    #1;
+    `checkh(fk_direct, 7'h4b);
+    `checkh(fk_bound, 7'h4d);
+    `checkh(fkd.d, 7'h4d);
+    `checkh(fk_pull, 7'h03);
+    `checkh(fkp.c.p, 7'h24);
+    `checkh(fkt.p, 7'h24);
+    `checkh(ti === 7'h24, 1'b0);
+    `checkh(fk_none_q, 7'h2e);
+    `checkh(fk_none_r, 7'h0a);
+    `checkh(fkn.r, 7'h3f);
+    `checkh(fk_none_p, 7'h0a);
+    `checkh(fkn.p, 7'h1d);
+    fk_raw = 7'h3b;
+    #2;
+    `checkh(fk_direct, 7'h3b);
+    `checkh(fkc.p, 7'h3b);
+    `checkh(fk_bound, 7'h3b);
+    `checkh(fkd.d, 7'h3b);
+    `checkh(fk_pull, 7'h03);
+    `checkh(fkp.c.p, 7'h03);
+    `checkh(fkt.p === ti, 1'b1);
   end
 
   initial begin
