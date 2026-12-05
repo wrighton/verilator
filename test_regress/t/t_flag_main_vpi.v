@@ -25,4 +25,7 @@ module t;
 
   always @(posedge clk) count <= count + 1;
 
+  // Fail rather than hang if the VPI library never finishes the simulation
+  initial #100000 $stop;
+
 endmodule
