@@ -175,6 +175,25 @@ static bool addUnpackedLeaves(AstNodeExpr* valuep, std::vector<AstNodeExpr*>& le
     return ok;
 }
 
+// Mark the expressions under nodep that depend on a random variable, returning nodep's mark.
+// Needed where 'with' arguments were replaced by array elements and loop indices, and where an
+// expression of random variables is built. Variable references and member selections keep the
+// marks RandomizeMarkVisitor gave them; any other expression is random if an operand is, so the
+// state variables and state array elements in it stay state. Unlike
+// propagateUser1InlineRecurse, which marks a function body RandomizeMarkVisitor never saw, this
+// keeps those marks, as they also depend on context (e.g. std::randomize() arguments, members
+// of a random object).
+static bool markRandDependent(AstNode* nodep) {
+    bool randOperand = false;
+    for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
+        for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
+            randOperand |= markRandDependent(itemp);
+        }
+    }
+    if (!VN_IS(nodep, NodeVarRef) && !VN_IS(nodep, MemberRef)) nodep->user1(randOperand);
+    return nodep->user1();
+}
+
 // SMT constant with the value of nodep
 static AstSFormatF* getConstFormat(AstNodeExpr* nodep) {
     // A value of a class that is not trivially copyable, as an array of class handles a random
@@ -5392,24 +5411,6 @@ private:
                 return VN_IS(exprp, AssocSel) || VN_IS(exprp, CMethodHard);
             }
         }
-    }
-
-    // Mark the expressions under nodep that depend on a random variable, returning nodep's mark
-    static bool markRandDependent(AstNode* nodep) {
-        // Needed where 'with' arguments were replaced by array elements and loop indices.
-        // Variable references and member selections keep the marks RandomizeMarkVisitor gave
-        // them; any other expression is random if an operand is, so the state variables and
-        // state array elements in it stay state. Unlike propagateUser1InlineRecurse, which marks
-        // a function body RandomizeMarkVisitor never saw, this keeps those marks, as they also
-        // depend on context (e.g. std::randomize() arguments, members of a random object).
-        bool randOperand = false;
-        for (AstNode* const opp : {nodep->op1p(), nodep->op2p(), nodep->op3p(), nodep->op4p()}) {
-            for (AstNode* itemp = opp; itemp; itemp = itemp->nextp()) {
-                randOperand |= markRandDependent(itemp);
-            }
-        }
-        if (!VN_IS(nodep, NodeVarRef) && !VN_IS(nodep, MemberRef)) nodep->user1(randOperand);
-        return nodep->user1();
     }
 
     // Convert expression to target width using extend or truncate as needed
@@ -16500,6 +16501,9 @@ class SolverSmtLowering final : public V3SolverLowering {
         AstNodeExpr* weightExprp;  // Effective weight (range weight scaled by size)
         AstNodeExpr* itemWeightp;  // The item's own weight, in the AstDist
         std::vector<DistPiece> pieces;  // Values of the item
+        // Of the range weighted by the number of values it is solved with, that number (see
+        // newDistSolvedSizep), its weightExprp the item weight alone; else nullptr
+        AstNodeExpr* solvedSizep;
     };
 
     // Number of bits of a value
@@ -16566,8 +16570,8 @@ class SolverSmtLowering final : public V3SolverLowering {
     }
 
     // Whether item ditemp is a range with a bound solved with the dist, so of values known only
-    // once solved: with ':/' it has the values it is solved with, its membership keeping the
-    // value in it; with ':=' it weighs by the values of its bounds before the solve
+    // once solved: it has the values it is solved with, its membership keeping the value in it,
+    // and with ':=' weighs by their number (see collectDistBuckets)
     static bool isDistSolvedRange(const AstDistItem* ditemp) {
         const AstInsideRange* const irp = VN_CAST(ditemp->rangep(), InsideRange);
         return irp && (distBoundRefsRandVar(irp->lhsp()) || distBoundRefsRandVar(irp->rhsp()));
@@ -16596,6 +16600,49 @@ class SolverSmtLowering final : public V3SolverLowering {
         return nonep;
     }
 
+    // Bits of a hexadecimal digit: a width of solver constants of a multiple of it is written in
+    // hexadecimal, not binary
+    static constexpr int SMT_HEX_DIGIT_BITS = 4;
+
+    // The number of values of the ':=' range of item ditemp with a bound solved with the dist
+    // (see isDistSolvedRange), a term of the solved bounds, of bitsr bits holding each bound
+    // with its sign and one bit more, a multiple of SMT_HEX_DIGIT_BITS: 0 if reversed, or, as a
+    // range of no value of the dist expression has no weight (see newDistNoValuep), if of none
+    static AstNodeExpr* newDistSolvedSizep(const AstDist* distp, const AstDistItem* ditemp,
+                                           int& bitsr) {
+        const AstInsideRange* const irp = VN_AS(ditemp->rangep(), InsideRange);
+        FileLine* const fl = irp->fileline();
+        const AstNodeExpr* const exprp = distp->exprp();
+        const bool exprSigned = exprp->isSigned();
+        const int boundWidth = std::max(irp->lhsp()->width(), irp->rhsp()->width());
+        bitsr = (boundWidth + SMT_HEX_DIGIT_BITS) / SMT_HEX_DIGIT_BITS * SMT_HEX_DIGIT_BITS;
+        AstNodeExpr* const lop = newResized(fl, irp->lhsp()->cloneTreePure(false), bitsr,
+                                            exprSigned && irp->lhsp()->isSigned());
+        AstNodeExpr* const hip = newResized(fl, irp->rhsp()->cloneTreePure(false), bitsr,
+                                            exprSigned && irp->rhsp()->isSigned());
+        AstNodeExpr* nonep = new AstLtS{fl, hip->cloneTreePure(false), lop->cloneTreePure(false)};
+        if (boundWidth > exprp->width()) {
+            // Of bounds wider than the expression, the range may hold none of its values: be
+            // below its least or above its greatest, here extended to bitsr bits
+            const int ew = exprp->width();
+            AstConst* const minp = new AstConst{fl, AstConst::WidthedValue{}, bitsr, 0};
+            AstConst* const maxp = new AstConst{fl, AstConst::WidthedValue{}, bitsr, 0};
+            for (int bit = exprSigned ? ew - 1 : bitsr; bit < bitsr; ++bit) {
+                minp->num().setBit(bit, 1);
+            }
+            for (int bit = 0; bit < (exprSigned ? ew - 1 : ew); ++bit) maxp->num().setBit(bit, 1);
+            nonep = new AstLogOr{fl, nonep,
+                                 new AstLogOr{fl, new AstLtS{fl, hip->cloneTreePure(false), minp},
+                                              new AstGtS{fl, lop->cloneTreePure(false), maxp}}};
+        }
+        AstNodeExpr* const sizep
+            = new AstCond{fl, nonep, new AstConst{fl, AstConst::WidthedValue{}, bitsr, 0},
+                          new AstAdd{fl, new AstConst{fl, AstConst::WidthedValue{}, bitsr, 1},
+                                     new AstSub{fl, hip, lop}}};
+        markRandDependent(sizep);
+        return sizep;
+    }
+
     // Non-zero-weight buckets, and in widthr the width of their weights, each the item weight
     // times its range size, and of their sum, below 2^sumBitsr. A sum of up to 64 bits keeps
     // 64-bit weights; a wider one is computed with 64 bits more, so a draw of that many random
@@ -16605,11 +16652,26 @@ class SolverSmtLowering final : public V3SolverLowering {
         struct Item final {
             AstDistItem* itemp;
             std::vector<DistPiece> pieces;
-            // See newDistWholeSizep; owned until the weight is built from it
+            // See newDistWholeSizep, or newDistSolvedSizep if solved; owned until the weight is
+            // built from it
             AstNodeExpr* wholeSizep;
+            bool solved;  // Weighted by the number of values it is solved with
         };
         std::vector<Item> items;
         int itemBits = 0;
+        // A ':=' range with a bound solved with the dist weighs by the number of values it is
+        // solved with (IEEE 1800-2023 18.5.3), when the only one, else by the number of values
+        // of its bounds before the solve: see lowerDistConstraints
+        const auto isSolvedEach = [](const AstDistItem* ditemp) {
+            const AstConst* const weightp = VN_CAST(ditemp->weightp(), Const);
+            return !ditemp->isWhole() && isDistSolvedRange(ditemp)
+                   && !(weightp && weightp->num().isEqZero());
+        };
+        int solvedCount = 0;
+        for (const AstDistItem* const ditemp : distp->itemspList()) {
+            if (isSolvedEach(ditemp)) ++solvedCount;
+        }
+        const bool oneSolved = solvedCount == 1;
         for (AstDistItem* const ditemp : distp->itemspList()) {
             // A weight is evaluated, not solved, so is checked here
             if (!checkTwoState(ditemp->weightp())) continue;
@@ -16621,11 +16683,15 @@ class SolverSmtLowering final : public V3SolverLowering {
             const bool wideCount = pieces.size() == 1 && pieces[0].countp->width() > VL_QUADSIZE;
             // Weighs by the item weight alone, not by the size of its range
             const bool perItem = ditemp->isWhole();
+            const bool solved = oneSolved && isSolvedEach(ditemp);
             int wholeBits = 0;
             AstNodeExpr* const wholeSizep
-                = wideCount || perItem ? nullptr
-                                       : newDistWholeSizep(distp, ditemp, pieces, wholeBits);
-            if (wideCount) {
+                = solved                 ? newDistSolvedSizep(distp, ditemp, wholeBits)
+                  : wideCount || perItem ? nullptr
+                                         : newDistWholeSizep(distp, ditemp, pieces, wholeBits);
+            if (solved) {
+                bits += wholeBits;
+            } else if (wideCount) {
                 // A count wider than 64 bits, of a constant range of more than 2^64 values, of
                 // the bits it needs, or of bounds wider than 64 bits that are not constant: the
                 // weights and their sum hold it, also for a weight of the whole range, to which
@@ -16655,7 +16721,7 @@ class SolverSmtLowering final : public V3SolverLowering {
                                  : bitsOf(sizeLo);
             }
             itemBits = std::max(itemBits, bits);
-            items.push_back({ditemp, std::move(pieces), wholeSizep});
+            items.push_back({ditemp, std::move(pieces), wholeSizep, solved});
         }
         int sumBits = itemBits;
         while ((1LL << (sumBits - itemBits)) < static_cast<long long>(items.size())) ++sumBits;
@@ -16689,7 +16755,13 @@ class SolverSmtLowering final : public V3SolverLowering {
             AstNodeExpr* sizep = nullptr;
             for (const DistPiece& piece : pieces) sizep = addCount(sizep, piece);
             if (!sizep) sizep = newDistWeightConstp(distp, width, 0);
-            if (pieces.empty()) {
+            AstNodeExpr* solvedSizep = nullptr;
+            if (item.solved) {
+                // := on a range weights all the values it is solved with, none if reversed: of
+                // its weight here, by their number in newDistSolvedCondp
+                solvedSizep = item.wholeSizep;
+                item.wholeSizep = nullptr;
+            } else if (pieces.empty()) {
                 // No value of the expression is in the range, so it has no weight
                 VL_DO_DANGLING(pushDeletep(weightExprp), weightExprp);
                 weightExprp = sizep->cloneTreePure(false);
@@ -16717,7 +16789,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                     = new AstCond{fl, nonep, newDistWeightConstp(distp, width, 0), weightExprp};
             }
             VL_DO_DANGLING(pushDeletep(sizep), sizep);
-            buckets.push_back({ditemp->rangep(), weightExprp, ditemp->weightp(), pieces});
+            buckets.push_back(
+                {ditemp->rangep(), weightExprp, ditemp->weightp(), pieces, solvedSizep});
         }
         return buckets;
     }
@@ -17130,14 +17203,84 @@ class SolverSmtLowering final : public V3SolverLowering {
         }
     }
 
-    // Soft weighted bucket chain: select a bucket by bucketVar against cumulative weights.
-    // A range bucket gives a value picked in the range, or with 'pick' false the whole range.
-    // Of a soft dist, 'softDist', the chain is removed by a disable soft of its variables.
+    // Of the bucket solved of a dist, weighted by the number n of values its range is solved
+    // with, solved.solvedSizep: the condition it is taken on, drawn first, the others then by
+    // their weights alone, of total S in totalVarp. Taken with a probability of its weight of the
+    // total, w * n / (w * n + S): for the 32 random bits r of a fraction of 2^32, drawn into a
+    // variable newVar makes of the width it takes by the statements addStmt takes, when
+    // r * (w * n + S) < 2^32 * w * n, so n > r * S / ((2^32 - r) * w), a threshold computed
+    // before the solve: of a single comparison of n, of no product of solved values, and of a
+    // probability biased by at most 2^-32. Exact when n is fixed before the dist, by a solve
+    // before or a constraint fixing the bounds; bounds solved with the dist are chosen knowing
+    // the threshold, so are weighted only approximately.
+    template <typename T_AddStmt, typename T_NewVar>
+    AstNodeExpr* newDistSolvedCondp(AstDist* distp, const DistBucket& solved, AstVar* totalVarp,
+                                    int width, T_AddStmt& addStmt, T_NewVar& newVar) {
+        FileLine* const fl = distp->fileline();
+        // Each product below 2^(width + 32)
+        const int tw = width + DIST_DRAW_NARROW_BITS + 1;
+        // n below 2^sizeBits, compared at cw bits
+        const int sizeBits = solved.solvedSizep->width();
+        const int cw = sizeBits + SMT_HEX_DIGIT_BITS;
+        const auto newAbovep = [&](int abovew) {
+            AstConst* const abovep = new AstConst{fl, AstConst::WidthedValue{}, abovew, 0};
+            abovep->num().setBit(sizeBits, 1);
+            return abovep;
+        };
+        const auto newResizedRefp = [&](AstVar* varp) {
+            return newResized(fl, new AstVarRef{fl, varp, VAccess::READ}, tw, false);
+        };
+        const auto newWeightp = [&]() {
+            return newResized(fl, solved.weightExprp->cloneTreePure(false), tw, false);
+        };
+        AstVar* const fracVarp = newVar(DIST_DRAW_NARROW_BITS);
+        addStmt(new AstAssign{fl, new AstVarRef{fl, fracVarp, VAccess::WRITE},
+                              new AstSel{fl, newDistRandp(fl), 0, DIST_DRAW_NARROW_BITS}});
+        // (2^32 - r) * w, at least w as r is below 2^32
+        AstConst* const fullp = new AstConst{fl, AstConst::WidthedValue{}, tw, 0};
+        fullp->num().setBit(DIST_DRAW_NARROW_BITS, 1);
+        AstNodeExpr* const restWeightp
+            = new AstMul{fl, new AstSub{fl, fullp, newResizedRefp(fracVarp)}, newWeightp()};
+        // r * S / ((2^32 - r) * w) + 1, none if w is 0; at most 2^sizeBits, above any n
+        AstVar* const wideVarp = newVar(tw);
+        addStmt(new AstAssign{
+            fl, new AstVarRef{fl, wideVarp, VAccess::WRITE},
+            new AstCond{
+                fl, new AstEq{fl, newWeightp(), new AstConst{fl, AstConst::WidthedValue{}, tw, 0}},
+                newAbovep(tw),
+                new AstAdd{
+                    fl,
+                    new AstDiv{fl,
+                               new AstMul{fl, newResizedRefp(fracVarp), newResizedRefp(totalVarp)},
+                               restWeightp},
+                    new AstConst{fl, AstConst::WidthedValue{}, tw, 1}}}});
+        AstVar* const thresholdVarp = newVar(cw);
+        addStmt(new AstAssign{
+            fl, new AstVarRef{fl, thresholdVarp, VAccess::WRITE},
+            new AstSel{fl,
+                       new AstCond{fl,
+                                   new AstGt{fl, new AstVarRef{fl, wideVarp, VAccess::READ},
+                                             newAbovep(tw)},
+                                   newAbovep(tw), new AstVarRef{fl, wideVarp, VAccess::READ}},
+                       0, cw}});
+        // Of a threshold above any n, a constant in the solver text
+        AstNodeExpr* const condp = new AstCond{
+            fl, new AstEq{fl, new AstVarRef{fl, thresholdVarp, VAccess::READ}, newAbovep(cw)},
+            new AstConst{fl, AstConst::BitFalse{}},
+            new AstGte{fl, newResized(fl, solved.solvedSizep->cloneTreePure(false), cw, false),
+                       new AstVarRef{fl, thresholdVarp, VAccess::READ}}};
+        markRandDependent(condp);
+        return condp;
+    }
+
+    // Soft weighted bucket chain: select the first bucket whose condition, of condps, holds,
+    // else the last. A range bucket gives a value picked in the range, or with 'pick' false
+    // the whole range. Of a soft dist, 'softDist', the chain is removed by a disable soft of
+    // its variables. Takes condps, of each bucket but the last.
     AstConstraintExpr* buildWeightedBucketChain(AstDist* distp,
                                                 const std::vector<DistBucket>& buckets,
-                                                AstVar* bucketVarp,
-                                                const std::vector<AstNodeExpr*>& cumSums,
-                                                bool pick, bool softDist) {
+                                                const std::vector<AstNodeExpr*>& condps, bool pick,
+                                                bool softDist) {
         FileLine* const fl = distp->fileline();
         AstNodeExpr* chainp = nullptr;
         for (int i = static_cast<int>(buckets.size()) - 1; i >= 0; --i) {
@@ -17157,10 +17300,7 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (!chainp) {
                 chainp = constraintExprp;
             } else {
-                AstNodeExpr* const condp
-                    = new AstLte{fl, new AstVarRef{fl, bucketVarp, VAccess::READ}, cumSums[i]};
-                condp->user1(true);
-                chainp = new AstCond{fl, condp, constraintExprp, chainp};
+                chainp = new AstCond{fl, condps[i], constraintExprp, chainp};
                 chainp->user1(true);
             }
         }
@@ -17408,9 +17548,25 @@ class SolverSmtLowering final : public V3SolverLowering {
             const bool softDist = constrExprp->isSoft();
             membershipp->isSoft(softDist);
 
+            // The one bucket weighted by the number of values its range is solved with, of
+            // others: drawn first (see newDistSolvedCondp), then the others by their weights,
+            // so the chains are of it, then of the others
+            const size_t solvedIdx
+                = std::find_if(buckets.begin(), buckets.end(),
+                               [](const DistBucket& bucket) { return bucket.solvedSizep; })
+                  - buckets.begin();
+            const bool solved = solvedIdx < buckets.size() && buckets.size() > 1;
+            std::vector<DistBucket> chainBuckets;
+            if (solved) chainBuckets.push_back(buckets[solvedIdx]);
+            for (size_t i = 0; i < buckets.size(); ++i) {
+                if (!solved || i != solvedIdx) chainBuckets.push_back(buckets[i]);
+            }
+            const size_t drawnFrom = solved ? 1 : 0;  // First of the buckets bucketVar draws
+
             // Build totalWeight expression: w[0] + w[1] + ... + w[N-1]
             AstNodeExpr* totalWeightExprp = nullptr;
-            for (auto& bucket : buckets) {
+            for (size_t i = drawnFrom; i < chainBuckets.size(); ++i) {
+                const DistBucket& bucket = chainBuckets[i];
                 if (!totalWeightExprp) {
                     totalWeightExprp = bucket.weightExprp->cloneTreePure(false);
                 } else {
@@ -17445,8 +17601,9 @@ class SolverSmtLowering final : public V3SolverLowering {
             bucketVarp->isInternal(true);
             taskp->addDeclsp(bucketVarp);
 
-            // A single bucket is the unconditional default, reading no bucket, so it draws none
-            if (buckets.size() > 1) {
+            // A single bucket drawn is the unconditional default, reading no bucket, so it draws
+            // none
+            if (chainBuckets.size() - drawnFrom > 1) {
                 AstNodeExpr* drawp;
                 if (width == VL_QUADSIZE) {
                     drawp = newRandBelow(fl, sumBits, new AstVarRef{fl, totalVarp, VAccess::READ});
@@ -17463,16 +17620,49 @@ class SolverSmtLowering final : public V3SolverLowering {
             // Build cumulative sum expressions forward: cumSum[i] = w[0]+...+w[i]
             std::vector<AstNodeExpr*> cumSums;
             AstNodeExpr* runningSump = nullptr;
-            for (size_t i = 0; i < buckets.size(); ++i) {
+            for (size_t i = drawnFrom; i < chainBuckets.size(); ++i) {
                 if (!runningSump) {
-                    runningSump = buckets[i].weightExprp->cloneTreePure(false);
+                    runningSump = chainBuckets[i].weightExprp->cloneTreePure(false);
                 } else {
                     runningSump = new AstAdd{fl, runningSump,
-                                             buckets[i].weightExprp->cloneTreePure(false)};
+                                             chainBuckets[i].weightExprp->cloneTreePure(false)};
                     setWidth(runningSump);
                 }
                 cumSums.push_back(runningSump->cloneTreePure(true));
             }
+            // The condition of the solved bucket, if any (see newDistSolvedCondp), then of the
+            // bucket of each running sum but the last: the bucket drawn is not above the sum
+            AstNodeExpr* solvedCondp = nullptr;
+            if (solved) {
+                int tempNum = 0;
+                const auto newTempVar = [&](int varWidth) {
+                    AstVar* const varp = new AstVar{fl, VVarType::BLOCKTEMP,
+                                                    "__Vdist_solved" + cvtToStr(distId) + "_"
+                                                        + cvtToStr(tempNum++),
+                                                    taskp->findUInt64DType()};
+                    varp->dtypep(varp->findBitDType(varWidth, varWidth, VSigning::UNSIGNED));
+                    varp->noSubst(true);
+                    varp->lifetime(VLifetime::AUTOMATIC_EXPLICIT);
+                    varp->funcLocal(true);
+                    varp->isInternal(true);
+                    taskp->addDeclsp(varp);
+                    return varp;
+                };
+                solvedCondp = newDistSolvedCondp(distp, buckets[solvedIdx], totalVarp, width,
+                                                 addStmt, newTempVar);
+                V3Stats::addStatSum("Randomize, Dist ranges weighted by solved sizes", 1);
+            }
+            const auto newCondps = [&](const std::vector<AstNodeExpr*>& sumps) {
+                std::vector<AstNodeExpr*> condps;
+                if (solvedCondp) condps.push_back(solvedCondp->cloneTreePure(false));
+                for (size_t i = 0; i + 1 < sumps.size(); ++i) {
+                    AstNodeExpr* const condp
+                        = new AstLte{fl, new AstVarRef{fl, bucketVarp, VAccess::READ}, sumps[i]};
+                    condp->user1(true);
+                    condps.push_back(condp);
+                }
+                return condps;
+            };
 
             // IEEE 1800-2023 18.5.3 weighs a range by all its values, also those other
             // constraints exclude, so a picked value they exclude must not lose its range's
@@ -17486,8 +17676,8 @@ class SolverSmtLowering final : public V3SolverLowering {
                 std::vector<AstNodeExpr*> rangeCumSums(cumSums.size());
                 std::transform(cumSums.begin(), cumSums.end(), rangeCumSums.begin(),
                                [](AstNodeExpr* sump) { return sump->cloneTreePure(false); });
-                rangeChainp = buildWeightedBucketChain(distp, buckets, bucketVarp, rangeCumSums,
-                                                       false, softDist);
+                rangeChainp = buildWeightedBucketChain(distp, chainBuckets,
+                                                       newCondps(rangeCumSums), false, softDist);
                 pushDeletep(rangeCumSums.back());  // Unused, as the last of cumSums
                 rangeChainp = gateFrozenDist(rangeChainp, distp, randModeVarp);
             }
@@ -17503,9 +17693,9 @@ class SolverSmtLowering final : public V3SolverLowering {
                 taskp->addDeclsp(restVarp);
                 return restVarp;
             };
-            recordBucketPick(distp, buckets, bucketVarp, addStmt, newRestVar, setWidth);
-            AstNodeConstraintItem* chainp
-                = buildWeightedBucketChain(distp, buckets, bucketVarp, cumSums, true, softDist);
+            recordBucketPick(distp, chainBuckets, bucketVarp, addStmt, newRestVar, setWidth);
+            AstNodeConstraintItem* chainp = buildWeightedBucketChain(
+                distp, chainBuckets, newCondps(cumSums), true, softDist);
 
             chainp = gateFrozenDist(chainp, distp, randModeVarp);
 
@@ -17518,8 +17708,10 @@ class SolverSmtLowering final : public V3SolverLowering {
             if (rangeChainp) membershipp->addNextHere(rangeChainp);
 
             // Clean up nodes used only as clone templates (never inserted into tree)
+            if (solvedCondp) VL_DO_DANGLING(pushDeletep(solvedCondp), solvedCondp);
             for (auto& bucket : buckets) {
                 VL_DO_DANGLING(pushDeletep(bucket.weightExprp), bucket.weightExprp);
+                if (bucket.solvedSizep) pushDeletep(bucket.solvedSizep);
                 for (DistPiece& piece : bucket.pieces) deletePiece(piece);
             }
             VL_DO_DANGLING(pushDeletep(runningSump), runningSump);
