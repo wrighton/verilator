@@ -2285,6 +2285,7 @@ class AstTypeTable final : public AstNode {
     // @astgen op2 := rtmdDataTypesp : List[AstNodeRtmdDataType] // Data type descriptors
     // @astgen op3 := rtmdVarTypesp : List[AstRtmdVarType] // Var type descriptors
     //
+    // @astgen ptr := m_assocCursorp : Optional[AstCDType]
     // @astgen ptr := m_constraintRefp : Optional[AstConstraintRefDType]
     // @astgen ptr := m_emptyQueuep : Optional[AstEmptyQueueDType]
     // @astgen ptr := m_queueIndexp : Optional[AstQueueDType]
@@ -2308,6 +2309,7 @@ public:
                                      int widthMin, VSigning numeric);
     AstBasicDType* findCreateSameDType(AstBasicDType& node);
     AstBasicDType* findInsertSameDType(AstBasicDType* nodep);
+    AstCDType* findAssocCursorDType(FileLine* fl);
     AstConstraintRefDType* findConstraintRefDType(FileLine* fl);
     AstEmptyQueueDType* findEmptyQueueDType(FileLine* fl);
     AstQueueDType* findQueueIndexDType(FileLine* fl);
