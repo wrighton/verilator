@@ -469,7 +469,7 @@ public:
 class WidthVisitor final : public VNVisitor {
     // TYPES
     using PatVecMap = std::map<int, AstPatternItem*>;
-    using DTypeMap = std::map<const std::string, AstPatternItem*>;
+    using PatternTypeKeys = std::vector<AstPatternItem*>;  // Data type keys, in order
 
     // STATE
     V3UniqueNames m_enumTempNames;  // Captured enum expressions
@@ -9371,7 +9371,7 @@ class WidthVisitor final : public VNVisitor {
         // width the initial value appropriately.
         // The value of each member, by member index
         std::vector<AstPatternItem*> memberPatps(vdtypep->nMembers());
-        DTypeMap dtypemap;  // Store data_type: default_value
+        PatternTypeKeys typeKeyps;  // Data type keys
         {
             const AstMemberDType* memp = vdtypep->membersp();
             AstPatternItem* patp = nodep->itemsp();
@@ -9407,9 +9407,7 @@ class WidthVisitor final : public VNVisitor {
                         } else if (AstNodeDType* nodedtypep = VN_CAST(patp->keyp(), NodeDType)) {
                             // data_type: default_value
                             userIterate(nodedtypep, WidthVP{SELF, BOTH}.p());
-                            const string dtype = nodedtypep->dtypep()->prettyDTypeName(true);
-                            // Override stored default_value
-                            dtypemap[dtype] = patp;
+                            typeKeyps.push_back(patp);
                         } else {
                             // Undefined pattern
                             patp->keyp()->v3error(
@@ -9438,7 +9436,7 @@ class WidthVisitor final : public VNVisitor {
         }
         std::vector<PatternNetLeaf> netProof;
         bool proveNetPattern
-            = netPatternPinp && vdtypep->packed() && !defaultp && dtypemap.empty()
+            = netPatternPinp && vdtypep->packed() && !defaultp && typeKeyps.empty()
               && netPatternPinp->modVarp()->width() == vdtypep->width()
               && netPatternPinp->modVarp()->dtypep()->isFourstate() == vdtypep->isFourstate();
         if (proveNetPattern) {
@@ -9478,10 +9476,10 @@ class WidthVisitor final : public VNVisitor {
                     if (AstStructDType* const memp_nested_vdtypep
                         = VN_CAST(memp->virtRefDTypep(), StructDType)) {
                         newp = nestedvalueConcat_patternStruct(memp_nested_vdtypep, defaultp, newp,
-                                                               nodep, dtypemap);
+                                                               nodep, typeKeyps);
                     } else {
                         AstPatternItem* const patp
-                            = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
+                            = defaultPatp_patternStruct(nodep, memp, defaultp, typeKeyps);
                         newp = valueConcat_patternStruct(patp, newp, memp, nodep);
                         if (patp) VL_DO_DANGLING(pushDeletep(patp), patp);
                     }
@@ -9494,7 +9492,7 @@ class WidthVisitor final : public VNVisitor {
             for (AstMemberDType* const memp : vdtypep->memberspList()) {
                 AstPatternItem* patp = memberPatps[memp->index()];
                 if (!patp) {  // Default or default_type assignment
-                    patp = defaultPatp_patternStruct(nodep, memp, defaultp, dtypemap);
+                    patp = defaultPatp_patternStruct(nodep, memp, defaultp, typeKeyps);
                     if (!patp) {
                         AstNodeExpr* valuep
                             = SimulateVisitor::defaultOf(nodep->fileline(), memp->subDTypep());
@@ -9505,7 +9503,7 @@ class WidthVisitor final : public VNVisitor {
                         continue;
                     }
                     pushDeletep(patp);  // patp used below
-                    patp = defaultPatp_forDType(patp, memp->virtRefDTypep(), dtypemap);
+                    patp = defaultPatp_forDType(patp, memp->virtRefDTypep(), typeKeyps);
                     pushDeletep(patp);  // patp used below
                 }
                 AstNodeExpr* const valuep = patternMemberValueIterate(patp, memp);
@@ -9524,15 +9522,16 @@ class WidthVisitor final : public VNVisitor {
 
     AstNodeExpr* nestedvalueConcat_patternStruct(AstStructDType* memp_vdtypep,
                                                  AstPatternItem* defaultp, AstNodeExpr* newp,
-                                                 AstPattern* nodep, const DTypeMap& dtypemap) {
+                                                 AstPattern* nodep,
+                                                 const PatternTypeKeys& typeKeyps) {
         for (AstMemberDType* const memp_nestedp : memp_vdtypep->memberspList()) {
             if (AstStructDType* const memp_multinested_vdtypep
                 = VN_CAST(memp_nestedp->virtRefDTypep(), StructDType)) {
                 newp = nestedvalueConcat_patternStruct(memp_multinested_vdtypep, defaultp, newp,
-                                                       nodep, dtypemap);
+                                                       nodep, typeKeyps);
             } else {
                 AstPatternItem* const patp
-                    = defaultPatp_patternStruct(nodep, memp_nestedp, defaultp, dtypemap);
+                    = defaultPatp_patternStruct(nodep, memp_nestedp, defaultp, typeKeyps);
                 newp = valueConcat_patternStruct(patp, newp, memp_nestedp, nodep);
                 if (patp) VL_DO_DANGLING(pushDeletep(patp), patp);
             }
@@ -9541,12 +9540,11 @@ class WidthVisitor final : public VNVisitor {
     }
 
     AstPatternItem* defaultPatp_patternStruct(AstPattern* nodep, AstMemberDType* memp,
-                                              AstPatternItem* defaultp, const DTypeMap& dtypemap) {
-        const string memp_DType = memp->virtRefDTypep()->prettyDTypeName(true);
-        const auto it = dtypemap.find(memp_DType);
-        if (it != dtypemap.end()) {
+                                              AstPatternItem* defaultp,
+                                              const PatternTypeKeys& typeKeyps) {
+        if (AstPatternItem* const matchp = patternTypeKeyLastp(typeKeyps, memp->virtRefDTypep())) {
             // default_value for data_type
-            return it->second->cloneTree(false);
+            return matchp->cloneTree(false);
         }
         if (defaultp) {
             // default_value for any unmatched member yet
@@ -9581,7 +9579,7 @@ class WidthVisitor final : public VNVisitor {
     }
 
     AstPatternItem* defaultPatp_forDType(AstPatternItem* defaultp, AstNodeDType* elemDTypep,
-                                         const DTypeMap& dtypemap = DTypeMap{}) {
+                                         const PatternTypeKeys& typeKeyps = PatternTypeKeys{}) {
         AstNodeExpr* const valuep = defaultp->lhssp()->cloneTree(false);
         AstNodeDType* const elemDTypeSkipRefp = elemDTypep->skipRefp();
         const AstStructDType* const structp = VN_CAST(elemDTypeSkipRefp, StructDType);
@@ -9612,17 +9610,18 @@ class WidthVisitor final : public VNVisitor {
             = new AstPatternItem{defaultp->fileline(), valuep, nullptr, nullptr};
         nestedDefaultp->isDefault(true);
         // Propagate the outer 'data_type: value' entries into the nested aggregate
-        for (const auto& entry : dtypemap) nestedDefaultp->addNext(entry.second->cloneTree(false));
+        for (AstPatternItem* const patp : typeKeyps) {
+            nestedDefaultp->addNext(patp->cloneTree(false));
+        }
         AstPattern* const recursivePatternp = new AstPattern{defaultp->fileline(), nestedDefaultp};
         return new AstPatternItem{defaultp->fileline(), recursivePatternp, nullptr, nullptr};
     }
 
     // Return the value of a pattern default for elements of the given type, or nullptr if no
     // default. For aggregate elements, it applies to their elements (IEEE 1800-2023 10.9.1).
-    AstNodeExpr* patternDefaultValuep(AstPatternItem* defaultp, AstNodeDType* elemDTypep,
-                                      const DTypeMap& dtypemap = DTypeMap{}) {
+    AstNodeExpr* patternDefaultValuep(AstPatternItem* defaultp, AstNodeDType* elemDTypep) {
         if (!defaultp) return nullptr;
-        AstPatternItem* const elemDefaultp = defaultPatp_forDType(defaultp, elemDTypep, dtypemap);
+        AstPatternItem* const elemDefaultp = defaultPatp_forDType(defaultp, elemDTypep);
         AstNodeExpr* const valuep = patternMemberValueIterate(elemDefaultp, elemDTypep);
         VL_DO_DANGLING(pushDeletep(elemDefaultp), elemDefaultp);
         return valuep;
@@ -9648,6 +9647,15 @@ class WidthVisitor final : public VNVisitor {
             }
         }
         return typeKeyps;
+    }
+    // The last data type key matching the type (IEEE 1800-2023 6.22.1), or nullptr
+    static AstPatternItem* patternTypeKeyLastp(const std::vector<AstPatternItem*>& typeKeyps,
+                                               const AstNodeDType* dtypep) {
+        AstPatternItem* matchp = nullptr;
+        for (AstPatternItem* const patp : typeKeyps) {
+            if (VN_AS(patp->keyp(), NodeDType)->matchingDType(dtypep)) matchp = patp;
+        }
+        return matchp;
     }
     // Whether a data type key matches the type (IEEE 1800-2023 6.22.1), or an element or member
     // of it at any depth
@@ -9689,11 +9697,9 @@ class WidthVisitor final : public VNVisitor {
     // the default; else nullptr, as only the default applies (IEEE 1800-2023 10.9.1)
     AstPatternItem* patternUnkeyedItemp(const std::vector<AstPatternItem*>& typeKeyps,
                                         AstPatternItem* defaultp, const AstNodeDType* elemDTypep) {
-        AstPatternItem* matchp = nullptr;
-        for (AstPatternItem* const patp : typeKeyps) {
-            if (VN_AS(patp->keyp(), NodeDType)->matchingDType(elemDTypep)) matchp = patp;
+        if (AstPatternItem* const matchp = patternTypeKeyLastp(typeKeyps, elemDTypep)) {
+            return matchp->cloneTree(false);
         }
-        if (matchp) return matchp->cloneTree(false);
         if (!patternTypeKeyMatches(typeKeyps, elemDTypep)) return nullptr;
         AstPattern* const nestedp = new AstPattern{typeKeyps.front()->fileline(), nullptr};
         for (AstPatternItem* const patp : typeKeyps) nestedp->addItemsp(patp->cloneTree(false));
