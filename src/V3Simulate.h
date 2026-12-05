@@ -778,6 +778,9 @@ private:
     string toStringRecurse(AstNodeExpr* valuep) {
         // Return string representation of a value, or clearOptimizable
         if (const AstConst* const avaluep = VN_CAST(valuep, Const)) {
+            if (avaluep->num().isString()) {
+                return avaluep->num().displayed(valuep, "%p", VFormatAttr{VFormatAttr::STRING});
+            }
             return "'h"s + avaluep->num().displayed(valuep, "%0x");
         }
         if (const AstConsArray* const avaluep = VN_CAST(valuep, ConsArray)) {
