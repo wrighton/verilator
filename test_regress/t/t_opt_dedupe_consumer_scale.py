@@ -41,7 +41,7 @@ def gen(filename):
 
 gen(test.top_filename)
 
-test.compile(verilator_flags2=["--stats", "--no-debug-check"],
+test.compile(verilator_flags2=["--stats", "--no-debug-check", "--unlimited-stack"],
              make_main=False,
              verilator_make_gmake=False)
 
