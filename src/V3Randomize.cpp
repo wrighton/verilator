@@ -49,7 +49,6 @@
 #include "V3FileLine.h"
 #include "V3Global.h"
 #include "V3Graph.h"
-#include "V3LinkLValue.h"
 #include "V3MemberMap.h"
 #include "V3SolverBackend.h"
 #include "V3Stats.h"
@@ -5482,7 +5481,9 @@ class RandomizeVisitor final : public VNVisitor {
         if (AstMemberRef* const memberRefp = VN_CAST(exprp, MemberRef)) {
             AstMemberRef* const newMemberRefp = new AstMemberRef{
                 exprp->fileline(), memberRefp->fromp()->cloneTree(false), modeVarp};
-            V3LinkLValue::linkLValueSet(newMemberRefp, access);  // Not array indices
+            newMemberRefp->access(access);
+            // The handle leading to the mode array is only read
+            newMemberRefp->foreach([](AstVarRef* varrefp) { varrefp->access(VAccess::READ); });
             return newMemberRefp;
         }
         UASSERT_OBJ(VN_IS(exprp, VarRef), exprp, "Should be a VarRef");
