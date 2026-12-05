@@ -1153,6 +1153,16 @@ class VlRandomizerState VL_NOT_FINAL {
     std::vector<FastConstraint> m_rowGuards;  // See spread_row_guard
     std::vector<std::string> m_rowGuardNames;  // Of the selector array of each of m_rowGuards
     std::vector<FastConstraint> m_rowTargets;  // See spread_row_begin
+    // Of each array named, of each row by its first index, or of all its elements, -1, those a
+    // sum constrains, with the variable and its element or -1 the sum equals, if any, else an
+    // empty name (see spread_sum)
+    using SumKey = std::pair<std::string, int64_t>;
+    struct SumHint final {
+        SumKey total;  // The variable and its element or -1 the sum equals, if named
+        int width = 0;  // Of the sum, whose value wraps in it
+        bool isSigned = false;  // Whether the sum is signed
+    };
+    std::map<SumKey, SumHint> m_spreadSums;  // Ordered, the rows of each array together
     // The values the dists drew (see solveDist), by the solver term of each dist expression
     std::unordered_map<std::string, QData> m_distValues;
     // The constraints fast_range adds to the last of
@@ -1464,6 +1474,10 @@ class VlRandomizerState VL_NOT_FINAL {
         // (see RowTies), and whether it is the selector, else -1
         int row = -1;
         bool rowSelector = false;
+        // Of an element of the group of a sum (see spread_sum), the value it is tied to, drawn
+        // with the group's
+        bool targeted = false;
+        QData target = 0;
     };
     // Of the row chains of m_rowGuards (see spread_row_guard): the value each selector that is
     // a whole term is tied to, and the range each element of a row a branch it takes targets
@@ -1554,6 +1568,66 @@ class VlRandomizerState VL_NOT_FINAL {
     // true if the model current after it holds them, still to be read
     bool spreadTerms(VlRNG& rngr, VlSolverSession& sess, std::vector<PinTerm> terms,
                      const std::vector<std::string>* uniqueExprsp);
+    // A variable, and its element by its first index, or -1 for all of it
+    using VarRowKey = std::pair<const VlRandomVar*, int64_t>;
+    struct VarRowKeyHash final {
+        size_t operator()(const VarRowKey& key) const {
+            return std::hash<const VlRandomVar*>{}(key.first) ^ std::hash<int64_t>{}(key.second);
+        }
+    };
+    // Of spreadTerms, the terms of the group of a sum (see spread_sum)
+    struct SumGroup final {
+        const SumHint* hintp = nullptr;  // Its hint, see m_spreadSums
+        std::vector<PinTerm> terms;
+    };
+    // Of sumTotals, how a variable a group sums to is drawn: as the sum of count values of
+    // the elements' ranges, within those every group summing to it makes up, lo to hi
+    struct TotalDraw final {
+        size_t count;
+        FastTarget elems;
+        QData lo;
+        QData hi;
+    };
+    // Of totals (see sumTotals), the draw of the variable or element term, if a whole one
+    static const TotalDraw*
+    sumTotalOf(const std::unordered_map<VarRowKey, TotalDraw, VarRowKeyHash>& totals,
+               const PinTerm& term);
+    // A value of draw, within the ranges of ownp, if any, as the sum of values drawn of its
+    // elements' ranges, so as likely as the ways they make it up, if one of a few fits; else
+    // a uniform one
+    static QData drawTotal(VlRNG& rngr, const TotalDraw& draw, int width, const FastTarget* ownp);
+    // Whether the sum of hint of count values of ranges, of width bits and signed if isSigned,
+    // in the constraints' ordered coordinates, may wrap
+    static bool sumWraps(const FastRanges& ranges, bool isSigned, int width, size_t count,
+                         const SumHint& hint);
+    // Whether value is in ranges, sorted and disjoint
+    static bool inRanges(const FastRanges& ranges, QData value);
+    // Into partsr, count values in ranges, sorted and disjoint, totalling total, if such
+    // values make it up: of the excess over the lowest value, or past half its most of its
+    // complement over the values reflected, a uniform draw of all such, exact while count
+    // times that excess is small (see compositionMaxCells), else a uniform one of its
+    // compositions in the ranges' hull (stars and bars) that fits, if one of a few does; else
+    // one drawn part by part, not uniformly, each within what the others can still make up.
+    // Whether the parts drawn make up the total within the ranges, which those of ranges with
+    // holes drawn part by part may not
+    static bool drawComposition(VlRNG& rngr, const FastRanges& ranges, size_t count, QData total,
+                                std::vector<QData>& partsr);
+    // Into partsr, a draw of drawComposition, exactly: counting the ways each number of parts
+    // makes up each excess
+    static void drawCompositionExact(VlRNG& rngr, const FastRanges& ranges, size_t count,
+                                     QData excess, std::vector<QData>& partsr);
+    // Out of termsr, the whole elements of each group of a sum (see spread_sum), into groupsr,
+    // in the order of their first terms
+    void takeSumGroups(std::vector<PinTerm>& termsr, std::vector<SumGroup>& groupsr) const;
+    // Into totalsr, of the variable, or its element, each of groups sums to, its draw, where
+    // the sums cannot wrap
+    void sumTotals(const std::vector<SumGroup>& groups,
+                   std::unordered_map<VarRowKey, TotalDraw, VarRowKeyHash>& totalsr) const;
+    // The terms of groups, into termsr, each group's tied to a random composition, within the
+    // ranges their constraints against constants allow (see fastTargets), of the sum the
+    // solver's current model gives it; false if the reply asking for it is unusable
+    bool sumTargets(VlRNG& rngr, VlSolverSession& sess, const std::vector<SumGroup>& groups,
+                    std::vector<PinTerm>& termsr);
     // Find a random solution again in a fresh session, after spreading kept nothing
     void resolveFresh(VlRNG& rngr, VlSolverSession& sess,
                       const std::vector<std::string>& uniqueExprs, uint64_t limit);
@@ -1720,6 +1794,19 @@ public:
             / (sizeof(T_Row) / count));
         target.count = count;
         m_fastLast = FastLast::ROW_TARGET;
+    }
+    /// Mark the elements of the array named name, all of them if whole, else those of its row
+    /// 'row' (by its first index), as constrained by their sum, of sumWidth bits and signed if
+    /// sumSigned, equal to an expression: spreading ties them to a random composition of the
+    /// sum they have in the solution (see spreadTerms). The expression is the unsigned rand
+    /// variable named totalName, if not empty: all of it if totalWhole, else its element
+    /// totalRow, which spreading ties to a value the elements make up.
+    void spread_sum(const std::string& name, bool whole, IData row, const std::string& totalName,
+                    bool totalWhole, IData totalRow, IData sumWidth, bool sumSigned) {
+        m_spreadSums.emplace(
+            std::make_pair(name, whole ? -1 : static_cast<int64_t>(row)),
+            SumHint{std::make_pair(totalName, totalWhole ? -1 : static_cast<int64_t>(totalRow)),
+                    static_cast<int>(sumWidth), sumSigned});
     }
     /// Add an interval, its weight and the weight's scale to the current constraint.
     void fast_range(QData lo, QData hi, QData weight, QData scale) {
@@ -3123,6 +3210,7 @@ public:
     VL_RANDOMIZER_FORWARD(spread_held)
     VL_RANDOMIZER_FORWARD(spread_row_begin)
     VL_RANDOMIZER_FORWARD(spread_row_guard)
+    VL_RANDOMIZER_FORWARD(spread_sum)
     VL_RANDOMIZER_FORWARD(table_begin)
     VL_RANDOMIZER_FORWARD(table_end)
     VL_RANDOMIZER_FORWARD(table_entry)
