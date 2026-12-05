@@ -488,9 +488,16 @@ class InstStatic final {
             return consp;
         }
         if (VN_IS(dtypep, UnionDType)) {
-            pinp->v3warn(E_UNSUPPORTED,
-                         "Unsupported: `unconnected_drive of input with unpacked union type: "
-                             << pinp->modVarp()->prettyNameQ());
+            if (dtypep == pinp->modVarp()->dtypep()->skipRefp()) {
+                pinp->v3warn(E_UNSUPPORTED,
+                             "Unsupported: `unconnected_drive of input with unpacked union type: "
+                                 << pinp->modVarp()->prettyNameQ());
+            } else {
+                pinp->v3warn(
+                    E_UNSUPPORTED,
+                    "Unsupported: `unconnected_drive of input containing an unpacked union: "
+                        << pinp->modVarp()->prettyNameQ());
+            }
         } else {
             pinp->v3error("Unconnected input port "
                           << pinp->modVarp()->prettyNameQ()
