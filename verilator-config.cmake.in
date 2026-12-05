@@ -281,8 +281,9 @@ endfunction()
 # external symbols the objects OBJECTS define, but those of the sources SKIP names, those the
 # object and archive files LINKS names define, of an archive made by --lib-create only those its
 # lib<name>.dynamic.list names, and those the lists LIBLISTS of the library targets made by
-# --lib-create name, then "};". The file ARGS sets OBJECTS, LINKS, SKIP and LIBLISTS, which
-# for a large model would not fit in a command argument.
+# --lib-create name, then "};"; and RSP, the linker options that link in the functions the lists
+# name, as of a DPI export in its own member of an archive. The file ARGS sets OBJECTS, LINKS,
+# SKIP and LIBLISTS, which for a large model would not fit in a command argument.
 set(_VERILATOR_DYNAMIC_SCRIPT
     [=[
 cmake_minimum_required(VERSION 3.19)
@@ -310,10 +311,12 @@ function(_verilator_dynamic_lib_list FILE)
     string(REGEX REPLACE "^{[ \t\r]*\n" "" VLIBSYMBOLS "${VLIBSYMBOLS}")
     string(REGEX REPLACE "};[ \t\r\n]*$" "" VLIBSYMBOLS "${VLIBSYMBOLS}")
     set(VLIST "${VLIST}${VLIBSYMBOLS}" PARENT_SCOPE)
+    set(VNAMED "${VNAMED}${VLIBSYMBOLS}" PARENT_SCOPE)
 endfunction()
 include("${ARGS}")
 file(READ "${LIST}" VLIST)
 string(REGEX REPLACE "};[ \t\r\n]*$" "" VLIST "${VLIST}")
+set(VNAMED "${VLIST}")
 foreach(VOBJ ${OBJECTS})
     get_filename_component(VNAME "${VOBJ}" NAME)
     string(REGEX REPLACE "\\.(o|obj)$" "" VNAME "${VNAME}")
@@ -338,6 +341,14 @@ foreach(VLIBLIST ${LIBLISTS})
 endforeach()
 string(APPEND VLIST "};\n")
 file(WRITE "${OUTPUT}" "${VLIST}")
+set(VUNDEFINED "")
+string(REGEX MATCHALL "[A-Za-z_][A-Za-z0-9_]*;" VNAMES "${VNAMED}")
+foreach(VNAME ${VNAMES})
+    if(NOT VNAME STREQUAL "")
+        string(APPEND VUNDEFINED "--undefined=${VNAME}\n")
+    endif()
+endforeach()
+file(WRITE "${RSP}" "${VUNDEFINED}")
 ]=]
 )
 
@@ -864,6 +875,9 @@ function(verilate TARGET)
                 set(VERILATE_DYNAMIC_EXE_LIST
                     "${VDIR}/${VERILATE_PREFIX}__dynamic_exe${VERILATE_DYNAMIC_CONFIG}.list"
                 )
+                set(VERILATE_DYNAMIC_EXE_RSP
+                    "${VDIR}/${VERILATE_PREFIX}__dynamic_exe${VERILATE_DYNAMIC_CONFIG}.rsp"
+                )
                 set(VERILATE_DYNAMIC_EXE_ARGS
                     "${VDIR}/${VERILATE_PREFIX}__dynamic_exe${VERILATE_DYNAMIC_CONFIG}.cmake"
                 )
@@ -932,6 +946,7 @@ function(verilate TARGET)
                             ${CMAKE_COMMAND} "-DNM=${CMAKE_NM}"
                             "-DLIST=${VERILATE_DYNAMIC_LIST}"
                             "-DOUTPUT=${VERILATE_DYNAMIC_EXE_LIST}"
+                            "-DRSP=${VERILATE_DYNAMIC_EXE_RSP}"
                             "-DARGS=${VERILATE_DYNAMIC_EXE_ARGS}" -P
                             "${VERILATE_DYNAMIC_SCRIPT}"
                         VERBATIM
@@ -940,6 +955,7 @@ function(verilate TARGET)
                         ${TARGET}
                         PRIVATE
                             "LINKER:--dynamic-list=${VERILATE_DYNAMIC_EXE_LIST}"
+                            "LINKER:@${VERILATE_DYNAMIC_EXE_RSP}"
                     )
                 endif()
                 set_property(
