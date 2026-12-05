@@ -381,8 +381,10 @@ void orderSequentially(AstCFunc* funcp, ProcessList& procList) {
 // from kept ports, where the driver is the sole one and can be read at any time
 
 class KeptPortDriversVisitor final : public VNVisitorConst {
+    // NODE STATE
+    //  AstVarScope::user1()  -> int.  Number of writes, while constructing
+
     // STATE
-    std::unordered_map<const AstVarScope*, size_t> m_writes;  // Number of writes of variables
     // Continuous assignments of a whole variable from a plain value, in netlist order
     std::vector<std::pair<const AstVarScope*, AstNodeExpr*>> m_assigns;
     std::unordered_map<const AstVarScope*, AstNodeExpr*> m_drivers;  // Owned copies of drivers
@@ -416,19 +418,19 @@ class KeptPortDriversVisitor final : public VNVisitorConst {
         iterateChildrenConst(nodep);
     }
     void visit(AstNodeVarRef* nodep) override {
-        if (nodep->access().isWriteOrRW()) ++m_writes[nodep->varScopep()];
+        if (nodep->access().isWriteOrRW()) nodep->varScopep()->user1Inc();
     }
     void visit(AstNode* nodep) override { iterateChildrenConst(nodep); }
 
 public:
     // CONSTRUCTORS
     explicit KeptPortDriversVisitor(AstNetlist* netlistp) {
+        const VNUser1InUse user1InUse;
         iterateConst(netlistp);
         // The variables with a sole driver, and the ones reading each of them
         std::unordered_set<const AstVarScope*> sole;
         for (const std::pair<const AstVarScope*, AstNodeExpr*>& assign : m_assigns) {
-            const auto it = m_writes.find(assign.first);
-            if (it != m_writes.end() && it->second == 1) sole.emplace(assign.first);
+            if (assign.first->user1() == 1) sole.emplace(assign.first);
         }
         std::unordered_map<const AstVarScope*, std::vector<const AstVarScope*>> readers;
         std::vector<const AstVarScope*> pending;  // Used, readers not yet visited
