@@ -221,6 +221,7 @@
 #include "V3VNUserAllocator.h"
 
 #include <set>
+#include <unordered_map>
 #include <unordered_set>
 
 VL_DEFINE_DEBUG_FUNCTIONS;
@@ -252,7 +253,8 @@ protected:
     class Vertex VL_NOT_FINAL : public V3GraphVertex {
         VL_RTTI_IMPL(Vertex, V3GraphVertex)
     public:
-        std::unordered_set<const AstNodeStmt*> m_nbaps;  // The NBAs it may execute
+        std::unordered_set<const AstNodeStmt*> m_nbaps;  // The NBAs in its own code
+        bool m_mayNba = false;  // May execute an NBA, its own or of a function it reaches
 
     protected:
         explicit Vertex(V3Graph* graphp)
@@ -482,6 +484,8 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
 
     // Calls of all DPI exports, made by context DPI imports
     CallVertex* const m_dpiExportCallVtxp = new CallVertex{&m_state.graph, nullptr};
+    // The vertex of each list of functions a call may call, if more than one, see dispatchVtxp
+    std::unordered_map<const std::vector<AstCFunc*>*, FuncVertex*> m_dispatchVtxps;
 
     // STATE - for current visit position (use VL_RESTORER)
     AstScope* m_scopep = nullptr;  // Current scope
@@ -504,6 +508,23 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     }
     void addEdge(CallVertex* fromp, FuncVertex* top) {
         new V3GraphEdge{&m_state.graph, fromp, top, 1};
+    }
+
+    // The vertex of a function without code calling all of the given functions a dynamically
+    // dispatched call may call, made once. Each call calls it, not every function, as a call of
+    // a method overridden in many classes from many places would otherwise give an edge for
+    // each place and each class. What reaches a function and a call is the same: a function
+    // gets the kinds of logic of every call that may call it, and a call the NBAs of every
+    // function it may call.
+    FuncVertex* dispatchVtxp(const std::vector<AstCFunc*>& cfuncps) {
+        FuncVertex*& vtxpr = m_dispatchVtxps[&cfuncps];
+        if (!vtxpr) {
+            vtxpr = new FuncVertex{&m_state.graph};
+            CallVertex* const callVtxp = new CallVertex{&m_state.graph, nullptr};
+            addEdge(vtxpr, callVtxp);
+            for (AstCFunc* const cfuncp : cfuncps) addEdge(callVtxp, funcVtxp(cfuncp));
+        }
+        return vtxpr;
     }
 
     // The expression identifying the target of the LValue expression 'lhsp'
@@ -660,10 +681,10 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
         UASSERT_OBJ(m_vtxp, nodep, "Call not in a process or function");
         CallVertex* const callVtxp = new CallVertex{&m_state.graph, nodep};
         addEdge(m_vtxp, callVtxp);
-        // Add edges to all functions that may be called, including through virtual calls
-        for (AstCFunc* const cfuncp : m_callTargetsp->getTargets(nodep)) {
-            addEdge(callVtxp, funcVtxp(cfuncp));
-        }
+        // Add an edge to the function called, or for a virtual call, which may call any of
+        // several functions, to the vertex calling all of them
+        const std::vector<AstCFunc*>& cfuncps = m_callTargetsp->getTargets(nodep);
+        addEdge(callVtxp, cfuncps.size() == 1 ? funcVtxp(cfuncps.front()) : dispatchVtxp(cfuncps));
     }
 
     void visit(AstAssignDly* nodep) override {
@@ -708,6 +729,13 @@ class DelayedRecord final : public VNVisitorConst, public DelayedBase {
     DelayedRecord(State& state, AstNetlist* netlistp)
         : DelayedBase{state} {
         iterateConst(netlistp);
+        if (v3Global.opt.stats()) {
+            size_t nEdges = 0;
+            for (const V3GraphVertex& vtx : m_state.graph.vertices()) {
+                nEdges += vtx.outEdges().size();
+            }
+            V3Stats::addStat("NBA, call graph edges", nEdges);
+        }
     }
 
 public:
@@ -718,27 +746,49 @@ public:
 // Decide how to convert the NBAs, analysing all the recorded info
 
 class DelayedAnalysis final : public DelayedBase {
+    // STATE
+    size_t m_statPropagationSteps = 0;  // Edges followed propagating NBAs, for complexity
+
     // METHODS
 
-    // Propagate the reachable NBAs up the graph: a caller may execute those of its callees
+    // Propagate up the graph whether NBAs are reachable: a caller may execute those of its
+    // callees. Only whether any are is propagated, as each of many calls may reach many; the
+    // NBAs of a call are gathered when reported, see reachableNbas.
     void propagateNbas() {
-        std::vector<std::pair<const Vertex*, const AstNodeStmt*>> workList;
-        for (const V3GraphVertex& vtx : m_state.graph.vertices()) {
-            const Vertex* const vtxp = vtx.as<Vertex>();
-            for (const AstNodeStmt* const nbap : vtxp->m_nbaps) {
-                workList.emplace_back(vtxp, nbap);
-            }
+        std::vector<Vertex*> workList;
+        for (V3GraphVertex& vtx : m_state.graph.vertices()) {
+            Vertex* const vtxp = vtx.as<Vertex>();
+            if (vtxp->m_nbaps.empty()) continue;
+            vtxp->m_mayNba = true;
+            workList.push_back(vtxp);
         }
         while (!workList.empty()) {
-            const auto& item = workList.back();
-            const Vertex* const vtxp = item.first;
-            const AstNodeStmt* const nbap = item.second;
+            const Vertex* const vtxp = workList.back();
             workList.pop_back();
             for (const V3GraphEdge& edge : vtxp->inEdges()) {
+                ++m_statPropagationSteps;
                 Vertex* const callerp = edge.fromp()->as<Vertex>();
-                if (callerp->m_nbaps.insert(nbap).second) workList.emplace_back(callerp, nbap);
+                if (callerp->m_mayNba) continue;
+                callerp->m_mayNba = true;
+                workList.push_back(callerp);
             }
         }
+    }
+
+    // The NBAs the given call may execute: those of the functions it reaches
+    static std::vector<const AstNodeStmt*> reachableNbas(const CallVertex* callVtxp) {
+        std::vector<const AstNodeStmt*> nbaps;
+        std::unordered_set<const V3GraphVertex*> visited{callVtxp};
+        std::vector<const V3GraphVertex*> stack{callVtxp};
+        while (!stack.empty()) {
+            const Vertex* const vtxp = stack.back()->as<Vertex>();
+            stack.pop_back();
+            nbaps.insert(nbaps.end(), vtxp->m_nbaps.begin(), vtxp->m_nbaps.end());
+            for (const V3GraphEdge& edge : vtxp->outEdges()) {
+                if (visited.insert(edge.top()).second) stack.push_back(edge.top());
+            }
+        }
+        return nbaps;
     }
 
     // Propagate the kind of logic that can reach a function, down the graph
@@ -798,11 +848,10 @@ class DelayedAnalysis final : public DelayedBase {
 
             for (const V3GraphEdge& edge : procVtxp->outEdges()) {
                 const CallVertex* const callVtxp = edge.top()->as<CallVertex>();
-                if (callVtxp->m_nbaps.empty()) continue;
+                if (!callVtxp->m_mayNba) continue;
 
                 // Report all NBAs the call may execute, in source order
-                std::vector<const AstNodeStmt*> nbaps{callVtxp->m_nbaps.begin(),
-                                                      callVtxp->m_nbaps.end()};
+                std::vector<const AstNodeStmt*> nbaps = reachableNbas(callVtxp);
                 std::sort(nbaps.begin(), nbaps.end(), [](const AstNode* ap, const AstNode* bp) {
                     return ap->fileline()->operatorCompare(*bp->fileline()) < 0;
                 });
@@ -1142,6 +1191,9 @@ class DelayedAnalysis final : public DelayedBase {
     }
 
 public:
+    ~DelayedAnalysis() {
+        V3Stats::addStat("NBA, call graph propagation steps", m_statPropagationSteps);
+    }
     static void apply(State& state) { DelayedAnalysis{state}; }
 };
 
@@ -1892,7 +1944,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
             if (!procVtxp || !procVtxp->m_clocked) continue;
             for (const V3GraphEdge& edge : procVtxp->outEdges()) {
                 const CallVertex* const callVtxp = edge.top()->as<CallVertex>();
-                if (callVtxp->m_nbaps.empty()) continue;
+                if (!callVtxp->m_mayNba) continue;
                 callVtxp->m_callp->setMayEnqueueGlobalNBA();
                 addGlobalNbaCommitSensitivity(procVtxp->m_senTreep);
             }
@@ -1904,7 +1956,7 @@ class DelayedRewrite final : public VNDeleter, public DelayedBase {
             if (!codeVtxp || !codeVtxp->m_reactive || codeVtxp->is<FuncVertex>()) continue;
             for (const V3GraphEdge& edge : codeVtxp->outEdges()) {
                 const CallVertex* const callVtxp = edge.top()->as<CallVertex>();
-                if (!callVtxp->m_nbaps.empty()) callVtxp->m_callp->setMayEnqueueGlobalNBA();
+                if (callVtxp->m_mayNba) callVtxp->m_callp->setMayEnqueueGlobalNBA();
             }
         }
 
