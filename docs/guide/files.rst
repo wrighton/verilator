@@ -156,6 +156,10 @@ After running Make, the C++ compiler may produce the following:
      - Intermediate objects
    - - *{prefix}*\
      - Final executable (from --exe)
+   - - *{prefix}*\ __dynamic_exe.list
+     - Linker list of the symbols the executable exports (from --exe --vpi)
+   - - *{prefix}*\ __dynamic_exe.rsp
+     - Linker options linking in the DPI exports (from --exe --vpi)
    - - lib\ *{prefix}*.a
      - Final archive (default lib mode)
    - - libverilated.a
