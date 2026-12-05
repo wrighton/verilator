@@ -682,6 +682,9 @@ class VlRandomizerState VL_NOT_FINAL {
     // MEMBERS
     std::vector<std::string> m_constraints;  // Solver-dependent hard constraints
     std::vector<std::string> m_freshVars;  // Solver constants of fresh_const()
+    // Of each random scalar a hard constraint holds below a bound, by its storage, the fewest
+    // bits the bounds leave it, see upper_bound()
+    std::unordered_map<const void*, int> m_upperBits;
     // A read, through a non-rand class handle, of a constraint of an object that may be
     // merged into another's randomizer, see candidate()
     struct Candidate final {
@@ -1381,7 +1384,11 @@ class VlRandomizerState VL_NOT_FINAL {
     void addAliasExprs(std::vector<std::string>& exprsr) const;
     static std::string aliasExpr(const std::string& name, const std::string& otherName);
     void emitDefines(std::ostream& os) const;
-    void emitDeclares(std::ostream& os, bool pinCurrent) const;
+    // Of upper_bound(), of the variable at datap
+    void upperBound(const void* datap, int bits);
+    // Declares the variables, each, unless whole, as wide as an upper bound leaves it (see
+    // upper_bound)
+    void emitDeclares(std::ostream& os, bool pinCurrent, bool whole = false) const;
     void emitKeySets(std::ostream& os) const;  // Associative array reads, see key_set()
     void emitChainDefines(std::ostream& os) const;
     void emitAsserts(std::ostream& os, const std::vector<std::string>& extras, bool named) const;
@@ -2667,6 +2674,13 @@ public:
                    uint32_t column = 0);
     // name is kept without copying until clearConstraints(), like hard()'s varNames, so it
     // must live that long (the generated code passes literals)
+    // A hard constraint of this solve holds random scalar 'var' below 2^bits, so it is declared
+    // with as many bits, zero-extended to its width (see emitDeclares): the solver then works
+    // on that many, which is all the values it can take
+    template <typename T>
+    void upper_bound(T& var, int bits) {
+        upperBound(&var, bits);
+    }
     void pin_var(const char* name, int width, uint64_t value) {
         std::string constraint = "(__Vbv (= "s + name + " (_ bv" + std::to_string(value) + " "
                                  + std::to_string(width) + ")))";
@@ -3285,6 +3299,7 @@ public:
     VL_RANDOMIZER_FORWARD(updateMembers)
     VL_RANDOMIZER_FORWARD(update_arr_table)
     VL_RANDOMIZER_FORWARD(update_struct_arr)
+    VL_RANDOMIZER_FORWARD(upper_bound)
     VL_RANDOMIZER_FORWARD(warn_ignored)
 #undef VL_RANDOMIZER_FORWARD
 };
