@@ -1,61 +1,56 @@
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:10:38: Unsupported: tolerance range in a self-determined context
-   10 |   constraint c_unique {unique {x, y, [2 +/- 1]};}
-      |                                      ^
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:16:27: Unsupported: tolerance range mixing real and integral types.
+   16 |   constraint c_r {r dist {[2 +/- 1] :/ 1};}
+      |                           ^
                     ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:33:19: Unsupported: tolerance range with side effects
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:17:27: Unsupported: tolerance range mixing real and integral types.
+   17 |   constraint c_i {i dist {[2.0 +/- 1.0] :/ 1};}
+      |                           ^
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:37:19: Unsupported: tolerance range with side effects.
                                                           : ... note: In instance 't'
-   33 |     if (3 inside {[f() +/- 2]}) $stop;
+   37 |     b = 3 inside {[f() +/- 2]};
       |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:34:19: Unsupported: tolerance range with side effects
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:39:19: Unsupported: tolerance range with side effects.
                                                           : ... note: In instance 't'
-   34 |     if (3 inside {[$urandom +/- 1]}) $stop;
+   39 |     b = 3 inside {[$urandom +/- 1]};
       |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:35:19: Unsupported: tolerance range with side effects
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:41:20: Unsupported: tolerance range mixing real and integral types.
                                                           : ... note: In instance 't'
-   35 |     if (3 inside {[2 +/- g()]}) $stop;
-      |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:37:20: Unsupported: tolerance range mixing real and integral types
-                                                          : ... note: In instance 't'
-   37 |     if (rr inside {[64'sd2 +/- 64'sd0]}) $stop;
+   41 |     b = rr inside {[64'sd2 +/- 64'sd0]};
       |                    ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:39:20: Unsupported: tolerance range with a signed center and a possibly negative bound compared unsigned
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:43:20: Unsupported: tolerance range with a signed center and a possibly negative bound compared unsigned.
                                                           : ... note: In instance 't'
-   39 |     if (a8 inside {[2 +/- 4]}) $stop;
+   43 |     b = a8 inside {[2 +/- 4]};
       |                    ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:40:19: Unsupported: tolerance range center narrower than the compared value
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:45:19: Unsupported: tolerance range center narrower than the compared value.
                                                           : ... note: In instance 't'
-   40 |     if (i inside {[a8 +/- 3]}) $stop;
+   45 |     b = i inside {[a8 +/- 3]};
       |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:42:20: Unsupported: tolerance range center narrower than the compared value
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:47:20: Unsupported: tolerance range center narrower than the compared value.
                                                           : ... note: In instance 't'
-   42 |     if (a8 inside {[a8 +/- 3], 1000}) $stop;
+   47 |     b = a8 inside {[a8 +/- 3], 1000};
       |                    ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:43:19: Unsupported: tolerance range mixing real and integral types
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:49:19: Unsupported: tolerance range mixing real and integral types.
                                                           : ... note: In instance 't'
-   43 |     if (r inside {[2 +/- 1]}) $stop;
+   49 |     b = r inside {[2 +/- 1]};
       |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:44:19: Unsupported: tolerance range mixing real and integral types
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:51:19: Unsupported: tolerance range mixing real and integral types.
                                                           : ... note: In instance 't'
-   44 |     if (i inside {[2.0 +/- 1]}) $stop;
+   51 |     b = i inside {[2.0 +/- 1]};
       |                   ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:46:22: Unsupported: tolerance range with side effects
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:53:22: Unsupported: tolerance range with side effects.
                                                           : ... note: In instance 't'
-   46 |     if (z inside {3, [f() +/- 1]}) $stop;
+   53 |     b = z inside {3, [f() +/- 1]};
       |                      ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:47:17: Unsupported: tolerance range with side effects
-                                                          : ... note: In instance 't'
-   47 |     if (z dist {[2 +/- f()] := 1}) $stop;
-      |                 ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:49:7: Unsupported: tolerance range mixing real and integral types
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:56:7: Unsupported: tolerance range mixing real and integral types.
                                                          : ... note: In instance 't'
-   49 |       [10.0 +/- 2.0]: $stop;
+   56 |       [10.0 +/- 2.0]: $stop;
       |       ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:53:7: Unsupported: tolerance range in real case inside
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:60:7: Unsupported: tolerance range in real case inside.
                                                          : ... note: In instance 't'
-   53 |       [r +/- 2.0]: $stop;
+   60 |       [r +/- 2.0]: $stop;
       |       ^
-%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:57:12: Unsupported: tolerance range in real case inside
+%Error-UNSUPPORTED: t/t_inside_tolerance_ctx_unsup.v:64:12: Unsupported: tolerance range in real case inside.
                                                           : ... note: In instance 't'
-   57 |       7.5, [0.0 +/- 0.5]: $stop;
+   64 |       7.5, [0.0 +/- 0.5]: $stop;
       |            ^
 %Error: Exiting due to
