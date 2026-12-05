@@ -10,6 +10,14 @@
 `define checks(gotv,expv) do if ((gotv) != (expv)) begin $write("%%Error: %s:%0d:  got='%s' exp='%s'\n", `__FILE__,`__LINE__, (gotv), (expv)); `stop; end while(0);
 // verilog_format: on
 
+class Filler #(type T = int);
+  static function int fill();
+    T q;
+    q = '{1, 2, 3, 4, 5, 6, 7, 8};
+    return q.size();
+  endfunction
+endclass
+
 class Base;
 endclass
 
@@ -202,6 +210,23 @@ module t;
       bq.delete();
       bq = dq[0:2];  // From a temporary
       `checkd(bq.size(), 2);
+    end
+
+    // Type parameters differing only in the queue bound
+    begin
+      typedef int qa_t[$:TWO + 1];
+      typedef int qb_t[$:TWO * 3];
+      typedef int qz_t[$:0];
+      typedef int qu_t[$];
+      int sa, sb, sz, su;
+      sa = Filler#(qa_t)::fill();
+      sb = Filler#(qb_t)::fill();
+      sz = Filler#(qz_t)::fill();
+      su = Filler#(qu_t)::fill();
+      `checkd(sa, 4);
+      `checkd(sb, 7);
+      `checkd(sz, 1);
+      `checkd(su, 8);
     end
 
     begin
