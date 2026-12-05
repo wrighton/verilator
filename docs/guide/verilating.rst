@@ -197,6 +197,14 @@ write in :file:`{prefix}_hier.mk`. This initial run internally invokes
 other *N* + 1 runs, so you don't have to care about these *N* + 1 times of
 run. The additional *N* is the Verilator run for each hierarchical block.
 
+With :vlopt:`--vpi` or :vlopt:`--lib-create`, the top module's run also
+reads the :file:`lib{name}.dynamic.list` file each hierarchy block's run
+writes, from :file:`V{name}` under its own output directory, where
+:vlopt:`--make gmake` places the output files of the block's run. The
+manifest of :vlopt:`--make json` lists these files under the top module's
+directory as its ``needed_inputs``; a build system that runs the top module
+in another output directory must put them at the same place relative to it.
+
 If ::vlopt:`-j {jobs} <-j>` option is specified, Verilation for hierarchy
 blocks runs in parallel.
 

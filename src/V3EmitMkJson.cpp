@@ -19,6 +19,7 @@
 #include "V3EmitMkJson.h"
 
 #include "V3EmitCBase.h"
+#include "V3EmitMk.h"
 #include "V3HierBlock.h"
 #include "V3Os.h"
 
@@ -156,9 +157,16 @@ class V3EmitMkJsonEmitter final {
                 // "subodule" list we are creating here with one that doesn't have "submodule".
                 // Good luck debugging, suggest 'message(${MANIFEST})' in verilated-config.cmake.
                 std::vector<std::string> sources;
+                // The export lists the top's run reads, see V3EmitMk::emitDynamicList
+                std::vector<std::string> neededInputs;
                 for (const V3GraphVertex& vtx : graphp->vertices()) {
                     const V3HierBlock* const blockp = vtx.as<V3HierBlock>();
                     sources.emplace_back(makeDir + "/" + blockp->hierWrapperFilename(true));
+                    if (V3EmitMk::dynamicListOn()) {
+                        neededInputs.emplace_back(
+                            makeDir + "/"
+                            + blockp->hierSomeFilename(true, "lib", ".dynamic.list"));
+                    }
                 }
 
                 for (const string& fname : V3HierGraph::sourceFiles()) {
@@ -171,6 +179,7 @@ class V3EmitMkJsonEmitter final {
                     .put("top", v3Global.rootp()->topModulep()->name())
                     .put("directory", makeDir)
                     .putList("sources", sources)
+                    .putList("needed_inputs", neededInputs)
                     .put("verilator_args", V3Os::filenameSlashPath(V3Os::filenameAbsolutePath(
                                                graphp->topCommandArgsFilename(true))))
                     .end();
