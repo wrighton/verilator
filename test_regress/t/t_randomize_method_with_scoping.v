@@ -293,9 +293,28 @@ class ScopeDerived extends ScopeBase;
   endfunction
 endclass
 
+// Names declared inside the constraint block take precedence over members of the target
+class WithScope;
+  rand bit [6:0] x;
+  rand bit [3:0] a[4];
+  int k = 1;
+  int item = 9;
+  bit [6:0] tbl[4] = '{1, 2, 3, 4};
+  function void doit();
+    int ok;
+    ok = randomize() with { foreach (tbl[k]) x != tbl[k]; x inside {[1:5]}; };
+    `checkd(ok, 1);
+    `checkd(x, 5);
+    ok = randomize() with { foreach (tbl[k]) int'(x) != this.k; x inside {[1:2]}; };
+    `checkd(ok, 1);
+    `checkd(x, 2);
+  endfunction
+endclass
+
 module t;
   SubC obj = new;
   LocalExt lext = new;
+  WithScope wscope = new;
   sub_v u ();
 
   // A hierarchical reference after 'local::', in a task
@@ -366,6 +385,21 @@ module t;
     `checkd(sown.r, 11);
     `checkd(sderived.doit(), 6);
     `checkd(sderived.other(sown_base), 33);
+    wscope.doit();
+    ok = wscope.randomize() with { foreach (tbl[k]) x != tbl[k]; x inside {[1:5]}; };
+    `checkd(ok, 1);
+    `checkd(wscope.x, 5);
+    ok = wscope.randomize() with { foreach (a[k]) a[k] == 4'(k + 3); };
+    `checkd(ok, 1);
+    `checkd(wscope.a[0], 3);
+    `checkd(wscope.a[3], 6);
+    `checkd(wscope.k, 1);
+    ok = wscope.randomize() with { x == tbl.sum() with (item); };
+    `checkd(ok, 1);
+    `checkd(wscope.x, 10);
+    ok = wscope.randomize() with { foreach (tbl[k]) int'(x) != this.k; x inside {[1:2]}; };
+    `checkd(ok, 1);
+    `checkd(wscope.x, 2);
     $write("*-* All Finished *-*\n");
     $finish;
   end
