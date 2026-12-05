@@ -1485,9 +1485,49 @@ class TristateForcedInputVisitor final : public VNVisitorConst {
             [&](const AstNodeVarRef* refp) { m_pulledps.emplace(refp->varp()); });
     }
     void visit(AstVar* nodep) override {
+        visitVar(nodep);
+        iterateChildrenConst(nodep);
+    }
+    void visitVar(const AstVar* nodep) {
         if (nodep->isPullup() || nodep->isPulldown()) m_pulledps.emplace(nodep);
         if (nodep->isIO()) m_portModps.emplace(nodep, m_modp);
-        iterateChildrenConst(nodep);
+    }
+    // A class has no net, port, instance or continuous assignment. So unless it has a force or
+    // release, only its ports, of its functions and tasks, and its writes of inout variables or
+    // of variables other than its members and locals concern the analyses: visited in the same
+    // order, found in one walk, not by visiting all of the class.
+    void visit(AstClass* nodep) override {
+        std::vector<AstNode*> nodeps;
+        const bool other = nodep->exists([&](AstNode* np) {
+            if (VN_IS(np, AssignForce) || VN_IS(np, Release) || VN_IS(np, AssignW)
+                || VN_IS(np, Cell) || VN_IS(np, Alias) || VN_IS(np, Pull) || VN_IS(np, Pin)) {
+                return true;
+            }
+            if (const AstVar* const varp = VN_CAST(np, Var)) {
+                if (varp->isIO() || varp->isPullup() || varp->isPulldown()) nodeps.push_back(np);
+            } else if (const AstNodeVarRef* const refp = VN_CAST(np, NodeVarRef)) {
+                const AstVar* const varp = refp->varp();
+                if (refp->access().isWriteOrRW()
+                    && (varp->isInout() || VN_IS(refp, VarXRef)
+                        || !(varp->isClassMember() || varp->isFuncLocal()))) {
+                    nodeps.push_back(np);
+                }
+            }
+            return false;
+        });
+        if (other) {
+            visit(static_cast<AstNodeModule*>(nodep));
+            return;
+        }
+        VL_RESTORER(m_modp);
+        for (AstNode* const np : nodeps) {
+            if (AstVar* const varp = VN_CAST(np, Var)) {
+                m_modp = findParentModule(varp);
+                visitVar(varp);
+            } else {
+                visit(VN_AS(np, NodeVarRef));
+            }
+        }
     }
     void visit(AstNodeVarRef* nodep) override {
         // A connection that is not a target may write the whole of each variable it names
@@ -2029,6 +2069,8 @@ class TristatePrepareForceVisitor final : public VNVisitor {
     std::unordered_map<AstVar*, std::vector<AstVar*>> m_actualps;  // Typed port-to-actual edges
     std::vector<AstVar*> m_pendingps;  // Force propagation worklist
 
+    // A class has no instance
+    void visit(AstClass*) override {}
     void visit(AstPin* nodep) override {
         AstVar* const portp = nodep->modVarp();
         if (portp && !portp->isForceable()
@@ -8442,9 +8484,25 @@ class TristateVisitor final : public TristateBaseVisitor {
         // Classes are not otherwise processed, but a force of a net there still needs its
         // enable
         if (m_graphing) return;
-        nodep->foreach([this](AstAssignForce* forcep) { queueForceEnable(forcep); });
-        nodep->foreach([this](AstRelease* relp) { queueForceEnable(relp); });
-        recordVifCaseEqs(nodep);
+        // Found in one walk, which queueing does not change
+        std::vector<AstNodeStmt*> forceps;
+        std::vector<AstNodeStmt*> releaseps;
+        std::vector<AstNodeBiop*> caseEqps;
+        std::vector<AstCase*> caseps;
+        nodep->foreach([&](AstNode* np) {
+            if (VN_IS(np, AssignForce)) {
+                forceps.push_back(VN_AS(np, NodeStmt));
+            } else if (VN_IS(np, Release)) {
+                releaseps.push_back(VN_AS(np, NodeStmt));
+            } else if (VN_IS(np, EqCase) || VN_IS(np, NeqCase)) {
+                caseEqps.push_back(VN_AS(np, NodeBiop));
+            } else if (AstCase* const casep = VN_CAST(np, Case)) {
+                caseps.push_back(casep);
+            }
+        });
+        for (AstNodeStmt* const forcep : forceps) queueForceEnable(forcep);
+        for (AstNodeStmt* const relp : releaseps) queueForceEnable(relp);
+        recordVifCaseEqs(caseEqps, caseps);
     }
     void visit(AstNodeFTask* nodep) override {
         // Functions are not otherwise processed, but a force of a strength net there still
@@ -8493,6 +8551,17 @@ class TristateVisitor final : public TristateBaseVisitor {
     // a class or function this pass does not otherwise process, that compare an interface net
     // read through a virtual interface
     void recordVifCaseEqs(AstNode* nodep) {
+        std::vector<AstNodeBiop*> caseEqps;
+        nodep->foreach([&](AstNodeBiop* cmpp) {
+            if (VN_IS(cmpp, EqCase) || VN_IS(cmpp, NeqCase)) caseEqps.push_back(cmpp);
+        });
+        std::vector<AstCase*> caseps;
+        nodep->foreach([&](AstCase* casep) { caseps.push_back(casep); });
+        recordVifCaseEqs(caseEqps, caseps);
+    }
+    // Of the given case equalities and case statements
+    void recordVifCaseEqs(const std::vector<AstNodeBiop*>& caseEqps,
+                          const std::vector<AstCase*>& caseps) {
         const auto record = [this](AstNode* cmpp, AstNodeExpr* exprp) {
             if (!VN_IS(selectBasep(exprp), MemberRef)) return;
             if (AstVar* const varp = ifaceCaseVarp(exprp)) {
@@ -8500,14 +8569,12 @@ class TristateVisitor final : public TristateBaseVisitor {
                 cmpp->user2Or(U2_IFACE_CASE);
             }
         };
-        nodep->foreach([&](AstNodeBiop* cmpp) {
-            if ((VN_IS(cmpp, EqCase) || VN_IS(cmpp, NeqCase)) && VN_IS(cmpp->lhsp(), Const)) {
-                record(cmpp, cmpp->rhsp());
-            }
-        });
-        nodep->foreach([&](AstCase* casep) {
+        for (AstNodeBiop* const cmpp : caseEqps) {
+            if (VN_IS(cmpp->lhsp(), Const)) record(cmpp, cmpp->rhsp());
+        }
+        for (AstCase* const casep : caseps) {
             if (!casep->caseInside()) record(casep, casep->exprp());
-        });
+        }
     }
 
     void visit(AstCaseItem* nodep) override {
