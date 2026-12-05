@@ -817,6 +817,8 @@ class VlRandomizerState VL_NOT_FINAL {
     // Associative arrays of integral elements, named in the constraints also when their
     // rand_mode() is off, as then pinned (see emitDeclares)
     std::unordered_set<std::string> m_pinnedArrays;
+    // The component of each variable a constraint names, see buildComponents()
+    std::unordered_map<std::string, size_t> m_components;
     // The values a hard constraint allows every element of an array, see uniqueDomainsUnsat
     struct UniqueDomain final {
         size_t constraint;  // Index of the constraint on the first element, for its warning
@@ -1267,6 +1269,18 @@ class VlRandomizerState VL_NOT_FINAL {
                        std::vector<UniqueRanges>& allowedr) const;
     // Whether a uniqueness group has more elements than values for them, in an array or in all
     bool uniqueDomainsUnsat() const;
+    // Into m_components, the component of each variable a constraint names: the variables a
+    // hard or soft constraint, a dist, a dist pick, a uniqueness group or a solve-before pair
+    // names are of one component, so no constraint of another one constrains them
+    void buildComponents();
+    // The component of variable name (an m_vars key), as buildComponents() found it: the
+    // same for each variable of a component, numbered in the order of their first names;
+    // noComponent if no constraint names it
+    static constexpr size_t noComponent = std::numeric_limits<size_t>::max();
+    size_t componentOf(const std::string& name) const {
+        const auto it = m_components.find(name);
+        return it == m_components.end() ? noComponent : it->second;
+    }
     // For the solve of array sizes, bound the sizes of the arrays of each uniqueness group to
     // the values for them, each array and all together
     void addUniqueSizeBounds(std::vector<std::string>& exprs) const;
