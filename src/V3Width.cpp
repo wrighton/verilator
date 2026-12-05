@@ -4110,6 +4110,10 @@ class WidthVisitor final : public VNVisitor {
         userIterateAndNext(nodep->boundp(), WidthVP{SELF, BOTH}.p());
         if (VN_IS(nodep->boundp(), Unbounded)) {
             nodep->boundp()->unlinkFrBack()->deleteTree();  // nullptr will represent unbounded
+        } else if (nodep->boundp()
+                   && nodep->boundp()->exists([](const AstFuncRef*) { return true; })) {
+            // Later passes cannot evaluate a constant function call (IEEE 1800-2023 13.4.3)
+            V3Const::constifyParamsNoWarnEdit(nodep->boundp());  // boundp may change
         }
         UINFO(4, "dtWidthed " << nodep);
     }
