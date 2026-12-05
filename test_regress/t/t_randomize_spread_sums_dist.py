@@ -14,10 +14,10 @@ test.scenarios('vlt_all')
 if not test.have_solver:
     test.skip("No constraint solver installed")
 
-test.compile(verilator_flags2=['--binary', '--stats', '--constraint-array-limit', '256'])
+test.compile(verilator_flags2=['--binary', '--stats', '--constraint-array-limit', '512'])
 
-test.file_grep(test.stats, r'Optimizations, Randomize spreading sums\s+(\d+)', 13)
-test.file_grep(test.stats, r'Optimizations, Randomize spreading sums of constants\s+(\d+)', 11)
+test.file_grep(test.stats, r'Optimizations, Randomize spreading sums\s+(\d+)', 23)
+test.file_grep(test.stats, r'Optimizations, Randomize spreading sums of constants\s+(\d+)', 21)
 
 test.execute()
 
