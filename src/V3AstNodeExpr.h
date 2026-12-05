@@ -3302,6 +3302,8 @@ class AstTriggered final : public AstNodeExpr {
     // Explicit form of the trigger check, so the triggers tested can be recovered directly.
     // @astgen op1 := trigRefp : AstVarRef  // Reference to the trigger vector
     const std::vector<uint32_t> m_indices;  // Indices of the triggers tested
+    // dist-ast-dump-suppress  // Derived from m_indices, which is dumped
+    const size_t m_nWords;  // Number of words of the trigger vector the triggers tested are in
 public:
     AstTriggered(FileLine* fl, AstVarScope* trigVscp, const std::vector<uint32_t>& indices);
     ASTGEN_MEMBERS_AstTriggered;
@@ -3314,6 +3316,11 @@ public:
         return m_indices == VN_DBG_AS(samep, Triggered)->m_indices;
     }
     const std::vector<uint32_t>& indices() const { return m_indices; }
+    // EmitC tests each of these words with a term of its own
+    size_t nWords() const { return m_nWords; }
+    // Number of nodes under 'nodep', but with each trigger test counted at its number of words,
+    // as it is emitted with a term for each
+    static size_t emittedNodeCount(const AstNode* nodep);
 };
 class AstUnbounded final : public AstNodeExpr {
     // A $ in the parser, used for unbounded and queues

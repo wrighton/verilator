@@ -18,6 +18,6 @@ test.compile(
 
 test.execute()
 
-test.file_grep(test.stats, r'Scheduling, dispatch skip, \'nba\' groups\s+(\d+)', 27)
+test.file_grep(test.stats, r'Scheduling, dispatch skip, \'nba\' groups\s+(\d+)', 28)
 
 test.passes()
