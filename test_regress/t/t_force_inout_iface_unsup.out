@@ -1,0 +1,6 @@
+%Error-UNSUPPORTED: t/t_force_inout_iface_unsup.v:11:17: Unsupported tristate construct (not in propagation graph): VARREF 'p'
+                                                       : ... note: In instance 't.driver'
+   11 |   initial force p = 7'h00;
+      |                 ^
+                    ... For error description see https://verilator.org/warn/UNSUPPORTED?v=latest
+%Error: Exiting due to
