@@ -738,6 +738,32 @@ if test "$CFG_LDFLAGS_DYNAMIC" = ""; then
   if test "$_my_result" = "yes"; then CFG_LDFLAGS_DYNAMIC="-Wl,-export_dynamic"; fi
 fi
 AC_SUBST(CFG_LDFLAGS_DYNAMIC)
+# Exporting every symbol makes the dynamic symbol table of a large model as large as its code,
+# so where the linker can export only those of a list file (GNU ld, gold, lld, mold), the model
+# exports only its VPI, svdpi and DPI export functions, and the symbols nm finds in the user's
+# objects and archives, instead.  The flag is followed by the file.
+AC_CHECK_TOOL([NM], [nm])
+AC_MSG_CHECKING([whether $CXX linker accepts -Wl,--dynamic-list])
+echo "{ vpi_*; };" > conftest.dynlist
+ACO_SAVE_LIBS="$LIBS"
+LIBS="$LIBS -Wl,--dynamic-list=conftest.dynlist"
+AC_LINK_IFELSE(
+     [AC_LANG_PROGRAM([[]])],
+     [_my_result=yes
+      if test -s conftest.err; then
+        if grep -e "dynamic-list" conftest.err >/dev/null; then
+          _my_result=no
+        fi
+      fi],
+     [_my_result=no])
+LIBS="$ACO_SAVE_LIBS"
+rm -f conftest.dynlist
+AC_MSG_RESULT($_my_result)
+CFG_LDFLAGS_DYNAMIC_LIST=""
+if test "$_my_result" = "yes" && test -n "$NM"; then
+  CFG_LDFLAGS_DYNAMIC_LIST="-Wl,--dynamic-list="
+fi
+AC_SUBST(CFG_LDFLAGS_DYNAMIC_LIST)
 _MY_LDLIBS_CHECK_OPT(CFG_LDLIBS_DYNAMIC, -ldl)
 AC_SUBST(CFG_LDLIBS_DYNAMIC)
 
